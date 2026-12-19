@@ -15,8 +15,9 @@ import (
 // analyzedNode is what these tests read of one node of an `EXPLAIN (ANALYZE, FORMAT JSON)` plan:
 // how many times the node ran, how many rows it answered on each of those runs, what it reads,
 // and where it hangs. `loops` and `actual rows` are only in an ANALYZE plan, which is why these
-// tests run the statements rather than only plan them. The rows each filter threw away and the
-// shared buffers the node and its descendants accessed are what the speed test counts (speedWork).
+// tests run the statements rather than only plan them. The rows each filter threw away are what
+// the speed test counts (speedWork), and the shared buffers the node and its descendants accessed
+// are what it reads a scan node's own accesses from, those less its children's (scanBuffers).
 // Shared and temp block counts are available with BUFFERS. The direction an index scan
 // reads its index in (an issue's entries newest first only where it is Backward), the conditions
 // it reads its index by and tests each row by, and the name of the subplan a node begins are what
@@ -24,7 +25,9 @@ import (
 // logNewestEventWalk). A term of the statement's `with` list is planned as a subplan named
 // "CTE <term>", and a scan of one names its term. A Sort node's keys, an index-only scan's reads of
 // the table's heap and each node's actual time on a loop are what a page of one priority's issues
-// is held to (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex).
+// is held to (TestAPriorityPageReadsOnlyItsRowsAndCountsFromTheIndex). The rows an index-only scan
+// read from the heap, because the visibility map did not mark their page all-visible, are also what
+// the speed corpus's settle reads (speedHeapFetches).
 type analyzedNode struct {
 	NodeType         string         `json:"Node Type"`
 	Relationship     string         `json:"Parent Relationship,omitempty"`

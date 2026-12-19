@@ -58,6 +58,9 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	listed := open(listedPerson, rig.private.document)
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
+	// Each socket arms the heartbeat after the two only once its check of the second has answered
+	// (driveHeartbeats), so no check is under way when the access changes below: the first check to
+	// meet the change is the heartbeat's at next.
 	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {

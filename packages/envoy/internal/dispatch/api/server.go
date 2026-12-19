@@ -1538,8 +1538,9 @@ func TagGitHubCalls(kind string, handler http.HandlerFunc) http.HandlerFunc {
 }
 
 // whileCallerResolves serves a connection that outlives its request, a websocket, only while the
-// credential it was admitted with resolves: on every StreamHeartbeat it asks stillResolves of the
-// request again, and once that refuses (a logout, a membership the sign-in issuer no longer
+// credential it was admitted with resolves: a StreamHeartbeat after the connection opens, and a
+// StreamHeartbeat after each check that found the caller still resolving, it asks stillResolves of
+// the request again, and once that refuses (a logout, a membership the sign-in issuer no longer
 // confirms, a revoked token) it cancels the connection's context, on which the document server and
 // the live socket close the socket. stillResolves is the mount's own admission asked again, never
 // a wider one: the live socket's is callerStillResolves, which resolves whichever credential
@@ -1592,7 +1593,6 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 				case <-ctx.Done():
 					return
 				case <-heartbeat.C():
-					heartbeat.Reset(s.deps.StreamHeartbeat)
 					// The check resolves the admission's credential from a detached copy of
 					// the request, which for a broker-issued token on the live socket asks the
 					// broker's answer alone rather than the proof the upgrade already spent
@@ -1605,6 +1605,11 @@ func (s *server) whileCallerResolves(stillResolves func(*http.Request) error, ha
 						}
 						return
 					}
+					// The next heartbeat is armed only once this check has answered and found the
+					// caller still resolving, so an armed heartbeat says no check of the
+					// connection is under way: a change made then meets that heartbeat's check,
+					// never one that started before it.
+					heartbeat.Reset(s.deps.StreamHeartbeat)
 				}
 			}
 		}()

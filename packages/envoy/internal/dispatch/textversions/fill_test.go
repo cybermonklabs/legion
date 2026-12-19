@@ -992,10 +992,11 @@ func readCursorRow(t *testing.T, database *store.Store) cursorRow {
 
 // logLine is what the tests read of one line a fill logged.
 type logLine struct {
-	Msg    string
-	First  int64
-	Cursor int64
-	Events int
+	Msg     string
+	First   int64
+	Cursor  int64
+	Events  int
+	Entries int64
 }
 
 // logLines reads every line of logs, a JSON handler's output, in order (logLineOf).
@@ -1008,43 +1009,52 @@ func logLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	return lines
 }
 
-// batchLines is the batch lines of logs, in order. Each must hold a JSON number at events,
-// first_event and cursor, and one that does not fails t, naming its line, the keys it lacks and
-// the line itself: logLineOf reads a number a line lacks as 0, and fillWithinTheBound skips a
-// batch of fewer than 2 events, so a batch line that dropped or renamed its count would pass the
-// bound with no batch checked.
+// batchLines is the batch lines of logs, in order (messageLines).
 func batchLines(t *testing.T, logs *logtest.Buffer) []logLine {
 	t.Helper()
+	return messageLines(t, logs, batchMessage)
+}
+
+// messageLines is the lines of logs whose message is message, in order. Each must hold a JSON
+// number at events, first_event and cursor and at each of keys, and one that does not fails t,
+// naming its line, the keys it lacks and the line itself: logLineOf reads a number a line lacks
+// as 0, and fillWithinTheBound skips a batch of fewer than 2 events, so a batch line that
+// dropped or renamed its count would pass the bound with no batch checked, and one that lacked
+// its entries would pass every bound on entries.
+func messageLines(t *testing.T, logs *logtest.Buffer, message string, keys ...string) []logLine {
+	t.Helper()
 	written := logs.String()
-	var batches []logLine
+	required := append([]string{"events", "first_event", "cursor"}, keys...)
+	var lines []logLine
 	for i, record := range logtest.JSONLines(t, written) {
 		line := logLineOf(record)
-		if line.Msg != batchMessage {
+		if line.Msg != message {
 			continue
 		}
 		var missing []string
-		for _, key := range []string{"events", "first_event", "cursor"} {
+		for _, key := range required {
 			if _, ok := record[key].(float64); !ok {
 				missing = append(missing, key)
 			}
 		}
 		if len(missing) > 0 {
 			// JSONLines answers one record for each line of written, so record i is line i.
-			t.Fatalf("line %d of the log, a batch line, holds no number at %s:\n%s",
-				i+1, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
+			t.Fatalf("line %d of the log, whose message is %q, holds no number at %s:\n%s",
+				i+1, message, strings.Join(missing, ", "), strings.TrimSuffix(slices.Collect(strings.Lines(written))[i], "\n"))
 		}
-		batches = append(batches, line)
+		lines = append(lines, line)
 	}
-	return batches
+	return lines
 }
 
 // logLineOf is what the tests read of record, one line of a fill's log as JSONLines decodes it:
-// its msg, first_event, cursor and events, each zero where the line holds no string or no JSON
-// number there. JSONLines decodes a number to a float64, which holds an event id exactly.
+// its msg, first_event, cursor, events and entries, each zero where the line holds no string or
+// no JSON number there. JSONLines decodes a number to a float64, which holds an event id exactly.
 func logLineOf(record map[string]any) logLine {
 	msg, _ := record["msg"].(string)
 	first, _ := record["first_event"].(float64)
 	cursor, _ := record["cursor"].(float64)
 	batched, _ := record["events"].(float64)
-	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched)}
+	entries, _ := record["entries"].(float64)
+	return logLine{Msg: msg, First: int64(first), Cursor: int64(cursor), Events: int(batched), Entries: int64(entries)}
 }
