@@ -56,13 +56,13 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 // at GitHub for it: a run of another App than the one the CI checks map gives the name proves
 // nothing, and a name the map renames is read through its entry. A record that is missing, not
 // whole, or lacks a needed suite's facts reads no pass (record_undecided), and the results stay
-// read: a record gap is never read_failed at the gate, while a failed read of the bucket, a failed
-// GitHub listing and the ordinary read's other failed reads stay read_failed. The read at head
-// writes one line with the number of watches of the record's keys and gets of a key it sent
-// (ciRecordReadsCounted), where a check CI proves selected a head. The ordinary read, which names
-// no commit, lists as the routes do and reads the record at each head again, and where it holds
-// the pull request as a subject of a check, its answer there decides the check (gateResultsOf); a
-// record gap reads record_undecided there too.
+// read: a record gap is never read_failed at the gate, while a failed read of the bucket and the
+// ordinary read's other failed reads (of the pull requests of a commit and of branches) stay
+// read_failed. The read at head writes one line with the number of watches of the record's keys
+// and gets of a key it sent (ciRecordReadsCounted), where a check CI proves selected a head. The
+// ordinary read, which names no commit, decides each head it reads from the record in the same way
+// and lists no check run either, and where it holds the pull request as a subject of a check, its
+// answer there decides the check (gateResultsOf); a record gap reads record_undecided there too.
 // CIHeads is the number of heads the read at head selected for the checks CI proves, each of which
 // a listing read lists once. A read that fails after the read at head answers them alone with its
 // error, since the read at head had selected them by then.
@@ -142,7 +142,11 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results := gateResultsOf(atHead, live, at)
+	results, unread := gateResultsOf(atHead, live, at)
+	for _, u := range unread {
+		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
+			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", u.read, "cause", u.cause())
+	}
 	results.AcceptanceRequired, results.AcceptancePassed = required, passed
 	return results, nil
 }
@@ -257,9 +261,10 @@ type gateHead struct {
 // a lower pull request that conflicts with it is then not judged rather than free (spec R12).
 // A check the gate's read of the listener's record could not decide at head (record_undecided,
 // passStandsReasonRecordUndecided) is unknown and fails, but no read failed, so the results stay
-// read.
-func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot.IssueResults {
+// read. unread holds each check a read that failed decided, with that read, for the gate's line.
+func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) (mergebot.IssueResults, []gateUnread) {
 	results := mergebot.IssueResults{Read: true}
+	var unread []gateUnread
 	byID := make(map[string]displaymodel.CheckBlock, len(live))
 	for _, check := range live {
 		byID[check.BlockID] = check
@@ -269,17 +274,20 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 			continue
 		}
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
+		decided := gateUnread{check: check.BlockID, read: gateReadAtHead, block: check}
 		if current, ok := byID[check.BlockID]; ok {
 			subject, atSubject, uncertainSubject := gateSubjectAt(current, at)
 			switch {
 			case current.PassStands.Answer == model.PassStandsUnknown && current.PassStands.Reason == model.PassStandsReasonReadFailed:
 				answer, reason = current.PassStands.Answer, current.PassStands.Reason
+				decided = gateUnread{check: check.BlockID, read: gateReadOrdinary, block: current}
 			case uncertainSubject:
 				answer, reason = model.PassStandsNo, ""
 			case len(current.Branches) > 0 && !at.known:
 				answer, reason = model.PassStandsNo, ""
 			case len(current.Branches) > 0 && atSubject:
 				answer, reason = subject.Answer, subject.Reason
+				decided = gateUnread{check: check.BlockID, read: gateReadSubject, block: current, subject: &subject}
 			case len(current.Branches) > 0 && len(current.PassStands.Subjects) > 0:
 				continue
 			case len(current.Branches) > 0:
@@ -287,6 +295,7 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 					continue
 				}
 				answer, reason = current.PassStands.Answer, current.PassStands.Reason
+				decided = gateUnread{check: check.BlockID, read: gateReadOrdinary, block: current}
 			case current.PassStands.Reason == model.ReasonNotYetDue:
 				if at.part {
 					continue
@@ -294,17 +303,72 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, at gateHead) mergebot
 				answer, reason = model.PassStandsNo, current.PassStands.Reason
 			case atSubject:
 				answer, reason = subject.Answer, subject.Reason
+				decided = gateUnread{check: check.BlockID, read: gateReadSubject, block: current, subject: &subject}
 			}
 		}
 		// A subject's read_failed (model.PassSubjectReasonReadFailed) is the same word as a check's.
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
+			unread = append(unread, decided)
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
 		}
 	}
-	return results
+	return results, unread
+}
+
+// The read of an issue's checks that decides a check at the gate (gateUnread.read): the issue's
+// ordinary read, the subject of that read at the requested head, or the read at head.
+const (
+	gateReadOrdinary = "ordinary"
+	gateReadSubject  = "subject"
+	gateReadAtHead   = "at head"
+)
+
+// gateUnread is a check whose decisive read failed at the gate (gateResultsOf): block is the check
+// as that read answered it, and subject, where the read is gateReadSubject, the subject at head.
+type gateUnread struct {
+	check, read string
+	block       displaymodel.CheckBlock
+	subject     *model.PassStandsSubject
+}
+
+// cause names what u's read answered for read_failed: its CI read's case and detail, each subject
+// that read failed with its pull request and commit, and each result whose commit could not be
+// placed; "no failed read named" where the block carries none of them.
+func (u gateUnread) cause() string {
+	var causes []string
+	subjects := u.block.PassStands.Subjects
+	if u.subject != nil {
+		subjects = []model.PassStandsSubject{*u.subject}
+	}
+	for _, subject := range subjects {
+		if subject.Reason != model.PassSubjectReasonReadFailed {
+			continue
+		}
+		pull := "no pull request"
+		if subject.Basis.PullRequest != nil {
+			pull = fmt.Sprintf("#%d", *subject.Basis.PullRequest)
+		}
+		cause := fmt.Sprintf("subject %s %s at %s", subject.Basis.Kind, pull, subject.Basis.Commit)
+		if subject.CI != nil {
+			cause += fmt.Sprintf(": ci %s %s", subject.CI.Case, subject.CI.Detail)
+		}
+		causes = append(causes, cause)
+	}
+	if ci := u.block.CI; ci != nil && ci.Case == string(ciCaseReadFailed) {
+		causes = append(causes, fmt.Sprintf("ci %s at %s: %s", ci.Case, ci.Commit, ci.Detail))
+	}
+	for _, result := range u.block.Results {
+		if stands := result.CommitStands; stands != nil && stands.Reason == model.ReasonReadFailed {
+			causes = append(causes, fmt.Sprintf("result %s: its commit's place %s", result.ID, stands.Reason))
+		}
+	}
+	if len(causes) == 0 {
+		return "no failed read named"
+	}
+	return strings.Join(causes, "; ")
 }
 
 // gateCIRepoScope is the repository check's ci_repo scopes it to at the gate, ciRepoScope's form,

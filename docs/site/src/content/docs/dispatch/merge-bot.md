@@ -206,16 +206,20 @@ logged at INFO as `dispatch: merge gate: the listener's CI record cannot decide 
 head, the pull requests, the suites the record lacks and `fact`: `suite facts missing`,
 `record overflowed`, `no record`, `runs not whole`, `no CI bucket` or
 `earlier attempts not recorded`. A record gap is never `read_failed` at the gate; a failed read of
-the record, a failed GitHub listing and the ordinary read's other failed reads stay `read_failed`,
-which leaves the results not read. Each read at a head where a check CI proves selected a head
+the record and the ordinary read's other failed reads, of a commit's pull requests and of branches,
+stay `read_failed`, which leaves the results not read. Each check such a read decides is logged at
+INFO as
+`dispatch: merge gate: a read that failed decides a check, so the issue's results are not read`,
+with the check, the read that decided it (`ordinary`, `subject` or `at head`) and the `cause` that
+read carries. Each read at a head where a check CI proves selected a head
 logs `dispatch: merge gate: read the listener's CI record at a head` with `ci_heads` and the
 record's `watches` and `gets`, counted at each watch of a head's keys and each get of a key that
 the record's reader sends: one watch of the keys of each of the issue's pull requests at the head
 and one get of each key the watches find.
 
 Where a check of the issue names branches, the bot also makes the ordinary read, which names no
-commit and reads check runs from GitHub as the results routes do, with each head's record read
-again. Where that read holds the asked pull request as a subject of a check CI proves, its answer
+commit and decides each head it reads from the listener's record the same way, listing no check
+run. Where that read holds the asked pull request as a subject of a check CI proves, its answer
 decides that check; a record that cannot decide reads `record_undecided` there too. The routes,
 `?at=` included, read check runs from GitHub and answer such a record `read_failed`.
 

@@ -108,15 +108,17 @@ var runtimeControls = map[string]runtimeControl{
 	"results-no-map": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "ciSelectRecorded(recorded, ciMaps[refs.RepoKey(head.Repo)], asked",
 		"ciSelectRecorded(recorded, cichecks.Map{AppID: ciMaps[refs.RepoKey(head.Repo)].AppID}, asked"}}},
 	// The gate's ordinary read takes a check the record cannot decide for a read that failed.
-	"results-gap-read-failed": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads[index].undecided = ciCaseRecordUndecided", "atHeads[index].undecided = \"\""}}},
+	"results-gap-read-failed": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "at.undecided = ciCaseRecordUndecided",
+		"at.undecided = ciCaseRecordUndecided\n\t\tif reader.at == noCommitNamed {\n\t\t\tat.undecided = ciCaseReadFailed\n\t\t}"}}},
 	// The gate's read at a head takes a check the record cannot decide for a read that failed.
-	"results-gap-read-failed-at-head": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "at.undecided = ciCaseRecordUndecided", "at.undecided = ciCaseReadFailed"}}},
+	"results-gap-read-failed-at-head": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "at.undecided = ciCaseRecordUndecided",
+		"at.undecided = ciCaseRecordUndecided\n\t\tif reader.at != noCommitNamed {\n\t\t\tat.undecided = ciCaseReadFailed\n\t\t}"}}},
 	// The gate's read at a head reads each record twice.
 	"results-record-twice": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "recorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)",
 		"_, _ = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)\n\t\t\trecorded, recordErr = readCIRecordedHead(ctx, s.deps.CIRecords, owner, repo, pulls.numbers, head.HeadSHA)"}}},
-	// The gate's read at a head lists every head's check runs at GitHub, as a route's read does.
+	// Both gate reads list every head's check runs at GitHub, as a route's read does.
 	"results-lists-github": {"results", "", "server", []runtimeMutation{{runtimeResultsCI, "atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)",
-		"atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names, gate)"}}},
+		"atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)"}}},
 	// The gate logs nothing of a check the record cannot decide.
 	"results-no-undecided-line": {"results", "", "server", []runtimeMutation{{runtimeResultsCI,
 		"func (s *server) logRecordCannotDecide(issueKey string, head delivery.NewestHead, pulls []int, answers map[string]cichecks.Answer, gap string) {",

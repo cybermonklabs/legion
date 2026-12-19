@@ -226,13 +226,12 @@ func newPartCIGateRigOf(t *testing.T, gap bool) gateRig {
 	return r
 }
 
-// TestTheGatesBranchReadStillListsEveryOpenHead holds the gate's ordinary read, the read naming no
-// commit that places the checks of an issue whose checks name branches, to its listing, on the part
-// rig (newPartCIGateRig). Asked at #70's head, whose record holds its runs, the gate answers no
-// failing check, as for any part, and only the ordinary read lists GitHub, at c1's subject: #70
-// once, #71 and #72 not at all. A read at the head that lists every open head lists #70 twice, and
-// #71 and #72 once each.
-func TestTheGatesBranchReadStillListsEveryOpenHead(t *testing.T) {
+// TestTheGatesBranchReadListsNoCheckRun holds the gate's ordinary read, the read naming no commit
+// that places the checks of an issue whose checks name branches, to the listener's record, on the
+// part rig (newPartCIGateRig), whose record holds each head's passing run. Asked at #70's head, the
+// gate answers no failing check, as for any part, from the record alone: neither the ordinary read
+// nor the read at the head lists GitHub's check runs of any head.
+func TestTheGatesBranchReadListsNoCheckRun(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	r := newPartCIGateRig(t)
@@ -244,8 +243,8 @@ func TestTheGatesBranchReadStillListsEveryOpenHead(t *testing.T) {
 	for number, head := range gatePartHeads {
 		listed[number] = r.github.requests(r.repo, head)
 	}
-	if want := map[int]int{70: 1, 71: 0, 72: 0}; !maps.Equal(listed, want) {
-		t.Errorf("the gate listed GitHub's check runs %v times, by pull request; want %v: c1's subject once, by the ordinary read alone", listed, want)
+	if want := map[int]int{70: 0, 71: 0, 72: 0}; !maps.Equal(listed, want) {
+		t.Errorf("the gate listed GitHub's check runs %v times, by pull request; want %v: the gate reads the record alone", listed, want)
 	}
 }
 
@@ -311,7 +310,7 @@ func TestTheGateRequiresACheckWhoseCIRepoIsNoRepositoryAtEveryHead(t *testing.T)
 			t.Parallel()
 			check := displaymodel.CheckBlock{BlockID: "c1", When: docs.CheckWhenBeforeMerge, CIRepo: row.ciRepo,
 				PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsNo}}
-			if got := gateResultsOf([]displaymodel.CheckBlock{check}, nil, gateHead{commit: headCommit, repo: "acme/gadgets"}); !slices.Equal(got.Failing, row.want) {
+			if got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, nil, gateHead{commit: headCommit, repo: "acme/gadgets"}); !slices.Equal(got.Failing, row.want) {
 				t.Errorf("at an acme/gadgets pull request, c1 with ci_repo %q and no pass: the gate answers failing %v, want %v", row.ciRepo, got.Failing, row.want)
 			}
 		})
@@ -363,7 +362,7 @@ func TestTheGateFailsACheckTheReadCannotPlaceOrConfirm(t *testing.T) {
 			live := atHead
 			live.PassStands = row.live
 			widgets := "acme/widgets"
-			got := gateResultsOf([]displaymodel.CheckBlock{atHead}, []displaymodel.CheckBlock{live},
+			got, _ := gateResultsOf([]displaymodel.CheckBlock{atHead}, []displaymodel.CheckBlock{live},
 				gateHead{commit: headCommit, repo: widgets, number: number, issueRepo: &widgets, known: row.known})
 			if !slices.Equal(got.Failing, row.want) {
 				t.Errorf("the gate answers failing %v, want %v", got.Failing, row.want)
@@ -427,7 +426,7 @@ func TestTheGateLeavesTheResultsUnreadWhereAReadAtThePullRequestFailed(t *testin
 				live = []displaymodel.CheckBlock{current}
 			}
 			widgets := "acme/widgets"
-			got := gateResultsOf([]displaymodel.CheckBlock{atHead}, live,
+			got, _ := gateResultsOf([]displaymodel.CheckBlock{atHead}, live,
 				gateHead{commit: headCommit, repo: widgets, number: number, issueRepo: &widgets, known: true})
 			if !slices.Equal(got.Failing, row.want) {
 				t.Errorf("the gate answers failing %v, want %v", got.Failing, row.want)
@@ -468,7 +467,7 @@ func TestTheGateFailsWhenTheSubjectsRepositoryIsUnknown(t *testing.T) {
 				Branches: row.branches, PassStands: displaymodel.CheckPassStands{Answer: model.PassStandsYes}}
 			live := check
 			live.PassStands.Subjects = []model.PassStandsSubject{{Basis: row.subject, Answer: row.answer}}
-			got := gateResultsOf([]displaymodel.CheckBlock{check}, []displaymodel.CheckBlock{live},
+			got, _ := gateResultsOf([]displaymodel.CheckBlock{check}, []displaymodel.CheckBlock{live},
 				gateHead{commit: headCommit, repo: ownRepo, number: number, issueRepo: row.issueRepo, known: true})
 			if !slices.Equal(got.Failing, row.want) {
 				t.Errorf("gate answers failing %v, want %v", got.Failing, row.want)

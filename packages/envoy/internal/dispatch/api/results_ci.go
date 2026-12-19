@@ -255,10 +255,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 	var atHeads []ciAtHead
 	switch {
 	case len(heads) == 0:
-	case gate && reader.at != noCommitNamed:
+	case gate:
 		atHeads, err = s.readCIRecordsAt(ctx, reader, issueKey, heads, names)
 	default:
-		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names, gate)
+		atHeads, err = s.readCIAtHeads(ctx, reader, issueKey, heads, names)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -331,10 +331,11 @@ type ciAtHead struct {
 	undecided string
 }
 
-// readCIRecordsAt is the merge bot gate's read at a commit (GateReader.ResultsAt): it decides names
-// at each of heads, each answer at the index of its head, and lists no check run. A head at another
-// commit is skipped, since the gate reads the pass of a check at the named commit alone
-// (namedCommitStands). At each other head it reads the CI checks map of the head's repository, all
+// readCIRecordsAt is each of the merge bot gate's reads (GateReader.ResultsAt), at a commit and its
+// ordinary read: it decides names at each of heads, each answer at the index of its head, and lists
+// no check run. At a commit, a head at another commit is skipped, since the gate reads the pass of a
+// check at the named commit alone (namedCommitStands); the ordinary read, which names none, decides
+// every head. At each head it decides it reads the CI checks map of the head's repository, all
 // in one statement as readCIAtHeads does, and the listener's record of each of the issue's pull
 // requests there through the settler's reader (readCIRecordedHead), and decides each name from the
 // record's runs and facts by the one selection (ciSelectRecorded). Where the bucket read fails,
@@ -346,7 +347,7 @@ func (s *server) readCIRecordsAt(ctx context.Context, reader *comparisonReader, 
 	atHeads := make([]ciAtHead, len(heads))
 	var repos []string
 	for index, head := range heads {
-		if head.HeadSHA != reader.at {
+		if reader.at != noCommitNamed && head.HeadSHA != reader.at {
 			atHeads[index].skipped = true
 		} else if key := refs.RepoKey(head.Repo); !slices.Contains(repos, key) {
 			repos = append(repos, key)
@@ -459,17 +460,16 @@ func ciSelectRecorded(recorded ciRecordedHead, ciMap cichecks.Map, names []strin
 		RunsWhole: recorded.RunsWhole, Repo: head.Repo, Place: ciHeadPlace(head)}, names), byID
 }
 
-// readCIAtHeads decides names, the names the checks CI proves write in `ci_check`, at each of
-// heads, each answer at the index of its head. It reads the CI checks map of each repository among
+// readCIAtHeads is the results routes' read of names, the names the checks CI proves write in
+// `ci_check`, at each of heads, each answer at the index of its head; the merge bot gate's reads take
+// readCIRecordsAt. It reads the CI checks map of each repository among
 // heads in one statement (cichecks.ReadHeads), each repository keyed as the importer keys its row
 // (refs.RepoKey), so a row names the repository however a pull request row spells it; a
 // repository with no head row reads the empty Map. Where that read fails, each head answers its
 // error alone. Else it reads each head's check runs (readCIHeads), and at each head GitHub
 // answered, the listener's record of each of the issue's pull requests at it (ciPullsAt,
 // readCIRecordedHead), and gives the selection both. Where the record holds no facts, a read_failed
-// answer's detail says why (ciRecordNote). At the gate's ordinary read (gate), a check the record
-// cannot decide reads record_undecided where the bucket answered (logRecordCannotDecide), and
-// read_failed where its read failed.
+// answer's detail says why (ciRecordNote).
 //
 // It sends GitHub no request for a suite's facts, lists no workflow runs and writes nothing into
 // the record. One write it makes: at each open pull request's current head, a writer's read whose
@@ -481,7 +481,7 @@ func ciSelectRecorded(recorded ciRecordedHead, ciMap cichecks.Map, names []strin
 // in one statement (delivery.RequestCIWholeReads), so a read adds one statement however many heads
 // it asks for. A read-only caller's read stores nothing, and a process with no CI bucket asks
 // nothing, since it holds no record to judge.
-func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}, gate bool) ([]ciAtHead, error) {
+func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, issueKey string, heads []delivery.NewestHead, names map[string]struct{}) ([]ciAtHead, error) {
 	atHeads := make([]ciAtHead, len(heads))
 	repos := make([]string, 0, len(heads))
 	for _, head := range heads {
@@ -526,10 +526,6 @@ func (s *server) readCIAtHeads(ctx context.Context, reader *comparisonReader, is
 			}
 		}
 		atHeads[index].answers = answers
-		if gate && recordErr == nil {
-			atHeads[index].undecided = ciCaseRecordUndecided
-			s.logRecordCannotDecide(issueKey, head, pulls.numbers, answers, ciRecordGap(recorded, s.deps.CIRecords == nil, false))
-		}
 		if reader.readOnly || s.deps.CIRecords == nil || len(pulls.open) == 0 || recordErr != nil || recorded.Overflowed ||
 			!ciListsUnheldSuite(read.runs, recorded.HeldSuites) {
 			continue

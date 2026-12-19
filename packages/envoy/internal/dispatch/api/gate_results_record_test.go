@@ -173,10 +173,12 @@ func TestTheGateAnswersCIFromTheRecordAndListsNothing(t *testing.T) {
 // all reads no pass for record_undecided with the results still read, two runs of one suite that
 // concluded otherwise with no recorded attempt read ambiguous, and a failed read of the bucket is
 // a failed read, read_failed, which leaves the results not read. Each answer the record could not
-// decide is logged with the head and the fact it lacks, and no other is. No row lists GitHub.
+// decide is logged with the head and the fact it lacks, and no other is; the failed read is logged
+// once, with the check, the read that decided it and the CI read's failure. No row lists GitHub.
 func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 	t.Parallel()
 	const line = "dispatch: merge gate: the listener's CI record cannot decide a check"
+	const unreadLine = "dispatch: merge gate: a read that failed decides a check, so the issue's results are not read"
 	otherApp := func() map[string]any {
 		run := completedRun(81, "go-checks", "success")
 		run["app"] = map[string]any{"id": 57789, "slug": "another-app"}
@@ -268,6 +270,15 @@ func TestTheGateReadsTheRecordByTheOneSelection(t *testing.T) {
 			}
 			if row.fact == "" && len(facts) != 0 || row.fact != "" && !slices.Equal(facts, []string{row.fact}) {
 				t.Errorf("the gate logged %q with the facts %v at the head; want %q", line, facts, row.fact)
+			}
+			var causes []string
+			for _, logged := range logtest.JSONLines(t, written) {
+				if logged["msg"] == unreadLine && logged["head"] == headCommit && logged["check"] == "c1" && logged["read"] == gateReadAtHead {
+					causes = append(causes, fmt.Sprint(logged["cause"]))
+				}
+			}
+			if row.read && len(causes) != 0 || !row.read && (len(causes) != 1 || !strings.HasPrefix(causes[0], "ci "+string(ciCaseReadFailed)+" at "+headCommit)) {
+				t.Errorf("the gate logged %q at the head with the causes %v; want none where the results are read, and one naming the CI read's failure where not", unreadLine, causes)
 			}
 		})
 	}
