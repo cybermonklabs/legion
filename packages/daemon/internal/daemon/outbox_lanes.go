@@ -452,6 +452,9 @@ func (r *outbox) listDue(ctx context.Context, issue string, lane record.OutboxLa
 	}); err != nil {
 		return nil, err
 	}
+	if r.afterList != nil {
+		r.afterList(rows)
+	}
 	return rows, nil
 }
 
@@ -546,6 +549,9 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	}
 	settleCtx, cancel := settleContext(ctx)
 	defer cancel()
+	if r.beforeSettle != nil {
+		r.beforeSettle(row)
+	}
 	r.settle(settleCtx, row, err)
 	return nil
 }

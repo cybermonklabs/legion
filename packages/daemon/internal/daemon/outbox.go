@@ -289,6 +289,13 @@ type outbox struct {
 	// (overrides.failOutboxFinish); nil in production and in every outbox a test builds by hand,
 	// which fails nothing.
 	failFinish func(record.OutboxRow) error
+	// afterList is told of the rows each list of due rows answered (listDue), once the list's
+	// transaction has ended and before any of them is claimed, and beforeSettle of each row whose
+	// run ended, before its settle records what the run came to (runRow): a test's seams alone, on
+	// the lane's goroutine, where a test commits a change to a row between those transactions. Both
+	// are nil in production and in every outbox a test builds by hand, which tell no one.
+	afterList    func([]record.OutboxRow)
+	beforeSettle func(record.OutboxRow)
 	// issueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the API's sign_off and close_root hold from their read of Dispatch
 	// until their fact commits: each status row takes its issue's lock around its reads and its
