@@ -562,7 +562,7 @@ _RELEASE_SCENARIOS = [
 
 # The tests of cipherd_test's //go:build multiprocess files, in its build with that tag, but the
 # audit and release scenarios. The database-role process proofs are no part of it: their files
-# also need the databaseroles tag, which only packages/envoy/scripts/database-roles-check.py sets.
+# carry the databaseroles tag, which only packages/envoy/scripts/database-roles-check.py sets.
 # They take cipherd_test's servers, data and ENVOY_TEST_BINARIES, start several of
 # the brokers Bazel built on that Postgres and reach them on the sandbox's loopback, and the
 # database-skip count runs after them as after cipherd_test.

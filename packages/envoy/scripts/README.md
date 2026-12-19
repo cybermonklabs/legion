@@ -3,7 +3,7 @@
 ## database-roles-check.sh
 
 Builds and runs the database-role process proofs, with a `bootstrap` mode that needs no released-image input.
-The proofs' files in `cmd/cipherd` (`roles_*_multiprocess_test.go`) need the `databaseroles` build tag beside `multiprocess`, so no Bazel target builds them; this script builds its driver with both tags.
+The proofs' files in `cmd/cipherd` (`roles_*_multiprocess_test.go`) carry the `databaseroles` build tag in place of `multiprocess`, so no Bazel target builds them; this script builds its driver with both tags, beside the package's multiprocess helpers.
 Control patches require exact context and create no backup files: `all:migrations` would embed those backups and the loader would refuse them before the intended fault runs.
 
 ## prepare-cipher-roles-fixture.sh

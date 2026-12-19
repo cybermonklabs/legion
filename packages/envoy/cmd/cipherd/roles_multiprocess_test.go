@@ -1,4 +1,4 @@
-//go:build multiprocess && databaseroles
+//go:build databaseroles
 
 package main
 
