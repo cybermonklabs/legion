@@ -362,13 +362,9 @@
     },
     {
       "id": "G21",
-      "reads": "the issue restore's report of its documents' approvals: newestApproval and reportApprovals read a document's newest review (docs.NewestReview)",
+      "reads": "newestApproval reads a document's newest review (docs.NewestReview)",
       "anchors": [
-        ["envoy/internal/dispatch/docs/decision_writes.go", "func newestApproval("],
-        [
-          "envoy/internal/dispatch/docs/decision_writes.go",
-          "func (r *issueRestore) reportApprovals("
-        ]
+        ["envoy/internal/dispatch/docs/retire.go", "func newestApproval("]
       ],
       "mode": "go typed",
       "held": [],
