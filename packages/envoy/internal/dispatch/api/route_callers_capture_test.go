@@ -176,11 +176,9 @@ var capturedCallers = []capturedCaller{
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.says(machineLoginToken(w.key.jkt)) })},
 	{id: "service-only", what: "the broker token of " + callerMachineSession + ", a machine nobody has signed in on: it names the session and the service " +
 		brokerTestService + ", no person and no project, under the project scope person (serviceOnlyToken)",
-		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
-			answer := serviceOnlyToken(w.key.jkt)
-			answer.Session, answer.ExpiresAt = callerMachineSession, time.Now().Add(pastTheRun).Unix()
-			return w.says(answer)
-		})},
+		present: callerServiceOnly},
+	{id: "service-only-login", what: "the same broker token, sending the Dispatch-Login alice: a press alice made, sent from a machine nobody has signed in on",
+		present: callerPressed(callerServiceOnly, "alice")},
 	{id: "job", what: "a job's broker token of " + callerJobSession + ": it names the job's identity " + brokerTestJob + " as its service, " +
 		"no person and no OAuth scope, under the project scope named for the request's one project (liveJobNamedToken)",
 		present: callerBrokered(func(_ *testing.T, w *callerWorld, target callerTarget) string {
@@ -247,6 +245,14 @@ var capturedCallers = []capturedCaller{
 			return w.sessionToken(legionDaemonSessionPrefix+target.project, ciphertoken.ScopeLegionStatus, []string{target.project})
 		})},
 }
+
+// callerServiceOnly presents the broker token of callerMachineSession, which names a session and a
+// service and no person (serviceOnlyToken).
+var callerServiceOnly = callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+	answer := serviceOnlyToken(w.key.jkt)
+	answer.Session, answer.ExpiresAt = callerMachineSession, time.Now().Add(pastTheRun).Unix()
+	return w.says(answer)
+})
 
 // callerCookie presents login's sign-in cookie.
 func callerCookie(login string) func(*testing.T, *callerWorld, callerSend, callerTarget) *http.Request {
