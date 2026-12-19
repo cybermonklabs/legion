@@ -48,7 +48,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -220,7 +219,7 @@ type AppContextOptions struct {
 	Lifetime context.Context
 	// BacklinkCounts is the process's definition of the issue's backlink count kept in the
 	// background, which cmd/dispatch builds and registers. See api.DepsInput.
-	BacklinkCounts *refs.BacklinkIdentity
+	BacklinkCounts *api.BacklinkIdentity
 	// BacklinkSweepLeases is the lease pool of that count's daily sweep, which cmd/dispatch
 	// reserves for refs.RunBacklinkSweep. See api.DepsInput.
 	BacklinkSweepLeases duty.Leases

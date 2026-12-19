@@ -96,6 +96,11 @@ type AgentPublisher interface {
 // builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
 type CIRecords = delivery.CIRecords
 
+// BacklinkIdentity is refs.BacklinkIdentity, the backlink count definition that
+// Deps.BacklinkCounts and DepsInput.BacklinkCounts hold, named in this package for package
+// routes, which builds DepsInput: routes names the type here, and imports no refs.
+type BacklinkIdentity = refs.BacklinkIdentity
+
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
