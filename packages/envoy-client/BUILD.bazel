@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
@@ -331,6 +331,22 @@ filegroup(
         "scripts/build-dispatch-cli.sh",
     ],
     visibility = ["//visibility:public"],
+)
+
+# The `dispatch` command's bundle, dispatch.js, as build-dispatch-cli.sh writes it, built once by a
+# cached action on the pinned Bun and the workspace's install (bun_output): the command of this
+# tree's own build in the two-build tests (//packages/envoy/cmd/dispatch:dispatch_current_build).
+bun_output(
+    name = "dispatch_cli_bundle",
+    srcs = [
+        ":dispatch_cli",
+        ":srcs",
+    ],
+    command = [
+        "bash",
+        "packages/envoy-client/scripts/build-dispatch-cli.sh",
+    ],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in

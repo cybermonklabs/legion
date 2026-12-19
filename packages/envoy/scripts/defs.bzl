@@ -1,29 +1,37 @@
-"""dispatch_build_test: one two-build scenario of Dispatch's server tests as a test of its own.
+"""The two-build scenarios of Dispatch's server tests, each a test of its own.
 
 A scenario runs some tests of one Go package, compiled with a build tag (twobuild, basebuild),
-against earlier builds of Dispatch that it prepares itself: the previous release, a build
-dispatch-build-pins.txt pins by its commit, or this tree's own build
-(packages/envoy/scripts/dispatch-build-prepare.sh).
-Four scenarios ran on one go_test under four flag sets in CI's dispatch-two-builds job, which one
-target cannot carry; each is a target of this macro, and several share one inner test.
-
-The public test runs packages/envoy/scripts/dispatch-build-test.sh, which prepares each build into
-a directory of the test's own under $TEST_TMPDIR (copying a verified entry of DISPATCH_BUILD_CACHE
-where the leg restored one), then runs the inner test binary through //bazel/go:wrapper.sh, the
-runner of every tagged or checked Go wrapper: over the tag's tests (wrapper.sh --tagged), or over
-one named test, which require-one-go-test-pass.sh then requires to have passed alone
-(wrapper.sh --check). The inner is the go_test of the package compiled with the tag, which
-go_tagged_inner (//bazel/go:defs.bzl) writes, tagged ci-inner and manual, so only a public test
-runs it. With a deadline the whole run, the builds' preparation included, runs under
-//bazel/sh:deadline.sh (deadline_test), and the test is tagged deadline:<seconds>.
-
-Everything of the target is on the public test: its tags (no-sandbox, since the builds read the
-checkout's git history, and the class tag), its env, env_inherit, data, size, timeout and
+against earlier builds of Dispatch: the previous release, a build dispatch-build-pins.txt pins by
+its commit, or this tree's own build. Four scenarios ran on one go_test under four flag sets in
+CI's dispatch-two-builds job, which one target cannot carry; each is a target of one of these
+macros, and several share one inner test. The inner is the go_test of the package compiled with
+the tag, which go_tagged_inner (//bazel/go:defs.bzl) writes, tagged ci-inner and manual, so only a
+public test runs it. The public test runs it through //bazel/go:wrapper.sh, the runner of every
+tagged or checked Go wrapper: over the tag's tests (wrapper.sh --tagged), or over one named test,
+which require-one-go-test-pass.sh then requires to have passed alone (wrapper.sh --check). With a
+deadline the whole run runs under //bazel/sh:deadline.sh, and the test is tagged deadline:<seconds>.
+Everything of the target is on the public test: its tags, env, env_inherit, data, size, timeout and
 deadline. No test depends on another having run, and no two write one directory, so the scenarios
 run in any order and at once.
+
+dispatch_declared_build_test: a scenario whose builds are all Bazel outputs: the earlier builds of
+packages/envoy/scripts/builds.bzl (@dispatch_earlier_builds, dispatch_build of a resolved or pinned
+commit) and this tree's own build (dispatch_tree_build), each named to the tests by a variable of
+its env, and the binaries cmdtest is handed (ENVOY_TEST_BINARIES). It starts its own Postgres
+(services) and runs the declared bun, go and source tree (bazel/tools/defs.bzl), in the sandbox,
+reaching no network, so its result is cached like any other test's: it runs again only when a
+file it reads changes, the commit of an earlier build among them.
+
+dispatch_build_test: a scenario that prepares its earlier builds itself, in the test
+(packages/envoy/scripts/dispatch-build-prepare.sh): packages/envoy/scripts/dispatch-build-test.sh
+prepares each build into a directory of the test's own under $TEST_TMPDIR (copying a verified entry
+of DISPATCH_BUILD_CACHE where the leg restored one), then runs wrapper.sh. Its builds read the
+checkout's git history and the network, so it is tagged no-sandbox and external, and runs on every
+run that reaches it.
 """
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 
 _BUILDS = ["previous", "first-rollout", "base", "retry-rollback", "rank-first", "same"]
 
@@ -120,6 +128,55 @@ def dispatch_build_test(
         env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1"),
         env_inherit = job_url_inherit(inherited, test_tags(tags)),
         tags = test_tags(tags),
+        **kwargs
+    )
+
+# The tools a declared-build scenario runs: bun for each build's dispatch.js, and the declared go in
+# the tree of its declared files for the one build of this tree no declared binary stands for, the
+# next release a migration row builds with -overlay (cmdtest's declaredGo).
+_DECLARED_TOOLS = ["bun", "go", "source_tree"]
+
+def dispatch_declared_build_test(name, inner, builds, tag, binaries, deadline, data = [], tags = [], **kwargs):
+    """A two-build scenario whose builds are Bazel outputs.
+
+    Args:
+      name: the scenario's public test.
+      inner: the go_test the scenario runs, a go_tagged_inner of this package compiled with the
+        tag; several scenarios may share one.
+      builds: each variable the tests read a build's directory from, mapped to the label of that
+        build (a dispatch_build or dispatch_tree_build).
+      tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
+        //tools/bazelci/cmd/tagged-tests prints at test time.
+      binaries: ENVOY_TEST_BINARIES, the binaries cmdtest hands the tests for each command and flags
+        (internal/cmdtest), each binary's label named by $(rlocationpath) and held in data.
+      deadline: seconds the whole test, Postgres's start included, may take.
+      data: files the tests read beyond the inner test's own data, the binaries among them.
+      tags: the target's tags; none takes it out of the sandbox or onto the network.
+      **kwargs: passed to with_tools_test (timeout, size among them).
+    """
+    for exit in ["external", "local", "no-sandbox", "requires-network"]:
+        if exit in tags:
+            fail("%s: a declared-build scenario reads only its inputs, so it takes no %s tag" % (name, exit))
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode(binaries),
+        "GO_TEST_RUN_FROM_BAZEL": "1",
+    }
+    files = []
+    for variable in sorted(builds.keys()):
+        env[variable] = "$(rlocationpath %s)" % builds[variable]
+    for label in data + builds.values() + [_TAGGED_TESTS, inner, "//:bazel_pins"] + _inner_data(inner):
+        if label not in files:
+            files.append(label)
+    with_tools_test(
+        name = name,
+        test = _WRAPPER,
+        tools = _DECLARED_TOOLS,
+        args = ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name(), "$(rootpath %s)" % inner],
+        data = files,
+        env = env,
+        deadline = deadline,
+        services = ["postgres"],
+        tags = tags,
         **kwargs
     )
 

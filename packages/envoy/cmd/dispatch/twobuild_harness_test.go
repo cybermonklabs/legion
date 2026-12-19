@@ -24,16 +24,20 @@
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
 // than firstRolloutRelease; the rows of twobuild_ranks_across_projects_test.go run the rank-first
 // build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease. The current
-// side is this tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier
-// build is this checkout's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its
-// corpus read from the working tree.
+// side is this tree. Where DISPATCH_CURRENT_BUILD names this tree's own build, laid out as an
+// earlier build is (the Bazel targets name //packages/envoy/cmd/dispatch:dispatch_current_build),
+// its server and CLI are that build's and its commit is that build's COMMIT (thisTreeCommit).
+// Without it, as in a local go test, its server comes from cmdtest.BuildStamped, or from
+// cmdtest.Build where the earlier build is this checkout's commit (newTwoBuildsOf), its CLI is
+// bundled by build-dispatch-cli.sh, and its commit is the checkout's. Its corpus is read from the
+// working tree.
 //
 // The suite has its own build tag, twobuild, and its own CI targets,
 // dispatch_twobuild_previous_test and dispatch_twobuild_same_test (BUILD.bazel), for the reason
 // the multiprocess suite has its own: a row waits for durable hand-overs and settings polls, tens
-// of seconds each. Each target prepares its earlier builds itself
-// (packages/envoy/scripts/dispatch-build-prepare.sh), from a verified cache entry of the commit
-// where the leg restored one, and runs this suite against them. This file carries no tag: the
+// of seconds each. Each target names its earlier builds and this tree's own build, all Bazel
+// outputs (packages/envoy/scripts/builds.bzl), and runs this suite against them. This file
+// carries no tag: the
 // task progress rollout rows (twobuild_task_progress_test.go, under the tag taskprogressroll)
 // start their two builds with the same harness, so every build of the package's tests compiles
 // it, the untagged one with no caller,
@@ -102,6 +106,32 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 // the build from, holds the same commit.
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
+// currentBuildVariable names this tree's own build, a directory laid out as build-dispatch-build.sh
+// lays out a commit's build. The two-build targets name //packages/envoy/cmd/dispatch:dispatch_current_build,
+// whose server and COMMIT carry a commit no release carries (_CURRENT_BUILD_COMMIT of BUILD.bazel):
+// the checkout's commit changes on every run, and a target's key holds the bytes it reads.
+const currentBuildVariable = "DISPATCH_CURRENT_BUILD"
+
+// openCurrentBuild reads the build DISPATCH_CURRENT_BUILD names (openBuild), and reports false
+// where it is unset, as in a local go test that builds this tree from the checkout.
+func openCurrentBuild(t *testing.T) (previousBuild, bool) {
+	t.Helper()
+	if _, set := os.LookupEnv(currentBuildVariable); !set {
+		return previousBuild{}, false
+	}
+	return openBuild(t, currentBuildVariable, "--commit HEAD"), true
+}
+
+// thisTreeCommit is the commit this tree's side of a pair carries: the COMMIT of this tree's own
+// build where DISPATCH_CURRENT_BUILD names one, else the checkout's (defectsCheckoutCommit).
+func thisTreeCommit(t *testing.T) string {
+	t.Helper()
+	if build, declared := openCurrentBuild(t); declared {
+		return build.commit
+	}
+	return defectsCheckoutCommit(t)
+}
+
 // previousBuildParts is every part of a previous build's directory a row reads, as
 // build-dispatch-build.sh lays it out.
 var previousBuildParts = []struct {
@@ -160,7 +190,8 @@ func openPinnedBuild(t *testing.T, variable, release, what, pin string) previous
 
 // openBuild reads the build the variable names. It skips the test when the variable is unset,
 // naming the build-dispatch-build.sh arguments that build it, and fails it when the directory the
-// variable names lacks any part a row reads.
+// variable names lacks any part a row reads. Under Bazel (TEST_SRCDIR set) a relative directory is
+// a path in the runfiles tree, the form a target's $(rlocationpath) gives.
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
 	dir, set := os.LookupEnv(variable)
@@ -170,6 +201,9 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	}
 	if dir == "" {
 		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
+	}
+	if root := os.Getenv("TEST_SRCDIR"); root != "" && !filepath.IsAbs(dir) {
+		dir = filepath.Join(root, dir)
 	}
 	var missing []string
 	for _, part := range previousBuildParts {
@@ -232,20 +266,24 @@ func newRankFirstBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries the
-// checkout's commit unless build is that commit, as in dispatch_twobuild_same_test: stamped, both
-// servers would register one commit, each would count the other as its own build (docs'
-// tick.AnotherBuild compares those commits), and the pair would run none of the paths only a roll
-// reaches. There it is the unstamped same-source control, whose empty commit keeps the two servers
-// two builds; its binary keeps its current-build receipt, and its records name the control.
+// test unless build booted on it first (requireEarlierBuildFirst). This tree's server carries this
+// tree's commit (thisTreeCommit) unless build is that commit, as in dispatch_twobuild_same_test,
+// whose earlier build is this tree's own: stamped, both servers would register one commit, each
+// would count the other as its own build (docs' tick.AnotherBuild compares those commits), and the
+// pair would run none of the paths only a roll reaches. There it is the unstamped same-source
+// control, whose empty commit keeps the two servers two builds; its binary keeps its current-build
+// receipt where this test process built it (keepTwoBuildCurrentBuild), and its records name the
+// control.
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	var current twoBuildExecutable
-	if build.commit != defectsCheckoutCommit(t) {
+	if build.commit != thisTreeCommit(t) {
 		current = currentTwoBuildExecutable(t)
 	} else {
 		current = unstampedTwoBuildExecutable(t, "same-source-pair")
-		keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
+		if !declaredTestBinaries() {
+			keepTwoBuildCurrentBuild(t, "envoy-dispatch", current.path, "cmdtest.Build", current.input.Directory, current.input.CheckoutCommit)
+		}
 	}
 	b := &twoBuilds{dispatchPair: newPairOn(t, laneDatabaseAfter(t, build)), build: build,
 		executable: current}

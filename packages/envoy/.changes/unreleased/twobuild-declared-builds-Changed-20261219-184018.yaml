@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  dispatch_twobuild_previous_test and dispatch_twobuild_same_test no longer build Dispatch inside
+  the test. The earlier builds are cached Bazel build actions of the commit
+  dispatch-build-prepare.sh resolves (@dispatch_earlier_builds), and this tree's side is
+  dispatch_current_build, laid out from this tree's Bazel outputs and stamped with a fixed commit.
+  Each target starts its own Postgres and runs in the sandbox, so the cache serves its result until
+  a file it reads, or the commit of an earlier build, changes.
+time: 2026-12-19T18:40:18Z
+custom:
+  Issue: INFRA-8754

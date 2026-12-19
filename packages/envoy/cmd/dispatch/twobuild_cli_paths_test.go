@@ -15,6 +15,11 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
+// TestTheCurrentCLIBundleSurvivesItsFirstRow holds that every row reuses one bundle of this tree's
+// `dispatch` command, unchanged after an earlier row's cleanup, and that Bun loads it from a fresh
+// home. Where DISPATCH_CURRENT_BUILD names this tree's own build (the declared-build Bazel targets),
+// that bundle is the build's dispatch.js, an input of the test; elsewhere it is the bundle this
+// process makes once with build-dispatch-cli.sh (twoBuilds.currentCLI).
 func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
 	// Not parallel: the first row must end before the shared bundle is used again.
 	executable, err := os.Executable()
@@ -26,7 +31,7 @@ func TestTheCurrentCLIBundleSurvivesItsFirstRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	builds := &twoBuilds{executable: twoBuildExecutable{path: serverExecutable, input: twoBuildInput{
-		Directory: testcheckout.Dir(t), CheckoutCommit: defectsCheckoutCommit(t),
+		Directory: testcheckout.Dir(t), CheckoutCommit: thisTreeCommit(t),
 	}}}
 	var first cliBuild
 	var identity os.FileInfo

@@ -49,8 +49,15 @@ var twoBuildCLI struct {
 	err  error
 }
 
+// currentCLI is this tree's `dispatch` command: the bundle of this tree's own build where
+// DISPATCH_CURRENT_BUILD names one, an input of the test as an earlier build's bundle is, else a
+// bundle build-dispatch-cli.sh makes from the checkout once per test process, with its receipt.
 func (b *twoBuilds) currentCLI(t *testing.T) cliBuild {
 	t.Helper()
+	if build, declared := openCurrentBuild(t); declared {
+		input := build.executable().input
+		return cliBuild{name: "current build's CLI", argv: []string{"bun", build.path("dispatch.js")}, input: input}
+	}
 	checkout := b.executable.input.Directory
 	twoBuildCLI.Do(func() {
 		// testtmp can end the row; a completed Once must still leave later rows an error.

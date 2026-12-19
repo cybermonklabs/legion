@@ -23,9 +23,12 @@ import (
 
 // Inputs identify the consumer's original build-directory input, not an inferred role. An earlier
 // build's COMMIT checks that directory against the measured stamp, and that build's own spawn and
-// receipt are its build link. This checkout's server and CLI are built inside this test spawn, so
-// their link is the current-build receipt the same spawn writes as it builds each one
-// (twoBuildCurrentBuild), which twobuild-receipts (tools/bazelci/cmd) holds to the run's commit.
+// receipt are its build link. Where DISPATCH_CURRENT_BUILD and ENVOY_TEST_BINARIES are set (the
+// declared-build Bazel targets), this tree's server and CLI are the test's inputs as well, so each
+// file's digest is in the test action's key, and a result the cache serves is the result of the
+// same bytes. Elsewhere (a local go test, a dispatch_build_test target) this checkout's server and
+// CLI are built inside this test spawn, so their link is the current-build receipt the same spawn
+// writes as it builds each one (twoBuildCurrentBuild).
 // Neither link shows which sources the compiler read. Controls describe their different inputs
 // rather than claiming an ordinary build.
 type twoBuildInput struct {
@@ -48,8 +51,14 @@ func (b previousBuild) executable() twoBuildExecutable {
 	}}
 }
 
+// currentTwoBuildExecutable is this tree's server, stamped with this tree's commit: the server of
+// this tree's own build where DISPATCH_CURRENT_BUILD names one, else a build of the checkout that
+// this test process makes and keeps a receipt of.
 func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 	t.Helper()
+	if build, declared := openCurrentBuild(t); declared {
+		return build.executable()
+	}
 	commit := defectsCheckoutCommit(t)
 	dir := testcheckout.Dir(t)
 	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
@@ -58,11 +67,28 @@ func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 		input: twoBuildInput{Directory: dir, CheckoutCommit: commit}}
 }
 
+// unstampedTwoBuildExecutable is this tree's unstamped server, the control named control: the
+// binary Bazel built where cmdtest is handed declared binaries, else cmdtest's build of the
+// checkout.
 func unstampedTwoBuildExecutable(t *testing.T, control string) twoBuildExecutable {
 	t.Helper()
-	return twoBuildExecutable{path: cmdtest.Build(t, "envoy-dispatch"), input: twoBuildInput{
+	path := cmdtest.Build(t, "envoy-dispatch")
+	if declaredTestBinaries() {
+		return twoBuildExecutable{path: path, input: twoBuildInput{
+			Variable: "ENVOY_TEST_BINARIES", Directory: filepath.Dir(path), CheckoutCommit: thisTreeCommit(t), Control: control,
+		}}
+	}
+	return twoBuildExecutable{path: path, input: twoBuildInput{
 		Directory: testcheckout.Dir(t), CheckoutCommit: defectsCheckoutCommit(t), Control: control,
 	}}
+}
+
+// declaredTestBinaries reports whether cmdtest hands this test the binaries Bazel built
+// (ENVOY_TEST_BINARIES), which this test process then builds no receipt of, rather than building
+// them from the checkout.
+func declaredTestBinaries() bool {
+	_, declared := os.LookupEnv("ENVOY_TEST_BINARIES")
+	return declared
 }
 
 // A retained descriptor prevents inode reuse from turning replacement at the same path into a
@@ -297,10 +323,12 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 // (build-dispatch-cli.sh). The spawn writes it as it builds the component, beside the consumption
 // records. A reader joins each ordinary current record to the receipt of the same run_id,
 // component, path and sha256, and twobuild-receipts (tools/bazelci/cmd) holds commit to the commit
-// the run tested, which no test's environment holds, since the environment is in the action key.
-// Commit and the tree status are what the checkout showed, not a requirement: a changed checkout
-// still builds and runs, its receipt records a non-empty status, and the reader refuses that
-// receipt, as it refuses a receipt that names no commit or another commit.
+// the run tested. Commit and the tree status are what the checkout showed, not a requirement: a
+// changed checkout still builds and runs, its receipt records a non-empty status, and the reader
+// refuses that receipt, as it refuses a receipt that names no commit or another commit. A Bazel
+// declared-build target's spawn builds none of these: each is an input of its action
+// (DISPATCH_CURRENT_BUILD, ENVOY_TEST_BINARIES), whose digest is in the action's key, so it writes
+// no receipt.
 type twoBuildCurrentBuild struct {
 	Schema           int    `json:"schema"`
 	Kind             string `json:"kind"`

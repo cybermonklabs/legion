@@ -30,6 +30,8 @@ description: >-
   named compiler support files, the files python3 loads for PyYAML and libpq, and the host's
   PostgreSQL under /usr/lib/postgresql and /usr/share/postgresql with the locale data under
   /usr/lib/locale that its initdb lists;
+  LEGION_DISPATCH_BUILD_TOOLS is the same runner identity computed with the fixed
+  /usr/bin:/bin PATH of the Dispatch release-build action, which keys it;
   LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
   the identities of no services. The service step of .github/scripts/ci-leg.sh records a container
   job's own container (its image and options) in a frozen runtime rc file for its ordinary and
@@ -371,6 +373,20 @@ runs:
         fi
         ran=$(date +%s%N)
         "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
+        # The release-build action uses a fixed PATH, not this job's PATH. Hash exactly that
+        # environment with the same runner identity writer; otherwise a different executable
+        # earlier on the job's PATH could hide a change to the one the build actually runs.
+        dispatch_inputs=$(env -i PATH=/usr/bin:/bin "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner)
+        dispatch_identity=${dispatch_inputs%%$'\n'*}
+        dispatch_identity=${dispatch_identity#LEGION_RUNNER_TOOLS=}
+        if [[ ! "$dispatch_identity" =~ ^v1:sha256:[0-9a-f]{64}$ ]]; then
+          echo "::error::setup-bazel: no valid Dispatch build runner identity" >&2
+          exit 1
+        fi
+        # A bare --action_env=NAME resolves at execution time, after Starlark analysis; the action
+        # cannot choose no-cache from it. Put the value in the job's home rc so analysis sees it.
+        printf 'build --action_env=LEGION_DISPATCH_BUILD_TOOLS=%s\n' "$dispatch_identity" >> "$HOME/.bazelrc"
+        printf 'LEGION_DISPATCH_BUILD_TOOLS=%s\n' "$dispatch_identity" >> "$GITHUB_ENV"
         echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache

@@ -188,15 +188,20 @@ func prebuiltEntries(raw string) ([]prebuiltEntry, error) {
 // for the name, or no binary for its flags, is a failure, not permission to build from the host
 // checkout. The entry stands for the command whatever its Dir and Target, which only say where the
 // host go finds the package: the test target's BUILD file names the go_binary instead. An
-// environment or an overlay changes how the package is built, which no declared binary records, so
-// either is refused.
+// environment or an overlay changes how the package is built, which no declared binary records
+// (undeclarable): such a build is refused, unless the target runs the declared go in the tree of
+// its declared files (declaredGo), where it is built as without a manifest, reading no host
+// checkout.
 func prebuiltCommand(c Command) (string, bool, error) {
 	raw, configured := os.LookupEnv("ENVOY_TEST_BINARIES")
 	if !configured {
 		return "", false, nil
 	}
-	if c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {
-		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit environment or overlay", c.Name)
+	if undeclarable(c) {
+		if declaredGo() {
+			return "", false, nil
+		}
+		return "", true, fmt.Errorf("declared binary for %q cannot use an explicit environment or overlay, and the target declares no go and source tree to build it with", c.Name)
 	}
 	entries, err := prebuiltEntries(raw)
 	if err != nil {
@@ -230,6 +235,20 @@ func prebuiltCommand(c Command) (string, bool, error) {
 		return "", true, fmt.Errorf("ENVOY_TEST_BINARIES requires TEST_SRCDIR")
 	}
 	return filepath.Join(root, filepath.FromSlash(path)), true, nil
+}
+
+// undeclarable reports whether c is a build no declared binary can stand for: one with an explicit
+// environment, or an overlay (ENVOY_TEST_GO_OVERLAY, or an -overlay flag among its flags).
+func undeclarable(c Command) bool {
+	return c.Env != nil || os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" ||
+		slices.ContainsFunc(c.Flags, func(flag string) bool { return flag == "-overlay" || strings.HasPrefix(flag, "-overlay=") })
+}
+
+// declaredGo reports whether the test runs the declared go in the tree of its declared files: the
+// go and source_tree tools of bazel/tools/defs.bzl, which set LEGION_GO_PROXY, go's only module
+// source, and LEGION_TEST_CHECKOUT, the tree testcheckout.Find names.
+func declaredGo() bool {
+	return os.Getenv("LEGION_GO_PROXY") != "" && os.Getenv("LEGION_TEST_CHECKOUT") != ""
 }
 
 // BuildCommand returns a declared binary when configured; otherwise it builds c once per

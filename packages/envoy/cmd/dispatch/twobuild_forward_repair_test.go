@@ -349,9 +349,9 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		previous := openPreviousBuild(t)
 		served = forwardRepairBuild{executable: previous.executable(), web: previous.path("web")}
 	}
-	headCommit := defectsCheckoutCommit(t)
+	headCommit := thisTreeCommit(t)
 	if expected, set := os.LookupEnv("DISPATCH_HARNESS_COMMIT"); set && expected != headCommit {
-		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this checkout's commit %s", expected, headCommit)
+		t.Fatalf("DISPATCH_HARNESS_COMMIT = %q, want this tree's commit %s", expected, headCommit)
 	}
 	failed, failedSet := openForwardRepairBuild(t, "DISPATCH_FAILED_BUILD", "envoy-dispatch")
 	repair, repairSet := openForwardRepairBuild(t, "DISPATCH_REPAIR_BUILD", "envoy-dispatch")

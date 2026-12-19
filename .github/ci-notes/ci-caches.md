@@ -715,6 +715,9 @@ legion-envoy-v* release in main's history, and the `FIRST_ROLLOUT_COMMIT`, `BASE
 The legs restore those entries; a target with no matching entry builds the requested commit and
 saves nothing. ci-caches.yaml's dispatch-builds job fills the entries in main's scope, which every
 pull request and merge group reads.
+`//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test` reads none of these entries: its
+earlier builds are build actions of `@dispatch_earlier_builds` (`packages/envoy/scripts/builds.bzl`),
+which the remote cache keeps, and so is this tree's own build that `dispatch_twobuild_same_test` reads.
 
 The deleted dispatch-two-builds job saved them in its run's own ref before the fill took over.
 A merge group's entry reached no later run and a pull request's only that pull request: on
@@ -864,6 +867,13 @@ Runtime inputs come from the declared producers, not a hash of the caller workfl
 `runtime-inputs runner` records actual host executable and resolved-library bytes, including the
 host formatter, Git helpers/templates, GCC support files, the files python3 loads for PyYAML and
 libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
+The Dispatch release-build action uses the host tools on its fixed `/usr/bin:/bin` PATH, which can
+select different executables from the job's PATH. In a job that uses the remote cache, setup-bazel
+also runs the same `runtime-inputs runner` with an empty environment except that fixed PATH and
+writes `build --action_env=LEGION_DISPATCH_BUILD_TOOLS=<identity>` into the job's home Bazel rc.
+The action holds that value in its environment and key. When the identity is unset, the action runs
+with `no-cache` instead of reusing a build whose host tools it cannot identify; this includes
+local builds and CI without a remote cache.
 The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the
 job's own container alone (test-browser's image and options; a host leg passes none), which every
 test of a container job runs in.

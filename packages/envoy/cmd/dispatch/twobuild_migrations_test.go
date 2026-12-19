@@ -81,7 +81,9 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
 	command.Flags = append(command.Flags, "-overlay", overlayFile)
 	current.path = cmdtest.BuildCommand(t, command)
-	current.input.Control = "migration-overlay"
+	// The overlay build is made here, from the checkout (testcheckout.Dir), whatever this tree's
+	// server was: its record names that directory and the stamp it carries.
+	current.input = twoBuildInput{Directory: testcheckout.Dir(t), CheckoutCommit: current.stamp, Control: "migration-overlay"}
 	return current, files
 }
 

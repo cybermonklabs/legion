@@ -1,8 +1,11 @@
-# The earlier Dispatch builds the two-build tests pin by commit, one NAME=value a line. Two readers
-# take them from here, so both name the same build:
-# - packages/envoy/scripts/dispatch-build-prepare.sh, which the two-build targets run
-#   (//packages/envoy/cmd/dispatch:dispatch_twobuild_*_test, :dispatch_basebuild_test, the
-#   cross-build pair of //packages/dispatch and the two builders of this package);
+# The earlier Dispatch builds the two-build tests pin by commit, one NAME=value a line. Three readers
+# take them from here, so all name the same build:
+# - packages/envoy/scripts/dispatch-build-prepare.sh, which the external two-build targets run
+#   (//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test, :dispatch_basebuild_test,
+#   the cross-build pair of //packages/dispatch and the two builders of this package);
+# - the repository @dispatch_earlier_builds (packages/envoy/scripts/builds.bzl), whose builds
+#   //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test reads, through
+#   `dispatch-build-prepare.sh resolve`;
 # - the steps with id `builds` of .github/workflows/ci.yaml and of .github/workflows/ci-caches.yaml's
 #   dispatch-builds job, which run `dispatch-build-prepare.sh resolve` to key each build's cache entry.
 #

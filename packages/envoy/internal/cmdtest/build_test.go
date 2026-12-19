@@ -37,6 +37,8 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 	t.Setenv("TEST_SRCDIR", root)
 	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"envoy-listener","binaries":[{"flags":[],"path":"_main/default"},{"flags":["-ldflags","-X main.flag=1"],"path":"_main/variant"}]}`)
 	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+	t.Setenv("LEGION_GO_PROXY", "")
+	t.Setenv("LEGION_TEST_CHECKOUT", "")
 
 	for _, row := range []struct {
 		command Command
@@ -57,6 +59,8 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 		{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=2"}},
 		{Name: "another-command"},
 		{Name: "envoy-listener", Env: []string{"X=1"}},
+		{Name: "envoy-listener", Flags: []string{"-overlay", "changed.json"}},
+		{Name: "envoy-listener", Flags: []string{"-overlay=changed.json"}},
 	} {
 		if _, configured, err := prebuiltCommand(command); !configured || err == nil {
 			t.Errorf("prebuiltCommand(%+v): configured %t, error %v; want refusal", command, configured, err)
@@ -67,6 +71,28 @@ func TestPrebuiltCommandSelection(t *testing.T) {
 		t.Errorf("prebuiltCommand with an overlay: configured %t, error %v; want refusal", configured, err)
 	}
 	t.Setenv("ENVOY_TEST_GO_OVERLAY", "")
+	// With the declared go and the tree of the declared files, a build no declared binary stands
+	// for is cmdtest's own build; a name or flags the manifest lacks are still refused.
+	t.Setenv("LEGION_GO_PROXY", "/proxy")
+	t.Setenv("LEGION_TEST_CHECKOUT", "/tree")
+	for _, command := range []Command{
+		{Name: "envoy-listener-next", Flags: []string{"-ldflags", "-X main.flag=1", "-overlay", "changed.json"}},
+		{Name: "envoy-listener", Env: []string{"X=1"}},
+	} {
+		if got, configured, err := prebuiltCommand(command); configured || err != nil || got != "" {
+			t.Errorf("prebuiltCommand(%+v) with the declared go = %q, %t, %v; want a build of its own", command, got, configured, err)
+		}
+	}
+	for _, command := range []Command{
+		{Name: "envoy-listener", Flags: []string{"-ldflags", "-X main.flag=2"}},
+		{Name: "another-command"},
+	} {
+		if _, configured, err := prebuiltCommand(command); !configured || err == nil {
+			t.Errorf("prebuiltCommand(%+v) with the declared go: configured %t, error %v; want refusal", command, configured, err)
+		}
+	}
+	t.Setenv("LEGION_GO_PROXY", "")
+	t.Setenv("LEGION_TEST_CHECKOUT", "")
 	t.Setenv("ENVOY_TEST_BINARIES", `{"command":"envoy-listener","binaries":[{"flags":[],"path":"../outside"}]}`)
 	if _, configured, err := prebuiltCommand(Command{Name: "envoy-listener"}); !configured || err == nil {
 		t.Errorf("prebuiltCommand with an outside path: configured %t, error %v; want refusal", configured, err)

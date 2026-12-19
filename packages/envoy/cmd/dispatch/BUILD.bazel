@@ -2,7 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")  # keep
-load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test")  # keep
+load("//packages/envoy/scripts:builds.bzl", "dispatch_tree_build")  # keep
+load("//packages/envoy/scripts:defs.bzl", "dispatch_build_test", "dispatch_declared_build_test")  # keep
 
 # The rows whose bound is on time, and the HNSW freeze rows, which need the PostgreSQL server's
 # transaction-ID counter and snapshot horizon to themselves: dispatch_alone_test runs them with
@@ -99,11 +100,11 @@ _TEST_BINARIES = [
     for binary, stamp in _STAMPED.items()
 ]
 
-# What the two-build scenarios read beyond their inner test's data, which is dispatch_test's: the
-# sources of the commands they build with the host go in the checkout (envoy-dispatch, and the
-# broker twobuild_forward_repair_test.go builds) and the module files that go reads, and the
-# dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with the packages it
-# imports.
+# What the dispatch_build_test scenarios read beyond their inner test's data, which is
+# dispatch_test's: the sources of the commands they build with the host go in the checkout
+# (envoy-dispatch, and the broker twobuild_forward_repair_test.go builds) and the module files that
+# go reads, and the dispatch command twobuild_cli_test.go bundles with build-dispatch-cli.sh with
+# the packages it imports.
 # keep
 _TWO_BUILD_DATA = [
     ":commands_go_srcs",
@@ -111,6 +112,53 @@ _TWO_BUILD_DATA = [
     "//packages/cipher-client:tree",
     "//packages/envoy-client:dispatch_cli",
     "//packages/envoy-client:tree",
+]
+
+# The commit this tree's own build carries in the declared-build scenarios
+# (dispatch_current_build): its server's stamp and its COMMIT, so the scenarios' earlier side and
+# this tree's side register it as _STAMPED's binaries register theirs. A constant, not the
+# checkout's commit: that changes on every run, and the stamp is in the build's bytes and so in each
+# scenario's key. No release carries it, so beside a release the two sides register two builds, as
+# a roll has them; beside this tree's own build (dispatch_twobuild_same_test) this tree's side is
+# the unstamped same-source control (twobuild_harness_test.go, newTwoBuildsOf).
+# keep
+_CURRENT_BUILD_COMMIT = "7ee57ee57ee57ee57ee57ee57ee57ee57ee57ee5"
+
+# ENVOY_TEST_BINARIES of the declared-build scenarios: _TEST_BINARIES, the server stamped with
+# rankCutoverStamp (twobuild_delivery_rank_cutover_test.go) and the broker the forward repair runs
+# (twobuild_forward_repair_test.go, forwardRepairBrokerBinary). The next release a migration row
+# builds with -overlay (twobuild_migrations_test.go) is the one build no declared binary stands for:
+# the declared go builds it in the tree of the scenario's declared files (cmdtest's declaredGo).
+# keep
+_TWO_BUILD_BINARIES = _TEST_BINARIES + [
+    {
+        "binaries": [{
+            "flags": [
+                "-ldflags",
+                "-X main.buildCommit=6648664866486648664866486648664866486648",
+            ],
+            "path": "$(rlocationpath :dispatch_test_rank_cutover)",
+        }],
+        "command": "envoy-dispatch-rank-cutover",
+    },
+    {
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath //packages/envoy/cmd/cipherd)",
+        }],
+        "command": "envoy-broker",
+    },
+]
+
+# What the declared-build scenarios read beyond their inner test's data, which is dispatch_test's
+# and holds _TEST_BINARIES' binaries: the two other binaries of _TWO_BUILD_BINARIES, and the sources
+# and module files the declared go reads to build the migration row's next release.
+# keep
+_DECLARED_TWO_BUILD_DATA = [
+    ":commands_go_srcs",
+    ":dispatch_test_rank_cutover",
+    "//:go_work",
+    "//packages/envoy/cmd/cipherd",
 ]
 
 go_library(
@@ -291,6 +339,46 @@ go_binary(
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
+)
+
+# The server of this tree's own build in the declared-build scenarios (dispatch_current_build).
+# keep
+go_binary(
+    name = "dispatch_current_server",
+    embed = [":dispatch_lib"],
+    race = "off",
+    x_defs = {"main.buildCommit": _CURRENT_BUILD_COMMIT},
+)
+
+# The server stamped with rankCutoverStamp (twobuild_delivery_rank_cutover_test.go), which the
+# declared-build scenarios hand cmdtest (_TWO_BUILD_BINARIES).
+# keep
+go_binary(
+    name = "dispatch_test_rank_cutover",
+    embed = [":dispatch_lib"],
+    race = "off",
+    x_defs = {"main.buildCommit": "6648664866486648664866486648664866486648"},
+)
+
+# This tree's own build, laid out as build-dispatch-build.sh lays out a commit's
+# (packages/envoy/scripts/builds.bzl, dispatch_tree_build): the server stamped with
+# _CURRENT_BUILD_COMMIT, the web app the browser targets serve, the `dispatch` command's bundle,
+# and the corpus and fixtures. The earlier build of dispatch_twobuild_same_test, and this tree's
+# side of both declared-build scenarios (DISPATCH_CURRENT_BUILD): its server beside a release, and
+# its CLI beside either build.
+# keep
+dispatch_tree_build(
+    name = "dispatch_current_build",
+    testonly = True,
+    cli = "//packages/envoy-client:dispatch_cli_bundle",
+    commit = _CURRENT_BUILD_COMMIT,
+    dispatch_files = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/text:files_testdata_all",
+    ],
+    server = ":dispatch_current_server",
+    web = "//packages/dispatch:web_dist",
 )
 
 go_test(
@@ -597,22 +685,27 @@ harness_test(
     data = ["//packages/envoy/scripts:dispatch-build-test.sh"],
 )
 
-# The two-build scenarios: dispatch_test's tests of one build tag, each against the earlier builds
-# it prepares itself (dispatch_build_test, packages/envoy/scripts/defs.bzl). The three twobuild
-# scenarios share one inner test, the basebuild one has its own; both inners are ci-inner and
-# manual, so only these public tests run them. Each inherits the job's Postgres at
-# DISPATCH_TEST_DATABASE_URL and builds with the host go in the checkout (testcheckout), so each
-# reads _TWO_BUILD_DATA beyond its inner's data. A twobuild scenario's current-build receipts
-# (twobuild_consumption_test.go) record the commit the checkout stood on when it built
-# envoy-dispatch and dispatch.js, and a reader holds each receipt to the commit the run tested
-# (//tools/bazelci/cmd/twobuild-receipts). That commit is in no test's environment: it changes on
-# every run, and the environment is in the action key. A cache hit's receipts name the older
-# commit of the run that made them, so before these targets lose external, any check that binds a
-# receipt to a commit must bind it instead to the digest of the build's declared inputs.
+# The two-build scenarios: dispatch_test's tests of one build tag, each against earlier builds of
+# Dispatch (packages/envoy/scripts/defs.bzl). The three twobuild scenarios share one inner test,
+# the basebuild one has its own; both inners are ci-inner and manual, so only these public tests run
+# them.
+# The two declared-build scenarios (dispatch_declared_build_test), dispatch_twobuild_previous_test
+# and dispatch_twobuild_same_test, read only Bazel outputs: the earlier builds of
+# @dispatch_earlier_builds and this tree's own build (dispatch_current_build), each a build action
+# the remote cache keeps, and _TWO_BUILD_BINARIES. Each starts its own Postgres and runs in the
+# sandbox, so it is cached as every test is, and runs again when a file it reads changes: this
+# tree's sources, its test files, or the commit of an earlier build. Its records name each build it
+# ran by the variable that names it, and each build's digest is among the inputs of the test's
+# action key, so a result, a result the cache served included, is the result of those bytes
+# (twobuild_consumption_test.go).
+# The other two (dispatch_build_test) prepare their builds in the test from the checkout's history,
+# so they inherit the job's Postgres at DISPATCH_TEST_DATABASE_URL and build with the host go in the
+# checkout (testcheckout), and read _TWO_BUILD_DATA beyond their inner's data; they stay external.
 # Their 1,800 s deadline covers the preparation (a build of a release takes about two minutes on
 # a miss) and the run. release-comparison: the release route's population (a two-builds-previous
-# dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS); the
-# same-build scenario is not in it, since it ran only on a merge group or the schedule.
+# dispatch runs these with the previous build that dispatch names, TWO_BUILDS_PREVIOUS, which
+# @dispatch_earlier_builds reads from Bazel's client environment); the same-build scenario is not
+# in it, since it ran only on a merge group or the schedule.
 # merge-group-placement: the four are the work the two dispatch-two-builds jobs ran, in the merge
 # group and never on a pull request, before the graph chose CI's work, and they keep that placement,
 # which is no hold: a pull request leaves them out, and every other run that reaches them runs them.
@@ -636,23 +729,23 @@ go_tagged_inner(
 # (RETRY_ROLLBACK_COMMIT) for the rollback rows of TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback
 # and the rank-first build (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
-dispatch_build_test(
+dispatch_declared_build_test(
     name = "dispatch_twobuild_previous_test",
+    binaries = _TWO_BUILD_BINARIES,
     builds = {
-        "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
-        "DISPATCH_PREVIOUS_BUILD": "previous",
-        "DISPATCH_RANK_FIRST_BUILD": "rank-first",
-        "DISPATCH_RETRY_ROLLBACK_BUILD": "retry-rollback",
+        "DISPATCH_CURRENT_BUILD": ":dispatch_current_build",
+        "DISPATCH_FIRST_ROLLOUT_BUILD": "@dispatch_earlier_builds//:first_rollout",
+        "DISPATCH_PREVIOUS_BUILD": "@dispatch_earlier_builds//:previous",
+        "DISPATCH_RANK_FIRST_BUILD": "@dispatch_earlier_builds//:rank_first",
+        "DISPATCH_RETRY_ROLLBACK_BUILD": "@dispatch_earlier_builds//:retry_rollback",
     },
-    data = _TWO_BUILD_DATA,
+    data = _DECLARED_TWO_BUILD_DATA,
     deadline = 1800,
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
         "merge-group-placement",
-        "no-sandbox",
         "release-comparison",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -703,17 +796,19 @@ dispatch_build_test(
 # DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
 # is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
 # keep
-dispatch_build_test(
+dispatch_declared_build_test(
     name = "dispatch_twobuild_same_test",
-    builds = {"DISPATCH_PREVIOUS_BUILD": "same"},
-    data = _TWO_BUILD_DATA,
+    binaries = _TWO_BUILD_BINARIES,
+    builds = {
+        "DISPATCH_CURRENT_BUILD": ":dispatch_current_build",
+        "DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build",
+    },
+    data = _DECLARED_TWO_BUILD_DATA,
     deadline = 1800,
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
     tags = [
         "merge-group-placement",
-        "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -787,9 +882,10 @@ filegroup(
 
 # The commands tests build from source (cmdtest.BuildCommand) rather than run as Bazel-built
 # binaries, as sources (bazel/go:srcs.bzl): the server the checkout builds and the merge bot's
-# staging proof build with the declared go in their tree (source_tree_git), and the two-build
-# scenarios with the host go in the checkout; the broker the two-build forward repair builds; and
-# the merge window worker and checker the staging proof builds beside the server.
+# staging proof build with the declared go in their tree (source_tree_git), the dispatch_build_test
+# scenarios with the host go in the checkout, and the declared-build scenarios' migration row with
+# the declared go in their tree; the broker the two-build forward repair builds; and the merge
+# window worker and checker the staging proof builds beside the server.
 # keep
 go_srcs(
     name = "commands_go_srcs",

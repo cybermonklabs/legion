@@ -625,6 +625,14 @@ change_base(
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
 )
 
+# The earlier Dispatch builds the two-build tests run beside this tree, each a build action of
+# the commit packages/envoy/scripts/dispatch-build-prepare.sh resolves in this checkout (the
+# previous release, or the one TWO_BUILDS_PREVIOUS names, and the pins of dispatch-build-pins.txt),
+# which the remote cache keeps (packages/envoy/scripts/builds.bzl).
+dispatch_builds_repository = use_repo_rule("//packages/envoy/scripts:builds.bzl", "dispatch_builds_repository")
+
+dispatch_builds_repository(name = "dispatch_earlier_builds")
+
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it
 # links, without a host apt install (bazel/tools/defs.bzl's tmux tool).
 deb_package(

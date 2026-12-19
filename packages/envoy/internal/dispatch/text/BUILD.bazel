@@ -83,3 +83,12 @@ filegroup(
     srcs = ["testdata/head-refs.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
+
+# The whole testdata directory, which build-dispatch-build.sh copies into a build's text/testdata/,
+# for this tree's own build of the two-build tests (//packages/envoy/cmd/dispatch:dispatch_current_build).
+# keep
+filegroup(
+    name = "files_testdata_all",
+    srcs = glob(["testdata/**"]),
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

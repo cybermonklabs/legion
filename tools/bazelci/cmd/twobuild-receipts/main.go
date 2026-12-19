@@ -3,14 +3,14 @@
 //
 //	twobuild-receipts --commit <sha> <directory>...
 //
-// A two-build test (//packages/envoy/cmd/dispatch:dispatch_twobuild_*) builds this checkout's
-// envoy-dispatch and dispatch.js inside its own spawn and writes a receipt for each built file,
-// twobuild-current-build-<uuid>.json, among its undeclared test outputs (twoBuildCurrentBuild in
-// packages/envoy/cmd/dispatch/twobuild_consumption_test.go). The receipt names the commit the
-// checkout stood on. The commit the run tested is not in the test's environment, since a value
-// there is in the action key and the commit changes on every run, so this reader takes it from its
-// caller: in CI, the head_sha of the run's selection.json (the ci-targets artifact), which
-// .github/scripts/ci-leg.sh holds equal to GITHUB_SHA.
+// A two-build run that builds this checkout's envoy-dispatch and dispatch.js inside its own test
+// spawn (a `go test -tags twobuild` with no DISPATCH_CURRENT_BUILD, as a local run is) writes a
+// receipt for each built file, twobuild-current-build-<uuid>.json, among its evidence
+// (twoBuildCurrentBuild in packages/envoy/cmd/dispatch/twobuild_consumption_test.go). The receipt
+// names the commit the checkout stood on, which its caller passes as the commit the run tested.
+// The declared-build Bazel targets (//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+// and :dispatch_twobuild_same_test) write none: this tree's builds are inputs of their action, whose
+// digests are in its key. The dispatch_build_test targets build in the spawn and write them.
 //
 // It reads every receipt below each directory and refuses one that names no commit, one that
 // names another commit (which is also what a result served from the cache at another commit

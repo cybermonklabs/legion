@@ -11,16 +11,18 @@
 # runs the commit's own build-dispatch-cli.sh. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it.
 #
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--receipt <file>]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> [--repo <git-dir>] --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir> [--receipt <file>]
 #   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
 #   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 #
 # --web-only builds only the web app (web/) and COMMIT, without go, the server binary, the CLI
-# bundle, or the server floor-release check. --repo <git-dir> requires --web-only and reads
-# --commit from that repository instead of this checkout, bypassing the ancestor-of-HEAD check.
-# A shallow scratch repository must fetch the requested commit before this script runs.
+# bundle, or the server floor-release check. --repo <git-dir> reads --commit from that repository
+# instead of this checkout, and makes neither history check below: a shallow scratch repository,
+# which must fetch the requested commit before this script runs, holds no history to make them
+# in, so its caller makes them (the Bazel builds of packages/envoy/scripts/defs.bzl, whose
+# commits dispatch-build-prepare.sh resolve checked in the checkout, or pinned).
 # --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
 # `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
 # builds the current branch the same way. Put <dir> under $TMPDIR. <dir> must be absent or empty,
@@ -56,17 +58,18 @@
 # them, and fails if it cannot write them. It creates no parent directory. Without --receipt it
 # writes neither a receipt file nor a snapshot. --resolve rejects --receipt.
 #
-# Full builds refuse a commit that is not an ancestor of HEAD, and a commit older than the release
-# legion-envoy-v30.11.0, the oldest build either two-build test can run as the earlier side. That
-# release carries migration 0117, from which two builds share one database, and migration
-# 20261111210103, after which a project must name a default assignee, which an older build does not
-# write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
+# Full builds from this checkout refuse a commit that is not an ancestor of HEAD, and a commit
+# older than the release legion-envoy-v30.11.0, the oldest build either two-build test can run as
+# the earlier side. That release carries migration 0117, from which two builds share one database,
+# and migration 20261111210103, after which a project must name a default assignee, which an older
+# build does not write when it creates one (cmd/dispatch/README.md, "Database migrations"); it
+# serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
 # key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> [--repo <git-dir>] | --previous-release) (--out <dir> [--receipt <file>] | --resolve)\n       %s --commit <sha|tag> --web-only [--repo <git-dir>] --out <dir> [--receipt <file>]\n' "$0" "$0" >&2
   exit 2
 }
 
@@ -173,7 +176,7 @@ done
 [[ -z "$previous_release" || -z "$repo" ]] || usage
 [[ -z "$resolve" || -z "$web_only" ]] || usage
 [[ -z "$resolve" || -z "$receipt" ]] || usage
-[[ -z "$repo" || -n "$web_only" ]] || usage
+[[ -z "$repo" || -z "$resolve" ]] || usage
 
 required=(git)
 if [[ -z "$resolve" ]]; then
@@ -208,7 +211,7 @@ if [[ -z "$repo" ]]; then
     fail "$commit ($sha) is not an ancestor of HEAD. Give a commit in the history of HEAD."
 fi
 
-if [[ -z "$web_only" ]]; then
+if [[ -z "$web_only" && -z "$repo" ]]; then
   floor_sha=$(git -C "$root" rev-parse --verify --quiet "$release_floor^{commit}") ||
     fail "this repository has no tag $release_floor, the oldest release a build of this script may be. Fetch the tags, then run this script again."
   git -C "$root" merge-base --is-ancestor "$floor_sha" "$sha" ||
