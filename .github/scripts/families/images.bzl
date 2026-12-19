@@ -354,9 +354,9 @@ def images_targets():
     # and every checksum a download in the worker image's workspace needs (go.work less the modules
     # the `go work edit -dropuse` flags of the go-modules stage of
     # packages/daemon/docker/worker.Dockerfile drop, which the check reads there with
-    # workflow_paths.py and shell_commands.py, so all three are data), that go work sync changes no
-    # go.mod of the modules go.work uses, and that go mod tidy with no workspace changes nothing in
-    # each of those modules that commits a go.sum.
+    # workflow_paths.py and shell_commands.py, so all three are data, and workflow_paths.py imports
+    # the pinned PyYAML), that go work sync changes no go.mod of the modules go.work uses, and that
+    # go mod tidy with no workspace changes nothing in each of those modules that commits a go.sum.
     # Not a harness: the check itself, run by checkout.sh in the tree of its declared files
     # (source_tree): the root workspace's go.work, go.work.sum and the go.mod and go.sum of each
     # module go.work uses (//:go_work), and the other files of those modules, since go work sync and
@@ -385,6 +385,7 @@ def images_targets():
         tools = [
             "go",
             "jq",
+            "pyyaml",
             "source_tree",
         ],
     )
