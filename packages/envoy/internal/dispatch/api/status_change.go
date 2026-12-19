@@ -354,7 +354,6 @@ func (read statusChangeRead) steps(change statusChange) []statusChangeStep {
 			depths[descendant.Key] = descendant.Depth
 		}
 		slices.SortStableFunc(moved, func(a, b statusChangeStep) int { return cmp.Compare(depths[b.key], depths[a.key]) })
-		steps = append(steps, moved...)
 	}
 	steps = append(steps, statusChangeStep{issueWriteStep: issueWriteStep{
 		key: named, statusBefore: read.named.status, statusAfter: &change.status, parentBefore: read.named.parent,

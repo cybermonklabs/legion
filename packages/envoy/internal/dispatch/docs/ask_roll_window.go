@@ -244,6 +244,7 @@ func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 	view := pmdoc.AskOf(node)
 	changed := view.ClearSelected()
 	changed = view.ClearAnswer() || changed
+	changed = view.ClearAnsweredAt() || changed
 	if state, _ := view.State(); state == pmdoc.AskStateOpen {
 		changed = view.ClearState() || changed
 	}
