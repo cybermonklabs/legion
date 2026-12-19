@@ -1667,15 +1667,27 @@ func keptSessionVariable(environ []string, variable string) bool {
 // variables of the refusals on a release with an airlock entry, so its value may go there. So a
 // pair the rule refuses whatever its VARIABLEs is named whole. The last refusal, a name that would
 // go in a variable the trust bundle is named in, holds only where the command needs the bundle,
-// and is answered with the trust decision (releasedEnv.bundleClash).
+// and is answered with the trust decision (releasedEnv.bundleClash). A refusal names a released
+// name as releasedNameWords does: one the run did not name is a key of the broker's answer. With
+// no args, the release's names are the run's own.
 func releasedVariables(environ []string, args []nameArg, values map[string]string, release *AirlockRelease) (releasedEnv, error) {
 	git := readInheritedGitConfig(environ)
 	names := releasedNames(environ, git, args, values, release)
+	asked := make([]string, len(args))
+	for i, arg := range args {
+		asked[i] = arg.Name
+	}
+	word := func(name string) string {
+		if args == nil {
+			return name
+		}
+		return releasedNameWords(name, asked)
+	}
 	filledBy := map[string]string{}
 	for _, n := range names {
 		for _, f := range n.fills {
 			if first, filled := filledBy[f.variable]; filled {
-				return releasedEnv{}, refuseRelease("%s and %s both fill %s", first, n.Name, variableWords(f.variable))
+				return releasedEnv{}, refuseRelease("%s and %s both fill %s", word(first), word(n.Name), variableWords(f.variable))
 			}
 			filledBy[f.variable] = n.Name
 		}
@@ -1690,7 +1702,7 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			otherSet, ok := other.kindVariables()
 			if _, otherDotted := kindLabel(other.Name); ok && !(dotted && otherDotted) && slices.Equal(set, otherSet) {
 				return releasedEnv{}, refuseRelease("%s and %s are two secrets of one kind, since the release names one set of variables for both (%s), and a run takes one secret of a kind, whatever its variable",
-					n.Name, other.Name, strings.Join(distinctVariables(n.held.Variables), ", "))
+					word(n.Name), word(other.Name), strings.Join(distinctVariables(n.held.Variables), ", "))
 			}
 		}
 	}
@@ -1711,7 +1723,7 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 	}
 	if len(github) > 1 {
 		return releasedEnv{}, refuseRelease("%s and %s are two GitHub names, each bound to github.com with one placeholder, and git under one run takes one GitHub credential",
-			github[0].name, github[1].name)
+			word(github[0].name), word(github[1].name))
 	}
 	var githubHosts []string
 	var placeholder string
@@ -1734,14 +1746,14 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 	}
 	for _, n := range names {
 		if _, dotted := kindLabel(n.Name); n.held == nil && n.Variable == "" && dotted {
-			return releasedEnv{}, refuseRelease("the release hands %s over as a value, and a dotted name names no variable of its own: give it one as %s=VARIABLE", n.Name, n.Name)
+			return releasedEnv{}, refuseRelease("the release hands %s over as a value, and a dotted name names no variable of its own: give it one as %s=VARIABLE", word(n.Name), word(n.Name))
 		}
 	}
 	// Every variable a name fills is one it takes away too (newReleasedName), so its drops hold
 	// the name itself, its VARIABLE and each variable its entry names.
 	for _, n := range names {
 		if slices.Contains(n.drops, gitPlaceholderVar) {
-			return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself for git's credential helper", n.Name, variableWords(gitPlaceholderVar))
+			return releasedEnv{}, refuseRelease("%s would change %s, which the run writes itself for git's credential helper", word(n.Name), variableWords(gitPlaceholderVar))
 		}
 	}
 	if release != nil {
@@ -1750,26 +1762,26 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 			for _, f := range n.fills {
 				switch {
 				case isAirlockProxyVar(f.variable):
-					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for the airlock's proxy", n.Name, variableWords(f.variable))
+					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for the airlock's proxy", word(n.Name), variableWords(f.variable))
 				case f.variable == gitConfigParametersVar || git.keeps(environ, f.variable):
-					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(f.variable))
+					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", word(n.Name), variableWords(f.variable))
 				case git.writes(f.variable, pairs):
-					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for git", n.Name, variableWords(f.variable))
+					return releasedEnv{}, refuseRelease("%s would go in %s, which the run sets itself for git", word(n.Name), variableWords(f.variable))
 				}
 			}
 			for _, variable := range n.drops {
 				switch {
 				case keptSessionVariable(environ, variable):
-					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as this session's own", n.Name, variableWords(variable))
+					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as this session's own", word(n.Name), variableWords(variable))
 				case git.keeps(environ, variable):
-					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", n.Name, variableWords(variable))
+					return releasedEnv{}, refuseRelease("%s would change %s, which the command keeps as git's own configuration", word(n.Name), variableWords(variable))
 				}
 			}
 		}
 		for _, n := range github {
 			for _, uncarried := range gitUncarried {
 				if strings.Contains(n.placeholder, uncarried.char) {
-					return releasedEnv{}, refuseRelease("%s is a GitHub name whose placeholder holds %s, which git's credential protocol cannot carry", n.name, uncarried.words)
+					return releasedEnv{}, refuseRelease("%s is a GitHub name whose placeholder holds %s, which git's credential protocol cannot carry", word(n.name), uncarried.words)
 				}
 			}
 		}
@@ -1783,7 +1795,7 @@ func releasedVariables(environ []string, args []nameArg, values map[string]strin
 		for _, f := range n.fills {
 			released.set[f.variable] = f.holds
 			if release != nil && released.bundleClash == nil && (f.variable == "WGETRC" || slices.Contains(airlockBundleVars, f.variable)) {
-				released.bundleClash = refuseRelease("%s would go in %s, which the run points at the trust bundle it writes", n.Name, variableWords(f.variable))
+				released.bundleClash = refuseRelease("%s would go in %s, which the run points at the trust bundle it writes", word(n.Name), variableWords(f.variable))
 			}
 		}
 		for _, variable := range n.drops {

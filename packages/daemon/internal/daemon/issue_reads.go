@@ -135,7 +135,7 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
-			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
+			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", githubrest.ShownSHA(pull.Head.SHA), "error", err)
 	}
 	// A merge-state apply can wait on the fact lock too. Give the review GET its own bound
 	// only after that apply returns.

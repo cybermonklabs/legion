@@ -23,8 +23,8 @@ func TestAProbeLogsTheListenersWordsAsTheRuleReadsThem(t *testing.T) {
 		status           int
 		probed           Liveness
 	}{
-		{"unresponsive", `{"reason":"holder_lapsed ` + oauth2calltest.Reason + `","holder":"ses_ctl","holder_state":"unresponsive"}`, "issuer.example/code", http.StatusNotFound, Unknown},
-		{"gone", `{"reason":"holder_lapsed","holder":"ses_ctl","holder_state":"` + oauth2calltest.Reason + `"}`, "issuer.example/code", http.StatusNotFound, Gone},
+		{"unresponsive", `{"error":"role legion-demo-controller holder ses_ctl lapsed; claim retained","reason":"holder_lapsed ` + oauth2calltest.Reason + `","holder":"ses_ctl","holder_state":"unresponsive"}`, "issuer.example/code", http.StatusNotFound, Unknown},
+		{"gone", `{"error":"role legion-demo-controller holder ses_ctl lapsed; claim retained","reason":"holder_lapsed","holder":"ses_ctl","holder_state":"` + oauth2calltest.Reason + `"}`, "issuer.example/code", http.StatusNotFound, Gone},
 		{"another-holder", `{"holder":"` + oauth2calltest.Reason + `","holder_state":"live","last_seen":1}`, "issuer.example/code", http.StatusOK, Gone},
 	} {
 		t.Run(c.name, func(t *testing.T) {

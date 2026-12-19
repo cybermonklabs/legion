@@ -49,7 +49,7 @@ func TestAGitHubCheckRunsRefusalReachesTheDetailAsTheRuleReadsIt(t *testing.T) {
 	detail := ciUnreadDetail(delivery.NewestHead{Repo: "acme/widgets", HeadSHA: "abc123"}, fmt.Errorf("read check runs: %w", err))
 	redacttest.RequireNone(t, "api.ci-detail", detail)
 	want := "GitHub could not be read for the check runs of acme/widgets at abc123: read check runs: GET " + github.URL +
-		"/repos/acme/widgets/commits/abc123/check-runs?filter=all&per_page=100&page=1: status 422: " + redact.Field(redacttest.Words) + "."
+		"/repos/acme/widgets/commits/abc123/check-runs?filter=all&page=1&per_page=100: status 422: " + redact.Field(redacttest.Words) + "."
 	if detail != want {
 		t.Errorf("the detail is %q, want %q", detail, want)
 	}

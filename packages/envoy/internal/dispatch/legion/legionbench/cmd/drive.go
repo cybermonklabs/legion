@@ -468,12 +468,14 @@ func readBoard(ctx context.Context, o driveOptions, token string) ([]byte, error
 		return nil, fmt.Errorf("GET the board: %w", err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		// A refusal's words print only as the rule reads them, with the record of the request.
+		answer, _ := redact.ReadAnswer(response, 1<<20)
+		return nil, fmt.Errorf("GET the board answered %d: %s", response.StatusCode, answer.Words())
+	}
 	body, err := io.ReadAll(redact.StreamAnswer(response, math.MaxInt64))
 	if err != nil {
 		return nil, fmt.Errorf("read the board: %w", err)
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET the board answered %d: %s", response.StatusCode, body)
 	}
 	return body, nil
 }
@@ -584,10 +586,10 @@ func appendEvents(ctx context.Context, r *report, o driveOptions, token string, 
 			r.fail("event %d on %s: %v", index+1, target.Key, err)
 			continue
 		}
-		answer, _ := io.ReadAll(redact.StreamAnswer(response, math.MaxInt64))
+		answer, _ := redact.ReadAnswer(response, 1<<20)
 		_ = response.Body.Close()
 		if response.StatusCode != http.StatusCreated && response.StatusCode != http.StatusOK {
-			r.fail("event %d on %s answered %d: %s", index+1, target.Key, response.StatusCode, oneLine(answer))
+			r.fail("event %d on %s answered %d: %s", index+1, target.Key, response.StatusCode, oneLine(answer.Words().String()))
 			continue
 		}
 		events = append(events, event)
@@ -595,9 +597,9 @@ func appendEvents(ctx context.Context, r *report, o driveOptions, token string, 
 	return events
 }
 
-// oneLine is body on one line, cut to 300 bytes.
-func oneLine(body []byte) string {
-	text := strings.Join(strings.Fields(string(body)), " ")
+// oneLine is text, an answer's words as the rule reads them, on one line, cut to 300 bytes.
+func oneLine(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
 	if len(text) > 300 {
 		text = text[:300] + "…"
 	}

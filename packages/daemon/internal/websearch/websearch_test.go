@@ -314,7 +314,8 @@ func TestAReplyYieldsItsTextAndEachSourceOnce(t *testing.T) {
 
 // A search the provider answered with an error block, an error status (529, overloaded, and 401,
 // whose message echoes the key), or a body that is no Messages response is an error result naming
-// the cause, and never the key: a key the reply echoes is put out of the result and the log.
+// the cause, and never the key: a key the reply echoes prints redacted (oauth2call.Answer.Said) in
+// the result and the log.
 func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -327,7 +328,7 @@ func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 		{"a 529", reply{status: 529, body: `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`},
 			"Anthropic answered HTTP 529: overloaded_error: Overloaded", false},
 		{"a 401 echoing the key", reply{status: 401, body: `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key ` + key + `"}}`},
-			"Anthropic answered HTTP 401: authentication_error: invalid x-api-key [the provider's key]", true},
+			"Anthropic answered HTTP 401: authentication_error: invalid x-api-key [redacted]", true},
 		{"a body that does not decode", reply{body: "<html>the gateway</html>"},
 			"Anthropic's reply is no Messages response", false},
 	} {
@@ -337,7 +338,7 @@ func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 			if strings.Contains(result.Output, key) || strings.Contains(f.logs.String(), key) {
 				t.Errorf("the result %q or the log carries the key", result.Output)
 			}
-			if tc.redacted && !strings.Contains(f.logs.String(), "[the provider's key]") {
+			if tc.redacted && !strings.Contains(f.logs.String(), "[redacted]") {
 				t.Errorf("the log %s does not put the key the reply echoes out of it", f.logs)
 			}
 			if !result.IsError || !strings.HasPrefix(result.Output, "the web search failed: ") || !strings.Contains(result.Output, tc.cause) {

@@ -155,13 +155,15 @@ func requireNoEcho(t *testing.T, capture, text, token string) {
 // every other byte, and a line can echo the token less a byte, percent-encoded every other byte
 // (outside any URL, where the fail-closed rule reads a '%' as ordinary text), or the Basic
 // credential git sent it in; a Location whose user information is percent-encoded is one the URL
-// rule cannot read. Every run under the one-shot credential scrubs its stderr of the token
+// rule cannot read, and one whose user information is plain the URL rule writes with its whole
+// authority as its mark (redact.URLWithCredentials), which the fail-closed rule cannot read either.
+// Every run under the one-shot credential scrubs its stderr of the token
 // (scrubTokens) and gives it through the URL rule, and what it prints of the stderr through the
 // fail-closed rule too, so the error Fetch returns, the line its retry logs, and the shared
 // clone's fetch's and clone's errors hold none of them, nor a run of the token or of the Basic
 // credential, as written or percent-decoded. The controls: each error and line still names git's
 // refusal and the Location's host and path, or the words around the echo, with the token's place
-// redacted, and the one the rule cannot read prints as the rule prints that Location, its words
+// redacted, and the two the rule cannot read print as the rule prints such a Location, its words
 // not printed. The cases whose stderr holds the probe's user and password run under
 // testInstallationToken, which shares no run with them. Captures
 // workspace.git-redirect/<run>-<case>.
@@ -178,22 +180,23 @@ func TestARunFromGitHubPrintsNoRedirectTargetsCredentials(t *testing.T) {
 	}
 	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + echoedToken))
 	const encodedUserinfo = "https://not-a-secret-user%3Anot-a-secret-password%40github.example/moved/widgets.git/info/refs"
-	if shown := oauth2calltest.Said(encodedUserinfo).String(); strings.Contains(shown, "github.example") {
-		t.Fatalf("the rule reads %q as %q, want its words not printed: the case it names proves nothing", encodedUserinfo, shown)
+	notPrinted := oauth2calltest.Said(encodedUserinfo).String()
+	if strings.Contains(notPrinted, "github.example") {
+		t.Fatalf("the rule reads %q as %q, want its words not printed: the case it names proves nothing", encodedUserinfo, notPrinted)
 	}
 	for _, c := range []struct {
 		name, token, stderr string
 		shows               []string
 	}{
 		{"query", testInstallationToken, redirectRefusal("https://github.example/moved/widgets.git/info/refs?service=git-upload-pack&access_token=not-a-secret-token"), refused(moved("widgets.git"))},
-		{"userinfo", testInstallationToken, redirectRefusal("https://not-a-secret-user:not-a-secret-password@github.example/moved/widgets.git/info/refs"), refused(moved("widgets.git"))},
+		{"userinfo", testInstallationToken, redirectRefusal("https://not-a-secret-user:not-a-secret-password@github.example/moved/widgets.git/info/refs"), []string{notPrinted}},
 		{"run", echoedToken, redirectRefusal(moved(echoedToken[1:])), refused(moved("[redacted]"))},
 		{"encoded", echoedToken, redirectRefusal(moved(percentEncoded(echoedToken, every, true))), refused(moved("***"))},
 		{"encoded-in-part", echoedToken, redirectRefusal(moved(percentEncoded(echoedToken, everyOther, false))), refused(moved("***"))},
 		{"basic", echoedToken, "fatal: remote error: refused Authorization: Basic " + basic, []string{"fatal: remote error: refused Authorization: Basic [redacted]"}},
 		{"line-run", echoedToken, "remote: refused " + echoedToken[1:], []string{"remote: refused [redacted]"}},
 		{"line-encoded", echoedToken, "remote: refused " + percentEncoded(echoedToken, everyOther, false), []string{"remote: refused ***"}},
-		{"userinfo-encoded", testInstallationToken, redirectRefusal(encodedUserinfo), []string{oauth2calltest.Said(encodedUserinfo).String()}},
+		{"userinfo-encoded", testInstallationToken, redirectRefusal(encodedUserinfo), []string{notPrinted}},
 	} {
 		check := func(t *testing.T, run, text string) {
 			t.Helper()

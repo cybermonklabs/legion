@@ -117,7 +117,9 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 				end = max(end, start)
 			}
 		}
-		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))
+		// The reason is the answer's words, cut as above, printed only as the rule reads them with the
+		// record of the request (redact.Answer.Said).
+		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, answer.Said(strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes))))
 	}
 	if err := json.NewDecoder(redact.StreamAnswer(res, maxResponseBytes)).Decode(response); err != nil {
 		return failure("read the conflict worker's answer: ", err)

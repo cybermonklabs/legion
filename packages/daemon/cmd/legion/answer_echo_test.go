@@ -196,7 +196,7 @@ func readRepositories(t *testing.T, daemon *httptest.Server) string {
 func TestADesignGateStepPrintsNoBearerItEchoes(t *testing.T) {
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"secret": "s", "designGateSteps": []string{"decisions", bearerOf(r)}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"secret": "s", "designGateSteps": []string{"criteria", bearerOf(r)}})
 	}))
 	t.Cleanup(daemon.Close)
 	_, err := fetchControllerSecret(context.Background(), daemon.URL, echoProbe, api.DaemonAPIVersion())
@@ -338,7 +338,7 @@ func TestAGrantAnswerThatDoesNotDecodePrintsNoBearerItEchoes(t *testing.T) {
 				}
 			}))
 			t.Cleanup(daemon.Close)
-			code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", portOf(t, daemon))
+			code, out, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", portOf(t, daemon), "--sequence", "5")
 			if strings.Contains(out+errb, echoProbe) {
 				t.Errorf("legion issue status printed the bearer its answer echoed: stdout %q, stderr %q", out, errb)
 			}

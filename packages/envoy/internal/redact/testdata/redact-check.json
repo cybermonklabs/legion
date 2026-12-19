@@ -79,6 +79,14 @@
         "test": "print-helper.Broker.do.envelope"
       },
       {
+        "holder": "github.com/sjawhar/envoy/cipherappops.RefusedError",
+        "test": "print-cipherappops.RefusedError"
+      },
+      {
+        "holder": "(*github.com/sjawhar/envoy/cipherappops.Client).do struct{Code redact.RemoteText \"json:\\\"code\\\"\"; Error redact.RemoteText \"json:\\\"error\\\"\"}",
+        "test": "print-cipherappops.Client.do.envelope"
+      },
+      {
         "holder": "github.com/sjawhar/envoy/internal/cipher/helper.leaseReply",
         "test": "print-helper.leaseReply"
       },
@@ -5610,6 +5618,20 @@
       "package": "./internal/cipher/helper",
       "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/helper.Broker.do.envelope",
       "production": "(*github.com/sjawhar/envoy/internal/cipher/helper.Broker).do struct{Code redact.RemoteText \"json:\\\"code\\\"\"; Error redact.RemoteText \"json:\\\"error\\\"\"}: every printer at every placement"
+    },
+    {
+      "id": "print-cipherappops.RefusedError",
+      "requirement": "r2-held",
+      "package": "./cipherappops",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipherappops.RefusedError",
+      "production": "github.com/sjawhar/envoy/cipherappops.RefusedError: every printer at every placement"
+    },
+    {
+      "id": "print-cipherappops.Client.do.envelope",
+      "requirement": "r2-held",
+      "package": "./cipherappops",
+      "test": "TestEachHolderPrintsNoSecretByAnyPrinterAtAnyPlacement/cipherappops.Client.do.envelope",
+      "production": "(*github.com/sjawhar/envoy/cipherappops.Client).do struct{Code redact.RemoteText \"json:\\\"code\\\"\"; Error redact.RemoteText \"json:\\\"error\\\"\"}: every printer at every placement"
     },
     {
       "id": "print-helper.leaseReply",

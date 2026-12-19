@@ -36,12 +36,12 @@ func TestAMergeStateReadForAnotherHeadLogsThatHeadOnlyAsACommit(t *testing.T) {
 			var line map[string]any
 			for _, raw := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
 				var entry map[string]any
-				if json.Unmarshal([]byte(raw), &entry) == nil && strings.Contains(entry["msg"].(string), "has moved past; the read is dropped") {
+				if json.Unmarshal([]byte(raw), &entry) == nil && strings.Contains(entry["msg"].(string), "answered for a head the record does not hold; the read is dropped") {
 					line = entry
 				}
 			}
 			if line == nil {
-				t.Fatalf("the engine logged %s, want the line of a read for a head the record has moved past", logged.String())
+				t.Fatalf("the engine logged %s, want the line of a read for a head the record does not hold", logged.String())
 			}
 			if line["answered"] != tc.want {
 				t.Errorf("the line names the answered head %q, want %q", line["answered"], tc.want)

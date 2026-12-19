@@ -198,17 +198,17 @@ func TestABrokerAnswerPrintsNoCredentialItsRequestCarried(t *testing.T) {
 					"names":          map[string]any{"AWS_ONE": awsName, p: awsName},
 				}}
 			},
-		}, exec("AWS_ONE"), 1, false,
-			[]string{"for both AWS_ONE and a name this run did not ask for"}},
-		// The left-out lines come before the airlock's files, so the airlock's AWS pair refusal
-		// ends the run after them, before any command runs.
+		}, exec("AWS_ONE"), exitUsageError, false,
+			[]string{"AWS_ONE and a name this run did not ask for (" + unaskedNames + ") both fill the variable AWS_ACCESS_KEY_ID"}},
+		// The left-out lines come after the variable rule and before the command's environment, so
+		// a proxy URL that names no host ends the run after them, before any command runs.
 		{"exec-left-out", map[string]func(string) any{
 			"POST /v1/requests": granted,
 			"POST /v1/grants/": func(p string) any {
 				return map[string]any{"values": map[string]string{}, "airlock": map[string]any{
-					"proxy_url": "http://airlock.broker.example:3128", "proxy_password": testAirlockPlaceholder,
+					"proxy_url": "http://", "proxy_password": testAirlockPlaceholder,
 					"ca_certificate": "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n",
-					"names":          map[string]any{"AWS_ONE": awsName, p: awsName},
+					"names":          map[string]any{"AWS_ONE": awsName},
 				}, "github_left_out": map[string]any{
 					"AWS_ONE": map[string]any{echoProof(p): []string{echoProof(p), "members"}},
 					p:         map[string]any{"acme": []string{"issues"}},
