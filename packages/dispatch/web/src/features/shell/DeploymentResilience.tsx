@@ -140,6 +140,7 @@ function markPageStaying(): void {
   // case that wait exists for, and the reload it takes counts against the budget like any other.
   if (leavingPage) {
     chunkReloadAskedAt = undefined;
+    chunkReloadTaken = false;
   }
   leavingPage = false;
   lastDownloadUrl = undefined;
@@ -205,12 +206,19 @@ let chunkReloadAskedAt: number | undefined;
 // for the save: asked again once the page is plainly still theirs (`markPageStaying`).
 let chunkReloadOwed = false;
 
+// Whether the reload asked for (`chunkReloadAskedAt`) has been taken: its wait for the open
+// documents' save settled and it called `window.location.reload()`. A page that goes before that -
+// the reader followed a link while the save was still settling - goes for the reader's navigation,
+// not for the reload, so its `pagehide` spends nothing.
+let chunkReloadTaken = false;
+
 function spendAskedChunkReload(): void {
   const askedAt = chunkReloadAskedAt;
-  if (askedAt === undefined) {
+  if (askedAt === undefined || !chunkReloadTaken) {
     return;
   }
   chunkReloadAskedAt = undefined;
+  chunkReloadTaken = false;
   // The ask wrote this record once already (`chunkReloadRecordable`). A storage that refuses it
   // now, between the ask and the page's going, keeps no record of this one reload; the reload
   // still happens, and the next load's ask finds the storage refusing and reloads nothing.
@@ -271,6 +279,7 @@ function reloadForChunkFailure(): void {
     // A key press during the wait may have ended the ask (`markPageStaying`): the reload taken
     // now is spent all the same.
     chunkReloadAskedAt ??= now;
+    chunkReloadTaken = true;
     return true;
   });
 }
@@ -321,6 +330,7 @@ export function installChunkFailureRecovery(): () => void {
     }
     // Nothing of this recovery is left to spend a reload it asked for, so its record ends here.
     chunkReloadAskedAt = undefined;
+    chunkReloadTaken = false;
     chunkReloadOwed = false;
     markPageStaying();
   };

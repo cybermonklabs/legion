@@ -680,6 +680,33 @@ test("a link followed while the reload waits for the save is not replaced by the
   }
 });
 
+// The same reader's page can go before the save settles: a navigation that commits faster than a
+// slow store answers. Its `pagehide` is the reader's navigation, not the reload, which was never
+// taken, so the tab's budget is as it was then too, and the save settling after it reloads nothing.
+test("a page left before the reload's wait for the save settles spends none of the tab's budget", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-left-waiting");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    // The reader follows a link, and the page goes while the store has not answered yet.
+    window.dispatchEvent(new Event("beforeunload"));
+    window.dispatchEvent(new Event("pagehide"));
+    expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
+
+    save.answer({ unsaved: [] });
+    await settleTurns();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+    expect(storedChunkReloads()).toBeNull();
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 // The notice's Reload waits until the open document's input is a saved row, or the store refused
 // it, and reloads only then: a reload taken at once would drop a keystroke the editor had not read
 // and a write IndexedDB had not committed.
