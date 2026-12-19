@@ -1895,6 +1895,11 @@ MODULES = {
     "Cores.Workflow.Witnesses.MergedGate": [
         "Cores.Workflow.Witnesses.OwnHeadRead",
     ],
+    "Cores.Workflow.Witnesses.NarrowedMainGate": [
+        "Cores.Workflow.Faults.MainGateStalls",
+        "Cores.Workflow.Faults.ProgressMergedGateWaits",
+        "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+    ],
     "Cores.Workflow.Witnesses.NoFailedInputs": [
         "Cores.Workflow.Witnesses.DoneInputs",
     ],
@@ -2120,6 +2125,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.Witnesses.HeadsRoutes",
+            "Cores.Workflow.Witnesses.NarrowedMainGate",
             "Cores.Workflow.Witnesses.ReachFinishedOnMain",
             "Cores.Workflow.Witnesses.ReachFinishedVerifying",
             "Cores.Workflow.Witnesses.ReachMergeMissing",

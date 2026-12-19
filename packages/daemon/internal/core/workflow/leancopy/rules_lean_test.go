@@ -3151,6 +3151,48 @@ func TestLean_Witnesses_ReachFinishedVerifying_no_stall_without_second_pull(t *t
 	witnessesReachFinishedVerifying.Check(t, "Workflow.Witnesses.ReachFinishedVerifying.no_stall_without_second_pull")
 }
 
+var witnessesNarrowedMainGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.NarrowedMainGate",
+	"Workflow.Witnesses.NarrowedMainGate.route_faithful",
+	"Workflow.Witnesses.NarrowedMainGate.narrow_b_first_moves",
+	"Workflow.Witnesses.NarrowedMainGate.narrow_opens_at_fact1",
+	"Workflow.Witnesses.NarrowedMainGate.narrow_verifying_attester_stall",
+	"Workflow.Witnesses.NarrowedMainGate.narrow_guarded_tester_stall",
+	"Workflow.Witnesses.NarrowedMainGate.gate_wait_moves",
+	"Workflow.Witnesses.NarrowedMainGate.narrow_stuck_rejoins",
+	"Workflow.Witnesses.NarrowedMainGate.narrow_wait_progresses")
+
+func TestLean_Witnesses_NarrowedMainGate_route_faithful(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.route_faithful")
+}
+
+func TestLean_Witnesses_NarrowedMainGate_narrow_b_first_moves(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.narrow_b_first_moves")
+}
+
+func TestLean_Witnesses_NarrowedMainGate_narrow_opens_at_fact1(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.narrow_opens_at_fact1")
+}
+
+func TestLean_Witnesses_NarrowedMainGate_narrow_verifying_attester_stall(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.narrow_verifying_attester_stall")
+}
+
+func TestLean_Witnesses_NarrowedMainGate_narrow_guarded_tester_stall(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.narrow_guarded_tester_stall")
+}
+
+func TestLean_Witnesses_NarrowedMainGate_gate_wait_moves(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.gate_wait_moves")
+}
+
+func TestLean_Witnesses_NarrowedMainGate_narrow_stuck_rejoins(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.narrow_stuck_rejoins")
+}
+
+func TestLean_Witnesses_NarrowedMainGate_narrow_wait_progresses(t *testing.T) {
+	witnessesNarrowedMainGate.Check(t, "Workflow.Witnesses.NarrowedMainGate.narrow_wait_progresses")
+}
+
 var faultsMainGateStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MainGateStalls",
 	"Workflow.Faults.MainGateStalls.rule",
 	"Workflow.Faults.MainGateStalls.stuck_is_main_gate",

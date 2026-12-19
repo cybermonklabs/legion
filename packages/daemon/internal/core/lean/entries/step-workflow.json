@@ -98,6 +98,7 @@
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachFinishedVerifying",
+      "Cores.Workflow.Witnesses.NarrowedMainGate",
       "Cores.Workflow.Witnesses.HeadsRoutes",
       "Cores.Workflow.MergedNeverBackStep",
       "Cores.Workflow.Faults.MergedSentBack",
@@ -6907,6 +6908,46 @@
       "name": "Workflow.Witnesses.ReachFinishedVerifying.no_stall_without_second_pull",
       "module": "Cores.Workflow.Witnesses.ReachFinishedVerifying",
       "test": "TestLean_Witnesses_ReachFinishedVerifying_no_stall_without_second_pull"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.route_faithful",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_route_faithful"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.narrow_b_first_moves",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_narrow_b_first_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.narrow_opens_at_fact1",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_narrow_opens_at_fact1"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.narrow_verifying_attester_stall",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_narrow_verifying_attester_stall"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.narrow_guarded_tester_stall",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_narrow_guarded_tester_stall"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.gate_wait_moves",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_gate_wait_moves"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.narrow_stuck_rejoins",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_narrow_stuck_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.NarrowedMainGate.narrow_wait_progresses",
+      "module": "Cores.Workflow.Witnesses.NarrowedMainGate",
+      "test": "TestLean_Witnesses_NarrowedMainGate_narrow_wait_progresses"
     },
     {
       "name": "Workflow.Faults.MainGateStalls.rule",
