@@ -198,7 +198,7 @@ func (o *transactionObserver) run() {
 			if armed != nil {
 				continue
 			}
-			if wait := time.Until(started.Add(observerBatchInterval)); wait > 0 {
+			if wait := time.Until(started); wait > 0 {
 				timer.Reset(wait)
 				armed = timer.C
 				continue
