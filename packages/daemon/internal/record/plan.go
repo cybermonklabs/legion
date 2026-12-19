@@ -356,7 +356,10 @@ type PlanTask struct {
 // start since its last move. AgentWaitEffect is positive where the workflow core owns this wait for
 // an agent (the id of its await_agent effect): the start writes it to plan_tasks.agent_wait_effect
 // so the legacy hand-on fences a core-owned wait (pods.RunningRow.AgentWaitEffect), and the start
-// after the wait (SetStepWait to none) clears it.
+// after the wait (SetStepWait to none) clears it. AgentWaitSince is the moment that await_agent
+// holds the start from (its AgentWait.Since), which the start writes as the wait's moment
+// (step_wait_since) where its move ended the wait the core's save wrote, so the core's next load
+// orders its waiters as it decided them.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -366,8 +369,10 @@ type WaitedStart struct {
 	StartFirst     bool                `json:"-"`
 	StartMovedBack bool
 	Readmission    *Readmission
-	// AgentWaitEffect is not read back with the kept start; it writes the marker column alone.
-	AgentWaitEffect int64 `json:"-"`
+	// AgentWaitEffect and AgentWaitSince are not read back with the kept start; they write the
+	// marker column and the wait's moment alone.
+	AgentWaitEffect int64     `json:"-"`
+	AgentWaitSince  time.Time `json:"-"`
 }
 
 // StartAnswer is what the workflow core made of a start the engine handed it (workflow's
