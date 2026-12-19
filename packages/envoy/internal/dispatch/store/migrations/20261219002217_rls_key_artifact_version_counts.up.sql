@@ -34,4 +34,4 @@ alter table public.artifact_version_counts add column project_key text;
 alter table public.artifact_version_counts add column owner text;
 alter table public.artifact_version_counts add column parties text[];
 create trigger artifact_version_counts_keys before insert or update of artifact_id on public.artifact_version_counts
-	for each row execute function public.dispatch_keys_from_artifact_unlocked();
+	for each row execute function public.dispatch_keys_from_artifact(); -- CONTROL: the locked function, which takes the document's row before a removal's node.
