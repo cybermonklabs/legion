@@ -13,9 +13,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // Requester sends one request of the JetStream API and returns its answer, as *nats.Conn's
@@ -75,18 +78,42 @@ func isAPIError(err error, code uint16) bool {
 // requestTimeout bounds each read of the JetStream API that Apply and Check send (readConfig), as
 // nats.go v1.55.0's jetstream client bounds each of its own (defaultAPITimeout,
 // jetstream/jetstream.go:461): a read whose answer is lost fails after it, though the caller's
-// context, envoy-infra topology's among them, has no deadline. A create or an update takes no such
-// bound. nats-server answers such a write on a store of more than one copy from the store's leader
-// once its group has elected one (processStreamLeaderChange and processConsumerLeaderChange,
-// server/jetstream_cluster.go of v2.15.1 and v2.15.3), and an election whose first vote is lost
-// waits a random 4 to 9 seconds more (minElectionTimeoutDefault and maxElectionTimeoutDefault,
-// server/raft.go), so the answer can come after requestTimeout from a server that made the change.
+// context, envoy-infra topology's among them, has no deadline. A create or an update takes the
+// longer bound writeSendWait instead. nats-server answers such a write on a store of more than one
+// copy from the store's leader once its group has elected one (processStreamLeaderChange and
+// processConsumerLeaderChange, server/jetstream_cluster.go of v2.15.1 and v2.15.3), and an election
+// whose first vote is lost waits a random 4 to 9 seconds more (minElectionTimeoutDefault and
+// maxElectionTimeoutDefault, server/raft.go), so the answer can come after requestTimeout from a
+// server that made the change.
 const requestTimeout = 5 * time.Second
+
+// writeSendWait bounds each send of a create or an update (write): the bound internal/bus gives each
+// send of its own creates (bus.RequestTimeout, its JetStream context's wait), past an election
+// whose first vote is lost (requestTimeout says why a write's answer can be that late).
+const writeSendWait = bus.RequestTimeout
+
+// write sends body, a create or an update, on subject through conn, and returns the answer's error
+// object as an *APIError, or nil. nats-server can take such a write and never answer it, nor answer
+// it later: envoy-infra topology apply waited 27 minutes, to its test binary's deadline, on the
+// create of a stream the hub had made and elected a leader for. bus.SentAgain lists the paths that
+// answer nothing. So each send waits writeSendWait for its answer, and one that drew none is sent
+// again, identical, until a send is answered or ctx ends (bus.SentAgain, which logs each send again
+// at WARN on slog's default logger, the process's standard error). A second identical create is
+// answered with the store the first one made, and a second identical update changes nothing the
+// first did not, so a send again cannot contradict the send before it. Any answer, a refusal
+// among them, ends it at once, so a write the hub refuses is sent once.
+func write(ctx context.Context, conn Requester, subject string, body []byte) error {
+	_, err := bus.SentAgain(ctx, slog.Default(), subject, func() (struct{}, error) {
+		send, cancel := context.WithTimeout(ctx, writeSendWait)
+		defer cancel()
+		return struct{}{}, request(send, conn, subject, body, nil)
+	})
+	return err
+}
 
 // request sends body on subject through conn within ctx and decodes the answer into answer, unless
 // answer is nil. An answer that holds an error object returns it as an *APIError. Only ctx or a
-// closed connection ends a request that is never answered: envoy-infra topology's create or update
-// ends at the command's interrupt or SIGTERM.
+// closed connection ends a request that is never answered.
 func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {

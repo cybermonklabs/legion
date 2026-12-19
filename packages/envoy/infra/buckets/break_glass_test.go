@@ -390,7 +390,7 @@ func awaitStream(js natsgo.JetStreamContext, stream string) (*natsgo.StreamInfo,
 }
 
 // resentRequest is the line the bus logs each time it sends a stream request again because the
-// server left the send before it unanswered (sentAgain, internal/bus/start_wait.go), naming the
+// server left the send before it unanswered (SentAgain, internal/bus/start_wait.go), naming the
 // request "<stream> <request>". A lookup or a handle open waits 630 ms for its answer before it
 // is read again (firstReadLimit), so a hub slow under load, or a holdingRelay holding the run,
 // receives that read more often than the run made it. Were the line renamed, no resend would be

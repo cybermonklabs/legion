@@ -62,7 +62,7 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 // outcome (createStream), but sends no read or update on "stream name already in use".
 //
 // ctx is read before each request, and none is sent once it has ended: a caller that stops waiting
-// (sentAgain, through Bounded) leaves this call running on its own goroutine, and without the read
+// (SentAgain, through Bounded) leaves this call running on its own goroutine, and without the read
 // that call would still send the create after its caller had answered, such as an operator's
 // `envoy-infra buckets create` interrupted while the account's info was in flight.
 //
@@ -194,7 +194,7 @@ var ErrNoServerVersion = errors.New("the connection reports no server version, a
 // call ended unanswered or on a connection that dropped under it, so a caller says what the hub
 // may hold rather than that nothing was created. A create the server answered, with a refusal
 // included, carries no mark: a refusal made no stream. A create the server left unanswered is sent
-// again (sentAgain), and the send after it can end before it sends anything, such as on a
+// again (SentAgain), and the send after it can end before it sends anything, such as on a
 // connection that is reconnecting (ErrNoServerVersion).
 var ErrStreamCreateSent = errors.New("a STREAM.CREATE of this create was sent, and may have landed")
 

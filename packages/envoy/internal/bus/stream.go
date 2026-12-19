@@ -1369,7 +1369,7 @@ const (
 // (TestTwoStartsOnAFreshClusterBothReadTheStreamOneOfThemCreated). Two that both find no id write
 // the same one, derived from what both read. A third race is settled here: a server that
 // leaves one of two starts' stream reads or creates unanswered, which each request below is sent
-// again for (sentAgain), since a start that returns such an error ends the program. Those sends go
+// again for (SentAgain), since a start that returns such an error ends the program. Those sends go
 // on until the server answers, ctx ends or the start's hang guard passes (startHangGuard): the
 // first send of a create of a stream of more than one copy is answered only once its group has
 // elected a leader, however long the election takes. A request that drew no answer by then is
@@ -1404,7 +1404,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		// equal create and answers it with the stream (v2.15.1 server/jetstream_cluster.go
 		// jsClusteredStreamRequest, "This is an equal assignment"), so the start goes on; only
 		// another start's create, which carries another id, draws ErrStreamNameAlreadyInUse.
-		_, err = sentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
+		_, err = SentAgain(ctx, logger, create, func() (*nats.StreamInfo, error) { return js.AddStream(&created) })
 		if err == nil {
 			if created.Replicas > 1 {
 				err = awaitStreamLeader(ctx, logger, js, afterCreate, Stream)
@@ -1697,7 +1697,7 @@ type streamUpdate struct {
 // changes only what the caller changes and never writes back what another writer changed since
 // the caller's read, and none is sent onto a stream that read finds change declines, such as one
 // a newer build wrote while this update went unanswered. It goes bucketAppliedInterval after that
-// read, as sentAgain pauses between two sends. Any other refusal is the update's own error. A
+// read, as SentAgain pauses between two sends. Any other refusal is the update's own error. A
 // send in flight when ctx ends is abandoned, its answer dropped (Bounded), and the step ends
 // naming ctx's cause.
 //
@@ -1707,7 +1707,7 @@ type streamUpdate struct {
 // lost too, so a read sent once could leave a raise that landed reported as one that failed. The
 // lines of those reads sent again go to logger. After an update lost with its connection
 // (ErrRequestLostWithConnection) the read waits first for that connection to be back, at most
-// RequestTimeout and no longer than ctx (awaitReconnect), as sentAgain waits before it sends
+// RequestTimeout and no longer than ctx (awaitReconnect), as SentAgain waits before it sends
 // again: the update may have landed, and a read made while nats.go reconnects is refused at once
 // (ErrReconnecting), which would end the step on it.
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {

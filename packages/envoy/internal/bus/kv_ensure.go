@@ -65,10 +65,10 @@ func namedRequest(request string, err error) error {
 // startHangGuard unless the client that owns conn set another (WithStartHangGuard).
 //
 // A lookup or a create the server leaves unanswered is sent again rather than waited out for
-// longer (sentAgain): nats.go sends each request once, and a member answers neither while its
+// longer (SentAgain): nats.go sends each request once, and a member answers neither while its
 // metadata group is younger than lostQuorumInterval or while it has not yet seen its metadata
 // leader go, and a member that is not an existing bucket's stream leader leaves its lookup
-// unanswered while that stream's leader is gone (sentAgain lists the paths). The create of a
+// unanswered while that stream's leader is gone (SentAgain lists the paths). The create of a
 // bucket of more than one copy is answered only once its stream's group has elected its first
 // leader, so on a cluster whose election is slow every send of it can run out unanswered until
 // then. A member that knows it has no leader answers an error instead, which unanswered() does
@@ -111,7 +111,7 @@ func namedRequest(request string, err error) error {
 // at once, as it would on any answer, and sends it no more.
 //
 // The handle open this function ends with is sent again too when the server leaves it unanswered
-// (wrapKeyValue, sentAgain), on both of its paths: a bucket this start created and one it found
+// (wrapKeyValue, SentAgain), on both of its paths: a bucket this start created and one it found
 // already there, which is the ordinary start, a restart of a deployment whose buckets exist.
 // EnsureKeyValue is how a program opens a bucket it needs before it can serve: the listener's
 // start, where losing that answer ends the program for the buckets it must hold before it
@@ -268,7 +268,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			note(sent, err)
 			return streamCreateUnconfirmed, err
 		}
-		outcome, err = sentAgain(ctx, logger, create, send)
+		outcome, err = SentAgain(ctx, logger, create, send)
 		switch {
 		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
 			// Another client made the bucket between this call's lookup and its create, with
@@ -294,7 +294,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 			// this one, so the leader is waited for below whatever this start's count is.
 			//
 			// Each of those lookups is sent again when the server leaves it unanswered
-			// (sentAgain). A bucket the member has not applied and a request that drew no answer
+			// (SentAgain). A bucket the member has not applied and a request that drew no answer
 			// are two different answers, and each is waited out in its own way: the first is read
 			// again until the member holds it, the second is sent again. A lost send here would
 			// end the start the create above has just carried through.
@@ -534,7 +534,7 @@ func copiesBehind(info *nats.StreamInfo, replicas int) string {
 //
 // The session registry's start makes this call right after it opens the bucket, and a failed call
 // fails that start, so it waits on the cluster as EnsureKeyValue does: the read is sent again
-// while the server leaves it unanswered (sentAgain), and the read and the update end when ctx
+// while the server leaves it unanswered (SentAgain), and the read and the update end when ctx
 // ends or the start's hang guard passes (startHangGuard), the update in flight then abandoned
 // (updateStream). The session reaper also makes this call on each pass, under a context of one
 // RequestTimeout, since a pass has no start behind it and its next tick asks again. Its lines go

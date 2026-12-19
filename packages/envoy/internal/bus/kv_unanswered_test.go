@@ -44,7 +44,7 @@ func accountInfoSubject() string { return "$JS.API.INFO" }
 
 // The rows below drop one request of a start through testnats.UnansweredRelay, which a member of a
 // metadata group younger than lostQuorumInterval, or one that has not yet seen its leader go,
-// leaves unanswered as the relay does (sentAgain). The requests a start makes of a bucket go out
+// leaves unanswered as the relay does (SentAgain). The requests a start makes of a bucket go out
 // from nats.go on the connection: the lookup inside js.KeyValue, the create's requests one at a
 // time through the start's JetStream context (createBucketStream: AccountInfo, AddStream, and on
 // "stream name already in use" StreamInfo and UpdateStream), and the open of the jetstream handle,
@@ -111,7 +111,7 @@ func relayedClient(t *testing.T, relay *testnats.UnansweredRelay, options ...Con
 // EnsureKeyValue opens its JetStream context with (EnsureKeyValue's doc), and each request is given
 // a context of its own (fakeWait), which nats.go reads in place of the context's MaxWait
 // (nats.go@v1.55.0 jsm.go:1821-1850). They are the requests a start sends again whole when the
-// server leaves them unanswered (sentAgain, updateStream): the create's account info and stream
+// server leaves them unanswered (SentAgain, updateStream): the create's account info and stream
 // create (createBucketStream) and a raise's or a new age's update. Every other method is js's own:
 // a start's reads, which a start gives up at their read limit, on the clock of the client that owns
 // the connection. The waits end where the row moves fake past them, or when the row ends
@@ -564,7 +564,7 @@ func TestAnUnansweredMaxAgeUpdateIsSentAgain(t *testing.T) {
 // which createBucketStream sends through the start's JetStream context before the STREAM.CREATE,
 // as nats.go's js.CreateKeyValue does (nats.go@v1.55.0 kv.go:432), and a member that is not the
 // metadata leader leaves it unanswered behind the same gate it leaves the create behind
-// (sentAgain). The first account info never reaches the server, so the bucket is the second
+// (SentAgain). The first account info never reaches the server, so the bucket is the second
 // send's, and the handle on it is usable. The lost account info waits its own RequestTimeout on the
 // row's clock (fakeWaitJetStream), which the row moves there once the relay has seen it.
 func TestAnUnansweredAccountInfoIsSentAgainAndTheStartGoesOn(t *testing.T) {

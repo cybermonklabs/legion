@@ -81,7 +81,7 @@ const bucketSendWait = 4 * createSendWait
 // its own (sendWithin), so send calls no method of t that ends the test.
 //
 // nats-server v2.15.1 leaves a stream create unanswered on several paths, which internal/bus's
-// sentAgain lists with their source lines, and sends no answer later: a fixture that waited two
+// SentAgain lists with their source lines, and sends no answer later: a fixture that waited two
 // minutes for one failed TestADispatchStartKeepsAThreeCopyStreamsCopiesByteLimitAndIDAsItCorrectsTheStream
 // at its first create, in a whole-package run on a loaded machine. The answer to a create the
 // cluster took is also lost with the connection it was sent on when that connection drops before

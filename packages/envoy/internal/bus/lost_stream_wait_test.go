@@ -38,7 +38,7 @@ func (r *lossCountingReads) StreamInfo(stream string, opts ...nats.JSOpt) (*nats
 const outage = 40 * bucketAppliedInterval
 
 // A start's wait on a stream whose connection drops waits for the client to be connected again
-// before it reads again (awaitStreamReconnect), as sentAgain does before it sends again, and goes
+// before it reads again (awaitStreamReconnect), as SentAgain does before it sends again, and goes
 // on once the bus is back. A read made while the connection is down fails at once, unsent
 // (ErrReconnecting), so a wait that only paused between reads would read every
 // bucketAppliedInterval for the whole outage. The row cuts the connection under a
