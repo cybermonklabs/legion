@@ -33,14 +33,20 @@ import (
 // repositoriesGitHub answers for and testRepositories serves at main.
 const startedAgainRepo = "acme/widgets"
 
+// startedAgainSeq is the Dispatch sequence startedAgainIssue records each issue at. Admission
+// passes over an event of a recorded issue at or below its record's sequence
+// (admit's applyObservation), so an event a subtest sends carries a later one.
+const startedAgainSeq = 5
+
 // productionLookWait bounds each wait of the production check's subtest: the check's opening at
 // the first read, the look's launch and the look's task. A look that never starts fails that
 // subtest in this bound, and spends none of the test binary's own.
 const productionLookWait = 30 * time.Second
 
 // startedAgainDispatch is the Dispatch board the daemon of each subtest reads: the calls every
-// boot makes (servedBootCall), no issues listed, and every
-// other call unavailable, as a Dispatch whose dependencies are down answers.
+// boot makes (servedBootCall), no issues listed, the read-back by its id of each Dispatch event the
+// subtest stores on events (liveDispatch.readEvent), and every other call unavailable, as a
+// Dispatch whose dependencies are down answers.
 //
 // It stands in for workflowConfig's board, which fails the test on a call it does not model.
 // Each start here moves its issue into a phase whose Dispatch status is another, and a status
@@ -49,9 +55,9 @@ const productionLookWait = 30 * time.Second
 // An unavailable answer leaves the row retrying in the board's own lane, which holds back none of
 // the supervise rows these subtests read (record's outboxInOrder), and the status repair queues no
 // second row while one stands (workflow's correctStatuses).
-func startedAgainDispatch(t *testing.T, project string) string {
+func startedAgainDispatch(t *testing.T, project string, events *liveDispatch) string {
 	t.Helper()
-	return startedAgainDispatchShowing(t, project, &shownApprovals{})
+	return startedAgainBoard(t, project, &shownApprovals{}, events)
 }
 
 // startedAgainDispatchShowing is startedAgainDispatch that answers the approval of each document
@@ -59,7 +65,16 @@ func startedAgainDispatch(t *testing.T, project string) string {
 // reads.
 func startedAgainDispatchShowing(t *testing.T, project string, shown *shownApprovals) string {
 	t.Helper()
+	return startedAgainBoard(t, project, shown, nil)
+}
+
+// startedAgainBoard is the server of startedAgainDispatch's board, closed with the test: it
+// answers the approval of each document in shown ahead of the boot's calls. When events is
+// non-nil, it also reads back stored Dispatch events by id; otherwise those reads stay unavailable.
+func startedAgainBoard(t *testing.T, project string, shown *shownApprovals, events *liveDispatch) string {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := issueOfDispatchPath(r.URL.Path)
 		switch {
 		case shown.serve(w, r):
 		case servedBootCall(t, w, r, project):
@@ -68,6 +83,11 @@ func startedAgainDispatchShowing(t *testing.T, project string, shown *shownAppro
 			if err := json.NewEncoder(w).Encode([]any{}); err != nil {
 				t.Errorf("write Dispatch issues: %v", err)
 			}
+		// The read-back of one stored event by its id, its path exactly: any other read of an
+		// issue's events, an ?after= page among them, stays unavailable.
+		case events != nil && r.Method == http.MethodGet && key != "" && r.URL.Path == "/api/v1/issues/"+key+"/events" && r.URL.Query().Has("ids"):
+			w.Header().Set("Content-Type", "application/json")
+			events.readEvent(key, r, w)
 		default:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		}
@@ -115,17 +135,19 @@ func startedAgainGitHub(t *testing.T) string {
 // (stoppedWorkerDaemon — its own database, a controller tick every stopTickInterval, and a
 // runtime that provisions each claim's workspace in the claim's own pod), with the board and the
 // GitHub above, a linger no tree of these subtests outlives, and the shipped production check
-// bound.
+// bound. It also returns the liveDispatch holding the board's stored Dispatch events. A subtest
+// stores each event there before sending it (liveDispatch.storeNext).
 //
 // The board refuses the boot catch-up's read of each root it holds, and the catch-up reads a
 // refused root three times before it skips it; at the production two seconds between reads
 // (catchUpRetryDelay) that cost each boot with two roots to catch up 8 s, every run of the
 // promotion subtest. The reads are a millisecond apart here: no subtest is about the catch-up,
 // which skips each root as it did, and holds none.
-func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
+func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime, *liveDispatch) {
 	t.Helper()
 	pool, cfg, o, rt := stoppedWorkerDaemon(t)
-	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project)
+	events := &liveDispatch{t: t}
+	cfg.DispatchURL = startedAgainDispatch(t, cfg.Project, events)
 	cfg.Linger = time.Hour
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
@@ -133,7 +155,7 @@ func startedAgainDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *f
 	// A start row that waited for a slot, or for its issue's branch row, runs at the outbox's next
 	// sweep once that slot or row frees, which at outboxLease is up to 30 s of the wall clock.
 	o.outboxSweep = time.Second
-	return pool, cfg, o, rt
+	return pool, cfg, o, rt, events
 }
 
 // startedAgainEngine is the workflow engine the daemon of cfg runs, built from cfg as the daemon
@@ -159,7 +181,7 @@ func startedAgainIssue(cfg config.Config, key, tree string, stands phase.Phase) 
 	issue := record.Issue{Key: key, Repo: startedAgainRepo, DefaultBranch: "main", GitHubRepo: startedAgainRepo,
 		Project: cfg.Project, Tree: tree, Title: key, Phase: stands, Generation: 1,
 		Status: status, DispatchStatus: status,
-		HandedOver: true, Rank: key, LastDispatchSeq: 5}
+		HandedOver: true, Rank: key, LastDispatchSeq: startedAgainSeq}
 	if key != tree {
 		parent := tree
 		issue.Parent = &parent
@@ -304,17 +326,17 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 // reads the way back (startedAgain): the relaunch is a resume of the recorded session, the
 // recorded session is unchanged, and the budgets the earlier run spent are zero again.
 //
-// The third is the one the change could break. Admission's promotion of a re-admitted root
-// writes the member's start as one row, which carries the task and waits for the issue's slot
-// (workflow.StartOrOwe), and the claim it writes it for is still retired. The passes that
-// subtest makes after the promotion therefore meet the repair of a fenced start with that row
-// owed and its claim retired, which is the state the repair must leave alone: the workflow is
-// starting this worker again, and the row is the whole of that start. That subtest makes those
-// passes and reads the row still there, and then reads it delivered.
+// In the third, admission's promotion of a re-admitted root writes the member's start as one
+// row, which carries the task and waits for the issue's slot (workflow.StartOrOwe), and the claim
+// it writes it for is still retired. The passes that subtest makes after the promotion therefore
+// meet the repair of a fenced start with that row owed and its claim retired, which is the state
+// the repair must leave alone: the workflow is starting this worker again, and the row is the
+// whole of that start. That subtest makes those passes and reads the row still there, and then
+// reads it delivered.
 func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a backward move into the worker's phase", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
+		pool, cfg, o, rt, _ := startedAgainDaemon(t)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -343,7 +365,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the held phase's retry", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
+		pool, cfg, o, rt, _ := startedAgainDaemon(t)
 		project, err := claim.ProjectToken(cfg.Project)
 		if err != nil {
 			t.Fatal(err)
@@ -368,7 +390,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	})
 
 	t.Run("the promotion of a re-admitted root", func(t *testing.T) {
-		pool, cfg, o, rt := startedAgainDaemon(t)
+		pool, cfg, o, rt, events := startedAgainDaemon(t)
 		// Two slots, and a root of another tree holds one of them from here to the end of the
 		// subtest: the re-admitted root takes the other at its promotion, so the member's start row
 		// waits for a slot rather than running the moment the outbox wakes. That wait is what
@@ -411,20 +433,17 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 		//
 		// Deliver through the live daemon's intake so its admission alone re-admits the root.
 		// The root is already recorded on this repository, so preparation needs no Dispatch
-		// issue read: the event carries its status, sequence (6 > seeded LastDispatchSeq 5),
-		// labels and resolved repository, with no actor so the decoded fact carries no session,
-		// daemon or person actor.
-		event, err := json.Marshal(map[string]any{
-			"id": 6, "issue_key": root, "seq": 6, "type": "issue.updated", "notify": true,
+		// issue read. Intake still reads the event itself back by its id before it prepares
+		// anything (readDispatchFact), so the board stores the event first and the envelope names
+		// the id it was stored under (liveDispatch.storeNext).
+		stored, eventID := events.storeNext(map[string]any{
+			"issue_key": root, "seq": startedAgainSeq + 1, "type": "issue.updated", "notify": true,
 			"payload": map[string]any{"key": root, "status": "todo", "title": root, "rank": root,
 				"parent": nil, "labels": []string{dispatch.LegionLabel}, "resolved_repo": startedAgainRepo},
 		})
-		if err != nil {
-			t.Fatalf("encode the re-admission event: %v", err)
-		}
 		js := workflowJetStream(t, cfg.NatsURLs[0])
-		publishDaemonGrantEnvelope(t, js, "notifications.dispatch.issue."+root+".issue.updated",
-			"dispatch", "todo-again:"+root, string(event))
+		publishDaemonGrantEnvelope(t, js, "notifications.dispatch.issue."+cfg.Project+"."+root+".issue.updated",
+			"dispatch", eventID, string(stored))
 		// The row the promotion wrote, spelled as startRowsOf spells a start row: the
 		// implementer's, in the phase the member stands in, waiting for the member's own
 		// admission slot.
@@ -462,9 +481,10 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Run("a production check's look after the issue's merge", func(t *testing.T) {
 		// Both rows of a stopped worker's stored confirmation:
 		//
-		//   - stored confirmation without a recorded result (Ran: false, the upgrade-restart row
-		//     every claim holds at the first restart onto this release): RequestStop takes the
-		//     doubtful confirmation back and keeps the testing task unconfirmed on the retired
+		//   - stored confirmation without a recorded result (Ran: false, when a claim holds a
+		//     confirmed delivery whose prompt has no clean result recorded via MarkDeliveryRan yet;
+		//     rebuilding from the store puts that confirmation in restoredDoubt): RequestStop takes
+		//     the doubtful confirmation back and keeps the testing task unconfirmed on the retired
 		//     claim, and once the merge leaves testing the look's start drops that left-phase task
 		//     in queue and delivers the look's task.
 		//   - stored confirmation with a recorded result (Ran: true): the stored result backs the
@@ -478,7 +498,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 			{name: "stored confirmation with a recorded result", ran: true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				pool, cfg, o, rt := startedAgainDaemon(t)
+				pool, cfg, o, rt, _ := startedAgainDaemon(t)
 				// The role the project's production check is worked by is the role this subtest stops.
 				cfg.Projects = map[string]config.Project{cfg.Project: {ProductionCheck: claim.RoleTester}}
 				project, err := claim.ProjectToken(cfg.Project)
