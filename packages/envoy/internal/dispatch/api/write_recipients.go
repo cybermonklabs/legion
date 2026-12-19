@@ -332,20 +332,22 @@ func (s *server) writeRecipients(ctx context.Context, ids []int64) *model.WriteR
 	return answer
 }
 
-// withoutHiddenSubscribers is items, a write's audience, less each session it names only as a
-// subscriber that writer, who made the write, may not read of (hiddenSessions): a session that
-// holds a Legion role of a project writer does not see, by the route roster's record of it, a live
-// controller among them, or that the listener's Legion agent registry names an agent of such a
-// project (readLegionAgents), a stopped agent among them, or whose registry entry could not be
-// read. The answer names no more of that project's agents than GET .../subscribers does. Every
-// other item - a route, a mention, a person - the writer named itself, and stays. known is false
-// where what writer sees could not be read, and then every subscribed session is left out, and
-// where a subscriber's registry entry could not be read, since the session left out may be no agent
-// at all. A writer that sees every project Dispatch holds (seesEveryHeldProject) could be hidden
-// nothing, and reads nothing more.
+// withoutHiddenSubscribers is items, a write's audience, less each session it names as subscribed
+// or routed - the issue's route, an ask's followers, the thread's authors, the claimants - that
+// writer, who made the write, may not read of (hiddenSessions): a session that holds a Legion role
+// of a project writer does not see, by the route roster's record of it, a live controller among
+// them, or that the listener's Legion agent registry names an agent of such a project
+// (readLegionAgents), a stopped agent among them, or whose registry entry could not be read. The
+// answer names no more of that project's agents than GET .../subscribers does. A mention and a
+// person the writer named itself stay. known is false where what writer sees could not be read,
+// and then every such session is left out, and where such a session's registry entry could not be
+// read, since the session left out may be no agent at all. A writer that sees every project
+// Dispatch holds (seesEveryHeldProject) could be hidden nothing, and reads nothing more.
 func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Actor, items []model.WriteRecipient) ([]model.WriteRecipient, bool) {
-	subscribed := func(item model.WriteRecipient) bool { return item.Kind == "session" && item.State == "subscribed" }
-	if !slices.ContainsFunc(items, subscribed) {
+	hideable := func(item model.WriteRecipient) bool {
+		return item.Kind == "session" && (item.State == "subscribed" || item.State == "routed")
+	}
+	if !slices.ContainsFunc(items, hideable) {
 		return items, true
 	}
 	viewer, err := s.readerViewer(ctx, writer)
@@ -362,7 +364,7 @@ func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Acto
 		roster := s.routeRosterOrUnknown(ctx)
 		var listed []envoy.Session
 		for _, item := range items {
-			if !subscribed(item) {
+			if !hideable(item) {
 				continue
 			}
 			session := envoy.Session{SessionID: item.ID}
@@ -375,10 +377,10 @@ func (s *server) withoutHiddenSubscribers(ctx context.Context, writer model.Acto
 		hidden, err = s.hiddenSessions(ctx, viewer, listed, agents)
 	}
 	if err != nil {
-		slog.Warn("dispatch: read which of a write's subscribers its writer may read of", "error", err)
-		return slices.DeleteFunc(items, subscribed), false
+		slog.Warn("dispatch: read which of a write's subscribed and routed sessions its writer may read of", "error", err)
+		return slices.DeleteFunc(items, hideable), false
 	}
-	return slices.DeleteFunc(items, func(item model.WriteRecipient) bool { return subscribed(item) && hidden[item.ID] }), len(agents.unread) == 0
+	return slices.DeleteFunc(items, func(item model.WriteRecipient) bool { return hideable(item) && hidden[item.ID] }), len(agents.unread) == 0
 }
 
 func (s *server) addRecordedWriteRecipients(ctx context.Context, event model.Event, add func(model.WriteRecipient)) error {

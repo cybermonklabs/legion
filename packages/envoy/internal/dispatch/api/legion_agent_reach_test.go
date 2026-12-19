@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -413,5 +414,77 @@ func TestARestrictedMembersWriteAudienceLeavesOutAStoppedAgentOfAPrivateProject(
 	}
 	if got, known := audience("bob"); !known || !slices.Equal(got, all) {
 		t.Errorf("while the registry read of other-stopped-session fails, bob's comment names the subscribers %v (known %v), want %v, known", got, known, all)
+	}
+}
+
+// A write's audience names a session it reaches by the issue's route or as an ask's follower, not
+// only a subscriber, by the same rule: bob, who sees PRIV, routes TEST-1 to priv-old-session, which
+// the Legion agent registry names PRIV-1's reviewer, and puts it on a TEST-1 ask's followers. His
+// comment and his answer name it as routed, the control; carol's comment and answer name it in no
+// item.
+func TestARestrictedMembersWriteAudienceLeavesOutARoutedStoppedAgentOfAPrivateProject(t *testing.T) {
+	t.Parallel()
+	url, fake := newFakeListener(t, map[string][]string{}, []map[string]any{})
+	fake.agents = map[string]string{"priv-old-session": "legion-priv-priv-1-reviewer"}
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: url})
+	served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	}
+	seedRestrictedCarol(t, handler, database, deps)
+	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/TEST-1", map[string]any{"route": "session:priv-old-session"}, "bob"); patched.Code != http.StatusOK {
+		t.Fatalf("bob routes TEST-1 to session:priv-old-session: status=%d body=%s", patched.Code, patched.Body.String())
+	}
+	names := func(what, writer string, written *httptest.ResponseRecorder) []string {
+		t.Helper()
+		answer := decodeBody[struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}](t, written)
+		if answer.Recipients == nil {
+			t.Fatalf("%s's %s answers no audience", writer, what)
+		}
+		var named []string
+		for _, item := range answer.Recipients.Items {
+			if item.Kind == "session" && item.ID == "priv-old-session" {
+				named = append(named, item.State)
+			}
+		}
+		return named
+	}
+	comment := func(writer string) []string {
+		t.Helper()
+		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/TEST-1/comments", map[string]any{"body": "Who reads this?"}, writer)
+		if written.Code != http.StatusCreated {
+			t.Fatalf("%s's comment on TEST-1: status=%d body=%s", writer, written.Code, written.Body.String())
+		}
+		return names("comment", writer, written)
+	}
+	if got := comment("bob"); !slices.Contains(got, "routed") {
+		t.Fatalf("bob's comment names priv-old-session as %v, want routed", got)
+	}
+	if got := comment(restrictedCarol); len(got) != 0 {
+		t.Errorf("carol's comment names priv-old-session as %v, want it in no item", got)
+	}
+
+	// Each answer closes its ask, so each writer answers an ask of its own, which bob made
+	// priv-old-session a follower of.
+	answer := func(writer string) []string {
+		t.Helper()
+		ask := createChangeableAsk(t, handler, "TEST-1")
+		if followed := dispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+ask.ID+"/followers/priv-old-session", nil, "bob"); followed.Code != http.StatusNoContent {
+			t.Fatalf("bob puts priv-old-session on the ask's followers: status=%d body=%s", followed.Code, followed.Body.String())
+		}
+		written := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
+			"selected": []string{"Ship"}, "text": "My answer.", "expected_answer_at": nil,
+		}, writer)
+		if written.Code != http.StatusOK {
+			t.Fatalf("%s's answer: status=%d body=%s", writer, written.Code, written.Body.String())
+		}
+		return names("answer", writer, written)
+	}
+	if got := answer("bob"); !slices.Contains(got, "routed") {
+		t.Fatalf("bob's answer names priv-old-session as %v, want routed", got)
+	}
+	if got := answer(restrictedCarol); len(got) != 0 {
+		t.Errorf("carol's answer names priv-old-session as %v, want it in no item", got)
 	}
 }

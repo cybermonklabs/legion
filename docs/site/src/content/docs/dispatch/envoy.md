@@ -570,8 +570,10 @@ issue's or an ask's route reach, and a `route_status` listing in either order, r
 no holder (`route_status` `no_holder`, `route_holder` null). A subscriber list, and the audience
 a write answers (`write_recipients`), also leave out a session whose registry entry names a role
 of a project the caller does not see, a stopped agent's included, and a session whose entry
-could not be read, for a caller that does not see every project Dispatch holds; a write's audience
-that left out such an unread session is not `known`.
+could not be read, for a caller that does not see every project Dispatch holds; in a write's
+audience that is every subscribed and every routed session (the issue's route, an ask's
+followers, the thread's authors, the claimants), while a mention and a person the writer named
+stay, and an audience that left out such an unread session is not `known`.
 
 After a session's `404` with `handoff`, Dispatch sends to that session through the listener,
 whatever the delivery mode, and the attempt records the listener's answer: `sent` to that session
