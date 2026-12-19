@@ -108,12 +108,6 @@ type Ledger struct {
 	// took the block of out of that document, by ask id (answerDroppedAnsweredAsks), which the
 	// version the write leaves states on the ask's node (removalsOf).
 	removals map[string]map[string]heldRemoval
-	// stepRebuilt is each document whose history a decisions step write of this transaction
-	// rebuilt past the decode cap (rebuildUpload), which the step reports once its pass has
-	// committed, or ended as a dry run (DecisionStep.restoreIssue).
-	//
-	// kept for one release: decisions-step
-	stepRebuilt []RebuiltDocument
 	// queue is the transaction's write phase (WriteStep): every write its operations and its
 	// caller made, in the order they made them, which Commit sends as one batch before it commits.
 	// sealed is set once the write phase has begun or the ledger was discarded, after which
@@ -1189,22 +1183,6 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
 	writer, _ := store.GraphWriterFrom(ctx)
 	ledger := &Ledger{service: s, tx: tx, writer: tx, graphWriter: writer}
-	return withLedger(ctx, ledger), ledger
-}
-
-// joinAtOnce joins the document operations run with the returned context to tx, as Join does,
-// and queues none of their writes: the ledger knows tx, so its operations run as inside a
-// transaction (inTransaction) and Commit commits it, and it sets no writer, so each write runs at
-// once, in the order the operations make it (write, store.RunWrite), and Commit's settlement
-// credit runs at once too. It is for the decisions step's restore (DecisionStep.restoreIssue),
-// whose transaction is one issue's restore and no more: a background pass under the step's own
-// advisory lock (takeRestoreLock) whose reads must see its own writes - an ask row it moved, a
-// version it wrote before the event that names it, a node it stated - and which no request waits
-// on, as the block-id backfill is (backfillBlockIDs). Every other caller joins with Join.
-//
-// kept for one release: decisions-step
-func (s *Service) joinAtOnce(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx}
 	return withLedger(ctx, ledger), ledger
 }
 

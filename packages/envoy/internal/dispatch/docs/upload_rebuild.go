@@ -36,7 +36,7 @@ import (
 // could not ask or that did not answer, and a live process of another build each refuse it. A
 // rebuild under an open room would leave that room serving the replaced history, whose edits no
 // store would then take. Such a refusal is still the decode cap's, ErrDocumentTooLarge, and says
-// what works next (liveOperation.rebuildRefused). holdRoomForRebuild names the cases it does not
+// what works next (uploadRebuildRefused). holdRoomForRebuild names the cases it does not
 // fence: a room that starts to load elsewhere after its process answered, and a member that no
 // longer counts as live hiding a live process that is no member. A fork the write read warm is
 // refused first: a room stood when the write read, which roomHeld finds too unless it has closed
@@ -54,17 +54,17 @@ import (
 func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pmdoc.Node) ([]byte, persistence.Version, error) {
 	artifactID := op.write.artifactID
 	if !op.write.cold {
-		return nil, 0, op.rebuildRefused(roomOpenHere)
+		return nil, 0, uploadRebuildRefused(roomOpenHere)
 	}
 	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
 	if errors.Is(err, ErrDocumentLive) {
-		return nil, 0, op.rebuildRefused(roomRebuilding)
+		return nil, 0, uploadRebuildRefused(roomRebuilding)
 	}
 	if err != nil {
 		return nil, 0, err
 	}
 	if cause != "" {
-		return nil, 0, op.rebuildRefused(cause)
+		return nil, 0, uploadRebuildRefused(cause)
 	}
 	retired := op.fork.StateVector()
 	seed, err := encodeDocumentTreeHolding(tree, tree, op.fork.GetMap(marksMapName).Entries())
@@ -96,17 +96,6 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		return nil, 0, err
 	}
 	op.fork = fork
-	// kept for one release: decisions-step
-	if op.decisionsStep {
-		// A later write of the step's pass can still roll this rebuild back, so the step logs it
-		// once the pass has committed, or ended as a dry run (DecisionIssue.Rebuilt).
-		ledger := ledgerFrom(ctx)
-		ledger.stepRebuilt = append(ledger.stepRebuilt, RebuiltDocument{
-			Artifact: artifactID, RemovedUpdates: report.RemovedUpdates, RemovedSnapshots: report.RemovedSnapshots,
-			Head: report.Head, ReplacedHistoryClients: len(retired),
-		})
-		return seed, persistence.Version(report.Head), nil
-	}
 	s.log().Info("dispatch: an upload past the decode cap rebuilt its document's history",
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))

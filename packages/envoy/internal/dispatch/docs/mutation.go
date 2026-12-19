@@ -61,13 +61,6 @@ type versionWrite struct {
 	// as the reopen's own move does (moveApprovalAsk, which takes those versions to hold that
 	// editor's text, since no stored version says whose text each added).
 	keptEditor *model.Actor
-	// steps names the phases of the decisions step whose own write this version is (restoreCase,
-	// conversionCase): set by the step's own version write (issueRestore.writeVersion), which
-	// hands them to snapshotVersion and which no route reaches, and zero for every other version,
-	// which the restore's and the conversion's carry cases do not reach.
-	//
-	// kept for one release: decisions-step
-	steps decisionStepCases
 }
 
 // mergeInto copies src into *dst, allocating *dst if it is nil and src holds anything; a nil or
