@@ -142,7 +142,7 @@ func missingFrom(a, b []string) []string {
 }
 
 // The owner table builds: every fact type has one owner of the three and a policy, PlanGiven alone
-// is judged on every delivery, and thirteen types retry when unspent.
+// is judged on every delivery, and fifteen types retry when unspent.
 func TestTheFactOwnersTableIsValid(t *testing.T) {
 	t.Parallel()
 	owners, err := FactOwners()
@@ -163,8 +163,8 @@ func TestTheFactOwnersTableIsValid(t *testing.T) {
 	if judged := policies[engine.Judge]; !slices.Equal(judged, []string{"PlanGiven"}) {
 		t.Errorf("judged types %v, want [PlanGiven]", judged)
 	}
-	if retried := policies[engine.RetryUnspent]; len(retried) != 13 {
-		t.Errorf("%d types retry when unspent (%v), want 13", len(retried), retried)
+	if retried := policies[engine.RetryUnspent]; len(retried) != 15 {
+		t.Errorf("%d types retry when unspent (%v), want 15", len(retried), retried)
 	}
 }
 
