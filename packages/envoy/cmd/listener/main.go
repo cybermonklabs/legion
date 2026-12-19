@@ -948,17 +948,20 @@ func ledgerConnected(current func() *lease) func(ctx context.Context) bool {
 // until it joins its machine's lease once a grant lets it open the bucket (joinDeliveryLease): the
 // ledger is the shared one from then on, but for the pairs it delivered or attempted before, which
 // it still answers from its own records for as long as each stops a delivery (dedupe.Joining).
+// Such a listener's ledger is also returned as the *dedupe.Joining the lease's join hands the
+// shared ledger to; a listener with a lease gets nil there, since it has none to join.
 //
 // A record is keyed by the envelope's dedupe key, not its event id: fan-out normalization can
 // produce envelopes with one event id and distinct dedupe keys. Each forward is recorded as
 // attempted before it is sent and as delivered once the stream acknowledges that it stored the
 // forward, which is the whole of a forward's outcome (startRoleForward), so no pod of the machine
 // forwards that pair again.
-func newDeliveryLedger(deliveryLease *lease, machineID string, requestLimit time.Duration) dedupe.Ledger {
+func newDeliveryLedger(deliveryLease *lease, machineID string, requestLimit time.Duration) (dedupe.Ledger, *dedupe.Joining) {
 	if deliveryLease == nil {
-		return dedupe.NewJoining(requestLimit + ledgerTakeoverMargin)
+		joining := dedupe.NewJoining(requestLimit + ledgerTakeoverMargin)
+		return joining, joining
 	}
-	return leaseLedger(deliveryLease, machineID, requestLimit)
+	return leaseLedger(deliveryLease, machineID, requestLimit), nil
 }
 
 // leaseLedger is machineID's shared delivery ledger under l's boot (newDeliveryLedger), so a pod
@@ -1929,7 +1932,7 @@ func main() {
 	client.AddReconnectHook(knownSessionMoveHook(known, logger))
 	client.AddDrainHook(known.EndWatch)
 
-	ledger := newDeliveryLedger(deliveryLease, cfg.MachineID, deliveryHandlingLimit)
+	ledger, joining := newDeliveryLedger(deliveryLease, cfg.MachineID, deliveryHandlingLimit)
 
 	// The one wait a message on the agent subject of a session with no record takes before this
 	// listener reports the session's wake (unplaceable_delivery.go). Zero is a value an operator
@@ -2289,7 +2292,7 @@ func main() {
 	// is handed over or released by that stop rather than left renewing until the exit; the
 	// joined lease's own loop runs under a context nothing cancels, as a lease opened at the start
 	// does.
-	if deliveryLease == nil && leaseOpen != nil {
+	if joining != nil && leaseOpen != nil {
 		receiver.startJoin(func(ctx context.Context) *lease {
 			joined := joinDeliveryLease(ctx, leaseOpen, cfg.NATSReplicas, cfg.MachineID, instance, logger)
 			if joined == nil {
@@ -2297,7 +2300,7 @@ func main() {
 			}
 			podLease.Store(joined)
 			client.KeepBucket(bus.ListenerStateBucket)
-			ledger.(*dedupe.Joining).Join(leaseLedger(joined, cfg.MachineID, deliveryHandlingLimit))
+			joining.Join(leaseLedger(joined, cfg.MachineID, deliveryHandlingLimit))
 			joined.Contend(ctx, receiver.receiveUp)
 			joined.Start(context.Background(), receiver.receiveUp)
 			return joined
