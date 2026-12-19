@@ -224,20 +224,37 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		if difference := twinDifference(subjectAnswer, twinAnswer, twinCopies(t, w.database, walked), twinCopies(t, twin, walked)); difference != "" {
 			t.Errorf("with %d windows of a comment of no project the reader may not read, the reader's reading differs from the twin's: %s", windows, difference)
 		}
-		// Control: the owner rule after the limit. The read of the comments of no project drops the
-		// rule, and the hidden comment is removed from the answer afterwards, as a rule applied past
-		// the read's limit removes it; its windows take every place of the read first.
-		rule := "a.project_key is null\n     and " + searchOwnedReadable(searchMeaningCommentProject, "a.session_id")
+		// Control: the reader's tests after the limit. The read of the comments of no project drops
+		// every test of the reader's access - the owner rule, the comment's node and its blocks'
+		// sight (meaningVectorCommentArm's no-project tests) - and the hidden comment is removed from
+		// the answer afterwards, as tests applied past the read's limit remove it; its windows take
+		// every place of the read first.
+		tests := meaningVectorCommentArm.none.where(searchParam(searchMeaningSeenParam))
 		drop := func(statement string) string {
-			if count := strings.Count(statement, rule); count != 1 {
-				t.Fatalf("control: the statement holds the no-project read's owner rule %d times, want 1", count)
+			if count := strings.Count(statement, tests); count != 1 {
+				t.Fatalf("control: the statement holds the no-project read's access tests %d times, want 1", count)
 			}
-			return strings.Replace(statement, rule, "a.project_key is null", 1)
+			return strings.Replace(statement, tests, "c.deleted_at is null and c.issue_key is null and a.project_key is null", 1)
 		}
 		late := twinRead(t, w.database, w, reader, "", walked, true, drop)
+		var reachable int
+		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from embeddings e
+			join comments c on c.id = split_part(split_part(e.id, '#', 1), '/', 2)::uuid
+			left join artifacts a on a.id = c.artifact_id
+			where e.kind = 'comment_block' and e.project_key is null and e.embedding is not null and e.model = $1
+			  and e.embedded_hash = e.content_hash and c.deleted_at is null and c.issue_key is null and a.project_key is null`,
+			w.embedder.Identity()).Scan(&reachable); err != nil {
+			t.Fatal(err)
+		}
+		if reachable < windows {
+			t.Fatalf("control: only %d windows of the comment of no project pass the read's own tests, want %d, so it cannot take the read's places", reachable, windows)
+		}
+		if !slices.Contains(late.items, "comment/"+hidden) {
+			t.Errorf("control: with the reader's tests after the limit the read answered %v, without the hidden comment %s", late.items, hidden)
+		}
 		late.items = slices.DeleteFunc(late.items, func(item string) bool { return item == "comment/"+hidden })
 		if slices.Contains(late.items, "comment/"+w.comment) {
-			t.Errorf("control: with the owner rule after the limit the reader still read the readable comment %s among %v; the hidden windows did not take the read's places", w.comment, late.items)
+			t.Errorf("control: with the reader's tests after the limit the reader still read the readable comment %s among %v; the hidden windows did not take the read's places; rows:\n%s", w.comment, late.items, strings.Join(late.rows, "\n"))
 		}
 	})
 }

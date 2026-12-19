@@ -145,8 +145,10 @@ func (w *vectorArmWorld) meaningMarked(t *testing.T, target string) (comments, d
 // meaning_vectors to finding, by meaning alone, a comment and a document that share no word with
 // the query, in every shape of the present's meaning statement, and to naming the shape followed
 // by +vectors. The control is the same searches on the same corpus with the graph built but not
-// prewarmed: they run the statement of before the arms, which finds neither (searchOwnWindowLegs
-// reads the windows of keyword candidates alone), and name the shape alone.
+// prewarmed, on a server that reads no project exactly (forceMeaningVectorWalk): the project is
+// skipped, so they find neither (searchOwnWindowLegs reads the windows of keyword candidates alone)
+// and are marked meaning_partial. A search of every project that ranks comments still runs the vector
+// forms there, for its exact read of the comments of no project, and names +vectors.
 func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	t.Parallel()
 	const project = "VARM"
@@ -156,19 +158,26 @@ func TestAVectorArmFindsACommentAndADocumentByMeaningAlone(t *testing.T) {
 	v1 := func(query url.Values) string { return "/api/v1/search/results?" + query.Encode() }
 	v2 := func(query url.Values) string { return "/api/v2/search-results?" + query.Encode() }
 	several := []string{project, "OTHER"}
-	rows := []struct{ name, target, shape string }{
-		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery},
-		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped},
-		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined},
-		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped},
-		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined},
-		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), searchShapeMeaningEvery},
+	rows := []struct {
+		name, target, shape string
+		noProject           bool
+	}{
+		{"every project", v1(url.Values{"q": {searchAtCutQuery}}), searchShapeMeaningEvery, true},
+		{"one project, the fill done", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}}), searchShapeMeaningScoped, false},
+		{"one project, narrowed by an author", v1(url.Values{"q": {searchAtCutQuery}, "project": {project}, "author": {"alice"}}), searchShapeMeaningJoined, false},
+		{"several projects", v2(url.Values{"q": {searchAtCutQuery}, "project": several}), searchShapeMeaningScoped, false},
+		{"one project to a date window's end", v2(url.Values{"q": {searchAtCutQuery}, "project": {project}, "to": {end}}), searchShapeMeaningJoined, false},
+		{"comments and documents alone", v1(url.Values{"q": {searchAtCutQuery}, "kind": {"comment", "document"}}), searchShapeMeaningEvery, true},
 	}
 	for _, row := range rows {
-		comments, documents, shape := w.meaningHits(t, row.target)
-		if len(comments) != 0 || len(documents) != 0 || shape != row.shape {
-			t.Fatalf("control: %s with no warm graph answered the comments %v and documents %v with shape %q, want none and %q",
-				row.target, comments, documents, shape, row.shape)
+		want := row.shape
+		if row.noProject {
+			want += searchShapeVectors
+		}
+		comments, documents, shape, degraded := w.meaningMarked(t, row.target)
+		if len(comments) != 0 || len(documents) != 0 || shape != want || degraded != contracts.SearchDegradedMeaningPartial {
+			t.Fatalf("control: %s with no warm graph answered the comments %v and documents %v with shape %q marked %q, want none, %q and meaning_partial",
+				row.target, comments, documents, shape, degraded, want)
 		}
 	}
 	w.prewarm(t, project)

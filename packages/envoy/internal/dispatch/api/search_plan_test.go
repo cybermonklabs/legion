@@ -55,21 +55,22 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 		request SearchPlanRequest
 		// seen is the parameter the statement binds the acting credential at; the viewer follows it.
 		seen int
-		// walked is whether a pass has read PLAN's partition before the search, so the search walks
-		// its graph (+vectors).
-		walked bool
+		// warm is whether a pass has read PLAN's partition before the search; vectors whether the
+		// search runs the vector forms (+vectors). PLAN holds fewer copies of a kind than
+		// store.MeaningVectorExactWindows, so a search of documents reads it exactly, warm or not.
+		warm, vectors bool
 	}{
 		{"issues by meaning", url.Values{"q": {words}, "kind": {"issue"}},
-			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false},
+			SearchPlanRequest{Words: words, Kind: "issue", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false, false},
 		{"issues by keywords alone", url.Values{"q": {words}, "kind": {"issue"}, "keywords_only": {"true"}},
-			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}, searchSeenParam, false},
+			SearchPlanRequest{Words: words, Kind: "issue", KeywordsOnly: true}, searchSeenParam, false, false},
 		{"documents by meaning", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false},
-		{"documents by meaning, PLAN's partition walked", url.Values{"q": {words}, "kind": {"document"}},
-			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, true},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, false, true},
+		{"documents by meaning, PLAN's graph warm", url.Values{"q": {words}, "kind": {"document"}},
+			SearchPlanRequest{Words: words, Kind: "document", Vector: queryVector(), Embedder: embedder.Identity()}, searchMeaningSeenParam, true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if row.walked {
+			if row.warm {
 				graphs(t, database)
 				residency.Prewarm(t.Context(), database, time.Minute)
 				if warm := residency.Warm(); !slices.Contains(warm, "PLAN") {
@@ -93,18 +94,21 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			requireSearchPlanArguments(t, statement.arguments, plan.Arguments, row.seen)
 			// The BM25 read's answer is four arrays after the statement's own arguments, the capped
 			// count's answer follows them where the count ran (countBM25,
-			// searchBM25StatementArguments), and the walked projects come last where the search walks
-			// a graph. A read that found nothing binds four empty arrays, which would hold neither
-			// read to the other.
+			// searchBM25StatementArguments), and what the vector arms reach comes last where the search
+			// runs them (meaningVectorReach.arguments: the document arm's walked and exact projects, the
+			// comment arm's, and whether it reads the comments of no project). A read that found nothing
+			// binds four empty arrays, which would hold neither read to the other.
 			answer := plan.Arguments
-			if row.walked {
-				if len(answer) == 0 {
-					t.Fatal("ExplainSearch binds no argument, so not the walked projects")
+			if row.vectors {
+				const reached = 5
+				if len(answer) < reached {
+					t.Fatalf("ExplainSearch binds %d arguments, fewer than what the vector arms reach", len(answer))
 				}
-				if walked, _ := answer[len(answer)-1].([]string); !slices.Equal(walked, []string{"PLAN"}) {
-					t.Fatalf("ExplainSearch binds %s last, want the walked projects [PLAN]", searchPlanValue(answer[len(answer)-1]))
+				reach := answer[len(answer)-reached:]
+				if exact, _ := reach[1].([]string); !slices.Contains(exact, "PLAN") {
+					t.Fatalf("ExplainSearch binds the document arm's exact projects %s, without PLAN", searchPlanValue(reach[1]))
 				}
-				answer = answer[:len(answer)-1]
+				answer = answer[:len(answer)-reached]
 			}
 			if len(answer) > 0 {
 				if _, counted := answer[len(answer)-1].(int64); counted {
@@ -120,8 +124,8 @@ func TestExplainSearchExplainsTheStatementTheSearchSends(t *testing.T) {
 			if record := oneSearchRecord(t, database, "id = $1::uuid", id); plan.Shape != record.Shape {
 				t.Errorf("ExplainSearch answers the shape %q, and the search's record names %q", plan.Shape, record.Shape)
 			}
-			if walks := strings.HasSuffix(plan.Shape, searchShapeVectors); walks != row.walked {
-				t.Errorf("ExplainSearch answers the shape %q, which walks a graph: %t; want %t", plan.Shape, walks, row.walked)
+			if vectors := strings.HasSuffix(plan.Shape, searchShapeVectors); vectors != row.vectors {
+				t.Errorf("ExplainSearch answers the shape %q, which runs the vector arms: %t; want %t", plan.Shape, vectors, row.vectors)
 			}
 			var root map[string]json.RawMessage
 			if err := json.Unmarshal(explaintest.OnePlan(t, plan.Plan), &root); err != nil {

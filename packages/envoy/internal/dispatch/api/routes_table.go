@@ -593,7 +593,7 @@ const relatedVectorArmsLead = "The related-item check finds comments and documen
 // definition, as searchOwnWindowBudgetDescription is, so no description words the rule apart
 // from the others.
 func searchUnindexedSlotDescription(kind string) string {
-	return "A search of the present whose " + kind + " names only comments, documents or both, of no project whose meaning vector graph is read into shared buffers, takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked; one of a project whose graph is read waits for a slot as any other search does."
+	return "A search of the present whose " + kind + " names only comments, documents or both waits for a meaning slot as any other search does where the server runs the meaning vector arms (DISPATCH_MEANING_VECTOR_ARMS on); with them off it takes a meaning slot only if one is free, and with none answers by keywords alone, unmarked."
 }
 
 // searchDescription is the prose of both search rows, which serve one handler and give one

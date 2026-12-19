@@ -655,19 +655,24 @@ const meaningVectorLocksSQL = `select 1 from public.meaning_vectors where $1::te
 // the statement's median moved from 62.2 to 62.5 ms against the same text with the gate written
 // true.
 func meaningVectorGraphsSQL(projects string) string {
-	return `select coalesce(bool_and(coalesce(x.oid = to_regclass(format('public.%I', x.relname))::oid
-                                    and x.relfilenode = pg_relation_filenode(x.oid)
-                                    and c.relfilenode = pg_relation_filenode(c.oid), false)), false) as current
+	return `select coalesce(bool_and(case when x.oid is null then false
+                                    else x.oid = to_regclass(format('public.%I', x.relname))::oid
+                                         and x.relfilenode = pg_relation_filenode(x.oid)
+                                         and c.relfilenode = pg_relation_filenode(c.oid) end), false) as current
     from unnest(` + projects + `) k
     left join pg_class c on c.relnamespace = 'public'::regnamespace and c.relname = public.meaning_vectors_partition_name(k)
     left join pg_class x on x.relnamespace = c.relnamespace and x.relname = c.relname || '` + store.MeaningVectorGraphSuffix + `'`
 }
 
 // meaningVectorGraphs is the CTE meaningVectorGraphsGate reads, over the projects either arm walks
-// (p's walked parameters).
+// (p's walked parameters). It also names the parameters a statement binds that an arm the set does
+// not rank leaves unread - the other kind's projects and whether the comments of no project are read
+// - so each has a type, as PostgreSQL requires of every parameter bound.
 func meaningVectorGraphs(p meaningVectorParams) string {
 	return `meaning_vector_graphs as materialized (
-  ` + meaningVectorGraphsSQL(searchParam(p.document.walked)+"::text[] || "+searchParam(p.comment.walked)+"::text[]") + `
+  select g.current, ` + searchParam(p.document.exact) + `::text[] as document_exact, ` + searchParam(p.comment.exact) + `::text[] as comment_exact,
+         ` + searchParam(p.noProject) + `::boolean as no_project
+    from (` + meaningVectorGraphsSQL(searchParam(p.document.walked)+"::text[] || "+searchParam(p.comment.walked)+"::text[]") + `) g
 ),
 `
 }

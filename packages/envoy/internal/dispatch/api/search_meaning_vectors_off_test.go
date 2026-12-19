@@ -122,8 +122,8 @@ func armsOffWritesCarryOn(t *testing.T, w *vectorArmWorld) {
 	// A stale copy: a copy whose source window no longer exists, as an earlier release left one.
 	const stale = "5c5c5c5c-5c5c-45c5-85c5-5c5c5c5c5c5c"
 	seedExec(t, w.database, "plant a stale copy", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select project_key, kind, 'comment/' || $2 || '#b1', $2, author_kind, model, embedding from meaning_vectors
-		 where project_key = $1 and kind = 'comment_block' limit 1`, w.project, stale)
+		select project_key, kind, $2 || '#b1', $2, author_kind, model, embedding from meaning_vectors
+		 where project_key = $1 and kind = 'document_block' limit 1`, w.project, stale)
 	if n := copiesOf(stale); n != 1 {
 		t.Fatalf("the planted stale copy stands %d times, want once", n)
 	}

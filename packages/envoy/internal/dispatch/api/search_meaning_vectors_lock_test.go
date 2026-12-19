@@ -10,13 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A rebuild of a project's graph between a search's read of which graphs it walks
-// (meaningVectorProjects) and the statement that walks them: the search must not walk a graph no
+// (meaningVectorReachIn) and the statement that walks them: the search must not walk a graph no
 // prewarm pass recorded. The fixture is search_meaning_vectors_test.go's.
 
 // ownConnection is a connection of the test's own to database, outside the pool the server
@@ -124,17 +125,17 @@ func (r rebuild) wait(t *testing.T, what string) error {
 	return *r.err
 }
 
-// searchAnswerOf reads the held search's answer once it is let go: its comments and documents
-// and the shape its record names.
-func (w *vectorArmWorld) searchAnswerOf(t *testing.T, target string, held heldSearch) (comments, documents []string, shape string) {
+// searchAnswerOf reads the held search's answer once it is let go: its comments and documents,
+// the shape its record names and its degraded mark, "" or meaning_partial; any other mark fails t.
+func (w *vectorArmWorld) searchAnswerOf(t *testing.T, target string, held heldSearch) (comments, documents []string, shape, degraded string) {
 	t.Helper()
 	held.release()
 	answer := unindexedKindsAnswerOf(t, target, testwait.Receive(t, "the held search's answer", held.answer))
-	if answer.degraded != "" {
+	if answer.degraded != "" && answer.degraded != contracts.SearchDegradedMeaningPartial {
 		t.Fatalf("%s answered degraded %q: its meaning statement did not answer", target, answer.degraded)
 	}
 	w.served.detached.Wait()
-	return answer.hits["comment"], answer.hits["document"], oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape
+	return answer.hits["comment"], answer.hits["document"], oneSearchRecord(t, w.database, "id = $1::uuid", answer.record).Shape, answer.degraded
 }
 
 // TestARebuildInPlaceWaitsForASearchThatReadItsGraph holds a search that has read which graphs it
@@ -195,10 +196,10 @@ func TestARebuildInPlaceWaitsForASearchThatReadItsGraph(t *testing.T) {
 			}); finished {
 				t.Errorf("%s finished while the search had read its graph and not yet walked it", row.name)
 			}
-			comments, documents, shape := w.searchAnswerOf(t, target, held)
-			if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != searchShapeMeaningScoped+searchShapeVectors {
-				t.Errorf("the search answered the comments %v and documents %v with shape %q, want %s and %s by meaning with %q",
-					comments, documents, shape, w.comment, w.document, searchShapeMeaningScoped+searchShapeVectors)
+			comments, documents, shape, degraded := w.searchAnswerOf(t, target, held)
+			if !slices.Equal(comments, []string{w.comment}) || !slices.Equal(documents, []string{w.document}) || shape != searchShapeMeaningScoped+searchShapeVectors || degraded != "" {
+				t.Errorf("the search answered the comments %v and documents %v with shape %q marked %q, want %s and %s by meaning with %q, unmarked",
+					comments, documents, shape, degraded, w.comment, w.document, searchShapeMeaningScoped+searchShapeVectors)
 			}
 			if err := r.wait(t, row.name+" to finish once the search ended"); err != nil {
 				t.Fatalf("%s: %v", row.statement, err)
@@ -274,10 +275,13 @@ func TestASearchWalksNoGraphAConcurrentReindexSwapsInAfterItsRead(t *testing.T) 
 		t.Errorf("once the swap landed REINDEX CONCURRENTLY had ended (%t, error %v) or was at %q, want it waiting for the search before it marks the old graph dead",
 			finished, err, phase())
 	}
-	comments, documents, shape := w.searchAnswerOf(t, target, held)
+	comments, documents, shape, degraded := w.searchAnswerOf(t, target, held)
 	if len(comments) != 0 || len(documents) != 0 {
 		t.Errorf("the search answered the comments %v and documents %v with shape %q: it walked the graph REINDEX CONCURRENTLY swapped in after its read, which no pass recorded",
 			comments, documents, shape)
+	}
+	if degraded != contracts.SearchDegradedMeaningPartial {
+		t.Errorf("the search whose walk the swap kept from starting answered marked %q, want meaning_partial", degraded)
 	}
 	if err := r.wait(t, "REINDEX CONCURRENTLY to finish once the search ended"); err != nil {
 		t.Fatalf("REINDEX CONCURRENTLY: %v", err)
