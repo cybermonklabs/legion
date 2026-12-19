@@ -880,7 +880,8 @@ func readUpkeepItems(t *testing.T, tx pgx.Tx, shape upkeepShape) (map[upkeepItem
 // requireUpkeepItemsMatchSource compares every item's state in shape with the source, in one
 // read-only snapshot, which the caller takes before any recount or repair could correct a loss:
 // each issue with text is held at the hash of its current text in its project, each issue item
-// has an issue with text, and each window item is stored, owed or dead at the hash of its text.
+// has an issue with text, and each window item is stored, owed or dead at the hash of its text,
+// in its owner's project as embeddings_owner_project_key resolves it from the source.
 // It fails naming each item that differs, and returns the state it read.
 func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepShape) map[upkeepItem]upkeepItemState {
 	t.Helper()
@@ -896,6 +897,17 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 	upkeepRequire(t, err)
 	_, err = pgx.ForEachRow(rows, []any{&key, &issue.hash, &issue.project}, func() error {
 		want[key] = issue
+		return nil
+	})
+	upkeepRequire(t, err)
+	ownerProject := map[upkeepItem]string{}
+	var window upkeepItem
+	var project string
+	rows, err = tx.Query(t.Context(), `select kind, id, coalesce(public.embeddings_owner_project_key(kind, id), '')
+		from (select kind, id from embeddings where kind <> 'issue' union select kind, id from embedding_queue where kind <> 'issue') w`)
+	upkeepRequire(t, err)
+	_, err = pgx.ForEachRow(rows, []any{&window.kind, &window.id, &project}, func() error {
+		ownerProject[window] = project
 		return nil
 	})
 	upkeepRequire(t, err)
@@ -915,6 +927,8 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 			differences = append(differences, fmt.Sprintf("%s %s holds no vector of its text and waits for nothing", item.kind, item.id))
 		case !ofText[item]:
 			differences = append(differences, fmt.Sprintf("%s %s holds or waits for %+v, which is not the hash of its text", item.kind, item.id, got))
+		case got.project != ownerProject[item]:
+			differences = append(differences, fmt.Sprintf("%s %s holds or waits for %+v; its owner's project in the source is %q", item.kind, item.id, got, ownerProject[item]))
 		}
 	}
 	if len(differences) != 0 {
