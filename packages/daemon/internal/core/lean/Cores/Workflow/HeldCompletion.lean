@@ -775,19 +775,36 @@ theorem roundStands_off {u : Task} (h : standing u = Implementing) : roundStands
   have h2 : (Implementing == Merging) = false := by decide
   simp only [roundStands, reviewRerun, h, h1, h2, Bool.false_and, Bool.false_or]
 
+/-- A task at implementing runs (or passed), so it is not held from its round's place: `roundHeld` is false. -/
+theorem roundHeld_off {u : Task} (h : standing u = Implementing) : roundHeld u = false := by
+  have hs : (u.state == TaskHeld) = false := by
+    cases hb : (u.state == TaskHeld)
+    · rfl
+    · have he : u.state = TaskHeld := by simpa using hb
+      have c1 : (TaskHeld == TaskRunning || TaskHeld == TaskPassed) = false := by decide
+      have c2 : (TaskHeld == TaskHeldForChildren || TaskHeld == TaskHeld) = true := by decide
+      have hH : standing u = Held := by
+        unfold standing
+        rw [he]
+        simp only [c1, c2, Bool.false_eq_true, ↓reduceIte]
+      rw [hH] at h
+      exact absurd h (by decide)
+  simp only [roundHeld, hs, Bool.false_and]
+
 /-- The review of a task at implementing: it records the review, may reset the approval, which joins stale steps to
 the task's reruns, and moves nothing. -/
 theorem reviewOn_kept (X : Stepping) (rv : Review) (hI : standing T = Implementing) (hX : Kept rows ti T X) :
     Kept rows ti T (reviewOn X ti rv) := by
   have hst : standing (X.s.tasks.getD ti default) = Implementing := (standing_of_kept hX).trans hI
   have hrs : roundStands (X.s.tasks.getD ti default) = false := roundStands_off hst
+  have hrh : roundHeld (X.s.tasks.getD ti default) = false := roundHeld_off hst
   have hsm : (standing (X.s.tasks.getD ti default) != Merging) = true := by rw [hst]; decide
   have hM : standing T ≠ Merging := by rw [hI]; decide
   unfold reviewOn
   by_cases ho : (X.s.pullRequest.state != "" && rv.repo == X.s.pullRequest.repo &&
       rv.number == X.s.pullRequest.number) = true
-  · simp only [ho, hrs, hsm, Id.run, id_pure, id_bind, Bool.not_true, Bool.not_false, Bool.false_and,
-      Bool.false_eq_true, ↓reduceIte]
+  · simp only [ho, hrs, hrh, hsm, Id.run, id_pure, id_bind, Bool.not_true, Bool.not_false, Bool.and_self,
+      Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     repeat' (first | with_reducible apply kept_ite | with_reducible apply kept_ite')
     all_goals first
       | exact hX
@@ -801,8 +818,8 @@ theorem reviewOn_kept (X : Stepping) (rv : Review) (hI : standing T = Implementi
          · split <;> first | exact hb | exact kept_upd hb rfl rfl)
   · have hf : (X.s.pullRequest.state != "" && rv.repo == X.s.pullRequest.repo &&
         rv.number == X.s.pullRequest.number) = false := by simpa using ho
-    simp only [hf, hrs, Id.run, id_pure, id_bind, Bool.not_false, Bool.true_and, Bool.false_and, Bool.false_eq_true,
-      ↓reduceIte]
+    simp only [hf, hrs, hrh, Id.run, id_pure, id_bind, Bool.not_false, Bool.and_self, Bool.true_and, Bool.false_and,
+      Bool.false_eq_true, ↓reduceIte]
     repeat' (first | with_reducible apply kept_ite | with_reducible apply kept_ite')
     all_goals first
       | exact hX

@@ -119,7 +119,9 @@
       "Cores.Workflow.HeldRelease",
       "Cores.Workflow.Faults.HeldReleaseEarly",
       "Cores.Workflow.StartPasses",
-      "Cores.Workflow.Faults.StartPassOnce"
+      "Cores.Workflow.Faults.StartPassOnce",
+      "Cores.Workflow.Witnesses.HeldReview",
+      "Cores.Workflow.Faults.HeldReviewDropped"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8222,6 +8224,46 @@
       "name": "Workflow.Faults.StartPassOnce.control",
       "module": "Cores.Workflow.Faults.StartPassOnce",
       "test": "TestLean_Faults_StartPassOnce_control"
+    },
+    {
+      "name": "Workflow.Witnesses.HeldReview.held_from_round",
+      "module": "Cores.Workflow.Witnesses.HeldReview",
+      "test": "TestLean_Witnesses_HeldReview_held_from_round"
+    },
+    {
+      "name": "Workflow.Witnesses.HeldReview.held_review_recorded",
+      "module": "Cores.Workflow.Witnesses.HeldReview",
+      "test": "TestLean_Witnesses_HeldReview_held_review_recorded"
+    },
+    {
+      "name": "Workflow.Witnesses.HeldReview.held_own_review_recorded",
+      "module": "Cores.Workflow.Witnesses.HeldReview",
+      "test": "TestLean_Witnesses_HeldReview_held_own_review_recorded"
+    },
+    {
+      "name": "Workflow.Witnesses.HeldReview.release_settles",
+      "module": "Cores.Workflow.Witnesses.HeldReview",
+      "test": "TestLean_Witnesses_HeldReview_release_settles"
+    },
+    {
+      "name": "Workflow.Witnesses.HeldReview.early_review_decides_nothing",
+      "module": "Cores.Workflow.Witnesses.HeldReview",
+      "test": "TestLean_Witnesses_HeldReview_early_review_decides_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.HeldReview.held_review_settles",
+      "module": "Cores.Workflow.Witnesses.HeldReview",
+      "test": "TestLean_Witnesses_HeldReview_held_review_settles"
+    },
+    {
+      "name": "Workflow.Faults.HeldReviewDropped.fires",
+      "module": "Cores.Workflow.Faults.HeldReviewDropped",
+      "test": "TestLean_Faults_HeldReviewDropped_fires"
+    },
+    {
+      "name": "Workflow.Faults.HeldReviewDropped.control",
+      "module": "Cores.Workflow.Faults.HeldReviewDropped",
+      "test": "TestLean_Faults_HeldReviewDropped_control"
     }
   ],
   "faults": [
@@ -10665,6 +10707,16 @@
       "test": "TestLean_Faults_StartPassOnce_refutes",
       "valid": "Workflow.Faults.StartPassOnce.valid",
       "valid_test": "TestLean_Faults_StartPassOnce_valid"
+    },
+    {
+      "id": "held-review-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldReviewDropped",
+      "refutes": "Workflow.Witnesses.HeldReview.HeldReviewSettles",
+      "witness": "Workflow.Faults.HeldReviewDropped.refutes",
+      "test": "TestLean_Faults_HeldReviewDropped_refutes",
+      "valid": "Workflow.Witnesses.HeldReview.held_review_settles",
+      "valid_test": "TestLean_Witnesses_HeldReview_held_review_settles"
     }
   ]
 }

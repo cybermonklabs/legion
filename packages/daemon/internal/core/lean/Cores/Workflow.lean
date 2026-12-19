@@ -211,6 +211,8 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.Witnesses.HeldReview
+import Cores.Workflow.Faults.HeldReviewDropped
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

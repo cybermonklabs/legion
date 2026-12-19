@@ -227,6 +227,17 @@ def reviewRerun (t : Task) : Bool :=
 def roundStands (t : Task) : Bool :=
   standing t == Reviewing || reviewRerun t
 
+/-- The task `t` is held from its round's place: `TaskHeld` where, running there, its round would stand
+(`roundStands`). The engine counts a hold from reviewing as standing there (`TaskScope.reviewRoundStands` reads
+`standsAt`, `workflow/scope.go:158-161` at 3e5132c7), so a review given during the hold decides the held round: the
+review event returns early only where the round does not stand so (`workflow/review.go:1170-1181` at 3e5132c7), and
+both a person's decision and Legion's own are recorded (`reviewer.Decision = &decision`). The release keeps the same
+run: the operator's retry (`workflow/engine_retry.go` on `origin/infra-3570/s3-review-round` at 4083fac6) runs the
+held task again at its place (`releaseTask`) and hands the core the retry (`roundChanged(…, byRetry)`, lines 502-503),
+whose round settles on the decision the reviewer's row kept. -/
+def roundHeld (t : Task) : Bool :=
+  t.state == TaskHeld && roundStands { t with state := TaskRunning }
+
 def reviewRound (s : State) (t : Task) (row : Row) («at» : Core.Time) : Round := Id.run do
   if !roundStands t then
     return default

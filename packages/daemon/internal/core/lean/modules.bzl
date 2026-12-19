@@ -526,6 +526,7 @@ MODULES = {
         "Cores.Workflow.Faults.GateWaits",
         "Cores.Workflow.Faults.HandOffOpensRun",
         "Cores.Workflow.Faults.HeldForever",
+        "Cores.Workflow.Faults.HeldReviewDropped",
         "Cores.Workflow.Faults.InferredRecorded",
         "Cores.Workflow.Faults.L15",
         "Cores.Workflow.Faults.LackingNamesNothing",
@@ -672,6 +673,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
         "Cores.Workflow.Witnesses.GateUnreadable",
+        "Cores.Workflow.Witnesses.HeldReview",
         "Cores.Workflow.Witnesses.LinkedOldHead",
         "Cores.Workflow.Witnesses.Main9982",
         "Cores.Workflow.Witnesses.MergedForwardReview",
@@ -900,6 +902,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
+    ],
+    "Cores.Workflow.Faults.HeldReviewDropped": [
+        "Cores.Workflow.Witnesses.HeldReview",
     ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
@@ -1513,6 +1518,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.GateUnreadable": [
         "Cores.Workflow.GateUnreadRules",
     ],
+    "Cores.Workflow.Witnesses.HeldReview": [
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Witnesses.LinkedOldHead": [
         "Cores.Workflow.Rows.Fixtures",
     ],
@@ -1697,6 +1705,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.HeldReviewDropped",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.MergedSentBackS3",
@@ -1748,6 +1757,7 @@ ENTRIES = {
             "Cores.Workflow.StepKeepsMerge",
             "Cores.Workflow.Witnesses.ApprovalBool",
             "Cores.Workflow.Witnesses.DoneUnattested",
+            "Cores.Workflow.Witnesses.HeldReview",
             "Cores.Workflow.Witnesses.LinkedOldHead",
             "Cores.Workflow.Witnesses.Round",
             "Cores.Workflow.Witnesses.UntimedReview",

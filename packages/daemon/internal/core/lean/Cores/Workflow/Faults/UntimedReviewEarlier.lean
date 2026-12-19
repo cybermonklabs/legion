@@ -67,7 +67,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
         return { st with s.linked := st.s.linked.set li { cur with decision.refused := why } }
       return st
   else if !rv.canWrite then return st
-  if !roundStands t then
+  if !roundStands t && !roundHeld t then
     if own && rv.state == DecisionChangesRequested && st.s.pullRequest.approval.yes then
       if standing t != Merging then
         return resetOn st ti (.review rv)

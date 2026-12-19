@@ -1016,8 +1016,10 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   -- says (A5(d); Q2: "that return leaves the merge, and the open retro keeps running"); before the merge its review step
   -- runs again at the merge (`resetApproval`); any other review decides nothing (N8). On work already on main it
   -- returns nothing: the failure is main's, and the reviewer is told so once (`tellRejection`; LEGION 2026-12-18
-  -- 07:39Z, S3 rule 1: a request for changes on work already on main passes the step; 15:32Z).
-  if !roundStands t then
+  -- 07:39Z, S3 rule 1: a request for changes on work already on main passes the step; 15:32Z). A review given while
+  -- the task is held from its round's place decides that round as at a standing round (`roundHeld`; the engine's
+  -- `reviewRoundStands`), and the release's retry settles it (`roundAfter`).
+  if !roundStands t && !roundHeld t then
     if own && rv.state == DecisionChangesRequested && st.s.pullRequest.approval.yes then
       if standing t != Merging then
         return resetOn st ti (.review rv)
