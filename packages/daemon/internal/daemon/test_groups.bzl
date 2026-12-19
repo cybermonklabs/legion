@@ -3065,12 +3065,9 @@ KEPT_PROPERTY = [
     "TestKeptDecisionsReachTheCurrentArchitectOnce",
 ]
 
-# The step-models chain, the late-completion proof, the teardown of the Oh My Pi home those proofs
-# run under (omphome_linux_test.go) and the stand-ins' unit tests, all in //go:build e2e files
-# (daemon_step_models_chain_test).
+# The step-models chain, the late-completion proof and the stand-ins' unit tests, all in
+# //go:build e2e files (daemon_step_models_chain_test).
 STEP_MODELS_CHAIN = [
-    "TestADescendantWithoutTheHomeDoesNotOutliveTheProofsOmpHome",
-    "TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome",
     "TestClaudeSkillListsKeepEveryExternalSkill",
     "TestLateCompletionsThroughTheRealClaudeLegionToolLive",
     "TestQueuedConflictDequeueBeforeARefusalIsNotRetried",
