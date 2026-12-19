@@ -98,7 +98,7 @@ TOOLS = {
     ),
     # The instruction counter (bazel/qemu): LEGION_TEST_QEMU, the pinned qemu-user of the host's
     # own architecture behind its wrapper, and LEGION_TEST_INSNWIN, the insnwin plugin built for
-    # it, the two variables internal/insncount reads and fails without.
+    # it, the two variables internal/insncounttest reads and fails without.
     "qemu_counter": struct(files = {
         "LEGION_TEST_INSNWIN": "//bazel/qemu:insnwin",
         "LEGION_TEST_QEMU": "//bazel/qemu:qemu",

@@ -1,4 +1,4 @@
-package insncount
+package insncounttest
 
 import "syscall"
 

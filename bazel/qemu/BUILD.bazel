@@ -1,9 +1,15 @@
-# The instruction counter a test runs its own binary under (packages/envoy/internal/insncount;
+# The instruction counter a test runs its own binary under (packages/envoy/internal/insncounttest;
 # bazel/tools/defs.bzl's qemu_counter tool): Debian bookworm's qemu-user 7.2, which the qemu
 # repository unpacks from packages.lock.json here (bazel/deb's deb_package), and the insnwin plugin,
 # built from insnwin.c against QEMU v7.2.0's plugin header (@qemu_plugin_header).
 
 exports_files(["packages.lock.json"])
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
 
 # The qemu-user of the host's own architecture, which runs a test binary built for it.
 alias(
@@ -15,40 +21,36 @@ alias(
     visibility = ["//visibility:public"],
 )
 
-# The SHA-256 of insnwin.c, which the plugin's build checks before it compiles: the plugin is the
-# source this pin names, and a change to the source changes the pin with it.
-INSNWIN_SHA256 = "d165915f6c2bd16a93847d7b1c6ce782bef71032d7a036e769a0a2508194a796"
-
-# The plugin, compiled by the repository's C toolchain (the one rules_go's cgo and race builds use)
-# and then loaded into the fetched qemu-user, which refuses a plugin whose QEMU_PLUGIN_VERSION it
-# does not support: so the build fails when the header's plugin API does not match that qemu, and
-# no other plugin stands in.
+# The plugin, which build-insnwin.sh builds with the repository's C toolchain (the one rules_go's
+# cgo and race builds use) and then loads into the fetched qemu-user, which refuses a plugin whose
+# QEMU_PLUGIN_VERSION it does not support: so the build fails when the header's plugin API does not
+# match that qemu, and no other plugin stands in. A remote test's pod runs the same script, which
+# also holds insnwin.c's pin. qemu's whole unpacked tree (@qemu//:files) is an input, not only the
+# wrapper :qemu names: the action's key then holds qemu's bytes, so another qemu builds and checks
+# the plugin again, and the sandbox holds the binary and libraries the script runs. :qemu names the
+# tree's directory.
 genrule(
     name = "insnwin",
     srcs = [
+        "build-insnwin.sh",
         "insnwin.c",
+        ":qemu",
+        "@qemu//:files",
         "@qemu_plugin_header//:qemu-plugin.h",
     ],
     outs = ["libinsnwin.so"],
-    cmd = """
-set -eu
-echo "{sha256}  $(location insnwin.c)" | sha256sum --check --quiet - ||
-    {{ echo "insnwin.c is not the source INSNWIN_SHA256 pins: change the pin with the source" >&2; exit 1; }}
-$(CC) $(CC_FLAGS) -O2 -Wall -Werror -shared -fPIC -I"$$(dirname $(location @qemu_plugin_header//:qemu-plugin.h))" \\
-    -o $@ $(location insnwin.c)
-log=$$(mktemp)
-if ! $(execpath :qemu) -U LD_LIBRARY_PATH -cpu max -plugin "$$PWD/$@" -d plugin -D "$$log" /bin/true ||
-    ! grep -qx 'insnwin: installed' "$$log"; then
-    cat "$$log" >&2
-    echo "the fetched qemu-user does not load the insnwin plugin built against QEMU v7.2.0's qemu-plugin.h" >&2
-    exit 1
-fi
-rm -f "$$log"
-""".format(sha256 = INSNWIN_SHA256),
+    cmd = " ".join([
+        "bash $(location build-insnwin.sh)",
+        "--source $(location insnwin.c)",
+        "--header $(location @qemu_plugin_header//:qemu-plugin.h)",
+        "--qemu-root \"$$(dirname \"$$(dirname $(execpath :qemu))\")/root\"",
+        "--cc $(CC)",
+        "--out $@",
+        "-- $(CC_FLAGS)",
+    ]),
     toolchains = [
         "@bazel_tools//tools/cpp:cc_flags",
         "@bazel_tools//tools/cpp:current_cc_toolchain",
     ],
-    tools = [":qemu"],
     visibility = ["//visibility:public"],
 )
