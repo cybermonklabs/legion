@@ -69,6 +69,11 @@ var legionBuildsReachingNoGuardRead = map[string]string{
 		"tree, which `startBase` runs as `legion start` alone, and whose panes run the OMP stand-in " +
 		"(internal/runtime/tmux/testdata/omp-standin.go), which starts no program; a tree from before " +
 		"NoNetworkLinked has no variable for the link to set",
+	"internal/daemon/delivery_rank_fleet_live_test.go#deliveryRankProof.earlierDaemon": "it builds the legion of the " +
+		"reader release's merge (rankEarlierDaemonCommit), which `startLegion` runs as `legion start` alone, as it " +
+		"runs buildBaseAt's, so it reaches no guard read: its panes run the OMP stand-in, which starts no program, " +
+		"and loopbackGitHub serves its Git fetches with no credential challenge, so no `legion gh`, " +
+		"`legion leak-check` or `legion git-credential` of it runs; that tree has no variable for the origin to set",
 	"internal/daemon/live_agent_proof_test.go#buildProofLegion": "it builds the legion of the e2e build's live " +
 		"proofs, each of which runs under fixtureenv.Live and reaches the network on purpose: their panes and " +
 		"operator commands run the product's own binary, with no test seam linked into it",
