@@ -1,0 +1,7 @@
+{
+  "basis": "alter table check_states drop constraint …, add constraint … check (…) not valid, and the same on check_state_sets: those two tables are the touches, each taken by the first lock, as in the row of 20261211035406_agent_token_scopes_issue_create.up.sql.",
+  "mode": "transactional",
+  "allowed": ["check_state_sets", "check_states"],
+  "required": ["check_state_sets", "check_states"],
+  "first": ["check_state_sets", "check_states"]
+}

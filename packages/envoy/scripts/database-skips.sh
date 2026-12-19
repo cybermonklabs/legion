@@ -79,7 +79,7 @@ github.com/sjawhar/envoy/internal/dispatch/api TestWriteAdviceOnALongIssueHistor
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitScript writes the psql scripts of the search read split, run only with DISPATCH_SEARCH_SPLIT_OUT (scripts/README.md, the search split section)
 github.com/sjawhar/envoy/internal/dispatch/api TestSearchReadSplitReport reads the plans the psql run of that split wrote, run only with DISPATCH_SEARCH_SPLIT_IN
 github.com/sjawhar/envoy/internal/dispatch/api TestCaptureSearchTaskOriginBaseline writes the search task-origin baselines on the pinned main, run only with DISPATCH_SEARCH_ORIGINS_CAPTURE (testdata/search_task_origins/README.md)
-github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the walks of the list of terms start in their counted test binary with DISPATCH_COUNTED_WALK set
+github.com/sjawhar/envoy/internal/dispatch/api TestCountedWorkOfOneWalkOfTheList is a subprocess helper, which the counted tests start in their counted test binary (countedWalkBinary) with DISPATCH_COUNTED_WALK set
 github.com/sjawhar/envoy/internal/dispatch/api TestTheLegionReadMatchesACapturedDaemonState needs LEGION_STATE_CAPTURE, a capture of GET /legion/v1/state from a Legion daemon, which CI does not have'
 
 work="$(mktemp -d)"

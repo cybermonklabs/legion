@@ -20,12 +20,15 @@ import {
   MAX_ISSUE_LABELS,
   MAX_ISSUE_PAGE_LIMIT,
   PROJECT_NAME_MAX,
+  SEARCH_BROADENED_NOTICE,
 } from "./dispatch-api-constants";
 import { SPEC_CHECK_OBSERVED_MAX, SPEC_CHECK_RESULT_BOUND_MS } from "./dispatch-api-limits";
 import {
   ARTIFACT_NAME_EXISTS_RULE,
   ARTIFACT_STORED_TEXT_RULE,
   ASK_URGENCIES,
+  COMMIT_ID_PATTERN,
+  COMMIT_ID_RULE_WORDS,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   ISSUE_STATUSES,
@@ -816,12 +819,14 @@ const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs say
 
 /** The rules a check block naming the CI check run that proves it keeps, written once for the
  *  three tools that write a document. The server holds every document write to them
- *  (`docs.CICheckRuleIn`), for each check block the write adds or whose ci_check, run, when or
- *  negative_control it changes. */
+ *  (`docs.CICheckRuleIn` and `docs.refuseCICheckText`), for each check block the write adds or
+ *  whose ci_check, run, when or negative_control it changes. */
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it names neither merge-bot nor " +
   "merge-window, whose runs prove no check, carries no run, keeps when before_merge, names its " +
-  "negative_control, and holds no recorded result. A write that adds a " +
+  "negative_control, and holds no recorded result. Its ci_check names the job that runs the check, " +
+  "never ci-ok (or ci-ok (<why>)), which judges every job of a run and passes on a run that tested " +
+  "nothing; a check the document already holds with ci-ok keeps it. A write that adds a " +
   "check block, or changes a check's ci_check, run, when or negative_control, so that it breaks " +
   "one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the rule. " +
   "A check that already holds a result never becomes CI's: write a new check block under a new id.";
@@ -1103,7 +1108,6 @@ const RESULT_SHAPE_RULE =
 
 const DEPLOY_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const DEPLOY_PROGRAM = /^[a-z0-9-]{1,64}$/;
-const DEPLOY_COMMIT = /^[0-9a-f]{40}$/;
 const DEPLOY_TIME =
   /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
 
@@ -1136,8 +1140,8 @@ function deployProblem(value: unknown): string | undefined {
   if (repo !== undefined) return repo;
   if (typeof input.program !== "string" || !DEPLOY_PROGRAM.test(input.program))
     return "program must be 1 to 64 lowercase letters, digits or hyphens";
-  if (typeof input.commit !== "string" || !DEPLOY_COMMIT.test(input.commit))
-    return "commit must be 40 lowercase hexadecimal characters";
+  if (typeof input.commit !== "string" || !COMMIT_ID_PATTERN.test(input.commit))
+    return `commit must be ${COMMIT_ID_RULE_WORDS}`;
   if (input.deployed_at !== undefined) {
     const value = input.deployed_at;
     if (typeof value !== "string") return "deployed_at must be RFC3339";
@@ -1220,7 +1224,7 @@ function resultsProblem(value: unknown): string | undefined {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
     }
     if (input["reads"] === true && input["check"] !== undefined) {
       return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
@@ -2929,7 +2933,7 @@ export const dispatchToolSpecs = [
   {
     name: "dispatch_result",
     dryRunHelp:
-      "Checks the arguments as the call would and prints them as JSON. A record's dry run then asks Dispatch for the pull-request body line the record would print, and prints it; Dispatch records nothing. A retraction's dry run sends nothing.",
+      "Checks the arguments as the call would and prints them as JSON. A record's dry run then asks Dispatch for the result line the record would print, and prints it; Dispatch records nothing. A retraction's dry run sends nothing.",
     example: {
       issue: "DSP-1",
       check: "k1",
@@ -2939,9 +2943,11 @@ export const dispatchToolSpecs = [
     },
     description:
       "Record one result of one check of an issue's Verification document, or retract a result " +
-      "recorded before. A record prints the pull-request body line it implies. Write that line " +
-      "into the pull-request body unchanged: it is the one grammar every writer uses, and it " +
-      "carries no link to Dispatch, no private host and no issue key: Dispatch keeps only words " +
+      "recorded before. A record prints, under `Result line:`, the line Dispatch writes for it, " +
+      "then where the pull request body names the results: its one `Checks:` line names " +
+      "`dispatch results --issue <KEY>` and the head, and the role that owns the body writes it " +
+      "at its handoff, in place of a line per result. The result line carries no link to " +
+      "Dispatch, no private host and no issue key: Dispatch keeps only words " +
       "of letters, digits and plain punctuation, and of those leaves out every word that holds " +
       "`://`, a private or Dispatch host, or an issue key of one of its projects. Each run of " +
       "consecutive dropped words leaves one `…` in its place. The record keeps the whole reading. " +
@@ -3024,11 +3030,12 @@ export const dispatchToolSpecs = [
       "asked again under the same key and, if no answer settles it, prints " +
       '{"write_outcome_unknown":"<code>"} and exits 1. A call that Dispatch\'s check of the ' +
       "run's token (429 " +
-      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
+      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE, 503 PROOF_STORE_UNAVAILABLE) turns " +
+      "away before anything " +
       "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
       `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
       "under, and no round starts in its " +
-      "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
+      "last 9 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
@@ -3059,7 +3066,7 @@ export const dispatchToolSpecs = [
         .optional(),
       commit: z
         .string()
-        .describe("The 40-character lowercase hex commit the check ran at.")
+        .describe(`The commit the check ran at: ${COMMIT_ID_RULE_WORDS}.`)
         .optional(),
       surface: z.string().describe("Where a person reaches the change.").optional(),
       run: z.string().describe("The command that proved it.").optional(),
@@ -3119,7 +3126,7 @@ export const dispatchToolSpecs = [
       program: z
         .string()
         .describe("The deployed program, 1 to 64 lowercase letters, digits or hyphens."),
-      commit: z.string().describe("The deployed build, 40 lowercase hexadecimal characters."),
+      commit: z.string().describe(`The deployed build, ${COMMIT_ID_RULE_WORDS}.`),
       deployed_at: z
         .string()
         .describe(
@@ -3247,7 +3254,7 @@ export const dispatchToolSpecs = [
       "issue's as `<owner>/<repo>#<number>`. Then `  The <m> merged pull requests decide " +
       "nothing while one is open.`, where an open head and a merged one are both compared with. " +
       "The check's own words print once, under the check. Each result then prints its verdict, " +
-      "who recorded it, its whole 40-character commit, where that commit stands, whether the " +
+      "who recorded it, its whole commit, where that commit stands, whether the " +
       "check's words moved after it was recorded, the time, its id, and the reading. If the " +
       "result names a role and a session, the time is followed by the recording session. " +
       "A result nobody gave a reading says so. A retracted result prints as retracted, with " +
@@ -3260,8 +3267,8 @@ export const dispatchToolSpecs = [
       "number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
-      "head, each followed by `    Pull request line:` and the line to write into that pull " +
-      "request's body unchanged, then the reading: the " +
+      "head, each followed by `    Pull request line:` and the line Dispatch wrote for that " +
+      "head, then the reading: the " +
       "conclusion, the run's output title and summary, and its URL. A run that proves nothing " +
       "prints `- <id> (before_merge): no result:`, the sentence that names why, and the check's " +
       "words, then the `A pass stands:` line, then the line of each head with its `Pull request " +
@@ -3269,8 +3276,8 @@ export const dispatchToolSpecs = [
       "(before_merge): CI run <name> has no result (<case>)`. That is a run that has not " +
       "concluded, one that concluded neutral, skipped or cancelled, one absent at the head, an " +
       "issue with no pull request head, or GitHub not read, with what GitHub answered. An issue " +
-      "with no pull request head prints no `Pull request line:`, since it has no pull-request " +
-      "body to write it in. Each other result, a derived one at another head, prints after these " +
+      "with no pull request head prints no `Pull request line:`, since it has no pull request. " +
+      "Each other result, a derived one at another head, prints after these " +
       "lines as a recorded result prints, in the order Dispatch serves them. " +
       "A pull-request line writes `CI run <name>` only when it keeps every word of the name, " +
       "and `the CI run the check names` in its place where it drops one: a word the line drops, " +
@@ -3302,7 +3309,7 @@ export const dispatchToolSpecs = [
       commit: z
         .string()
         .describe(
-          "With project: the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, the read prints."
+          `With project: the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, the read prints.`
         )
         .optional(),
       check: z
@@ -3320,7 +3327,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          `One commit of ${COMMIT_ID_RULE_WORDS}. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either.`
         )
         .optional(),
       brief: z
@@ -3575,7 +3582,10 @@ export const dispatchToolSpecs = [
       'Websearch syntax: "quoted phrase", -excluded, OR. Only OR in capitals is an operator: an or in any other case is an ordinary word. Use two or three words: the subject and what is wrong. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
       "Any word of the query may match, and BM25 ranks the matches: an item scores higher for each word it holds, " +
       "most for a rare one. A query that writes a quoted phrase, an excluded word or OR matches what " +
-      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Keyword matches and meaning matches are fused by rank into one list across every kind, " +
+      "Postgres's websearch_to_tsquery matches, so its other words are then required too. Where no item meets that, " +
+      "the search drops those conditions and reads the query's words as plain words, so a keyword hit may hold an excluded word or the phrase's words apart, " +
+      `and says so on a line of its own: "${SEARCH_BROADENED_NOTICE}" With that line, its hits are no proof that an item holds the phrase or lacks the word. ` +
+      "Keyword matches and meaning matches are fused by rank into one list across every kind, " +
       "and an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
       "when, the options chosen and its text; a closed one says it was closed with no answer, or " +

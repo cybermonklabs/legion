@@ -1,0 +1,5 @@
+{
+  "basis": "One statement, select check_states_owe_pull_request(…) from a read of pull_request_heads and pull_request_former_heads: no statement names a table as a touch, so nothing is required or first-locked. The function (20261206090012_check_states.up.sql) marks each owed issue through check_states_owe, whose one write is insert into check_states_owed, a table with no foreign key, so that table is allowed.",
+  "mode": "transactional",
+  "allowed": ["check_states_owed"]
+}

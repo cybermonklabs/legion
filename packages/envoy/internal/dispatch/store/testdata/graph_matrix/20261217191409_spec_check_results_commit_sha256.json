@@ -1,0 +1,7 @@
+{
+  "basis": "alter table spec_check_results drop constraint …, add constraint … check (…) not valid: one touch, which the first lock takes, as in the row of 20261211035406_agent_token_scopes_issue_create.up.sql.",
+  "mode": "transactional",
+  "allowed": ["spec_check_results"],
+  "required": ["spec_check_results"],
+  "first": ["spec_check_results"]
+}

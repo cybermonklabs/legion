@@ -385,7 +385,11 @@ var (
 	// (docs.CICheckRuleIn, docs.ciRepoRule and docs.introducedCIChecks). To make a check with a
 	// recorded result CI-proved, use a new block ID and delete the old block. Repository scope
 	// needs no ci_check. Edits return this code directly, not [InvalidOp]. Browser writes repair
-	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks).
+	// CI derivation and repository scope independently (docs.reconcileCICheckBlocks). A write
+	// may not give a block a ci_check naming ci-ok (ci-ok, or ci-ok (<why>), contracts.NamesCIOK)
+	// that the document before the write did not hold on it (docs.ciCheckRuleCIOK); settlement
+	// removes each such ci_check that the document's newest version written before
+	// contracts.CIOKEvidenceEnd did not hold, whoever wrote it.
 	InvalidCICheck      = both("INVALID_CI_CHECK", http.StatusBadRequest)
 	InvalidClosedBefore = both("INVALID_CLOSED_BEFORE", http.StatusBadRequest)
 	InvalidClosedSince  = both("INVALID_CLOSED_SINCE", http.StatusBadRequest)
@@ -588,6 +592,12 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	// ProofStoreUnavailable is Dispatch's own DPoP proof store (dpopreplay.DPoPProofs) failing to
+	// record a broker token's proof, or not answering within its bound: the request was never
+	// judged and nothing ran, so it is a 503 that asks the caller to come back, and it names the
+	// proof store rather than the secrets broker, whose answer about the token was already in
+	// hand (brokerTokenActor).
+	ProofStoreUnavailable = both("PROOF_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)
@@ -680,6 +690,7 @@ var (
 	ThreadForbidden   = both("THREAD_FORBIDDEN", http.StatusForbidden)
 	ThreadIDInput     = both("THREAD_ID_INPUT", http.StatusBadRequest)
 	TokenIDInput      = both("TOKEN_ID_INPUT", http.StatusBadRequest)
+	TokenExpired      = both("TOKEN_EXPIRED", http.StatusUnauthorized)
 	TokenRevoked      = both("TOKEN_REVOKED", http.StatusUnauthorized)
 	TokenScopesInput  = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest)
 	TurnRequiresAsk   = both("TURN_REQUIRES_ASK", http.StatusBadRequest)

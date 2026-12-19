@@ -87,6 +87,7 @@ go_library(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testservicetiming",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -107,6 +108,7 @@ go_library(
 
 go_test(
     name = "storetest_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "admin_late_test.go",
         "built_test.go",
@@ -150,6 +152,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -173,6 +176,7 @@ go_test(
 # machine that cannot judge them fails them by name.
 go_test_part(
     name = "storetest_host_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.run",
@@ -188,6 +192,7 @@ go_test_part(
 # database.
 go_test_part(
     name = "storetest_quota_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.run",
@@ -209,6 +214,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "storetest_alone_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.skip",

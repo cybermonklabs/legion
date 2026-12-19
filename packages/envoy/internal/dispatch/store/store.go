@@ -40,6 +40,11 @@ type Store struct {
 	// as Open leaves it and as production runs, is IssueSessionsFillBatch (5,000). A test sets a
 	// smaller value so a small fixture spans several batches.
 	IssueSessionsFillRows int
+	// SearchItemsWorkerIdle is the idle_in_transaction_session_timeout each worker batch sets for
+	// its own transaction (TryDrainSearchItemsQueue). Zero, as Open leaves it and as production
+	// runs, is SearchItemsWorkerIdleTimeout (30 s). A test sets a shorter one, on the store of the
+	// process whose batch it freezes, so Postgres ends that batch's session sooner.
+	SearchItemsWorkerIdle time.Duration
 	// Only tests set these observers; nil, as Open leaves them, runs nothing. They run on the
 	// applying connection immediately before and after a migration's SQL, before its version
 	// record, and an observer's error fails the step, rolling back a transactional migration with
@@ -53,6 +58,12 @@ type Store struct {
 	// and before commit, on that transaction's backend. Nil in production. Unlike the SQL
 	// hooks above, it can compare the version row with the migration's identity and bytes.
 	afterMigrationRecord func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	// beforeMigrationTransaction runs on the connection that applies a transactional migration,
+	// once the runner holds the migration key on it and before it begins the migration's
+	// transaction: the last point where a test can end a transaction of its own on that
+	// connection with no statement of the runner's between it and the migration's. Nil in
+	// production. An error fails the attempt before its transaction begins.
+	beforeMigrationTransaction func(context.Context, pgmigrate.Migration, *pgx.Conn) error
 	// locking is the store's lock discipline. A migration run uses its ForRun copy, sharing one
 	// retry budget and attempt cut across its steps. Timeout bounds transactional lock waits,
 	// closeAndDrop and the search index watch's pool wait; IndexBuildTimeout bounds concurrent
@@ -617,14 +628,16 @@ func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 // inMigrationLockTx runs fn under migrationLockKey, inside a transaction of its own on the
 // connection that holds the key, and owns the whole sequence around it in one fixed order:
 // acquire a pooled connection, mark the context as holding it, take the key by polling
-// (lockMigrations), begin, run fn, end the transaction, release the key, reset the connection's
-// session so a migration's leftover setting does not reach the pool's next caller
-// (unlockMigrations, pgmigrate.ResetSession, run after the unlock has answered true and before the
-// release), and give the connection back - or, where the connection's lock state is unknown, close
-// it out of the pool.
+// (lockMigrations), run before where it is not nil, begin, run fn, end the transaction, release
+// the key, reset the connection's session so a migration's leftover setting does not reach the
+// pool's next caller (unlockMigrations, pgmigrate.ResetSession, run after the unlock has answered
+// true and before the release), and give the connection back - or, where the connection's lock
+// state is unknown, close it out of the pool.
 //
-// fn follows pgx.BeginFunc's rule: nil commits, an error rolls back.
-func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
+// before runs on the connection outside any transaction, while it holds the key; an error from it
+// ends the sequence before the begin. fn follows pgx.BeginFunc's rule: nil commits, an error
+// rolls back.
+func (s *Store) inMigrationLockTx(ctx context.Context, before func(context.Context, *pgx.Conn) error, fn func(context.Context, pgx.Tx) error) error {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -651,6 +664,11 @@ func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, 
 		return err
 	}
 	defer unlockMigrations(conn)
+	if before != nil {
+		if err := before(ctx, conn.Conn()); err != nil {
+			return err
+		}
+	}
 	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
 }
 
@@ -804,7 +822,7 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 	var fixes []pgmigrate.Fix
 	err := locking.RetryVersionTableLockTimeouts(ctx, versionTable, func(ctx context.Context) error {
 		fixes = nil
-		return s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return s.inMigrationLockTx(ctx, nil, func(ctx context.Context, tx pgx.Tx) error {
 			if err := locking.Pin(ctx, tx); err != nil {
 				return fmt.Errorf("pin the runner's settings: %w", err)
 			}
@@ -887,7 +905,13 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 	// version record still commit together, and it is released before RetryLockTimeouts
 	// diagnoses the holders of a timed-out attempt and pauses between attempts.
 	var fixes []pgmigrate.Fix
-	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+	var before func(context.Context, *pgx.Conn) error
+	if s.beforeMigrationTransaction != nil {
+		before = func(ctx context.Context, conn *pgx.Conn) error {
+			return s.beforeMigrationTransaction(ctx, migration, conn)
+		}
+	}
+	err := s.inMigrationLockTx(ctx, before, func(ctx context.Context, tx pgx.Tx) error {
 		// The check below and the insert of the version name schema_migrations without its
 		// schema. Pin gives the transaction the values that RESET gives session_authorization,
 		// role and search_path, whatever session the pooled connection brings, so the check reads
