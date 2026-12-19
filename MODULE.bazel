@@ -193,7 +193,7 @@ apt.sources_list(
     components = ["main"],
     suites = ["bookworm-security"],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian-security/20261210T000000Z"],  # relock:listener
+    uris = ["https://snapshot.debian.org/archive/debian-security/20261218T232259Z"],  # relock:listener
 )
 apt.sources_list(
     architectures = [
@@ -206,7 +206,7 @@ apt.sources_list(
         "bookworm",
     ],
     types = ["deb"],
-    uris = ["https://snapshot.debian.org/archive/debian/20261210T000000Z"],  # relock:listener
+    uris = ["https://snapshot.debian.org/archive/debian/20261218T232259Z"],  # relock:listener
 )
 apt.sources_list(
     architectures = [
