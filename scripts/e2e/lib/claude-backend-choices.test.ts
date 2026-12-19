@@ -3,6 +3,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -20,11 +21,12 @@ import {
   nameMissingHelpers,
   scriptAssignments,
   scriptFunctions,
+  shellQuote,
 } from "./script-functions";
 
-// Credential isolation and PostgreSQL image selection in claude-backend-tmux.sh, using the script's
-// own functions under its shell settings and lib/rig.sh. Stand-ins record calls without reaching an
-// outside service.
+// Credential isolation, PostgreSQL image selection and the Bun the run starts in
+// claude-backend-tmux.sh, using the script's own functions under its shell settings and lib/rig.sh.
+// Stand-ins record calls without reaching an outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
 const rig = join(import.meta.dir, "rig.sh");
 const workflow = join(import.meta.dir, "workflow.sh");
@@ -635,6 +637,104 @@ pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
         expect(`${r.out}${r.err}`).not.toContain(value);
         expect(existsSync(join(r.run, "work", "github-apps.yaml"))).toBe(false);
       }
+    },
+    slow
+  );
+});
+
+// lib/rig.sh's pinned_bun, which the run asks once, before the first Bun it starts, for the binary
+// the first `bun` on PATH runs: it answers only for the release .bun-version pins, and refuses any
+// other first `bun` by name. Each row's stand-in `bun` is alone in a directory first on its PATH.
+host.describe("the Bun the run starts (pinned_bun)", () => {
+  const pin = readFileSync(join(root, ".bun-version"), "utf8").trim();
+  const reason = "the row runs on it";
+  // An assignment, so the run ends where pinned_bun fails (set -e), as the script's own does.
+  const call = `bun=$(pinned_bun ${shellQuote(reason)})\nfact bun "$bun"`;
+  let standIns = 0;
+  /** A directory of a row's own holding only a `bun` that runs BODY, and that `bun`'s path. */
+  function bunStandIn(body: string): { bin: string; bun: string } {
+    const bin = join(dir, `bun-stand-in-${++standIns}`);
+    mkdirSync(bin);
+    standIn(join(bin, "bun"), body);
+    return { bin, bun: join(bin, "bun") };
+  }
+  /** The scratch files for bun's stderr that pinned_bun left in the run's work directory. */
+  const stderrLeft = (r: Run) =>
+    readdirSync(join(r.run, "work")).filter((name) => name.startsWith("bun-stderr."));
+
+  test(
+    "prints the binary the pinned bun first on PATH runs, and keeps no scratch file",
+    () => {
+      const r = run(call, [hostBin]);
+      expect({ code: r.code, err: r.err }).toEqual({ code: 0, err: "" });
+      expect(r.facts.get("bun")).toBe(realpathSync(tool("bun")));
+      expect(stderrLeft(r)).toEqual([]);
+    },
+    slow
+  );
+
+  test(
+    "refuses another release, naming what the caller runs on the pinned one and the bun it found",
+    () => {
+      const { bin, bun } = bunStandIn(`printf '0.0.1\\n%s\\n' "$0"`);
+      const r = run(call, [bin, hostBin]);
+      expect(r.code).toBe(1);
+      expect(r.facts.has("bun")).toBe(false);
+      expect(r.err).toContain(
+        `fail: refusing to run under Bun 0.0.1: ${root}/.bun-version pins ${pin}, and ${reason}. Put the pinned Bun first on PATH (${bun} is the one found)\n`
+      );
+    },
+    slow
+  );
+
+  test(
+    "refuses a bun that cannot run with that run's own stderr, and keeps no scratch file",
+    () => {
+      const { bin, bun } = bunStandIn("echo 'No version is set for shim: bun' >&2; exit 1");
+      const r = run(call, [bin, hostBin]);
+      expect(r.code).toBe(1);
+      expect(r.err).toContain(
+        `fail: the bun first on PATH (${bun}) could not run to name its release and the binary it runs: No version is set for shim: bun\n`
+      );
+      expect(stderrLeft(r)).toEqual([]);
+    },
+    slow
+  );
+
+  test(
+    "refuses a binary that is no absolute executable",
+    () => {
+      for (const named of ["relative/bun", join(dir, "no-such-bun")]) {
+        const { bin, bun } = bunStandIn(`printf '%s\\n%s\\n' ${pin} ${shellQuote(named)}`);
+        const r = run(call, [bin, hostBin]);
+        expect({ named, code: r.code }).toEqual({ named, code: 1 });
+        expect(r.err).toContain(
+          `fail: the bun first on PATH (${bun}) named ${named} as the binary it runs, which is no absolute executable\n`
+        );
+      }
+    },
+    slow
+  );
+
+  test(
+    "refuses a PATH with no bun, naming the pinned release, and a checkout with no .bun-version",
+    () => {
+      const noBun = join(dir, "no-bun");
+      mkdirSync(noBun);
+      for (const [name, path] of found)
+        if (name !== "bun" && path !== null) symlinkSync(path, join(noBun, name));
+      const none = run(`pinned_bun ${shellQuote(reason)}`, [noBun]);
+      expect(none.code).toBe(1);
+      expect(none.err).toContain(
+        `fail: no bun on PATH: put the Bun ${root}/.bun-version pins, ${pin}, first on PATH\n`
+      );
+      const unpinned = run(`root=$run/unpinned\nmkdir "$root"\npinned_bun ${shellQuote(reason)}`, [
+        hostBin,
+      ]);
+      expect(unpinned.code).toBe(1);
+      expect(unpinned.err).toContain(
+        `fail: ${unpinned.run}/unpinned holds no .bun-version, which names the Bun release to run on\n`
+      );
     },
     slow
   );
