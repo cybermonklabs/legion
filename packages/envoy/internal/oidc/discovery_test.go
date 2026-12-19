@@ -3,13 +3,16 @@ package oidc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -262,7 +265,7 @@ func TestTheDiscoveryLoopStartsNoReadOnceItsContextHasEnded(t *testing.T) {
 	testwait.Receive(t, "the loop to return once its context ended", returned)
 	// An attempt the loop started in its last round may still run: a flight of the same key joins
 	// it and returns once it has.
-	<-d.flight.DoChan("discover", func() (any, error) { return nil, nil })
+	testwait.Receive(t, "an attempt the loop started in its last round to end", d.flight.DoChan("discover", func() (any, error) { return nil, nil }))
 	if got := readsSoFar(); !slices.Equal(got, []bool{false, false}) {
 		t.Fatalf("the loop's reads, each marked true where it began after the loop's context ended: %v, want [false false]", got)
 	}
@@ -301,10 +304,79 @@ func TestTheDiscoveryLoopsReadEndsWithItsContext(t *testing.T) {
 		t.Fatal("the loop's context has ended and its read's context is still live: the read runs on, detached from the loop")
 	}
 	testwait.Receive(t, "the loop to return once its context ended", returned)
-	<-d.flight.DoChan("discover", func() (any, error) { return nil, nil })
+	testwait.Receive(t, "the loop's cancelled read to end", d.flight.DoChan("discover", func() (any, error) { return nil, nil }))
 	if _, err, settled := d.settled(); settled {
 		t.Fatalf("the read the loop's end cancelled left the failure %v behind, which holds back the next caller's read", err)
 	}
+}
+
+// A request that joined a read the loop started, its own context live, is answered by a read of
+// its own once the loop's end cancels the loop's read, and never by that end: the loop's context
+// is the loop's alone, not the requests' that share its read, and the request's own read runs on a
+// context the loop's end does not cancel. The request is seen waiting on the loop's read (blocked
+// in join's select, in the goroutine dump) before the loop's context ends. Named revert: answer a
+// request the error of a read the loop's end cut short (join without its errLoopEnded retry), and
+// the request is answered context canceled.
+func TestARequestThatJoinedTheLoopsReadIsNotAnsweredTheLoopsEnd(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	var reads atomic.Int32
+	secondRead := make(chan error, 1) // the second read's context's error as it began
+	loopRead := make(chan struct{})
+	d := newDiscovery("https://issuer.example", func(readCtx context.Context) (string, error) {
+		if reads.Add(1) > 1 {
+			select {
+			case secondRead <- readCtx.Err():
+			default:
+			}
+			return "the document", nil
+		}
+		close(loopRead)
+		select {
+		case <-readCtx.Done():
+			return "", readCtx.Err()
+		case <-release:
+			return "", errors.New("released at the test's end")
+		}
+	}, lazyOptionsOf(nil))
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		d.run(ctx)
+	}()
+	testwait.Receive(t, "the loop's read to begin", loopRead)
+
+	type answer struct {
+		value string
+		err   error
+	}
+	ids, answered := make(chan uint64, 1), make(chan answer, 1)
+	go func() {
+		ids <- goroutinetest.ID()
+		value, err := d.discover(context.Background())
+		answered <- answer{value, err}
+	}()
+	request := testwait.Receive(t, "the request's goroutine", ids)
+	testwait.Eventually(t, "the request to wait on the loop's read", func() bool { return waitingOnAFlight(request) })
+	cancel()
+	if got := testwait.Receive(t, "the request's answer", answered); got.err != nil || got.value != "the document" {
+		t.Fatalf("a request that joined the loop's read, its own context live, = %q, %v once the loop ended; want the document its own read gets", got.value, got.err)
+	}
+	if err := testwait.Receive(t, "the request's own read", secondRead); err != nil {
+		t.Fatalf("the request's own read began on a context that had ended (%v), bound to the loop's", err)
+	}
+	testwait.Receive(t, "the loop to return once its context ended", returned)
+}
+
+// waitingOnAFlight reports whether the goroutine id is blocked in join's select, waiting on a
+// discovery attempt it started or joined.
+func waitingOnAFlight(id uint64) bool {
+	header := fmt.Sprintf("goroutine %d [select", id)
+	return slices.ContainsFunc(goroutinetest.Traces(), func(trace string) bool {
+		return strings.HasPrefix(trace, header) && strings.Contains(trace, "/internal/oidc.(*discovery[...]).join(")
+	})
 }
 
 // Concurrent calls share one discovery read.
