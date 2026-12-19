@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -288,7 +289,7 @@ func newWritePathRig(t *testing.T) *writePathRig {
 	rig := &writePathRig{database: database}
 	listener, _ := newBroadcastListener(t, agentSessions)
 	tracer := writePathTracer{}
-	sessions := store.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
+	sessions := peoplestore.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
 	generation, err := sessions.EnsureSession(t.Context(), signedInLogin)
 	if err != nil {
 		t.Fatalf("establish the cookie's session: %v", err)
