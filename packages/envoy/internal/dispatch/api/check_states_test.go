@@ -66,11 +66,12 @@ var checkStatesWithCI = checkStatesTwoChecks + "\n" +
 	checkStatesBlock("k3", ciCheckOrdinary+` ci_check="`+checkStatesJob+`"`, "CI builds the server at the head.")
 
 // checkStatesTestSchedule is the production schedule with a short gap, so a loop a test runs is
-// quick to answer; the retry and its ceiling are production's, which the test of a failed read
-// reads back.
+// quick to answer, and a backlog transaction of four events, so a test's backlog of a few heads
+// of three checks takes several; the retry and its ceiling are production's, which the test of a
+// failed read reads back, and so is the outbox's bound.
 var checkStatesTestSchedule = checkStatesSchedule{
 	minGap: 50 * time.Millisecond, retry: 30 * time.Second, retryMax: 10 * time.Minute,
-	batch: 20, rounds: 5,
+	batch: 20, rounds: 5, backlogEvents: 4, backlogOutboxDue: 100,
 }
 
 // gitHubTrap is a stand-in for GitHub's API that serves every path, answers each request 500 and
@@ -417,7 +418,7 @@ func settleOwedBy(t *testing.T, database *store.Store, settler *checkStatesSettl
 func settleBy(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) []checkStatesEvent {
 	t.Helper()
 	after := lastEventID(t, rig.database)
-	ran, failed, owed := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed, _ := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue, true)
 	if !ran || failed || owed {
 		t.Fatalf("the settle of %s answered ran=%v failed=%v owed=%v, want a settle that ran and left nothing owed", rig.issue, ran, failed, owed)
 	}

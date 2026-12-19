@@ -11,8 +11,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -59,7 +63,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	good := headStates{repo: ciJobRepository, head: eachHeadH1, pullRequests: []int{70}, checks: []string{}}
 	bad := headStates{head: eachHeadH3, pullRequests: []int{71}, checks: []string{}}
 	after := lastEventID(t, rig.database)
-	if _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}); err == nil {
+	if _, _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good, bad}}, true); err == nil {
 		t.Fatal("a head without a repository was published, want the settle refused")
 	}
 	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
@@ -71,7 +75,7 @@ func TestAHeadWithNoRepositoryConsumesNoCheckStateSerial(t *testing.T) {
 	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 0 {
 		t.Fatalf("serial after the refused settle = %d, %v; want 0", serial, err)
 	}
-	events, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}})
+	events, _, err := rig.settler.publish(ctx, rig.issue, nil, 0, checkStatesComputed{heads: []headStates{good}}, true)
 	if err != nil {
 		t.Fatalf("publish the corrected settle: %v", err)
 	}
@@ -641,6 +645,665 @@ func TestABacklogWaitsWhileAProcessOfAnotherBuildLives(t *testing.T) {
 	wantEvents(t, "the pass once every process serves this build", published,
 		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
 	wantQuiet(t, "the pass once every process serves this build", published, true, true)
+}
+
+// TestABacklogIsPublishedInBoundedTransactionsEachRowOnceInOrder: the first start of this release
+// publishes an issue's backlog in transactions of whole heads, each appending at most the
+// schedule's backlogEvents events, and publishes each row of it once, in the order one settle of
+// the issue publishes its states. ACME-1 has five open pull requests, each at a head of its own,
+// and three checks: its settle publishes fifteen states, k1 to k3 at each head in turn, with the
+// serials 1 to 15. Every row is then written as a release that withheld the event leaves it, and a
+// process starts. Its passes publish the same fifteen states, quiet, in the same order, with the
+// serials 16 to 30; each row then names the seq of its event, and the set at each head the seq of
+// that head's k3. No transaction of them appends more than four events, and ACME-1 is left with no
+// mark. It fails at a settler that publishes an issue's backlog in one transaction: that one
+// transaction appends all fifteen.
+func TestABacklogIsPublishedInBoundedTransactionsEachRowOnceInOrder(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesThreeChecks)
+	heads := backlogHeads(t, rig, 5)
+	var want []stateWant
+	for _, head := range heads {
+		for _, check := range []string{"k1", "k2", "k3"} {
+			want = append(want, stateWant{check, head, "no", "no_result"})
+		}
+	}
+	wantEvents(t, "the settle of the five heads", settleOwed(t, rig), want...)
+
+	started := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+	after := lastEventID(t, rig.database)
+	passUntilPublished(t, rig, started)
+	backlog := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the backlog's passes", backlog, want...)
+	wantQuiet(t, "the backlog's passes", backlog, slices.Repeat([]bool{true}, len(backlog))...)
+	for index, event := range backlog {
+		if event.Payload.Serial != int64(16+index) {
+			t.Fatalf("the backlog's event %d, %s, carries the serial %d, want %d", index, event.line(), event.Payload.Serial, 16+index)
+		}
+	}
+	for index, head := range heads {
+		at := backlog[3*index : 3*index+3]
+		wantStoredSeqs(t, "after the backlog", rig, head, map[string]int64{"k1": at[0].Seq, "k2": at[1].Seq, "k3": at[2].Seq, "": at[2].Seq})
+	}
+	if sizes := eventTransactionSizes(t, rig, rig.issue, after); len(sizes) < 2 || slices.Max(sizes) > checkStatesTestSchedule.backlogEvents {
+		t.Fatalf("the backlog's events committed in transactions of %v events, want more than one of at most %d", sizes, checkStatesTestSchedule.backlogEvents)
+	}
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("the backlog's passes left %d marks of %s, want none", held, rig.issue)
+	}
+}
+
+// TestAWriteToAnIssueWhoseBacklogSettlesWaitsForOneBoundedTransaction: a settle holds its issue's
+// owner lock until its transaction ends, so a write to an issue whose backlog the first start of
+// this release publishes waits for one of the backlog's bounded transactions at most, never for
+// the whole backlog. ACME-1 has five open heads and three checks, its fifteen rows are written as a
+// release that withheld the event leaves them, and a process starts. The test holds ACME-1's row
+// of k1 at the first head, so the pass's first transaction waits on that row while it holds
+// ACME-1's owner lock, and a person's comment on ACME-1 queues behind that transaction. Once the
+// hold ends, the comment commits after at most four of the backlog's events, and the passes after
+// it publish the other states. It fails at a settler that publishes an issue's backlog in one
+// transaction: the comment commits after all fifteen.
+func TestAWriteToAnIssueWhoseBacklogSettlesWaitsForOneBoundedTransaction(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesThreeChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 5)
+	settleOwed(t, rig)
+	started := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+	after := lastEventID(t, rig.database)
+
+	hold, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the hold of k1's row: %v", err)
+	}
+	defer hold.Rollback(context.Background())
+	if _, err := hold.Exec(t.Context(), `
+		select 1 from check_states where issue_key = $1 and repo = $2 and head_sha = $3 and check_block_id = 'k1' for update`,
+		rig.issue, ciJobRepository, heads[0]); err != nil {
+		t.Fatalf("hold k1's row at the first head: %v", err)
+	}
+	passed := make(chan struct{})
+	go func() {
+		defer close(passed)
+		started.pass(ctx)
+	}()
+	storetest.WaitForLockWaiters(t, hold, 1)
+	// The comment runs on a backend of its own, so the test knows that backend, and not another
+	// session, is the one queued behind the settle (docs/testing.md, "A test reads a lock wait from
+	// pg_locks").
+	commentHandler, commentPID := oneConnectionHandler(t, rig.served.deps)
+	commented := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		commented <- dispatchRequest(t, commentHandler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/comments",
+			map[string]any{"body": "Written while the backlog settles."}, "alice")
+	}()
+	if response, early := storetest.WaitForQueuedBehind(t, hold, commentPID, commented); early {
+		t.Fatalf("the comment answered %d before it queued behind the settle: %s", response.Code, response.Body.String())
+	}
+	if err := hold.Rollback(t.Context()); err != nil {
+		t.Fatalf("end the hold of k1's row: %v", err)
+	}
+	if response := awaitResponse(t, commented); response.Code != http.StatusCreated {
+		t.Fatalf("the comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	testwait.Receive(t, "the pass the comment waited on", passed)
+	passUntilPublished(t, rig, started)
+
+	var commentSeq int64
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select seq from events where type = 'comment.created' and issue_key = $1 and id > $2`, rig.issue, after).Scan(&commentSeq); err != nil {
+		t.Fatalf("read the comment's event: %v", err)
+	}
+	var before int
+	if err := rig.database.Pool.QueryRow(ctx, `
+		select count(*) from events where type = 'check.state_changed' and issue_key = $1 and id > $2 and seq < $3`,
+		rig.issue, after, commentSeq).Scan(&before); err != nil {
+		t.Fatalf("count the backlog's events before the comment: %v", err)
+	}
+	if before > checkStatesTestSchedule.backlogEvents {
+		t.Fatalf("the comment committed after %d of the backlog's events, want at most one bounded transaction's %d", before, checkStatesTestSchedule.backlogEvents)
+	}
+	if published := checkStateEventsAfter(t, rig.database, after); len(published) != 15 {
+		t.Fatalf("the backlog's passes published %v, want the fifteen states", eventLines(published))
+	}
+}
+
+// TestABacklogWaitsWhileTheOutboxOwesMoreThanItsBoundAndALiveSettleDoesNot: a pass starts no
+// settle of an issue the backlog holds while the outbox owes more events than the schedule's
+// backlogOutboxDue, so the backlog never puts a deep queue of events ahead of a live one; an issue
+// the backlog does not hold settles all the same. ACME-1 and ACME-2 each have an open head and two
+// checks. ACME-1's rows are written as a release that withheld the event leaves them, and a
+// process whose outbox publishes starts, with a bound of three events; the rig's outbox has sent
+// none of the rig's events. The tester's fail of k2 at ACME-2's head is published by the next pass,
+// and ACME-1's states are not: ACME-1 still holds them with no event. Once the outbox has sent
+// every event, the next pass publishes ACME-1's k1 and k2, quiet. It fails at a pass that settles
+// the backlog whatever the outbox owes: its first pass publishes ACME-1's states too.
+func TestABacklogWaitsWhileTheOutboxOwesMoreThanItsBoundAndALiveSettleDoesNot(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+	live := rig.fileIssue(t, "A change whose states are live")
+	rig.upload(t, live, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", live)
+	settleOwed(t, rig)
+	schedule := checkStatesTestSchedule
+	schedule.backlogOutboxDue = 3
+	started := startWithBacklog(t, rig, schedule, true)
+	var owed int
+	if err := rig.database.Pool.QueryRow(ctx, `select count(*) from events where published_at is null`).Scan(&owed); err != nil {
+		t.Fatalf("count the events the outbox owes: %v", err)
+	}
+	if owed <= schedule.backlogOutboxDue {
+		t.Fatalf("the outbox owes %d events, want more than the bound %d", owed, schedule.backlogOutboxDue)
+	}
+
+	eachHeadResult(t, rig.handler, live, "k2", "tester", "fail", eachHeadH3)
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	wantEvents(t, "the pass while the outbox owes more than the bound", checkStateEventsAfter(t, rig.database, after),
+		stateWant{"k2", eachHeadH3, "no", "fail"})
+	if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
+		t.Fatalf("%s holds a state no event published: %t (%v), want true", rig.issue, unpublished, err)
+	}
+
+	rig.exec(t, `update events set published_at = now() where published_at is null`)
+	after = lastEventID(t, rig.database)
+	started.pass(ctx)
+	published := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass once the outbox has sent every event", published,
+		stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+	wantQuiet(t, "the pass once the outbox has sent every event", published, true, true)
+}
+
+// TestALiveIssueSettlesInEveryPassWhateverTheBacklogHolds: an issue the backlog does not hold takes
+// a place of a pass that no issue the backlog holds can take, and settles before them, so neither
+// the backlog's pace nor a process of another build delays it. ACME-1's rows are written as a
+// release that withheld the event leaves them, and a process starts with a batch of one issue.
+// ACME-1 is then marked, and the tester's fail of k2 at ACME-2's head marks ACME-2 after it. The
+// next pass publishes ACME-2's fail, and then ACME-1's k1 and k2, quiet; while a process of another
+// build lives, it publishes ACME-2's fail alone. It fails at a pass that reads the backlog and the
+// other issues in one batch: ACME-1's older mark takes the batch's one place, so ACME-2 waits.
+func TestALiveIssueSettlesInEveryPassWhateverTheBacklogHolds(t *testing.T) {
+	t.Parallel()
+	for _, otherBuild := range []bool{false, true} {
+		t.Run(fmt.Sprintf("another build lives %t", otherBuild), func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			ctx := poolguard.WithTransactionTracking(t.Context())
+			writeHead(t, rig.database, ciJobRepository, 70, eachHeadH1, "open", rig.issue)
+			live := rig.fileIssue(t, "A change whose states are live")
+			rig.upload(t, live, checkStatesTwoChecks)
+			writeHead(t, rig.database, ciJobRepository, 71, eachHeadH3, "open", live)
+			settleOwed(t, rig)
+			schedule := checkStatesTestSchedule
+			schedule.batch = 1
+			started := startWithBacklog(t, rig, schedule, false)
+			rig.owe(t, rig.issue)
+			if otherBuild {
+				rig.exec(t, `insert into server_processes (instance, commit, signing_keys, heartbeat_at)
+					values (gen_random_uuid(), 'a-build-that-withholds-the-event', '{fingerprint}', now() + interval '1 hour')`)
+			}
+			eachHeadResult(t, rig.handler, live, "k2", "tester", "fail", eachHeadH3)
+
+			after := lastEventID(t, rig.database)
+			started.pass(ctx)
+			want := []stateWant{{"k2", eachHeadH3, "no", "fail"}}
+			quiet := []bool{false}
+			if !otherBuild {
+				want = append(want, stateWant{"k1", eachHeadH1, "no", "no_result"}, stateWant{"k2", eachHeadH1, "no", "no_result"})
+				quiet = append(quiet, true, true)
+			}
+			published := checkStateEventsAfter(t, rig.database, after)
+			wantEvents(t, "the pass", published, want...)
+			wantQuiet(t, "the pass", published, quiet...)
+		})
+	}
+}
+
+// TestAChangeOnADrainingBacklogGoesAtOnceAndAMarkThatChangesNothingSendsNoBacklog: while the
+// backlog's bounds hold, a pass settles an issue the backlog holds that holds a due mark with a
+// round that appends its changes alone. A tester's fail goes at once, not quiet, past both bounds,
+// while the issue's quiet events, and every quiet event of an issue a mark that changes nothing
+// names, as the sweep of every issue with an open pull request leaves, wait; such a round settles
+// its marks. Once the bounds let the backlog through, the quiet events go, at its pace. A round
+// that leaves heads leaves no mark of its own while a row of its issue no event carried remains.
+// ACME-1 has three open heads, ACME-2 and ACME-3 one each, every issue two checks, their rows
+// written as a release that withheld the event leaves them, and a process starts with a bound of
+// two events. Its first pass publishes ACME-1's first head, quiet, leaves ACME-1 no mark and starts
+// no other settle. The outbox then owes more than its bound; a sweep marks ACME-2, and the tester's
+// fail of k2 at ACME-1's last head marks ACME-1 after it. The next pass publishes that fail alone,
+// not quiet, and leaves neither issue a mark; the pass after it publishes nothing. Once the outbox
+// has sent every event, the passes publish the other seven states, all quiet. It fails at a pass
+// that sends a marked issue's quiet events past the bounds, at one that holds a change back with
+// them, at a change classed quiet, and at a round that leaves a mark while such a row remains.
+func TestAChangeOnADrainingBacklogGoesAtOnceAndAMarkThatChangesNothingSendsNoBacklog(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 3)
+	second := rig.fileIssue(t, "A second change whose states a withholding release stored")
+	rig.upload(t, second, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 500, eachHeadH3, "open", second)
+	third := rig.fileIssue(t, "A third change whose states a withholding release stored")
+	rig.upload(t, third, checkStatesTwoChecks)
+	writeHead(t, rig.database, ciJobRepository, 501, eachHeadH4, "open", third)
+	settleOwed(t, rig)
+	schedule := checkStatesTestSchedule
+	schedule.backlogEvents = 2
+	issues := []string{rig.issue, second, third}
+	started := startWithBacklog(t, rig, schedule, false, issues...)
+
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	first := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the first pass", first, stateWant{"k1", heads[0], "no", "no_result"}, stateWant{"k2", heads[0], "no", "no_result"})
+	wantQuiet(t, "the first pass", first, true, true)
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("the first pass left %d marks of %s while its rows no event carried remain, want none", held, rig.issue)
+	}
+
+	started.outboxPublishes = true
+	started.schedule.backlogOutboxDue = 3
+	rig.owe(t, second)
+	eachHeadResult(t, rig.handler, rig.issue, "k2", "tester", "fail", heads[2])
+	if !started.outboxOwesMore(ctx) {
+		t.Fatal("the outbox owes no more than its bound of three, want more")
+	}
+	after = lastEventID(t, rig.database)
+	started.pass(ctx)
+	changed := checkStateEventsAfter(t, rig.database, after)
+	wantEvents(t, "the pass after the sweep and the tester's fail", changed, stateWant{"k2", heads[2], "no", "fail"})
+	wantQuiet(t, "the pass after the sweep and the tester's fail", changed, false)
+	for _, issue := range issues {
+		if held := marksOf(t, rig.database, issue); held != 0 {
+			t.Fatalf("the pass while the bounds hold left %d marks of %s, want none", held, issue)
+		}
+		if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, issue); err != nil || !unpublished {
+			t.Fatalf("%s holds a state no event published: %t (%v), want true", issue, unpublished, err)
+		}
+	}
+	after = lastEventID(t, rig.database)
+	started.pass(ctx)
+	if held := checkStateEventsAfter(t, rig.database, after); len(held) != 0 {
+		t.Fatalf("a pass while the bounds hold and no change is marked published %v, want nothing", eventLines(held))
+	}
+
+	// The rig runs no outbox: each pass below finds every event sent, as an outbox that keeps pace
+	// leaves them.
+	for pass := 0; ; pass++ {
+		rig.exec(t, `update events set published_at = now() where published_at is null`)
+		owed := false
+		for _, issue := range issues {
+			unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, issue)
+			if err != nil {
+				t.Fatalf("read whether %s holds a state no event published: %v", issue, err)
+			}
+			owed = owed || unpublished
+		}
+		if !owed {
+			break
+		}
+		if pass == 20 {
+			t.Fatal("20 passes left the backlog unpublished")
+		}
+		started.pass(ctx)
+	}
+	rest := checkStateEventsAfter(t, rig.database, after)
+	byIssue := map[string]int{}
+	for _, event := range rest {
+		byIssue[event.Issue]++
+	}
+	if want := map[string]int{rig.issue: 3, second: 2, third: 2}; !maps.Equal(byIssue, want) {
+		t.Fatalf("the passes once the outbox had sent every event published events by issue %v, want %v", byIssue, want)
+	}
+	wantQuiet(t, "the passes once the outbox had sent every event", rest, slices.Repeat([]bool{true}, len(rest))...)
+}
+
+// TestAPassStartsNoBacklogSettleOnceItHasAppendedItsBound: a pass starts no settle of an issue the
+// backlog holds, and nobody changed, once it has appended backlogEvents events for the backlog, and
+// an issue the backlog does not hold settles whole, in one transaction, whatever the bound. ACME-1,
+// ACME-2 and ACME-3 each have one open head and three checks, their rows are written as a release
+// that withheld the event leaves them, and a process starts with a bound of four events. ACME-4's
+// two heads then appear, six states the backlog does not hold. One pass publishes ACME-4's six
+// states in one transaction, then ACME-1's three, which leave one event of the bound, then ACME-2's
+// three, and starts no settle of ACME-3. It fails at a pass that counts nothing against the bound,
+// which publishes ACME-3 too, and at one that bounds every settle, which splits ACME-4's.
+func TestAPassStartsNoBacklogSettleOnceItHasAppendedItsBound(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesThreeChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	backlog := []string{rig.issue}
+	for index := range 2 {
+		issue := rig.fileIssue(t, fmt.Sprintf("A change whose states a withholding release stored, %d", index))
+		rig.upload(t, issue, checkStatesThreeChecks)
+		backlog = append(backlog, issue)
+	}
+	for index, issue := range backlog {
+		writeHead(t, rig.database, ciJobRepository, 500+index, fmt.Sprintf("%040x", 0xb0b0+index), "open", issue)
+	}
+	settleOwed(t, rig)
+	started := startWithBacklog(t, rig, checkStatesTestSchedule, false, backlog...)
+	live := rig.fileIssue(t, "A change whose states are live")
+	rig.upload(t, live, checkStatesThreeChecks)
+	writeHead(t, rig.database, ciJobRepository, 600, fmt.Sprintf("%040x", 0xc0c0), "open", live)
+	writeHead(t, rig.database, ciJobRepository, 601, fmt.Sprintf("%040x", 0xc0c1), "open", live)
+
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	byIssue := map[string]int{}
+	for _, event := range checkStateEventsAfter(t, rig.database, after) {
+		byIssue[event.Issue]++
+	}
+	if want := map[string]int{live: 6, backlog[0]: 3, backlog[1]: 3}; !maps.Equal(byIssue, want) {
+		t.Fatalf("one pass published events by issue %v, want %v: %s's three after the bound was spent", byIssue, want, backlog[2])
+	}
+	if sizes := eventTransactionSizes(t, rig, live, after); !slices.Equal(sizes, []int{6}) {
+		t.Fatalf("%s's six states committed in transactions of %v events, want one of six", live, sizes)
+	}
+	if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, backlog[2]); err != nil || !unpublished {
+		t.Fatalf("%s holds a state no event published: %t (%v), want true", backlog[2], unpublished, err)
+	}
+}
+
+// TestAnOversizedBacklogHeadDoesNotLeaveAlreadyPublishedHeads: a head that owes no event takes no
+// part of a bounded round's events, so it never ends the round. ACME-1's first head owes three
+// events, more than the bound of two, and its second head's rows already name events; one settle
+// publishes the first head, reaches the last, and leaves ACME-1 no mark and out of the backlog. It
+// fails at a round that counts a head owing nothing against the bound and leaves it.
+func TestAnOversizedBacklogHeadDoesNotLeaveAlreadyPublishedHeads(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesThreeChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 2)
+	settleOwed(t, rig)
+	started := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+	started.schedule.backlogEvents = 2
+	rig.exec(t, `update check_states set event_seq = 1 where issue_key = $1 and head_sha = $2`, rig.issue, heads[1])
+	rig.exec(t, `update check_state_sets set event_seq = 1 where issue_key = $1 and head_sha = $2`, rig.issue, heads[1])
+
+	ran, failed, owed, appended := started.settle(ctx, rig.issue, true)
+	if !ran || failed || owed || appended != 3 {
+		t.Fatalf("the oversized head followed by an unchanged head: ran=%t failed=%t owed=%t appended=%d, want true false false 3",
+			ran, failed, owed, appended)
+	}
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("the completed backlog left %d marks, want none", held)
+	}
+	if started.backlog.holds(rig.issue) {
+		t.Fatal("the completed backlog still holds the issue")
+	}
+}
+
+// TestAPartialBacklogKeepsMarksUntilChangedPublishedHeadsAreSettled: a round of the backlog that
+// leaves heads keeps every mark, deletes none and leaves no expiry mark; where it read no mark and
+// no row of its issue that no event carried remains, it leaves one mark, due now, so the heads it
+// left, whose states changed after an event carried them, are settled all the same. ACME-1 has
+// three heads; only the first one's rows name no event, and the compute changes a state at each of
+// the other two and asks for an expiry mark. Publishing with the bound of two events publishes the
+// first head and leaves the others, then publishing again publishes the two changed states and
+// leaves no mark, with and without a mark read first. It fails at a round that leaves heads and
+// deletes a mark, leaves an expiry mark, or leaves its issue unowed.
+func TestAPartialBacklogKeepsMarksUntilChangedPublishedHeadsAreSettled(t *testing.T) {
+	t.Parallel()
+	for _, marked := range []bool{false, true} {
+		t.Run(fmt.Sprintf("initial mark %t", marked), func(t *testing.T) {
+			t.Parallel()
+			rig := newCheckStatesRig(t, checkStatesTwoChecks)
+			ctx := poolguard.WithTransactionTracking(t.Context())
+			heads := backlogHeads(t, rig, 3)
+			settleOwed(t, rig)
+			started := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+			started.schedule.backlogEvents = 2
+			rig.exec(t, `update check_states set event_seq = 1 where issue_key = $1 and head_sha <> $2`, rig.issue, heads[0])
+			rig.exec(t, `update check_state_sets set event_seq = 1 where issue_key = $1 and head_sha <> $2`, rig.issue, heads[0])
+			if marked {
+				rig.owe(t, rig.issue)
+			}
+			read, failures, err := dueMarksOf(ctx, rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatalf("read the initial marks: %v", err)
+			}
+			computed, err := started.compute(ctx, rig.issue)
+			if err != nil {
+				t.Fatalf("compute the backlog's heads: %v", err)
+			}
+			computed.heads[1].states[0].state = "yes"
+			computed.heads[1].states[0].reason = ""
+			computed.heads[2].states[0].state = "yes"
+			computed.heads[2].states[0].reason = ""
+			computed.expiresAt = databaseNow(t, rig.database.Pool).Add(time.Hour)
+			rig.owe(t, rig.issue)
+			written := markIDs(marksHeld(t, rig.database, rig.issue))
+
+			first, left, err := started.publish(ctx, rig.issue, read, failures, computed, true)
+			if err != nil || !left || len(first) != 2 {
+				t.Fatalf("publish the first head: events=%d left=%t error=%v, want 2 true nil", len(first), left, err)
+			}
+			if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue); err != nil || unpublished {
+				t.Fatalf("after the partial round unpublished=%t error=%v, want false nil: only changed published heads remain", unpublished, err)
+			}
+			held := marksHeld(t, rig.database, rig.issue)
+			wantMarks := len(written)
+			if !marked {
+				wantMarks++
+			}
+			if len(held) != wantMarks {
+				t.Fatalf("partial round kept %v, want %d marks and no retry or expiry mark", held, wantMarks)
+			}
+			for _, id := range written {
+				if !slices.Contains(markIDs(held), id) {
+					t.Fatalf("partial round removed mark %d from %v", id, held)
+				}
+			}
+			for _, mark := range held {
+				if mark.failures != 0 || mark.dueIn > 0 {
+					t.Fatalf("partial round left retry or expiry mark %+v", mark)
+				}
+			}
+			computed.expiresAt = time.Time{}
+			read, failures, err = dueMarksOf(ctx, rig.database.Pool, rig.issue)
+			if err != nil {
+				t.Fatalf("read the continuation's marks: %v", err)
+			}
+			second, left, err := started.publish(ctx, rig.issue, read, failures, computed, true)
+			if err != nil || left || len(second) != 2 {
+				t.Fatalf("publish the changed heads: events=%d left=%t error=%v, want 2 false nil", len(second), left, err)
+			}
+			if held := marksOf(t, rig.database, rig.issue); held != 0 {
+				t.Fatalf("final round left %d marks, want none", held)
+			}
+		})
+	}
+}
+
+// TestABacklogRoundWhoseCIReadFailedWaitsForItsRetry: a round of the backlog that leaves heads
+// after a failed read of a CI record replaces the marks it read with one retry mark, due later,
+// as a settle does, and its issue, owed by its rows no event carried, waits for that mark rather
+// than reading the record again each pass. ACME-1 has three heads of two checks and a bound of
+// two events, and a write marks it. A round whose compute asks for a retry publishes the first
+// head and leaves one mark, with one failure, due later; the next pass publishes nothing; once the
+// mark falls due, the pass after it publishes the second head. It fails at a round that keeps the
+// marks it read, and at a pass that settles an issue owed by its rows while its retry waits.
+func TestABacklogRoundWhoseCIReadFailedWaitsForItsRetry(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 3)
+	settleOwed(t, rig)
+	schedule := checkStatesTestSchedule
+	schedule.backlogEvents = 2
+	started := startWithBacklog(t, rig, schedule, false)
+	rig.owe(t, rig.issue)
+	read, failures, err := dueMarksOf(ctx, rig.database.Pool, rig.issue)
+	if err != nil || len(read) == 0 {
+		t.Fatalf("read the write's mark: %v %v", read, err)
+	}
+	computed, err := started.compute(ctx, rig.issue)
+	if err != nil {
+		t.Fatalf("compute the backlog's heads: %v", err)
+	}
+	computed.retry = true
+	first, left, err := started.publish(ctx, rig.issue, read, failures, computed, true)
+	if err != nil || !left || len(first) != 2 {
+		t.Fatalf("publish the first head: events=%d left=%t error=%v, want 2 true nil", len(first), left, err)
+	}
+	if held := marksHeld(t, rig.database, rig.issue); len(held) != 1 || slices.Contains(read, held[0].id) || held[0].failures != 1 || held[0].dueIn <= 0 {
+		t.Fatalf("the round that left heads after a failed read left the marks %+v, want one retry mark, due later, in place of %v", held, read)
+	}
+
+	after := lastEventID(t, rig.database)
+	started.pass(ctx)
+	if waiting := checkStateEventsAfter(t, rig.database, after); len(waiting) != 0 {
+		t.Fatalf("a pass while the retry waits published %v, want nothing", eventLines(waiting))
+	}
+	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
+	started.pass(ctx)
+	wantEvents(t, "the pass once the retry fell due", checkStateEventsAfter(t, rig.database, after),
+		stateWant{"k1", heads[1], "no", "no_result"}, stateWant{"k2", heads[1], "no", "no_result"})
+}
+
+// TestARefusedFinalBacklogRoundKeepsItsMarkAndSerial: a round that reaches the backlog's last head
+// and is refused at its commit commits nothing: the issue keeps its mark, its serial and its rows
+// no event carried, and the next round publishes them, quiet, numbered on with no gap. ACME-1 has
+// two heads and two checks, and a bound of two events: the first round publishes the first head
+// and leaves ACME-1 owed by its second head's rows, with no mark. A write then marks ACME-1, every
+// settle of ACME-1 is refused, and the final round fails; once the refusal ends, the next round
+// publishes the second head with the serials 7 and 8. It fails at a round that commits part of a
+// refused settle, deletes its mark, or loses its place in the serial.
+func TestARefusedFinalBacklogRoundKeepsItsMarkAndSerial(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesTwoChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 2)
+	settleOwed(t, rig)
+	started := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+	started.schedule.backlogEvents = 2
+	if ran, failed, owed, appended := started.settle(ctx, rig.issue, true); !ran || failed || !owed || appended != 2 {
+		t.Fatalf("first backlog round: ran=%t failed=%t owed=%t appended=%d, want true false true 2", ran, failed, owed, appended)
+	}
+	if held := marksOf(t, rig.database, rig.issue); held != 0 {
+		t.Fatalf("the first backlog round left %d marks while the second head's rows no event carried remain, want none", held)
+	}
+	rig.owe(t, rig.issue)
+	marks := markIDs(marksHeld(t, rig.database, rig.issue))
+	refuseSettlesOf(t, rig, rig.issue)
+	after := lastEventID(t, rig.database)
+	if ran, failed, _, appended := started.settle(ctx, rig.issue, true); !ran || !failed || appended != 0 {
+		t.Fatalf("refused final round: ran=%t failed=%t appended=%d, want true true 0", ran, failed, appended)
+	}
+	if got := markIDs(marksHeld(t, rig.database, rig.issue)); !slices.Equal(got, marks) || len(got) == 0 {
+		t.Fatalf("refused final round kept marks %v, want %v", got, marks)
+	}
+	if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
+		t.Fatalf("refused final round committed %v, want nothing", eventLines(events))
+	}
+	if unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue); err != nil || !unpublished {
+		t.Fatalf("after the refused final round %s holds a state no event published: %t (%v), want true", rig.issue, unpublished, err)
+	}
+	if serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || serial != 6 {
+		t.Fatalf("serial after the refused final round = %d, %v, want 6", serial, err)
+	}
+	rig.exec(t, `drop trigger refuse_the_settle on check_states_owed`)
+	published := settleBy(t, rig, started)
+	wantEvents(t, "the corrected final round", published,
+		stateWant{"k1", heads[1], "no", "no_result"}, stateWant{"k2", heads[1], "no", "no_result"})
+	wantQuiet(t, "the corrected final round", published, true, true)
+	if published[0].Payload.Serial != 7 || published[1].Payload.Serial != 8 {
+		t.Fatalf("the corrected final round serials are %d and %d, want 7 and 8", published[0].Payload.Serial, published[1].Payload.Serial)
+	}
+}
+
+// checkStatesThreeChecks is the Verification document of the bounded backlog's tests: k1, k2 and
+// k3, three ordinary `before_merge` checks, in that order.
+var checkStatesThreeChecks = checkStatesTwoChecks + "\n" +
+	checkStatesBlock("k3", ciCheckOrdinary, "The server keeps each result it records.")
+
+// backlogHeads opens n pull requests of the rig's issue in ciJobRepository, each at a head of its
+// own, and answers the heads in the order the settler walks them (subjectsOf: by commit).
+func backlogHeads(t *testing.T, rig *checkStatesRig, n int) []string {
+	t.Helper()
+	heads := make([]string, 0, n)
+	for index := range n {
+		head := fmt.Sprintf("%040x", 0xbac0+index)
+		writeHead(t, rig.database, ciJobRepository, 400+index, head, "open", rig.issue)
+		heads = append(heads, head)
+	}
+	return heads
+}
+
+// startWithBacklog writes every row of check_states and check_state_sets of issues, the rig's issue
+// where none is named, as a release that withheld check.state_changed leaves it, naming no event,
+// and answers the settler of a process that starts then, on schedule, with the deps of the rig's
+// settler server and an outbox as outbox says (Deps.OutboxPublishes), which has read those rows as
+// its backlog.
+func startWithBacklog(t *testing.T, rig *checkStatesRig, schedule checkStatesSchedule, outbox bool, issues ...string) *checkStatesSettler {
+	t.Helper()
+	if len(issues) == 0 {
+		issues = []string{rig.issue}
+	}
+	rig.exec(t, `update check_states set event_seq = 0 where issue_key = any($1)`, issues)
+	rig.exec(t, `update check_state_sets set event_seq = 0 where issue_key = any($1)`, issues)
+	leases, err := rig.callers.For("a process that starts with a backlog")
+	if err != nil {
+		t.Fatalf("reserve a lease connection for the started process: %v", err)
+	}
+	deps := rig.served.deps
+	deps.OutboxPublishes = outbox
+	started := newCheckStatesSettler(deps, leases, schedule, checkStatesHooks{})
+	if err := started.readBacklog(poolguard.WithTransactionTracking(t.Context())); err != nil {
+		t.Fatalf("read the backlog at the start: %v", err)
+	}
+	return started
+}
+
+// passUntilPublished runs settler's passes until the rig's issue holds no state no event published,
+// failing the test after 20 passes.
+func passUntilPublished(t *testing.T, rig *checkStatesRig, settler *checkStatesSettler) {
+	t.Helper()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	for pass := 0; ; pass++ {
+		unpublished, err := holdsUnpublishedStates(ctx, rig.database.Pool, rig.issue)
+		if err != nil {
+			t.Fatalf("read whether %s holds a state no event published: %v", rig.issue, err)
+		}
+		if !unpublished {
+			return
+		}
+		if pass == 20 {
+			t.Fatalf("20 passes left %s holding a state no event published", rig.issue)
+		}
+		settler.pass(ctx)
+	}
+}
+
+// eventTransactionSizes is how many check.state_changed events of issue above id each transaction
+// committed, in the order of their ids: the events of one transaction share its xmin.
+func eventTransactionSizes(t *testing.T, rig *checkStatesRig, issue string, id int64) []int {
+	t.Helper()
+	rows, err := rig.database.Pool.Query(t.Context(), `
+		select xmin::text from events where type = 'check.state_changed' and issue_key = $1 and id > $2 order by id`, issue, id)
+	if err != nil {
+		t.Fatalf("read the transactions of the backlog's events: %v", err)
+	}
+	defer rows.Close()
+	var sizes []int
+	last := ""
+	for rows.Next() {
+		var xmin string
+		if err := rows.Scan(&xmin); err != nil {
+			t.Fatalf("read the transaction of an event: %v", err)
+		}
+		if xmin != last || len(sizes) == 0 {
+			sizes = append(sizes, 0)
+			last = xmin
+		}
+		sizes[len(sizes)-1]++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the transactions of the backlog's events: %v", err)
+	}
+	return sizes
 }
 
 // wantQuiet fails the test unless each of got is quiet as want says, in order: in its payload, and

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -80,7 +81,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	after := lastEventID(t, rig.database)
 	settled := make(chan [3]bool, 1)
 	go func() {
-		ran, failed, owed := a.settle(ctx, rig.issue)
+		ran, failed, owed, _ := a.settle(ctx, rig.issue, true)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	hold.await(t, "A's settle")
@@ -93,7 +94,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	if retracted := retractAsPerson(t, rig.handler, pass, "Writer 2 retracts the pass."); retracted.Code != http.StatusCreated {
 		t.Fatalf("writer 2's retraction: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
-	if ran, _, _ := b.settle(ctx, rig.issue); ran {
+	if ran, _, _, _ := b.settle(ctx, rig.issue, true); ran {
 		t.Fatal("B settled ACME-1 while A held its lease")
 	}
 	hold.release()
@@ -186,7 +187,7 @@ func TestTwoWritersAndTheSettlerEndWithThePublishedStateDispatchComputes(t *test
 	}
 	after = lastEventID(t, rig.database)
 	go func() {
-		ran, failed, owed := a.settle(ctx, rig.issue)
+		ran, failed, owed, _ := a.settle(ctx, rig.issue, true)
 		settled <- [3]bool{ran, failed, owed}
 	}()
 	hold.await(t, "A's settle of k2")
@@ -635,5 +636,254 @@ func TestTheSettlerReadsNoCIRecordWithoutAMark(t *testing.T) {
 	}
 	if reads := counting.reads.Load(); reads != 0 {
 		t.Fatalf("ten passes with no mark read %d CI records, want none", reads)
+	}
+}
+
+// TestTwoProcessesContinueABacklogUnderTheIssuesLease: the bounded rounds of one issue's backlog
+// run under its lease, one process at a time, and a round of either process goes on from the first
+// head that still owes an event. ACME-1 has three heads of three checks and a bound of four events.
+// Process A's first round holds the lease while process B tries to settle, and B does not run;
+// then B publishes the second head and A the last, and the nine events are each head's three, in
+// order, quiet, numbered on with no gap. B, which read the same backlog at its start, forgets it
+// once a round finds nothing owed. It fails at a round that runs outside the lease or skips or
+// repeats a head the other process published.
+func TestTwoProcessesContinueABacklogUnderTheIssuesLease(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesThreeChecks)
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	heads := backlogHeads(t, rig, 3)
+	settleOwed(t, rig)
+	a := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+	b := rig.newSettler(t, "a second backlog process")
+	if err := b.readBacklog(ctx); err != nil {
+		t.Fatalf("read the second process's backlog: %v", err)
+	}
+	hold := newHoldOnce(t)
+	a.hooks.afterCompute = hold.hook
+	after := lastEventID(t, rig.database)
+	type outcome struct {
+		ran, failed, owed bool
+		appended          int
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		ran, failed, owed, appended := a.settle(ctx, rig.issue, true)
+		done <- outcome{ran, failed, owed, appended}
+	}()
+	hold.await(t, "the first backlog round")
+	if ran, _, _, _ := b.settle(ctx, rig.issue, true); ran {
+		t.Fatal("the second process settled the issue while its first round held the lease")
+	}
+	hold.release()
+	if got := testwait.Receive(t, "the first backlog round", done); got != (outcome{true, false, true, 3}) {
+		t.Fatalf("first backlog round = %+v, want ran, owed, and three events", got)
+	}
+	if ran, failed, owed, appended := b.settle(ctx, rig.issue, true); !ran || failed || !owed || appended != 3 {
+		t.Fatalf("second process's continuation: ran=%t failed=%t owed=%t appended=%d, want true false true 3", ran, failed, owed, appended)
+	}
+	if ran, failed, owed, appended := a.settle(ctx, rig.issue, true); !ran || failed || owed || appended != 3 {
+		t.Fatalf("first process's last round: ran=%t failed=%t owed=%t appended=%d, want true false false 3", ran, failed, owed, appended)
+	}
+	published := checkStateEventsAfter(t, rig.database, after)
+	var want []stateWant
+	for _, head := range heads {
+		for _, check := range []string{"k1", "k2", "k3"} {
+			want = append(want, stateWant{check, head, "no", "no_result"})
+		}
+	}
+	wantEvents(t, "the alternating processes", published, want...)
+	wantQuiet(t, "the alternating processes", published, slices.Repeat([]bool{true}, 9)...)
+	for index, event := range published {
+		if event.Payload.Serial != int64(10+index) {
+			t.Fatalf("event %d has serial %d, want %d", index, event.Payload.Serial, 10+index)
+		}
+	}
+	if _, err := b.settleRound(ctx, rig.issue, true); err != nil {
+		t.Fatalf("observe the backlog completed by the other process: %v", err)
+	}
+	if b.backlog.holds(rig.issue) {
+		t.Fatal("a process that observed the completed backlog still holds its rows")
+	}
+}
+
+// TestADeletedBacklogIssueIsForgottenAfterItsMarksSettle: an issue deleted while its backlog drains
+// takes its rows with it, and the next settle deletes the mark a write left of it and forgets it,
+// so no pass returns to it. ACME-99's first round publishes one head's set of checks and leaves the
+// others; a write marks it, and it is deleted. The next settle appends nothing, deletes the mark and
+// leaves the backlog without ACME-99. It fails at a settle that keeps the mark or the backlog's
+// hold of an issue that no longer exists.
+func TestADeletedBacklogIssueIsForgottenAfterItsMarksSettle(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, "")
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	rig.issue = "ACME-99"
+	rig.exec(t, `insert into issues (key, project_key, number, title, created_by, rank)
+		values ($1, 'ACME', 99, 'The deleted backlog', '{"kind":"user","id":"alice"}', 'W')`, rig.issue)
+	backlogHeads(t, rig, 3)
+	settleOwed(t, rig)
+	schedule := checkStatesTestSchedule
+	schedule.backlogEvents = 1
+	started := startWithBacklog(t, rig, schedule, false)
+	if ran, failed, owed, _ := started.settle(ctx, rig.issue, true); !ran || failed || !owed {
+		t.Fatalf("start the backlog: ran=%t failed=%t owed=%t, want true false true", ran, failed, owed)
+	}
+	rig.owe(t, rig.issue)
+	rig.exec(t, `delete from events where issue_key = $1`, rig.issue)
+	rig.exec(t, `delete from issues where key = $1`, rig.issue)
+	if ran, failed, owed, appended := started.settle(ctx, rig.issue, true); !ran || failed || owed || appended != 0 {
+		t.Fatalf("settle the deleted issue: ran=%t failed=%t owed=%t appended=%d, want true false false 0", ran, failed, owed, appended)
+	}
+	if started.backlog.holds(rig.issue) || marksOf(t, rig.database, rig.issue) != 0 {
+		t.Fatal("the deleted issue still holds backlog rows or marks")
+	}
+}
+
+// TestACancelledBacklogPassLeavesItsNextRoundForAnotherProcess: a pass cancelled inside a bounded
+// round, after its compute and before its transaction, commits no part of it and leaves the heads
+// it did not reach to whichever process settles next, which publishes them in order. Process A's
+// pass publishes ACME-1's first head; its next pass is cancelled once its round has computed.
+// Process B, started then, publishes the other two heads. It fails at a cancelled round that
+// commits part of a head, and at one that leaves the issue unowed.
+func TestACancelledBacklogPassLeavesItsNextRoundForAnotherProcess(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, checkStatesThreeChecks)
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
+	defer cancel()
+	heads := backlogHeads(t, rig, 3)
+	settleOwed(t, rig)
+	a := startWithBacklog(t, rig, checkStatesTestSchedule, false)
+	after := lastEventID(t, rig.database)
+	a.pass(ctx)
+	computed := false
+	a.hooks.afterCompute = func(string) {
+		computed = true
+		cancel()
+	}
+	a.pass(ctx)
+	if !computed {
+		t.Fatal("the second pass computed no round, want one cancelled after its compute")
+	}
+	first := checkStateEventsAfter(t, rig.database, after)
+	if len(first) != 3 {
+		t.Fatalf("the completed round and cancelled pass published %v, want the first head's three states", eventLines(first))
+	}
+	b := rig.newSettler(t, "the process continuing after cancellation")
+	if err := b.readBacklog(poolguard.WithTransactionTracking(t.Context())); err != nil {
+		t.Fatalf("read the remaining backlog: %v", err)
+	}
+	passUntilPublished(t, rig, b)
+	published := checkStateEventsAfter(t, rig.database, after)
+	var want []stateWant
+	for _, head := range heads {
+		for _, check := range []string{"k1", "k2", "k3"} {
+			want = append(want, stateWant{check, head, "no", "no_result"})
+		}
+	}
+	wantEvents(t, "the continuation after cancellation", published, want...)
+}
+
+// TestTheBacklogOutboxReadCountsOnlyDueEventsAndFailsClosed: the outbox bound counts the events the
+// outbox has due to send, the ones never tried and the back-offs fallen due, and no back-off still
+// to come and no pending command; a read that fails counts as owing more, and a process with no
+// outbox owes nothing. It fails at a read that counts an event not due, or lets the backlog run when
+// it cannot read the outbox.
+func TestTheBacklogOutboxReadCountsOnlyDueEventsAndFailsClosed(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, "")
+	ctx := t.Context()
+	rig.exec(t, `update events set published_at = now()`)
+	rig.exec(t, `
+		insert into events (issue_key, seq, type, actor, payload, notify, next_attempt_at)
+		select $1, 100000 + n, 'message.created', '{"kind":"user","id":"alice"}', payload, true, due
+		from (values
+			(1, '{}'::jsonb, null::timestamptz),
+			(2, '{}'::jsonb, now() - interval '1 hour'),
+			(3, '{}'::jsonb, now() + interval '1 hour'),
+			(4, '{"pending":true}'::jsonb, null::timestamptz),
+			(5, '{"pending":true}'::jsonb, now() - interval '1 hour')
+		) as seeded(n, payload, due)`, rig.issue)
+	started := rig.newSettler(t, "the paced backlog")
+	started.outboxPublishes = true
+	started.schedule.backlogOutboxDue = 1
+	if !started.outboxOwesMore(ctx) {
+		t.Fatal("two due events did not exceed a bound of one")
+	}
+	started.schedule.backlogOutboxDue = 2
+	if started.outboxOwesMore(ctx) {
+		t.Fatal("future back-offs or pending commands counted against the bound")
+	}
+	started.schedule.backlogOutboxDue = 1
+	if err := rig.database.Pool.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
+		t.Fatalf("read through the pool before injecting its failure: %v", err)
+	}
+	started.pool = storetest.Traced(t, rig.database.Pool, nil, map[string]string{"search_path": "pg_catalog"})
+	if !started.outboxOwesMore(ctx) {
+		t.Fatal("an unreadable outbox admitted the backlog")
+	}
+	started.outboxPublishes = false
+	if started.outboxOwesMore(ctx) {
+		t.Fatal("a process with no outbox waited on its unreadable queue")
+	}
+}
+
+// TestTheBacklogOutboxReadDoesNotWalkPublishedOrFutureEvents: the outbox bound's read walks the due
+// events through the outbox's own partial indexes, no further than one past the bound, so a long
+// log of sent events and back-offs still to come costs it nothing. A control with the indexes off
+// reads more than 10,000 rows; the read itself reads 101 to 202, with the due events never tried
+// and then backed off. It fails at a read that scans the event log.
+func TestTheBacklogOutboxReadDoesNotWalkPublishedOrFutureEvents(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStatesRig(t, "")
+	ctx := t.Context()
+	rig.exec(t, `update events set published_at = now()`)
+	rig.exec(t, `
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at, next_attempt_at)
+		select $1, 200000 + n, 'message.created', '{"kind":"user","id":"alice"}', '{}', true,
+			case when n <= 10000 then now() else null end,
+			case when n > 10000 then now() + interval '1 hour' else null end
+		from generate_series(1, 20000) n`, rig.issue)
+	rig.exec(t, `
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, 300000 + n, 'message.created', '{"kind":"user","id":"alice"}', '{}', true
+		from generate_series(1, 101) n`, rig.issue)
+	rig.exec(t, `analyze events`)
+	recorder := &storetest.StatementRecorder{}
+	started := rig.newSettler(t, "the outbox cost read")
+	started.outboxPublishes = true
+	started.schedule.backlogOutboxDue = 100
+	started.pool = storetest.Traced(t, rig.database.Pool, recorder, nil)
+	if !started.outboxOwesMore(ctx) {
+		t.Fatal("101 fresh events did not exceed the bound of 100")
+	}
+	statements := recorder.Statements()
+	if len(statements) != 1 {
+		t.Fatalf("the outbox check sent %d statements, want its one queue read", len(statements))
+	}
+	statement := statements[0]
+	rowsRead := func(plan analyzedNode) float64 {
+		var read float64
+		for _, node := range plan.everyNode() {
+			if node.RelationName == "events" {
+				read += (node.Rows + node.RemovedByFilter + node.RemovedByRecheck) * node.Loops
+			}
+		}
+		return read
+	}
+	control := &store.Store{Pool: storetest.Traced(t, rig.database.Pool, nil, map[string]string{
+		"enable_indexscan": "off", "enable_indexonlyscan": "off", "enable_bitmapscan": "off",
+	})}
+	blind, text := analyzePlan(t, control, statement, 101)
+	if read := rowsRead(blind); read <= 10000 {
+		t.Fatalf("the forced table-walk control read %.0f event rows, want more than 10000:\n%s", read, text)
+	}
+	for _, retry := range []bool{false, true} {
+		if retry {
+			rig.exec(t, `update events set next_attempt_at = now() - interval '1 hour' where issue_key = $1 and seq > 300000`, rig.issue)
+			rig.exec(t, `analyze events`)
+		}
+		plan, text := analyzePlan(t, rig.database, statement, 101)
+		if read := rowsRead(plan); read < 101 || read > 202 {
+			t.Fatalf("outbox read with retry=%t read %.0f event rows, want 101 to 202 through the due indexes:\n%s", retry, read, text)
+		}
 	}
 }

@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  The check states settler now publishes the backlog a release that withheld `check.state_changed`
+  left in bounded transactions, at the outbox's pace, where the first start of a release that
+  appends the event published each issue's whole backlog in one transaction and as fast as the
+  settler could compute it. A round of an issue the backlog holds publishes whole heads, in the
+  order a settle walks them, until the next head would take its transaction past 500 events, so a
+  write to that issue, which waits for the issue's owner lock, and every reader of the event log's
+  safe horizon wait for one such transaction, about two seconds, rather than for the issue's whole
+  backlog: on a copy of a production-shaped backlog, an issue of 13,065 events held its owner lock
+  for 48 s, longer than the Legion daemon's 10 s request wait. A pass settles the issues the
+  backlog does not hold first, in places the backlog cannot take. The backlog's quiet events wait
+  once a pass has appended 500 of them, and while the outbox has more than 100 events due to send;
+  a change to an issue the backlog holds, such as a tester's fail, is published all the same, in a
+  round that appends its changes alone. Which event is a change the settler reads from the states,
+  not the mark, so the sweep that marks every issue with an open pull request sends none of the
+  backlog past the bounds. An issue the backlog does not hold settles as before.
+time: 2026-12-19T14:13:10Z
+custom:
+  Issue: INFRA-8556
