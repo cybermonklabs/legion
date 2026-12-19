@@ -329,7 +329,18 @@ test("merging an epic moves open descendants through closed intermediates and pr
       .getByRole("dialog", { name: "Merge this epic?" })
       .getByRole("button", { name: "Merge", exact: true })
       .click();
-    await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
+    // The source closes last, at the end of the merge's chain of requests, each sent once the one
+    // before it has answered: the listing, the moves, the listing again, the reason and the close
+    // (`mergeEpic` and `closeMerge`, web/src/features/project/issues-table-actions.ts). How long
+    // that chain takes is the machine's, not the row's, so the poll has no deadline of its own:
+    // Playwright reads a `timeout` of 0 as none, the row's own timeout ends the wait, and the
+    // failure prints this message under "Test timeout of ...ms exceeded".
+    await expect
+      .poll(() => getIssue(source.key).then((issue) => issue.status), {
+        message: `the merge into ${target.key} did not close ${source.key} as done`,
+        timeout: 0,
+      })
+      .toBe("done");
     expect((await getIssue(open.key)).parent).toBe(target.key);
     expect((await getIssue(grandchild.key)).parent).toBe(target.key);
     const closedAfter = await getIssue(closed.key);
@@ -2126,7 +2137,14 @@ test("reload mid merge moves current open descendants then records one reason an
     });
     mode = "through";
     await interrupted.getByRole("button", { name: "Finish", exact: true }).click();
-    await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
+    // Finish ends with the merge's own chain of requests, the close last (merge's `resume`, then
+    // `closeMerge`), so this poll too leaves the row's own timeout as its one deadline.
+    await expect
+      .poll(() => getIssue(source.key).then((issue) => issue.status), {
+        message: `Finish of the merge into ${target.key} did not close ${source.key} as done`,
+        timeout: 0,
+      })
+      .toBe("done");
     for (const child of [pendingChild, completedChild, added])
       expect((await getIssue(child.key)).parent).toBe(target.key);
     expect((await getIssue(bridge.key)).parent).toBe(source.key);
@@ -2205,7 +2223,14 @@ test("an arrow key on the merge list's trigger closes no epic, and the confirmed
     await expect(asked).toContainText(target.key);
     await expect(asked).toContainText("closes as done");
     await asked.getByRole("button", { name: "Merge", exact: true }).click();
-    await expect.poll(() => getIssue(source.key).then((issue) => issue.status)).toBe("done");
+    // The confirmed merge closes the source at the end of its chain of requests (`closeMerge`), so
+    // the row's own timeout is this poll's one deadline.
+    await expect
+      .poll(() => getIssue(source.key).then((issue) => issue.status), {
+        message: `the merge into ${target.key} did not close ${source.key} as done`,
+        timeout: 0,
+      })
+      .toBe("done");
     expect((await getIssue(child.key)).parent).toBe(target.key);
   } finally {
     await context.close();
