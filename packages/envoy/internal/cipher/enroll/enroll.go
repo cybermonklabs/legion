@@ -135,6 +135,11 @@ var (
 	// so none of their agents is released a secret; their login still trades for a token that
 	// names their projects, which is all their agents need. Nothing is written.
 	ErrRestrictedMember = errors.New("a restricted member's machine login enrolls no session, and the broker releases no secret to that person's agents")
+	// ErrRosterUnavailable refuses a signed call of a person's pod of a role namespace whose roster
+	// group has no read two hours old or newer (podperson.Persons.RosterFresh): such a read says
+	// nothing about the person, so the call is refused as unavailable, which the routes answer 503
+	// and a renewer tries again, and not as an enrollment that is not live, on which it stops.
+	ErrRosterUnavailable = errors.New("the roster group of this person's pod has no fresh read")
 	// ErrProjectsInvalid refuses a list of projects that is no credential's list
 	// (oauthwire.ValidProjects): more than 16 keys, a key that is no Dispatch project key, or one
 	// named twice.
@@ -2199,7 +2204,7 @@ func (s *Service) Renew(ctx context.Context, id, podToken string) (Renewal, erro
 		if claims, err = s.verifyPodToken(ctx, podToken); err != nil {
 			return Renewal{}, err
 		}
-		if s.PodPersonAccount(claims.Issuer, claims.Subject) {
+		if s.Persons.Rostered(claims.Issuer, claims.Subject) {
 			podOwner, podErr = s.Persons.PersonOfPod(ctx, podToken, claims)
 			podChecked = true
 		}
@@ -2362,7 +2367,7 @@ func loginOperator(value *string) string {
 // PersonOf answers the person a token login of the ServiceAccount subject under service, from a
 // token of the issuer named issuer, whose row records operator, acts for, in
 // record.CanonicalLogin's form: the person BROKER_POD_OPERATORS maps subject to now, or, for a
-// login under podperson.LoginService of a person's pod (podPersonAccount), operator, the person its
+// login under podperson.LoginService of a person's pod (podperson.Persons.Rostered), operator, the person its
 // pod's owner label named when it logged in. A login under any other service is the login of an
 // account no person's pod runs as, whose person, where it has one, is BROKER_POD_OPERATORS' alone.
 // "" is no person, and a caller that compares the answer with a person tests for "" first.
@@ -2375,7 +2380,7 @@ func (s *Service) PersonOf(issuer, service, subject, operator string) string {
 	if person := record.CanonicalLogin(s.PodOperators[subject]); person != "" {
 		return person
 	}
-	if service != podperson.LoginService || !s.PodPersonAccount(issuer, subject) {
+	if service != podperson.LoginService || !s.Persons.Rostered(issuer, subject) {
 		return ""
 	}
 	return record.CanonicalLogin(operator)
@@ -2394,45 +2399,6 @@ func (s *Service) ActingPerson(issuer, service, subject, operator string) string
 	person := s.PersonOf(issuer, service, subject, operator)
 	if person == "" || record.CanonicalLogin(s.PodOperators[subject]) != "" || s.Persons.Admits(issuer, subject, person) {
 		return person
-	}
-	return ""
-}
-
-// PodPersonAccount reports whether subject, the account of a token of the issuer named issuer, is
-// a person's pod's (podperson.Persons.Rostered) that no setting this service reads names
-// (SettingThatNames). An account a setting names is that setting's, its exact person's or a
-// service's, at every decision, so the settings a decision reads decide it, whatever namespace the
-// account is in. machine.Service's token login reads it too. It is podperson.Persons.PodAccount's
-// formula on this service's own settings, so it holds also where Persons.Named is unset.
-func (s *Service) PodPersonAccount(issuer, subject string) bool {
-	return s.SettingThatNames(subject) == "" && s.Persons.Rostered(issuer, subject)
-}
-
-// NotAPersonPod is why subject, the account of a token of the issuer named issuer, is no person's
-// pod's (PodPersonAccount): the setting that names it (SettingThatNames), or the rule of the
-// rosters it fails (podperson.Persons.NotRostered). It is "" for a person's pod's account. A
-// refused login quotes it, so an operator reads which rule turned the account away.
-func (s *Service) NotAPersonPod(issuer, subject string) string {
-	if reason := s.SettingThatNames(subject); reason != "" {
-		return reason
-	}
-	return s.Persons.NotRostered(issuer, subject)
-}
-
-// SettingThatNames is why a setting this service reads holds subject, "" for none:
-// BROKER_POD_OPERATORS maps it to a person, BROKER_SERVICE_LOGINS names it as a service's account,
-// or BROKER_SERVICES binds it to a service. It is the one source of that precedence:
-// PodPersonAccount reads it, and cmd/cipherd sets podperson.Persons.Named to it, so the token
-// exchange's PodAccount reads the same settings.
-func (s *Service) SettingThatNames(subject string) string {
-	if _, mapped := s.PodOperators[subject]; mapped {
-		return "BROKER_POD_OPERATORS maps it to a person, and such an account logs in only through its BROKER_SERVICE_LOGINS entry"
-	}
-	if _, logsIn := s.ServiceLogins[subject]; logsIn {
-		return "BROKER_SERVICE_LOGINS names it, as a service's account"
-	}
-	if service, bound := s.ServicesByAccount[subject]; bound {
-		return fmt.Sprintf("BROKER_SERVICES binds it to the service %s", service)
 	}
 	return ""
 }
@@ -3315,12 +3281,19 @@ func (s *Service) Lookup(ctx context.Context, id string) (string, bool, error) {
 	}
 	if live && loginOperator(service) == podperson.LoginService && subject != nil && operator != nil {
 		issuerName := s.issuerName(issuer)
-		if s.ActingPerson(issuerName, podperson.LoginService, *subject, *operator) != record.CanonicalLogin(*operator) {
+		person := record.CanonicalLogin(*operator)
+		if s.ActingPerson(issuerName, podperson.LoginService, *subject, *operator) != person {
+			reason := s.Persons.Refusal(issuerName, *subject, person)
+			// A roster read that is not fresh says nothing about the person: refuse the call as
+			// unavailable, which the routes answer 503 and a renewer retries, rather than as an
+			// enrollment that is not live, on which it stops. Access stays refused meanwhile.
+			if !s.Persons.RosterFresh(issuerName, *subject) {
+				return "", false, fmt.Errorf("%w: %s", ErrRosterUnavailable, reason)
+			}
 			// The pod's answer says only that its enrollment is not live, so the log says why: the
 			// roster group, the namespace and the person.
 			slog.Warn("broker: a person's pod acts for nobody now; its calls are refused as not live",
-				"enrollment", id, "person", *operator, "namespace", podperson.Namespace(*subject),
-				"reason", s.Persons.Refusal(issuerName, *subject, record.CanonicalLogin(*operator)))
+				"enrollment", id, "person", *operator, "namespace", podperson.Namespace(*subject), "reason", reason)
 			live = false
 		}
 	}

@@ -47,9 +47,9 @@ const RosterSetting = "BROKER_PERSON_ROSTER_GROUPS"
 const TrialNamespace = "trial"
 
 var (
-	// ErrNotRostered is a token of an account outside every rostered namespace of the person pods'
-	// cluster: no person's pod. A caller asks Rostered first.
-	ErrNotRostered = errors.New("this account is in no role namespace of the person pods' cluster")
+	// ErrNotRostered is a token of an account that is no person's pod's (NotRostered says why): a
+	// setting names it, or it is no role namespace's agent-session of the person pods' cluster.
+	ErrNotRostered = errors.New("this account is no person's pod's account")
 	// ErrNotBoundToPod refuses a person pod account's token bound to no pod, such as one
 	// `kubectl create token` mints: only a pod's own token names the pod whose owner it acts for.
 	ErrNotBoundToPod = errors.New("a person's pod acts only with its pod's own token, and this token is bound to no pod")
@@ -93,11 +93,11 @@ type Cluster interface {
 // BROKER_K8S_OIDC_ISSUER, of the cluster the person pods run on; Rosters each of its role
 // namespaces' roster group; Domain the person's domain (BROKER_PERSON_DOMAIN); Audiences every
 // audience the broker takes a pod's token for, which each TokenReview names; Cluster that
-// cluster's API server; Groups the broker's group reader. Named answers why a setting of the
-// broker holds an account (BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES), ""
-// for none: an account a setting names is that setting's, never a person's pod's (PodAccount).
-// cmd/cipherd sets it to the enroll service's SettingThatNames once that service exists, and it is
-// read at each call; nil names no account. A nil Persons rosters nobody.
+// cluster's API server; Groups the broker's group reader. Named is each account a setting of the
+// broker names, BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES, with why: an
+// account a setting names is that setting's, never a person's pod's, at every decision
+// (Rostered), the token login, the enrolment and the token exchange alike. cmd/cipherd builds it
+// from the settings (newPersons). A nil Persons rosters nobody.
 type Persons struct {
 	Issuer    string
 	Rosters   map[string]string
@@ -105,33 +105,7 @@ type Persons struct {
 	Audiences []string
 	Cluster   Cluster
 	Groups    record.Groups
-	Named     func(subject string) string
-}
-
-// named is Named's answer for subject, "" where no Named is set.
-func (p *Persons) named(subject string) string {
-	if p == nil || p.Named == nil {
-		return ""
-	}
-	return p.Named(subject)
-}
-
-// PodAccount reports whether subject, the account of a token of the issuer named issuer, is a
-// person's pod's: Rostered, and named by no setting (Named). Every path that takes a person's pod
-// (the token login, the enrolment, the token exchange) asks it before PersonOfPod, so all of them
-// keep one precedence.
-func (p *Persons) PodAccount(issuer, subject string) bool {
-	return p.named(subject) == "" && p.Rostered(issuer, subject)
-}
-
-// NotAPodAccount is why subject is no person's pod's account (PodAccount): the setting that holds
-// it (Named), or the rule of the rosters it fails (NotRostered). It is "" for a person's pod's
-// account.
-func (p *Persons) NotAPodAccount(issuer, subject string) string {
-	if reason := p.named(subject); reason != "" {
-		return reason
-	}
-	return p.NotRostered(issuer, subject)
+	Named     map[string]string
 }
 
 // Namespace is the namespace of the ServiceAccount subject,
@@ -155,25 +129,21 @@ const SessionAccount = "agent-session"
 
 // Rostered reports whether subject, the account of a token of the issuer named issuer, is the
 // account of a person's pod: SessionAccount of a namespace Rosters names, on the cluster Issuer
-// names. A caller holds the accounts its settings name apart (an account a setting names is that
-// setting's).
+// names, and named by no setting (Named).
 func (p *Persons) Rostered(issuer, subject string) bool {
-	if p == nil || issuer == "" || issuer != p.Issuer {
-		return false
-	}
-	namespace := Namespace(subject)
-	_, rostered := p.Rosters[namespace]
-	return rostered && subject == oauthwire.AccountSubjectPrefix+namespace+":"+SessionAccount
+	return p.NotRostered(issuer, subject) == ""
 }
 
 // NotRostered is why subject, the account of a token of the issuer named issuer, is no person's
-// pod's account: the one rule of Rostered it fails, in words an operator reads in a refused login.
-// It is "" for an account Rostered admits.
+// pod's account: the setting that names it (Named), or the one rule of Rostered it fails, in words
+// an operator reads in a refused login. It is "" for an account Rostered admits.
 func (p *Persons) NotRostered(issuer, subject string) string {
 	namespace := Namespace(subject)
 	switch {
 	case p == nil || len(p.Rosters) == 0:
 		return RosterSetting + " names no namespace, so no pod acts for a person"
+	case p.Named[subject] != "":
+		return p.Named[subject]
 	case issuer == "" || issuer != p.Issuer:
 		return fmt.Sprintf("its token is of the issuer %q, and a person's pods run on the cluster %q (BROKER_PERSON_POD_ISSUER)", issuer, p.Issuer)
 	case namespace == "":
@@ -190,14 +160,27 @@ func (p *Persons) NotRostered(issuer, subject string) string {
 
 // Admits reports whether person acts for themself as a pod of subject's now: subject is Rostered,
 // and the last good read of its namespace's roster group lists person and is two hours old or
-// newer (record.GroupAdmits); the reader reads nested members too. Every decision after the
-// login that lets a person's pod act asks it, since a pod's signed calls prove its enrollment key
-// and never the cluster's word again.
+// newer (record.GroupAdmits); the reader reads nested members too. The login, the enrolment and
+// each renewal ask the cluster and the roster (PersonOfPod); every other decision that lets a
+// person's pod act asks this alone, since a pod's signed calls prove its enrollment key and never
+// its token.
 func (p *Persons) Admits(issuer, subject, person string) bool {
 	if !p.Rostered(issuer, subject) {
 		return false
 	}
 	return record.GroupAdmits(p.Groups, record.GroupPrefix+p.Rosters[Namespace(subject)], person)
+}
+
+// RosterFresh reports whether the roster group of subject's namespace has a read two hours old or
+// newer (record.GroupStanding), so its answer about a person is one: a group that does not list
+// the person in a fresh read refuses them, while a group with no fresh read answers nothing about
+// anyone. It is true for an account that is no person's pod's, which no roster decides.
+func (p *Persons) RosterFresh(issuer, subject string) bool {
+	if !p.Rostered(issuer, subject) {
+		return true
+	}
+	_, _, fresh, _ := record.GroupStanding(p.Groups, record.GroupPrefix+p.Rosters[Namespace(subject)], "")
+	return fresh
 }
 
 // Refusal is why the roster refuses person as a pod of subject's now, naming the roster group,
@@ -242,8 +225,8 @@ func SessionName(podUID string) string {
 // The token login, each enrollment and each renewal of a person's pod ask it, and so does the
 // token exchange of such a pod, so every path keys on one decision.
 func (p *Persons) PersonOfPod(ctx context.Context, token string, pod identity.PodClaims) (string, error) {
-	if !p.Rostered(pod.Issuer, pod.Subject) {
-		return "", fmt.Errorf("%w: %s of the issuer %q", ErrNotRostered, pod.Subject, pod.Issuer)
+	if reason := p.NotRostered(pod.Issuer, pod.Subject); reason != "" {
+		return "", fmt.Errorf("%w: %s: %s", ErrNotRostered, pod.Subject, reason)
 	}
 	if pod.PodUID == "" {
 		return "", fmt.Errorf("%w: %s", ErrNotBoundToPod, pod.Subject)

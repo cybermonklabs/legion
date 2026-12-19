@@ -184,47 +184,39 @@ func TestAPersonsPodTokenIsRefused(t *testing.T) {
 	}
 }
 
-// TestAPersonsPodTokenBoundToNoPodWritesNothing: TokenLogin refuses, and writes nothing for, a
-// person's pod's answer whose token is bound to no pod, should one ever reach it.
-func TestAPersonsPodTokenBoundToNoPodWritesNothing(t *testing.T) {
-	svc, _, _ := podPersonFixture(t)
-	now := time.Now()
-	verified := ServiceAccount{
-		AccountClaims: identity.AccountClaims{Subject: podAccount, Issuer: podIssuer, IssuedAt: now, Expiry: now.Add(10 * time.Minute)},
-		Service:       podperson.LoginService, Host: "engineering/agent-session", Person: adaPerson, PersonPod: true,
-	}
-	if _, err := podTokenLogin(t, svc, verified, podperson.LoginService); !errors.Is(err, ErrAccountNotListed) {
-		t.Fatalf("TokenLogin(a person's pod's token bound to no pod) = %v, want ErrAccountNotListed", err)
-	}
-	if count := liveLogins(t, svc, podAccount); count != 0 {
-		t.Fatalf("%d live logins of %s, want none", count, podAccount)
-	}
-}
-
 // TestAnAccountASettingNamesIsNoPersonsPodAtLogin: the setting that names an account of a role
 // namespace decides it, and the cluster is not asked: an account BROKER_SERVICE_LOGINS names logs
 // in as the service its entry names and acts for nobody; an account BROKER_SERVICES binds, and one
 // BROKER_POD_OPERATORS maps to another person, with no BROKER_SERVICE_LOGINS entry, are refused as
-// an account no setting lists is.
+// an account no setting lists is, naming the setting. Each row sets the setting as cmd/cipherd
+// reads it: on the enroll service and in podperson.Persons.Named, which newPersons builds from the
+// same settings.
 func TestAnAccountASettingNamesIsNoPersonsPodAtLogin(t *testing.T) {
 	for _, row := range []struct {
 		name    string
 		set     func(e *enroll.Service)
+		why     string
 		service string
 		want    error
 	}{
 		{"BROKER_SERVICE_LOGINS", func(e *enroll.Service) {
 			e.ServiceLogins = map[string]enroll.ServiceLogin{podAccount: {Service: "legion-daemon", Issuers: []string{podIssuer}}}
-		}, "legion-daemon", nil},
-		{"BROKER_SERVICES", func(e *enroll.Service) { e.ServicesByAccount = map[string]string{podAccount: "legion-daemon"} }, "", ErrAccountNotListed},
-		{"BROKER_POD_OPERATORS", func(e *enroll.Service) { e.PodOperators = map[string]string{podAccount: "grace@example.com"} }, "", ErrAccountNotListed},
+		}, "BROKER_SERVICE_LOGINS names it", "legion-daemon", nil},
+		{"BROKER_SERVICES", func(e *enroll.Service) { e.ServicesByAccount = map[string]string{podAccount: "legion-daemon"} },
+			"BROKER_SERVICES binds it to the service legion-daemon", "", ErrAccountNotListed},
+		{"BROKER_POD_OPERATORS", func(e *enroll.Service) { e.PodOperators = map[string]string{podAccount: "grace@example.com"} },
+			"BROKER_POD_OPERATORS maps it to a person", "", ErrAccountNotListed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			svc, cluster, _ := podPersonFixture(t)
 			row.set(svc.Enroll)
+			svc.Enroll.Persons.Named = map[string]string{podAccount: row.why}
 			verified, err := podTokenVerified(t, svc, podIssuer, podAccount, podUID)
 			if !errors.Is(err, row.want) || verified.Service != row.service || verified.PersonPod {
 				t.Fatalf("VerifyServiceToken(%s, which %s names) = service %q, person's pod %v, %v; want service %q and %v", podAccount, row.name, verified.Service, verified.PersonPod, err, row.service, row.want)
+			}
+			if row.want != nil && !strings.Contains(err.Error(), row.why) {
+				t.Errorf("VerifyServiceToken(%s, which %s names) = %q, want it to say %q", podAccount, row.name, err, row.why)
 			}
 			if verified.Person == adaPerson {
 				t.Fatalf("VerifyServiceToken(%s, which %s names) acts for ada, the pod's owner label's person", podAccount, row.name)

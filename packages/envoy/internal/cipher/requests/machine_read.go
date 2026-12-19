@@ -1489,10 +1489,21 @@ func (m *Machine) EnrollmentOwner(ctx context.Context, enrollmentID string) (str
 }
 
 // ownerColumns is the one SQL text of the columns of the enrollment aliased alias that
-// Machine.owner reads: the owner it records, its id, kind, operator and subject. OwnerAndState,
+// Machine.owner reads: the owner it records, its id, kind, operator, subject, issuer and the
+// service of the login that enrolled it (credentialServiceOf), the last two of which decide whether
+// a person's pod of a role namespace still acts for its person (unmappedPersonPod). OwnerAndState,
 // EnrollmentOwner and Cancel select these columns first, and scanOwner reads them.
 func ownerColumns(alias string) string {
-	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject`
+	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject, ` +
+		alias + `.issuer, ` + credentialServiceOf(alias)
+}
+
+// credentialServiceOf is the SQL text of the service of the launcher credential that enrolled the
+// enrollment aliased alias, null for one no credential enrolled. A person's pod of a role namespace
+// is one whose login is under podperson.LoginService, so every read whose row unmappedPersonPod or
+// operatorOf takes selects it, as it selects the enrollment's issuer.
+func credentialServiceOf(alias string) string {
+	return `(select c.service from launcher_credentials c where c.id = ` + alias + `.launcher_credential_id)`
 }
 
 // scanOwner scans row, whose first columns are ownerColumns, and answers the owner that
@@ -1500,7 +1511,7 @@ func ownerColumns(alias string) string {
 func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 	var recorded *string
 	var enr enrollmentRow
-	if err := row.Scan(append([]any{&recorded, &enr.ID, &enr.Kind, &enr.Operator, &enr.Subject}, rest...)...); err != nil {
+	if err := row.Scan(append([]any{&recorded, &enr.ID, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service}, rest...)...); err != nil {
 		return "", err
 	}
 	return m.owner(recorded, enr), nil
@@ -2313,20 +2324,21 @@ const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created
 	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 
 // credentialColumns are the enrollment's columns namedProjects reads, over a left join aliased
-// enr, in the order a scan into enrollmentRow's Kind, Operator, Subject, Issuer and Projects takes
-// them (credentialDest). A record no enrollment asked answers an empty kind, which names no
-// project.
-const credentialColumns = `coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}')`
+// enr, in the order a scan into enrollmentRow's Kind, Operator, Subject, Issuer, Projects and
+// Service takes them (credentialDest); the service is credentialServiceOf("enr"), written out so
+// the statements built on it stay constants. A record no enrollment asked answers an empty kind,
+// which names no project.
+const credentialColumns = `coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}'), (select c.service from launcher_credentials c where c.id = enr.launcher_credential_id)`
 
 // currentCredentialColumns are credentialColumns over a left join aliased cur: the enrollment a
 // request hangs off now, where enr is the one that asked. A record with no request (a machine
 // login) answers an empty kind, which names no project.
-const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subject, cur.issuer, coalesce(cur.projects, '{}')`
+const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subject, cur.issuer, coalesce(cur.projects, '{}'), (select c.service from launcher_credentials c where c.id = cur.launcher_credential_id)`
 
 // credentialDest is where a scan of credentialColumns or currentCredentialColumns puts each of
-// its columns: e's Kind, Operator, Subject, Issuer and Projects, in that order.
+// its columns: e's Kind, Operator, Subject, Issuer, Projects and Service, in that order.
 func (e *enrollmentRow) credentialDest() []any {
-	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects}
+	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects, &e.Service}
 }
 
 // pendingForApproverQuery is PendingForApprover's statement for a caller that asks for no state
@@ -3117,7 +3129,7 @@ type ApproverGrant struct {
 // (operatorOf), so GrantsForApprover drops each row this selects by that record alone.
 const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, ` + credentialColumns + `
+		coalesce(e.projects, '{}'), e.subject, e.issuer, (select c.service from launcher_credentials c where c.id = e.launcher_credential_id), r.reason, ` + credentialColumns + `
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
@@ -3181,7 +3193,7 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		var s seen
 		var current, asked enrollmentRow
 		if err := rows.Scan(slices.Concat([]any{&g.GrantID, &g.RecordID, &g.Enrollment.Kind, &g.Enrollment.RuntimeID, &g.Enrollment.Operator, &g.Enrollment.Slot, &g.Approver, &g.DecidedBy, &g.ExpiresAt, &g.CreatedAt, &g.Names,
-			&current.Projects, &current.Subject, &current.Issuer, &s.reason}, asked.credentialDest())...); err != nil {
+			&current.Projects, &current.Subject, &current.Issuer, &current.Service, &s.reason}, asked.credentialDest())...); err != nil {
 			return nil, err
 		}
 		current.Kind = g.Enrollment.Kind

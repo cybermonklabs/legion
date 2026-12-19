@@ -65,9 +65,9 @@ type ServiceAccount struct {
 	// deployment removes the account's entry, or moves it to another person, or a pod's owner
 	// label changes, the change takes effect at the pod's next login.
 	Person string
-	// PersonPod is a person's pod of a role namespace (enroll.Service.PodPersonAccount), which logs
-	// in as podperson.LoginService with no BROKER_SERVICE_LOGINS entry of its own, and only with a
-	// token bound to its pod.
+	// PersonPod is a person's pod of a role namespace (podperson.Persons.Rostered), which logs in as
+	// podperson.LoginService with no BROKER_SERVICE_LOGINS entry of its own, and only with a token
+	// bound to its pod.
 	PersonPod bool
 }
 
@@ -145,18 +145,17 @@ func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 // another cluster is another ServiceAccount, which the entry does not list, so it is
 // ErrAccountNotListed as an unlisted subject is, mapped account or not.
 //
-// An account that BROKER_SERVICE_LOGINS does not name logs in as podperson.LoginService when it
-// is a person's pod's (enroll.Service.PodPersonAccount: a ServiceAccount of a namespace of
-// BROKER_PERSON_ROSTER_GROUPS on the cluster BROKER_PERSON_POD_ISSUER names, which no setting
-// names), as the person the cluster says its pod acts for (podperson.Persons.PersonOfPod), and is
-// ErrAccountNotListed otherwise. The refusals of a person's pod are the cluster's: a token bound
-// to no pod is ErrAccountNotListed, since only a pod's own token names a pod whose owner it acts
-// for; a token the cluster no longer accepts for a live pod of its UID, as for a deleted pod, is
-// ErrTokenInvalid; a pod whose owner label names no person is podperson.ErrPodUnowned; an owner
-// the namespace's roster group does not list now is podperson.ErrNotEntitled; and a cluster that
-// does not answer is podperson.ErrClusterUnavailable. It reads the settings and the cluster at
-// each login, so a removed or moved entry, a changed label or a person the roster drops takes
-// effect at the pod's next login.
+// An account that BROKER_SERVICE_LOGINS does not name logs in as podperson.LoginService as the
+// person the cluster says its pod acts for (podperson.Persons.PersonOfPod), and is refused
+// otherwise with PersonOfPod's refusal: an account that is no person's pod's (ErrNotRostered: a
+// setting names it, or it is no role namespace's agent-session of the cluster
+// BROKER_PERSON_POD_ISSUER names) or a token bound to no pod (ErrNotBoundToPod) is
+// ErrAccountNotListed; a token the cluster no longer accepts for a live pod of its UID, as for a
+// deleted pod, is ErrTokenInvalid; a pod whose owner label names no person is
+// podperson.ErrPodUnowned; an owner the namespace's roster group does not list now is
+// podperson.ErrNotEntitled; and a cluster that does not answer is podperson.ErrClusterUnavailable.
+// It reads the settings and the cluster at each login, so a removed or moved entry, a changed label
+// or a person the roster drops takes effect at the pod's next login.
 func (s *Service) verifyKubernetes(ctx context.Context, token string, claims identity.AccountClaims) (ServiceAccount, error) {
 	if problem := s.lifetimeProblem(claims); problem != "" {
 		return ServiceAccount{}, fmt.Errorf("%w: it %s", ErrTokenTooLongLived, problem)
@@ -164,13 +163,10 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, oauthwire.AccountSubjectPrefix), ":")
 	login, listed := s.Enroll.ServiceLogins[claims.Subject]
 	if !listed {
-		if reason := s.Enroll.NotAPersonPod(claims.Issuer, claims.Subject); reason != "" {
-			return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS, and is no person's pod's account: %s", ErrAccountNotListed, claims.Subject, reason)
-		}
 		person, err := s.Enroll.Persons.PersonOfPod(ctx, token, identity.PodClaims{Subject: claims.Subject, PodUID: claims.PodUID, Issuer: claims.Issuer})
 		switch {
-		case errors.Is(err, podperson.ErrNotBoundToPod):
-			return ServiceAccount{}, fmt.Errorf("%w: %w", ErrAccountNotListed, err)
+		case errors.Is(err, podperson.ErrNotRostered), errors.Is(err, podperson.ErrNotBoundToPod):
+			return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS: %w", ErrAccountNotListed, claims.Subject, err)
 		case errors.Is(err, podperson.ErrPodGone):
 			return ServiceAccount{}, fmt.Errorf("%w: %w", ErrTokenInvalid, err)
 		case err != nil:
@@ -215,9 +211,6 @@ func (s *Service) verifyKubernetes(ctx context.Context, token string, claims ide
 // issuer enroll.Service.Issuers does not name is an internal error, before the request object is
 // read and with nothing written, since its credential could record no issuer (IssuerURL).
 func (s *Service) TokenLogin(ctx context.Context, account ServiceAccount, compactRequest string) (TokenCredential, error) {
-	if account.PersonPod && account.PodUID == "" {
-		return TokenCredential{}, fmt.Errorf("%w: %s is a person's pod's account, and its token is bound to no pod; a person's pod logs in only with its pod's own projected token", ErrAccountNotListed, account.Subject)
-	}
 	issuer, ok := s.Enroll.IssuerURL(account.Issuer)
 	if !ok {
 		return TokenCredential{}, fmt.Errorf("machine: %s's token is of the issuer %q, which the broker's BROKER_K8S_OIDC_ISSUER issuers do not hold, so its credential cannot record its issuer", account.Subject, account.Issuer)

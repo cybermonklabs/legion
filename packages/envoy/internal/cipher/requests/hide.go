@@ -74,8 +74,8 @@ var (
 // rowFactsColumns is the select list of everything a private-project rule reads of the row key
 // names, in the order rowFactsRead.dest scans it: the record's kind, the approver, the holder's id,
 // the request's reason, its names (every one it asked for, or, released, each it was not denied,
-// sorted), the credential that asked and the one that holds it, and that one's launcher
-// credential's service. It reads through rowFactsJoins.
+// sorted), and the credential that asked and the one that holds it, each with its launcher
+// credential's service (credentialColumns). It reads through rowFactsJoins.
 func rowFactsColumns(key rowKey) string {
 	names := `rs.request_id = ` + key.request + `.id`
 	if key.released {
@@ -83,7 +83,7 @@ func rowFactsColumns(key rowKey) string {
 	}
 	return `coalesce(cr.kind, ''), ` + key.approver + `, coalesce(` + key.held + `::text, ''), coalesce(` + key.request + `.reason, ''),
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where ` + names + `), '{}'),
-		` + credentialColumns + `, ` + currentCredentialColumns + `, c.service`
+		` + credentialColumns + `, ` + currentCredentialColumns
 }
 
 // rowFactsJoins are the joins rowFactsColumns reads past key's own tables: the enrollment that
@@ -105,7 +105,7 @@ type rowFactsRead struct {
 func (r *rowFactsRead) dest() []any {
 	f := &r.facts
 	return slices.Concat([]any{&f.kind, &f.approver, &f.holder.ID, &f.reason, &f.names},
-		r.asked.credentialDest(), f.holder.credentialDest(), []any{&f.holder.Service})
+		r.asked.credentialDest(), f.holder.credentialDest())
 }
 
 func (r *rowFactsRead) done(m *Machine) rowFacts {

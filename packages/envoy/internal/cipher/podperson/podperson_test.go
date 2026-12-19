@@ -307,32 +307,37 @@ func TestRefusalSaysWhyTheRosterRefusesThePerson(t *testing.T) {
 	}
 }
 
-// TestPodAccountIsRosteredAndNamedByNoSetting: an account a setting names (Named) is that
-// setting's, never a person's pod's, whatever its namespace; and the reason says which setting.
-// With no Named, no setting names any account.
-func TestPodAccountIsRosteredAndNamedByNoSetting(t *testing.T) {
+// TestAnAccountASettingNamesIsNoPersonsPod: an account a setting names (Named) is that setting's,
+// never a person's pod's, whatever its namespace: Rostered refuses it with the setting's reason,
+// and PersonOfPod refuses its token as ErrNotRostered without asking the cluster, so the token
+// exchange, which keys on PersonOfPod alone, answers no person for an account BROKER_SERVICES
+// binds. The control: with no Named, the same account and token are the pod owner's.
+func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	r := newRig()
-	if !r.persons.PodAccount(cluster, session) || r.persons.NotAPodAccount(cluster, session) != "" {
-		t.Fatalf("PodAccount(engineering's agent-session, no Named) = %v, %q; want a person's pod's account", r.persons.PodAccount(cluster, session), r.persons.NotAPodAccount(cluster, session))
+	if !r.persons.Rostered(cluster, session) || r.persons.NotRostered(cluster, session) != "" {
+		t.Fatalf("Rostered(engineering's agent-session, no Named) = %v, %q; want a person's pod's account", r.persons.Rostered(cluster, session), r.persons.NotRostered(cluster, session))
 	}
-	r.persons.Named = func(subject string) string {
-		if subject == session {
-			return "BROKER_SERVICES binds it to the service legion-daemon"
-		}
-		return ""
+	if person, err := r.persons.PersonOfPod(t.Context(), adaToken, adaPod()); err != nil || person != "ada@example.com" {
+		t.Fatalf("PersonOfPod(ada's pod, no Named) = %q, %v; want ada@example.com", person, err)
 	}
-	if r.persons.PodAccount(cluster, session) {
-		t.Error("PodAccount(an account a setting names) = true, want false")
+	const why = "BROKER_SERVICES binds it to the service legion-daemon"
+	r.persons.Named = map[string]string{session: why}
+	if r.persons.Rostered(cluster, session) {
+		t.Error("Rostered(an account a setting names) = true, want false")
 	}
-	if got := r.persons.NotAPodAccount(cluster, session); got != "BROKER_SERVICES binds it to the service legion-daemon" {
-		t.Errorf("NotAPodAccount(an account a setting names) = %q, want the setting's reason", got)
+	if got := r.persons.NotRostered(cluster, session); got != why {
+		t.Errorf("NotRostered(an account a setting names) = %q, want the setting's reason", got)
 	}
-	if got := r.persons.NotAPodAccount(cluster, "system:serviceaccount:legion:agent-session"); !strings.Contains(got, `"legion"`) {
-		t.Errorf("NotAPodAccount(a namespace no roster names, no setting naming it) = %q, want the roster's reason", got)
+	reviews := len(r.cluster.reviewed)
+	person, err := r.persons.PersonOfPod(t.Context(), adaToken, adaPod())
+	if !errors.Is(err, podperson.ErrNotRostered) || person != "" || !strings.Contains(err.Error(), why) {
+		t.Fatalf("PersonOfPod(ada's pod, its account bound by BROKER_SERVICES) = %q, %v; want no person and ErrNotRostered saying %q", person, err, why)
 	}
-	var none *podperson.Persons
-	if none.PodAccount(cluster, session) {
-		t.Error("nil Persons: PodAccount = true, want false")
+	if len(r.cluster.reviewed) != reviews {
+		t.Errorf("PersonOfPod asked the cluster about an account a setting names; want no TokenReview")
+	}
+	if got := r.persons.NotRostered(cluster, "system:serviceaccount:legion:agent-session"); !strings.Contains(got, `"legion"`) {
+		t.Errorf("NotRostered(a namespace no roster names, no setting naming it) = %q, want the roster's reason", got)
 	}
 }
 

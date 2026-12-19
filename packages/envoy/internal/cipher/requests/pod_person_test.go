@@ -7,16 +7,111 @@
 package requests
 
 import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/groups/groupstest"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
+
+// enrollAs inserts the rows a pod's token login and enrolment write, as the enroll service writes
+// them: the launcher credential with p.person as its operator, p.service as its service, p.account
+// as its subject, issuer as its issuer and podUID as its pod, and the live pod enrollment under it
+// with p.person as its operator, p.account as its subject, issuer as its issuer, and the person's
+// principal as its owner (enroll's ownerKey). It answers the enrollment's id and its signing key.
+func (p personPod) enrollAs(t *testing.T, st *store.Store, podUID, issuer string) (string, *ecdsa.PrivateKey) {
+	t.Helper()
+	ctx := context.Background()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate enrollment key: %v", err)
+	}
+	thumbprint, err := proof.Thumbprint(&key.PublicKey)
+	if err != nil {
+		t.Fatalf("thumbprint: %v", err)
+	}
+	host := strings.ReplaceAll(strings.TrimPrefix(p.account, "system:serviceaccount:"), ":", "/")
+	credentialID := uuid.New()
+	if _, err := st.Pool.Exec(ctx, `insert into launcher_credentials (id, operator, service, host, subject, issuer, pod_uid, key_thumbprint, public_jwk, expires_at)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,'{}'::jsonb, now() + interval '1 hour')`, credentialID, p.person, p.service, host, p.account, issuer, podUID, uuid.NewString()); err != nil {
+		t.Fatalf("insert the launcher credential of %s's pod %s: %v", p.person, podUID, err)
+	}
+	id := uuid.NewString()
+	if _, err := st.Pool.Exec(ctx, `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, issuer, owner, launcher_credential_id, lease_expires_at)
+		values ($1,'pod',$2,$3,$4,$5,$6,$7,$8, now() + interval '1 hour')`, id, podUID, p.person, thumbprint, p.account, issuer, exchange.PersonPrincipal(p.person), credentialID); err != nil {
+		t.Fatalf("insert the enrollment of %s's pod %s: %v", p.person, podUID, err)
+	}
+	return id, key
+}
+
+// TestAPersonsPodIsItsPersonsAtEveryRead: a pod of a role namespace acts for its person at every
+// read of the request machine, as a pod of an account BROKER_POD_OPERATORS maps does (the control):
+// its owner is its person's (EnrollmentOwner, and OwnerAndState of its request, the columns Cancel
+// reads), its grant is on its person's Live grants (GrantsForApprover), and its person may end that
+// grant, which withholds its names from the pod (RevokeByApprover). The person pods' issuer is not
+// the first of m.Issuers, so a read that leaves out the enrollment's issuer, which answers the
+// first issuer, or the login's service, fails each check for the role pod.
+func TestAPersonsPodIsItsPersonsAtEveryRead(t *testing.T) {
+	t.Parallel()
+	const (
+		roster     = "engineering@example.com"
+		centralURL = "https://central.issuer.example"
+	)
+	m, _, _ := newPersonPodFixture(t)
+	m.Issuers = []oidc.NamedIssuer{{Name: "elsewhere", URL: "https://elsewhere.issuer.example"}, {Name: "central", URL: centralURL}}
+	directory := groupstest.New()
+	directory.Set(roster, otherPerson)
+	m.Persons.Persons = &podperson.Persons{
+		Issuer: "central", Rosters: map[string]string{"engineering": roster}, Domain: "example.com", Groups: directory,
+	}
+	for _, pod := range []struct {
+		name string
+		of   personPod
+	}{
+		{"a pod of a role namespace", personPod{person: otherPerson, service: podperson.LoginService, account: "system:serviceaccount:engineering:agent-session"}},
+		{"the control: a pod of an account BROKER_POD_OPERATORS maps", samisPod},
+	} {
+		t.Run(pod.name, func(t *testing.T) {
+			ctx := t.Context()
+			enr, key := pod.of.enrollAs(t, m.Store, "pod-"+uuid.NewString(), centralURL)
+			want := exchange.PersonPrincipal(pod.of.person)
+			if owner, err := m.EnrollmentOwner(ctx, enr); err != nil || owner != want {
+				t.Fatalf("EnrollmentOwner(%s's pod) = %q, %v; want %q", pod.of.person, owner, err, want)
+			}
+			req, err := m.Create(ctx, enr, signRequest(t, m, key, "needs the shared token", personPodShared), "")
+			if err != nil || req.State != "granted" || req.GrantID == nil {
+				t.Fatalf("Create(%s) from %s's pod = %+v, %v; want it granted", personPodShared, pod.of.person, req, err)
+			}
+			if owner, _, _, err := m.OwnerAndState(ctx, req.ID); err != nil || owner != want {
+				t.Fatalf("OwnerAndState(the pod's request) = %q, %v; want %q", owner, err, want)
+			}
+			if !listsGrant(t, m, pod.of.person, *req.GrantID) {
+				t.Fatalf("GrantsForApprover(%s) does not list grant %s of their own pod", pod.of.person, *req.GrantID)
+			}
+			if err := m.RevokeByApprover(ctx, *req.GrantID, pod.of.person, "human:"+pod.of.person); err != nil {
+				t.Fatalf("RevokeByApprover(the pod's grant, by %s) = %v; want it ended", pod.of.person, err)
+			}
+			var withheld int
+			if err := m.Store.Pool.QueryRow(ctx, `select count(*) from withheld_secrets where enrollment_id=$1 and name=$2`, enr, personPodShared).Scan(&withheld); err != nil || withheld != 1 {
+				t.Fatalf("withheld %s from the pod %d times, %v; want once", personPodShared, withheld, err)
+			}
+		})
+	}
+}
 
 // TestTheAirlockCarriesNoGrantOfAPersonsPodTheRosterRefuses: the airlock proxy reads a grant's
 // enrollment again at each connection, and a person's pod's grants are carried only while the

@@ -445,42 +445,44 @@ func TestAPersonsPodRenewsOnlyWhileTheClusterAcceptsIt(t *testing.T) {
 
 // TestAPersonsPodsSignedCallsFollowTheRoster: every signed call of an enrolled person's pod reads
 // its enrollment alone (Lookup), so Lookup asks the roster: the enrollment is live while
-// engineering's roster lists its person, not live once it drops them or its read goes stale, and
-// live again once it lists them.
+// engineering's roster lists its person, and not live once a fresh read drops them. A read that is
+// not fresh is no answer about the person: Lookup refuses with ErrRosterUnavailable, which the
+// routes answer 503, so a renewer tries again rather than stopping, and access stays refused while
+// the read is stale. Once the roster lists the person again in a fresh read, the same enrollment is
+// live again.
 func TestAPersonsPodsSignedCallsFollowTheRoster(t *testing.T) {
 	r := newPodPersonRig(t)
 	ctx := context.Background()
 	pod := r.start(t, adaPerson, "agent-0", "pod-uid-one")
-	lookup := func() bool {
+	lookup := func() (bool, error) {
 		t.Helper()
 		_, live, err := r.svc.Lookup(ctx, pod.enr.ID.String())
-		if err != nil {
-			t.Fatalf("Lookup: %v", err)
-		}
-		return live
+		return live, err
 	}
-	if !lookup() {
-		t.Fatal("Lookup(ada's pod, ada listed) = not live, want live")
+	if live, err := lookup(); err != nil || !live {
+		t.Fatalf("Lookup(ada's pod, ada listed) = %v, %v; want live", live, err)
 	}
 	r.groups.Drop(engineeringRoster, adaPerson)
-	if lookup() {
-		t.Fatal("Lookup(ada's pod, the roster dropped ada) = live, want not live")
+	if live, err := lookup(); err != nil || live {
+		t.Fatalf("Lookup(ada's pod, a fresh read that drops ada) = %v, %v; want not live and no error", live, err)
 	}
 	r.groups.Set(engineeringRoster, adaPerson)
 	r.groups.MarkStale(engineeringRoster)
-	if lookup() {
-		t.Fatal("Lookup(ada's pod, the roster's read stale) = live, want not live")
+	if live, err := lookup(); !errors.Is(err, ErrRosterUnavailable) || live || !strings.Contains(err.Error(), engineeringRoster) {
+		t.Fatalf("Lookup(ada's pod, the roster's read stale) = %v, %v; want ErrRosterUnavailable naming %s and not live", live, err, engineeringRoster)
 	}
 	r.groups.Set(engineeringRoster, adaPerson)
-	if !lookup() {
-		t.Fatal("Lookup(ada's pod, ada listed again) = not live, want live")
+	if live, err := lookup(); err != nil || !live {
+		t.Fatalf("Lookup(ada's pod, ada listed again) = %v, %v; want live", live, err)
 	}
 }
 
 // TestAnAccountASettingNamesIsNoPersonsPod: an account of a role namespace that a setting names is
 // that setting's, at every decision: BROKER_SERVICE_LOGINS' service's, BROKER_SERVICES' service's,
 // or BROKER_POD_OPERATORS' person's, never a person's pod's, so a login under the person login
-// service of such an account is no pod owner's to list or revoke.
+// service of such an account is no pod owner's to list or revoke. Each row sets the setting as
+// cmd/cipherd reads it: on the service and in podperson.Persons.Named, which newPersons builds from
+// the same settings.
 func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -497,8 +499,9 @@ func TestAnAccountASettingNamesIsNoPersonsPod(t *testing.T) {
 			r := newPodPersonRig(t)
 			cred := r.login(t, adaPerson, "agent-0", "pod-uid-one")
 			row.name_(r.svc)
-			if r.svc.PodPersonAccount(podPersonIssuer, podPersonAccount) {
-				t.Fatalf("PodPersonAccount(%s) with %s naming it = true, want false", podPersonAccount, row.name)
+			r.svc.Persons.Named = map[string]string{podPersonAccount: row.name + " names it"}
+			if r.svc.Persons.Rostered(podPersonIssuer, podPersonAccount) {
+				t.Fatalf("Rostered(%s) with %s naming it = true, want false", podPersonAccount, row.name)
 			}
 			if got := r.svc.PersonOf(podPersonIssuer, podperson.LoginService, podPersonAccount, adaPerson); got != row.person {
 				t.Fatalf("PersonOf(the person login of %s, recording ada) with %s naming it = %q, want %q", podPersonAccount, row.name, got, row.person)

@@ -575,12 +575,6 @@ func main() {
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}
-	// The one precedence of the settings over a person's pod: an account BROKER_POD_OPERATORS,
-	// BROKER_SERVICE_LOGINS or BROKER_SERVICES names is that setting's, at the token login, the
-	// enrolment and the token exchange alike (podperson.Persons.PodAccount reads it at each call).
-	if persons != nil {
-		persons.Named = enr.SettingThatNames
-	}
 	enr.Chain = enroll.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second)
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
@@ -1859,19 +1853,39 @@ const personPodCallTimeout = 10 * time.Second
 // BROKER_PERSON_POD_API with the token of BROKER_PERSON_POD_ACCOUNT, which it mints at IAM's
 // generateAccessToken (iamURL, Google's when empty, where a test names its stand-in) with own,
 // this pod's own Google credential; every audience the broker takes a pod's token for
-// (BROKER_K8S_OIDC_AUDIENCE and BROKER_EXCHANGE_K8S_AUDIENCE), which each TokenReview names; and
-// reader, the broker's group reader, for the roster groups.
+// (BROKER_K8S_OIDC_AUDIENCE and BROKER_EXCHANGE_K8S_AUDIENCE), which each TokenReview names;
+// reader, the broker's group reader, for the roster groups; and the accounts the broker's settings
+// name (settingsNamed), which are no person's pods at any decision.
 func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader record.Groups) *podperson.Persons {
 	if len(cfg.PersonRosters) == 0 {
 		return nil
 	}
 	return &podperson.Persons{
 		Issuer: cfg.PersonPodIssuer, Rosters: cfg.PersonRosters, Domain: cfg.PersonDomain, Audiences: cfg.Identity.PodAudiences(), Groups: reader,
+		Named: settingsNamed(cfg),
 		Cluster: &podperson.APIServer{
 			URL: cfg.PersonPodAPI, HTTP: &http.Client{Timeout: personPodCallTimeout},
 			Source: groups.NewTokenSource(groups.TokenOptions{Account: cfg.PersonPodAccount, Scopes: podperson.Scopes, IAMCredentialsURL: iamURL, Default: own}),
 		},
 	}
+}
+
+// settingsNamed is each account BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES
+// names, with why (podperson.Persons.Named): an account a setting names is that setting's, never a
+// person's pod's, at the token login, the enrolment and the token exchange alike. An account two
+// settings name gives the first of them, in that order.
+func settingsNamed(cfg config.Config) map[string]string {
+	named := map[string]string{}
+	for account, service := range cfg.ServicesByAccount {
+		named[account] = "BROKER_SERVICES binds it to the service " + service
+	}
+	for account := range cfg.ServiceLogins {
+		named[account] = "BROKER_SERVICE_LOGINS names it, as a service's account"
+	}
+	for account := range cfg.PodOperators {
+		named[account] = "BROKER_POD_OPERATORS maps it to a person, and such an account logs in only through its BROKER_SERVICE_LOGINS entry"
+	}
+	return named
 }
 
 // policyLoader is the loader of the broker's policy: the namespace secretStore holds under

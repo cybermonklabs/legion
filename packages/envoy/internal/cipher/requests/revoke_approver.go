@@ -276,7 +276,7 @@ func lockSessionEnrollments(ctx context.Context, tx pgx.Tx, holder string) ([]en
 			return nil, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select id, kind, operator, subject, coalesce(session_id, ''), runtime_id from enrollments e
+	rows, err := tx.Query(ctx, `select id, kind, operator, subject, issuer, `+credentialServiceOf("e")+`, coalesce(session_id, ''), runtime_id from enrollments e
 		where e.id=$1 or ($2::text <> '' and e.session_id=$2::text and e.carry_principal=$3::text and (e.revoked_at is null or e.dormant_since is not null))
 		order by e.id for no key update`, holder, name, carry)
 	if err != nil {
@@ -287,7 +287,7 @@ func lockSessionEnrollments(ctx context.Context, tx pgx.Tx, holder string) ([]en
 	found := false
 	for rows.Next() {
 		var r enrollmentRow
-		if err := rows.Scan(&r.ID, &r.Kind, &r.Operator, &r.Subject, &r.SessionID, &r.RuntimeID); err != nil {
+		if err := rows.Scan(&r.ID, &r.Kind, &r.Operator, &r.Subject, &r.Issuer, &r.Service, &r.SessionID, &r.RuntimeID); err != nil {
 			return nil, err
 		}
 		if r.ID == holder {

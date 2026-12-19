@@ -613,6 +613,11 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 	case errors.Is(err, proof.ErrInvalid):
 		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", err.Error())
 		return caller{}, false
+	case errors.Is(err, enroll.ErrRosterUnavailable):
+		// A person's pod whose roster group has no fresh read: 503, which a renewer retries, so a
+		// read that lands before the lease ends keeps the enrollment.
+		writeUnavailable(w, "ROSTER_UNAVAILABLE", "read the roster group of a person's pod", err)
+		return caller{}, false
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "verify proof", err)
 		return caller{}, false
