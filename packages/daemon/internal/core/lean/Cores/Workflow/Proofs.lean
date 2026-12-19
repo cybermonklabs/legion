@@ -3086,7 +3086,7 @@ theorem afterEntry_of_standing {X : Stepping} {t : Task} {step : LineStep}
     (h : standing (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default) ≠ Merging) : afterEntry X t step = X := by
   have hb : (standing (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default) == Merging) = false := by
     simpa using h
-  have ho : oweRerun X (taskIndex X.s.tasks t.id).1 X.s.pullRequest.approval.why = X := by
+  have ho : oweRerun X (taskIndex X.s.tasks t.id).1 X.s.pullRequest.resetWhy = X := by
     unfold oweRerun
     dsimp only
     split

@@ -1105,6 +1105,11 @@ var r3WorkflowPullRequestRules = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.PullRequestRules.covers_not_own",
 	"Workflow.PullRequestRules.covers_unjudged",
 	"Workflow.PullRequestRules.covers_untold",
+	"Workflow.PullRequestRules.covers_off_implementing",
+	"Workflow.PullRequestRules.covers_merge_of_main",
+	"Workflow.PullRequestRules.covers_new_work_resets",
+	"Workflow.PullRequestRules.covers_keeps_approval",
+	"Workflow.PullRequestRules.recorded_eq",
 	"Workflow.PullRequestRules.own_iff",
 	"Workflow.pull_request_event_rule",
 	"Workflow.rule_determines")
@@ -1139,6 +1144,26 @@ func TestLean_PullRequestRules_covers_unjudged(t *testing.T) {
 
 func TestLean_PullRequestRules_covers_untold(t *testing.T) {
 	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_untold")
+}
+
+func TestLean_PullRequestRules_covers_off_implementing(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_off_implementing")
+}
+
+func TestLean_PullRequestRules_covers_merge_of_main(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_merge_of_main")
+}
+
+func TestLean_PullRequestRules_covers_new_work_resets(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_new_work_resets")
+}
+
+func TestLean_PullRequestRules_covers_keeps_approval(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.covers_keeps_approval")
+}
+
+func TestLean_PullRequestRules_recorded_eq(t *testing.T) {
+	r3WorkflowPullRequestRules.Check(t, "Workflow.PullRequestRules.recorded_eq")
 }
 
 func TestLean_PullRequestRules_pull_request_event_rule(t *testing.T) {

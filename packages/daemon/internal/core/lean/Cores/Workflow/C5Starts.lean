@@ -974,27 +974,16 @@ theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : S
   ok_unfold [Workflow.settleRound]
   repeat' keeps_step
 
-/-! S3: the functions of the widened `pull_request` event (the review event, the comparison's answer, the change, and
-the round after). -/
+/-! S3: the functions of the widened `pull_request` event (the review event, the change, and the round after). -/
 
-theorem KeepsStarts.mootComparison {a x : Stepping} {by_ : Core.Withdrawal} (h : KeepsStarts a x) :
-    KeepsStarts a (mootComparison x by_) := by
-  ok_unfold [Workflow.mootComparison]
+theorem KeepsStarts.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
+    (h : KeepsStarts a x) : KeepsStarts a (resetApproval x ti why stale) := by
+  ok_unfold [Workflow.resetApproval]
   repeat' keeps_step
 
-theorem KeepsStarts.endApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : KeepsStarts a x) : KeepsStarts a (endApproval x ti why stale) := by
-  ok_unfold [Workflow.endApproval]
-  repeat' keeps_step
-
-theorem KeepsStarts.approvalOnHead {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
-    KeepsStarts a (approvalOnHead x ti) := by
-  ok_unfold [Workflow.approvalOnHead]
-  repeat' keeps_step
-
-theorem KeepsStarts.forwardOn {a x : Stepping} {ti : Nat} {f : ForwardAnswer} (h : KeepsStarts a x) :
-    KeepsStarts a (forwardOn x ti f) := by
-  ok_unfold [Workflow.forwardOn]
+theorem KeepsStarts.resetOn {a x : Stepping} {ti : Nat} {o : OwnEvent} (h : KeepsStarts a x) :
+    KeepsStarts a (resetOn x ti o) := by
+  ok_unfold [Workflow.resetOn]
   repeat' keeps_step
 
 theorem KeepsStarts.startApproval {a x : Stepping} {d : ReviewDecision} {rv : Review} (h : KeepsStarts a x) :
@@ -1130,12 +1119,13 @@ theorem keptBy_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEven
   repeat' split
   all_goals first
     | exact keptBy_same rfl
-    | (refine keptBy_of (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ?_ rfl
+    | (refine keptBy_of (a := { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t })
+         ?_ rfl
        repeat' keeps_step)
 
 set_option maxHeartbeats 1000000 in
-/-- S3: the widened `pull_request` event: the review event, the comparison's answer or the change, then the round,
-which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: the review event or the change, then the round, which a passed task on main
+skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem keptBy_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) : KeptBy s (roundEvent s t p) := by
   unfold roundEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind]
@@ -1144,10 +1134,9 @@ theorem keptBy_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) : K
   · split
     · exact keptBy_pullRequestEvent _ _ _
     · exact keptBy_of (keeps_ite
-        (keeps_ite (KeepsStarts.reviewOn (KeepsStarts.refl _))
-          (keeps_ite (KeepsStarts.forwardOn (KeepsStarts.refl _)) (KeepsStarts.changeOn (KeepsStarts.refl _))))
+        (keeps_ite (KeepsStarts.reviewOn (KeepsStarts.refl _)) (KeepsStarts.changeOn (KeepsStarts.refl _)))
         (KeepsStarts.roundAfter (keeps_ite (KeepsStarts.reviewOn (KeepsStarts.refl _))
-          (keeps_ite (KeepsStarts.forwardOn (KeepsStarts.refl _)) (KeepsStarts.changeOn (KeepsStarts.refl _)))))) rfl
+          (KeepsStarts.changeOn (KeepsStarts.refl _))))) rfl
 
 theorem keptBy_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) :
     KeptBy s (pullRequestStep s t p) := by

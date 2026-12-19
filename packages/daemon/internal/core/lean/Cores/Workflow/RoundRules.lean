@@ -110,37 +110,24 @@ def CodeOnItsWay (pr : PullRequest) : Prop :=
 
 instance (pr : PullRequest) : Decidable (CodeOnItsWay pr) := by unfold CodeOnItsWay; infer_instance
 
-/-- INFRA-3570 R13 and R27 (S3): the approval of `head` was carried to the pull request's head by forward merges of
-main and stands there (R27: "A forward merge of main (R13) is no change of the task's work ... and no testing or review
-round starts again for it"). -/
-def CarriedTo (pr : PullRequest) (head : String) : Prop :=
-  pr.approval.head = head ∧ pr.approval.state = "" ∧ pr.approval.«at» = pr.head
+/-- INFRA-3570 spec v117, R13 (the owner's answer to D7): the approval of the task's own pull request reads yes. -/
+def Reads (pr : PullRequest) : Prop := pr.approval.yes = true
 
-/-- INFRA-3570 R13 (S3): the approval of `head` ended ("It ends at a force-push or a rebase, a change of the base
-branch, a dismissal or a request for changes, and a commit by the agent that approved"). -/
-def Ended (pr : PullRequest) (head : String) : Prop :=
-  pr.approval.head = head ∧ pr.approval.state = ApprovalEnded
+/-- doc.go lines 717-718, with R13's approval (spec v117; R27: "A forward merge of main (R13) is no change of the
+task's work ... and no testing or review round starts again for it"): an approval of `head` stands where `head` is the
+pull request's head, or on the task's own pull request (`own`) its approval reads yes, and no code is on its way. -/
+def Stands (pr : PullRequest) (own : Bool) (head : String) : Prop :=
+  head ≠ "" ∧ (head = pr.head ∨ own = true ∧ Reads pr) ∧ ¬ CodeOnItsWay pr
 
-/-- INFRA-3570 R13 (S3): the approval of `head` waits for the comparison of a forward merge to the pull request's head
-("The approval reads pending while the comparison of a forward merge runs"). -/
-def Pending (pr : PullRequest) (head : String) : Prop :=
-  pr.approval.head = head ∧ pr.approval.state = ApprovalPending ∧ pr.approval.«at» = pr.head
+instance (pr : PullRequest) (own : Bool) (head : String) : Decidable (Stands pr own head) := by
+  unfold Stands Reads; infer_instance
 
-/-- doc.go lines 717-718, with S3's carry (INFRA-3570 spec v109, R27; R13): an approval of `head` stands where it did
-not end, `head` is the pull request's head or was carried to it, and no code is on its way. -/
-def Stands (pr : PullRequest) (head : String) : Prop :=
-  head ≠ "" ∧ ¬ Ended pr head ∧ (head = pr.head ∨ CarriedTo pr head) ∧ ¬ CodeOnItsWay pr
+/-- doc.go line 725: an approval of `head` is set aside where it does not stand and no code is on its way. -/
+def SetAside (pr : PullRequest) (own : Bool) (head : String) : Prop :=
+  head ≠ "" ∧ ¬ Stands pr own head ∧ ¬ CodeOnItsWay pr
 
-instance (pr : PullRequest) (head : String) : Decidable (Stands pr head) := by
-  unfold Stands Ended CarriedTo; infer_instance
-
-/-- doc.go line 725, with S3's pending comparison (R13): an approval of `head` is set aside where it does not stand,
-no code is on its way, and no comparison of a forward merge to the head is on its way. -/
-def SetAside (pr : PullRequest) (head : String) : Prop :=
-  head ≠ "" ∧ ¬ Stands pr head ∧ ¬ CodeOnItsWay pr ∧ ¬ Pending pr head
-
-instance (pr : PullRequest) (head : String) : Decidable (SetAside pr head) := by
-  unfold SetAside Pending; infer_instance
+instance (pr : PullRequest) (own : Bool) (head : String) : Decidable (SetAside pr own head) := by
+  unfold SetAside; infer_instance
 
 /-- doc.go line 722: a confirmed conflict, the conflicting head the pull request's head. -/
 def ConflictConfirmed (pr : PullRequest) : Prop := pr.conflictingHead ≠ "" ∧ pr.conflictingHead = pr.head
@@ -149,11 +136,11 @@ instance (pr : PullRequest) : Decidable (ConflictConfirmed pr) := by unfold Conf
 
 /-- doc.go lines 720-722: an open pull request's standing approval waits on GitHub's merge state, read at StateReadAt,
 where that state does not end the round and no conflict is confirmed. -/
-def WaitsOnMergeState (d : ReviewDecision) (pr : PullRequest) : Prop :=
-  pr.state = PullRequestOpen ∧ d.state = DecisionApproved ∧ Stands pr d.head ∧
+def WaitsOnMergeState (d : ReviewDecision) (pr : PullRequest) (own : Bool) : Prop :=
+  pr.state = PullRequestOpen ∧ d.state = DecisionApproved ∧ Stands pr own d.head ∧
     mergeAt pr pr.stateReadAt ≠ .mergeEndsRound ∧ ¬ ConflictConfirmed pr
 
-instance (d : ReviewDecision) (pr : PullRequest) : Decidable (WaitsOnMergeState d pr) := by
+instance (d : ReviewDecision) (pr : PullRequest) (own : Bool) : Decidable (WaitsOnMergeState d pr own) := by
   unfold WaitsOnMergeState; infer_instance
 
 /-- doc.go lines 714-725, one pull request's round at time `t` on the reviewer's row `row`, with decision `d`; `own`
@@ -164,35 +151,37 @@ def pullRule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : Option Pull
   else match pr? with
   | none => (.roundOpen, .stuckNone)
   | some pr =>
-    if d.state = DecisionApproved ∧ Stands pr d.head then
+    if d.state = DecisionApproved ∧ Stands pr own d.head then
       if d.person = true ∧ ¬ Completed row then (.roundOpen, .stuckNone)
       else if d.person = true ∧ own = true ∧ row.commit ≠ d.head then (.roundStuck, .stuckApprovedOtherCode)
       else if pr.state = PullRequestClosed then (.roundOpen, .stuckNone)
       else if pr.state = PullRequestMerged then (.roundApproved, .stuckNone)
-      else if ¬ WaitsOnMergeState d pr then (.roundApproved, .stuckNone)
+      else if ¬ WaitsOnMergeState d pr own then (.roundApproved, .stuckNone)
       else if (mergeAt pr t).told = true then (.roundStuck, .stuckMergeState)
       else (.roundOpen, .stuckNone)
     else if ¬ Completed row then (.roundOpen, .stuckNone)
     else if d.state = "" then (.roundStuck, .stuckUndecided)
-    else if SetAside pr d.head then (.roundStuck, .stuckApprovedOtherCode)
+    else if SetAside pr own d.head then (.roundStuck, .stuckApprovedOtherCode)
     else (.roundOpen, .stuckNone)
 
 theorem codeOnItsWay_iff (pr : PullRequest) : codeOnItsWay pr = true ↔ CodeOnItsWay pr := by
   unfold codeOnItsWay CodeOnItsWay
   simp [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.or_eq_true, beq_iff_eq]
 
-theorem approvalStands_iff (pr : PullRequest) (h : String) : approvalStands pr h = true ↔ Stands pr h := by
-  unfold approvalStands Stands approvalEnded carriedTo Ended CarriedTo
+theorem approvalStands_iff (pr : PullRequest) (own : Bool) (h : String) :
+    approvalStands pr own h = true ↔ Stands pr own h := by
+  unfold approvalStands Stands Reads
   rw [← codeOnItsWay_iff]
-  simp [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc, Decidable.imp_iff_not_or]
+  simp [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc, Bool.or_eq_true]
 
-theorem approvalSetAside_iff (pr : PullRequest) (h : String) : approvalSetAside pr h = true ↔ SetAside pr h := by
-  unfold approvalSetAside SetAside approvalPending Pending
+theorem approvalSetAside_iff (pr : PullRequest) (own : Bool) (h : String) :
+    approvalSetAside pr own h = true ↔ SetAside pr own h := by
+  unfold approvalSetAside SetAside
   rw [← codeOnItsWay_iff, ← approvalStands_iff]
-  simp [Bool.and_eq_true, bne_iff_ne, and_assoc, Decidable.imp_iff_not_or, or_assoc]
+  simp [Bool.and_eq_true, bne_iff_ne, and_assoc]
 
-theorem roundWaits_iff (d : ReviewDecision) (pr : PullRequest) :
-    roundWaitsOnMergeState d pr = true ↔ WaitsOnMergeState d pr := by
+theorem roundWaits_iff (d : ReviewDecision) (pr : PullRequest) (own : Bool) :
+    roundWaitsOnMergeState d pr own = true ↔ WaitsOnMergeState d pr own := by
   unfold roundWaitsOnMergeState WaitsOnMergeState conflictRound ConflictConfirmed
   rw [mergeOutcomeOf_eq, ← approvalStands_iff]
   simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true', Bool.or_eq_true, ne_eq, and_assoc,
@@ -219,22 +208,22 @@ theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : O
   | none => rfl
   | some pr =>
     dsimp only
-    have hA : (d.state == DecisionApproved && approvalStands pr d.head) = true ↔
-        (d.state = DecisionApproved ∧ Stands pr d.head) := by
+    have hA : (d.state == DecisionApproved && approvalStands pr own d.head) = true ↔
+        (d.state = DecisionApproved ∧ Stands pr own d.head) := by
       rw [Bool.and_eq_true, beq_iff_eq, approvalStands_iff]
     have hC : (!(row.commit != "" || row.record != "")) = true ↔ ¬ Completed row := by
       unfold Completed; simp
     have hO : (own && row.commit != d.head) = true ↔ (own = true ∧ row.commit ≠ d.head) := by simp
-    have hW : (!roundWaitsOnMergeState d pr) = true ↔ ¬ WaitsOnMergeState d pr := by
+    have hW : (!roundWaitsOnMergeState d pr own) = true ↔ ¬ WaitsOnMergeState d pr own := by
       rw [← roundWaits_iff]; simp
     have hT : (!(mergeOutcomeOf pr t).told) = true ↔ ¬ (mergeAt pr t).told = true := by
       rw [mergeOutcomeOf_eq]; simp
-    have hS : approvalSetAside pr d.head = true ↔ SetAside pr d.head := approvalSetAside_iff pr d.head
+    have hS : approvalSetAside pr own d.head = true ↔ SetAside pr own d.head := approvalSetAside_iff pr own d.head
     have hE : (d.state == "") = true ↔ d.state = "" := beq_iff_eq
     have hCl : (pr.state == PullRequestClosed) = true ↔ pr.state = PullRequestClosed := beq_iff_eq
     have hM : (pr.state == PullRequestMerged) = true ↔ pr.state = PullRequestMerged := beq_iff_eq
     simp only [hA, hC, hO, hW, hT, hS, hE, hCl, hM]
-    by_cases a : d.state = DecisionApproved ∧ Stands pr d.head
+    by_cases a : d.state = DecisionApproved ∧ Stands pr own d.head
     · rw [ite_t a, ite_t a]
       by_cases p : d.person = true
       · simp only [p, true_and, ite_true]

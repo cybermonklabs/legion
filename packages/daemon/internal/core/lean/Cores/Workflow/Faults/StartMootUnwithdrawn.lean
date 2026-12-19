@@ -63,7 +63,7 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h
   have hf : (step waiting otherGeneration).2.getD 0 default ∈ (step waiting otherGeneration).2 := by decide
   obtain ⟨-, hok⟩ := h waiting otherGeneration _ hf (by decide)
-  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, -, -⟩, hwd⟩ | ⟨hc, -⟩
+  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, -, -⟩, hwd⟩
   · have hk : ((step waiting otherGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
@@ -76,21 +76,19 @@ theorem refutes : ¬ MootOnlyAtWithdrawal step := by
       · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectTakeMerge) g hg hk
       · exact absurd hst (by decide)
   · exact (by decide : ∀ g ∈ (step waiting otherGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
-  · exact absurd hc (by decide)
 
 theorem refutes_episode : ¬ MootOnlyAtWithdrawal stepEpisode := by
   intro h
   have hf : (stepEpisode waiting ownGeneration).2.getD 0 default ∈ (stepEpisode waiting ownGeneration).2 := by
     decide
   obtain ⟨-, hok⟩ := h waiting ownGeneration _ hf (by decide)
-  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩ | ⟨hc, -⟩
+  rcases hok with ⟨o, -, hm, -⟩ | ⟨-, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩
   · have hk : ((stepEpisode waiting ownGeneration).2.getD 0 default).moot.kind = ObligationStep :=
       congrArg Core.Moot.kind hm
     exact absurd hk (by decide)
   · rw [(waiting_starts w hw).2.1] at hep
     exact absurd hep (by decide)
   · exact (by decide : ∀ g ∈ (stepEpisode waiting ownGeneration).2, g.kind ≠ EffectAwaitAgent) g hg hk
-  · exact absurd hc (by decide)
 
 theorem refutes_close : ¬ CloseOnlyAtOutcome stepClose := by
   intro h
@@ -98,12 +96,11 @@ theorem refutes_close : ¬ CloseOnlyAtOutcome stepClose := by
       (stepClose waiting (NewAgentAvailable 300 3)).2 := by
     decide
   rcases h waiting (NewAgentAvailable 300 3) _ hf (by decide) with
-    ⟨o, ho, -⟩ | ⟨-, -, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩ | ⟨hc, -⟩
+    ⟨o, ho, -⟩ | ⟨-, -, w, ⟨-, hw | ⟨g, hg, hk, -⟩, hep, -⟩, -⟩
   · exact (by decide : ∀ o ∈ waiting.owed, False) o ho
   · rw [(waiting_starts w hw).2.1] at hep
     exact absurd hep (by decide)
   · exact (by decide : ∀ g ∈ (stepClose waiting (NewAgentAvailable 300 3)).2, g.kind ≠ EffectAwaitAgent) g hg hk
-  · exact absurd hc (by decide)
 
 /-- info: 'Workflow.Faults.StartMootUnwithdrawn.unchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms unchanged

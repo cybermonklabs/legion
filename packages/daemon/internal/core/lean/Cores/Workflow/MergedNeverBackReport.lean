@@ -470,24 +470,24 @@ theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = tru
 /-- What a move of the task an own pull request's event names reads: it stands in the list at its implementation step,
 so at a step of its line, and the reference does not hold it merged and passed. -/
 theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
-    (h1 : ¬(!(taskIndex s.tasks id).snd || standing (s.tasks.getD (taskIndex s.tasks id).fst default) != Implementing) =
-      true)
+    (hf : ¬(!(taskIndex s.tasks id).snd) = true)
+    (hs : ¬(standing (s.tasks.getD (taskIndex s.tasks id).fst default) != Implementing) = true)
     (h2 : ¬(onMain (s.tasks.getD (taskIndex s.tasks id).fst default) &&
         stepsPassed (s.tasks.getD (taskIndex s.tasks id).fst default)) = true) :
     (taskIndex s.tasks id).1 < s.tasks.length ∧ Low s (taskIndex s.tasks id).1 ∧
       (stepAt (s.tasks.getD (taskIndex s.tasks id).1 default)
         (s.tasks.getD (taskIndex s.tasks id).1 default).«at»).2 = true ∧
       (s.tasks.getD (taskIndex s.tasks id).1 default).line.length < 2 ^ 62 := by
-  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Bool.not_eq_false, Decidable.not_not]
-    at h1
-  obtain ⟨hf, hs⟩ := h1
-  have hti := (C5Frames.taskIndex_found hf).1
+  have hf' : (taskIndex s.tasks id).snd = true := by simpa using hf
+  have hs' : standing (s.tasks.getD (taskIndex s.tasks id).fst default) = Implementing := by simpa using hs
+  have hti := (C5Frames.taskIndex_found hf').1
   exact ⟨hti, low_of_merged_guard h2,
-    stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
+    stepAt_ok_of_standing hs' (by decide) (by decide) (by decide) (by decide) (by decide),
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
 /-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
-stands at its implementation step, and not a passed task merged to main (LEGION's rule of 2026-12-17 22:52Z). -/
+stands at its implementation step, and not a passed task merged to main (LEGION's rule of 2026-12-17 22:52Z); off
+implementing it tells the merger (`tellMerger`), which writes no task. -/
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
@@ -500,14 +500,14 @@ theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     | (refine mout_keeps (t := t) ?_
        repeat' km_step)
   all_goals first
-    | exact (pr_facts hc ‹_› ‹_›).1
-    | exact (pr_facts hc ‹_› ‹_›).2.1
-    | exact (pr_facts hc ‹_› ‹_›).2.2.1
-    | exact (pr_facts hc ‹_› ‹_›).2.2.2
+    | exact (pr_facts hc ‹_› ‹_› ‹_›).1
+    | exact (pr_facts hc ‹_› ‹_› ‹_›).2.1
+    | exact (pr_facts hc ‹_› ‹_› ‹_›).2.2.1
+    | exact (pr_facts hc ‹_› ‹_› ‹_›).2.2.2
 
 /-- S3's widened `pull_request` event, from a state whose tasks meet the rows' contract: at implementing the gate's own
-event; elsewhere the review event, the comparison's answer or the change, then the round after it, which skips a passed
-task on main (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z), so the round reads the reference's `Low` of its task. -/
+event; elsewhere the review event or the change, then the round after it, which skips a passed task on main
+(`roundEvent`'s guard, LEGION 2026-12-17 22:52Z), so the round reads the reference's `Low` of its task. -/
 theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (roundEvent s t p) := by
   have hN := hc.1
@@ -536,9 +536,7 @@ theorem mout_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc :
   refine mout_keeps (t := t) (hE _ ?_ _)
   split
   · exact KeepsMerged.reviewOn hk hti
-  · split
-    · exact KeepsMerged.forwardOn hk
-    · exact KeepsMerged.changeOn hk
+  · exact KeepsMerged.changeOn hk
 
 /-- Go's `Step` at a `pull_request` event: the implementing gate's own event, or the widened one (S3). -/
 theorem mout_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :

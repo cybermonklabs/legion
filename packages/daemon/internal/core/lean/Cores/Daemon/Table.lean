@@ -14,7 +14,7 @@ open Core
 /-- `Limits`. `workReviewWait` is S3's: the work limit of `ReviewWaitBound`, R7's row "a review round waits on
 GitHub's merge state", 30 minutes (N1, LEGION 2026-12-17 23:05Z; the bound the engine used for the deferred technical
 read, `classify.NullMergeableTellAfter`), which the round's obligation names where the round waits on GitHub (LEGION
-2026-12-18 07:39Z). `ComparisonBound` takes `workDeliver`, R7's row-3 limit (Q4). -/
+2026-12-18 07:39Z). -/
 structure Limits where
   runner : Time
   turn : Time
@@ -33,7 +33,6 @@ def Limits.work (l : Limits) (b : Bound) : Time × Bool :=
   if b = StartBound then (l.workStart, true)
   else if b = DeliverBound then (l.workDeliver, true)
   else if b = ReviewWaitBound then (l.workReviewWait, true)
-  else if b = ComparisonBound then (l.workDeliver, true)
   else (0, false)
 
 def Limits.budget (l : Limits) : Time := l.start + 2 * l.turn + 5 * l.runner

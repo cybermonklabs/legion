@@ -6,9 +6,9 @@ import Cores.Workflow.Witnesses.Round
 
 Two planted faults of G4 (INFRA-6532 R7, "Every wait has a time limit"):
 
-- `endApproval` ends the approval and owes nothing (#9524's B3): it drops the rerun of the first stale step
-  (`oweRerun`). The task waits at its merge for a step nobody starts. `EndedApprovalOwesRerun` refuses it
-  (`refutes_owes`; R13: "That step runs again at the new head while the task stays at its merge").
+- `resetApproval` resets the approval and owes nothing (#9524's B3): it drops the rerun of the first stale step
+  (`oweRerun`). The task waits at its merge for a step nobody starts. `ResetOwesRerun` refuses it (`refutes_owes`;
+  R13: "That step runs again at the new head while the task stays at its merge").
 - `openRound` emits the round effect with no work limit where the round waits on GitHub: the round's wait has no due
   time. `WaitingRoundHasLimit` refuses the settle that reaches it (`refutes_limit`; R7's row "a review round waits on
   GitHub's merge state", 30 minutes, LEGION 2026-12-18 07:39Z).
@@ -20,12 +20,10 @@ namespace Workflow.Faults.RoundEndedWaits
 
 open Workflow Workflow.Round Workflow.Witnesses.Round
 
-/-- The copy's `endApproval`, owing no rerun of a stale step. -/
-def endApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) : Stepping := Id.run do
-  let a := st.s.pullRequest.approval
-  if a.head == "" || a.state == ApprovalEnded then return st
-  let st := mootComparison st Core.NoLongerWanted
-  let st := { st with s.pullRequest.approval := { st.s.pullRequest.approval with state := ApprovalEnded, why } }
+/-- The copy's `resetApproval`, owing no rerun of a stale step. -/
+def resetApproval (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) : Stepping := Id.run do
+  if !st.s.pullRequest.approval.yes then return st
+  let st := { st with s.pullRequest.approval.yes := false, s.pullRequest.resetWhy := why }
   let t := st.s.tasks.getD ti default
   let st := { st with s.tasks := putTask st.s.tasks ti { t with reruns := joinReruns t stale } }
   return tellMerger st ti
@@ -70,8 +68,8 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
     return roundOpens (stuckRound st t row r by_) ti by_ worked
   return roundOpens st ti by_ worked
 
-/-- Task `a` at its merge, the approval of `h1` standing at `h1`. -/
-def atMergeApproved : Stepping := stepping (atMerge (approval "h1" "" "h1"))
+/-- Task `a` at its merge, the approval of its own pull request reading yes. -/
+def atMergeApproved : Stepping := stepping (atMerge (approval true))
 
 /-- An owed start or held start of task `a`'s step at place 2, among `effects`. -/
 def OwesReview (effects : List Effect) : Prop :=
@@ -79,31 +77,30 @@ def OwesReview (effects : List Effect) : Prop :=
 
 instance (effects : List Effect) : Decidable (OwesReview effects) := by unfold OwesReview; infer_instance
 
-/-- The fault fires: the approval ends on a dismissal with the review step at place 2 stale, and the planted
-`endApproval` owes no start of it. -/
+/-- The fault fires: the approval resets on a dismissal with the review step at place 2 stale, and the planted
+`resetApproval` owes no start of it. -/
 theorem fires_owes :
     0 < atMergeApproved.s.tasks.length ∧ standing (atMergeApproved.s.tasks.getD 0 default) = Merging ∧
-    (atMergeApproved.s.tasks.getD 0 default).reruns = [] ∧ atMergeApproved.s.pullRequest.approval.head ≠ "" ∧
-    atMergeApproved.s.pullRequest.approval.state ≠ ApprovalEnded ∧
+    (atMergeApproved.s.tasks.getD 0 default).reruns = [] ∧ atMergeApproved.s.pullRequest.approval.yes = true ∧
     (joinReruns (atMergeApproved.s.tasks.getD 0 default) [2]).head? = some 2 ∧
     (stepAt (atMergeApproved.s.tasks.getD 0 default) 2).2 = true ∧
     (stepAt (atMergeApproved.s.tasks.getD 0 default) 2).1.phase ≠ Merging ∧
     (atMergeApproved.s.tasks.getD 0 default).id = "a" ∧
-    ¬ OwesReview (endApproval atMergeApproved 0 "the approving review was dismissed" [2]).effects := by
+    ¬ OwesReview (resetApproval atMergeApproved 0 "a review was dismissed" [2]).effects := by
   decide +kernel
 
-/-- CLOSED: `EndedApprovalOwesRerun` refuses an ended approval that owes no rerun. -/
-theorem refutes_owes : ¬ EndedApprovalOwesRerun endApproval := fun h => by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := fires_owes
-  have e := h atMergeApproved 0 "the approving review was dismissed" [2] 2 h1 h2 h3 h4 h5 h6 h7 h8
-  rw [h9] at e
-  exact h10 e
+/-- CLOSED: `ResetOwesRerun` refuses a reset that owes no rerun. -/
+theorem refutes_owes : ¬ ResetOwesRerun resetApproval := fun h => by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := fires_owes
+  have e := h atMergeApproved 0 "a review was dismissed" [2] 2 h1 h2 h3 h4 h5 h6 h7
+  rw [h8] at e
+  exact h9 e
 
-theorem control_owes : EndedApprovalOwesRerun Workflow.endApproval := endApproval_owes_rerun
+theorem control_owes : ResetOwesRerun Workflow.resetApproval := resetApproval_owes_rerun
 
 /-- The control on the same state: the copy owes the start of the review step at place 2. -/
 theorem control_owes_here :
-    OwesReview (Workflow.endApproval atMergeApproved 0 "the approving review was dismissed" [2]).effects := by
+    OwesReview (Workflow.resetApproval atMergeApproved 0 "a review was dismissed" [2]).effects := by
   decide +kernel
 
 /-- The reviewer's approval at `h2`. -/

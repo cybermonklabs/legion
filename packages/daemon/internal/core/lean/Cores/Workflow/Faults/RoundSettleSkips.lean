@@ -93,7 +93,7 @@ theorem refutes : ¬ BodyKeepsMerge settleStep := fun h => by
 
 /-- The rejoin of the task at `ti` leaves it as it stood or owing no rerun. -/
 theorem rejoin_keeps (st : Stepping) (ti : Nat) (t : Task) (ht : st.s.tasks.getD ti default = t)
-    (hr : t.reruns ≠ []) :
+    (_hr : t.reruns ≠ []) :
     (rejoinAttester st ti).s.tasks.getD ti default = t ∨ ((rejoinAttester st ti).s.tasks.getD ti default).reruns = [] := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]

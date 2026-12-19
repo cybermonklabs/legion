@@ -199,7 +199,7 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     (hnone : ∀ g ∈ effs, ¬ (((g.kind = EffectOweTask ∨ g.kind = EffectAwaitAgent) ∧ g.owe.task = "a" ∧
       g.owe.place = 1 ∧ g.owe.role = Merger) ∨ g.kind = EffectJoin ∧ g.join.task = "a")) :
     ¬ MootOK st auditEvent effs f := by
-  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩)
   · have hoe : o.effect = auditOwed.effect := (congrArg Core.Moot.episode hm).symm.trans hep
     have ho' : o = auditOwed := by
       rcases ho with ho | ⟨g, hg, hk, -, hid, -⟩
@@ -212,7 +212,6 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     · exact not_entered st ha hb _ (hre _) (hen hd)
     · exact not_entered st ha hb _ (hre _) (hen hd)
     · rw [hby] at h1; exact absurd h1 (by decide)
-  · rw [hkind] at hk; exact absurd hk (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)
 
 /-- The mutant that moots task `a`'s merger entry after the pull request merged into the issue base,

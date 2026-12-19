@@ -44,8 +44,7 @@ def recordedBytes (s : State) (b : ByteArray) : Option (State × ByteArray) :=
   (decode (α := Event) b).map fun e =>
     ((step s e).1, ⟨(Wire.put (e.kind == EventReport && recorded s e.report) []).toArray⟩)
 
-/-- The type numbers of `leancopy`'s `KindState` to `KindForwardAnswer`; S3's `Approval`, `Review` and `ForwardAnswer`
-are 43 to 45. -/
+/-- The type numbers of `leancopy`'s `KindState` to `KindReview`; S3's `Approval` and `Review` are 43 and 44. -/
 @[export cores_workflow_roundtrip]
 def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   match kind with
@@ -94,7 +93,6 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 42 => marked AgentWaitIdentity b
   | 43 => marked Approval b
   | 44 => marked Review b
-  | 45 => marked ForwardAnswer b
   | _ => none
 
 end Workflow.Link

@@ -650,11 +650,10 @@ def takenWith (s : State) (t : Core.Time) (r : Report) (row : Row) : Stepping :=
                             rows := putRow s.rows row, movedAt := t }, effects := [], «at» := t }
     (runMatch s r) Core.Advanced
 
-/-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. Since S3 the comparison's read (`read_forward`)
-is a trigger too: it opens an obligation (Q4). -/
+/-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. -/
 def Quiet (f : Effect) : Prop :=
   f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-    f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent ∧ f.kind ≠ EffectReadForward
+    f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent
 
 /-- What rule 17 does with a taken report, before the attestations settle. -/
 inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
@@ -713,23 +712,23 @@ theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping}
 /-- The kinds of a quiet effect. -/
 def quietKind (k : EffectKind) : Bool :=
   k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry &&
-    k != EffectAwaitAgent && k != EffectReadForward
+    k != EffectAwaitAgent
 
 theorem quiet_of {f : Effect} (h : quietKind f.kind = true) : Quiet f := by
   simp only [quietKind, Bool.and_eq_true, bne_iff_ne] at h
-  exact ⟨h.1.1.1.1.1.1, h.1.1.1.1.1.2, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
 
 /-- `Quiet` of an effect whose kind is a literal, by the kinds' spellings. -/
 theorem quiet_iff (f : Effect) :
     Quiet f ↔ f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-      f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent ∧ f.kind ≠ EffectReadForward := Iff.rfl
+      f.kind ≠ EffectOweEntry ∧ f.kind ≠ EffectAwaitAgent := Iff.rfl
 
 theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
     Finishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)
     (hk : k ≠ EffectOpen ∧ k ≠ EffectClose ∧ k ≠ EffectMoot ∧ k ≠ EffectOweTask ∧ k ≠ EffectOweEntry ∧
-      k ≠ EffectAwaitAgent ∧ k ≠ EffectReadForward) : Quiet f := by
+      k ≠ EffectAwaitAgent) : Quiet f := by
   subst h
   exact hk
 

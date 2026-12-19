@@ -15,8 +15,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.step_earlier_run_decides_nothing",
 	"Workflow.Round.hold_ne_merge",
 	"Workflow.Round.tellMerger_told",
-	"Workflow.Round.tellMerger_merge_only_where_approved",
-	"Workflow.Round.forwardOn_unread_keeps_pending",
+	"Workflow.Round.tellMerger_merges_only_on_yes",
 	"Workflow.Round.mootOwed_pr",
 	"Workflow.Round.mootAgentTask_pr",
 	"Workflow.Round.tellEnded_pr",
@@ -31,9 +30,14 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.holdRerun_pr",
 	"Workflow.Round.rerunStart_pr",
 	"Workflow.Round.oweRerun_pr",
-	"Workflow.Round.tellMerger_state",
-	"Workflow.Round.endApproval_ended",
-	"Workflow.Round.forwardOn_approver_commit_ends",
+	"Workflow.Round.tellMerger_approval",
+	"Workflow.Round.resetApproval_reads_no",
+	"Workflow.Round.resetOn_reads_no",
+	"Workflow.Round.resetOn_none",
+	"Workflow.Round.resetBy_change_head",
+	"Workflow.Round.changeOn_own",
+	"Workflow.Round.changeOn_reset_reads_no",
+	"Workflow.Round.changeOn_no_reset_keeps",
 	"Workflow.Round.put_shape",
 	"Workflow.Round.find_shape",
 	"Workflow.Round.rowAt_putRow",
@@ -43,7 +47,6 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.settleRound_stuck",
 	"Workflow.Round.roundOpens_new",
 	"Workflow.Round.settleRound_tells_once",
-	"Workflow.Round.mootComparison_tasks",
 	"Workflow.Round.tellMerger_grows",
 	"Workflow.Round.exists_tellMerger",
 	"Workflow.Round.waitAgent_owes",
@@ -51,7 +54,7 @@ var roundGuarantees = leanlink.NewTheorems("../../lean", "Cores.Workflow.Round",
 	"Workflow.Round.rerunStart_owes",
 	"Workflow.Round.oweRerun_owes",
 	"Workflow.Round.oweRerun_put",
-	"Workflow.Round.endApproval_owes_rerun",
+	"Workflow.Round.resetApproval_owes_rerun",
 	"Workflow.Round.settleRound_open",
 	"Workflow.Round.settleRound_open_names_limit",
 	"Workflow.Round.settleRound_stuck_merge",
@@ -203,12 +206,8 @@ func TestLean_Round_tellMerger_told(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.tellMerger_told")
 }
 
-func TestLean_Round_tellMerger_merge_only_where_approved(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.tellMerger_merge_only_where_approved")
-}
-
-func TestLean_Round_forwardOn_unread_keeps_pending(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.forwardOn_unread_keeps_pending")
+func TestLean_Round_tellMerger_merges_only_on_yes(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.tellMerger_merges_only_on_yes")
 }
 
 func TestLean_Round_mootOwed_pr(t *testing.T) {
@@ -267,16 +266,36 @@ func TestLean_Round_oweRerun_pr(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.oweRerun_pr")
 }
 
-func TestLean_Round_tellMerger_state(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.tellMerger_state")
+func TestLean_Round_tellMerger_approval(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.tellMerger_approval")
 }
 
-func TestLean_Round_endApproval_ended(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.endApproval_ended")
+func TestLean_Round_resetApproval_reads_no(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.resetApproval_reads_no")
 }
 
-func TestLean_Round_forwardOn_approver_commit_ends(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.forwardOn_approver_commit_ends")
+func TestLean_Round_resetOn_reads_no(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.resetOn_reads_no")
+}
+
+func TestLean_Round_resetOn_none(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.resetOn_none")
+}
+
+func TestLean_Round_resetBy_change_head(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.resetBy_change_head")
+}
+
+func TestLean_Round_changeOn_own(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.changeOn_own")
+}
+
+func TestLean_Round_changeOn_reset_reads_no(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.changeOn_reset_reads_no")
+}
+
+func TestLean_Round_changeOn_no_reset_keeps(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.changeOn_no_reset_keeps")
 }
 
 func TestLean_Round_put_shape(t *testing.T) {
@@ -315,10 +334,6 @@ func TestLean_Round_settleRound_tells_once(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.settleRound_tells_once")
 }
 
-func TestLean_Round_mootComparison_tasks(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.mootComparison_tasks")
-}
-
 func TestLean_Round_tellMerger_grows(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.tellMerger_grows")
 }
@@ -347,8 +362,8 @@ func TestLean_Round_oweRerun_put(t *testing.T) {
 	roundGuarantees.Check(t, "Workflow.Round.oweRerun_put")
 }
 
-func TestLean_Round_endApproval_owes_rerun(t *testing.T) {
-	roundGuarantees.Check(t, "Workflow.Round.endApproval_owes_rerun")
+func TestLean_Round_resetApproval_owes_rerun(t *testing.T) {
+	roundGuarantees.Check(t, "Workflow.Round.resetApproval_owes_rerun")
 }
 
 func TestLean_Round_settleRound_open(t *testing.T) {
@@ -886,15 +901,7 @@ var roundFaultMergeUnapproved = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Faults.RoundMergeUnapproved.fires_merge",
 	"Workflow.Faults.RoundMergeUnapproved.refutes_merge",
 	"Workflow.Faults.RoundMergeUnapproved.control_merge",
-	"Workflow.Faults.RoundMergeUnapproved.control_merge_here",
-	"Workflow.Faults.RoundMergeUnapproved.fires_unread",
-	"Workflow.Faults.RoundMergeUnapproved.refutes_unread",
-	"Workflow.Faults.RoundMergeUnapproved.control_unread",
-	"Workflow.Faults.RoundMergeUnapproved.control_unread_here",
-	"Workflow.Faults.RoundMergeUnapproved.fires_approver",
-	"Workflow.Faults.RoundMergeUnapproved.refutes_approver",
-	"Workflow.Faults.RoundMergeUnapproved.control_approver",
-	"Workflow.Faults.RoundMergeUnapproved.control_approver_here")
+	"Workflow.Faults.RoundMergeUnapproved.control_merge_here")
 
 func TestLean_Faults_RoundMergeUnapproved_fires_merge(t *testing.T) {
 	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.fires_merge")
@@ -910,38 +917,6 @@ func TestLean_Faults_RoundMergeUnapproved_control_merge(t *testing.T) {
 
 func TestLean_Faults_RoundMergeUnapproved_control_merge_here(t *testing.T) {
 	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.control_merge_here")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_fires_unread(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.fires_unread")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_refutes_unread(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.refutes_unread")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_control_unread(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.control_unread")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_control_unread_here(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.control_unread_here")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_fires_approver(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.fires_approver")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_refutes_approver(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.refutes_approver")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_control_approver(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.control_approver")
-}
-
-func TestLean_Faults_RoundMergeUnapproved_control_approver_here(t *testing.T) {
-	roundFaultMergeUnapproved.Check(t, "Workflow.Faults.RoundMergeUnapproved.control_approver_here")
 }
 
 var roundFaultToldTwice = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.RoundToldTwice",
@@ -1319,7 +1294,7 @@ var stepKeepsMerge = leanlink.NewTheorems("../../lean", "Cores.Workflow.StepKeep
 	"Workflow.MergeStep.Stays.settleAttestations",
 	"Workflow.MergeStep.free_round",
 	"Workflow.MergeStep.Stays.settleRound",
-	"Workflow.MergeStep.Stays.endApproval",
+	"Workflow.MergeStep.Stays.resetApproval",
 	"Workflow.MergeStep.Stays.reviewOn",
 	"Workflow.MergeStep.free_taken",
 	"Workflow.MergeStep.Stays.afterTaken",
@@ -1384,8 +1359,8 @@ func TestLean_MergeStep_Stays_settleRound(t *testing.T) {
 	stepKeepsMerge.Check(t, "Workflow.MergeStep.Stays.settleRound")
 }
 
-func TestLean_MergeStep_Stays_endApproval(t *testing.T) {
-	stepKeepsMerge.Check(t, "Workflow.MergeStep.Stays.endApproval")
+func TestLean_MergeStep_Stays_resetApproval(t *testing.T) {
+	stepKeepsMerge.Check(t, "Workflow.MergeStep.Stays.resetApproval")
 }
 
 func TestLean_MergeStep_Stays_reviewOn(t *testing.T) {
@@ -1444,12 +1419,12 @@ var staleGate = leanlink.NewTheorems("../../lean", "Cores.Workflow.StaleGate",
 	"Workflow.StaleGate.ofNat_mem_places",
 	"Workflow.StaleGate.mem_places_of_stepAt",
 	"Workflow.StaleGate.stepAt_ok",
-	"Workflow.StaleGate.endApproval_reruns",
+	"Workflow.StaleGate.resetApproval_reruns",
 	"Workflow.StaleGate.mem_joinReruns",
 	"Workflow.StaleGate.stale_eq_gate",
 	"Workflow.StaleGate.gate_places_rerun",
 	"Workflow.StaleGate.reruns_gated",
-	"Workflow.StaleGate.endApproval_reruns_reviewer",
+	"Workflow.StaleGate.resetApproval_reruns_reviewer",
 	"Workflow.StaleGate.g4_attesting",
 	"Workflow.StaleGate.g4_reviewer_early",
 	"Workflow.StaleGate.g4_reviewer_other_type",
@@ -1476,8 +1451,8 @@ func TestLean_StaleGate_stepAt_ok(t *testing.T) {
 	staleGate.Check(t, "Workflow.StaleGate.stepAt_ok")
 }
 
-func TestLean_StaleGate_endApproval_reruns(t *testing.T) {
-	staleGate.Check(t, "Workflow.StaleGate.endApproval_reruns")
+func TestLean_StaleGate_resetApproval_reruns(t *testing.T) {
+	staleGate.Check(t, "Workflow.StaleGate.resetApproval_reruns")
 }
 
 func TestLean_StaleGate_mem_joinReruns(t *testing.T) {
@@ -1496,8 +1471,8 @@ func TestLean_StaleGate_reruns_gated(t *testing.T) {
 	staleGate.Check(t, "Workflow.StaleGate.reruns_gated")
 }
 
-func TestLean_StaleGate_endApproval_reruns_reviewer(t *testing.T) {
-	staleGate.Check(t, "Workflow.StaleGate.endApproval_reruns_reviewer")
+func TestLean_StaleGate_resetApproval_reruns_reviewer(t *testing.T) {
+	staleGate.Check(t, "Workflow.StaleGate.resetApproval_reruns_reviewer")
 }
 
 func TestLean_StaleGate_g4_attesting(t *testing.T) {

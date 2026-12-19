@@ -14,7 +14,7 @@ the planted entry takes it, and the task is verifying with its rerun still owed:
   its merge.
 - `takes_once_passed` and `main_rerun_passes` witness the rest of decision (b) on the whole step: once the owed rerun
   passed, the next start of the merge takes the merge already made; and at a rerun on work already on main, a request
-  for changes passes the run as main's (R7), the merger told.
+  for changes passes the run as main's (R7), and the merger is told to hold while the approval reads no (A8).
 -/
 
 namespace Workflow.Faults.RoundTakeThrough
@@ -114,17 +114,26 @@ theorem takes_once_passed :
     standing (taken.1.tasks.getD 0 default) = Verifying ∧ taken.2.map (·.kind) = [EffectTakeMerge] := by
   decide +kernel
 
-/-- Task `a` at its merge (3), its review step (2) owed again, its work on main (its own pull request merged to main). -/
+/-- Task `a` at its merge (3), its review step (2) owed again, its work on main (its own pull request merged to main).
+The rerun is owed because a dismissal reset the approval (INFRA-3570 spec v117, R13: only a reset joins stale steps to
+the reruns, and it sets the approval to no with why), so the approval reads no, why it reset kept. -/
 def onMainRerun : State :=
   let s := at_ 3 1 MergeStateClean
-  { s with tasks := s.tasks.map fun t => { t with reruns := [2], pullState := PullRequestMerged } }
+  { s with tasks := s.tasks.map fun t => { t with reruns := [2], pullState := PullRequestMerged }
+           pullRequest := { s.pullRequest with resetWhy := "a review was dismissed" } }
 
 /-- R7 at a rerun (LEGION 15:32Z): a request for changes on work already on main passes the run as main's: the reviewer
-is told, the run ends, no rerun is owed, and the task stays at its merge. -/
+is told, the run ends passed, no rerun is owed, and the task stays at its merge. With no stale step left the merger is
+told (A8): to hold, since the approval reads no and a request for changes sets no yes. Restated for the yes/no approval
+(INFRA-3570 spec v117, R13; the owner's answer to D7): before it the merger was told nothing of a task with no approval
+record; now the approval reads no, and the merger hears it once for the head. -/
 theorem main_rerun_passes :
     let out := step onMainRerun (reviewEvent (appReview DecisionChangesRequested 1) MergeStateClean)
+    onMainRerun.pullRequest.approval.yes = false ∧
     standing (out.1.tasks.getD 0 default) = Merging ∧ (out.1.tasks.getD 0 default).reruns = [] ∧
-    out.2.map (·.kind) = [EffectRoleMessage, EffectEndStep] := by
+    out.2.map (fun f => (f.kind, f.message.role, f.step.result)) =
+      [(EffectRoleMessage, Reviewer, ""), (EffectEndStep, "", ResultPassed), (EffectRoleMessage, Merger, "")] ∧
+    out.1.pullRequest.approval.yes = false ∧ out.1.pullRequest.mergerTold = "hold@h2" := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.RoundTakeThrough.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/

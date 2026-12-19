@@ -36,8 +36,8 @@ step must emit and keep, and is proved for `stepWorkflow`:
 - `workflow_forwards` (R8): the step passes on the core's effects that are not an Open, Close or
   Moot, in order and with the issue, and no other workflow-part effect.
 - `workflow_opens_no_notice` (C5's `Workflow.expects`; no stopped task since 2026-12-15): the
-  workflow core opens only step, held-start and, since S3, comparison obligations, every entry a step
-  makes is one of those, and a table with no entry of another kind keeps none.
+  workflow core opens only step and held-start obligations, every entry a step makes is one of those,
+  and a table with no entry of another kind keeps none.
 
 `Cores.Daemon.WorkflowRun` states R9's `deadline_met` over runs of the routed step, and
 `Cores.Daemon.WorkflowOnce` that a run answers each act on an entry once and gives each table effect
@@ -84,7 +84,7 @@ def reachesWork (t : Table) (e : TableEvent) : Bool :=
 
 /-- The key of the issue whose core the route gives the work point of `ref`: the text before the
 first `/` of its subject, for a step or a held start, the kinds whose work points the route gives the
-core (`workPoint`; a comparison's work point reaches no core). -/
+core (`workPoint`). -/
 def pointIssue (ref : ID) : Option String :=
   if (ref.kind = Workflow.ObligationStep ∨ ref.kind = "start") ∧ (cut ref.subject).2 = true then
     some (cut ref.subject).1
@@ -149,12 +149,10 @@ def R7Points (l : Limits) (x : Entry) : Prop :=
 
 /-- R7's work point `w` of an obligation of kind `k` created at runner time `at_`: the creation time
 plus the work limit the workflow core names for the kind (workflow `doc.go:304-309`): the deliver
-limit for a step, the start limit for a held start, and since S3 R7's row-3 limit, the deliver limit,
-for a comparison (Q4, `ComparisonBound`), the only kinds it opens (`OpenedKind`). -/
+limit for a step, the start limit for a held start, the only kinds it opens (`OpenedKind`). -/
 def WorkPointOf (l : Limits) (k : String) (at_ w : Time) : Prop :=
   k = Workflow.ObligationStep ∧ w = at_ + l.workDeliver ∨
-  k = "start" ∧ w = at_ + l.workStart ∨
-  k = "comparison" ∧ w = at_ + l.workDeliver
+  k = "start" ∧ w = at_ + l.workStart
 
 /-- R7's time `a` of the point `p` of an obligation whose work point is `w`. -/
 def PointAt (l : Limits) (w : Time) (p : String) (a : Time) : Prop :=
@@ -190,8 +188,8 @@ instance (s : WorkflowState) (e : WorkflowEvent) (id : ID) : Decidable (EndedByC
   unfold EndedByCore; infer_instance
 
 /-- R7 "Creation", "Deadline" and "Escalation points", and R8's point requests, for the
-obligations the routed step opens for the workflow core: its steps, held starts and, since S3,
-comparisons, the only kinds it opens (`WorkflowNoNotice`). The routed step never answers
+obligations the routed step opens for the workflow core: its steps and held starts, the only kinds
+it opens (`WorkflowNoNotice`). The routed step never answers
 `refuse_open`; every Open the core answers raises the Highest of its kind and subject to its
 episode; every entry a step makes is `MadeBy` that step, and the step asks the runner for its three
 points (`AsksPoints`); an Open above the Highest of its kind and subject, and the only Open of them
@@ -340,15 +338,14 @@ def WorkflowForwards (R : RouteFn) : Prop :=
   ∀ l s e, (R l s e).2.filter (·.part == partWorkflow) =
     ((answer s e).filter (fun g => !isC5 g)).map (forwarded (answeredIssue e))
 
-/-- The workflow core opens only the kinds R7's rows give it, a step, a held start and since S3 a
-comparison (`OpenedKind`; workflow `doc.go:304-309`: "Kind "step" for an owed task ... or Kind
-"start" for a busy agent's held start"; LEGION's Q4 for the comparison of a forward merge; C5's
-`Workflow.expects`, which `Workflow.open_once` proves each Open answers), and the routed step opens
-no entry of any other kind. Since 2026-12-15 no task stops
+/-- The workflow core opens only the kinds R7's rows give it, a step and a held start (`OpenedKind`;
+workflow `doc.go:304-309`: "Kind "step" for an owed task ... or Kind "start" for a busy agent's held
+start"; C5's `Workflow.expects`, which `Workflow.open_once` proves each Open answers), and the routed
+step opens no entry of any other kind. Since 2026-12-15 no task stops
 (dispatch://INFRA-9097/comment/38bcdbc5-962c-4c40-90ae-91e1eb7ac639), so the core opens no stop's
 notice, and the route gives the table every Open the core answers (`workflow.go:103-114`,
-`coreEffect`). Every entry a step makes is a step's, a held start's or a comparison's, and from a
-table that holds no entry of a kind outside those three the step leaves none of that kind. -/
+`coreEffect`). Every entry a step makes is a step's or a held start's, and from a table that holds no
+entry of a kind outside those two the step leaves none of that kind. -/
 def WorkflowNoNotice (R : RouteFn) : Prop :=
   ∀ l s e,
     (∀ f ∈ answer s e, f.kind = Workflow.EffectOpen → OpenedKind f.open.kind) ∧
@@ -363,25 +360,20 @@ theorem expects_shape {si : Workflow.State} {f : Workflow.Effect} {o : Core.Open
     (h : Workflow.expects si f = some o) :
     o.until = 0 ∧ o.owner = si.owner ∧
       (o.kind = Workflow.ObligationStep ∧ o.workLimit = DeliverBound ∨
-       o.kind = "start" ∧ o.workLimit = StartBound ∨
-       o.kind = "comparison" ∧ o.workLimit = ComparisonBound) := by
+       o.kind = "start" ∧ o.workLimit = StartBound) := by
   unfold Workflow.expects at h
   split at h
   · cases h; exact ⟨rfl, rfl, Or.inl ⟨rfl, rfl⟩⟩
   · split at h
-    · cases h; exact ⟨rfl, rfl, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
-    · split at h
-      · cases h; exact ⟨rfl, rfl, Or.inr (Or.inr ⟨rfl, rfl⟩)⟩
-      · cases h
+    · cases h; exact ⟨rfl, rfl, Or.inr ⟨rfl, rfl⟩⟩
+    · cases h
 
-/-- Each Open the workflow core emits names its bound: deliver for a step, start for a held start,
-and since S3 the comparison's for a comparison. -/
+/-- Each Open the workflow core emits names its bound: deliver for a step, start for a held start. -/
 theorem core_open {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectOpen) :
     f.open.until = 0 ∧ f.open.owner = si.owner ∧
       (f.open.kind = Workflow.ObligationStep ∧ f.open.workLimit = DeliverBound ∨
-       f.open.kind = "start" ∧ f.open.workLimit = StartBound ∨
-       f.open.kind = "comparison" ∧ f.open.workLimit = ComparisonBound) := by
+       f.open.kind = "start" ∧ f.open.workLimit = StartBound) := by
   obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hf
   obtain ⟨j, hj, o, -, hexp, ho⟩ := (Workflow.open_once si ev).2.1 i hi hk
   rw [ho]
@@ -390,25 +382,21 @@ theorem core_open {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effe
 theorem core_close_valid {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectClose) :
     validOutcome f.close.kind f.close.outcome = true := by
-  rcases Workflow.close_only_at_outcome si ev f hf hk with ⟨o, _, hc, hout⟩ | ⟨hkind, hout, -⟩ |
-      ⟨hkind, hout, -⟩
+  rcases Workflow.close_only_at_outcome si ev f hf hk with ⟨o, _, hc, hout⟩ | ⟨hkind, hout, -⟩
   · have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
     rcases hout with ⟨ho, _⟩ | ⟨ho, _⟩ <;>
       simp [hkind, ho, validOutcome, Workflow.ObligationStep, Delivered, Advanced]
   · simp [hkind, hout, validOutcome, Started]
-  · rw [hkind, hout]; decide
 
 /-- Each Moot the workflow core emits names a withdrawing event: a step's by entry superseded or run
-end, a held start's by a start withdrawal word, a comparison's by entry superseded or no longer
-wanted. -/
+end, a held start's by a start withdrawal word. -/
 theorem core_moot {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectMoot) :
     withdrawing f.moot.by_ = true := by
-  obtain ⟨hstep, hstart, hcomp⟩ := Workflow.workflow_moot_reason si ev f hf hk
-  rcases Workflow.workflow_moot_kind si ev f hf hk with hkind | hkind | hkind
+  obtain ⟨hstep, hstart⟩ := Workflow.workflow_moot_reason si ev f hf hk
+  rcases Workflow.workflow_moot_kind si ev f hf hk with hkind | hkind
   · rcases hstep hkind with hb | hb <;> rw [hb] <;> decide
   · rcases hstart hkind with hb | hb | hb | hb <;> rw [hb] <;> decide
-  · rcases hcomp hkind with hb | hb <;> rw [hb] <;> decide
 
 theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) := by
   simp [Limits.work, DeliverBound, StartBound]
@@ -416,17 +404,13 @@ theorem work_deliver (l : Limits) : l.work DeliverBound = (l.workDeliver, true) 
 theorem work_start (l : Limits) : l.work StartBound = (l.workStart, true) := by
   simp [Limits.work]
 
-theorem work_comparison (l : Limits) : l.work ComparisonBound = (l.workDeliver, true) := by
-  simp [Limits.work, ComparisonBound, DeliverBound, StartBound, ReviewWaitBound]
-
 theorem core_open_valid (l : Limits) {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectOpen) : OpenValid l f.open := by
   obtain ⟨-, -, hb⟩ := core_open hf hk
   rintro ⟨-, hn⟩
-  rcases hb with ⟨-, hb⟩ | ⟨-, hb⟩ | ⟨-, hb⟩
+  rcases hb with ⟨-, hb⟩ | ⟨-, hb⟩
   · rw [hb, work_deliver] at hn; cases hn
   · rw [hb, work_start] at hn; cases hn
-  · rw [hb, work_comparison] at hn; cases hn
 
 /-! ## Runs of the table -/
 
@@ -1752,18 +1736,17 @@ theorem not_held_of_above (t : Table) (hinv : Inv t) (id : ID) (ha : above t.hig
     rw [hh] at ha
     exact absurd (of_decide_eq_true ha) (Int64.not_lt.mpr hle)
 
-/-- The work point R7 gives an Open of the workflow core, a step's, a held start's or a comparison's,
-at runner time `at_`. -/
+/-- The work point R7 gives an Open of the workflow core, a step's or a held start's, at runner time
+`at_`. -/
 theorem core_workPointOf (l : Limits) {si : Workflow.State} {ev : Workflow.Event} {f : Workflow.Effect}
     (hf : f ∈ (Workflow.step si ev).2) (hk : f.kind = Workflow.EffectOpen) (at_ : Time) :
     WorkPointOf l f.open.kind at_ (workOf l at_ f.open) := by
   obtain ⟨hu, -, hb⟩ := core_open hf hk
   unfold workOf
   simp only [hu, ↓reduceIte]
-  rcases hb with ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩
+  rcases hb with ⟨hkind, hbound⟩ | ⟨hkind, hbound⟩
   · exact Or.inl ⟨hkind, by rw [hbound, work_deliver]⟩
-  · exact Or.inr (Or.inl ⟨hkind, by rw [hbound, work_start]⟩)
-  · exact Or.inr (Or.inr ⟨hkind, by rw [hbound, work_comparison]⟩)
+  · exact Or.inr ⟨hkind, by rw [hbound, work_start]⟩
 
 /-- An entry with the fixed fields of the table's `newEntry` has R7's deadline and points. -/
 theorem r7Points_of_fixed {l : Limits} {at_ w : Time} {o : Core.Open} {x : Entry}
@@ -1827,11 +1810,10 @@ theorem coreEnds_ended {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : Co
     rw [← hknd]
     exact (validOutcome_iff_r7 _ _).1 (core_close_valid hstep hk)
   · refine Or.inr ⟨hk, hid, ?_⟩
-    obtain ⟨hstp, hstart, hcomp⟩ := Workflow.workflow_moot_reason _ _ f hstep hk
-    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind | hkind
+    obtain ⟨hstp, hstart⟩ := Workflow.workflow_moot_reason _ _ f hstep hk
+    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind
     · rcases hstp hkind with hb | hb <;> rw [hb] <;> decide
     · rcases hstart hkind with hb | hb | hb | hb <;> rw [hb] <;> decide
-    · rcases hcomp hkind with hb | hb <;> rw [hb] <;> decide
 
 theorem ended_coreEnds {s : WorkflowState} {e : WorkflowEvent} {id : ID} (h : EndedByCore s e id) :
     CoreEnds s e id := by
@@ -1964,11 +1946,10 @@ theorem run_entry_ids (l : Limits) : ∀ (evs : List TableEvent) (t : Table),
       · rw [h] at hz; exact Or.inl ⟨z, mem_removeAll hz, hzy⟩
     · exact Or.inr ⟨ev, List.mem_cons_of_mem _ hev, hk, hid⟩
 
-/-- The route gives the table only Opens of a step, a held start or a comparison. -/
+/-- The route gives the table only Opens of a step or a held start. -/
 theorem route_open_kinds (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     ∃ evs, (stepWorkflow l s e).1.table = runOf stepTable l s.table evs ∧
-      ∀ ev ∈ evs, ev.kind = "open" →
-        ev.open_.kind = Workflow.ObligationStep ∨ ev.open_.kind = "start" ∨ ev.open_.kind = "comparison" := by
+      ∀ ev ∈ evs, ev.kind = "open" → ev.open_.kind = Workflow.ObligationStep ∨ ev.open_.kind = "start" := by
   obtain ⟨evs, hF, hev⟩ := route_follows l s e
   have ht := hF.1
   simp only at ht
@@ -1976,10 +1957,9 @@ theorem route_open_kinds (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
   rcases hev ev hmem with ⟨-, g, hg, hc⟩ | ⟨-, rfl, hs⟩ | ⟨-, hoc⟩
   · rcases c5Event_some hc with ⟨hgk, rfl⟩ | ⟨-, rfl⟩ | ⟨-, rfl⟩
     · obtain ⟨-, -, hb⟩ := core_open (mem_answer hg).2 hgk
-      rcases hb with ⟨hkind, -⟩ | ⟨hkind, -⟩ | ⟨hkind, -⟩
+      rcases hb with ⟨hkind, -⟩ | ⟨hkind, -⟩
       · exact Or.inl hkind
-      · exact Or.inr (Or.inl hkind)
-      · exact Or.inr (Or.inr hkind)
+      · exact Or.inr hkind
     · simp [closeEvent] at hko
     · simp [mootEvent] at hko
   · exact absurd (hko.symm.trans hs) (by decide)
@@ -2032,25 +2012,23 @@ theorem workflow_obligation_created : WorkflowCreated stepWorkflow := by
       · exact absurd (hko.symm.trans hs) (by decide)
       · rw [hko] at hoc; exact absurd hoc (by decide)
 
-/-- The workflow core's Close and Moot name only the kinds it opens (`OpenedKind`), a step, a held
-start or a comparison (C5 (b) `Workflow.close_only_at_outcome`, (c) `Workflow.workflow_moot_kind`):
-its answer ends no entry of any other kind, a notice's among them. -/
+/-- The workflow core's Close and Moot name only the kinds it opens (`OpenedKind`), a step or a held
+start (C5 (b) `Workflow.close_only_at_outcome`, (c) `Workflow.workflow_moot_kind`): its answer ends no
+entry of any other kind, a notice's among them. -/
 theorem workflow_no_notice_end (s : WorkflowState) (e : WorkflowEvent) (id : ID)
     (hn : ¬ OpenedKind id.kind) : ¬ CoreEnds s e id := by
   rintro ⟨f, hf, hend⟩
   have hstep := (mem_answer hf).2
   rcases hend with ⟨hk, hid⟩ | ⟨hk, hid⟩
   · have heq : f.close.kind = id.kind := congrArg ID.kind hid
-    rcases Workflow.close_only_at_outcome _ _ f hstep hk with ⟨o, _, hc, _⟩ | ⟨hkind, -⟩ | ⟨hkind, -⟩
+    rcases Workflow.close_only_at_outcome _ _ f hstep hk with ⟨o, _, hc, _⟩ | ⟨hkind, -⟩
     · have hkind : f.close.kind = Workflow.ObligationStep := by rw [hc]
       exact hn (Or.inl (heq.symm.trans hkind))
-    · exact hn (Or.inr (Or.inl (heq.symm.trans hkind)))
-    · exact hn (Or.inr (Or.inr (heq.symm.trans hkind)))
+    · exact hn (Or.inr (heq.symm.trans hkind))
   · have heq : f.moot.kind = id.kind := congrArg ID.kind hid
-    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind | hkind
+    rcases Workflow.workflow_moot_kind _ _ f hstep hk with hkind | hkind
     · exact hn (Or.inl (heq.symm.trans hkind))
-    · exact hn (Or.inr (Or.inl (heq.symm.trans hkind)))
-    · exact hn (Or.inr (Or.inr (heq.symm.trans hkind)))
+    · exact hn (Or.inr (heq.symm.trans hkind))
 
 /-- What the core's answer ends as R7 permits is gone after the step, and never made again. -/
 theorem ended_gone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (hinv : Inv s.table) (id : ID)
@@ -2110,10 +2088,9 @@ theorem workflow_opens_no_notice : WorkflowNoNotice stepWorkflow := by
   obtain ⟨evs, ht, hopens⟩ := route_open_kinds l s e
   refine ⟨fun f hf hk => ?_, fun id x hx hn => ?_, fun k hk hs y hy => ?_⟩
   · obtain ⟨-, -, hb⟩ := core_open (mem_answer hf).2 hk
-    rcases hb with ⟨hkind, -⟩ | ⟨hkind, -⟩ | ⟨hkind, -⟩
+    rcases hb with ⟨hkind, -⟩ | ⟨hkind, -⟩
     · exact Or.inl hkind
-    · exact Or.inr (Or.inl hkind)
-    · exact Or.inr (Or.inr hkind)
+    · exact Or.inr hkind
   · rw [ht] at hx
     rcases run_entry_ids l evs s.table x (find?_mem hx) with ⟨z, hz, hzx⟩ | ⟨ev, hmem, hko, hid⟩
     · exact absurd hn (fun h => (find?_none_iff.mp h)

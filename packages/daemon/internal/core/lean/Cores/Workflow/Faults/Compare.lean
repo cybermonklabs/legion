@@ -396,10 +396,13 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
   if !ownPullRequest s p.pullRequest then
     return (s, [])
   let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := p.pullRequest }
+  st := { st with s.pullRequest := gatePull s.pullRequest p }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found then
     return (st.s, [])
+  if standing (s.tasks.getD ti default) != Implementing then
+    st := tellMerger st ti
+    return (st.s, st.effects)
   let t := s.tasks.getD ti default
   if onMain t && stepsPassed t then
     return (st.s, [])

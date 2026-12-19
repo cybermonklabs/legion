@@ -512,7 +512,8 @@ theorem release_rerun {st : Stepping} {w : AgentWaiter} {ti : Nat} {t : Task} {s
   exact hr.2.2.2.2.1 hrr.1.2
 
 /-- A pull request event keeps the invariant wherever a move of the implementing task keeps it: it changes only the
-pull request and the time of the move, tells the owner, or moves the task on (`moveOn`). -/
+pull request (`gatePull`) and the time of the move, tells the merger off implementing (`tellMerger_keeps`), tells the
+owner, or moves the task on (`moveOn`). -/
 theorem pullRequest_keeps_of
     (hmove : ∀ (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord),
       ti < st.s.tasks.length → AgentInv st.s → AgentInv (moveOn st ti carried ended worked).s)
@@ -534,6 +535,8 @@ theorem pullRequest_keeps_of
       exact (hfound rfl).elim
     · rfl
   have hti := (C5Frames.taskIndex_found hf).1
+  split
+  · exact tellMerger_keeps _ _ (hc _ rfl rfl rfl rfl rfl)
   split
   · exact hc _ rfl rfl rfl rfl rfl
   split
@@ -621,34 +624,25 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
         release_pass
 
 /-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
-owner, or moves the implementing task on (`moveOn_keeps`). -/
+merger or the owner, or moves the implementing task on (`moveOn_keeps`). -/
 theorem pullRequest_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (pullRequestEvent s at_ p).1 :=
   pullRequest_keeps_of moveOn_keeps s at_ p h
 
-/-! ## S3's pull request event: the review, the comparison's answer, the change, and the round after them -/
+/-! ## S3's pull request event: the review, the change, and the round after them -/
 
 open StartAgentMove
 
 namespace StartAgentRelease
 
-/-- The approval's comparison withdrawn writes the approval and a moot only. -/
-theorem fixed_mootComparison (st : Stepping) (by_ : Core.Withdrawal) : Fixed st.s (mootComparison st by_).s := by
-  unfold mootComparison
-  dsimp only
-  split
-  · exact Fixed.refl _
-  · exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
 theorem fixed_startApproval (st : Stepping) (d : ReviewDecision) (rv : Review) :
     Fixed st.s (startApproval st d rv).s := by
   unfold startApproval
   dsimp only
-  split
-  · exact (fixed_mootComparison st _).trans ⟨rfl, rfl, rfl, rfl, rfl⟩
-  · split
-    · exact (fixed_mootComparison st _).trans ⟨rfl, rfl, rfl, rfl, rfl⟩
-    · exact Fixed.refl _
+  repeat' split
+  all_goals first
+    | exact Fixed.refl _
+    | exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- A loop whose every pass writes none of the fields `Fixed` reads keeps them. -/
 theorem fixed_loop {α : Type} (st X : Stepping) (hX : Fixed st.s X.s) (l : List α)
@@ -671,8 +665,8 @@ theorem fixed_decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDec
     · exact hb
 
 /-! The invariant walked through a function's body by the head of the state it names (`stale_walk`'s way): a choice,
-a record write that keeps the fields `AgentInv` reads, an emit, a comparison withdrawn, an approval started, a decision
-written, a loop whose passes write such records, or a lemma of the step. -/
+a record write that keeps the fields `AgentInv` reads, an emit, an approval started, a decision written, a loop whose
+passes write such records, or a lemma of the step. -/
 
 theorem inv_ite {c : Prop} [Decidable c] {a b : Id Stepping} (ha : AgentInv (Stepping.s a))
     (hb : AgentInv (Stepping.s b)) : AgentInv (Stepping.s (@ite (Id Stepping) c _ a b)) := by
@@ -702,10 +696,6 @@ theorem inv_upd {q : Stepping} {issue tree owner : String} {generation : Int64}
       mergeCannotLand⟩, effects, at'⟩) :=
   h
 
-theorem inv_mootComparison {q : Stepping} {by_ : Core.Withdrawal} (h : AgentInv q.s) :
-    AgentInv (mootComparison q by_).s :=
-  (fixed_mootComparison q by_).keeps h
-
 theorem inv_startApproval {q : Stepping} {d : ReviewDecision} {rv : Review} (h : AgentInv q.s) :
     AgentInv (startApproval q d rv).s :=
   (fixed_startApproval q d rv).keeps h
@@ -728,12 +718,10 @@ macro "inv_walk" base:term "," len:term : tactic => `(tactic| repeat' (first
   | with_reducible apply inv_ite'
   | with_reducible apply tellMerger_keeps
   | with_reducible apply oweRerun_keeps
-  | with_reducible apply endApproval_keeps
-  | with_reducible apply approvalOnHead_keeps
+  | with_reducible apply resetOn_keeps
   | with_reducible apply clearReruns_keeps
   | with_reducible apply inv_startApproval
   | with_reducible apply inv_decideEach
-  | with_reducible apply inv_mootComparison
   | with_reducible apply keeps_emit
   | (with_reducible refine returnWork_keeps _ _ _ _ _ _ _ ?_ ?_)
   | (with_reducible refine inv_loop ?_ ?_)
@@ -753,37 +741,28 @@ end StartAgentRelease
 
 open StartAgentRelease
 
-/-- An approval's end keeps the invariant: its comparison is withdrawn, its stale steps join the task's reruns (the task
+/-- A reset of the approval keeps the invariant: the approval reads no, the stale steps join the task's reruns (the task
 is alike), the first runs again where none ran (`oweRerun_keeps`), and the merger is told. -/
-theorem endApproval_keeps (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (h : AgentInv st.s) :
-    AgentInv (endApproval st ti why stale).s := by
-  have hm := (fixed_mootComparison st Core.NoLongerWanted).keeps h
-  unfold endApproval
+theorem resetApproval_keeps (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (h : AgentInv st.s) :
+    AgentInv (resetApproval st ti why stale).s := by
+  unfold resetApproval
   dsimp only [Id.run, pure, bind]
   split
   · exact h
   · refine tellMerger_keeps _ _ ?_
     split
     · refine oweRerun_keeps _ _ _ ?_
-      exact keeps_alikeAll (X := (mootComparison st Core.NoLongerWanted).s) rfl rfl rfl (fun _ ho => ho)
-        (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) hm
-    · exact keeps_alikeAll (X := (mootComparison st Core.NoLongerWanted).s) rfl rfl rfl (fun _ ho => ho)
-        (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) hm
+      exact keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
+        (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
+    · exact keeps_alikeAll (X := st.s) rfl rfl rfl (fun _ ho => ho)
+        (alikeAll_set _ _ ⟨rfl, rfl, rfl, rfl, fun _ => ⟨rfl, rfl, rfl⟩⟩) h
 
-theorem forwardOn_keeps (st : Stepping) (ti : Nat) (f : ForwardAnswer) (h : AgentInv st.s) :
-    AgentInv (forwardOn st ti f).s := by
-  unfold forwardOn
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | exact h
-    | exact tellMerger_keeps _ _ (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h)
-    | exact endApproval_keeps _ _ _ _ (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h)
-
-theorem approvalOnHead_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (approvalOnHead st ti).s := by
-  unfold approvalOnHead
-  dsimp only [Id.run, pure, bind]
-  inv_walk h, (Nat.zero_lt_one)
+/-- A reset event keeps the invariant: it resets the approval (`resetApproval_keeps`), or changes nothing. -/
+theorem resetOn_keeps (st : Stepping) (ti : Nat) (o : OwnEvent) (h : AgentInv st.s) : AgentInv (resetOn st ti o).s := by
+  unfold resetOn
+  split
+  · exact resetApproval_keeps _ _ _ _ h
+  · exact h
 
 theorem changeOn_keeps (st : Stepping) (ti : Nat) (p : PullRequestEvent) (h : AgentInv st.s) :
     AgentInv (changeOn st ti p).s := by
@@ -800,12 +779,12 @@ macro "fixed_fields" : tactic => `(tactic| (
       fixed_ite_known, fixed_ite_arch, fixed_ite_agents, fixed_ite_owed, ite_self]))
 
 set_option maxHeartbeats 4000000 in
-/-- A review event keeps the invariant: a dismissal takes back decisions and may end the approval; a review of an
-earlier run decides nothing; a request for changes after the round, at the merge, tells the reviewer on work on main
-(`tellRejection`), else ends the approval, leaves the merge's reruns and returns the task (`returnWork_keeps`); else the
-decision is written and the approval starts. The choices are split first (`inv_ite`, as `C5.reviewOn_ids` splits them);
-each leaf is a record of the input, a loop of such records, a decision written, an approval started, an approval ended,
-a tell or a return. -/
+/-- A review event keeps the invariant: a dismissal takes back decisions and may reset the approval; a review of an
+earlier run decides nothing; a request for changes after the round resets the approval before the merge
+(`resetOn_keeps`), and at the merge tells the reviewer on work on main (`tellRejection`), else leaves the merge's
+reruns and returns the task (`returnWork_keeps`); else the decision is written and the approval set or reset. The
+choices are split first (`inv_ite`, as `C5.reviewOn_ids` splits them); each leaf is a record of the input, a loop of
+such records, a decision written, an approval set or reset, a tell or a return. -/
 theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s.tasks.length) (h : AgentInv st.s) :
     AgentInv (reviewOn st ti rv).s := by
   have hF : ∀ X : Stepping, Fixed st.s X.s → AgentInv X.s := fun X hX => hX.keeps h
@@ -814,7 +793,7 @@ theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s
   repeat' (first | with_reducible apply inv_ite | with_reducible apply inv_ite')
   all_goals first
     | with_reducible exact h
-    | (with_reducible refine endApproval_keeps _ _ _ _ ?_
+    | (with_reducible refine resetOn_keeps _ _ _ ?_
        refine hF _ (fixed_loop _ _ ?_ _ _ fun _ _ b hb => ?_)
        · fixed_fields
        · dsimp only [Id.run]
@@ -836,6 +815,13 @@ theorem reviewOn_keeps (st : Stepping) (ti : Nat) (rv : Review) (hti : ti < st.s
        refine hF _ ?_
        fixed_fields)
     | (with_reducible refine (fixed_tellRejection _ _ _ _).keeps ?_
+       refine hF _ ?_
+       fixed_fields)
+    | (with_reducible refine (fixed_tellRejection _ _ _ _).keeps ?_
+       refine (fixed_startApproval _ _ _).keeps ?_
+       refine hF _ ?_
+       fixed_fields)
+    | (with_reducible refine resetOn_keeps _ _ _ ?_
        refine hF _ ?_
        fixed_fields)
     | (refine hF _ (fixed_loop _ _ ?_ _ _ fun _ _ b hb => ?_)
@@ -860,8 +846,8 @@ theorem roundAfter_keeps (st : Stepping) (ti : Nat) (by_ : String) (hti : ti < s
     | exact (fixed_waitOnGitHub _ _).keeps (settleRound_keeps _ _ _ _ _ _ _ _ hti
         (Fixed.keeps ⟨rfl, rfl, rfl, rfl, rfl⟩ h))
 
-/-- S3's widened pull request event keeps the invariant: the implementing gate's own event, or the review, the
-comparison's answer or the change, then the round after it, which a passed task on main skips (`roundEvent`'s guard). -/
+/-- S3's widened pull request event keeps the invariant: the implementing gate's own event, or the review or the
+change, then the round after it, which a passed task on main skips (`roundEvent`'s guard). -/
 theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :
     AgentInv (roundEvent s at_ p).1 := by
   unfold roundEvent
@@ -893,14 +879,10 @@ theorem roundEvent_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h
   · refine hE _ ?_ ?_ _ _
     · split
       · exact reviewOn_keeps _ _ _ hti h0
-      · split
-        · exact forwardOn_keeps _ _ _ h0
-        · exact changeOn_keeps _ _ _ h0
+      · exact changeOn_keeps _ _ _ h0
     · split
       · exact reviewOn_ids _ _ _ h.2.2 hti
-      · split
-        · exact forwardOn_ids _ _ _
-        · exact changeOn_ids _ _ _
+      · exact changeOn_ids _ _ _
 
 /-- Go's `Step` at a `pull_request` event keeps the invariant: the implementing gate's own event, or S3's widened one. -/
 theorem pullRequestStep_keeps (s : State) (at_ : Core.Time) (p : PullRequestEvent) (h : AgentInv s) :

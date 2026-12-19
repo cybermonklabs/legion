@@ -937,27 +937,17 @@ theorem KeepsDone.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} (h
   ok_unfold [Workflow.mergerCompleted]
   repeat' kd_step
 
-/-! S3: the functions of the widened `pull_request` event (the review event, the comparison's answer, the change). They
-write no evidence and make no task done; what the round after does is `settleRound`'s (`DoneOnlyStep.lean`). -/
+/-! S3: the functions of the widened `pull_request` event (the review event and the change). They write no evidence and
+make no task done; what the round after does is `settleRound`'s (`DoneOnlyStep.lean`). -/
 
-theorem KeepsDone.mootComparison {a x : Stepping} {by_ : Core.Withdrawal} (h : KeepsDone a x) :
-    KeepsDone a (mootComparison x by_) := by
-  ok_unfold [Workflow.mootComparison]
+theorem KeepsDone.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
+    (h : KeepsDone a x) : KeepsDone a (resetApproval x ti why stale) := by
+  ok_unfold [Workflow.resetApproval]
   repeat' kd_step
 
-theorem KeepsDone.endApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : KeepsDone a x) : KeepsDone a (endApproval x ti why stale) := by
-  ok_unfold [Workflow.endApproval]
-  repeat' kd_step
-
-theorem KeepsDone.approvalOnHead {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
-    KeepsDone a (approvalOnHead x ti) := by
-  ok_unfold [Workflow.approvalOnHead]
-  repeat' kd_step
-
-theorem KeepsDone.forwardOn {a x : Stepping} {ti : Nat} {f : ForwardAnswer} (h : KeepsDone a x) :
-    KeepsDone a (forwardOn x ti f) := by
-  ok_unfold [Workflow.forwardOn]
+theorem KeepsDone.resetOn {a x : Stepping} {ti : Nat} {o : OwnEvent} (h : KeepsDone a x) :
+    KeepsDone a (resetOn x ti o) := by
+  ok_unfold [Workflow.resetOn]
   repeat' kd_step
 
 theorem KeepsDone.startApproval {a x : Stepping} {d : ReviewDecision} {rv : Review} (h : KeepsDone a x) :

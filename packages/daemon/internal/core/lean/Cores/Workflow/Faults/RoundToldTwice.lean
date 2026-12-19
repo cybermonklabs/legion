@@ -64,7 +64,10 @@ def settleRound (st : Stepping) (ti : Nat) (row : Row) (by_ : String) («at» : 
   let r := reviewRound st.s t row «at»
   if r.outcome == .roundRejected then
     if onMain t then
-      return moveOn (tellRejection st t row r.other) ti carried ended worked
+      let told := tellRejection st t row r.other
+      if reviewRerun t then
+        return rerunPassed told ti (rolePlace t Reviewer) worked
+      return moveOn told ti carried ended worked
     let (returns, st') := rejectedAttestation st t row
     st := st'
     if !returns then

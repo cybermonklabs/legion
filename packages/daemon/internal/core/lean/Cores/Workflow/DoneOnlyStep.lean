@@ -316,9 +316,12 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     have hst : KeepsDone st st := KeepsDone.refl st (by rw [ids_of_shape hD.2.1]; exact hN)
     exact doneOut_of (hD.keeps (KeepsDone.settleAttestations hst))
 
+/-- The implementing gate's own event: the task's own pull request takes the place of the state's (`gatePull`); off
+implementing the merger is told (`tellMerger`, which writes no task); at implementing the implementer's record moves
+the task on (`moveOn`). -/
 theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (pullRequestEvent s t p) := by
-  have ha : NoNew s { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
+  have ha : NoNew s { s := { s with pullRequest := gatePull s.pullRequest p }, effects := [], «at» := t } :=
     NoNew.same (NoNew.refl hN [] t) rfl rfl
   unfold pullRequestEvent
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ↓pairMatch, ite_app, ite_app2, Id.run_pure,
@@ -327,14 +330,14 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   all_goals first
     | exact doneOut_same hN []
     | exact ⟨_, rfl, ha.doneSince⟩
-    | (refine doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
+    | (refine doneOut_keeps ha ?_
        repeat' kd_step)
 
 /-! ### S3's round event: no task is made done before the round settles
 
 `settleRound` writes evidence (a reviewer's approval or rejection), so the round event reaches it through a stepping
-that keeps `NoNew`: the review event, the comparison's answer or the change keeps the plan and the shapes
-(`KeepsDone`) and makes no task done (`AllDoneIn`: each task done is done in the stepping it started from). -/
+that keeps `NoNew`: the review event or the change keeps the plan and the shapes (`KeepsDone`) and makes no task done
+(`AllDoneIn`: each task done is done in the stepping it started from). -/
 
 namespace DoneOnly
 
@@ -577,47 +580,32 @@ theorem din_clearReruns {st : Stepping} {ti : Nat} (h : AllDoneIn X st.s.tasks) 
   h.set (DoneIn.fields (h.getD ti) rfl id)
 
 set_option maxHeartbeats 1000000 in
-theorem din_endApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : AllDoneIn X st.s.tasks) : AllDoneIn X (endApproval st ti why stale).s.tasks := by
-  unfold endApproval
+theorem din_resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64}
+    (h : AllDoneIn X st.s.tasks) : AllDoneIn X (resetApproval st ti why stale).s.tasks := by
+  unfold resetApproval
   dsimp only [Id.run, pure, bind]
   split
   · exact h
-  · have hm : AllDoneIn X (mootComparison st Core.NoLongerWanted).s.tasks := by rw [mootComparison_tasks]; exact h
-    split <;> simp only [Rows.tellMerger_tasks, Rows.oweRerun_tasks] <;>
-      exact hm.set (DoneIn.fields (hm.getD ti) rfl id)
+  · split <;> simp only [Rows.tellMerger_tasks, Rows.oweRerun_tasks] <;>
+      exact h.set (DoneIn.fields (h.getD ti) rfl id)
+
+theorem din_resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : AllDoneIn X st.s.tasks) :
+    AllDoneIn X (resetOn st ti o).s.tasks := by
+  unfold resetOn
+  split
+  · exact din_resetApproval h
+  · exact h
 
 set_option maxHeartbeats 1000000 in
-theorem din_approvalOnHead {st : Stepping} {ti : Nat} (h : AllDoneIn X st.s.tasks) :
-    AllDoneIn X (approvalOnHead st ti).s.tasks := by
-  unfold approvalOnHead
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | (simp only [Rows.tellMerger_tasks, emit_tasks, mootComparison_tasks]; exact h)
-    | with_reducible exact din_endApproval h
-    | with_reducible exact h
-
-set_option maxHeartbeats 1000000 in
-theorem din_forwardOn {st : Stepping} {ti : Nat} {f : ForwardAnswer} (h : AllDoneIn X st.s.tasks) :
-    AllDoneIn X (forwardOn st ti f).s.tasks := by
-  unfold forwardOn
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | (simp only [Rows.tellMerger_tasks]; exact h)
-    | with_reducible exact din_endApproval h
-    | exact din_endApproval (by dsimp only; simp only [emit_tasks]; exact h)
-    | with_reducible exact h
-
-set_option maxHeartbeats 1000000 in
+/-- A change of the task's own pull request resets the approval where `resetBy` names it (`resetOn`) and tells the
+merger (`tellMerger`, which writes no task); a linked one writes no task. -/
 theorem din_changeOn {st : Stepping} {ti : Nat} {p : PullRequestEvent} (h : AllDoneIn X st.s.tasks) :
     AllDoneIn X (changeOn st ti p).s.tasks := by
   unfold changeOn
   dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals first
-    | with_reducible exact din_approvalOnHead h
+    | (rw [Rows.tellMerger_tasks]; exact din_resetOn h)
     | with_reducible exact h
 
 /-- `y`'s tasks are each done only where a task of `X` of its id is done. -/
@@ -657,14 +645,20 @@ theorem din_reviewOn {st : Stepping} {ti : Nat} {rv : Review} (h : AllDoneIn X s
              first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
          | ((rw [tellRejection_tasks]) <;>
              first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
+         | ((rw [tellRejection_tasks, startApproval_frame]) <;>
+             first | rfl | (simp only [Rows.ite_s_tasks, ite_self]; done) | (split <;> rfl))
          | (refine (forIn_tasks ?_).trans ?_
             · intro a b; (try dsimp only [Id.run, pure, bind]); first | rfl | (split <;> rfl)
             · first | rfl | (split <;> rfl)))
     | (show AllDoneIn X _
-       refine din_endApproval (hsame _ ?_)
-       refine (forIn_tasks ?_).trans ?_
-       · intro a b; (try dsimp only [Id.run, pure, bind]); first | rfl | (split <;> rfl)
-       · first | rfl | (split <;> rfl))
+       refine din_resetOn (hsame _ ?_)
+       first
+         | with_reducible rfl
+         | (simp only [Rows.ite_s_tasks, ite_self]; done)
+         | (split <;> rfl)
+         | (refine (forIn_tasks ?_).trans ?_
+            · intro a b; (try dsimp only [Id.run, pure, bind]); first | rfl | (split <;> rfl)
+            · first | rfl | (split <;> rfl)))
 
 end
 
@@ -682,8 +676,8 @@ theorem roundAfter_doneSince {s : State} {y : Stepping} {ti : Nat} {by_ : String
     | exact hw _ h.doneSince
     | exact hw _ (settleRound_doneSince (NoNew.same h rfl rfl) hti)
 
-/-- S3: the widened `pull_request` event: the review event, the comparison's answer or the change, then the round, which
-a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3: the widened `pull_request` event: the review event or the change, then the round, which a passed task on main
+skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hN : (s.tasks.map (·.id)).Nodup) :
     DoneOut s (roundEvent s t p) := by
   have h0 : NoNew s { s, effects := [], «at» := t } := NoNew.refl hN [] t
@@ -709,14 +703,10 @@ theorem doneOut_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (h
       apply hY
       · split
         · exact KeepsDone.reviewOn hk0 hti
-        · split
-          · exact KeepsDone.forwardOn hk0
-          · exact KeepsDone.changeOn hk0
+        · exact KeepsDone.changeOn hk0
       · split
         · exact din_reviewOn (AllDoneIn.refl _)
-        · split
-          · exact din_forwardOn (AllDoneIn.refl _)
-          · exact din_changeOn (AllDoneIn.refl _)
+        · exact din_changeOn (AllDoneIn.refl _)
 
 theorem doneOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (pullRequestStep s t p) := by

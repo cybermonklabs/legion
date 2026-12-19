@@ -35,25 +35,14 @@ type ReviewDecision struct {
 	Stuck     []string
 }
 
-// Approval is the one record of the approval of a task's own pull request (INFRA-3570 R13, design
-// rows 12 and 13; LEGION's Q1-Q9; the copy's Approval). It starts where a review that decides a
-// round approves the task's own pull request: Head, Base, Review, Approver (the claim of the step's
-// agent or a person's login), Person and Entry. State is "" while it stands, ApprovalPending while
-// the comparison of a forward merge has no answer, and ApprovalEnded; At is the head it stands or
-// waits at, the approved head or the end of a carry chain (Q7), and Why why it ended. Asked is the
-// episode of the open comparison (Q4). Told is the merger's mark, `<status>@<head>` (A8).
+// Approval is the approval of a task's own pull request (INFRA-3570 spec v117, R13 and design row
+// 13, with the owner's answer to D7; the copy's Approval): yes or no, which the merger reads when it
+// merges a head. A review that approves the head of the task's pull request sets Yes; each reset
+// event (the copy's resetBy) sets Yes to false when the event happens. It stores no commit and no
+// approver: Legion reads no earlier approval to decide whether an approval counts, and no reset
+// reads who approved.
 type Approval struct {
-	Head     string
-	Base     string
-	Review   int64
-	Approver string
-	Person   bool
-	Entry    int64
-	State    string
-	At       string
-	Why      string
-	Asked    int64
-	Told     string
+	Yes bool
 }
 
 // DeferredStuck is the stuck notice of a round deferred until GitHub decides the head: the pull

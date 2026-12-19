@@ -9,8 +9,8 @@ S3's copy as it was merged onto S1 (INFRA-6532, 2026-12-18) had three paths that
 one. Each plant is `Workflow.step` except at one input, where it answers as that copy did. The answer is the copy's own
 answer on the input's not-on-main twin, with the merge written back into it: the same trick as `MergedSentBack`.
 
-- `reviewReturns` (`reviewOn` at the merge): task `a` stands at its merge, its own pull request merged to main, and the
-  approval of `h2` stands. The review App requests changes after the round. The plant returns `a` to its implementation
+- `reviewReturns` (`reviewOn` at the merge): task `a` stands at its merge, its own pull request merged to main, and its
+  approval reads yes. The review App requests changes after the round. The plant returns `a` to its implementation
   step (place 1) and counts the return. The fixed copy tells the reviewer that the failure is main's (LEGION
   2026-12-18 07:39Z, S3 rule 1: a request for changes on work already on main passes the step; 15:32Z).
 - `rerunReturns` (`report` at a rerun): task `a` stands at its merge, its own pull request merged to main, and its tester
@@ -44,8 +44,8 @@ def merged (out : State × List Effect) : State × List Effect :=
 
 /-! ## The review event at the merge -/
 
-/-- Task `a` at its merge (3), its own pull request in state `ps`, the approval of `h2` standing. -/
-def atMergeOf (ps : String) : State := pulled (atMerge (approval "h2" "" "h2")) ps
+/-- Task `a` at its merge (3), its own pull request in state `ps`, its approval reading yes. -/
+def atMergeOf (ps : String) : State := pulled (atMerge (approval true)) ps
 
 /-- The review App requests changes on `acme/app#7` at `h2`, after the round. -/
 def reviewEv : Event := reviewEvent (appReview DecisionChangesRequested 1) MergeStateClean

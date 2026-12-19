@@ -149,6 +149,10 @@ type PullRequest struct {
 	SeenAt   core.Time
 	SeenID   int64
 	Approval Approval
+	// R13 (v117): ResetWhy is why the approval last reset, which the merger and each stale step that
+	// runs again are told. MergerTold is the merger's mark, `<status>@<head>` (A8).
+	ResetWhy   string
+	MergerTold string
 }
 
 type Task struct {
@@ -440,15 +444,18 @@ const EventPullRequest EventKind = "pull_request"
 // handler's write of the record. It names no Own: the core derives whether the pull request is the
 // task's own from State.PullRequest (ownPullRequest). S3 widens it to "a pull request of task T
 // changed as the round reads it": Cause names the fact ("" for the implementing gate's own event;
-// CauseReview and CauseForward carry Review and Forward; any other word is a change of the pull
-// request the event carries, which names the notice it causes).
+// CauseReview carries Review; any other word is a change of the pull request the event carries,
+// which names the notice it causes). NewWork (INFRA-3570 spec v117, R13; the owner's answer to D7):
+// the head the event carries holds a new commit that is no merge of main (a rebase and a force-push
+// with new commits are such commits); a merge commit with main among its parents is a merge of main,
+// extra edits included, and the engine reads which from the commits' parents, with no comparison.
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
 	Tells       bool
 	Cause       string
 	Review      Review
-	Forward     ForwardAnswer
+	NewWork     bool
 }
 
 // Review is one review event of a pull request, as the engine decodes it and decides nothing of it
@@ -471,22 +478,6 @@ type Review struct {
 	Entry     int64
 	Submitted core.Time
 	Body      string
-}
-
-// ForwardAnswer is the comparison of a forward merge (INFRA-3570 R13, design row 12; the copy's
-// ForwardAnswer), asked from the approved head From to Head on Base. An ask carries no answer; an
-// answer says whether a read answered (Read), whether every commit the base lacks is a forward merge
-// (Carries), and who wrote each of those commits, an agent's claim from its trailer or a person's
-// login (Authors; LEGION's Q1 and N7).
-type ForwardAnswer struct {
-	Repo    string
-	Number  int64
-	From    string
-	Head    string
-	Base    string
-	Read    bool
-	Carries bool
-	Authors []string
 }
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
@@ -525,23 +516,11 @@ const EffectRound EffectKind = "round"
 
 const EffectReadMergeState EffectKind = "read_merge_state"
 
-// EffectReadForward has the carrier ask the comparison of a forward merge (Effect.Forward, an ask:
-// Read false): one Dispatch read, whose answer comes back as a pull_request event with CauseForward
-// (S3; LEGION's Q4). The core opens the comparison obligation beside it.
-const EffectReadForward EffectKind = "read_forward"
-
-// The causes of a widened pull_request event the round reads by name (S3): a review event, a
-// comparison's answer, and a merge-state read. Any other cause is a change of the pull request.
+// The causes of a widened pull_request event the round reads by name (S3): a review event and a
+// merge-state read. Any other cause is a change of the pull request.
 const (
 	CauseReview     = "review"
-	CauseForward    = "forward"
 	CauseMergeState = "merge_state"
-)
-
-// The states of an Approval beside the "" of one that stands (S3, A4 and A5).
-const (
-	ApprovalPending = "pending"
-	ApprovalEnded   = "ended"
 )
 
 // HeadChecksConcluded is the head checks' word for checks that concluded (S3: a confirmed conflict
@@ -583,8 +562,6 @@ type Effect struct {
 	AgentWait AgentWaitIdentity
 
 	Message Message
-	// Forward is the comparison a read_forward effect asks (S3).
-	Forward ForwardAnswer
 }
 
 // The results a move ends a run with, and the end of a run no move named.
@@ -680,15 +657,8 @@ type Refusal struct {
 // (agent_wait.go). Outcomes and withdrawals come from the shared leaf.
 const ObligationStep = "step"
 
-// ObligationComparison is the obligation of the comparison of a forward merge (S3, LEGION's Q4):
-// opened with read_forward, closed answered at an answer a read gave, mooted at a newer ask or a new
-// approval (entry superseded) and when the approval ends (no longer wanted).
-const ObligationComparison = "comparison"
-
 // OpenedKinds is every obligation kind this core opens: the step obligation of an owed task and the
 // start obligation of a busy agent's held start. The composed step holds each until the core closes
 // or withdraws it, so each needs a production event that ends it (the adapter's closing-event check,
-// corerun/workflowcore TestEveryKindTheCoreOpensHasAProductionCloser). The Lean copy also opens
-// ObligationComparison (S3); it joins this list with the Go step that opens it and its closer, in
-// the Go port of S3, so the core's own test (every kind exercised) and the adapter's keep holding.
+// corerun/workflowcore TestEveryKindTheCoreOpensHasAProductionCloser).
 var OpenedKinds = []string{ObligationStep, "start"}

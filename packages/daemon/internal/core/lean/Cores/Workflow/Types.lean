@@ -141,29 +141,20 @@ structure ReviewDecision where
   stuck : List String := []
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.Approval` (S3): the one record of the approval of a task's own pull request (INFRA-3570 R13, design rows
-12 and 13; LEGION's Q1-Q9). It starts where a review that decides a round approves the task's own pull request
-(`head`, `base`, `review`, `approver`: the claim of the step's agent or a person's login, `person`, `entry`). `state`
-is "" while it stands, `pending` while the comparison of a forward merge has no answer, and `ended`; `at` is the head
-it stands or waits at, the approved head or the end of a carry chain (Q7), and `why` why it ended. `asked` is the
-episode of the open comparison (Q4). `told` is the merger's mark, `<status>@<head>` (A8). -/
+/-- `workflow.Approval` (INFRA-3570 spec v117, R13 and design row 13; the owner's answer to D7, INFRA-3570 ask
+cb294037): the approval of a task's own pull request is yes or no, and the merger reads it when it merges a head (the
+owner's words, dispatch://SAMI-1/comment/11a4fb20-53fd-433c-856e-88cbb0fd5e16: "Just approval boolean, true false"). A
+review that approves the head of the task's pull request sets it to yes; each reset event (`resetBy`) sets it to no when
+the event happens. It stores no commit and no approver: Legion reads no earlier approval to decide whether an approval
+counts, and no reset reads who approved. -/
 structure Approval where
-  head : String
-  base : String
-  review : Int64
-  approver : String
-  person : Bool
-  entry : Int64
-  state : String
-  «at» : String
-  why : String
-  asked : Int64
-  told : String
+  yes : Bool
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.PullRequest`. The fields after `decision` are S3's: the base branch (A5(b)), the newest deciding review
 the round consumed, by GitHub's order (`seenAt`, then `seenId`; INFRA-3570 spec v109, R27: "Of two reviews that decide
-one run, the later one decides"), and the own pull request's approval (`Approval`). -/
+one run, the later one decides"), the own pull request's approval (`Approval`), and since spec v117 why the approval
+last reset and the merger's mark (R13). -/
 structure PullRequest where
   state : String
   head : String
@@ -194,6 +185,10 @@ structure PullRequest where
   seenAt : Core.Time := 0
   seenId : Int64 := 0
   approval : Approval := default
+  /-- Why the approval last reset (`resetBy`): told to the merger and to each stale step that runs again. -/
+  resetWhy : String := ""
+  /-- The merger's mark, `<status>@<head>` (A8): the merger is told once for each head and status. -/
+  mergerTold : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ChildrenWait` (`tree.go`). -/
@@ -552,33 +547,20 @@ structure Review where
   body : String
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.ForwardAnswer` (S3): the comparison of a forward merge (INFRA-3570 R13, design row 12), asked from the
-approved head `from` to `head` on `base`. An ask carries no answer; an answer says whether a read answered (`read`),
-whether every commit the base lacks is a forward merge (`carries`), and who wrote each of those commits, an agent's
-claim from its trailer or a person's login (`authors`; LEGION's Q1 and N7). -/
-structure ForwardAnswer where
-  repo : String
-  number : Int64
-  «from» : String
-  head : String
-  base : String
-  read : Bool
-  carries : Bool
-  authors : List String
-  deriving DecidableEq, Repr, Inhabited
-
 /-- `workflow.PullRequestEvent`. It carries no `Own`: the core derives whether the pull request is the task's own from
 `State.PullRequest` (`ownPullRequest`, `Held.lean`; S1). S3 widens it to "a pull request of task T changed as the round
-reads it": `cause` names the fact ("" for the implementing gate's own event, as before; `review` and `forward` carry
-`review` and `forward`; any other word is a change of the pull request the event carries, which names the notice it
-causes). -/
+reads it": `cause` names the fact ("" for the implementing gate's own event, as before; `review` carries `review`; any
+other word is a change of the pull request the event carries, which names the notice it causes). `newWork` (INFRA-3570
+spec v117, R13; the owner's answer to D7): the head the event carries holds a new commit that is no merge of main (a
+rebase and a force-push with new commits are such commits); a merge commit with main among its parents is a merge of
+main, extra edits included, and the engine reads which from the commits' parents, with no comparison. -/
 structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
   tells : Bool
   cause : String := ""
   review : Review := default
-  forward : ForwardAnswer := default
+  newWork : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Event where
@@ -668,9 +650,6 @@ def EffectAwaitAgent : EffectKind := "await_agent"
 nothing, its task running at its review and owed to no one; the composed route opens an obligation to tell the reviewer,
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
-/-- S3: the core asks the comparison of a forward merge (`forward`, an ask: `read` false), and opens its obligation
-(LEGION's Q4: R7's row-3 limit, a row of its own). -/
-def EffectReadForward : EffectKind := "read_forward"
 
 structure PullRequestKey where
   repo : String
@@ -784,7 +763,6 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
-  forward : ForwardAnswer := default
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"

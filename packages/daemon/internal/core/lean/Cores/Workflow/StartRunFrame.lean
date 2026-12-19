@@ -560,7 +560,7 @@ theorem Rf.settleRound {st : Stepping} {ti : Nat} {row : Row} {by_ : String} {at
   ok_unfold [Workflow.settleRound]
   repeat' rf_step
 
-/-! ### S3's pull request event: the review, the comparison's answer, the change, and the round after them -/
+/-! ### S3's pull request event: the review, the change, and the round after them -/
 
 /-- The round's read of GitHub's merge state (`read_merge_state`) writes no state. -/
 theorem Rf.waitOnGitHub {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitOnGitHub st ti) := by
@@ -569,22 +569,13 @@ theorem Rf.waitOnGitHub {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (wai
   · exact rf_emit h
   · exact h
 
-theorem Rf.mootComparison {st : Stepping} {by_ : Core.Withdrawal} (h : Rf X G st) :
-    Rf X G (mootComparison st by_) := by
-  ok_unfold [Workflow.mootComparison]
+theorem Rf.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} (h : Rf X G st) :
+    Rf X G (resetApproval st ti why stale) := by
+  ok_unfold [Workflow.resetApproval]
   repeat' rf_step
 
-theorem Rf.endApproval {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} (h : Rf X G st) :
-    Rf X G (endApproval st ti why stale) := by
-  ok_unfold [Workflow.endApproval]
-  repeat' rf_step
-
-theorem Rf.approvalOnHead {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (approvalOnHead st ti) := by
-  ok_unfold [Workflow.approvalOnHead]
-  repeat' rf_step
-
-theorem Rf.forwardOn {st : Stepping} {ti : Nat} {f : ForwardAnswer} (h : Rf X G st) : Rf X G (forwardOn st ti f) := by
-  ok_unfold [Workflow.forwardOn]
+theorem Rf.resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : Rf X G st) : Rf X G (resetOn st ti o) := by
+  ok_unfold [Workflow.resetOn]
   repeat' rf_step
 
 theorem Rf.startApproval {st : Stepping} {d : ReviewDecision} {rv : Review} (h : Rf X G st) :
@@ -733,8 +724,8 @@ theorem pullRequestEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEv
          | exact rf_of_fields (by with_reducible rfl) (by with_reducible rfl)
          | rf_step))
 
-/-- S3's widened pull request event: the review, the comparison's answer or the change, then the round after it, which a
-passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened pull request event: the review or the change, then the round after it, which a passed task on main
+skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) : RunsKept s (roundEvent s t p) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
   unfold roundEvent
@@ -744,13 +735,11 @@ theorem roundEvent_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :
     | with_reducible exact runsKept_same s
     | with_reducible exact pullRequestEvent_runsKept s t p
     | with_reducible exact runsKept_of (Rf.reviewOn h0)
-    | with_reducible exact runsKept_of (Rf.forwardOn h0)
     | with_reducible exact runsKept_of (Rf.changeOn h0)
     | with_reducible exact runsKept_of (Rf.roundAfter (Rf.reviewOn h0))
-    | with_reducible exact runsKept_of (Rf.roundAfter (Rf.forwardOn h0))
     | with_reducible exact runsKept_of (Rf.roundAfter (Rf.changeOn h0))
-    | exact runsKept_of (rf_ite (Rf.reviewOn h0) (rf_ite (Rf.forwardOn h0) (Rf.changeOn h0)))
-    | exact runsKept_of (Rf.roundAfter (rf_ite (Rf.reviewOn h0) (rf_ite (Rf.forwardOn h0) (Rf.changeOn h0))))
+    | exact runsKept_of (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0))
+    | exact runsKept_of (Rf.roundAfter (rf_ite (Rf.reviewOn h0) (Rf.changeOn h0)))
 
 /-- Go's `Step` at a `pull_request` event: the gate's own event, or S3's widened one. -/
 theorem pullRequestStep_runsKept (s : State) (t : Core.Time) (p : PullRequestEvent) :

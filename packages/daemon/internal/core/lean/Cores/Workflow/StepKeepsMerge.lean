@@ -26,8 +26,8 @@ rerun (`Holds`). Every function of the copy keeps it, with three call-site facts
   (Step.lean, the skip that applies LEGION's 16:27Z rule), and a settled round moves only off a review step (`free_rejected`,
   `free_approved`);
 - an entry's take of a merge already made (`takeMerge`) only happens owing no rerun (`takesMergeNow`, LEGION 16:27Z);
-- an ended approval (`endApproval`) writes the reruns only of the task the event names, which still stands where the
-  step's input stood it (`AllAt`).
+- a reset of the approval (`resetApproval`) writes the reruns only of the task the event names, which still stands
+  where the step's input stood it (`AllAt`).
 
 Every return out of the merge clears the reruns (`returnInput`, `rejoinAttester`, `clearReruns`), and a stale step's
 pass keeps the task's place (`rerunPassed`), at every phase since S3Sheet's copy change of 2026-12-18 (LEGION
@@ -563,9 +563,6 @@ theorem Stays.tellRejection {x : Stepping} {t : Task} {row : Row} {o : Nat} (h :
 
 theorem Stays.tellPullRequestAtAnotherHead {x : Stepping} {t : Task} {c : String} {pr : PullRequest}
     (h : Stays id x) : Stays id (tellPullRequestAtAnotherHead x t c pr) := Stays.tasks h rfl
-
-theorem Stays.mootComparison {x : Stepping} {by_ : Core.Withdrawal} (h : Stays id x) :
-    Stays id (mootComparison x by_) := Stays.tasks h (mootComparison_tasks x by_)
 
 theorem Stays.startApproval {x : Stepping} {d : ReviewDecision} {rv : Review} (h : Stays id x) :
     Stays id (startApproval x d rv) := Stays.tasks h (startApproval_frame x d rv)
@@ -1147,14 +1144,14 @@ theorem Stays.roundAfter {y : Stepping} {ti : Nat} {by_ : String} (h : Stays id 
   ok_unfold [Workflow.roundAfter]
   repeat' ms_step
 
-/-! ## The approval's functions: an ended approval writes the reruns of the event's task, as the input stood it -/
+/-! ## The approval's functions: a reset writes the reruns of the event's task, as the input stood it -/
 
 theorem allAt_of {l l' : List Task} (h : AllAt id l) (e : l' = l) : AllAt id l' := by rw [e]; exact h
 
-/-- An ended approval joins the stale places to the reruns of the task at `ti` (A5, R13), which stands where the step's
-input stood it, so where it has the tracked id it stands at its merge. -/
-theorem Stays.endApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (hA : AllAt id x.s.tasks) : Stays id (endApproval x ti why stale) := by
+/-- A reset of the approval joins the stale places to the reruns of the task at `ti` (A5, R13), which stands where the
+step's input stood it, so where it has the tracked id it stands at its merge. -/
+theorem Stays.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
+    (hA : AllAt id x.s.tasks) : Stays id (resetApproval x ti why stale) := by
   have h : Stays id x := AllAt.stays hA
   have hput : ∀ P : Stepping, P.s.tasks = x.s.tasks → ∀ Q : Stepping,
       Q.s.tasks = putTask P.s.tasks ti
@@ -1168,31 +1165,24 @@ theorem Stays.endApproval {x : Stepping} {ti : Nat} {why : String} {stale : List
       exact HoldsOf.atMerge (AllAt.getD (allAt_of hA hP) hi) rfl rfl rfl rfl
     · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hi), hP]
       exact h
-  have hM : (Workflow.mootComparison x Core.NoLongerWanted).s.tasks = x.s.tasks := mootComparison_tasks _ _
-  unfold Workflow.endApproval
+  unfold Workflow.resetApproval
   dsimp only [Id.run, pure, bind]
   split
   · exact h
   · refine Stays.tellMerger ?_
     split
-    · exact Stays.oweRerun (hput _ hM _ rfl)
-    · exact hput _ hM _ rfl
+    · exact Stays.oweRerun (hput _ rfl _ rfl)
+    · exact hput _ rfl _ rfl
 
-theorem Stays.approvalOnHead {x : Stepping} {ti : Nat} (hA : AllAt id x.s.tasks) : Stays id (approvalOnHead x ti) := by
-  have h : Stays id x := AllAt.stays hA
-  ok_unfold [Workflow.approvalOnHead]
-  repeat' ms_step
-  all_goals first
-    | exact hA
-    | exact allAt_of hA (mootComparison_tasks _ _)
+theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.s.tasks) :
+    Stays id (resetOn x ti o) := by
+  unfold Workflow.resetOn
+  split
+  · exact Stays.resetApproval hA
+  · exact AllAt.stays hA
 
-theorem Stays.forwardOn {x : Stepping} {ti : Nat} {f : ForwardAnswer} (hA : AllAt id x.s.tasks) :
-    Stays id (forwardOn x ti f) := by
-  have h : Stays id x := AllAt.stays hA
-  ok_unfold [Workflow.forwardOn]
-  repeat' ms_step
-  all_goals exact hA
-
+/-- A change of the task's own pull request resets the approval where `resetBy` names it (`resetOn`), from the tasks as
+the input stood them, and tells the merger (`tellMerger`, which writes no task); a linked one writes no task. -/
 theorem Stays.changeOn {x : Stepping} {ti : Nat} {p : PullRequestEvent} (hA : AllAt id x.s.tasks) :
     Stays id (changeOn x ti p) := by
   have h : Stays id x := AllAt.stays hA
@@ -1201,8 +1191,8 @@ theorem Stays.changeOn {x : Stepping} {ti : Nat} {p : PullRequestEvent} (hA : Al
   all_goals exact hA
 
 set_option maxHeartbeats 4000000 in
-/-- The review event: its return out of the merge clears the reruns (`clearReruns`, Q2), and its dismissal ends the
-approval of the task as the input stood it. -/
+/-- The review event: its return out of the merge clears the reruns (`clearReruns`, Q2), and its resets of the approval
+(`resetOn`) read the task as the input stood it. -/
 theorem Stays.reviewOn {x : Stepping} {ti : Nat} {rv : Review} (hA : AllAt id x.s.tasks) :
     Stays id (reviewOn x ti rv) := by
   have h : Stays id x := AllAt.stays hA
@@ -1411,7 +1401,8 @@ theorem free_of_standing {l : List Task} {i : Nat} {p : Phase} (hS : StaysIn id 
   · exact hm.2.2.2.2 (hst.symm.trans e)
 
 set_option maxHeartbeats 1000000 in
-/-- The implementing gate's own event moves only a task that implements, which does not stand at its merge. -/
+/-- The implementing gate's own event moves only a task that implements, which does not stand at its merge; off
+implementing it tells the merger (`tellMerger`), which writes no task. -/
 theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent} (hS : StaysIn id s.tasks) :
     StaysOut id (pullRequestEvent s t p) := by
   unfold pullRequestEvent
@@ -1426,8 +1417,8 @@ theorem stays_pullRequestEvent {s : State} {t : Core.Time} {p : PullRequestEvent
        simp_all)
 
 set_option maxHeartbeats 1000000 in
-/-- S3's widened `pull_request` event: the review event, the comparison's answer or the change, from the input's tasks
-(`AllAt`), then the round, which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
+/-- S3's widened `pull_request` event: the review event or the change, from the input's tasks (`AllAt`), then the round,
+which a passed task on main skips (`roundEvent`'s guard, LEGION 2026-12-17 22:52Z). -/
 theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (roundEvent s t p) := by
   have hS : StaysIn id s.tasks := AllAt.stays hA
@@ -1447,9 +1438,7 @@ theorem stays_roundEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hA 
       refine hE _ _ _ ?_
       split
       · exact Stays.reviewOn (x := { s, effects := [], «at» := t }) hA
-      · split
-        · exact Stays.forwardOn (x := { s, effects := [], «at» := t }) hA
-        · exact Stays.changeOn (x := { s, effects := [], «at» := t }) hA
+      · exact Stays.changeOn (x := { s, effects := [], «at» := t }) hA
 
 theorem stays_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEvent) (hA : AllAt id s.tasks) :
     StaysOut id (pullRequestStep s t p) := by
@@ -1616,8 +1605,8 @@ theorem step_keeps_merge : StepKeepsMerge step := by
 #guard_msgs in #print axioms MergeStep.free_round
 /-- info: 'Workflow.MergeStep.Stays.settleRound' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MergeStep.Stays.settleRound
-/-- info: 'Workflow.MergeStep.Stays.endApproval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms MergeStep.Stays.endApproval
+/-- info: 'Workflow.MergeStep.Stays.resetApproval' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms MergeStep.Stays.resetApproval
 /-- info: 'Workflow.MergeStep.Stays.reviewOn' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms MergeStep.Stays.reviewOn
 /-- info: 'Workflow.MergeStep.free_taken' depends on axioms: [propext, Classical.choice, Quot.sound] -/

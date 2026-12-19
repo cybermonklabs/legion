@@ -5,8 +5,9 @@ import Cores.Workflow.PullRequestOwn
 
 Today's core (`held.go:9-38` at daemon-cutover `ad8ac2d87fe4`) acts on a pull request event wherever the engine's flag
 `p.Own` says the pull request is the task's own (`if !p.Own { return s, nil }`), and compares nothing itself.
-`trustedPullRequestEvent` is that function on an event the engine flagged own: the copy's `pullRequestEvent` without the
-derived gate. `trusting` is the copy at every other event, so it differs from the copy only where it means to.
+`trustedPullRequestEvent` is that function on an event the engine flagged own: the copy's `pullRequestEvent` (its
+`gatePull`, its tell of the merger off implementing, its guard on work on main) without the derived gate. `trusting` is
+the copy at every other event, so it differs from the copy only where it means to.
 
 `control`: at `foreignNumber`, another pull request of the repository (`acme/widgets#8`) at the held completion's head,
 flagged own, the copy changes nothing and `trusting` moves task `a` on to testing. `refutes`: `trusting` does not meet
@@ -17,14 +18,19 @@ namespace Workflow.Faults.PullRequestTrustsOwn
 
 open PullRequestRules PullRequestOwn
 
-/-- Today's `pullRequestEvent` on an event the engine flagged own: no gate of its own. -/
+/-- Today's `pullRequestEvent` on an event the engine flagged own: the copy's, with no gate of its own. -/
 def trustedPullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
-  st := { st with s.pullRequest := p.pullRequest }
+  st := { st with s.pullRequest := gatePull s.pullRequest p }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing then
+  if !found then
     return (st.s, [])
+  if standing (s.tasks.getD ti default) != Implementing then
+    st := tellMerger st ti
+    return (st.s, st.effects)
   let t := s.tasks.getD ti default
+  if onMain t && stepsPassed t then
+    return (st.s, [])
   let row := rowAt s.rows t.id (rolePlace t Implementer) Implementer
   if row.commit == "" && row.record == "" then
     return (st.s, [])

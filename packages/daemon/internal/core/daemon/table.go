@@ -55,8 +55,7 @@ type Limits struct {
 	Turn core.Time
 	// Start (s) bounds the starts of the owner and of the controller together, s/2 each.
 	Start core.Time
-	// WorkStart and WorkDeliver are the work limits of core.StartBound and core.DeliverBound;
-	// WorkDeliver is also core.ComparisonBound's (R7's row-3 limit, LEGION's Q4).
+	// WorkStart and WorkDeliver are the work limits of core.StartBound and core.DeliverBound.
 	WorkStart   core.Time
 	WorkDeliver core.Time
 	// WorkReviewWait is the work limit of core.ReviewWaitBound: a review round that waits on GitHub's
@@ -84,8 +83,6 @@ func (l Limits) Work(b core.Bound) (core.Time, bool) {
 		return l.WorkDeliver, true
 	case core.ReviewWaitBound:
 		return l.WorkReviewWait, true
-	case core.ComparisonBound:
-		return l.WorkDeliver, true
 	}
 	return 0, false
 }
