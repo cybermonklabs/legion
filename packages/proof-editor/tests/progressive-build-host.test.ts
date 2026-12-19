@@ -5,6 +5,7 @@
 // The rows about the blocks themselves are `progressive-build.test.ts`'s.
 import { describe, expect, spyOn, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
+import { settled } from "@legion/test-fixtures/wait";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import type { Window as HappyWindow } from "happy-dom";
@@ -306,7 +307,10 @@ describe("a hold between two batches", () => {
         },
       });
 
-      const first = await Promise.race([holding.promise, building.then(() => "ended" as const)]);
+      const first = await settled(
+        "the build stopping at its hold after batch 2, or ending",
+        Promise.race([holding.promise, building.then(() => "ended" as const)])
+      );
       expect(first, "the build ended without ever stopping at the hold").toBe("held");
       // Held: the editor holds the blocks of the batches done, and not one block more.
       const done = batches.flatMap((batch) => batch.ids);
@@ -383,8 +387,11 @@ describe("a reader in the editor as its plugins change", () => {
           return awareness;
         }
       );
-      const view = await built.promise;
-      const first = await Promise.race([firstBatch.promise, building.then(() => "ended" as const)]);
+      const view = await settled("the build handing over its view", built.promise);
+      const first = await settled(
+        "the build's first batch landing, or the build ending",
+        Promise.race([firstBatch.promise, building.then(() => "ended" as const)])
+      );
       expect(first, "the build ended without a second batch").toBe("landed");
 
       // The reader clicks into the first batch's blocks, in that batch's task: the binding's
@@ -519,8 +526,6 @@ type Moment =
 
 /** A build a row's reader acts in, and what the row reads it by. */
 interface Reader {
-  /** Settles once the reader has acted. */
-  readonly acted: Promise<void>;
   /** The awareness the peer cursors read, for a build that has them. */
   readonly awareness: Awareness | undefined;
   /** The Yjs document's blocks as the build began, each the Yjs type it is. */
@@ -531,6 +536,8 @@ interface Reader {
   /** The first block's text on the page, where the reader clicked. */
   readonly text: Text;
   readonly view: EditorView;
+  /** Waits until the reader has acted, to the row's deadline. */
+  waitForAction(): Promise<void>;
   /** What `text` held when the reader clicked. */
   readonly words: string;
   /** The Y.Doc the build is over, which another person's change goes into. */
@@ -600,8 +607,11 @@ async function startTheHeldBuild(
     user: { color: "#0369a1", name: "alice" },
     ydoc,
   });
-  const view = await built.promise;
-  const first = await Promise.race([held.promise, building.then(() => "ended" as const)]);
+  const view = await settled("the held build handing over its view", built.promise);
+  const first = await settled(
+    "the held build stopping after its first batch, or ending",
+    Promise.race([held.promise, building.then(() => "ended" as const)])
+  );
   expect(first, "the build ended without stopping after its first batch").toBe("held");
   return { building, letGo: () => letGo.resolve(), root, view };
 }
@@ -658,7 +668,6 @@ async function theReaderActsIn(
   letGo();
   if (moment === "as the next batch lands") actNow();
   return {
-    acted: acted.promise,
     awareness,
     blocks,
     building,
@@ -666,6 +675,7 @@ async function theReaderActsIn(
     root,
     text,
     view,
+    waitForAction: () => settled(`the reader's act, ${moment}`, acted.promise),
     words,
     ydoc,
   };
@@ -973,7 +983,7 @@ describe("an act of the reader the browser has not reported, at each write of th
           editorAfterTheirs = view.state.selection.head;
         }
       );
-      await reader.acted;
+      await reader.waitForAction();
       // Their words went in ahead of the reader's caret, which moves along with them (`redraw`
       // in `src/progressive-build.ts`): End stands after them.
       const atEnd = end + THEIRS.length;
@@ -1030,7 +1040,7 @@ describe("an act of the reader the browser has not reported, at each write of th
           end = theReaderPressesEnd(text);
         }
       );
-      await reader.acted;
+      await reader.waitForAction();
 
       const handle = await reader.building;
       try {
@@ -1069,7 +1079,7 @@ describe("an act of the reader the browser has not reported, at each write of th
           readAtTheKey = view.state.doc.firstChild?.textContent === text.textContent;
         }
       );
-      await reader.acted;
+      await reader.waitForAction();
 
       const handle = await reader.building;
       try {
@@ -1094,7 +1104,7 @@ describe("an act of the reader the browser has not reported, at each write of th
         "in a task before the adoption",
         ({ text, view }) => theReaderComposes(window, view, text)
       );
-      await reader.acted;
+      await reader.waitForAction();
       // Twenty tasks, in the first of which a build that did not wait would have adopted.
       await twentyTasks();
       expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
@@ -1206,7 +1216,7 @@ describe("an act of the reader the browser has not reported, at each write of th
 
       const handle = await reader.building;
       try {
-        await reader.acted;
+        await reader.waitForAction();
         // Twenty tasks, by the first of which an install that did not wait would have gone in.
         await twentyTasks();
         expect(reader.view.composing, "the composition ended with no compositionend").toBe(true);
