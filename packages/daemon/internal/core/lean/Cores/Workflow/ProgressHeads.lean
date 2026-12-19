@@ -463,7 +463,8 @@ theorem shape_eu {u v : Task} (h : shape u = shape v) : u.endedUnmerged = v.ende
 theorem good_of {a : Bool} {U T : Task} (hU : Good a U) (hl : T.line = U.line) (hat : T.«at» = U.«at»)
     (hph : T.passedHead = U.passedHead) (hsp : stepsPassed T = true → stepsPassed U = true)
     (he : T.endedUnmerged = U.endedUnmerged := by rfl)
-    (hdn : isDone U = true → isDone T = true := by exact fun h => h) : Good a T := by
+    (hdn : isDone U = true → isDone T = true := by first | exact fun h => h | exact fun _ => by decide) :
+    Good a T := by
   intro ha hS hP hnc
   rw [hph]
   refine hU ha ((shape_congr hl).1 hS) ?_ fun hc => hnc ⟨hdn hc.1, he.trans hc.2⟩
@@ -786,7 +787,8 @@ theorem TOK.congr {a : State} {i : Nat} {U T : Task} (hU : TOK a i U) (hsh : sha
     (hw : T.wait = WaitAttestation → U.wait = WaitAttestation)
     (hu : (T.state = TaskRunning ∧ T.wait = "" ↔ U.state = TaskRunning ∧ U.wait = "") ∨ T.«at» ≠ 0)
     (hag : T.wait = WaitAgent → U.wait = WaitAgent ∨ T.«at» ≠ 0)
-    (hdn : isDone U = true → isDone T = true := by exact fun h => h) : TOK a i T :=
+    (hdn : isDone U = true → isDone T = true := by first | exact fun h => h | exact fun _ => by decide) :
+    TOK a i T :=
   ⟨hsh.trans hU.1, good_of hU.2.1 (shape_eq hsh).2.2 hat hph hsp (shape_eu hsh) hdn,
     waitOK_of rfl rfl rfl hU.2.2.1 hsh fun h => ⟨hw h, hat, hph⟩, startOK_congr hU.2.2.2 hat hu hag⟩
 
@@ -840,7 +842,8 @@ theorem EnterK.congr {a : Stepping} {U T : Task} (hU : EnterK a U) (hsh : shape 
     (hw : T.wait = WaitAttestation → U.wait = WaitAttestation)
     (hu : (T.state = TaskRunning ∧ T.wait = "" ↔ U.state = TaskRunning ∧ U.wait = "") ∨ T.«at» ≠ 0)
     (hag : T.wait = WaitAgent → U.wait = WaitAgent ∨ T.«at» ≠ 0)
-    (hdn : isDone U = true → isDone T = true := by exact fun h => h) : EnterK a T := by
+    (hdn : isDone U = true → isDone T = true := by first | exact fun h => h | exact fun _ => by decide) :
+    EnterK a T := by
   show TOK a.s (taskIndex a.s.tasks T.id).1 T
   rw [(shape_eq hsh).1]
   exact TOK.congr hU hsh hat hph hsp hw hu hag hdn
@@ -1288,21 +1291,26 @@ theorem KpE.tellRejection {a x : Stepping} {t : Task} {row : Row} {other : Nat} 
   · exact h
 
 theorem KpE.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KpE a x) (ht : TOK a.s ti t) (h0 : t.«at» ≠ 0) : KpE a (holdRetro x ti t hold n) := by
+    (h : KpE a x) (ht : TOK a.s ti t) (h0 : t.«at» ≠ 0) (hnd : isDone t = false) :
+    KpE a (holdRetro x ti t hold n) := by
   ok_unfold [Workflow.holdRetro]
   repeat' kp_step
   all_goals first
-    | (exact TOK.congr ht rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side))
-    | (split <;> (exact TOK.congr ht rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side)))
+    | (exact TOK.congr ht rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side)
+        (hdn := fun h => absurd h (by rw [hnd]; decide)))
+    | (split <;> (exact TOK.congr ht rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side)
+        (hdn := fun h => absurd h (by rw [hnd]; decide))))
 
 theorem KpE.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KpE a x) (ht : TOK a.s ti t) (h0 : t.«at» ≠ 0) : KpE a (awaitChildren x ti t mb c n) := by
+    (h : KpE a x) (ht : TOK a.s ti t) (h0 : t.«at» ≠ 0) (hnd : isDone t = false) :
+    KpE a (awaitChildren x ti t mb c n) := by
   ok_unfold [Workflow.awaitChildren]
   repeat' kp_step
-  all_goals (exact TOK.congr ht rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side))
+  all_goals (exact TOK.congr ht rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side)
+    (hdn := fun h => absurd h (by rw [hnd]; decide)))
 
 theorem KpE.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KpE a x) (ht : EnterK a t) (h0 : t.«at» ≠ 0) : KpEP a (holdsStart x t mb c n) := by
+    (h : KpE a x) (ht : EnterK a t) (h0 : t.«at» ≠ 0) (hnd : isDone t = false) : KpEP a (holdsStart x t mb c n) := by
   have hti : TOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
   show KpEP a _
   ok_unfold [Workflow.holdsStart]
@@ -1310,7 +1318,9 @@ theorem KpE.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n 
   all_goals first
     | exact hti
     | exact h0
-    | (exact TOK.congr hti rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side))
+    | exact hnd
+    | (exact TOK.congr hti rfl rfl rfl (by tok_side) (by tok_side) (by tok_side) (by tok_side)
+        (hdn := fun h => absurd h (by rw [hnd]; decide)))
 
 theorem KpE.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : KpE a x) (ht : EnterK a t) (h0 : t.«at» ≠ 0) : KpE a (waitAgent x t step start since) := by
@@ -1360,7 +1370,8 @@ theorem startOK_placed {o U T : Task} (hU : StartOK o U) (hat : T.«at» = U.«a
 
 theorem tok_verifying {a : Stepping} {t : Task} (ht : EnterK a t) (hm : (stepAt t t.«at»).1.phase = Merging) :
     TOK a.s (taskIndex a.s.tasks t.id).1 { t with state := TaskVerifying } :=
-  ⟨ht.1, fun ha hS _ hnc => ht.2.1 ha hS (Or.inr (pastRecord_merging hS hm)) (notCarried_of (fun _ => rfl) rfl hnc),
+  ⟨ht.1, fun ha hS _ hnc => ht.2.1 ha hS (Or.inr (pastRecord_merging hS hm))
+    (notCarried_of (fun _ => by decide) rfl hnc),
     waitOK_of rfl rfl rfl ht.2.2.1 rfl fun hw => ⟨hw, rfl, rfl⟩,
     startOK_placed ht.2.2.2 rfl (ne_zero_of_stepOk (stepOk_of_merging hm))⟩
 
@@ -1395,6 +1406,7 @@ theorem KpE.enterReady {a x : Stepping} {t : Task} {step : LineStep} {claim reas
 /-- `holdsStart` that holds nothing leaves the task at `t`'s index at `t`'s place, where `t` is the task there. -/
 theorem holdsStart_enter_at {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : KpE a x)
     (ht : EnterK a t) (h0 : t.«at» ≠ 0) (hti : x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default = t)
+    (hnd : isDone t = false)
     (hf : (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).1 = false) :
     ((Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2.s.tasks.getD
       (taskIndex (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2.s.tasks t.id).1
@@ -1404,7 +1416,8 @@ theorem holdsStart_enter_at {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff
       (taskIndex (Workflow.forgetRunningAgent x t.id).s.tasks t.id).1 default = t := by
     obtain ⟨ra, hra⟩ := forgetRunningAgent_eq x t.id
     rw [hra]; exact hti
-  have hP : KpE a (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2 := KpE.holdsStart hF ht h0
+  have hP : KpE a (Workflow.holdsStart (Workflow.forgetRunningAgent x t.id) t mb c n).2 :=
+    KpE.holdsStart hF ht h0 hnd
   rw [hP.index, ← hF.index]
   rw [(holdsStart_task rfl ⟨by rw [hti'], by rw [hti'], by rw [hti']⟩ hf).2.2]
   exact h0
@@ -1413,7 +1426,7 @@ theorem holdsStart_enter_at {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff
 the hold, the wait for an agent and the ready entry each keep the frame. -/
 theorem KpE.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KpE a x) (ht : EnterK a t) (h0 : t.«at» ≠ 0)
-    (hti : x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default = t) :
+    (hti : x.s.tasks.getD (taskIndex x.s.tasks t.id).1 default = t) (hnd : isDone t = false) :
     KpE a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
   repeat' kp_step
@@ -1421,8 +1434,8 @@ theorem KpE.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Hand
     | with_reducible exact ht
     | with_reducible exact h0
     | exact fun h => h
-    | with_reducible exact KpE.fresh_id (KpE.holdsStart (KpE.forgetRunningAgent h) ht h0) t.id
-    | with_reducible exact holdsStart_enter_at h ht h0 hti (Bool.eq_false_iff.mpr ‹_›)
+    | with_reducible exact KpE.fresh_id (KpE.holdsStart (KpE.forgetRunningAgent h) ht h0 hnd) t.id
+    | with_reducible exact holdsStart_enter_at h ht h0 hti hnd (Bool.eq_false_iff.mpr ‹_›)
     | with_reducible assumption
 
 theorem kp_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
@@ -2268,7 +2281,7 @@ theorem KpE.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : 
       { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
     KpE.put h rfl rfl rfl rfl (tok_returned (h.task (taskIndex p.s.tasks id).1) hne hs)
   exact KpE.markAgentWait (KpE.oweFailedFrom (KpE.enter hput (tok_returned (KpE.fresh_id h id) hne hs) hne
-    (put_index_self h.nodup (index_lt_of_lastImpl hne) rfl)))
+    (put_index_self h.nodup (index_lt_of_lastImpl hne) rfl) (by decide)))
 
 /-- One return of `returnInputs`: a revocable input has passed its steps, so has started. -/
 theorem KpE.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff} {id : String}
@@ -2286,7 +2299,7 @@ theorem KpE.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : H
         { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
       KpE.put h rfl rfl rfl rfl (tok_returned (h.task (taskIndex p.s.tasks id).1) hne hs)
     exact KpE.markAgentWait (KpE.oweFailedFrom (KpE.enter hput (tok_returned (KpE.fresh_id h id) hne hs) hne
-      (put_index_self h.nodup (index_lt_of_lastImpl hne) rfl)))
+      (put_index_self h.nodup (index_lt_of_lastImpl hne) rfl) (by decide)))
 
 /-- `firstAttesting`'s loop. -/
 def firstStep (step : LineStep) (r : Option Int64 × Int64) : Id (ForInStep (Option Int64 × Int64)) :=
@@ -2406,7 +2419,9 @@ theorem KpE.returnLacking {a x : Stepping} (h : KpE a x) : KpE a (Workflow.retur
           exact KpE.rejoinAttester hp (KpE.started_of h hp ht (started_of_passedOrWaiting h4))
         · exact hp
 
-theorem KpE.reenterReview {a x : Stepping} {ti : Nat} (h : KpE a x) : KpE a (Workflow.reenterReview x ti) := by
+/-- The stale-pass rerun of a review (`reenterReview`) of a running task: it enters the task again where it stands. -/
+theorem KpE.reenterReview {a x : Stepping} {ti : Nat} (h : KpE a x)
+    (hr : (x.s.tasks.getD ti default).state = TaskRunning) : KpE a (Workflow.reenterReview x ti) := by
   by_cases hc : taskIndex x.s.tasks (x.s.tasks.getD ti default).id = (ti, true) ∧
       (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).1.phase = Reviewing
   · rw [SettleFrame.reenterReview_of_index x ti hc.1 hc.2]
@@ -2420,7 +2435,10 @@ theorem KpE.reenterReview {a x : Stepping} {ti : Nat} (h : KpE a x) : KpE a (Wor
         (fun hw => absurd hw (show ("" : String) ≠ WaitAgent by decide))
     have hput : KpE a { x with s.tasks := putTask x.s.tasks ti { x.s.tasks.getD ti default with wait := "" } } :=
       KpE.put h rfl rfl rfl rfl hT
-    refine KpE.enter hput ?_ h0 (put_index_self h.nodup hti rfl)
+    refine KpE.enter hput ?_ h0 (put_index_self h.nodup hti rfl) ?_
+    swap
+    · show isDone (x.s.tasks.getD ti default) = false
+      unfold isDone; rw [hr]; decide
     show TOK a.s (taskIndex a.s.tasks (x.s.tasks.getD ti default).id).1 _
     rw [← h.index, Rows.taskIndex_nodup h.nodup hti]
     exact hT
@@ -2734,7 +2752,7 @@ theorem KpE.settlePass {a x : Stepping} (h : KpE a x) : KpE a (Workflow.settlePa
           KpE.moveOn hK (moveOK_settle hK hFK hT hr hw hok (guard_move (by assumption)))⟩
       | (rename_i hg
          exact ⟨SettleFrame.reenter_step hy hS hyl hyN hr hw (SettleFrame.review_of_guard hg),
-           KpE.reenterReview hK⟩)
+           KpE.reenterReview hK (by rw [hT]; exact hr)⟩)
 
 /-- The rerun of the done attesters: each it rejoins is done, so has started. -/
 theorem KpE.rerunDone {a x : Stepping} (h : KpE a x) : KpE a (Workflow.rerunDone x) := by
@@ -4127,7 +4145,9 @@ theorem KpE.atMergePull {a x : Stepping} {t : Task} {pr : PullRequest} (h : KpE 
       · exact KpE.emit h
       · exact h
   · split
-    · exact KpE.enter h ht h0 hti
+    · rename_i hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hc
+      exact KpE.enter h ht h0 hti (by unfold isDone; rw [hc.1.2]; decide)
     · exact h
 
 /-- The task an own pull request event finds at its merge stands past place 0 and is the task at its index. -/
@@ -4478,7 +4498,8 @@ theorem KpE.engineStuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
 stands at a step, so past place 0. -/
 theorem tok_verifying' {a : State} {i : Nat} {T : Task} (hT : TOK a i T)
     (hm : (stepAt T T.«at»).1.phase = Merging) : TOK a i { T with state := TaskVerifying } :=
-  ⟨hT.1, fun ha hS _ hnc => hT.2.1 ha hS (Or.inr (pastRecord_merging hS hm)) (notCarried_of (fun _ => rfl) rfl hnc),
+  ⟨hT.1, fun ha hS _ hnc => hT.2.1 ha hS (Or.inr (pastRecord_merging hS hm))
+    (notCarried_of (fun _ => by decide) rfl hnc),
     waitOK_of rfl rfl rfl hT.2.2.1 rfl fun hw => ⟨hw, rfl, rfl⟩,
     startOK_placed hT.2.2.2 rfl (ne_zero_of_stepOk (stepOk_of_merging hm))⟩
 
@@ -5351,8 +5372,9 @@ theorem heads_carry {s s' : State} (h : HeadsKept s) (hr : RowsSorted s'.rows) (
     have hk2 : k < s.tasks.length := by omega
     obtain ⟨h1, h2, h3, h4, -⟩ := hk k hk2
     rw [ha, show s'.tasks[k] = s'.tasks.getD k default by simp [List.getD_eq_getElem?_getD, hk']]
-    exact good_of (good_getD h k) (shape_eq h1).2.2 h2 h4 fun hsp => by
-      unfold stepsPassed at hsp ⊢; rw [h3] at hsp; exact hsp
+    exact good_of (good_getD h k) (shape_eq h1).2.2 h2 h4 (fun hsp => by
+      unfold stepsPassed at hsp ⊢; rw [h3] at hsp; exact hsp) (shape_eu h1)
+      (fun hd => by unfold isDone at hd ⊢; rw [h3]; exact hd)
   · obtain ⟨k, hk', rfl⟩ := List.getElem_of_mem hu
     have hk2 : k < s.tasks.length := by omega
     obtain ⟨h1, h2, -, h4, h5⟩ := hk k hk2
