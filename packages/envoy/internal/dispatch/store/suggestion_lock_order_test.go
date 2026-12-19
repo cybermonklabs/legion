@@ -148,8 +148,9 @@ func TestASuggestionWrittenBesideItsTargetsWriteTakesItsKey(t *testing.T) {
 // commits first and the move re-keys its committed row. Either way the suggestion ends on the
 // issue's new project.
 //
-// Control: the for key share put back before the two shared locks fails the first row, the move
-// finishing while the suggestion is open and the suggestion keeping PRIV.
+// Controls: the for key share put back before the two shared locks fails the first row, the move
+// finishing while the suggestion is open and the suggestion keeping PRIV; the two shared locks
+// taken out fail both rows at once, the suggestion's insert finishing while the issue's is open.
 func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.T) {
 	t.Parallel()
 	const (
@@ -226,9 +227,20 @@ func TestAMoveAfterASuggestionThatWaitedOnItsIssuesInsertTakesItsKey(t *testing.
 				}
 				return blocked
 			}
-			testwait.Until(t, "the suggestion to wait on the open insert", func() (string, bool) {
-				return "not yet waiting", blockedBy(pid, insertPID)
+			// The wait also watches the suggestion's insert, so a suggestion that takes no lock the
+			// issue's insert holds fails the row at once rather than at the binary's deadline.
+			var wroteEarly error
+			ranPast := testwait.Until(t, "the suggestion to wait on the open insert, or its insert to finish", func() (bool, bool) {
+				select {
+				case wroteEarly = <-written:
+					return true, true
+				default:
+				}
+				return false, blockedBy(pid, insertPID)
 			})
+			if ranPast {
+				t.Fatalf("the suggestion's insert finished while the issue's insert was open (%v): it took no lock the insert holds, so it read its target before the issue existed", wroteEarly)
+			}
 			if err := insert.Commit(ctx); err != nil {
 				t.Fatalf("commit the issue's insert: %v", err)
 			}
