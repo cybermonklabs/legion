@@ -3,7 +3,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -25,6 +24,7 @@ import (
 type carryCase struct {
 	change  string
 	neutral func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool)
+	mask    pmdoc.CarryMask
 }
 
 // answerCase is the answer carry (LEGION-573): the ask blocks whose asks the approver of the
@@ -37,6 +37,7 @@ type carryCase struct {
 // approval, and one nobody answered stay differences, and so does every byte outside such a block.
 var answerCase = carryCase{
 	change: "the approver's answers to its ask blocks, given after the approval",
+	mask:   pmdoc.CarryAnswer,
 	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
 		if len(input.approverAnswered) == 0 {
 			return tree, false
@@ -55,6 +56,7 @@ var answerCase = carryCase{
 // its ask block, which then agrees with no node.
 var readingCase = carryCase{
 	change: "the readings of its decisions and of its answered asks, which change no decision",
+	mask:   pmdoc.CarryReading,
 	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
 		return withoutReadings(tree, input.answered)
 	},
@@ -66,6 +68,7 @@ var readingCase = carryCase{
 // keeps in step with an answer given since.
 var attributeRemovalCase = carryCase{
 	change: "the server-owned attributes of its ask blocks, which hold no answer",
+	mask:   pmdoc.CarryAttributes,
 	neutral: func(tree *pmdoc.Node, _ carryInput, _ bool) (*pmdoc.Node, bool) {
 		return withoutAskServerAttributes(tree)
 	},
@@ -80,6 +83,7 @@ var attributeRemovalCase = carryCase{
 // anything changed beside the marks gained, still differs.
 var checkMarksCase = carryCase{
 	change: "the marks its check blocks gained, subject or program, that the approved blocks lacked",
+	mask:   pmdoc.CarryCheckMarks,
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
 		if approved {
 			return tree, false
@@ -214,6 +218,15 @@ type carryInput struct {
 	approverAnswered      map[string]bool
 	answered              map[string]bool
 	carriedTo             int
+	// facts and the version's rendering select the ordinary-edit piece-stream path.
+	facts    func() (*rereadEntry, error)
+	markdown string
+	offsets  []pmdoc.BlockOffset
+	layout   *pmdoc.Layout
+	// read answers the top-level blocks of version an agent edit never read (pmdoc.StandIn), from
+	// the state the transaction's write left, for the whole-tree verdict an existing renderer
+	// guard of the piece stream asks for (wholeCarryForGuard); nil where the caller reads none.
+	read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)
 	// kept for one release: decisions-step
 	decided map[string]bool
 	// kept for one release: decisions-step
@@ -264,95 +277,39 @@ func (input carryInput) pointerLinesTaken(approved bool) func(*pmdoc.Node) bool 
 // render (TextWithAsks): a copy of tree with every ask block's server-owned attributes
 // taken off, and whether any block held one.
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
-	return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		var stripped pmdoc.BlockValues
-		for _, name := range pmdoc.ServerAttributes(node.Type) {
-			if _, held := node.Attrs.Block[name]; held {
-				if stripped == nil {
-					stripped = maps.Clone(node.Attrs.Block)
-				}
-				delete(stripped, name)
-			}
-		}
-		if stripped == nil {
-			return node, false
-		}
-		shown := *node
-		shown.Attrs.Block = stripped
-		return &shown, true
-	})
+	return pmdoc.WithoutCarryAskAttributes(tree)
 }
 
 // withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with each
 // check block's subject or program taken off only where the block of the same id in approved,
 // A's tree, lacked that mark (approvedCheckMarks), and whether it took any off. A block holds a
-// mark where it holds the attribute, an empty program included (checkMarksOf). A block with no
-// approved check block of the same id, or whose approved block held both marks, stays as it is,
-// and each mark A held stays in the comparison. Each container on the way and each block it took
-// a mark off is a fresh node; every other node is the tree's own, which nothing here changes
-// (withBlocksOfTypeChanged).
+// mark where it holds the attribute, an empty program included (pmdoc.CheckMarksOf). A block with
+// no approved check block of the same id, or whose approved block held both marks, stays as it
+// is, and each mark A held stays in the comparison. Each container on the way and each block it
+// took a mark off is a fresh node; every other node is the tree's own, which nothing here changes
+// (pmdoc.WithoutCarryCheckMarks).
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
-	blocks := approvedCheckMarks(approved)
-	if len(blocks) == 0 {
-		return version, false
-	}
-	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
-		earlier, exists := blocks[node.ID()]
-		if !exists {
-			return node, false
-		}
-		now := checkMarksOf(node)
-		gainedSubject := !earlier.subject && now.subject
-		gainedProgram := !earlier.program && now.program
-		if !gainedSubject && !gainedProgram {
-			return node, false
-		}
-		shown := *node
-		shown.Attrs.Block = maps.Clone(node.Attrs.Block)
-		view := pmdoc.CheckOf(&shown)
-		if gainedSubject {
-			view.ClearSubject()
-		}
-		if gainedProgram {
-			view.ClearProgram()
-		}
-		return &shown, true
-	})
+	return pmdoc.WithoutCarryCheckMarks(version, approvedCheckMarks(approved))
 }
 
-// checkMarks records whether a check block holds each mark, subject and program (checkMarksOf).
-type checkMarks struct {
-	subject bool
-	program bool
-}
-
-// checkMarksOf reads which marks node, a check block, holds: a mark is held where the block holds
-// the attribute, whatever its value, an empty program included. A mark the node holds as null is
-// none, as the renderer writes no null mark (pmdoc's nullReadsAbsent). This is how the daemon's
-// sameCheckBlock reads a mark, so Dispatch and Legion read a check that gains a mark the same way.
-func checkMarksOf(node *pmdoc.Node) checkMarks {
-	view := pmdoc.CheckOf(node)
-	_, subject := view.Subject()
-	_, program := view.Program()
-	return checkMarks{subject: subject, program: program}
-}
-
-// approvedCheckMarks reads which marks each check block of tree holds (checkMarksOf), by id, so
-// withoutGainedCheckMarks takes off only marks that block lacked. It leaves out a block that holds
-// both marks, which can gain neither. It returns nil where no check block of tree lacks a mark,
-// and withoutGainedCheckMarks returns version as it is.
-func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
-	var blocks map[string]checkMarks
+// approvedCheckMarks reads which marks each check block of tree holds (pmdoc.CheckMarksOf), by
+// id, so withoutGainedCheckMarks takes off only marks that block lacked. It leaves out a block
+// that holds both marks, which can gain neither. It returns nil where no check block of tree
+// lacks a mark, and withoutGainedCheckMarks returns version as it is. The carry's records of an
+// approved version keep what it answers (rereadEntry.checkMarks), for the piece stream's
+// comparison (pmdoc.CarryOptions.ApprovedMarks).
+func approvedCheckMarks(tree *pmdoc.Node) map[string]pmdoc.CheckMarks {
+	var blocks map[string]pmdoc.CheckMarks
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
-		marks := checkMarksOf(node)
-		if marks.subject && marks.program {
+		marks := pmdoc.CheckMarksOf(node)
+		if marks == pmdoc.CheckSubjectMark|pmdoc.CheckProgramMark {
 			return true
 		}
 		if blocks == nil {
-			blocks = map[string]checkMarks{}
+			blocks = map[string]pmdoc.CheckMarks{}
 		}
 		blocks[node.ID()] = marks
 		return true
@@ -361,22 +318,15 @@ func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
 }
 
 // holdsCheckMark reports whether tree holds a check block that holds a mark, an empty program
-// included (checkBlockMarked), as every mark checkMarksCase takes out of N must be one its check
-// block holds.
+// included (pmdoc.CheckMarksOf), as every mark checkMarksCase takes out of N must be one its
+// check block holds.
 func holdsCheckMark(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "check" && checkBlockMarked(node)
+		held = node.Type == "check" && pmdoc.CheckMarksOf(node) != 0
 		return !held
 	})
 	return held
-}
-
-// checkBlockMarked reports whether node, a check block, holds either mark, subject or program, as
-// checkMarksOf reads a mark.
-func checkBlockMarked(node *pmdoc.Node) bool {
-	marks := checkMarksOf(node)
-	return marks.subject || marks.program
 }
 
 // withoutReadings is readingCase's neutral: a copy of tree with the readings left out that each
@@ -385,35 +335,7 @@ func checkBlockMarked(node *pmdoc.Node) bool {
 // withoutAskServerAttributes, each container on the way and each block it left a reading out of is
 // a fresh node, and every other node is the tree's own, which nothing here changes.
 func withoutReadings(tree *pmdoc.Node, answered map[string]bool) (*pmdoc.Node, bool) {
-	if tree.Type == "text" || len(tree.Children) == 0 {
-		return tree, false
-	}
-	children, took := tree.Children, false
-	if tree.Type == decisionType || pmdoc.TypeWaitsOnPerson(tree.Type) && answered[tree.ID()] {
-		if content, admitted := pmdoc.TypedContent(tree); len(admitted) > 0 {
-			children, took = slices.Clip(content), true
-		}
-	}
-	var below []*pmdoc.Node
-	for index, child := range children {
-		next, tookBelow := withoutReadings(child, answered)
-		if !tookBelow {
-			continue
-		}
-		if below == nil {
-			below = slices.Clone(children)
-		}
-		below[index] = next
-	}
-	if below != nil {
-		children, took = below, true
-	}
-	if !took {
-		return tree, false
-	}
-	copied := *tree
-	copied.Children = children
-	return &copied, true
+	return pmdoc.WithoutCarryReadings(tree, answered)
 }
 
 // withoutBlocks is a copy of tree without each block drop names, wherever it stands, and whether
@@ -445,37 +367,7 @@ func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.
 // which nothing here changes. Where fill holds, a container the drop empties holds one empty
 // paragraph (withoutBlocksFilled); otherwise it is left with no children (withoutBlocks).
 func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc.Node, bool) {
-	if tree.Type == "text" || len(tree.Children) == 0 {
-		return tree, false
-	}
-	var children []*pmdoc.Node
-	took := false
-	for index, child := range tree.Children {
-		if drop(child) {
-			if children == nil {
-				children = slices.Clone(tree.Children[:index])
-			}
-			took = true
-			continue
-		}
-		next, tookBelow := cutBlocks(child, drop, fill)
-		if tookBelow && children == nil {
-			children = slices.Clone(tree.Children[:index])
-		}
-		if children != nil {
-			children = append(children, next)
-		}
-		took = took || tookBelow
-	}
-	if !took {
-		return tree, false
-	}
-	if fill && len(children) == 0 {
-		children = append(children, &pmdoc.Node{Type: "paragraph"})
-	}
-	copied := *tree
-	copied.Children = children
-	return &copied, true
+	return pmdoc.CutCarryBlocks(tree, drop, fill)
 }
 
 // carryVerdict is the rule over the two versions, every ask block of N agreeing with its node
@@ -497,7 +389,10 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 // that took out of both trees only what stands the same in each - readings A holds and N holds
 // unchanged - changed nothing, and is not named. Its error is a refusal of this renderer.
 func carryVerdict(input carryInput) (string, bool, error) {
-	return carryVerdictOver(input, carryCases[:])
+	if input.steps.restore || input.steps.conversion || input.layout == nil {
+		return carryVerdictOver(input, carryCases[:])
+	}
+	return carryVerdictFromBlocks(input, carryCases[:])
 }
 
 // carryVerdictOver is carryVerdict over cases alone, in their order: carryCases for the carry, and
@@ -583,24 +478,34 @@ var turnCases = []carryCase{attributeRemovalCase}
 // no ask attribute. Its reads run where it is called, and its lines go to the logger of the service
 // whose ledger ctx holds (Ledger.logger), as the move that calls it holds no service
 // (MoveApprovalAsk).
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, tree *pmdoc.Node) (bool, error) {
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, rendered renderedTree, read func(tops map[int]struct{}) (map[int]*pmdoc.Node, error)) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
-	if tree == nil {
-		parsed, err := pmdoc.ParseRendering(markdown)
+	if rendered.tree == nil {
+		parsed, err := pmdoc.ParseRendering(rendered.markdown)
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
-		tree = parsed
+		rendered.tree = parsed
 	}
-	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
+	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, rendered, read)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
 		return false, err
 	}
-	approved, approvedText, otherRenderer, readable, err := approvedVersion(ctx, logger, tx, artifactID, earlier)
+	input, readable, err := approvedCarryVersion(ctx, logger, tx, artifactID, earlier)
 	if err != nil || !readable {
 		return false, err
 	}
-	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	input.version, input.read = rendered.tree, read
+	input.markdown, input.offsets, input.layout = rendered.markdown, rendered.offsets, rendered.layout
+	var alone bool
+	if input.layout != nil {
+		_, alone, err = carryVerdictFromBlocks(input, turnCases)
+	} else {
+		input.approved, err = pmdoc.ParseRendering(input.approvedText)
+		if err == nil {
+			_, alone, err = carryVerdictOver(input, turnCases)
+		}
+	}
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}

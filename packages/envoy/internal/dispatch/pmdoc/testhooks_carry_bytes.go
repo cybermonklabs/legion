@@ -4,9 +4,13 @@ import "unsafe"
 
 // AddedBytesForTest is the block count of l and the bytes its measured carry records hold, under
 // "carry inputs" (the carry units, their nodes, variants, escapes and structural records) and "ask
-// wording digests" (the wording records of the asks they hold), each byte counted once.
+// wording digests" (the wording records of the asks they hold), each byte counted once. A nil
+// layout holds none.
 func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	parts := map[string]int{}
+	if l == nil {
+		return 0, parts
+	}
 	units, _ := l.carryUnits()
 	seen := map[*Node]bool{}
 	parts["carry inputs"] = sliceBytesForTest(units)

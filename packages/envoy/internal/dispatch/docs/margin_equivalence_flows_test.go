@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,10 @@ type flowRun struct {
 	ledger       *Ledger
 	observed     *flowObservation
 	marginWrites int
+	// clients are the authors witnessed as each operation records its own updates, before a
+	// later operation can rebuild the stored state and rotate write.clientID.
+	clients  []crdt.ClientID
+	appended int
 }
 
 // operation runs one document call of the flow, recording its result, the rows its anchor
@@ -110,6 +115,22 @@ func (r *flowRun) operation(name string, call func() (any, error)) error {
 	operation := observedOperation{Name: name, from: r.eventBoundary()}
 	refreshed := r.side.refreshes.Load()
 	result, err := call()
+	if write := joinedLiveWrite(r.ctx, r.ids.artifact); err == nil && write != nil && len(write.updates) > r.appended {
+		client := write.clientID
+		for _, update := range write.updates[r.appended:] {
+			ids, decodeErr := crdt.ContentIDsFromUpdateV1(update)
+			if decodeErr != nil {
+				r.t.Fatalf("%s: decode its own update: %v", name, decodeErr)
+			}
+			if authors := ids.Inserts.Clients(); len(authors) > 0 && (len(authors) != 1 || authors[0] != client) {
+				r.t.Fatalf("%s: update authors %v, want its observed writer %d", name, authors, client)
+			}
+		}
+		if !slices.Contains(r.clients, client) {
+			r.clients = append(r.clients, client)
+		}
+		r.appended = len(write.updates)
+	}
 	operation.Result = encodeObserved(result)
 	operation.Refreshed = int(r.side.refreshes.Load() - refreshed)
 	operation.to = r.eventBoundary()

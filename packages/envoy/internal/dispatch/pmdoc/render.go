@@ -228,6 +228,7 @@ func renderBlockAlone(doc *Node, spanCells int) (*renderer, error) {
 // ErrPanic either way.
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (*renderer, error) {
 	observeWholeRender()
+	countWholeRender()
 	return renderTree(doc, spanCells, validate, recordLayout)
 }
 

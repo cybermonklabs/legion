@@ -608,3 +608,12 @@ func goroutineID() uint64 {
 	}
 	return id
 }
+
+// TransactionReaderFlagsForTest lists the top-level indexes whose live text the transaction
+// reader refuses, as the layout recorded them.
+func (l *Layout) TransactionReaderFlagsForTest() []int {
+	if l == nil {
+		return nil
+	}
+	return append([]int(nil), l.readerRefused...)
+}

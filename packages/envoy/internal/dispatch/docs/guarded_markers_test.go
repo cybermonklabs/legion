@@ -36,7 +36,7 @@ func makeGuardedHistory(t *testing.T, invalid bool) guardedHistory {
 	t.Helper()
 	base := newDocumentCopy(crdt.WithClientID(70))
 	testcleanup.Add(t, base.Destroy)
-	base.Transact(typeParagraph(base, "Earlier."))
+	base.Transact(typeParagraph("Earlier."))
 	p := copyPageDocument(t, crdt.EncodeStateAsUpdateV1(base, nil), 71)
 	fragment := p.GetXmlFragment(fragmentName)
 	requirement := crdt.NewYXmlElement("requirement")
@@ -1076,7 +1076,7 @@ func TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix(t *testing.T) {
 	t.Parallel()
 	db, p, room, f := storeGuardedHistory(t, true, false)
 	writer := copyPageDocument(t, f.base, 73)
-	writer.Transact(typeParagraph(writer, "valid other client"))
+	writer.Transact(typeParagraph("valid other client"))
 	other := crdt.EncodeStateAsUpdateV1(writer, nil)
 	mixed, err := mergeUpdates([][]byte{f.update, f.later, other})
 	if err != nil {

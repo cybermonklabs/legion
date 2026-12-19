@@ -98,11 +98,11 @@ func TestARoomWhosePeersUpdatesReachItsPersistenceOutOfOrderSettlesBoth(t *testi
 	}
 
 	holding.Store(true)
-	if _, err := alpha.Send(typeParagraph(alpha.Doc, "alpha")); err != nil {
+	if _, err := alpha.Send(typeParagraph("alpha")); err != nil {
 		t.Fatalf("send the first peer's keystroke: %v", err)
 	}
 	testwait.Receive(t, "the room to apply the first peer's update", held)
-	if _, err := beta.Send(typeParagraph(beta.Doc, "beta")); err != nil {
+	if _, err := beta.Send(typeParagraph("beta")); err != nil {
 		t.Fatalf("send the second peer's keystroke: %v", err)
 	}
 	waitFor(t, 10*time.Second, "the second peer's update to be stored", func() bool {
@@ -391,9 +391,9 @@ func TestAPeerUpdateThatChangesTheRoomAndParksKeepsBothAcrossARestart(t *testing
 }
 
 // typeParagraph is one keystroke's transaction that types text into a new first paragraph.
-func typeParagraph(document *crdt.Doc, text string) func(*crdt.Transaction) {
-	fragment := document.GetXmlFragment(fragmentName)
+func typeParagraph(text string) func(*crdt.Transaction) {
 	return func(txn *crdt.Transaction) {
+		fragment := txn.GetXmlFragment(fragmentName)
 		paragraph := crdt.NewYXmlElement("paragraph")
 		fragment.InsertElement(txn, 0, paragraph)
 		run := crdt.NewYXmlText()

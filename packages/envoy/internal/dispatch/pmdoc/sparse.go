@@ -81,6 +81,21 @@ func (n *Node) forgetLiveIndex() {
 	n.live = 0
 }
 
+// RebaseSparseDocument makes doc's stand-ins name their positions in the document
+// an edit wrote, rather than in its input. Call it only after the batch has
+// finished every read against that input, including trees sharing the stand-ins.
+// It changes no content and reads no block.
+func RebaseSparseDocument(doc *Node) {
+	if doc == nil {
+		return
+	}
+	for index, block := range doc.Children {
+		if block != nil && block.live != 0 {
+			block.live = int32(index) + 1
+		}
+	}
+}
+
 // Fill gives an unfilled stand-in the block it stands for, in place: n becomes that block, keeping
 // the live index it stands for, so every tree that shares n's pointer holds the block from then
 // on. block is the caller's no longer - nothing copies it - and nothing writes to it here.

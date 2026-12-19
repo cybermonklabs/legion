@@ -248,7 +248,7 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 		t.Run(mode, func(t *testing.T) {
 			s, room, a, b, f, logs := openGuardedPageRoom(t, true)
 			validWriter := copyPageDocument(t, f.base, 826)
-			valid := docspeer.Transact(validWriter, typeParagraph(validWriter, "independent valid part"))
+			valid := docspeer.Transact(validWriter, typeParagraph("independent valid part"))
 			mixed, e := mergeUpdates([][]byte{valid, f.update})
 			if e != nil {
 				t.Fatal(e)

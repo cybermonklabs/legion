@@ -201,7 +201,7 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // space, pmdoc.ParseBlockPointerValue). The rules read it through CheckAttributesOf and
 // CheckAttributesOfBlock, the write refusals and settlement's repair among them, and the results
 // routes serve it. It reads an absent mark and an empty one alike, so the carry of an approval
-// reads whether a block holds each mark by the attribute's presence instead (checkMarksOf).
+// reads whether a block holds each mark by the attribute's presence instead (pmdoc.CheckMarksOf).
 // It also splits `branches` with strings.Fields, keeping the entries as written. The results
 // comparison parses their scope once; attribute and approval readers need no parsed branch map.
 func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {

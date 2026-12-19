@@ -1005,7 +1005,7 @@ func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 			p := NewPgVersioned(db)
 			seed := newDocumentCopy()
 			testcleanup.Add(t, seed.Destroy)
-			seed.Transact(typeParagraph(seed, "Earlier."))
+			seed.Transact(typeParagraph("Earlier."))
 			appendUpdates(t, p, artifact, crdt.EncodeStateAsUpdateV1(seed, nil))
 			before := storedRows(t, db, artifact)
 			if e := corruption.Corrupt(context.Background(), db, artifact); e != nil {

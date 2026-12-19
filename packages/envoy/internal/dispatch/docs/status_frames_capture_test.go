@@ -189,7 +189,7 @@ var statusFrameShapes = []statusFrameShape{
 			// that edit's, and packages/proof-editor/tests/refusal-trace.test.ts plays both edits to
 			// the pending sync, which keeps the earlier one. The room takes the earlier edit first:
 			// the list continues its client's clock, and without that edit it would park unjudged.
-			socket.sendSync(ygsync.EncodeUpdate(docspeer.Transact(socket.doc, typeParagraph(socket.doc, "An edit before the refused one."))))
+			socket.sendSync(ygsync.EncodeUpdate(docspeer.Transact(socket.doc, typeParagraph("An edit before the refused one."))))
 			socket.readUntil("the room's SyncStatus for the first edit", func() bool { return len(socket.statuses) == 2 })
 			list := pageChild("requirement", "bullet_list")(t, socket.doc)
 			socket.refusing(list)
@@ -233,7 +233,7 @@ var statusFrameShapes = []statusFrameShape{
 			socket.answerToken()
 			socket.sendSync(ygsync.EncodeSyncStep1(socket.doc))
 			socket.readUntil("the room's SyncStep1 and its document", func() bool { return socket.heldStep1 != nil && socket.step2s == 1 })
-			docspeer.Transact(socket.doc, typeParagraph(socket.doc, "An edit the SyncStep2 holds beside the list."))
+			docspeer.Transact(socket.doc, typeParagraph("An edit the SyncStep2 holds beside the list."))
 			list := pageChild("requirement", "bullet_list")(t, socket.doc)
 			socket.refusing(list)
 			socket.answerHeldStep1()

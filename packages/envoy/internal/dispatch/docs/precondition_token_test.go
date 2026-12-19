@@ -9,7 +9,7 @@ import (
 
 // A conditional edit encodes its tree once: checkEditPrecondition hands its batch the document
 // token it computed, and the batch takes it as the token of the tree it starts from. Between the
-// two the edit stamps the block ids the write carries (stampAskBlockIDs, pmdoc.EnsureBlockIDs),
+// two the edit stamps the block ids the write carries (stampSparseAskBlockIDs, pmdoc.EnsureBlockIDs),
 // so the reuse is exact only because the token leaves block identity out. These tests hold both
 // halves of that: the stamp changes no token, and the check answers the token the batch would
 // have encoded for itself.

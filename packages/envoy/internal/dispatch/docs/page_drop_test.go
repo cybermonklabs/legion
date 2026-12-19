@@ -56,11 +56,11 @@ func TestAKeystrokeSentBeforeThePageDropsItsSocketIsStoredThoughTheRoomWritesToI
 	bob := connectWithScope(t, server.URL, artifactID, "bob", "read-write", "before\n")
 
 	holding.Store(true)
-	if _, err := alice.Send(typeParagraph(alice.Doc, "typed first")); err != nil {
+	if _, err := alice.Send(typeParagraph("typed first")); err != nil {
 		t.Fatalf("send alice's first keystroke: %v", err)
 	}
 	testwait.Receive(t, "the room's read loop on alice's connection to commit her first keystroke", held)
-	if _, err := alice.Send(typeParagraph(alice.Doc, "typed before the page closed")); err != nil {
+	if _, err := alice.Send(typeParagraph("typed before the page closed")); err != nil {
 		t.Fatalf("send alice's second keystroke: %v", err)
 	}
 	deadline, _ := testwait.GiveUpAt(t)
@@ -73,7 +73,7 @@ func TestAKeystrokeSentBeforeThePageDropsItsSocketIsStoredThoughTheRoomWritesToI
 			return strings.TrimSpace(line), true
 		}
 		typed++
-		if _, err := bob.Send(typeParagraph(bob.Doc, fmt.Sprintf("typed by bob %d", typed))); err != nil {
+		if _, err := bob.Send(typeParagraph(fmt.Sprintf("typed by bob %d", typed))); err != nil {
 			t.Fatalf("send bob's keystroke %d: %v", typed, err)
 		}
 		return fmt.Sprintf("no such line after bob typed %d paragraphs", typed), false

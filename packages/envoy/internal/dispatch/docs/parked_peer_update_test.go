@@ -44,8 +44,8 @@ func TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks(t *testing.T)
 	if err := crdt.ApplyUpdateV1(writer, crdt.EncodeStateAsUpdateV1(alpha.Doc, nil), nil); err != nil {
 		t.Fatalf("copy the peer's document: %v", err)
 	}
-	first := docspeer.Transact(writer, typeParagraph(writer, "first"))
-	second := docspeer.Transact(writer, typeParagraph(writer, "second"))
+	first := docspeer.Transact(writer, typeParagraph("first"))
+	second := docspeer.Transact(writer, typeParagraph("second"))
 
 	if err := alpha.Write(ygsync.EncodeUpdate(second)); err != nil {
 		t.Fatalf("send the second keystroke: %v", err)

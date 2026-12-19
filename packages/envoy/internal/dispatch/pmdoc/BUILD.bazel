@@ -137,6 +137,7 @@ go_library(
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
+        "testhooks_carry_bytes.go",
         "testhooks_edit_cost.go",
         "testhooks_verbatim_writers.go",
         "token.go",
@@ -147,6 +148,7 @@ go_library(
         "version_source.go",
         "walk.go",
         "whole_addresses.go",
+        "whole_render.go",
         "work.go",
     ],
     embedsrcs = [
@@ -194,7 +196,6 @@ go_test(
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
-        "carry_bytes_test.go",
         "carry_records_test.go",
         "code_held_lines_test.go",
         "core_attrs_inventory_test.go",

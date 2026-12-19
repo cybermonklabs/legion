@@ -1491,15 +1491,14 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 // room's cursor a moment later, both inside the document's advisory lock
 // (PgVersioned.appendUpdate). A write that reads the cursor and the head without that lock lands
 // between the two and reads a healthy room as one another process left behind, so it forks from
-// the stored document rather than from the room (forkLive). The store of a room still writing
+// the stored document rather than from the room (readFork). The store of a room still writing
 // holds less than that room - what its persistence worker has not appended yet - and takes what
 // it does hold in the order the room's update observers fired, not the order the room applied
 // them (consumeUpdateClass), so a write that forks it can read a state the document never held:
 // an update whose deletes landed without the inserts they replaced leaves a tree with no block in
-// it at all, which every write starting from it refuses (ErrDocOutsideSchema). That is the
-// intermittent failure of TestTheUpdateObserverNeverRendersAWriteHalfWay. Here the room holds a
-// second browser edit the store has not taken, so a fork of the store is one the write can see is
-// not the whole document.
+// it at all, which every write starting from it refuses (ErrDocOutsideSchema).
+// The fixture holds a second browser edit outside the store so the test can distinguish
+// an incomplete stored read from the room's complete state.
 func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -1557,10 +1556,11 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 			}
 			write := joinedLiveWrite(ctx, artifactID)
 			cold = write.cold
-			tree, err := treeOf(write.fork)
+			valid, err := service.readWriteState(ctx, write)
 			if err != nil {
 				return err
 			}
+			tree := valid.Node()
 			forked, err = documentMarkdown(tree)
 			return err
 		})

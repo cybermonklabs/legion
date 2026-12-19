@@ -97,7 +97,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	versioning := contentChanged && !st.latest.holds(ctx, tx, room, markdown)
 	// A retired document (RetireDocument) takes no new version: no list holds it and no reader
 	// looks for text in it. Whether it is retired is the read beside the owner's lock this
 	// settlement took (lockArtifactOwner, artifactOwner.Retired), the lock the retirement takes

@@ -282,18 +282,18 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 		t.Fatalf("capture: %v", err)
 	}
 	if got := readForkReads(service).minus(base); got != (forkReads{renderingReused: 1}) {
-		t.Fatalf("the capture made %+v, want one rendering reused: it read the fork again, so nothing here is tested", got)
+		t.Fatalf("the capture made %+v, want one rendering reused: it read the write's state again, so nothing here is tested", got)
 	}
-	fresh, err := treeOf(write.fork)
+	valid, err := service.readWriteState(joinedCtx, write)
 	if err != nil {
-		t.Fatalf("read the fork: %v", err)
+		t.Fatalf("read the write's state: %v", err)
 	}
-	freshMarkdown, err := renderTree(fresh)
+	freshMarkdown, err := renderTree(valid.Node())
 	if err != nil {
-		t.Fatalf("render the fork: %v", err)
+		t.Fatalf("render the write's state: %v", err)
 	}
 	if freshMarkdown != captured.markdown {
-		t.Errorf("the capture reused a rendering of %d bytes while the fork it was taken from now renders %d:\n%s\nwant:\n%s",
+		t.Errorf("the capture reused a rendering of %d bytes while the write's state it was taken from now renders %d:\n%s\nwant:\n%s",
 			len(captured.markdown), len(freshMarkdown), captured.markdown, freshMarkdown)
 	}
 	if !strings.Contains(captured.markdown, "DOOMED") || !strings.Contains(captured.markdown, "EDITED one") {

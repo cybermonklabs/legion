@@ -26,7 +26,7 @@ func TestWriteCorpusReadsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DISPATCH_TOKEN_CORPUS: %v", err)
 	}
-	markQuote := forkReads{read: 2}
+	markQuote := forkReads{read: 1}
 	reused := forkReads{renderingReused: 1}
 	want := map[string]forkReads{
 		"comment/MarkQuote":          markQuote,

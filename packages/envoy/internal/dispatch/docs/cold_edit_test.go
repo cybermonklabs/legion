@@ -51,16 +51,16 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 					t.Error("the write loaded the document's room before it committed")
 				}
 				write, ledger = joinedLiveWrite(ctx, artifactID), ledgerFrom(ctx)
-				if write == nil || write.fork == nil || !write.cold {
-					t.Errorf("the write's fork is not the stored document's: %+v", write)
+				if write == nil || write.private == nil || !write.cold {
+					t.Errorf("the write's document is not the stored document's: %+v", write)
 				}
 				return nil
 			})
 			if err != nil {
 				t.Fatalf("apply the edit: %v", err)
 			}
-			if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
-				t.Error("the committed write kept its fork, its rendering, its updates or the renderings beside them")
+			if write.tree != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
+				t.Error("the committed write kept its rendering, its updates or the renderings beside them")
 			}
 			if service.roomHeld(artifactID) {
 				t.Fatal("the published write loaded a room of the document")
