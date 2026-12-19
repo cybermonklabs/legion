@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -683,6 +685,82 @@ func TestAStalledSharedReadEndsAtItsBoundForEveryLaunchOnIt(t *testing.T) {
 	}
 	if reads := len(github.contentsReads()); reads != 1 {
 		t.Fatalf("GitHub was asked for tester.md %d times, want once", reads)
+	}
+}
+
+// The bound on a read of a role file is on each of its requests, never on the whole read: a
+// controller's walk of its repository's skills whose requests are each answered well within the
+// bound, but whose total is past it, gives the controller every skill.
+func TestAControllerWalkOfManyHealthyRequestsIsNeverCutByTheBound(t *testing.T) {
+	t.Parallel()
+	const skills = 6
+	var blobs atomic.Int64
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/git/ref/heads/main"):
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+mainHead+`","type":"commit"}}`)
+		case strings.Contains(r.URL.Path, "/contents/"):
+			_, _ = io.WriteString(w, "# Controller rules\n")
+		case strings.HasSuffix(r.URL.Path, "/git/trees/"+mainHead):
+			_, _ = io.WriteString(w, `{"tree":[{"path":".omp","mode":"040000","type":"tree","sha":"omp"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/git/trees/omp"):
+			_, _ = io.WriteString(w, `{"tree":[{"path":"skills","mode":"040000","type":"tree","sha":"skills"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/git/trees/skills"):
+			var entries []string
+			for n := range skills {
+				entries = append(entries, `{"path":"skill-`+strconv.Itoa(n)+`/SKILL.md","mode":"100644","type":"blob","sha":"blob-`+strconv.Itoa(n)+`"}`)
+			}
+			_, _ = io.WriteString(w, `{"tree":[`+strings.Join(entries, ",")+`]}`)
+		case strings.Contains(r.URL.Path, "/git/blobs/"):
+			blobs.Add(1)
+			select {
+			case <-time.After(55 * time.Millisecond):
+				_, _ = io.WriteString(w, "# A skill\n")
+			case <-r.Context().Done():
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}})
+	files := newTestRoleFiles(&roleFileGitHub{url: url}, nil, &bytes.Buffer{})
+	files.readBound = 240 * time.Millisecond
+	file, err := files.readFile(context.Background(), widgetsRepo, "main", claim.RoleController)
+	if err != nil || len(file.skills) != skills {
+		t.Fatalf("a controller walk of %d skills, each answered in 55 ms against a bound of 240 ms, gave %d skills after %d blob reads, %v; want every skill: the bound is on each request, not on the whole walk",
+			skills, len(file.skills), blobs.Load(), err)
+	}
+}
+
+// The controller's answer is guarded as the copy of its repository's controller file is: a read of
+// the controller's file at an older commit, which GitHub answers after a read at the commit the
+// default branch moved to, leaves both the copy and the controller's answer at the newer commit, so
+// a controller is never given skills older than the file its repository's copy holds.
+func TestAnOlderControllerReadNeverReplacesTheControllersNewerAnswer(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/contents/.legion/roles/controller.md"
+	github := newRoleFileGitHub(t, map[string]string{path + "@" + trunkHead: "# Before\n", path + "@" + movedHead: "# After\n"})
+	files := newTestRoleFiles(github, func(context.Context, string) (string, error) { return "acme/widgets", nil }, &bytes.Buffer{})
+	release := github.holdFileAt(path, trunkHead)
+	t.Cleanup(release)
+
+	older := make(chan error, 1)
+	go func() {
+		_, err := files.controllerRepository(context.Background())
+		older <- err
+	}()
+	testwait.Eventually(t, "the older controller read to ask GitHub for controller.md", func() bool { return len(github.contentsReads()) >= 1 })
+	github.moveBranch("trunk", movedHead)
+	if newer, err := files.controllerRepository(context.Background()); err != nil || newer.Role != "# After\n" {
+		t.Fatalf("the controller read after trunk moved gave %q, %v; want the file at the new commit", newer.Role, err)
+	}
+	release()
+	if err := testwait.Receive(t, "the older controller read", older); err != nil {
+		t.Fatalf("the older controller read failed: %v", err)
+	}
+	copied, answer := files.keptFile(roleFileKey(widgetsRepo, claim.RoleController)), files.keptFile(controllerRoleKey)
+	if copied.commit != movedHead || answer.commit != movedHead {
+		t.Fatalf("after an older controller read ended, the repository's copy is at %s and the controller's answer at %s, want both at %s",
+			copied.commit, answer.commit, movedHead)
 	}
 }
 
