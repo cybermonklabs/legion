@@ -45,6 +45,7 @@ import {
   githubDefaultBranchWorkflowSubject,
   IDEMPOTENCY_KEY_COMMITTED,
   isAgentStreamTurnFrame,
+  LISTENER_CALL_RETRY_DELAY_MS,
   legacyDispatchIssueSubject,
   parseAgentStreamInterruptAnswer,
   type SessionAnswer,
@@ -141,6 +142,7 @@ import {
   hostBuiltins,
   listenCountingDials,
   NATS_DEFAULT_PORT,
+  onPassClock,
   onTestClock,
   type PiFixture,
   sessionContext,
@@ -12878,74 +12880,112 @@ describe("envoy OMP extension", () => {
   // role, never claims it once the listener reaps the hold, and the role sits unheld — for a
   // controller pane, its work goes undispatched while the pane meant to hold it runs on.
   test("holds of one role abandoned under two sessions are each waited out, neither read as a newer holder", async () => {
-    // The waits are real: the role move is abandoned on a real timer, read as the move starts,
-    // and the deadline is long enough for a hand-back to fail twice — the client retries a
-    // failure once, 125–250 ms later — so only the move this case wedges is ever abandoned.
-    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: 600 }, async () => {
-      const role = "legion-controller";
-      const topic = `notifications.role.${role}`;
-      const {
-        fixture,
-        live,
-        context,
-        holders,
-        roleTool,
-        failHandBacks,
-        handBacksStillFailing,
-        gateHandBack,
-        tick,
-      } = await gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw");
-      const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+    // Each pass and role move is abandoned at its deadline, a timer of this process armed as it
+    // starts, and the client retries a failed hand-back once, 125–250 ms later, on a timer too.
+    // The case needs the first /new's pass abandoned and the second's finished, its hand-back
+    // failed twice. On the real clock a host slow enough abandons the second pass as well, before
+    // its move, and the resume then hands ses_tw_n's hold back and claims the role. So the case
+    // runs on the test's clock (`onPassClock`), which moves only as the case moves it: past the
+    // first pass's deadline, and through the second's retry, a span short of its deadline.
+    const passDeadlineMs = 600;
+    await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, () =>
+      onPassClock(async (clock) => {
+        const role = "legion-controller";
+        const topic = `notifications.role.${role}`;
+        const {
+          fixture,
+          live,
+          context,
+          holders,
+          roleTool,
+          failHandBacks,
+          handBacksStillFailing,
+          gateHandBack,
+          tick,
+        } = await clock.waitOn(
+          "the fixture's start",
+          gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw")
+        );
+        const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-      // A /new gives up ses_tw's hold; its pass hands it back, and is abandoned at its deadline
-      // while the listener still holds that call.
-      const handingBack = gateHandBack(topic, "ses_tw");
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      const switched = fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_n", { fresh: true })
-      );
-      await handingBack.reached;
-      await settled("the /new's pass, abandoned at its deadline", Promise.resolve(switched));
+        // A /new gives up ses_tw's hold; its pass hands it back, and is abandoned at its deadline
+        // while the listener still holds that call.
+        const handingBack = gateHandBack(topic, "ses_tw");
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switched = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_n", { fresh: true })
+        );
+        await clock.run("the /new's hand-back of ses_tw at the listener", handingBack.reached);
+        await clock.stepping(
+          "the /new's pass, abandoned at its deadline",
+          Promise.resolve(switched),
+          passDeadlineMs * 2
+        );
 
-      // The model claims the role in ses_tw_n, which the listener names from then on.
-      expect((await roleTool.execute("", { role })).isError).not.toBe(true);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        // The model claims the role in ses_tw_n, which the listener names from then on.
+        expect((await roleTool.execute("", { role })).isError).not.toBe(true);
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      // A /new gives up ses_tw_n's hold too, and the listener fails its hand-back: that hold is
-      // abandoned to the listener's reaping, under ses_tw_n.
-      failHandBacks(2);
-      await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
-      await fixture.handlers.get("session_switch")?.(
-        { reason: "new" },
-        live("ses_tw_m", { fresh: true })
-      );
-      expect(holders.get(role)).toBe("ses_tw_n");
+        // A /new gives up ses_tw_n's hold too, and the listener fails its hand-back: that hold is
+        // abandoned to the listener's reaping, under ses_tw_n. The clock stands still until the
+        // first attempt has failed, then steps through the retry; a pass still running at the
+        // span's end fails here, before its deadline would abandon it.
+        failHandBacks(2);
+        await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
+        const switching = fixture.handlers.get("session_switch")?.(
+          { reason: "new" },
+          live("ses_tw_m", { fresh: true })
+        );
+        await clock.hold(
+          "the listener's failure of the hand-back of ses_tw_n",
+          () => handBacksStillFailing() === 1
+        );
+        await clock.stepping(
+          "the second /new's pass",
+          Promise.resolve(switching),
+          LISTENER_CALL_RETRY_DELAY_MS * 2
+        );
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      // The first hand-back fails at last: ses_tw's hold is abandoned too, after ses_tw_n's.
-      failHandBacks(2);
-      handingBack.release();
-      await switched;
-      await until(
-        "the listener to fail the client's retry of that hand-back too",
-        () => handBacksStillFailing() === 0
-      );
-      for (let step = 0; step < 10; step += 1) await drain();
+        // The first hand-back fails at last: ses_tw's hold is abandoned too, after ses_tw_n's.
+        failHandBacks(2);
+        handingBack.release();
+        await switched;
+        // The client arms its retry only once it has read the failure's body, which can be a step
+        // or more after the listener answered, so the clock steps until the retry has failed too,
+        // for at most twice the longest retry delay.
+        for (
+          let moved = 0;
+          handBacksStillFailing() > 0 && moved < LISTENER_CALL_RETRY_DELAY_MS * 2;
+          moved += 10
+        ) {
+          await clock.steps(10);
+        }
+        await clock.hold(
+          "the listener to fail the client's retry of that hand-back too",
+          () => handBacksStillFailing() === 0
+        );
+        for (let step = 0; step < 10; step += 1) await drain();
 
-      // A resume opens a session whose records name the role. Its soft claim is refused with
-      // ses_tw_n as the holder: this process's own abandoned hold, so the claim waits on it.
-      await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
-      const resumed = live("ses_tw_c", { fresh: true });
-      fixture.pi.appendEntry("envoy-role-claim", { role });
-      await fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed);
-      expect(holders.get(role)).toBe("ses_tw_n");
+        // A resume opens a session whose records name the role. Its soft claim is refused with
+        // ses_tw_n as the holder: this process's own abandoned hold, so the claim waits on it.
+        await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
+        const resumed = live("ses_tw_c", { fresh: true });
+        fixture.pi.appendEntry("envoy-role-claim", { role });
+        await clock.run(
+          "the resume's pass",
+          fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed)
+        );
+        expect(holders.get(role)).toBe("ses_tw_n");
 
-      // The listener reaps that hold; the next tick claims the role.
-      holders.delete(role);
-      tick();
-      for (let step = 0; step < 10; step += 1) await drain();
-      expect(holders.get(role)).toBe("ses_tw_c");
-    });
+        // The listener reaps that hold; the next tick claims the role.
+        holders.delete(role);
+        tick();
+        for (let step = 0; step < 10; step += 1) await drain();
+        expect(holders.get(role)).toBe("ses_tw_c");
+      })
+    );
   });
 
   // A refusal a soft claim records (`refusedRoles`) outlives every later pass for that session:
