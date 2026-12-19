@@ -11,6 +11,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/accountsession",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/redact",
     ],
@@ -24,7 +25,7 @@ go_test(
     ],
     embed = [":brokertokens"],
     deps = [
-        "//packages/envoy/internal/cipherclient/accountsessiontest",
+        "//packages/envoy/internal/accountsession/accountsessiontest",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",

@@ -239,7 +239,7 @@ export function poolIdentity(options: PoolIdentityOptions): TokenSource {
   };
 
   /** IAM Credentials' half: the federated access token spent on one `generateIdToken` for the
-   *  managed identity, with `includeEmail` set (Go's `generateIDToken`). */
+   *  managed identity, with `includeEmail` set (Go's `GenerateIDToken`). */
   const generateIdToken = async (federated: string, signal: AbortSignal | undefined) => {
     let token: string;
     try {

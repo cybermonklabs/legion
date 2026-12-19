@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/accountsession"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 )
 
@@ -94,7 +95,7 @@ type Config struct {
 // Client holds Dispatch's session at the broker and the grants released on it.
 type Client struct {
 	broker  cipheraddr.Address
-	session *cipherclient.AccountSession
+	session *accountsession.AccountSession
 	proxy   *url.URL
 	caPEM   []byte
 	roots   *x509.CertPool
@@ -126,7 +127,7 @@ func New(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
-	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
+	session, err := accountsession.NewAccountSession(accountsession.AccountSessionConfig{
 		Broker: broker, Account: Account, Session: SessionName, Reason: requestReason,
 		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: cfg.HTTP, Log: cfg.Log,
 	})
@@ -194,7 +195,7 @@ func (c *Client) Grant(ctx context.Context, profile string) (Grant, error) {
 // grantOf is profile's release as a Grant: the airlock proxy of Dispatch's own settings with the
 // release's password, and the authority of Dispatch's own certificate file. It answers again until
 // grantReuse has passed or the grant ends, whichever comes first.
-func (c *Client) grantOf(profile string, release cipherclient.AirlockRelease) Grant {
+func (c *Client) grantOf(profile string, release accountsession.AirlockRelease) Grant {
 	proxy := *c.proxy
 	proxy.User = url.UserPassword(cipheraddr.AirlockProxyUser, release.ProxyPassword)
 	grant := Grant{

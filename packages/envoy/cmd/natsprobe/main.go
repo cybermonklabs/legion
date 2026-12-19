@@ -25,6 +25,9 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -36,7 +39,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cipheraddr"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/natsconn"
@@ -208,7 +210,7 @@ func credential(c clock.Clock, getenv func(string) string, tokenFile, googleAudi
 	if err != nil {
 		return nil, "", err
 	}
-	key, err := proof.NewKey()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, "", err
 	}

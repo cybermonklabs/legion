@@ -1,5 +1,5 @@
 // Package accountsessiontest stands in for what an account session at the broker
-// (cipherclient.AccountSession) reaches: the metadata server and IAM Credentials that mint the
+// (accountsession.AccountSession) reaches: the metadata server and IAM Credentials that mint the
 // account's identity token, the broker's exchange, enrollment, renewal, request, cancel and release
 // routes, the airlock proxy, and GitHub's repository read. Each stand checks what the real one
 // checks of the calls the session makes, and keeps what it was asked, so a test reads which

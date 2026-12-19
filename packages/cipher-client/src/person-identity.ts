@@ -28,7 +28,7 @@ import { SignInEndedError } from "./token-errors";
 import { SUBJECT_TOKEN_TYPE_PERSON } from "./wire";
 
 /** Bounds each call to the issuer, as the Go client's `HTTPClient` bounds each of its calls
- *  (`callTimeout`, `packages/envoy/internal/cipherclient/environment.go`). In seconds, as
+ *  (`CallTimeout`, `packages/envoy/internal/cipherclient/environment.go`). In seconds, as
  *  `openid-client` takes it. */
 const ISSUER_TIMEOUT_SECONDS = 30;
 

@@ -132,7 +132,7 @@ func (p *PoolIdentity) Token(ctx context.Context) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	token, err := generateIDToken(ctx, p.HTTP, p.IAMCredentialsURL, p.ServiceAccount, ServiceAccountWords(p.ServiceAccount, PoolAccountVar), p.TokenAudience, federated)
+	token, err := GenerateIDToken(ctx, p.HTTP, p.IAMCredentialsURL, p.ServiceAccount, ServiceAccountWords(p.ServiceAccount, PoolAccountVar), p.TokenAudience, federated)
 	if err != nil {
 		return "", "", err
 	}
@@ -169,13 +169,14 @@ func (p *PoolIdentity) federate(ctx context.Context, subject, subjectType string
 	return answer.AccessToken, nil
 }
 
-// generateIDToken is IAM Credentials' half of a mint: an access token that may act as
+// GenerateIDToken is IAM Credentials' half of a mint: an access token that may act as
 // serviceAccount (bearer) spent on one generateIdToken for audience, with includeEmail set, at
 // iamURL, or Google's own service where it is empty. Every error names the account as named
 // says. A workload identity pool and an X.509 certificate's external_account credential spend
-// their federated token here, and any other external_account credential the account's access
-// token it mints (ExternalAccountIdentity).
-func generateIDToken(ctx context.Context, client *http.Client, iamURL, serviceAccount, named, audience, bearer string) (string, error) {
+// their federated token here, any other external_account credential the account's access token it
+// mints (ExternalAccountIdentity), and an account session (internal/accountsession) this machine's
+// own access token.
+func GenerateIDToken(ctx context.Context, client *http.Client, iamURL, serviceAccount, named, audience, bearer string) (string, error) {
 	origin := iamURL
 	if origin == "" {
 		origin = DefaultIAMCredentialsURL

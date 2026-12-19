@@ -179,8 +179,8 @@ var routeCallers = []callerRow{
 		why:   "reader of the NATS writer hold's answers; nothing in production imports it",
 	},
 	{
-		files: []string{"packages/envoy/internal/cipherclient/accountsession.go"},
-		why:   "not a client of these routes: it enrols a session (kind session) under a launcher proof with no token in the body, renews it under the renewal proof, and asks for and releases its grants under the session's proof; its token exchange goes through brokerclient.go",
+		files: []string{"packages/envoy/internal/accountsession/accountsession.go"},
+		why:   "not a client of these routes: it enrols a session (kind session) under a launcher proof with no token in the body, renews it under the renewal proof, and asks for and releases its grants under the session's proof; its token exchange goes through cipherclient's brokerclient.go",
 	},
 	{
 		files: []string{"packages/envoy/cmd/cipher/login.go"},

@@ -4,8 +4,8 @@ load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 go_library(
     name = "cipherclient",
     srcs = [
-        "accountsession.go",
         "brokerclient.go",
+        "brokerurl.go",
         "connproof.go",
         "detect.go",
         "device.go",
@@ -26,8 +26,6 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/proof",
-        "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ctxlock",
         "//packages/envoy/internal/dpopproof",
@@ -48,7 +46,6 @@ go_library(
 go_test(
     name = "cipherclient_test",
     srcs = [
-        "accountsession_test.go",
         "airlock_placeholder_test.go",
         "connproof_test.go",
         "detect_test.go",
@@ -96,7 +93,6 @@ go_test(
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
-        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/cipherclient/repeatprobe",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
