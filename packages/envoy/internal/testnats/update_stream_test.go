@@ -183,6 +183,87 @@ func TestAnUpdateThatNeverLandsFailsAtTheTestsDeadlineNamingTheStreamAndTheSetti
 	}
 }
 
+// An unanswered read must stop at the caller's give-up, so the shared wait can fail naming the
+// stream and its last read. The guard releases a stuck read: a read detached from the caller's
+// context must fail this row rather than hang the suite.
+func TestAnUnansweredReadFailsAtGiveUpNamingTheStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		answerFirst bool
+		want        string
+	}{
+		{name: "before update", want: "before its update is sent"},
+		{name: "after update", answerFirst: true, want: "no read of the stream was answered"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				const stream = "NEVER_ANSWERED"
+				recorder := givingUpAt(t, time.Now().Add(4*time.Second))
+				giveUp, _ := testwait.GiveUpAt(recorder)
+				read := &neverAnsweredStream{release: make(chan struct{}), answerFirst: tc.answerFirst}
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					UpdateStream(recorder, read, natsgo.StreamConfig{Name: stream, MaxAge: time.Hour})
+				}()
+				select {
+				case <-done:
+					close(read.release)
+				case <-time.After(time.Until(giveUp) + time.Second):
+					close(read.release)
+					<-done
+					t.Fatalf("the unanswered read of stream %s was still running a second after its give-up", stream)
+				}
+				if read.reads == 0 || read.stream != stream {
+					t.Fatalf("reads of stream %s: count %d, last name %q", stream, read.reads, read.stream)
+				}
+				if recorder.failedAt.Before(giveUp) || recorder.failedAt.After(giveUp.Add(10*time.Millisecond)) {
+					t.Fatalf("the unanswered read of stream %s failed %s", stream, againstGiveUp(recorder.failedAt, giveUp))
+				}
+				for _, want := range []string{"stream " + stream, tc.want, "context deadline exceeded"} {
+					if !strings.Contains(recorder.message, want) {
+						t.Fatalf("the unanswered read failed with %q, want it to name %q", recorder.message, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+// neverAnsweredStream leaves every read unanswered, except an optional initial read of the old
+// configuration. Its update never answers, so only a later read could show that it landed.
+type neverAnsweredStream struct {
+	natsgo.JetStreamContext
+	release     chan struct{}
+	stream      string
+	reads       int
+	answerFirst bool
+}
+
+func (s *neverAnsweredStream) UpdateStream(*natsgo.StreamConfig, ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	return nil, natsgo.ErrTimeout
+}
+
+func (s *neverAnsweredStream) StreamInfo(stream string, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
+	s.stream = stream
+	s.reads++
+	if s.answerFirst && s.reads == 1 {
+		return &natsgo.StreamInfo{Config: natsgo.StreamConfig{Name: stream}}, nil
+	}
+	for _, opt := range opts {
+		if ctx, ok := opt.(natsgo.ContextOpt); ok {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-s.release:
+				return nil, natsgo.ErrTimeout
+			}
+		}
+	}
+	panic("a stream read without a context")
+}
+
 // refusalWait is how long TestUpdateStreamReturnsTheAnswerAndFailsOnARefusal waits for its refusal:
 // the server refuses an update of a stream that does not exist at once, before any read-back.
 const refusalWait = 5 * time.Second
