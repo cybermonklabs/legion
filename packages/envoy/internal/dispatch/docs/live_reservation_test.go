@@ -89,7 +89,11 @@ func queueRoomHolders(t *testing.T, database *store.Store, room string) (*storet
 				return
 			}
 			granted <- nil
-			time.Sleep(reservedRoomHolderSpan)
+			select {
+			case <-time.After(reservedRoomHolderSpan):
+			case <-t.Context().Done():
+				return
+			}
 			// This runs on a goroutine of the group, where a failure of the test must not be
 			// raised: a wait that gives up is reported and the holder rolls back.
 			if index == len(holders)-1 {
@@ -383,14 +387,10 @@ func TestASecondLiveWriteWaitsForTheSlotOutsideAnyTransaction(t *testing.T) {
 		held, open := database.Pool.Stat().AcquiredConns(), openTransactions(t, database)
 		return fmt.Sprintf("%d connections acquired (want %d), %d transactions open", held, acquired+1, open), held == acquired+1 && open == 0
 	})
-	time.Sleep(200 * time.Millisecond)
+	testwait.Quiet(t, "the second write's answer while the first holds the slot", second, 200*time.Millisecond,
+		"the second write's wait for the slot is read twice, this far apart, to show it holds no transaction across it; an answer is the one sign it stopped waiting, and nothing reports a wait that goes on")
 	if open := openTransactions(t, database); open != 0 {
 		t.Errorf("%d transactions are open while the second write waits for the writer slot, want none", open)
-	}
-	select {
-	case err := <-second:
-		t.Fatalf("the second write answered %v while the first held the slot", err)
-	default:
 	}
 
 	if _, err := service.ReleaseLiveWritePause(artifactID, PauseAfterCommit); err != nil {

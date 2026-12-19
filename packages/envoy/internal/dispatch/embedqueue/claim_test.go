@@ -1759,7 +1759,7 @@ func TestARowAHiddenTransactionWritesIsEmbeddedPastAMovedPendingHead(t *testing.
 	if err := writer.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * pendingHeadSlack)
+	testwait.Span(t, 2*pendingHeadSlack, "the later rows must be written more than pendingHeadSlack after the hidden transaction began, which only the clock measures")
 	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'comment/later-' || n || '#b1', 'A later text ' || n, 'later-' || n from generate_series(1, 3) n`)
 	moveHead(t, Deps{Store: queueLogin(t, database), Embedder: &fakeEmbedder{}})
@@ -1800,7 +1800,7 @@ func TestABatchReadMovesTheHeadNoFurtherThanTheWritersTheReadBeforeItFound(t *te
 	if err := writer.QueryRow(ctx, `select now()`).Scan(&started); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * pendingHeadSlack)
+	testwait.Span(t, 2*pendingHeadSlack, "the later rows must be written more than pendingHeadSlack after the hidden transaction began, which only the clock measures")
 	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'comment_block', 'comment/later-' || n || '#b1', 'A later text ' || n, 'later-' || n from generate_series(1, 3) n`)
 	if _, err := claimBound(ctx, deps, embed.BedrockMaxBatchTexts); err != nil {

@@ -351,15 +351,12 @@ func TestAPruneWaitsForTheRegistryLockOutsideItsTransaction(t *testing.T) {
 		<-done
 	}()
 	pruned, samples := storetest.HoldPastTries(t, database, 0, heldRegistry, func() bool {
-		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-			if !rowExists(t, database, stale.ID) {
-				return true
-			}
-		}
-		return false
+		return testwait.InHelper("TestAPruneWaitsForTheRegistryLockOutsideItsTransaction", "the prune loop to delete the stale row", func() bool {
+			return !rowExists(t, database, stale.ID)
+		}) == nil
 	})
 	samples.RequireOutside(t, heldRegistryStatement)
 	if !pruned {
-		t.Fatal("the prune loop did not delete the stale row within 30 s of the holder's end")
+		t.Fatal("the prune loop did not delete the stale row once the holder ended")
 	}
 }

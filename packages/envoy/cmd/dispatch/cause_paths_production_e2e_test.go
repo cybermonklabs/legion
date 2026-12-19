@@ -66,6 +66,9 @@ const cppHold = 7 * time.Second
 // case starts.
 const cppSettle = time.Second
 
+// cppSettleWhy is the reason each wait for a case's settle gives testwait.Span.
+const cppSettleWhy = "the observer reads by wall-clock window, and the next case starts only once this case's window has closed, which no state of the run reports"
+
 // The timing of the edits that end near 5 s, from their xact_start: the table each waits on is let
 // go at cppStraddleEnd, between the observer's first read (4.5 s) and its look before 5 s (4.95 s),
 // so the transaction ends on the server inside that interval; its client reads the ReadyForQuery
@@ -279,7 +282,7 @@ func (rig *cppRig) holdOn(t *testing.T, table string, send func() (httpAnswer, e
 	if during != nil {
 		during(held)
 	}
-	time.Sleep(time.Until(release(held)))
+	testwait.Span(t, time.Until(release(held)), "the table is held until the case's release time, the stimulus the observer's window reads; nothing of the server shows the hold has lasted it")
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatalf("let %s go: %v", table, err)
 	}
@@ -302,6 +305,8 @@ type cppRelay struct {
 	// pauses is, by port, the span in which what the server sends waits for the span's end.
 	pauses map[int][2]time.Time
 	ports  map[int]bool
+	// done closes when the test ends, which ends every hold and pause.
+	done <-chan struct{}
 }
 
 // startCppRelay listens on a loopback port of its own and relays each connection to databaseURL's
@@ -323,14 +328,14 @@ func startCppRelay(t *testing.T, databaseURL string) *cppRelay {
 	if err != nil {
 		t.Fatalf("listen for the relay: %v", err)
 	}
-	relay := &cppRelay{holds: map[int]time.Time{}, pauses: map[int][2]time.Time{}, ports: map[int]bool{}}
+	done := make(chan struct{})
+	relay := &cppRelay{holds: map[int]time.Time{}, pauses: map[int][2]time.Time{}, ports: map[int]bool{}, done: done}
 	through := *target
 	through.Host = listener.Addr().String()
 	query := through.Query()
 	query.Set("sslmode", "disable")
 	through.RawQuery = query.Encode()
 	relay.url = through.String()
-	done := make(chan struct{})
 	var conns sync.WaitGroup
 	t.Cleanup(func() {
 		close(done)
@@ -415,6 +420,17 @@ func (r *cppRelay) pausedUntil(port int, now time.Time) time.Time {
 	return time.Time{}
 }
 
+// waitUntil holds the relay's goroutine until until, and answers false where the test ended
+// first.
+func (r *cppRelay) waitUntil(until time.Time) bool {
+	select {
+	case <-time.After(time.Until(until)):
+		return true
+	case <-r.done:
+		return false
+	}
+}
+
 // forward copies the server's messages to the client, reading each message's type and length
 // (every message the server sends after a startup without TLS is typed), and at a ReadyForQuery
 // with status I that a hold is armed for, writes what came before it and waits for the hold's end
@@ -426,8 +442,8 @@ func (r *cppRelay) forward(to, from net.Conn, port int) {
 	var kind byte
 	for {
 		n, err := from.Read(buffer)
-		if until := r.pausedUntil(port, time.Now()); !until.IsZero() {
-			time.Sleep(time.Until(until))
+		if until := r.pausedUntil(port, time.Now()); !until.IsZero() && !r.waitUntil(until) {
+			return
 		}
 		data, written, start := buffer[:n], 0, -1
 		for i := 0; i < n; {
@@ -455,7 +471,9 @@ func (r *cppRelay) forward(to, from net.Conn, port int) {
 						return
 					}
 					written = hold
-					time.Sleep(time.Until(until))
+					if !r.waitUntil(until) {
+						return
+					}
 				}
 			}
 			take := min(remaining, n-i)
@@ -487,7 +505,7 @@ func (rig *cppRig) fixtureCase(t *testing.T, run txobsRun) (txobsRun, time.Time,
 		t.Fatalf("the %s fixture did not complete its controlled work:\n%s", run.way.name, strings.Join(faults, "\n"))
 	}
 	to := run.answered.Add(cppSettle)
-	time.Sleep(time.Until(to.Add(cppSettle)))
+	testwait.Span(t, time.Until(to.Add(cppSettle)), cppSettleWhy)
 	return run, run.sent, to
 }
 
@@ -677,7 +695,7 @@ func TestCausePathsProductionControls(t *testing.T) {
 		t.Fatalf("the 4.9 s fixture did not complete its controlled work:\n%s", strings.Join(faults, "\n"))
 	}
 	shortTo := shortRun.answered.Add(cppSettle)
-	time.Sleep(time.Until(shortTo.Add(cppSettle)))
+	testwait.Span(t, time.Until(shortTo.Add(cppSettle)), cppSettleWhy)
 
 	// A 6 s fixture: a path neither R1 nor a moved wait reaches.
 	censusRun, censusFrom, censusTo := rig.fixtureCase(t, txobsAsk(txobsWays[0], 6*time.Second, false, 0))
@@ -687,11 +705,11 @@ func TestCausePathsProductionControls(t *testing.T) {
 		return retitle(rig.a, issues["held-retitle"], "Retitled behind a held table")
 	}, nil, heldFor)
 	movedTo := moved.answered.Add(cppSettle)
-	time.Sleep(time.Until(movedTo.Add(cppSettle)))
+	testwait.Span(t, time.Until(movedTo.Add(cppSettle)), cppSettleWhy)
 
 	// An edit held open: the version insert, an R1 path.
 	r1 := rig.holdOn(t, "artifact_versions", func() (httpAnswer, error) { return edit(rig.a, issues["held-edit"], "before", "after") }, nil, heldFor)
-	time.Sleep(time.Until(r1.answered.Add(2 * cppSettle)))
+	testwait.Span(t, time.Until(r1.answered.Add(2*cppSettle)), cppSettleWhy)
 	for what, held := range map[string]cppHeld{"title change": moved, "edit": r1} {
 		if held.err != nil || held.answer.status != http.StatusOK {
 			t.Fatalf("the held %s answered %s (%v), want 200 once the table was let go", what, held.answer, held.err)
@@ -713,7 +731,7 @@ func TestCausePathsProductionControls(t *testing.T) {
 		t.Fatalf("the edit ending at %s answered %s (%v), want 200", cppStraddleEnd, straddle.answer, straddle.err)
 	}
 	straddleFrom, straddleTo := straddle.sent, straddle.answered.Add(cppSettle)
-	time.Sleep(time.Until(straddleTo.Add(cppSettle)))
+	testwait.Span(t, time.Until(straddleTo.Add(cppSettle)), cppSettleWhy)
 	// The same edit with what the server sends the observer's connection held back across its look
 	// before 5 s: that look answers past 5 s and finds the transaction gone, so by the client's
 	// clock its end interval straddles 5 s on an R1 path, and the look finds its backend idle.
@@ -729,7 +747,7 @@ func TestCausePathsProductionControls(t *testing.T) {
 		t.Fatalf("the edit ending at %s beside the held observer answered %s (%v), want 200", cppStraddleEnd, heldObserver.answer, heldObserver.err)
 	}
 	heldFrom, heldTo := heldObserver.sent, heldObserver.answered.Add(cppSettle)
-	time.Sleep(time.Until(heldTo.Add(cppSettle)))
+	testwait.Span(t, time.Until(heldTo.Add(cppSettle)), cppSettleWhy)
 
 	// A second process, which served beside A: a window both cover.
 	rig.b = rig.start(t, rig.a.databaseURL, cppSourceB)

@@ -175,7 +175,7 @@ func (w repairWindow) run(t *testing.T, database *store.Store, current *dispatch
 		return 0, false
 	})
 	t.Logf("this tree's settlement (backend %d) queued behind the issue's owner %s after the edit", settlement, time.Since(edited))
-	time.Sleep(6 * time.Second)
+	testwait.Span(t, 6*time.Second, "the previous build's repair holds the issue's owner 6 s, past a transaction's bound, the stimulus the settlement's transactions are measured against; nothing of the settlement shows the hold has lasted it")
 	if _, err := repair.Exec(ctx, `rollback`); err != nil {
 		t.Fatal(err)
 	}
@@ -356,7 +356,7 @@ func TestAnEarlierBuildsWriteRunsThisTreesVectorTrigger(t *testing.T) {
 		return database.Pool.QueryRow(ctx, `select exists (select 1 from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = $1 and seen_at is not null)`,
 			issue).Scan(&observed) == nil && observed
 	})
-	time.Sleep(5 * time.Second)
+	testwait.Span(t, 5*time.Second, "the previous build's maintenance passes keep running for this long and must copy nothing for an owner whose project has no partition; no state reports a copy that is not made")
 	if err := database.Pool.QueryRow(ctx, `select (select count(*) from meaning_vectors where kind = 'issue' and id = $1),
 		(select count(*) from meaning_vectors_owner_repairs where kind = 'issue' and owner_id = $1 and awaiting_partition = $2)`,
 		issue, project).Scan(&copies, &awaiting); err != nil {

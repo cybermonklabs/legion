@@ -4,14 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -958,26 +952,14 @@ func TestAFactsAndAFilingsWriteTakeNoChangeLogLock(t *testing.T) {
 	}
 }
 
-// deliverySource parses the production files in this package so inventory tests see new files too.
-func deliverySource(t *testing.T) map[string]*ast.File {
-	t.Helper()
-	paths, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	fset := token.NewFileSet()
-	sources := map[string]*ast.File{}
-	for _, path := range paths {
-		if strings.HasSuffix(path, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(fset, path, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		sources[path] = file
-	}
-	return sources
+// changeKinds is every kind of change the package declares (changes.go), each named by its
+// constant: the kinds the check constraints of delivery_changes and delivery_changes_pending must
+// admit beside the reserved ones, which TestEveryChangeKindIsAdmittedByTheChangeLog holds it to. The code-rule analyzer
+// changekinds (internal/lint/changekinds) holds the list to the package's ChangeKind constants in
+// every vet run.
+var changeKinds = []string{
+	ChangeKindPullRequest, ChangeKindRun, ChangeKindRunJob, ChangeKindSessionGroup, ChangeKindSettings,
+	ChangeKindIssueFacts, ChangeKindIssueFilings,
 }
 
 // TestEveryChangeKindIsAdmittedByTheChangeLog: the log's kind check and the outbox's admit every
@@ -988,35 +970,7 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	// No writer in this slice records these reserved kinds.
 	reserved := []string{"eval_readings", "eval_versions", "eval_days"}
-	all := slices.Clone(reserved)
-	for _, file := range deliverySource(t) {
-		for _, decl := range file.Decls {
-			decl, ok := decl.(*ast.GenDecl)
-			if !ok || decl.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range decl.Specs {
-				spec := spec.(*ast.ValueSpec)
-				for i, name := range spec.Names {
-					if !strings.HasPrefix(name.Name, "ChangeKind") {
-						continue
-					}
-					if i >= len(spec.Values) {
-						t.Fatalf("%s must declare its value", name)
-					}
-					literal, ok := spec.Values[i].(*ast.BasicLit)
-					if !ok || literal.Kind != token.STRING {
-						t.Fatalf("%s must declare a string literal", name)
-					}
-					kind, err := strconv.Unquote(literal.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					all = append(all, kind)
-				}
-			}
-		}
-	}
+	all := append(slices.Clone(reserved), changeKinds...)
 	literal := regexp.MustCompile(`'([^']+)'`)
 	for _, tc := range []struct {
 		table string
@@ -1042,12 +996,23 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 	}
 }
 
+// changeLockGoTakers is each function of the package's non-test files that takes the change log's
+// lock, written "<file>:<function> -> <name>" for the name its body takes it through
+// (lockChangesStatement or ChangeLogKey), with the test that drives the lock it takes. The
+// code-rule analyzer changelocktakers (internal/lint/changelocktakers) holds the list to the
+// package's source in every vet run, as TestEveryTakerOfTheChangeLogLockIsListed holds its list
+// of the SQL functions and triggers that take the lock to the database. This build's one taker in
+// Go is the drain.
+var changeLockGoTakers = map[string]string{
+	"changes.go:ChangeLogKey -> lockChangesStatement": "TestTheDrainWaitsForTheChangeLogLockOutsideItsTransaction",
+	"changes.go:drainOneBatch -> ChangeLogKey":        "TestTheDrainWaitsForTheChangeLogLockOutsideItsTransaction",
+}
+
 // TestEveryTakerOfTheChangeLogLockIsListed: every SQL function and trigger whose body reaches the
-// change log's lock (6900, 0), and every Go name that takes it, is listed with the test that drives
-// it. The change triggers reach it through delivery_change_log, which takes it only on a
-// connection that sends no store.ChangeLogSetting, a build before this one's
-// (TestNoIntakeWriteTakesTheChangeLogLock shows this build's writes take none), so each is listed
-// with its test of that build's path; this build's one taker in Go is the drain.
+// change log's lock (6900, 0) is listed with the test that drives it. The change triggers reach it
+// through delivery_change_log, which takes it only on a connection that sends no
+// store.ChangeLogSetting, a build before this one's (TestNoIntakeWriteTakesTheChangeLogLock shows
+// this build's writes take none), so each is listed with its test of that build's path.
 func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1073,8 +1038,6 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 		"trigger delivery_settings.delivery_settings_changed":                           direct,
 		"trigger delivery_session_groups.delivery_session_groups_changed":               groups,
 		"trigger delivery_session_group_members.delivery_session_group_members_changed": groups,
-		"Go changes.go:ChangeLogKey -> lockChangesStatement":                            drain,
-		"Go changes.go:drainOneBatch -> ChangeLogKey":                                   drain,
 	}
 	seen := map[string]bool{}
 	check := func(taker string) {
@@ -1111,21 +1074,6 @@ func TestEveryTakerOfTheChangeLogLockIsListed(t *testing.T) {
 	}
 	for _, taker := range takers {
 		check(taker)
-	}
-	for path, file := range deliverySource(t) {
-		for _, decl := range file.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				id, ok := node.(*ast.Ident)
-				if ok && (id.Name == "lockChangesStatement" || id.Name == "ChangeLogKey") {
-					check(fmt.Sprintf("Go %s:%s -> %s", path, fn.Name.Name, id.Name))
-				}
-				return true
-			})
-		}
 	}
 	for taker, test := range remaining {
 		t.Errorf("listed change log lock taker not found: %s (%s)", taker, test)

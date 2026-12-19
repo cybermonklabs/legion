@@ -1104,10 +1104,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
 	}
 	pair.bm25Capped, pair.bm25CappedNames, pair.bm25CappedSliced = searchBM25CappedReadSQL(searchOneProject, searchSince, k, missing)
 	pair.bm25CappedSeveral, _, _ = searchBM25CappedReadSQL(searchSeveralProjects, searchSince, k, missing)
@@ -3039,7 +3039,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
-		parameters.missingIndexes = missing
+		parameters.missingIndexes, parameters.wordsBudget = missing, s.searchWordsBudget
 		if missing != 0 {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
@@ -3491,13 +3491,13 @@ func (s *server) runKeywordsOnly(ctx context.Context, parameters searchParameter
 // ends a statement of that transaction at its bound while the caller still waits, the search runs
 // again in a transaction of its own over the capped read (readCappedBM25), under bound, or what is
 // left of the caller's deadline where that is sooner, so a search whose pages are not in memory
-// answers the capped read's hits rather than 503 SEARCH_TIMEOUT. A query that writes a phrase runs
-// that transaction alone. Each transaction ends within its own bound, and so within the 5 s the
-// server keeps each of its transactions to; the search ends within the exact pass's bound and its
-// own. The caller receives the PostgreSQL error of its last transaction, with the bound of the
-// statement Postgres ended on it (searchEndedAt). A failed fallback keeps the original timeout.
-// Rollback releases the connection even when the caller has left. A search naming no project its
-// reader may read runs no transaction (emptyPageOfHiddenProjects).
+// answers the capped read's hits rather than 503 SEARCH_TIMEOUT. Each transaction ends within its
+// own bound, and so within the 5 s the server keeps each of its transactions to; the search ends
+// within the exact pass's bound and its own. The caller receives the PostgreSQL error of its last
+// transaction, with the bound of the statement Postgres ended on it (searchEndedAt). A failed
+// fallback keeps the original timeout. Rollback releases the connection even when the caller has
+// left. A search naming no project its reader may read runs no transaction
+// (emptyPageOfHiddenProjects).
 func (s *server) runKeywordSearch(ctx context.Context, parameters searchParameters, bound time.Duration) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -3515,20 +3515,14 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters searchParamete
 	} else {
 		trace := searchTraceOf(ctx)
 		open := trace.statementStep()
-		capped := parameters.engine != nil && parameters.engine.writesPhrase
-		if !capped {
-			exact := min(bound, s.exactReadBound(parameters))
-			response, err = s.runKeywordPass(ctx, parameters, statement, exact,
-				searchKeywordRead{step: searchStepBM25Read, read: readBM25})
-			if deadline, ok := ctx.Deadline(); ok {
-				bound = min(bound, time.Until(deadline))
-			}
-			capped = searchStatementEnded(err) && ctx.Err() == nil && bound >= time.Millisecond
-			if capped {
-				trace.reopenStatement(open)
-			}
+		exact := min(bound, s.exactReadBound(parameters))
+		response, err = s.runKeywordPass(ctx, parameters, statement, exact,
+			searchKeywordRead{step: searchStepBM25Read, read: readBM25})
+		if deadline, ok := ctx.Deadline(); ok {
+			bound = min(bound, time.Until(deadline))
 		}
-		if capped {
+		if searchStatementEnded(err) && ctx.Err() == nil && bound >= time.Millisecond {
+			trace.reopenStatement(open)
 			response, err = s.runKeywordPass(ctx, parameters, statement, bound,
 				searchKeywordRead{step: searchStepBM25Capped, read: readCappedBM25})
 		}
@@ -3693,7 +3687,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		parameters.noteShape(ctx, shape)
 		var read searchBM25Read
 		if parameters.versions == nil {
-			step := searchTraceOf(ctx).startRead(searchBM25ReadStep(parameters))
+			step := searchTraceOf(ctx).startRead(searchStepBM25Read)
 			var err error
 			read, err = readBM25(ctx, tx, parameters, deadline)
 			step.finishBM25(ctx, searchFailed(ctx, searchEndedAt(err, bound)), read.path)

@@ -316,7 +316,7 @@ func TestAWholeReadHoldingTheObservationsLockGivesWayToAnEarlierWriterOfItsProje
 		return fmt.Sprintf("blocked by %v", blockers), slices.Contains(blockers, infraPID)
 	})
 	stop := storetest.SampleHeldWait(t, database, pid)
-	time.Sleep(storetest.HeldWaitSpan)
+	testwait.Span(t, storetest.HeldWaitSpan, "the cursor row is held this long, past a transaction's bound, while the sampler reads the record's transactions; nothing of the record shows the hold has lasted it")
 	samples := stop()
 	t.Logf("the record waited %v; its oldest transaction %v over %d samples", samples.Span, samples.Longest, samples.Samples)
 	if samples.Samples == 0 || samples.Longest >= storetest.HeldWaitTransactionBound {

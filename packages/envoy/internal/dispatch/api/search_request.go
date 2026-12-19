@@ -92,6 +92,9 @@ type searchParameters struct {
 	// and reused by the BM25 read.
 	engine   *searchEngine
 	versions *store.TextVersions
+	// wordsBudget is the server's searchWordsBudget, which its bm25 read's count of its condition's
+	// words takes in place of searchConditionWordsBudget where it is not zero (bm25Read).
+	wordsBudget time.Duration
 	// missingIndexes is the set of search indexes a search of the present reads that are not built
 	// (server.searchIndexesMissing), which its statements read around (searchParameters.statements);
 	// its zero value, every index built, is the search of a server whose indexes are built and of

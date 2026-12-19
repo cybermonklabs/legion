@@ -249,7 +249,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"read ran past its 3 s read the capped read, after which it counts no row of the matches but the hits that read "+
 	"found), and reachable, how many the pages can reach "+
 	"(each list's best %d of each kind, or 20 where a search by keywords whose exact read ran past its 3 s reads the "+
-	"capped read in a transaction of its own, as a q that writes a phrase always does). A comment's, a message's and "+
+	"capped read in a transaction of its own). A comment's, a message's and "+
 	"an ask's hit carries author, "+
 	"the actor that wrote it. Only items of the projects the caller's credential may read now match at all: an "+
 	"item of a project it may not read is in no page, no total and no ranking. A q that is one issue key - "+

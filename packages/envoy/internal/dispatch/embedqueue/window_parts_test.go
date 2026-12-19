@@ -600,7 +600,8 @@ func TestCountsTransactionsBoundTheWholeWorkAndClientStalls(t *testing.T) {
 			}
 			if stall {
 				// Ignore the Go work context: only the server timer ends an idle client.
-				time.Sleep(4*time.Second + 100*time.Millisecond)
+				testwait.Span(t, 4*time.Second+100*time.Millisecond,
+					"the client stalls past the 4 s transaction_timeout, the stimulus the server's own timer ends; nothing reports a stall that goes on")
 				_, err := tx.Exec(context.Background(), `select 1`)
 				return err
 			}
@@ -616,16 +617,15 @@ func TestCountsTransactionsBoundTheWholeWorkAndClientStalls(t *testing.T) {
 		}
 		// The client's give-up closes its connection; the backend ends the transaction once it sees
 		// that, which can come a moment after countsTransaction returns. The bound is the 5 s.
-		for stillOpen := true; stillOpen; {
+		testwait.Until(t, fmt.Sprintf("stall=%t: the backend to end the transaction", stall), func() (string, bool) {
+			var stillOpen bool
 			if err := database.Pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity where pid = $1 and xact_start is not null)`, pid).Scan(&stillOpen); err != nil {
 				t.Fatal(err)
 			}
 			if elapsed := time.Since(started); elapsed >= 5*time.Second {
 				t.Fatalf("stall=%t: transaction still open=%t after %v", stall, stillOpen, elapsed)
 			}
-			if stillOpen {
-				time.Sleep(20 * time.Millisecond)
-			}
-		}
+			return fmt.Sprintf("open=%t", stillOpen), !stillOpen
+		})
 	}
 }

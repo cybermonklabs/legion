@@ -875,6 +875,15 @@
       ]
     },
     {
+      "id": "delivery-rank-table",
+      "role": "moved-wait",
+      "wait": "delivery-rank-table",
+      "title": "the table lock of project_rank_orders (main's delivery-rank cutover in the announcing transaction: its check's read, and its default's ALTER under a 500 ms lock_timeout; and each project create's insert of its row inside the create's transaction; at the head each is a try, lock_timeout 1 ms, whose refusal rolls its transaction back: the cutover waits outside by reading pg_locks until no other backend holds the table (api.deliveryRankCutoverHeld.WaitOutside), which queues no request for it, and the create in rolled-back tries of its row's insert alone (store.Pool.RunHolding))",
+      "kinds": [],
+      "statements": ["\\bproject_rank_orders\\b"],
+      "frames": ["api.createProjectFrom", "api.deliveryRankCutoverHeld.WaitOutside", "startup.Announcer.announce"]
+    },
+    {
       "id": "meaning-fill",
       "title": "the meaning vector fill's batch (store.FillMeaningVectorsBatch, 3.5 s statement bound)",
       "role": "census",
@@ -980,6 +989,14 @@
       "kinds": [],
       "statements": ["\\bupdate\\s+embeddings_claims\\b"],
       "frames": ["embedqueue.extendClaim"]
+    },
+    {
+      "id": "delivery-rank-table-wait",
+      "title": "the delivery-rank cutover's read of whether another backend holds project_rank_orders (api.deliveryRankTableHeld), a statement a transaction every 20 ms while the cutover waits outside the announcing transaction",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bfrom\\s+pg_locks\\b[\\s\\S]*?\\brelation\\s*=\\s*'project_rank_orders'::regclass"],
+      "frames": []
     },
     {
       "id": "other",

@@ -748,6 +748,7 @@ func TestAWindowTransactionEndsAtItsOwnBoundUnderFiveSeconds(t *testing.T) {
 		t.Fatalf("the hold of %s = found %t, %v", id, found, err)
 	}
 	var began time.Time
+	var current *testing.T
 	for _, row := range []struct {
 		name, code string
 		write      func(context.Context, pgx.Tx) (bool, error)
@@ -760,13 +761,14 @@ func TestAWindowTransactionEndsAtItsOwnBoundUnderFiveSeconds(t *testing.T) {
 			if _, err := tx.Exec(ctx, `select 1`); err != nil {
 				return false, err
 			}
-			time.Sleep(time.Until(began.Add((windowTransactionTimeout + windowClientDeadline) / 2)))
+			testwait.Span(current, time.Until(began.Add((windowTransactionTimeout+windowClientDeadline)/2)),
+				"the client stalls between two statements past the idle client's bound, the stimulus PostgreSQL's own bound ends; nothing reports a stall that goes on")
 			_, err := tx.Exec(ctx, `select 1`)
 			return err == nil, err
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			began = time.Now()
+			began, current = time.Now(), t
 			written, err := service.windowTransaction(ctx, hold, row.write)
 			elapsed := time.Since(began)
 			if written || !errors.Is(err, errWindowPassedBound) || store.SQLState(err) != row.code {

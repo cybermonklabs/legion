@@ -169,6 +169,17 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/store/peoplestore.(*PgPeopleStore).signIn": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "its browser_principals row, which main's principal sign-in added, is written only by a sign-in of the same address, which holds that address's people row first, so its FOR UPDATE waits for nothing; " +
 			"the people row's own wait is the build before's; no statement_timeout"}},
+	"internal/dispatch/startup.(*Announcer).announce": {way: "Pool.Begin", bound: transactionBound{
+		function: "internal/dispatch/startup.(*Announcer).announce", text: "statementTimeout",
+		why: "the announcing pass's context ends at statementTimeout (3 s); its delivery-rank cutover (api.DeliveryRankCutover) reads whether the cutover is made and takes the table lock of project_rank_orders, each a try (store.TryRow, store.TryWrite, lock_timeout 1 ms), " +
+			"and tries every project's owner lock (store.TryOwnerLocks), so a lock another transaction holds rolls the pass back and is waited for outside it (Announcer.waitOutside) before the next attempt: " +
+			"the table's by reading pg_locks until no other backend holds it, which queues no request for the table"}},
+	"internal/dispatch/api.(*deliveryRankCutoverHeld).WaitOutside": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "the delivery-rank cutover's wait for the project owner locks it found held: they are held before BEGIN (store.HoldOwners) and the transaction is empty; no statement_timeout"}},
+	"internal/dispatch/api.(*server).createProjectFrom": {way: acquiredBegin, bound: transactionBound{text: "none",
+		why: "POST /api/v1/projects and POST /api/v2/projects: one insert of the project, which waits only for another create of the same key, itself these few statements; " +
+			"the project's row of project_rank_orders, a try (store.TryWrite, lock_timeout 1 ms), so the delivery-rank cutover's lock of the table rolls it back and is waited for in rolled-back tries of that insert alone (store.Pool.RunHolding); " +
+			"and one project.created; no statement_timeout"}},
 }
 
 // githubAccountTry is the bound of a write of a GitHub account link's rows or of its connection:
