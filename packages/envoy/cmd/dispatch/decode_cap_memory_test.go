@@ -51,13 +51,16 @@ func TestAnAnswerToAnAskInADocumentAtTheDecodeCapIsWithheldOverTheAPI(t *testing
 		t.Fatalf("the answer was answered %d %.400s, want 200", answered.status, answered.body)
 	}
 	read := server.send(t, http.MethodGet, "/api/v1/asks/"+askID, "", nil, http.Header{"X-Dispatch-User": {"alice"}})
-	var ask struct {
-		State  string `json:"state"`
-		Answer *struct {
-			Text *string `json:"text"`
-		} `json:"answer"`
+	var shown struct {
+		Ask struct {
+			State  string `json:"state"`
+			Answer *struct {
+				Text *string `json:"text"`
+			} `json:"answer"`
+		} `json:"ask"`
 	}
-	if read.status != http.StatusOK || json.Unmarshal(read.body, &ask) != nil || ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != words {
+	ask := &shown.Ask
+	if read.status != http.StatusOK || json.Unmarshal(read.body, &shown) != nil || ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != words {
 		t.Fatalf("the ask reads %d %.400s, want it answered with %q", read.status, read.body, words)
 	}
 	memory.waitForSettled(t, document)
