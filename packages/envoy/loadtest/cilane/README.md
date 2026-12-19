@@ -89,15 +89,20 @@ A hub or listener that does not start reports `hub-a-setup`, `listener-a-setup` 
 Each name begins with the phase's name, but the last.
 load.sh refuses (exit 64) a rates file with two phases of one name, before it starts anything.
 
+A send of `cilanehub replay` or a message of `cilanehub flood` due while the rig was stopped, as a shared build node stops it for about 250 ms, goes out late, never dropped, and the sends due meanwhile go out at once after it; so does a send that finds every slot of the replay's `concurrency` taken.
+A schedule keeps up when it issued every scheduled send, at least 99% of them within the phase's window (its `duration` from the schedule's start, and 100 ms for the send due at its end), and its last within 10 s after the window.
+A sender that cannot keep up with its rate falls further behind each second and below that 99%; one stopped for a moment catches up.
+
 | Check | Passes when |
 | --- | --- |
 | `<kind>-stored-once` | each delivery of a lane class's event (`lane` is not false) that the listener answered 2xx is on the stream once over the phase, payload byte for byte, and none it did not answer 2xx is there |
 | `github-lane-<kind>` | on `ENVOY_NOTIFICATIONS`, each such delivery has one message on each topic of the envelopes `contracts.GithubEnvelopes` gives, and each message's envelope names the subject it is on (`UNKNOWN` when the stream gave no message) |
 | `<kind>-taken` | every delivery of a lane class's event was answered 2xx; gated in every phase, whatever its `report_only` |
-| `<class>-issued` | `cilanehub replay` issued a lane class's whole schedule at its rate; gated in every phase, whatever its `report_only` |
+| `<class>-issued` | `cilanehub replay` issued a lane class's whole schedule and kept up with it; gated in every phase, whatever its `report_only` |
 | `no-5xx` | no send was answered 5xx or failed |
-| `schedule` | `cilanehub replay` issued every scheduled send of every class, the corpus included, at its rate and every answer was 2xx |
-| `flood-<kind>` | the stream acknowledged every message the flood's schedule asked for |
+| `schedule` | `cilanehub replay` issued every scheduled send of every class, the corpus included, and kept up with each schedule, each class's schedule was within 1% of its rate, and every answer was 2xx |
+| `flood-<kind>` | the stream acknowledged every message the flood's schedule asked for, and the flood kept up with its schedule |
+| `<class>-lateness`, `flood-<kind>-lateness` | an `INFO` line, never gated: the largest lateness of a send of the class or flood, and its count of sends later than 100 ms (`UNKNOWN` when the replay or the flood reported none) |
 | `no-stray-or-double` | no stored id was unsent, none is no delivery GUID, none is stored twice, no kind but a lane class's holds a message that is not a flood's, and no kind but a flood's holds a flood message |
 | `stream-kept-all` | the stream dropped no message: its first sequence is 1 and it holds every sequence to its last |
 | `clickhouse-ci-pending` | at the end, `clickhouse-ci` holds every message of the stream pending |

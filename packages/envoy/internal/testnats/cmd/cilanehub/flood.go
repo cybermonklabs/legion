@@ -25,8 +25,11 @@ type floodResult struct {
 	Published int     `json:"published"`
 	Acked     int     `json:"acked"`
 	Failed    int     `json:"failed"`
-	Missed    int     `json:"missed"`
+	InWindow  int     `json:"in_window"`
+	Late      int     `json:"late"`
+	MaxLateMS int64   `json:"max_late_ms"`
 	Achieved  float64 `json:"achieved"`
+	Behind    string  `json:"behind,omitempty"`
 	FirstErr  string  `json:"first_err,omitempty"`
 }
 
@@ -34,9 +37,11 @@ type floodResult struct {
 // -subject at -rate a second for -duration, so the CI stream and its servers' disks carry a kind's
 // bytes before the listener publishes that kind. Each message id is flood.<uuid>, which no
 // delivery GUID can equal, and which verify counts apart from deliveries. The messages follow
-// schedule, as replay's sends do: one reached more than lateTolerance after it came due is missed,
-// not published late. It prints one summary line, writes floodResult to -out, and fails when the
-// stream acknowledged fewer messages than the schedule asked for.
+// schedule, as replay's sends do: one reached after its due time is published late, never
+// dropped. It prints one summary line, with the messages published within the window, those
+// published more than lateAfter late and the largest lateness, writes floodResult to -out, and
+// fails when the stream acknowledged fewer messages than the schedule asked for or the schedule
+// fell behind (scheduleResult.behind).
 func flood(args []string) error {
 	fs := flag.NewFlagSet("flood", flag.ExitOnError)
 	dir := fs.String("dir", "", "setup's directory")
@@ -75,7 +80,7 @@ func flood(args []string) error {
 	if err != nil {
 		return err
 	}
-	result := floodResult{Subject: *subject, Size: *size, Rate: *rate, Scheduled: int(*rate * duration.Seconds())}
+	result := floodResult{Subject: *subject, Size: *size, Rate: *rate}
 	futures := make(chan jetstream.PubAckFuture, 65536)
 	collected := make(chan struct{})
 	var acked, failed int
@@ -95,7 +100,7 @@ func flood(args []string) error {
 		}
 	}()
 	publishErrs := 0
-	_, result.Missed = schedule(context.Background(), time.Now(), *rate, result.Scheduled, func(int) bool {
+	s := schedule(context.Background(), time.Now(), *rate, *duration, func(int) bool {
 		id := floodPrefix + uuid.NewString()
 		data, err := envelope(id)
 		if err == nil {
@@ -114,13 +119,14 @@ func flood(args []string) error {
 	})
 	close(futures)
 	<-collected
+	result.Scheduled, result.InWindow, result.Late, result.MaxLateMS, result.Behind = s.scheduled, s.inWindow, s.late, s.maxLate.Milliseconds(), s.behind()
 	result.Acked, result.Failed = acked, failed+publishErrs
 	if result.FirstErr == "" {
 		result.FirstErr = firstErr
 	}
 	result.Achieved = float64(result.Acked) / duration.Seconds()
-	fmt.Printf("flood: %s size=%d rate=%.4f scheduled=%d published=%d acked=%d failed=%d missed=%d achieved=%.4f/s %s\n",
-		result.Subject, result.Size, result.Rate, result.Scheduled, result.Published, result.Acked, result.Failed, result.Missed, result.Achieved, result.FirstErr)
+	fmt.Printf("flood: %s size=%d rate=%.4f scheduled=%d published=%d acked=%d failed=%d in_window=%d late=%d max_late_ms=%d achieved=%.4f/s behind=%q %s\n",
+		result.Subject, result.Size, result.Rate, result.Scheduled, result.Published, result.Acked, result.Failed, result.InWindow, result.Late, result.MaxLateMS, result.Achieved, result.Behind, result.FirstErr)
 	if *out != "" {
 		b, err := json.Marshal(result)
 		if err != nil {
@@ -132,6 +138,9 @@ func flood(args []string) error {
 	}
 	if result.Scheduled == 0 || result.Acked < result.Scheduled {
 		return fmt.Errorf("flood: the stream acknowledged %d of %d scheduled messages", result.Acked, result.Scheduled)
+	}
+	if result.Behind != "" {
+		return fmt.Errorf("flood: the schedule %s", result.Behind)
 	}
 	return nil
 }

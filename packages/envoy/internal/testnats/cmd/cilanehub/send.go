@@ -185,44 +185,91 @@ func (s sender) post(class string, d delivery, id string, redelivery bool) sentL
 
 func msSince(start time.Time) float64 { return float64(time.Since(start).Microseconds()) / 1000 }
 
-// lateTolerance is how far past its due time an arrival of a schedule may be issued and still count
-// as on time: a sender that falls further behind would send a burst that is no load at the rate
-// asked for.
-const lateTolerance = 100 * time.Millisecond
+// lateAfter is how far past its due time a send may go out and still count as on time. A phase's
+// window, in which keepUpFloor of its sends must go out, runs this long past its duration, so the
+// send due at its end counts.
+const lateAfter = 100 * time.Millisecond
 
-// schedule calls issue for each arrival n of scheduled, the n-th (from 0) due (n+1)/rate seconds
-// after start, and returns after the last, on that arrival's own timer: no deadline races it. An
-// arrival reached more than lateTolerance after it came due is not issued, nor is one issue
-// declines (it returns false): each is missed, not waited for or issued late, so a stalled sender
-// shows as missed arrivals rather than a lower rate or a burst that looks like success. ctx is a
-// signal to stop early: the arrivals already due are swept in and the rest are missed.
-func schedule(ctx context.Context, start time.Time, rate float64, scheduled int, issue func(n int) bool) (issued, missed int) {
-	dueAt := func(n int) time.Time { return start.Add(time.Duration(float64(n+1) / rate * float64(time.Second))) }
+// keepUpFloor is the share of its scheduled sends a phase must issue within its window. A sender a
+// shared build node stops for a moment issues the sends due meanwhile late and catches up; one
+// that cannot keep up with its rate falls further behind each second and below this share.
+const keepUpFloor = 0.99
+
+// issueGrace is how long after its window a phase may issue its last send: a sender still behind
+// that long after its phase ended is not catching up from a pause, which on a shared node lasts
+// about 250 ms.
+const issueGrace = 10 * time.Second
+
+// scheduleResult is what one schedule did over duration: the sends its rate makes over that time
+// (scheduled), those it issued, those of them it issued within its window (duration and lateAfter
+// from its start), those it issued more than lateAfter past their due time (late), the largest
+// lateness of any, and when it issued its last, from its start.
+type scheduleResult struct {
+	duration                          time.Duration
+	scheduled, issued, inWindow, late int
+	maxLate, last                     time.Duration
+}
+
+// behind says how the schedule fell behind, "" when it kept up: it issued fewer sends than it
+// scheduled, fewer than keepUpFloor of them within its window, or its last more than issueGrace
+// after its window.
+func (s scheduleResult) behind() string {
+	window := s.duration + lateAfter
+	switch {
+	case s.issued < s.scheduled:
+		return fmt.Sprintf("issued %d of %d scheduled", s.issued, s.scheduled)
+	case float64(s.inWindow) < keepUpFloor*float64(s.scheduled):
+		return fmt.Sprintf("issued %d of %d scheduled within its window of %s, below %.0f%%", s.inWindow, s.scheduled, window, keepUpFloor*100)
+	case s.last > window+issueGrace:
+		return fmt.Sprintf("issued its last send %s after its window of %s, past the %s grace", (s.last - window).Round(time.Millisecond), window, issueGrace)
+	}
+	return ""
+}
+
+// schedule calls issue for each send n of the int(rate * duration) its rate makes over duration,
+// the n-th (from 0) due (n+1)/rate seconds after start, and returns after the last, on that send's
+// own timer: no deadline races it. A send reached after its due time, because the sender was
+// stopped or issue held it, is issued late, never dropped, and the sends due meanwhile go out at
+// once after it, so the sender catches up; scheduleResult.behind judges whether it kept up. issue
+// returns false for a send it could not issue. ctx is a signal to stop early: the sends already due
+// are swept in and the rest are never issued.
+func schedule(ctx context.Context, start time.Time, rate float64, duration time.Duration, issue func(n int) bool) scheduleResult {
+	s := scheduleResult{duration: duration, scheduled: int(rate * duration.Seconds())}
+	dueAt := func(n int) time.Duration { return time.Duration(float64(n+1) / rate * float64(time.Second)) }
 	try := func(n int) {
-		if time.Since(dueAt(n)) > lateTolerance || !issue(n) {
-			missed++
+		if !issue(n) {
 			return
 		}
-		issued++
+		at := time.Since(start)
+		s.issued++
+		s.last = at
+		if at <= duration+lateAfter {
+			s.inWindow++
+		}
+		late := at - dueAt(n)
+		s.maxLate = max(s.maxLate, late)
+		if late > lateAfter {
+			s.late++
+		}
 	}
-	due := func() int { return min(scheduled, int(rate*time.Since(start).Seconds())) }
-	timer := time.NewTimer(time.Until(dueAt(0)))
+	due := func() int { return min(s.scheduled, int(rate*time.Since(start).Seconds())) }
+	timer := time.NewTimer(time.Until(start.Add(dueAt(0))))
 	defer timer.Stop()
-	for n := 0; n < scheduled; {
+	for n := 0; n < s.scheduled; {
 		select {
 		case <-ctx.Done():
 			for ; n < due(); n++ {
 				try(n)
 			}
-			return issued, missed + scheduled - n
+			return s
 		case <-timer.C:
 		}
 		for ; n < due(); n++ {
 			try(n)
 		}
-		timer.Reset(time.Until(dueAt(n)))
+		timer.Reset(time.Until(start.Add(dueAt(n))))
 	}
-	return issued, missed
+	return s
 }
 
 // nearestRank is the nearest-rank q quantile of sorted, 0 for none.
