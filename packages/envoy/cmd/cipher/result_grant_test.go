@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest"
@@ -66,10 +67,18 @@ func startResultBroker(t *testing.T, status int, answer map[string]any) *resultB
 	return b
 }
 
-// placeholderGrant is the token endpoint's answer to a result entry's run (C8), with an airlock
-// authority whose certificate the command's trust bundle can hold, its entry binding hosts, or
-// resultHost alone when none is given.
+// placeholderGrant is the token endpoint's answer to a result entry's run (C8) with
+// resultPlaceholder (placeholderGrantOf), its entry binding hosts, or resultHost alone when none
+// is given.
 func placeholderGrant(t *testing.T, hosts ...string) map[string]any {
+	t.Helper()
+	return placeholderGrantOf(t, resultPlaceholder, hosts...)
+}
+
+// placeholderGrantOf is the token endpoint's answer to a result entry's run (C8) that hands it
+// held, in each member the client holds to it, with an airlock authority whose certificate the
+// command's trust bundle can hold, its entry binding hosts, or resultHost alone when none is given.
+func placeholderGrantOf(t *testing.T, held string, hosts ...string) map[string]any {
 	t.Helper()
 	if len(hosts) == 0 {
 		hosts = []string{resultHost}
@@ -79,11 +88,11 @@ func placeholderGrant(t *testing.T, hosts ...string) map[string]any {
 		t.Fatal(err)
 	}
 	return map[string]any{
-		"access_token": resultPlaceholder, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
+		"access_token": held, "issued_token_type": oauthwire.TokenTypeProxyPlaceholder, "token_type": "N_A", "expires_in": 900,
 		oauthwire.ExtraGrantID: resultGrantID,
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
-			ProxyURL: "http://127.0.0.1:13381", CACertificate: string(authority.CertificatePEM()), ProxyPassword: resultPlaceholder,
-			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: resultPlaceholder, Slots: map[string]string{"value": resultPlaceholder}, Hosts: hosts}},
+			ProxyURL: "http://127.0.0.1:13381", CACertificate: string(authority.CertificatePEM()), ProxyPassword: held,
+			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {Value: held, Slots: map[string]string{"value": held}, Hosts: hosts}},
 		},
 	}
 }
@@ -341,6 +350,34 @@ func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
 	stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
 	if exit != 0 || !strings.HasPrefix(stdout, "::add-mask::"+resultPlaceholder+"\n") {
 		t.Fatalf("result-grant in a GitHub job = exit %d, stdout %q (%s); want it to start ::add-mask::%s", exit, stdout, stderr, resultPlaceholder)
+	}
+}
+
+// TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm: the placeholder goes on stdout in the
+// mask's workflow command, so one that holds a line break would let the broker's answer write
+// workflow commands of its own into the job's log. A placeholder that is not the result grant's
+// prefix and placeholder.Length characters of placeholder.Alphabet, as the broker mints one, is
+// refused in a GitHub job and outside one: result-grant exits 1 with nothing on stdout - no mask,
+// and no environment printed by a command it ran - and its one line does not quote the placeholder.
+// TestResultGrantMasksThePlaceholderInAGitHubJob is the control: resultPlaceholder is of the form,
+// and runs.
+func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
+	t.Parallel()
+	tail := strings.TrimPrefix(resultPlaceholder, placeholder.MintedPrefix(oauthwire.AirlockResultsWord))[:placeholder.Length-1]
+	for _, c := range []struct{ name, held string }{
+		{"a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
+		{"a character outside the alphabet", resultPlaceholder[:len(resultPlaceholder)-1] + "%"},
+	} {
+		for _, job := range [][]string{{"GITHUB_ACTIONS=true"}, nil} {
+			broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
+			stdout, stderr, exit := runResultGrant(t, broker, job...)
+			if exit != 1 || stdout != "" {
+				t.Errorf("%s, with %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, job, exit, stdout, stderr)
+			}
+			if strings.Count(stderr, "\n") != 1 || !strings.HasSuffix(stderr, "; nothing was run\n") || strings.Contains(stderr, tail) || strings.Contains(stderr, "planted") {
+				t.Errorf("%s, with %q: result-grant's stderr = %q; want one line that says nothing was run and does not quote the placeholder", c.name, job, stderr)
+			}
+		}
 	}
 }
 
