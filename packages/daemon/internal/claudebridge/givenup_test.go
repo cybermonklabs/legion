@@ -144,7 +144,7 @@ func TestAnOlderPluginsSendDroppedAtEveryOfferIsGivenUpAtItsThirdDrop(t *testing
 				unannouncedRow(t, r, releasedCardMessage)
 				givenUpOnce(t, held, heldCall{method: "GivenUpReply", message: releasedCardMessage, why: drop.drop})
 				inbox.writeLine(releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, script)))
-				if got := inbox.lineFor("the card's answer after the give-up"); got.OK || got.Error != errGivenUp.Error() {
+				if got := inbox.lineFor("the card's answer after the give-up"); got.OK || got.Error != givenUpError(legacyRelayAttemptsBeforeFailed).Error() {
 					t.Fatalf("the card after the give-up got %+v, want refused, given up; the bridge logged:\n%s", got, r.log)
 				}
 				if n := userWritesIn(r.recorded()); n != 3 {
@@ -423,7 +423,7 @@ func TestARestartHandsAGivenUpOlderSendOverNoMore(t *testing.T) {
 			givenUpOnce(t, held, heldCall{method: "GivenUpReply", message: dispatchUUID, why: droppedByHook})
 			inbox := r.dialInbox()
 			inbox.writeLine(releasedSendLine(dispatchUUID, "say the given-up Send runs"))
-			if got := inbox.lineFor("the line's answer"); got.OK || got.Error != errGivenUp.Error() {
+			if got := inbox.lineFor("the line's answer"); got.OK || got.Error != givenUpError(legacyRelayAttemptsBeforeFailed).Error() {
 				t.Fatalf("the given-up Send's line got %+v, want refused, given up; the bridge logged:\n%s", got, r.log)
 			}
 			r.quiet()

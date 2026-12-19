@@ -1540,8 +1540,10 @@ func (b *bridge) recordRowsFound() {
 	})
 }
 
-// errGivenUp answers a delivery whose client gave it up (givenUpAt).
-var errGivenUp = errors.New("Claude Code refused this delivery three times; it is given up")
+// givenUpError answers a delivery whose client gave it up at its count-th refusal (givenUpAt).
+func givenUpError(count int) error {
+	return fmt.Errorf("Claude Code refused this delivery %d times; it is given up", count)
+}
 
 // answeredFromJournal answers d from what the journal holds of its attempt, and answers whether
 // it did: a delivery the journal holds given up (givenUpAt) is refused, given up; a delivery the
@@ -1562,7 +1564,7 @@ func (b *bridge) answeredFromJournal(d *delivery) bool {
 	case s.refused >= givenUpAt(d.receipts):
 		b.log.Printf("Envoy delivery %s is refused: its client gave it up at refusal %d", d.id, givenUpAt(d.receipts))
 		b.retireHeld(*d)
-		d.respond(errGivenUp)
+		d.respond(givenUpError(givenUpAt(d.receipts)))
 	case s.outcome == recoveredTaken && s.decided:
 		b.answerSynced(*d)
 	case s.outcome == recoveredTaken:
@@ -1874,7 +1876,7 @@ func (b *bridge) answeredAsCard(d delivery) bool {
 	case cardGivenUp:
 		b.retireHeld(line)
 		b.refusedLine(line, false)
-		line.respond(errGivenUp)
+		line.respond(givenUpError(legacyRelayAttemptsBeforeFailed))
 	case cardUnread:
 		b.refuseUnread(line)
 	case cardOwed, cardReplayed, cardBehind, cardUndecided:

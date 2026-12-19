@@ -510,7 +510,7 @@ func TestANonTakeAnswerRetiresOnlyTheLocalHeldCount(t *testing.T) {
 				{Kind: JournalRefused, ID: "send", UUID: dispatchUUID, Count: 3},
 			},
 			answer: func(inbox *inboxClient) {
-				if got := inbox.answer(); got.OK || !strings.Contains(got.Error, "three times") {
+				if got := inbox.answer(); got.OK || got.Error != givenUpError(relayAttemptsBeforeFailed).Error() {
 					inbox.t.Fatalf("the given-up Send was answered %+v, want refused", got)
 				}
 			}},
