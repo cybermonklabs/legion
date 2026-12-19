@@ -15,6 +15,8 @@
 # - No file or symlink of the layer holds the action's scratch path; planted, an installer that
 #   leaves a file holding the path it installed into fails the action, naming the file.
 # - A wheel whose bytes are not the ones the lock hashes fails the action.
+# - Wheels whose files have another modification time give a byte-equal layer, and every file a
+#   RECORD of the layer names is in it.
 #
 # Usage: azure-venv.test.sh <bsdtar> <uv>, each as an rlocation path.
 set -uo pipefail
@@ -178,6 +180,35 @@ fi
 name="no file or symlink of the layer holds the action's scratch path"
 held=$(grep -rlF "$work/plain.tmp" "$work/plain.layer"; find "$work/plain.layer" -type l -lname "*$work/plain.tmp*")
 if [ -d "$opt" ] && [ -z "$held" ]; then pass "$name"; else fail "$name: $held"; fi
+
+touch -d @981173106 "$work"/wheels/*.whl
+venv retimed
+name="wheels whose files have another modification time give a byte-equal layer"
+if [ "$status" = 0 ] && cmp -s "$work/plain.out/layer.tar.gz" "$work/retimed.out/layer.tar.gz"; then
+  pass "$name"
+else
+  fail "$name: exit $status: $(diff -rq --no-dereference "$work/plain.layer" "$work/retimed.layer" 2>&1 | head -5)"
+fi
+
+name="every file a RECORD of the layer names is in the layer"
+missing=$("$python" - "$opt/env/lib/python$minor/site-packages" <<'EOF'
+import csv
+import glob
+import os
+import sys
+
+site = sys.argv[1]
+for record in glob.glob(os.path.join(site, "*.dist-info", "RECORD")):
+    for row in csv.reader(open(record)):
+        if row and not os.path.lexists(os.path.normpath(os.path.join(site, row[0]))):
+            print(row[0])
+EOF
+)
+if [ -n "$(ls "$opt"/env/lib/python"$minor"/site-packages/*.dist-info/RECORD 2>/dev/null)" ] && [ -z "$missing" ]; then
+  pass "$name"
+else
+  fail "$name: $missing"
+fi
 
 # An installer that leaves the path it installed into in a file of the venv.
 cat > "$work/uv-planted" <<EOF

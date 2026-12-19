@@ -627,6 +627,7 @@ filegroup(
         "//packages/daemon/image/azure:all_files",
         "//packages/daemon/image/bun:all_files",
         "//packages/daemon/image/downloads:all_files",
+        "//packages/daemon/image/gcloud:all_files",
         "//packages/daemon/image/go:all_files",
         "//packages/daemon/image/probes:all_files",
         "//packages/daemon/image/probes/testdata:all_files",

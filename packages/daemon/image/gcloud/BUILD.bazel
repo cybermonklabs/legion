@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/image:testing.bzl", "tool_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":gcloud.bzl", "gcloud_install")
+
+# The worker image is linux/amd64 only, so each of its targets is skipped on any other platform.
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+# Layer 7 of the worker image: /opt/google-cloud-sdk, installed from the release archive with the
+# components listing of the same release, configured and byte-compiled. gcloud and bq on PATH are
+# links of the downloads layer.
+gcloud_install(
+    name = "toolchain_gcloud",
+    archive = "@gcloud_linux_amd64//file",
+    components = "@gcloud_components_json//file",
+    target_compatible_with = _LINUX_AMD64,
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+# The SDK's LICENSE and its bundled Python's LICENSE.txt, for the image's notices.
+filegroup(
+    name = "sdk_license",
+    srcs = [":toolchain_gcloud"],
+    output_group = "sdk_license",
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+filegroup(
+    name = "sdk_python_license",
+    srcs = [":toolchain_gcloud"],
+    output_group = "python_license",
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
+tool_binary(
+    name = "bsdtar",
+    tool = "bsdtar",
+)
+
+# gcloud-install.sh over SDK archives the harness writes: the layer, its bytecode and the licences
+# of an install that keeps the installation properties, and the failure of one that changes them.
+harness_test(
+    name = "gcloud_install_test",
+    src = "gcloud-install.test.sh",
+    args = ["$(rlocationpath :bsdtar)"],
+    data = [
+        "gcloud-install.sh",
+        ":bsdtar",
+    ],
+)
+
+all_files()

@@ -109,13 +109,14 @@ http_archive(
 # platform's unversioned latest archive: the sha256 is of the versioned archive as downloaded on
 # 2026-11-18, when the unversioned latest archive was 594.0.0 too, matched its published SHA-256
 # (8cf5b2d7987e7aac008264fecda7c083423227ecfb26878707bd20c6219d7dab) and unpacked to the same files.
-# A bump repeats that comparison before it takes a hash. Its components listing is the one an
-# offline install reads in place of the channel's.
-http_archive(
+# A bump repeats that comparison before it takes a hash. It is a file, not an archive Bazel
+# unpacks: gcloud_install unpacks it itself, so the layer keeps the archive's symlinks and empty
+# directories, which an unpacked repository would hand the action as files and leave out. Its
+# components listing is the one an offline install reads in place of the channel's.
+http_file(
     name = "gcloud_linux_amd64",
-    build_file_content = 'filegroup(name = "sdk", srcs = glob(["**"], exclude = ["BUILD.bazel", "REPO.bazel", "WORKSPACE"]), visibility = ["//visibility:public"])\ngenrule(name = "version", outs = ["VERSION"], cmd = "echo 594.0.0 > $@", visibility = ["//visibility:public"])',
+    downloaded_file_path = "594.0.0/google-cloud-cli-594.0.0-linux-x86_64.tar.gz",
     sha256 = "1f7233537c26bba94a3ea3f9085a60396745eaf44b21b8454fc6fdd15bb6fcde",
-    strip_prefix = "google-cloud-sdk",
     urls = ["https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-594.0.0-linux-x86_64.tar.gz"],
 )
 

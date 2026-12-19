@@ -15,7 +15,9 @@
 # - Bytecode of site-packages, with unchecked hashes: the layer's times are fixed, which would leave
 #   timestamp bytecode stale, and /opt is read-only in a pod, so Python could not write its own at
 #   run time. Each file's source path is its path under /opt/azure-cli. A file that does not compile
-#   fails the action.
+#   fails the action. One process compiles every file: marshal flags an object by its reference
+#   count, which follows what the process compiled before, so a parallel compile's bytes depend on
+#   which worker took which file.
 # - bin/az is <wrapper>, mode 0755; the tree is readable by every user and writable by root alone.
 # - A file or symlink of the layer that holds the action's scratch path fails the action, naming
 #   it: the layer runs at /opt/azure-cli alone.
@@ -79,9 +81,16 @@ run install "$uv" pip install --no-config --offline --no-index --find-links "$wo
   --python "$opt/env/bin/python" --require-hashes --only-binary :all: --no-deps --no-cache \
   -r "$requirements"
 site=env/lib/python$minor/site-packages
+# Each dist-info's uv_cache.json holds the change time of the wheel's file, which uv alone reads, to
+# tell whether to install it again; it goes, with its RECORD line, or the layer would name when the
+# wheels were fetched.
+for record in "$opt/$site"/*.dist-info/RECORD; do
+  sed -i '/\.dist-info\/uv_cache\.json,/d' "$record"
+done
+rm -f "$opt/$site"/*.dist-info/uv_cache.json
 # compileall writes the bytecode it is asked for alone: PYTHONDONTWRITEBYTECODE keeps the modules
 # it imports itself, of the CPython's library, from timestamp bytecode.
-run compile env PYTHONDONTWRITEBYTECODE=1 "$python" -m compileall -q -j0 \
+run compile env PYTHONDONTWRITEBYTECODE=1 "$python" -m compileall -q -j1 \
   --invalidation-mode unchecked-hash -d "/opt/azure-cli/$site" "$opt/$site"
 
 grep -c '^home = ' "$opt/env/pyvenv.cfg" | grep -qx 1 || fail "env/pyvenv.cfg holds no one home line"
