@@ -1,5 +1,6 @@
-/** preview-copy.ts, run as its CLI against a recording `dispatch` first on PATH (production's
- *  GETs, from fixtures) and a recording preview listener. */
+/** e2e/preview/preview-copy.ts, run as its CLI against a recording `dispatch` first on PATH
+ *  (production's GETs, from fixtures) and a recording preview listener that answers each write
+ *  as Dispatch does, with the row it wrote. */
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,50 +19,68 @@ let writes: Write[];
 let preview: Server<undefined>;
 let issues: number;
 
+/** A key of Tailscale's auth-key shape, put together here so the file holds none. */
+const canary = ["tskey", "auth", "kAbCdEfGh1CNTRL", "0123456789abcdef"].join("-");
+const owner = "owner@example.test";
+/** The session cookie the fake preview's dev sign-in gives `login`, in the server's form. */
+const cookieOf = (login: string) =>
+  `dsession=2.${Buffer.from(login).toString("base64url")}.0.0.mac`;
+
 const fixtures: Record<string, unknown> = {
   "issues/INFRA-2": {
-    key: "INFRA-2",
-    title: "A public issue",
-    status: "in_progress",
-    priority: 1,
-    created_by: { kind: "user", id: "owner@example.test" },
     children: [],
+    created_by: { id: owner, kind: "user" },
+    key: "INFRA-2",
     primary_artifact_id: null,
+    priority: 1,
+    status: "in_progress",
+    title: "A public issue",
     verification_artifact_id: null,
   },
   "issues/INFRA-2/comments": [
     {
-      id: "11111111-1111-4111-8111-111111111111",
+      author: { id: owner, kind: "user" },
       body: "The owner's word.",
-      author: { kind: "user", id: "owner@example.test" },
       created_at: "2026-01-01T00:00:01Z",
+      id: "11111111-1111-4111-8111-111111111111",
       visibility: "project",
     },
     {
-      id: "22222222-2222-4222-8222-222222222222",
+      author: { id: "s-1", kind: "session" },
       body: "Only the author sees this.",
-      author: { kind: "session", id: "s-1" },
       created_at: "2026-01-01T00:00:02Z",
+      id: "22222222-2222-4222-8222-222222222222",
       visibility: "author",
     },
-    // A key of Tailscale's auth-key shape, put together here so the file holds none.
     {
-      id: "33333333-3333-4333-8333-333333333333",
-      body: `token ${["tskey", "auth", "kAbCdEfGh1CNTRL", "0123456789abcdef"].join("-")}`,
-      author: { kind: "session", id: "s-1" },
+      author: { id: "s-1", kind: "session" },
+      body: `token ${canary}`,
       created_at: "2026-01-01T00:00:03Z",
+      id: "33333333-3333-4333-8333-333333333333",
       visibility: "project",
     },
   ],
-  "issues/INFRA-2/asks?thread=1": [],
+  "issues/INFRA-2/asks?thread=1": [
+    {
+      author: { id: "s-1", kind: "session" },
+      created_at: "2026-01-01T00:00:05Z",
+      id: "55555555-5555-4555-8555-555555555555",
+      kind: "question",
+      multiple: false,
+      options: [{ description: `paste ${canary} here`, label: "A" }],
+      question: "Which way?",
+      thread: { answers: [] },
+      urgency: "normal",
+    },
+  ],
   "issues/INFRA-2/artifacts": [],
   "issues/INFRA-2/messages": [
     {
       message: {
-        id: "44444444-4444-4444-8444-444444444444",
+        author: { id: "s-2", kind: "session", origin: { session_title: "agent" } },
         body: "A message.",
-        author: { kind: "session", id: "s-2", origin: { session_title: "agent" } },
         created_at: "2026-01-01T00:00:04Z",
+        id: "44444444-4444-4444-8444-444444444444",
       },
       replies: [],
     },
@@ -85,29 +104,24 @@ beforeEach(async () => {
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/auth/_dev/signin") {
+        const login = url.searchParams.get("login") ?? "";
         return new Response(null, {
-          headers: {
-            location: "/",
-            "set-cookie": `dsession=${url.searchParams.get("login")}; Path=/`,
-          },
+          headers: { location: "/", "set-cookie": `${cookieOf(login)}; Path=/; HttpOnly` },
           status: 302,
         });
       }
       const path = url.pathname.replace("/api/v1/", "") + url.search;
       const text = await request.text();
-      if (request.method !== "GET")
-        writes.push({
-          body: text ? JSON.parse(text) : undefined,
-          cookie: request.headers.get("cookie"),
-          method: request.method,
-          path,
-        });
-      if (request.method === "GET" && path === "projects") return Response.json([]);
-      if (request.method === "GET" && path.startsWith("issues?project=INFRA"))
-        return Response.json({ total: issues });
+      if (request.method === "GET" && path === "issues?project=INFRA")
+        return Response.json(Array.from({ length: issues }, (_, i) => ({ key: `INFRA-${i + 1}` })));
+      writes.push({
+        body: text ? JSON.parse(text) : undefined,
+        cookie: request.headers.get("cookie"),
+        method: request.method,
+        path,
+      });
       if (request.method === "POST" && path === "issues")
         return Response.json({ key: `INFRA-${++issues}` });
-      if (path === "issues/INFRA-2/messages") return Response.json({ message: { id: "m-copy" } });
       return Response.json({ id: `copy-${writes.length}` });
     },
   });
@@ -120,6 +134,8 @@ afterEach(async () => {
 
 async function copy(scope: object): Promise<{ code: number; stdout: string; stderr: string }> {
   await writeFile(join(dir, "scope.json"), JSON.stringify(scope));
+  // A deployed run's E2E_AGENT_TOKEN would replace the harness's `e2e-token` in e2e/api.ts.
+  const { E2E_AGENT_TOKEN: _token, ...inherited } = process.env;
   const child = Bun.spawn(
     [
       "bun",
@@ -130,7 +146,7 @@ async function copy(scope: object): Promise<{ code: number; stdout: string; stde
       preview.url.href,
     ],
     {
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+      env: { ...inherited, PATH: `${dir}:${process.env.PATH}` },
       stderr: "pipe",
       stdout: "pipe",
     }
@@ -153,7 +169,7 @@ test("an issue of a project the scope does not name public stops the run before 
   expect(writes).toEqual([]);
 });
 
-test("the copy writes the issue at its key, as its people and sessions, and leaves out author-only and credential-shaped items", async () => {
+test("the copy writes the issue at its key, as its people and sessions, and sends no author-only or credential-shaped write", async () => {
   const run = await copy({ issues: ["INFRA-2"], public_projects: ["INFRA"] });
   expect(run.stderr).toBe("");
   expect(run.code).toBe(0);
@@ -162,10 +178,11 @@ test("the copy writes the issue at its key, as its people and sessions, and leav
     expect.stringContaining("Not in this copy"),
     "A public issue",
   ]);
-  expect(posted[1].cookie).toBe("dsession=owner@example.test");
+  expect(posted[1].cookie).toBe(cookieOf(owner));
   const comments = writes.filter((w) => w.path === "issues/INFRA-2/comments");
   expect(comments.map((w) => w.body?.body)).toEqual(["The owner's word."]);
-  expect(comments[0].cookie).toBe("dsession=owner@example.test");
+  expect(comments[0].cookie).toBe(cookieOf(owner));
+  expect(writes.filter((w) => w.path === "issues/INFRA-2/asks")).toEqual([]);
   expect(JSON.stringify(writes)).not.toContain("tskey-");
   expect(JSON.stringify(writes)).not.toContain("Only the author sees this.");
   const message = writes.find((w) => w.path === "issues/INFRA-2/messages");
@@ -176,7 +193,9 @@ test("the copy writes the issue at its key, as its people and sessions, and leav
   const last = run.stdout.split("\n").find((line) => line.startsWith("PREVIEW-COPIED "));
   expect(last).toBeDefined();
   const summary = JSON.parse(last?.slice("PREVIEW-COPIED ".length) ?? "{}");
+  expect(summary.issues["INFRA-2"].copied).toEqual({ comment: 1, issue: 1, message: 1 });
   expect(summary.issues["INFRA-2"].left_out).toEqual({
+    "ask: credential shape": 1,
     "comment: author visibility": 1,
     "comment: credential shape": 1,
   });

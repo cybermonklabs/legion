@@ -4,7 +4,14 @@
  *  only from its own Origin, and refuses a sign-in that carries a forwarding header
  *  (packages/envoy/internal/dispatch/routes/devsignin.go), so this proxy sends the target's Host,
  *  drops the forwarding headers `tailscale serve` adds, rewrites the page's Origin to the target's,
- *  and turns a redirect to the target's origin into a path. Another Host is answered 421. */
+ *  and turns a redirect to the target's origin into a path. Another Host is answered 421.
+ *
+ *  Dev sign-in lets whoever reaches it sign in as any person it names, and the node's tag is
+ *  reached by more than members' own devices (README.md, "Who reaches it"). So the proxy answers
+ *  only a request that carries `Tailscale-User-Login`: `tailscale serve` deletes any value a client
+ *  sends and sets it only for a member's own device, never for a tagged node or a source behind a
+ *  subnet router (tailscale ipn/ipnlocal/serve.go, addTailscaleIdentityHeaders). Any other request
+ *  is answered 403 MEMBER_DEVICE_ONLY. */
 import {
   forwardedHeaders,
   isWebSocketUpgrade,
@@ -45,6 +52,15 @@ const listener = Bun.serve<RelaySocket>({
       return Response.json(
         { code: "HOST_MISMATCH", error: `request Host ${JSON.stringify(asked)} is not ${host}` },
         { status: 421 }
+      );
+    }
+    if (!request.headers.get("tailscale-user-login")) {
+      return Response.json(
+        {
+          code: "MEMBER_DEVICE_ONLY",
+          error: "the preview answers a tailnet member's own device alone",
+        },
+        { status: 403 }
       );
     }
     const websocket = isWebSocketUpgrade(request);

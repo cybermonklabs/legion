@@ -4,14 +4,17 @@
 # context and each build worker as another context (README.md, "What you need").
 #
 #   serve.sh build <commit> <receipt file>   build the commit once; write the archive's receipt
-#   serve.sh serve <receipt file>            serve that build; print PREVIEW-OPEN <address>
-#   serve.sh copy <address>                  copy scope.json's issues from production into it
+#   serve.sh serve <receipt file>            serve that build; print PREVIEW-READY job=<job> <address>
+#   serve.sh copy <address>                  copy scope.json's issues from production into it, at
+#                                            http://127.0.0.1:8766/ through kubectl port-forward
 #   serve.sh finish <job>                    delete a preview Job; its pod and node go with it
 #
 # `serve` needs TAILSCALE_API_KEY: it mints a one-use, pre-authorized, ephemeral key for the
-# pod's node, tagged tag:ghost-wispr (members and dev boxes reach that tag on 443), and revokes
-# it once the node has joined. `copy` reads production with `dispatch api`, which carries this
-# session's own credential; no production credential reaches the pod.
+# pod's node, tagged tag:ghost-wispr, and revokes it once the node has joined. Members' devices,
+# dev boxes, routed pods and the call pools' subnet reach that tag on 443; preview-proxy.ts answers
+# members' own devices alone, and a tag of the preview's own needs agent-infra's root/. `copy` reads
+# production with `dispatch api`, which carries this session's own credential; no production
+# credential reaches the pod.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 die() { echo "serve.sh: $*" >&2; exit 1; }

@@ -1,45 +1,63 @@
 /** Copies production issues into a running preview (README.md, "Copy"), through the routes a
  *  person or an agent writes through, never by SQL:
  *
- *    bun preview-copy.ts --scope scope.json --preview https://<the preview's tailnet name>/
+ *    bun e2e/preview/preview-copy.ts --scope e2e/preview/scope.json --preview http://127.0.0.1:8766/
  *
- *  Production is read with GETs alone, by `dispatch api`, which carries the caller's own
- *  credential; this program reads no token and sends none to the preview. What it copies, for each
- *  issue of the scope, in the order production wrote it: the issue at its own key (the keys below
- *  it that the scope does not name are "Not in this copy" placeholders, closed), its spec and its
- *  Verification document at their newest text, its asks with their answers and resolutions, its
- *  comments with their replies, anchors and resolutions, its messages, and the results recorded on
- *  its checks. A comment or an ask on any other document, a child, a file and an image are left
- *  out and counted.
+ *  The preview address is the harness itself, reached by `kubectl port-forward` (README.md, "Run
+ *  it"). Production is read with GETs alone, by `dispatch api`, which carries the caller's own
+ *  credential; this program reads no token and sends none to the preview. Every preview read and
+ *  write goes through the browser suite's client, e2e/api.ts. What it copies, for each issue of the
+ *  scope, in the order production wrote it: the issue at its own key (the keys below it that the
+ *  scope does not name are "Not in this copy" placeholders, closed), its spec and its Verification
+ *  document at their newest text, its asks with their answers and resolutions, its comments with
+ *  their replies, anchors and resolutions, its messages, and the results recorded on its checks. A
+ *  comment or an ask on any other document, a child, a file and an image are left out and counted.
  *
- *  What it never copies, each checked before the first write: an issue of a project that the
- *  scope's `public_projects` does not name (the run stops, and nothing of the issue is read), an
- *  item whose visibility is `author`, and an item whose text holds a credential's shape.
+ *  What it never copies, each checked before the write: an issue of a project that the scope's
+ *  `public_projects` does not name (the run stops, and nothing of the issue is read), a deleted or
+ *  author-visible item, and any write whose body or actor holds a credential's shape.
  *
  *  Who wrote what, in the preview: a person writes as that person, by the preview's dev sign-in;
- *  an agent writes as its own session over the harness's agent bearer `e2e-token`
+ *  an agent writes as its own session over the harness's agent bearer, `e2e-token`
  *  (e2e/run-server.sh), a test token of the public repository. The last line is
  *  `PREVIEW-COPIED <json>`: per issue, what was copied, what was left out and what was refused. */
 import { parseArgs } from "node:util";
+import type { Result } from "../../web/src/api/paths";
+import type { Actor } from "../../web/src/api/types";
 
-// biome-ignore lint/suspicious/noExplicitAny: production's answers are read field by field.
-type Json = any;
-type Actor = { kind: "user" | "session"; id: string; origin?: Record<string, string> };
 type Scope = { public_projects: string[]; issues: string[] };
+/** A writer as e2e/api.ts's calls take one: a person by dev sign-in, a session by the bearer. */
+type Writer = { login: string } | { as: "agent"; actor: Actor };
 
-const PREVIEW_AGENT_TOKEN = "e2e-token";
-const LOADER: Actor = {
-  id: "preview-copy",
-  kind: "session",
-  origin: { session_title: "Preview copy (INFRA-6968)" },
+/** The row type of a list read whose document also allows a page or a single row: the read the
+ *  copy makes (no `limit`, no `id`) answers the whole list. */
+type Row<T> = Extract<T, readonly unknown[]>[number];
+type Issue = Result<"/api/v1/issues/{key}", "get">;
+type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
+type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
+type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
+type Thread = Row<Result<"/api/v1/issues/{key}/messages", "get">>;
+type Checks = Result<"/api/v1/issues/{key}/results", "get">;
+type Blocks = Result<"/api/v1/artifacts/{id}/blocks", "get">;
+type DocumentText = Result<"/api/v1/issues/{key}/artifacts/{slug}/text", "get">;
+type Projects = Result<"/api/v1/projects", "get">;
+
+const LOADER: Writer = {
+  actor: {
+    id: "preview-copy",
+    kind: "session",
+    origin: { session_title: "Preview copy (INFRA-6968)" },
+  },
+  as: "agent",
 };
 /** The person the copy writes as where a write needs a person: a project, a P0 priority. */
-const PERSON: Actor = { id: "preview-copy", kind: "user" };
+const PERSON: Writer = { login: "preview-copy" };
 const PLACEHOLDER_TITLE = "Not in this copy: the preview copies only the issues its scope names";
-/** The shapes of the credentials Dispatch's own texts have been seen to quote, and of keys whose
- *  shape names them: a text holding one is not written. */
+/** The credential shapes packages/envoy/infra/scripts/operator-token-minters.sh refuses
+ *  (Dispatch's own `dsp_` token among them), with Tailscale keys and private keys, each held to a
+ *  left boundary so that a slug such as `task-…` is no `sk-` key. */
 const CREDENTIAL =
-  /tskey-[a-z]+-[A-Za-z0-9-]{10,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-(ant-|proj-)?[A-Za-z0-9_-]{30,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+  /(?<![A-Za-z0-9])(?:(?:gh[pousr]_|github_pat_)[A-Za-z0-9._-]{20,}|(?:sk-|dsp_|ddsat_|ddpat_|ddapp_|ya29\.|xox[a-z]-|glpat-|npm_)[A-Za-z0-9_-]{20,}|AIza[A-Za-z0-9_-]{35,}|(?:AKIA|ASIA)[A-Z0-9]{16}(?![A-Za-z0-9])|tskey-[a-z]+-[A-Za-z0-9-]{10,})|-----BEGIN [A-Z ]*PRIVATE KEY-----/;
 
 class ScopeRefused extends Error {}
 
@@ -49,7 +67,12 @@ const { values } = parseArgs({
 if (!values.scope || !values.preview)
   throw new Error("usage: bun preview-copy.ts --scope <scope.json> --preview <address>");
 const scope: Scope = await Bun.file(values.scope).json();
-const base = new URL(values.preview);
+// e2e/api.ts reads its server from PLAYWRIGHT_BASE_URL when it is first imported, so it is
+// imported only once that names the preview (local-instance.ts imports it after the harness
+// starts for the same reason).
+process.env.PLAYWRIGHT_BASE_URL = new URL(values.preview).origin;
+const api = await import("../api");
+
 const keyRule = /^([A-Z][A-Z0-9]{1,9})-([1-9][0-9]*)$/;
 /** An issue key's project and number, or a refusal naming it. */
 function keyParts(key: string): { project: string; number: number } {
@@ -76,7 +99,7 @@ function checkScope(): void {
 }
 
 // ---------- production: GET only ----------
-async function prod(path: string): Promise<Json> {
+async function prod<T>(path: string): Promise<T> {
   // A read that names an issue names one of a public project: the reader itself refuses any other.
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
@@ -93,82 +116,25 @@ async function prod(path: string): Promise<Json> {
   ]);
   if (code !== 0)
     throw new Error(`production GET ${path}: dispatch api exited ${code}: ${error.trim()}`);
-  return JSON.parse(text);
-}
-
-// ---------- the preview ----------
-const cookies = new Map<string, string>();
-async function cookieOf(login: string): Promise<string> {
-  const known = cookies.get(login);
-  if (known !== undefined) return known;
-  const url = new URL("/auth/_dev/signin", base);
-  url.searchParams.set("login", login);
-  url.searchParams.set("next", "/");
-  const response = await fetch(url, { redirect: "manual" });
-  const cookie = response.headers
-    .getSetCookie()
-    .map((line) => line.split(";")[0])
-    .find((pair) => pair.startsWith("dsession="));
-  if (response.status !== 302 || cookie === undefined)
-    throw new Error(`dev sign-in of ${login}: ${response.status} ${await response.text()}`);
-  cookies.set(login, cookie);
-  return cookie;
+  return JSON.parse(text) as T;
 }
 
 /** The writer a production actor becomes: a person signs in as that person, a session writes as
  *  itself over the agent bearer, and any other actor writes as the copy. */
-function writerOf(actor: Json): Actor {
-  if (actor?.kind === "user" && typeof actor.id === "string") return { id: actor.id, kind: "user" };
+function writerOf(
+  actor: { kind?: string; id?: string; origin?: object | null } | null | undefined
+): Writer {
+  if (actor?.kind === "user" && typeof actor.id === "string") return { login: actor.id };
   if (actor?.kind === "session" && typeof actor.id === "string") {
     const origin = Object.fromEntries(
       Object.entries(actor.origin ?? {}).filter(
         ([, value]) => typeof value === "string" && value !== ""
       )
-    ) as Record<string, string>;
-    return { id: actor.id, kind: "session", origin };
+    ) as Actor["origin"];
+    return { actor: { id: actor.id, kind: "session", origin }, as: "agent" };
   }
   return LOADER;
 }
-
-/** A write the preview refused: its status, code and words, never the rest of the answer. */
-class Refused extends Error {
-  readonly code: string;
-  constructor(
-    readonly status: number,
-    body: string,
-    what: string
-  ) {
-    let code = "";
-    let said = "(no JSON answer)";
-    try {
-      const parsed = JSON.parse(body);
-      code = typeof parsed.code === "string" ? parsed.code : "";
-      said = `${code} ${String(parsed.error ?? "").slice(0, 200)}`;
-    } catch {}
-    super(`${what}: ${status} ${said.trim()}`);
-    this.code = code;
-  }
-}
-
-async function call(writer: Actor, method: string, path: string, body?: object): Promise<Json> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (writer.kind === "user")
-    Object.assign(headers, { Cookie: await cookieOf(writer.id), Origin: base.origin });
-  else headers.Authorization = `Bearer ${PREVIEW_AGENT_TOKEN}`;
-  const payload =
-    body === undefined || writer.kind === "user" || method === "GET"
-      ? body
-      : { ...body, actor: writer };
-  const response = await fetch(new URL(`/api/v1/${path}`, base), {
-    body: payload === undefined ? undefined : JSON.stringify(payload),
-    headers,
-    method,
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Refused(response.status, text, `${method} ${path}`);
-  return text === "" ? undefined : JSON.parse(text);
-}
-const read = (path: string) => call(LOADER, "GET", path);
 
 // ---------- what each issue copied, left out and refused ----------
 type Tally = {
@@ -188,20 +154,38 @@ function count(bucket: Record<string, number>, what: string): void {
   bucket[what] = (bucket[what] ?? 0) + 1;
 }
 
-/** Whether `item` may be copied: not withdrawn, not author-visible, and no credential's shape in
- *  `texts`. */
-function admitted(
-  key: string,
-  kind: string,
-  item: Json,
-  ...texts: (string | null | undefined)[]
-): boolean {
-  if (item?.deleted_at) count(tally(key).left_out, `${kind}: deleted`);
-  else if (item?.visibility === "author") count(tally(key).left_out, `${kind}: author visibility`);
-  else if (texts.some((text) => typeof text === "string" && CREDENTIAL.test(text)))
-    count(tally(key).left_out, `${kind}: credential shape`);
+/** Whether `item` may be copied: not withdrawn and not author-visible. Not every kind's document
+ *  names both fields (an ask carries neither), so each is read where present. */
+function admitted(key: string, kind: string, item: object): boolean {
+  const { deleted_at, visibility } = item as { deleted_at?: string | null; visibility?: string };
+  if (deleted_at) count(tally(key).left_out, `${kind}: deleted`);
+  else if (visibility === "author") count(tally(key).left_out, `${kind}: author visibility`);
   else return true;
   return false;
+}
+
+/** Every write of the copy: `send(body, writer)`, unless the body or its actor holds a
+ *  credential's shape, which is counted as `<kind>: credential shape` and sent nowhere. The check
+ *  reads the whole write, so no field of it can skip the check. */
+async function written<B extends object, T>(
+  key: string,
+  kind: string,
+  body: B,
+  writer: Writer,
+  send: (body: B, writer: Writer) => Promise<T>
+): Promise<T | undefined> {
+  const actor = "actor" in writer ? writer.actor : undefined;
+  if (CREDENTIAL.test(JSON.stringify({ actor, body }))) {
+    count(tally(key).left_out, `${kind}: credential shape`);
+    return undefined;
+  }
+  return send(body, writer);
+}
+
+/** A refusal's status and code alone: the rest of the answer can quote what was written. */
+function said(error: unknown): string {
+  if (error instanceof api.ApiError) return `${error.status} ${error.code}`.trim();
+  return error instanceof Error ? error.message : String(error);
 }
 
 // ---------- ids: production -> copy ----------
@@ -216,22 +200,18 @@ const rewrite = (text: string) =>
 
 // ---------- the project and the keys ----------
 async function ensureProject(project: string): Promise<void> {
-  const held: Json = await read("projects");
-  if ((Array.isArray(held) ? held : held.projects).some((row: Json) => row.key === project)) return;
-  const source: Json = await prod("projects");
-  const row = (Array.isArray(source) ? source : source.projects).find(
-    (p: Json) => p.key === project
-  );
-  await call(PERSON, "POST", "projects", {
-    default_assignee: PERSON.id,
-    key: project,
-    name: row?.name ?? project,
-  });
-  log("project", { project });
+  const row = (await prod<Projects>("projects")).find((p) => p.key === project);
+  const body = { default_assignee: "preview-copy", key: project, name: row?.name ?? project };
+  try {
+    await written(project, "project", body, PERSON, (b, w) => api.createProject(b, w));
+    log("project", { project });
+  } catch (error) {
+    if (!(error instanceof api.ApiError && error.code === "PROJECT_EXISTS")) throw error;
+  }
 }
 
 async function nextNumber(project: string): Promise<number> {
-  return Number((await read(`issues?project=${project}&limit=1`)).total) + 1;
+  return (await api.listIssues(project, LOADER)).length + 1;
 }
 
 /** Placeholders below `number`, closed, so the next issue made is `<project>-<number>`. */
@@ -245,12 +225,14 @@ async function fillTo(project: string, number: number): Promise<void> {
   const worker = async () => {
     for (let n = queue.shift(); n !== undefined; n = queue.shift()) {
       // `force`: the duplicate check refuses a title like one the project holds, which each is.
-      const made = await call(LOADER, "POST", "issues", {
-        force: true,
-        project,
-        title: PLACEHOLDER_TITLE,
-      });
-      await call(LOADER, "PATCH", `issues/${made.key}`, { assignee: null, status: "done" });
+      const placeholder = { force: true, project, title: PLACEHOLDER_TITLE };
+      const made = await written(project, "placeholder", placeholder, LOADER, (b, w) =>
+        api.createIssue(b, w)
+      );
+      if (made === undefined) throw new Error("the placeholder was not written");
+      await written(project, "placeholder", { assignee: null, status: "done" }, LOADER, (b, w) =>
+        api.patchIssue(made.key, b, w)
+      );
     }
   };
   await Promise.all(Array.from({ length: 8 }, worker));
@@ -265,24 +247,22 @@ async function fillTo(project: string, number: number): Promise<void> {
  *  keeps it as a comment of the issue. */
 async function anchorOn(
   copyDocument: string,
-  source: Json,
+  source: Comment,
   slug: string,
   key: string
-): Promise<Json> {
-  const quote: unknown = source.anchor?.quote;
+): Promise<{ artifact: string; quote: string; occurrence?: number } | undefined> {
+  const quote = source.anchor?.quote;
   if (typeof quote !== "string" || quote === "")
     throw new Error("the comment's anchor holds no quote");
-  const markdown: string = (await read(`issues/${key}/artifacts/${slug}/text`)).markdown ?? "";
+  const markdown = (await api.getIssueArtifactText(key, slug, LOADER)).markdown ?? "";
   const places: number[] = [];
   for (let at = markdown.indexOf(quote); at !== -1; at = markdown.indexOf(quote, at + 1))
     places.push(at);
   if (places.length === 0) return undefined;
   if (places.length === 1) return { artifact: copyDocument, quote };
   // The quote stands more than once: the occurrence on a line of the anchored block's kind.
-  const blocks: Json = await prod(`artifacts/${source.anchor.artifact_id}/blocks`);
-  const kind = (Array.isArray(blocks) ? blocks : (blocks.blocks ?? [])).find(
-    (block: Json) => block.id === source.anchor.block_id
-  )?.type;
+  const blocks = await prod<Blocks>(`artifacts/${source.anchor?.artifact_id}/blocks`);
+  const kind = blocks.find((block) => block.id === source.anchor?.block_id)?.type;
   const heading = (at: number) =>
     /^#{1,6}\s/.test(markdown.slice(markdown.lastIndexOf("\n", at) + 1));
   const fitting = places
@@ -297,16 +277,16 @@ async function anchorOn(
 
 async function copyIssue(key: string): Promise<void> {
   const t = tally(key);
-  const issue: Json = await prod(`issues/${key}`);
-  const [comments, asks, artifacts, threads]: Json[][] = await Promise.all([
-    prod(`issues/${key}/comments`),
-    prod(`issues/${key}/asks?thread=1`),
-    prod(`issues/${key}/artifacts`),
-    prod(`issues/${key}/messages`),
+  const issue = await prod<Issue>(`issues/${key}`);
+  const [comments, asks, artifacts, threads] = await Promise.all([
+    prod<Comment[]>(`issues/${key}/comments`),
+    prod<Ask[]>(`issues/${key}/asks?thread=1`),
+    prod<Artifact[]>(`issues/${key}/artifacts`),
+    prod<Thread[]>(`issues/${key}/messages`),
   ]);
-  const results: Json = issue.verification_artifact_id
-    ? await prod(`issues/${key}/results`)
-    : { checks: [] };
+  const checks: NonNullable<Checks["checks"]> = issue.verification_artifact_id
+    ? ((await prod<Checks>(`issues/${key}/results`)).checks ?? [])
+    : [];
   // The spec and the Verification document; every other document, file and image is left out.
   const documents = artifacts.filter(
     (a) =>
@@ -317,24 +297,30 @@ async function copyIssue(key: string): Promise<void> {
   if (issue.children?.length) t.left_out.children = issue.children.length;
   const texts = new Map<string, string>();
   for (const doc of documents)
-    texts.set(doc.id, (await prod(`issues/${key}/artifacts/${doc.slug}/text`)).markdown);
+    texts.set(
+      doc.id,
+      (await prod<DocumentText>(`issues/${key}/artifacts/${doc.slug}/text`)).markdown
+    );
   const copied = new Set(documents.map((doc) => doc.id));
 
   // The issue, at its key.
   const { project, number } = keyParts(key);
   await ensureProject(project);
   await fillTo(project, number);
-  const maker = writerOf(issue.created_by);
-  const priority: number | null = issue.priority ?? null;
+  const priority = issue.priority ?? null;
   // A P0 create needs the p0 scope, which no session holds: a person sets P0 after the create.
-  const made = await call(maker, "POST", "issues", {
+  const create = {
     force: true,
     priority: priority === null ? undefined : Math.max(priority, 1),
     project,
     title: issue.title,
-  });
-  if (made.key !== key) throw new Error(`made ${made.key}, not ${key}`);
-  if (priority === 0) await call(PERSON, "PATCH", `issues/${key}`, { priority: 0 });
+  };
+  const made = await written(key, "issue", create, writerOf(issue.created_by), (b, w) =>
+    api.createIssue(b, w)
+  );
+  if (made?.key !== key) throw new Error(`made ${made?.key ?? "nothing"}, not ${key}`);
+  if (priority === 0)
+    await written(key, "issue", { priority: 0 }, PERSON, (b, w) => api.patchIssue(key, b, w));
   count(t.copied, "issue");
 
   type Event = { at: string; order: number; what: string; run: () => Promise<void> };
@@ -345,38 +331,38 @@ async function copyIssue(key: string): Promise<void> {
   const skipped = new Set<string>();
 
   // An ask opened by a block that the document's newest text still holds: the copy's upload opens it.
-  const inBlock = (ask: Json) =>
+  const inBlock = (ask: Ask) =>
     Boolean(ask.block_id) &&
-    copied.has(ask.block_artifact?.id) &&
-    (texts.get(ask.block_artifact.id) ?? "").includes(`{#${ask.block_id}`);
+    copied.has(ask.block_artifact?.id ?? "") &&
+    (texts.get(ask.block_artifact?.id ?? "") ?? "").includes(`{#${ask.block_id}`);
   for (const doc of documents) {
     const writer = writerOf(doc.versions?.at(-1)?.authors?.[0] ?? doc.created_by);
     at(doc.created_at, `document ${doc.slug}`, async () => {
-      const markdown = texts.get(doc.id) ?? "";
-      if (!admitted(key, "document", doc, markdown)) return;
+      if (!admitted(key, "document", doc)) return;
       // spec.md exists from the issue's create: this upload is its next version, named by its token.
-      const held: Json[] = await read(`issues/${key}/artifacts`);
-      const same = held.find((a) => a.name === doc.name);
+      const same = (await api.listIssueArtifacts(key, LOADER)).find((a) => a.name === doc.name);
       const token =
         same === undefined
           ? undefined
-          : (await read(`issues/${key}/artifacts/${same.slug}/text`)).token;
-      const uploaded = (
-        await call(writer, "POST", `issues/${key}/artifacts`, {
-          content: markdown,
-          name: doc.name,
-          ...(token ? { precondition: { document: token } } : {}),
-        })
-      ).artifact;
-      copyOf.set(doc.id, { id: uploaded.id, slug: uploaded.slug });
+          : (await api.getIssueArtifactText(key, same.slug, LOADER)).token;
+      const upload = {
+        content: texts.get(doc.id) ?? "",
+        name: doc.name,
+        ...(token ? { precondition: { document: token } } : {}),
+      };
+      const uploaded = await written(key, "document", upload, writer, (b, w) =>
+        api.createIssueArtifact(key, b, w)
+      );
+      if (uploaded === undefined) return;
+      copyOf.set(doc.id, { id: uploaded.artifact.id, slug: uploaded.artifact.slug });
       count(t.copied, "document");
-      const opened = asks.filter((ask) => inBlock(ask) && ask.block_artifact.id === doc.id);
+      const opened = asks.filter((ask) => inBlock(ask) && ask.block_artifact?.id === doc.id);
       // The document settles after its write answers, so its block asks appear a moment later.
       for (const deadline = Date.now() + 30_000; opened.length > 0; ) {
-        const now: Json[] = await read(`issues/${key}/asks`);
+        const now = await api.listIssueAsks(key, LOADER);
         const byBlock = new Map(
           now
-            .filter((ask) => ask.block_artifact?.id === uploaded.id)
+            .filter((ask) => ask.block_artifact?.id === uploaded.artifact.id)
             .map((ask) => [ask.block_id, ask.id])
         );
         if (opened.every((ask) => byBlock.has(ask.block_id))) {
@@ -392,49 +378,58 @@ async function copyIssue(key: string): Promise<void> {
 
   for (const ask of asks) {
     const on = ask.block_artifact?.id ?? ask.artifact_id ?? ask.approval?.artifact_id;
-    if ((on && !copied.has(on)) || !admitted(key, "ask", ask, ask.question)) {
-      if (on && !copied.has(on)) count(t.left_out, "ask on a document not copied");
+    if (on && !copied.has(on)) {
+      count(t.left_out, "ask on a document not copied");
+      skipped.add(ask.id);
+      continue;
+    }
+    if (!admitted(key, "ask", ask)) {
       skipped.add(ask.id);
       continue;
     }
     if (!inBlock(ask)) {
       at(ask.created_at, `ask ${ask.id.slice(0, 8)}`, async () => {
-        let opened: Json;
+        const writer = writerOf(ask.author);
+        let opened: string | undefined;
         if (ask.kind === "approval") {
-          const document = copyOf.get(ask.approval.artifact_id)?.id;
+          const document = copyOf.get(ask.approval?.artifact_id ?? "")?.id;
           if (document === undefined) throw new Error("the approval's document is not in the copy");
           const summary = ask.question.replace(/^Approve [\s\S]*?\? /, "");
-          opened = await call(
-            writerOf(ask.author),
-            "POST",
-            `artifacts/${document}/approval-requests`,
-            {
-              include_verification: (ask.approval?.documents?.length ?? 1) > 1,
-              summary: summary === ask.question ? null : summary,
-            }
+          const request = {
+            include_verification: (ask.approval?.documents?.length ?? 1) > 1,
+            summary: summary === ask.question ? null : summary,
+          };
+          const requested = await written(key, "ask", request, writer, (b, w) =>
+            api.requestApproval(document, b, w)
           );
           // A request for a version the copy already holds approved opens no ask.
-          if (opened && "ask" in opened && opened.ask === null) {
-            skipped.add(ask.id);
-            return;
-          }
-          opened = opened.ask ?? opened;
+          opened = requested?.ask?.id;
         } else {
-          const where = ask.artifact_id
-            ? `artifacts/${copyOf.get(ask.artifact_id)?.id}/asks`
-            : `issues/${key}/asks`;
-          opened = await call(writerOf(ask.author), "POST", where, {
+          const question = {
             kind: ask.kind,
             multiple: ask.multiple,
-            options: (ask.options ?? []).map((option: Json) => ({
+            options: (ask.options ?? []).map((option) => ({
               description: option.description ?? "",
               label: option.label,
             })),
             question: rewrite(ask.question),
             urgency: ask.urgency,
-          });
+          };
+          const document = ask.artifact_id ? copyOf.get(ask.artifact_id)?.id : undefined;
+          if (ask.artifact_id && document === undefined)
+            throw new Error("its document is not in the copy");
+          const row = await written(key, "ask", question, writer, (b, w) =>
+            document === undefined
+              ? api.createAsk(key, b, w)
+              : api.createArtifactAsk(document, b, w)
+          );
+          opened = row?.id;
         }
-        ids.set(ask.id, opened.ask?.id ?? opened.id);
+        if (opened === undefined) {
+          skipped.add(ask.id);
+          return;
+        }
+        ids.set(ask.id, opened);
         count(t.copied, "ask");
       });
     }
@@ -443,26 +438,30 @@ async function copyIssue(key: string): Promise<void> {
         if (skipped.has(ask.id)) return;
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
-        if (!admitted(key, "answer", answer, answer.text)) return;
+        const selected = answer.selected ?? [];
+        const text = typeof answer.text === "string" ? rewrite(answer.text) : null;
         // A document version that settles after the ask was read moves the ask (409 ASK_EDITED):
         // the answer is sent again against the ask as it then reads.
         for (let attempt = 1; ; attempt++) {
-          const now: Json = (await read(`asks/${copy}`)).ask;
+          const now = (await api.getAsk(copy, LOADER)).ask;
+          const body = {
+            expected_answer_at: now.answer?.at ?? null,
+            expected_edited_at: now.edited_at ?? null,
+            selected,
+            text,
+          };
           try {
-            await call({ id: answer.user, kind: "user" }, "POST", `asks/${copy}/answer`, {
-              expected_answer_at: now.answer?.at ?? null,
-              expected_edited_at: now.edited_at ?? null,
-              selected: answer.selected ?? [],
-              text: typeof answer.text === "string" ? rewrite(answer.text) : null,
-            });
+            const sent = await written(key, "answer", body, { login: answer.user }, (b, w) =>
+              api.answerAsk(copy, b, w)
+            );
+            if (sent !== undefined) count(t.copied, "answer");
             break;
           } catch (error) {
-            if (!(error instanceof Refused) || error.code !== "ASK_EDITED" || attempt === 3)
+            if (!(error instanceof api.ApiError) || error.code !== "ASK_EDITED" || attempt === 3)
               throw error;
             await Bun.sleep(500 * attempt);
           }
         }
-        count(t.copied, "answer");
       });
     }
     if (ask.resolution) {
@@ -471,16 +470,23 @@ async function copyIssue(key: string): Promise<void> {
         if (skipped.has(ask.id)) return;
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
-        if (resolution.kind === "declined")
-          await call(writerOf(resolution.actor), "POST", `asks/${copy}/decline`, {
-            note: resolution.reason ?? "",
-          });
-        else
-          await call(writerOf(resolution.actor), "POST", `asks/${copy}/resolve`, {
-            kind: resolution.kind === "withdrawn" ? "retracted" : resolution.kind,
-            reason: rewrite(resolution.reason ?? ""),
-          });
-        count(t.copied, "resolution");
+        const writer = writerOf(resolution.actor);
+        const sent =
+          resolution.kind === "declined"
+            ? await written(key, "resolution", { note: resolution.reason ?? "" }, writer, (b, w) =>
+                api.declineAsk(copy, b, w)
+              )
+            : await written(
+                key,
+                "resolution",
+                {
+                  kind: resolution.kind === "withdrawn" ? "retracted" : resolution.kind,
+                  reason: rewrite(resolution.reason ?? ""),
+                },
+                writer,
+                (b, w) => api.resolveAsk(copy, b, w)
+              );
+        if (sent !== undefined) count(t.copied, "resolution");
       });
     }
   }
@@ -488,48 +494,56 @@ async function copyIssue(key: string): Promise<void> {
   for (const comment of comments) {
     const anchored = comment.artifact_id ?? comment.anchor?.artifact_id;
     at(comment.created_at, `comment ${comment.id.slice(0, 8)}`, async () => {
-      if (
-        (anchored && !copied.has(anchored)) ||
-        skipped.has(comment.reply_to) ||
-        skipped.has(comment.ask_id)
-      ) {
-        count(
-          t.left_out,
-          anchored && !copied.has(anchored)
-            ? "comment on a document not copied"
-            : "comment under an item not copied"
-        );
+      if (anchored && !copied.has(anchored)) {
+        count(t.left_out, "comment on a document not copied");
         skipped.add(comment.id);
         return;
       }
-      if (!admitted(key, "comment", comment, comment.body)) {
+      if (skipped.has(comment.reply_to ?? "") || skipped.has(comment.ask_id ?? "")) {
+        count(t.left_out, "comment under an item not copied");
         skipped.add(comment.id);
         return;
       }
-      const body: Json = { body: rewrite(comment.body) };
-      if (comment.reply_to) body.reply_to = ids.get(comment.reply_to);
-      if (comment.ask_id) body.ask_id = ids.get(comment.ask_id);
-      if (comment.turn) body.turn = comment.turn;
-      if ((comment.reply_to && !body.reply_to) || (comment.ask_id && !body.ask_id))
+      if (!admitted(key, "comment", comment)) {
+        skipped.add(comment.id);
+        return;
+      }
+      const replyTo = comment.reply_to ? ids.get(comment.reply_to) : undefined;
+      const askId = comment.ask_id ? ids.get(comment.ask_id) : undefined;
+      if ((comment.reply_to && !replyTo) || (comment.ask_id && !askId))
         throw new Error("the comment it answers, or its ask, is not in the copy");
+      let anchor: Awaited<ReturnType<typeof anchorOn>>;
       if (anchored) {
         const document = copyOf.get(anchored);
         if (document === undefined) throw new Error("its document is not in the copy");
-        body.anchor = await anchorOn(document.id, comment, document.slug, key);
-        if (body.anchor === undefined)
+        anchor = await anchorOn(document.id, comment, document.slug, key);
+        if (anchor === undefined)
           count(t.left_out, "comment anchor: quote gone from the newest text");
       }
-      ids.set(
-        comment.id,
-        (await call(writerOf(comment.author), "POST", `issues/${key}/comments`, body)).id
+      const body = {
+        anchor,
+        ask_id: askId,
+        body: rewrite(comment.body),
+        reply_to: replyTo,
+        turn: comment.turn ?? undefined,
+      };
+      const row = await written(key, "comment", body, writerOf(comment.author), (b, w) =>
+        api.createComment(key, b, w)
       );
+      if (row === undefined) {
+        skipped.add(comment.id);
+        return;
+      }
+      ids.set(comment.id, row.id);
       count(t.copied, "comment");
     });
     if (comment.resolved && comment.resolved_at) {
       at(comment.resolved_at, `resolve comment ${comment.id.slice(0, 8)}`, async () => {
         const copy = ids.get(comment.id);
         if (copy === undefined) return;
-        await call(writerOf(comment.resolved_by), "POST", `comments/${copy}/resolve`, {});
+        await written(key, "comment resolution", {}, writerOf(comment.resolved_by), (_, w) =>
+          api.resolveComment(copy, w)
+        );
       });
     }
   }
@@ -537,59 +551,64 @@ async function copyIssue(key: string): Promise<void> {
   for (const thread of threads) {
     for (const message of [thread.message, ...(thread.replies ?? [])]) {
       at(message.created_at, `message ${message.id.slice(0, 8)}`, async () => {
-        if (skipped.has(message.in_reply_to) || !admitted(key, "message", message, message.body)) {
+        if (skipped.has(message.in_reply_to ?? "") || !admitted(key, "message", message)) {
           skipped.add(message.id);
           return;
         }
-        const body: Json = { body: rewrite(message.body) };
-        if (message.in_reply_to) {
-          body.in_reply_to = ids.get(message.in_reply_to);
-          if (!body.in_reply_to) throw new Error("the message it answers is not in the copy");
-        } else if (message.target) {
-          // A root sent to an agent goes with the delivery mode production recorded for it.
-          const delivery = message.deliveries?.[0]?.delivery;
-          if (typeof delivery !== "string" || delivery === "")
-            throw new Error(`its root targets ${message.target} with no recorded delivery mode`);
-          Object.assign(body, { delivery, target: message.target });
+        const inReplyTo = message.in_reply_to ? ids.get(message.in_reply_to) : undefined;
+        if (message.in_reply_to && !inReplyTo)
+          throw new Error("the message it answers is not in the copy");
+        // A root sent to an agent goes with the delivery mode production recorded for it.
+        const delivery =
+          message.in_reply_to || !message.target ? undefined : message.deliveries?.[0]?.delivery;
+        if (!message.in_reply_to && message.target && !delivery)
+          throw new Error(`its root targets ${message.target} with no recorded delivery mode`);
+        const body = {
+          body: rewrite(message.body),
+          delivery,
+          in_reply_to: inReplyTo,
+          target: delivery === undefined ? undefined : message.target,
+        };
+        const row = await written(key, "message", body, writerOf(message.author), (b, w) =>
+          api.createMessage(key, b, w)
+        );
+        if (row === undefined) {
+          skipped.add(message.id);
+          return;
         }
-        const sent = await call(writerOf(message.author), "POST", `issues/${key}/messages`, body);
-        ids.set(message.id, (sent.message ?? sent).id);
+        ids.set(message.id, row.id);
         count(t.copied, "message");
       });
     }
   }
 
   // Each result recorded by this issue on its own checks, naming the check by its block reference.
-  for (const check of results.checks) {
-    for (const result of check.results) {
+  for (const check of checks) {
+    for (const result of check.results ?? []) {
       if (result.check_issue_key !== key || result.issue_key !== key) {
         count(t.left_out, "result recorded by or on another issue");
         continue;
       }
       at(result.created_at, `result ${check.block_id}`, async () => {
-        const document = copyOf.get(result.check_artifact_id);
+        const document = copyOf.get(result.check_artifact_id ?? "");
         if (document === undefined) throw new Error("its Verification document is not in the copy");
-        if (!admitted(key, "result", result, result.observed, result.run, result.surface)) return;
-        const body: Json = {
+        const body = {
           check: `dispatch://${key}/artifact/${document.slug}#b-${result.check_block_id}`,
           commit: result.commit_sha,
+          excluded: result.excluded || undefined,
+          failed: result.failed || undefined,
+          negative_control: result.negative_control || undefined,
+          observed: result.observed || undefined,
           role: result.role,
+          run: result.run || undefined,
+          skipped: result.skipped || undefined,
+          surface: result.surface || undefined,
           verdict: result.verdict,
         };
-        for (const name of [
-          "surface",
-          "run",
-          "observed",
-          "negative_control",
-          "failed",
-          "skipped",
-          "excluded",
-        ]) {
-          if (result[name] !== null && result[name] !== undefined && result[name] !== "")
-            body[name] = result[name];
-        }
-        await call(writerOf(result.actor), "POST", `issues/${key}/results`, body);
-        count(t.copied, "result");
+        const sent = await written(key, "result", body, writerOf(result.actor), (b, w) =>
+          api.recordCheckResult(key, b, w)
+        );
+        if (sent !== undefined) count(t.copied, "result");
       });
     }
   }
@@ -599,22 +618,21 @@ async function copyIssue(key: string): Promise<void> {
     try {
       await event.run();
     } catch (error) {
-      t.refused.push(
-        `${event.what} (${event.at}): ${error instanceof Error ? error.message : String(error)}`
-      );
+      t.refused.push(`${event.what} (${event.at}): ${said(error)}`);
     }
   }
   // The parent, where the scope copies it too: written last, so the issue's own spec is written
   // while it is no child (a child's spec is refused a requirement its ancestor holds).
-  if (issue.parent && scope.issues.includes(issue.parent)) {
-    await call(PERSON, "PATCH", `issues/${key}`, { parent: issue.parent }).catch((error) =>
-      t.refused.push(`parent ${issue.parent}: ${error}`)
+  const parent = issue.parent;
+  if (parent && scope.issues.includes(parent)) {
+    await written(key, "issue", { parent }, PERSON, (b, w) => api.patchIssue(key, b, w)).catch(
+      (error) => t.refused.push(`parent ${parent}: ${said(error)}`)
     );
   }
   if (issue.status && issue.status !== "triage") {
-    await call(PERSON, "PATCH", `issues/${key}`, { status: issue.status }).catch((error) =>
-      t.refused.push(`status ${issue.status}: ${error}`)
-    );
+    await written(key, "issue", { status: issue.status }, PERSON, (b, w) =>
+      api.patchIssue(key, b, w)
+    ).catch((error) => t.refused.push(`status ${issue.status}: ${said(error)}`));
   }
   log("issue", { key, ...t, refused: t.refused.length });
 }
@@ -625,9 +643,9 @@ try {
   const order = [...scope.issues].sort((a, b) => keyParts(a).number - keyParts(b).number);
   for (const key of order) await copyIssue(key);
   console.log(
-    `PREVIEW-COPIED ${JSON.stringify({ preview: base.origin, issues: Object.fromEntries(tallies) })}`
+    `PREVIEW-COPIED ${JSON.stringify({ preview: process.env.PLAYWRIGHT_BASE_URL, issues: Object.fromEntries(tallies) })}`
   );
 } catch (error) {
-  console.error(`PREVIEW-COPY-REFUSED ${error instanceof Error ? error.message : String(error)}`);
+  console.error(`PREVIEW-COPY-REFUSED ${said(error)}`);
   process.exit(error instanceof ScopeRefused ? 2 : 1);
 }
