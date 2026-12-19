@@ -1922,12 +1922,25 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				return err
 			}
 		}
-	case "subscription.removed", "ask.follower_added", "ask.follower_removed",
-		"thread.follower_added", "thread.follower_removed":
-		// The target is the unsubscribed, added, or removed session itself, carried directly
-		// in the payload — there is no thread or ask to walk to find it.
+	case "subscription.removed":
+		// The target is the unsubscribed session itself, carried directly in the payload: there is
+		// no thread or ask to walk to find it.
 		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
 			consider(sessionID)
+		}
+	case "ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed":
+		// The target is the added or removed session itself, carried directly in the payload. It
+		// is told only where the event's writer may reach it (copyReach), as a copy through a
+		// follow is: a follow or an unfollow by someone who may not reach the session, written
+		// before the follower routes judged it, tells the session nothing.
+		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
+			reached, err := d.reach.session(sessionID, "the session "+event.Type+" names")
+			if err != nil {
+				return err
+			}
+			if reached {
+				consider(sessionID)
+			}
 		}
 	case "artifact.human_edited":
 		if document := payloadString(event.Payload, "artifact_id"); document != "" {

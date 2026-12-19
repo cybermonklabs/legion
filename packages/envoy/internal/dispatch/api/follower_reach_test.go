@@ -192,6 +192,59 @@ func (f followerReachFixture) follow(t *testing.T, path, session, writer string)
 	return response.Code, response.Body.String()
 }
 
+// An unfollow of a session its writer may not reach answers exactly as an unfollow of a session
+// that does not follow, and changes nothing, so its answer tells the writer no more of whether
+// the session follows than the follower lists do. Bob, PRIV's owner, puts priv-held-session, the
+// holder of PRIV-1's reviewer, on the followers of an ask of TEST-1 and on the follows of a thread
+// there. Carol, restricted and listed on TEST alone, unfollows priv-held-session from the ask by
+// /api/v1 and /api/v2, and from the thread: each answers as her unfollow of
+// never-registered-session, which follows neither and which she reaches (404 FOLLOWER_NOT_FOUND
+// for the ask, 204 for the thread), and priv-held-session still follows both, with no unfollow
+// event written. Bob's same unfollows, the control, take it off both.
+func TestAnUnfollowOfASessionItsWriterMayNotReachAnswersAsANonFollowers(t *testing.T) {
+	t.Parallel()
+	f := newFollowerReachFixture(t)
+	askID, root := f.followedByBoth(t)
+	unfollow := func(path, session, writer string) (int, string) {
+		t.Helper()
+		response := dispatchRequest(t, f.handler, http.MethodDelete, path+"/followers/"+session, nil, writer)
+		return response.Code, response.Body.String()
+	}
+	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v1/comments/" + root} {
+		wantCode, wantBody := unfollow(path, unregisteredSession, restrictedCarol)
+		if code, body := unfollow(path, privateHeldSession, restrictedCarol); code != wantCode || body != wantBody {
+			t.Errorf("carol's unfollow %s of %s: status=%d body=%s, want her answer for a session that does not follow, status=%d body=%s",
+				path, privateHeldSession, code, body, wantCode, wantBody)
+		}
+	}
+	var followers, follows, removed int
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from ask_followers where session_id = $1),
+		       (select count(*) from comment_thread_follows where session_id = $1 and follows),
+		       (select count(*) from events where type in ('ask.follower_removed', 'thread.follower_removed') and payload->>'session_id' = $1)
+	`, privateHeldSession).Scan(&followers, &follows, &removed); err != nil {
+		t.Fatalf("read what carol's unfollows changed: %v", err)
+	}
+	if followers != 1 || follows != 1 || removed != 0 {
+		t.Fatalf("after carol's unfollows %s has %d follower rows and %d thread follows, and %d unfollow events were written; want 1, 1 and none",
+			privateHeldSession, followers, follows, removed)
+	}
+	for _, path := range []string{"/api/v1/asks/" + askID, "/api/v1/comments/" + root} {
+		if code, body := unfollow(path, privateHeldSession, "bob"); code != http.StatusNoContent {
+			t.Errorf("bob's unfollow %s of %s: status=%d body=%s, want 204", path, privateHeldSession, code, body)
+		}
+	}
+	if err := f.database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from ask_followers where session_id = $1),
+		       (select count(*) from comment_thread_follows where session_id = $1 and follows)
+	`, privateHeldSession).Scan(&followers, &follows); err != nil {
+		t.Fatalf("read what bob's unfollows changed: %v", err)
+	}
+	if followers != 0 || follows != 0 {
+		t.Fatalf("after bob's unfollows %s has %d follower rows and %d thread follows, want none", privateHeldSession, followers, follows)
+	}
+}
+
 // A person may put on an ask's or a comment thread's followers only a session a message of theirs
 // would reach (routeReached), the session being told it stands where the ask or the thread is: a
 // follower is sent every later answer and reply there, so a follow of a session the writer may not

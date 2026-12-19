@@ -2,10 +2,14 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -14,12 +18,14 @@ import (
 // edit and reply there on its own topic, and an issue's route each comment on the issue. Each is a
 // way to a session that does not pass through a message's check of its writer, so each is held to
 // that check (routeReached): a follow is taken only where a message of its writer would reach the
-// session (followReached), and the outbox sends a copy through an issue's route, an ask's follower
-// or a thread's follow only where a message of the copy's writer would (writerReaches, which it
-// reads as outbox.Deps.WriterReaches), so a route or a follower row that someone who may reach the
-// session stored carries no text of a writer who may not. The lists of followers name no session
-// their reader reads nothing of, nor one the listener's roster could not clear (hiddenSessionsOf),
-// as the subscriber lists name none.
+// session (followReached), an unfollow of a session its writer may not reach answers as one of a
+// session that does not follow and changes nothing (followReach), and the outbox sends a copy
+// through an issue's route, an ask's follower or a thread's follow, and the event of a follow or an
+// unfollow to the session it names, only where a message of the event's writer would
+// (writerReaches, which it reads as outbox.Deps.WriterReaches), so a route or a follower row that
+// someone who may reach the session stored carries no text of a writer who may not. The lists of
+// followers name no session their reader reads nothing of, nor one the listener's roster could
+// not clear (hiddenSessionsOf), as the subscriber lists name none.
 
 // writerReaches reports whether writer may reach route by a post on the issue issueKey or the
 // document artifactID, by the rule a message or a mention is held to (routeReached). A session
@@ -33,42 +39,52 @@ func (s *server) writerReaches(ctx context.Context, writer model.Actor, issueKey
 	return s.routeReached(ctx, postWriter{author: writer, issueKey: issueKey, artifactID: artifactID}, route)
 }
 
-// followReached reports whether actor may put sessionID on the followers of an ask or a thread of
-// own, the ask or the thread being the post (writerReaches), and writes the refusal where it may
-// not: 400 FOLLOWER_INPUT with the text a message of actor's to the session fails with
-// (contracts.NoLiveSession and the id), so the refusal tells actor no more of the session than
-// that message would. A read that fails is answered as writeEnvoyError answers it, 503
-// ENVOY_UNAVAILABLE for the listener's. Its caller runs it before the follow's transaction opens,
-// since the read may call the listener (envoy_resolve.go), and writes nothing once it answers
-// false.
-func (s *server) followReached(w http.ResponseWriter, r *http.Request, actor model.Actor, own owner, sessionID string) bool {
+// followReach reports whether actor may reach sessionID by a post on own, the ask or the thread a
+// follow or an unfollow names (writerReaches), and ok is false once it has written the answer of a
+// read that failed: as writeEnvoyError answers it, 503 ENVOY_UNAVAILABLE for the listener's. Its
+// caller runs it before the write's transaction opens, since the read may call the listener
+// (envoy_resolve.go), and writes nothing where the session is not reached: a follow is refused
+// (followReached), and an unfollow answers as one of a session that does not follow, so neither
+// answer tells actor more of the session than a message to it would, whether the session follows
+// or not.
+func (s *server) followReach(w http.ResponseWriter, r *http.Request, actor model.Actor, own owner, sessionID string) (reached, ok bool) {
 	reached, err := s.writerReaches(r.Context(), actor, own.IssueKey, own.ArtifactID, model.Route{Kind: "session", ID: sessionID})
 	if err != nil {
 		s.writeEnvoyError(w, r, err)
-		return false
+		return false, false
 	}
-	if !reached {
+	return reached, true
+}
+
+// followReached is followReach for a follow, and writes the refusal where actor may not reach the
+// session: 400 FOLLOWER_INPUT with the text a message of actor's to the session fails with
+// (contracts.NoLiveSession and the id).
+func (s *server) followReached(w http.ResponseWriter, r *http.Request, actor model.Actor, own owner, sessionID string) bool {
+	reached, ok := s.followReach(w, r, actor, own, sessionID)
+	if ok && !reached {
 		writeError(w, r, apicode.FollowerInput, contracts.NoLiveSession+" "+sessionID)
-		return false
 	}
-	return true
+	return ok && reached
 }
 
 // hiddenSessionsOf is the ids of sessions that the reader viewerOf answers for reads nothing of
 // (hiddenSessions): each that holds a Legion role of a project the reader does not see, by the
 // route roster's record of the session. A list of an ask's or a thread's followers leaves such a
-// session out. The reader is read first, and a reader that sees every project (seesEveryProject)
-// reads no roster, so a read of an ask a session follows in a deployment that holds no private
-// project asks the listener nothing more than it did. For every other reader, a roster the
-// listener did not answer clears no session, so every session of sessions is hidden, as a
-// subscriber list leaves out a session whose read failed: a list a listener outage left unread
-// names no agent the reader may not read, and the read still answers. A server with no listener
-// configured judges no session, as routeReached reaches every session then.
-func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, viewerOf func() (model.Viewer, error)) (map[string]bool, error) {
+// session out. Who sees what is read as it stands now, as viewerOf reads it (asof.WithoutCut), at a
+// cut too, so a list read at a cut names no agent its reader may not read today. The reader is
+// read first, and a reader that sees every project (seesEveryProject) reads no roster, so a read
+// of an ask a session follows in a deployment that holds no private project asks the listener
+// nothing more than it did. For every other reader, a roster the listener did not answer clears
+// no session, so every session of sessions is hidden, as a subscriber list leaves out a session
+// whose read failed: a list a listener outage left unread names no agent the reader may not read,
+// and the read still answers. A server with no listener configured judges no session, as
+// routeReached reaches every session then.
+func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, viewerOf func(context.Context) (model.Viewer, error)) (map[string]bool, error) {
 	if len(sessions) == 0 || s.deps.Envoy == nil {
 		return nil, nil
 	}
-	viewer, err := viewerOf()
+	ctx = asof.WithoutCut(ctx)
+	viewer, err := viewerOf(ctx)
 	if err != nil || seesEveryProject(viewer) {
 		return nil, err
 	}
@@ -93,7 +109,7 @@ func (s *server) hiddenSessionsOf(ctx context.Context, sessions []string, viewer
 // askFollowersSeenBy leaves out of followers, each ask's followers keyed by its id, every session
 // the reader viewerOf answers for reads nothing of (hiddenSessionsOf), in one read for all of
 // them.
-func (s *server) askFollowersSeenBy(ctx context.Context, followers map[string][]model.AskFollower, viewerOf func() (model.Viewer, error)) error {
+func (s *server) askFollowersSeenBy(ctx context.Context, followers map[string][]model.AskFollower, viewerOf func(context.Context) (model.Viewer, error)) error {
 	var sessions []string
 	for _, list := range followers {
 		for _, follower := range list {
@@ -114,4 +130,58 @@ func (s *server) askFollowersSeenBy(ctx context.Context, followers map[string][]
 		followers[askID] = kept
 	}
 	return nil
+}
+
+// readAskFollowersSeenBy is the followers of each of askIDs, keyed by the ask's id, each in the
+// order it followed, less every session who, the reader of an ask read, reads nothing of
+// (askFollowersSeenBy, readerViewer). An ask's read and the threads of the Inbox and of an issue's
+// ask list read them here. With no cut, and no projects of the request's own credential on ctx
+// (requestViewer), who's projects are those of the person who records (access.RecordedViewer), and
+// they ride in the follower read itself (access.RecordedViewerSource), so the reach of the list
+// costs a read no statement of its own. At a cut the followers are those of the cut, read on its
+// shadow, and who's projects are read beside them as they stand now (hiddenSessionsOf), since a
+// statement bound at the cut reads no access table; a request that carries its credential's
+// projects reads those, as readerViewer does.
+func (s *server) readAskFollowersSeenBy(ctx context.Context, askIDs []string, who model.Actor) (map[string][]model.AskFollower, error) {
+	_, atCut := asof.CutFrom(ctx)
+	_, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
+	if atCut || carried {
+		followers, err := s.loadInboxAskFollowers(ctx, s.deps.Store.Pool, askIDs)
+		if err != nil {
+			return nil, err
+		}
+		return followers, s.askFollowersSeenBy(ctx, followers, func(ctx context.Context) (model.Viewer, error) { return s.readerViewer(ctx, who) })
+	}
+	followers := make(map[string][]model.AskFollower, len(askIDs))
+	for _, askID := range askIDs {
+		followers[askID] = []model.AskFollower{}
+	}
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select v.sees, v.restricted, v.private, f.ask_id::text, f.session_id, f.since
+		from `+access.RecordedViewerSource("v")+`
+		left join ask_followers f on f.ask_id = any($5::uuid[])
+		order by f.ask_id, f.since, f.session_id
+	`, append(access.RecordedViewerArgs(who), askIDs)...)
+	if err != nil {
+		return nil, fmt.Errorf("load ask followers with what their reader sees: %w", err)
+	}
+	defer rows.Close()
+	var viewer model.Viewer
+	for rows.Next() {
+		var sees []string
+		var restricted, private bool
+		var askID, sessionID *string
+		var since *time.Time
+		if err := rows.Scan(&sees, &restricted, &private, &askID, &sessionID, &since); err != nil {
+			return nil, fmt.Errorf("scan ask follower: %w", err)
+		}
+		viewer = access.RecordedViewerOf(who, sees, restricted, private)
+		if askID != nil {
+			followers[*askID] = append(followers[*askID], model.AskFollower{SessionID: *sessionID, Since: *since})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("load ask followers with what their reader sees: %w", err)
+	}
+	return followers, s.askFollowersSeenBy(ctx, followers, func(context.Context) (model.Viewer, error) { return viewer, nil })
 }

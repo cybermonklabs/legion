@@ -22,10 +22,9 @@ func (startup *startupState) startOutbox() {
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
 	// The API server's writer of an issue message, which the outbox posts the message about the
-	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
-	// API server is registered (routes.New, in prepareServer), so it reads the writer from here
-	// once that has happened, and a post before it fails and is tried again on the post's own
-	// back-off.
+	// events a role did not take with (outbox.Deps.PostIssueMessage), and its judgment of a
+	// writer's reach (roleHolderDeps). The outbox starts after the API server is registered
+	// (routes.New, in prepareServer; runDispatch), so both are stored by then.
 	postSystemMessage := &startup.postSystemMessage
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
@@ -73,9 +72,11 @@ func (startup *startupState) startOutbox() {
 // roleHolderDeps uses the supplied store and, with NATS, the listeners' holder windows.
 // The publisher and write-recipient resolver use separate database pools. Both judge an event's
 // copies through a stored route by the API server's own rule (outbox.Deps.WriterReaches,
-// api.Background.WriterReaches): they are built before the API server is registered (routes.New,
-// in prepareServer), so they read it from here once that has happened, and a judgment before it
-// fails, which backs the event off as any failed read does.
+// api.Background.WriterReaches), which they read from here: the write-recipient resolver is built
+// with the app context, before the API server that runs on it is registered (routes.New, in
+// prepareServer), and a judgment before registration fails, which backs the event off as any
+// failed read does. The outbox starts after registration (runDispatch), so none of its judgments
+// meets that failure.
 func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {

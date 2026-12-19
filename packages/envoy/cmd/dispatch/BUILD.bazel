@@ -314,6 +314,8 @@ go_test(
         "//packages/envoy/githubrate:all_files",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
+        # startup_outbox_test.go reads runDispatch's order of calls out of main.go.
+        "main.go",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
         # internal/dispatch/api, whatever its build constraint, and
         # merge_bot_runtime_control_anchors_test.go reads merge_bot_tell.go there.

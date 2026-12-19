@@ -123,7 +123,7 @@
     "x-write-scope": "project"
   },
   "delete": {
-    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, 404 ASK_NOT_FOUND.",
+    "description": "Unfollow an ask: a session's own credential for itself, and a credential holding the person scope for any session a message of the person's would reach; a bearer that holds no person scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204; 404 FOLLOWER_NOT_FOUND for a session that does not follow it, and for a person's unfollow of a session that holds a Legion role of a project the person may not reach, which changes nothing; 503 ENVOY_UNAVAILABLE when the listener cannot answer; 404 ASK_NOT_FOUND.",
     "operationId": "deleteApiV2AsksByIdFollowersBySessionId",
     "parameters": [
       {
@@ -215,6 +215,7 @@
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "ENVOY_UNAVAILABLE": 503,
       "FOLLOWER_FORBIDDEN": 403,
       "FOLLOWER_INPUT": 400,
       "FOLLOWER_NOT_FOUND": 404,

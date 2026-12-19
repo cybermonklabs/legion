@@ -547,11 +547,16 @@ route that does not parse is, so the outbox sends no event of the issue to that 
 held to it too, the ask or the thread being the post: a person's follow of such a session
 (`PUT /api/v1/asks/{id}/followers/{session_id}`, `PUT /api/v2/asks/{id}/followers/{session_id}`
 and `PUT /api/v1/comments/{id}/followers/{session_id}`) is refused `400 FOLLOWER_INPUT` with the
-text a message to the session fails with, `no live session <id>`, and writes no follower.
+text a message to the session fails with, `no live session <id>`, and writes no follower. A
+person's unfollow of such a session (`DELETE` on the same paths) changes nothing and answers as an
+unfollow of a session that does not follow does: `404 FOLLOWER_NOT_FOUND` for an ask, `204` for a
+thread. So neither answer tells the person whether such a session follows.
 
 When the outbox sends an event, it holds to the same rule each copy that goes to a session or a
-role through the issue's route, an ask's follower or a thread's follow, and judges it by the
-event's writer. A copy whose writer may not reach that session or role is not sent, and the
+role through the issue's route, an ask's follower or a thread's follow, and the event of a follow
+or an unfollow (`ask.follower_added`, `ask.follower_removed`, `thread.follower_added`,
+`thread.follower_removed`) to the session it names, and judges each by the event's writer. A copy
+whose writer may not reach that session or role is not sent, and the
 outbox logs one line that names the event, the route and the way it came. So a route or a
 follower that a person who may reach the agent set, a follower that a person added before follows
 were checked, and a session's own follow, the asker's among them, carry no text of a writer who

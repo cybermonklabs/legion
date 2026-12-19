@@ -90,7 +90,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seen := map[string][]model.AskFollower{askID: followers}
-	if err := s.askFollowersSeenBy(r.Context(), seen, func() (model.Viewer, error) { return s.callerViewer(r) }); err != nil {
+	if err := s.askFollowersSeenBy(r.Context(), seen, func(context.Context) (model.Viewer, error) { return s.callerViewer(r) }); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -187,26 +187,36 @@ func (s *server) askFollowerActor(
 
 // writeAskFollower puts sessionID on the ask askID's followers, or with follow false takes it off,
 // recorded as actor: one ask.follower_added or ask.follower_removed event for a change, and none
-// for a follow of a session that already follows, which changes nothing. A follow of a session a
-// message of actor's would not reach is refused before anything is read under a lock
-// (followReached). Unfollowing a session that does not follow is 404 FOLLOWER_NOT_FOUND. Both
-// versions of the follower routes write through it and answer in their own shape; it writes a
-// refusal itself and answers false. readBack reads, on the write's own transaction and before it
-// commits, what a /api/v2 route answers, so a read that fails rolls the write back (askReadBack);
-// /api/v1's routes read nothing back (nil).
+// for a follow of a session that already follows, which changes nothing. Both are judged first,
+// before anything is read under a lock (followReach): a follow of a session a message of actor's
+// would not reach is refused (followReached), and an unfollow of one answers 404
+// FOLLOWER_NOT_FOUND and changes nothing, as an unfollow of a session that does not follow
+// answers, so actor learns no more of whether such a session follows than the follower lists
+// tell it. Both versions of the follower routes write through it and answer in their own shape;
+// it writes a refusal itself and answers false. readBack reads, on the write's own transaction and
+// before it commits, what a /api/v2 route answers, so a read that fails rolls the write back
+// (askReadBack); /api/v1's routes read nothing back (nil).
 func (s *server) writeAskFollower(
 	w http.ResponseWriter, r *http.Request, actor model.Actor, askID, sessionID string, follow bool,
 	readBack func(ctx context.Context, q queryer) error,
 ) bool {
-	if follow {
-		// No write moves an ask to another issue or document, so the owner read here, with
-		// nothing held, is the one the transaction below locks.
-		own, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
+	// No write moves an ask to another issue or document, so the owner read here, with nothing
+	// held, is the one the transaction below locks.
+	judged, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
+	if follow && !s.followReached(w, r, actor, judged, sessionID) {
+		return false
+	}
+	if !follow {
+		reached, ok := s.followReach(w, r, actor, judged, sessionID)
+		if !ok {
 			return false
 		}
-		if !s.followReached(w, r, actor, own, sessionID) {
+		if !reached {
+			writeError(w, r, apicode.FollowerNotFound, askFollowerNotFound)
 			return false
 		}
 	}
@@ -248,7 +258,7 @@ func (s *server) writeAskFollower(
 	}
 	if !changed {
 		if !follow {
-			writeError(w, r, apicode.FollowerNotFound, "session does not follow this ask")
+			writeError(w, r, apicode.FollowerNotFound, askFollowerNotFound)
 			return false
 		}
 		return s.readFollowerBack(w, r, tx, readBack)
@@ -272,6 +282,10 @@ func (s *server) writeAskFollower(
 	s.publish(r.Context(), event)
 	return true
 }
+
+// askFollowerNotFound is the answer of an unfollow of a session that does not follow the ask, and
+// of one whose writer may not reach the session (writeAskFollower), which answer alike.
+const askFollowerNotFound = "session does not follow this ask"
 
 // readFollowerBack runs a follower write's readBack, where it has one, on its transaction tx,
 // writing its failure and answering false.

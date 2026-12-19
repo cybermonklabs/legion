@@ -34,7 +34,6 @@ func runDispatch(startup *startupState) {
 		return
 	}
 	defer closeWatch()
-	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()
 	startup.startGitHubLoops()
@@ -46,6 +45,11 @@ func runDispatch(startup *startupState) {
 		defer stopIntakesOnExit(startup.cancel, waitIntakes)
 	}
 	startup.prepareServer()
+	// The events outbox starts once the API server is registered (prepareServer, above), whose
+	// judgment of a writer's reach it asks of every copy through a stored route
+	// (outbox.Deps.WriterReaches): started before it, each such event would back off with an
+	// error until registration (TestTheOutboxStartsAfterTheAPIServerIsRegistered).
+	startup.startOutbox()
 	startup.startLateBackgroundLoops()
 	startup.serve()
 }
