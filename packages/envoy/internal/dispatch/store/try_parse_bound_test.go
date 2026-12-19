@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -53,14 +54,16 @@ func holdTables(t *testing.T, s *Store, tables string) pgx.Tx {
 // waiting at its parse for the transaction's own lock_timeout, or for the session's where it runs
 // outside any transaction: pgx describes such a statement in a round trip before the batch that
 // runs it. Each way a try is sent is held to it: TryWrite, TryRow and a WriteBatch's QueueTry inside
-// a transaction, which answer ErrRowsBusy, and Pool.TryExec, Pool.TryQueryRow and the owner
-// repair's read of its owner's partition (meaningVectorOwnerPartition) as transactions of their own.
+// a transaction, which answer ErrRowsBusy carrying the refused statement for the probe, a run of
+// two QueueTry tries sharing one bound, whose second is the one refused at its parse, and
+// Pool.TryExec, Pool.TryQueryRow and the owner repair's read of its owner's partition
+// (meaningVectorOwnerPartition) as transactions of their own.
 func TestATryOfAStatementItsConnectionNeverPreparedIsRefusedAtItsParse(t *testing.T) {
 	t.Parallel()
 	s, _ := heldStore(t)
 	ctx := context.Background()
-	if _, err := s.Pool.Exec(ctx, `create table try_parsed (id int primary key)`); err != nil {
-		t.Fatalf("make the table: %v", err)
+	if _, err := s.Pool.Exec(ctx, `create table try_parsed (id int primary key); create table try_parsed_free (id int primary key)`); err != nil {
+		t.Fatalf("make the tables: %v", err)
 	}
 	holdTables(t, s, "try_parsed, meaning_vectors_owner_repairs")
 	inTransaction := func(run func(tx pgx.Tx, statement string) error) func(string) error {
@@ -105,6 +108,13 @@ func TestATryOfAStatementItsConnectionNeverPreparedIsRefusedAtItsParse(t *testin
 				return nil
 			})
 		})},
+		{"QueueTry after a try of a table no one holds", `delete from try_parsed where id = 2 /* fresh %d */`, true, inTransaction(func(tx pgx.Tx, statement string) error {
+			return RunWrite(ctx, tx, func(batch *WriteBatch) error {
+				batch.QueueTry("", fmt.Sprintf(`delete from try_parsed_free where id = 1 /* fresh %d */`, fresh))
+				batch.QueueTry("", statement)
+				return nil
+			})
+		})},
 		{"TryExec", `update try_parsed set id = id /* fresh %d */`, false, outside(func(ctx context.Context, statement string) error {
 			_, err := s.Pool.TryExec(ctx, statement)
 			return err
@@ -139,6 +149,10 @@ func TestATryOfAStatementItsConnectionNeverPreparedIsRefusedAtItsParse(t *testin
 			if !IsLockNotAvailable(err) || (try.busy && !errors.Is(err, ErrRowsBusy)) {
 				t.Errorf("the try beside the table's holder answered %v, want 55P03 (and ErrRowsBusy: %v)", err, try.busy)
 			}
+			var busy *busyInsert
+			if try.busy && errors.As(err, &busy) && !slices.ContainsFunc(busy.tries, func(held heldTry) bool { return held.statement == statement }) {
+				t.Errorf("the refusal carries the tries %v, want the refused statement %q among them for the probe", busy.tries, statement)
+			}
 		})
 	}
 }
@@ -170,7 +184,7 @@ func TestAWaitOutsideATransactionEndsEachTryAtItsBoundWhileItsStatementIsParsed(
 			return waitForOwnerRow(ctx, conn, "", ownerRowLock{statement: statement, keys: []string{"1"}})
 		}},
 		{"probeHeldInsert", `insert into try_waited (id) values (2) /* fresh %d */`, func(conn *pgxpool.Conn, statement string) error {
-			return probeHeldInsert(ctx, conn, "", &busyInsert{statement: statement})
+			return probeHeldInsert(ctx, conn, "", &busyInsert{tries: []heldTry{{statement: statement}}})
 		}},
 	} {
 		t.Run(wait.name, func(t *testing.T) {

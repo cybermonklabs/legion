@@ -34,8 +34,9 @@ type WriteBatch struct {
 	// builds holds, beside each statement queued, the function that builds its arguments when
 	// Send reaches it (QueueBuilt), and nil for a statement queued with its arguments.
 	builds []func() ([]any, error)
-	// cuts are the statement counts after which Send ends a batch: QueueTry's bound and its
-	// restore each end one, so its statement is parsed and run alone under the bound.
+	// cuts are the statement counts after which Send ends a batch, two for each run of tries queued
+	// one after another (QueueTry): the run's bound ends one and its restore the next, so the run's
+	// statements are parsed and run under the bound.
 	cuts []int
 	run  string
 }
@@ -123,18 +124,27 @@ func (b *WriteBatch) QueueBuilt(what, sql string, build func() ([]any, error)) Q
 // lock_timeout of 1 ms, the transaction's own set back after it (rowTrySet, rowTryRestore), and a
 // lock it was refused ends Send with ErrRowsBusy carrying the statement and its arguments. The
 // caller rolls its transaction back, waits for the lock outside any transaction
-// (Pool.WaitForRefusedTry) and runs the write again. Send sends the bound in a batch that ends
-// with it and the statement in one of its own: pgx describes a statement it has not prepared in a
-// round trip before its batch runs, and that parse takes the statement's table locks, so the bound
-// must be in force before the batch that holds the statement is sent.
+// (Pool.WaitForRefusedTry) and runs the write again. Tries queued one after another are a run that
+// shares one bound and one restore, so a run adds two statements to its transaction, not two for
+// each try. Send sends the run's bound in a batch that ends with it, and the run's statements with
+// its restore in a batch of their own: pgx describes a statement it has not prepared in a round
+// trip before its batch runs, and that parse takes the statement's table locks, so the bound must
+// be in force before the batch that holds the statements is sent.
 func (b *WriteBatch) QueueTry(what, sql string, args ...any) {
-	b.Queue("", rowTrySet)
-	b.cuts = append(b.cuts, b.batch.Len())
+	if count := len(b.cuts); count > 0 && b.cuts[count-1] == b.batch.Len() {
+		// The batch ends with the restore of the try before this one, which this one joins: the
+		// restore moves after it.
+		last := b.batch.Len() - 1
+		b.batch.QueuedQueries, b.builds, b.cuts = b.batch.QueuedQueries[:last], b.builds[:last], b.cuts[:count-1]
+	} else {
+		b.Queue("", rowTrySet)
+		b.cuts = append(b.cuts, b.batch.Len())
+	}
 	queued := b.Queue(what, sql, args...)
 	queued.query.Fn = func(results pgx.BatchResults) error {
 		_, err := results.Exec()
 		if IsLockNotAvailable(err) {
-			return &busyInsert{statement: sql, args: args, cause: queued.failed(err)}
+			return &busyInsert{tries: []heldTry{{statement: sql, args: args}}, cause: queued.failed(err)}
 		}
 		return queued.failed(err)
 	}
@@ -270,13 +280,8 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
-				var busy *busyInsert
-				for index, cut := range cuts {
-					// A part that starts at a bound's cut is a try's statement and its restore: a
-					// refusal at the statement's parse ends the batch before its own reader runs.
-					if index%2 == 0 && cut == start && IsLockNotAvailable(err) && !errors.As(err, &busy) {
-						return &busyInsert{statement: queued[start].SQL, args: queued[start].Arguments, cause: err}
-					}
+				if refused := refusedAtParse(queued, cuts, start, end, err); refused != nil {
+					return refused
 				}
 				return err
 			}
@@ -288,6 +293,30 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 			return buildErr
 		}
 		start = end
+	}
+	return nil
+}
+
+// refusedAtParse is the refusal, as a *busyInsert carrying its tries in order, of a part of Send's,
+// queued[start:end], that holds tries of a run (QueueTry, cuts) and ended with err, a lock it was
+// refused that no try's own reader answered: a refusal at a statement's parse, which ends the
+// batch before any of its readers runs and names no statement, so the probe waits on each try the
+// part held (probeHeldInsert). It is nil for any other part or error.
+func refusedAtParse(queued []*pgx.QueuedQuery, cuts []int, start, end int, err error) error {
+	var busy *busyInsert
+	if !IsLockNotAvailable(err) || errors.As(err, &busy) {
+		return nil
+	}
+	for index := 0; index+1 < len(cuts); index += 2 {
+		first, restore := cuts[index], cuts[index+1]-1
+		if start < first || start >= restore {
+			continue
+		}
+		tries := make([]heldTry, 0, min(end, restore)-start)
+		for at := start; at < min(end, restore); at++ {
+			tries = append(tries, heldTry{statement: queued[at].SQL, args: queued[at].Arguments})
+		}
+		return &busyInsert{tries: tries, cause: err}
 	}
 	return nil
 }

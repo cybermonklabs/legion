@@ -204,8 +204,8 @@ func heldScopeRow(artifactID string) storetest.InvocationHold {
 // A removal, beside a transaction that holds for 6 s a row of what the document leaves - its owed
 // scope row of the reference grammar's queue - waits for that row outside its transaction
 // (Verification v30, a moved lock wait's head test): the delete of that queue's rows is a try
-// (store.TryWrite, in refs.ForgetDocument) that rolls the removal back, and the removal waits for
-// the row outside any transaction (store.Pool.WaitForRefusedTry), in tries, for
+// (store.WriteBatch.QueueTry, in refs.ForgetDocument) that rolls the removal back, and the removal
+// waits for the row outside any transaction (store.Pool.WaitForRefusedTry), in tries, for
 // artifactRemovalLockWait all told, past which it answers 500 INTERNAL, as legion-envoy-v36.7.0's
 // wait inside past its 5 s lock_timeout answers. It answered before the holder let go, every
 // transaction of the server's ended within 5 s, more than one was seen waiting, and it committed

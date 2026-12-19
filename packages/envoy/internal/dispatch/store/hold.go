@@ -987,12 +987,19 @@ func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps [
 	return tx.Commit(ctx)
 }
 
-// busyInsert is a try's refusal (tryStatement): ErrRowsBusy, with the statement and arguments
-// RunHolding probes for again, and the server's own error.
+// busyInsert is a try's refusal (tryStatement, WriteBatch.QueueTry): ErrRowsBusy, with the tries
+// RunHolding probes for again, in order, and the server's own error. It holds the one try refused,
+// or, where a run of a WriteBatch's tries was refused at a statement's parse, which names no
+// statement, each try of the run that was sent with it (refusedAtParse).
 type busyInsert struct {
+	tries []heldTry
+	cause error
+}
+
+// heldTry is a statement of a refused try and its arguments (busyInsert).
+type heldTry struct {
 	statement string
 	args      []any
-	cause     error
 }
 
 func (b *busyInsert) Error() string   { return ErrRowsBusy.Error() + ": " + b.cause.Error() }
@@ -1133,13 +1140,13 @@ func tryStatement(ctx context.Context, tx BatchSender, answer func(*pgx.QueuedQu
 		return ctx.Err()
 	}
 	if IsLockNotAvailable(err) {
-		return &busyInsert{statement: statement, args: args, cause: err}
+		return &busyInsert{tries: []heldTry{{statement: statement, args: args}}, cause: err}
 	}
 	return err
 }
 
 // WaitForRefusedTry waits, where err carries a try another transaction's lock refused (TryWrite,
-// WriteBatch.QueueTry), for that lock: it sends the try's statement on a connection of p, outside
+// WriteBatch.QueueTry), for that lock: it sends each try's statement on a connection of p, outside
 // any transaction of ctx's, in tries of SessionLockTry that roll back (probeHeldInsert), until one
 // ends neither at its bound nor in a deadlock. It answers whether err carried one; it waits for
 // nothing where it did not.
@@ -1159,10 +1166,22 @@ func (p *Pool) WaitForRefusedTry(ctx context.Context, err error) (bool, error) {
 	return true, probeHeldInsert(ctx, conn, "", busy)
 }
 
-// probeHeldInsert waits for busy's insert in tries, each a transaction of its own that it rolls
-// back (BeginTry), until one ends neither at its bound nor in a deadlock. A name that is not empty
-// is the application_name each try shows while it waits (sessionLockTryName).
+// probeHeldInsert waits for each of busy's tries in turn, sending its statement in tries, each a
+// transaction of its own that it rolls back (BeginTry), until one ends neither at its bound nor in a
+// deadlock; each statement has transactions of its own, so no try of the wait holds a transaction
+// open past one SessionLockTry. A name that is not empty is the application_name each try shows
+// while it waits (sessionLockTryName).
 func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy *busyInsert) error {
+	for _, try := range busy.tries {
+		if err := probeHeldTry(ctx, conn, name, try); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// probeHeldTry is probeHeldInsert's wait for one try.
+func probeHeldTry(ctx context.Context, conn *pgxpool.Conn, name string, try heldTry) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1177,7 +1196,7 @@ func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy 
 		}
 		tx, err := BeginTry(ctx, conn, name, RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
 		if err == nil {
-			_, err = conn.Exec(ctx, busy.statement, busy.args...)
+			_, err = conn.Exec(ctx, try.statement, try.args...)
 			err = EndTry(ctx, tx, false, err)
 		}
 		if ctx.Err() != nil {

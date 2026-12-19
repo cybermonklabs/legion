@@ -214,8 +214,11 @@ func (refusal *artifactDeletedRefusal) body(code string) artifactDeletedBody {
 // document leaves - the rows no key ties to the artifact row, the reference rows, and the artifact
 // row in one statement with the rows of the keys that would refuse its delete, the cascades of the
 // keys that cascade and the checks that delete runs (removeArtifactRow) - is a try that names its
-// row (store.TryWrite, lock_timeout 1 ms): a row another transaction holds without the owner's lock
-// or the room's, a queue's drain or an indexer, refuses it at once, the transaction rolls back with
+// row (store.WriteBatch.QueueTry, or store.TryWrite for the artifact row, lock_timeout 1 ms; the
+// rows no key ties to the artifact row and the reference rows are one run of tries in one batch,
+// which shares one bound and one restore, so their ten deletes add two statements to the
+// transaction, not twenty): a row another transaction holds without the owner's lock or the
+// room's, a queue's drain or an indexer, refuses it at once, the transaction rolls back with
 // nothing removed, and the removal logs rowsHeldRewrite with writer artifact-removal and the
 // document's id as owner, waits for that row outside any transaction
 // (store.Pool.WaitForRefusedTry), and removes again. Each read of the untouched test is a try too
@@ -370,12 +373,13 @@ func (s *server) removeArtifactOnce(w http.ResponseWriter, r *http.Request, acto
 		}
 		lensed = slices.ContainsFunc(placed, func(tuple graphstore.Tuple) bool { return tuple.FromKind == graphstore.KindLens })
 	}
-	for _, clear := range artifactRemovalClears(artifact) {
-		if _, err := store.TryWrite(ctx, tx, clear.statement, clear.args...); err != nil {
-			return failed(fmt.Errorf("clear the %s of the removed document: %w", clear.what, err))
+	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+		for _, clear := range artifactRemovalClears(artifact) {
+			batch.QueueTry("clear the "+clear.what+" of the removed document", clear.statement, clear.args...)
 		}
-	}
-	if err := refs.ForgetDocument(ctx, tx, artifact.ID); err != nil {
+		refs.ForgetDocument(batch, artifact.ID)
+		return nil
+	}); err != nil {
 		return failed(err)
 	}
 	// The document's node, stated gone before its row goes; its state tuple waits for the event.

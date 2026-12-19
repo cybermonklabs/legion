@@ -9,14 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ForgetDocument deletes what the reference tables hold for the document artifactID, inside the
-// transaction that is about to delete the document's own row (api.removeArtifact): the
-// refs rows written from it, the rows it owes the re-index queues, the backoff its own mentions
-// were deferred under (ClearExcerptBackoff's row), the version its mentions' excerpts were last
-// checked at (reference_excerpt_freshness), and the version they are owed whole at
-// (reference_excerpt_owed, OweExcerpts). None of them carries a foreign key to artifacts(id), so
-// each would outlive the document. Every one of them is keyed by the document's uuid
-// (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, refs_store_forms_owed.id,
+// ForgetDocument queues on b the deletes of what the reference tables hold for the document
+// artifactID, in the write batch of the transaction that is about to delete the document's own
+// row (api.removeArtifact): the refs rows written from it, the rows it owes the re-index queues,
+// the backoff its own mentions were deferred under (ClearExcerptBackoff's row), the version its
+// mentions' excerpts were last checked at (reference_excerpt_freshness), and the version they are
+// owed whole at (reference_excerpt_owed, OweExcerpts). None of them carries a foreign key to
+// artifacts(id), so each would outlive the document. Every one of them is keyed by the document's
+// uuid (refs.from_id, refs_grammar_owed.id, refs_forms_owed.id, refs_store_forms_owed.id,
 // refs_result_forms_owed.id, refs_decisions_forms_owed.id, refs_decisions_forms_seed_owed.id,
 // reference_excerpt_backoff.artifact_id, reference_excerpt_freshness.artifact_id,
 // reference_excerpt_owed.artifact_id), and a document minted later at the same reference key is a
@@ -43,23 +43,21 @@ import (
 // stands, and a delete beside it would run before the relay. The Decisions bootstrap queue's row
 // goes in that statement too, since nothing relays into it.
 //
-// Each statement is a try (store.TryWrite, lock_timeout 1 ms): a queue's drain or an indexer holds
+// Each statement is a try (store.WriteBatch.QueueTry, lock_timeout 1 ms), queued after the
+// removal's own clears so the run of them shares one bound: a queue's drain or an indexer holds
 // these rows without the issue's owner lock or the document's room, so a row it holds refuses the
 // statement at once with store.ErrRowsBusy, which the removal rolls back and waits out outside its
 // transaction rather than inside it.
-func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
-	if _, err := store.TryWrite(ctx, tx, `delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID); err != nil {
-		return fmt.Errorf("delete the references of the removed document %s: %w", artifactID, err)
-	}
-	if _, err := store.TryWrite(ctx, tx, `
+func ForgetDocument(b *store.WriteBatch, artifactID string) {
+	b.QueueTry("delete the references of the removed document "+artifactID,
+		`delete from refs where from_kind = 'artifact' and from_id = $1`, artifactID)
+	b.QueueTry("settle the index owed by the removed document "+artifactID+" and delete its excerpt freshness and owed row", `
 		with grammar as (delete from refs_grammar_owed where id = $1::uuid),
 		freshness as (delete from reference_excerpt_freshness where artifact_id = $1::uuid),
 		owed as (delete from reference_excerpt_owed where artifact_id = $1::uuid)
 		delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid
-	`, artifactID); err != nil {
-		return fmt.Errorf("settle the index owed by the removed document %s and delete its excerpt freshness and owed row: %w", artifactID, err)
-	}
-	if _, err := store.TryWrite(ctx, tx, `
+	`, artifactID)
+	b.QueueTry("settle the relayed forms index owed by the removed document "+artifactID+" and clear its reference excerpt backoff", `
 		-- kept for one release: store-forms-ref-repair
 		with store as (delete from refs_store_forms_owed where kind = 'artifact' and id = $1::uuid),
 		-- kept for one release: result-forms-ref-repair
@@ -69,10 +67,7 @@ func ForgetDocument(ctx context.Context, tx pgx.Tx, artifactID string) error {
 		-- kept for one release: decisions-ref-repair
 		decisions as (delete from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)
 		delete from reference_excerpt_backoff where artifact_id = $1::uuid
-	`, artifactID); err != nil {
-		return fmt.Errorf("settle the relayed forms index owed by the removed document %s and clear its reference excerpt backoff: %w", artifactID, err)
-	}
-	return nil
+	`, artifactID)
 }
 
 // DocumentIsCited answers whether any other node cites the document whose id is artifactID and
