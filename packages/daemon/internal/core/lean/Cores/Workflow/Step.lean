@@ -38,6 +38,27 @@ def groupAgentRunning (s : State) (t : Task) (place : Int64) (identity : AgentId
           s.owed.any (fun owed => owed.task == t.id && owed.place == other)) &&
         agentsMatch identity (agentOfStep (stepAt t other).1 (claimOf s t other))
 
+theorem groupAgentRunning_of_occupant (s : State) (t : Task) (place : Int64) (identity : AgentIdentity)
+    (a : AgentOccupant) (known : s.runningAgentsKnown = true) (mem : a ∈ s.runningAgents)
+    (sameTask : a.task = t.id) (otherPlace : a.place ≠ place) (notHeld : a.childrenHeld = false)
+    (unreported : (t.groupReports.any fun report => report.place == a.place) = false)
+    (matches : agentsMatch identity { planned := a.agent, claim := a.claimAgent } = true) :
+    groupAgentRunning s t place identity = true := by
+  simp only [groupAgentRunning, known, Bool.true_eq_true, ↓reduceIte, List.any_eq_true]
+  exact ⟨a, mem, by simp [sameTask, otherPlace, notHeld, unreported, matches]⟩
+
+private def groupBusyExampleTask : Task :=
+  { (default : Task) with id := "a", «at» := 3,
+    line := [default, default, { (default : LineStep) with agent := "shared" },
+      { (default : LineStep) with agent := "shared", together := true }] }
+
+private def groupBusyExampleState : State :=
+  { (default : State) with runningAgentsKnown := true,
+    runningAgents := [{ (default : AgentOccupant) with task := "a", place := 3, agent := "shared" }] }
+
+example : groupAgentRunning groupBusyExampleState groupBusyExampleTask 4 { planned := "shared", claim := "" } = true := by decide
+example : groupAgentRunning groupBusyExampleState groupBusyExampleTask 3 { planned := "shared", claim := "" } = false := by decide
+
 /-- The agent a start of `t`'s step at `t`'s place runs under (the engine's `agentBusyFor`,
 `workflow/effects.go:951-958`): the plan's names, but the claim agent of the task's own running step at that place
 where the record holds one. A run admitted before the upgrade that moved a cross-role step onto its own role's claim
