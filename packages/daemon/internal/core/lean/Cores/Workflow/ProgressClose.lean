@@ -5,17 +5,25 @@ import Cores.Workflow.Rows.InputsOf
 /-!
 # The close of a fact leaves a next move for each open task: the reading of the result (INFRA-6532)
 
-`CloseProgress` (`ProgressWhole.lean`) asks, after the close of a fact (`closeFact`: `Settle`, the engine's acts inside
+`ProgressCloseWhole.closeProgress_step` asks, after the close of a fact (`closeFact`: `Settle`, the engine's acts inside
 the close, then `AgentAvailable` at the issue's generation), a next move (`NextMove`) for every open task of an issue
-that wants agents, where the result keeps the invariant (`Inv`). This file reads that result: from its invariant and
-what the close leaves of the attesting tasks (`AttestSettled`), every open task has a next move
-(`progressing_of_settled`).
+that wants agents, where the result keeps the invariant (`Inv`). This file reads that result: from its invariant, the
+absence of the stalls #10082's copy leaves (`Excluded`) and what the close leaves of the attesting tasks
+(`AttestSettled`), every open task has a next move (`progressing_of_settled`).
+
+The copy is #10082's workflow core (cybermonklabs/legion #10082, branch infra-3570/daemon-cutover 0d2156a2). Where it
+and main both leave a task with no next move, and the fix lands after the cutover as its own pull request (a SHARED row
+of `classification-2026-12-18-md`, p-after-cutover of INFRA-3570's plan), the configuration is a predicate here, its
+docstring naming the row, the pull request and what the copy does there; two more name a gap of the proof
+(`OwnAttestationStale`, `FailedAtHead`: the invariant `SelfCovered`). `closeProgress_step` splits on each, its stall
+branch a `sorry` with that comment, and `Excluded` is the conjunction of their negations.
 
 * A task that waits for nothing at a step (`idle_direct`): its history (`IdleCarried`) is an owed start (M1), an open
-  run whose report is owed (M3) or taken (M7 at a review or an implementation, M8 at a merge whose pull request is
-  open), an acceptance (M7), a merge into another issue's branch (M7), a merge to main whose close the set holds (M7),
-  or a merge whose pull request closed unmerged (M7, the engine's close notice). A merge whose report was taken while
-  the issue holds no pull request has no move: the finding `MergeAtClosedPull`, excluded by `NoMergeAtClosedPull`.
+  run whose report is owed (M3) or taken (M7 at an implementation, M8 at a merge whose own pull request is open), an
+  acceptance (M7), a merge into another issue's branch (M7), a merge to main whose close the set holds (M7), or a
+  merge whose own pull request closed unmerged (M7, the engine's close notice). A review whose report was taken
+  (`ReviewRoundOpen`) and a merge whose report was taken while the record holds no pull request of the task
+  (`MergeAtClosedPull`) have no move: SHARED stalls.
 * A task that waits for its agent (`held_next`): its held start (M2); each occupant that holds the agent names a task
   that waits for nothing at a step or for a join (`Occupants`), and each earlier held start of the agent is the core's
   (`Contract`'s episodes), so it is its own task's held start, read by induction on the queue's index.
@@ -37,62 +45,76 @@ namespace Close
 
 open Workflow.C5Frames (eq_of_ids_nodup)
 
-/-! ## The exclusions this part names -/
+/-! ## The stalls #10082's copy leaves
 
-/-- **Finding (the merge at rest on a pull request the record does not hold).** The task stands idle at its merge, the
-merger's report of its run is taken (`ReportTaken`), and the issue's own pull request is neither open, nor merged, nor
-closed: the record holds no pull request of the issue. `report` takes a merger's completion at the merge and moves
-nothing (`Step.lean:673-690` has no branch for `Merging`), the settle and `agentAvailable` do not move a task idle at
-its merge, and no case of `NextMove` reads that configuration: M8 needs the pull request open, M7's
-`mergedIntoIssueBase` and `closeHeld` need it merged, and M7's `pullRequestClosed` needs it closed. The fix that covers
-the rest: the engine's close notice (`NoticeOwed.pullRequestClosed`, LEGION 2026-12-18 08:34Z, decision 7) for a closed
-pull request; the case it leaves is a missing one (`ProgressCloseCx.cx_mergeAtClosedPull`). Whether the engine can
-leave a task at its merge with no pull request of the issue at all is unread (`corerun/workflowcore/load.go:622-635`
-at daemon-cutover 3e5132c7). -/
+Each predicate below is a configuration of the close's result (of the settle's stepping, for `SettleUnfixed`) where
+#10082's copy leaves an open task with no next move. Each but the gap's names a SHARED row: main has the same stall,
+and its fix lands after the cutover as its own pull request. -/
+
+/-- **SHARED stall (row "Settle fixpoint").** The settle of the attestations leaves a stepping `Z` whose tasks one
+more pass of it would change: a finish, a rejoin or a move it owes. #10082's `settleAttestations` (`Step.lean`) is one
+pass: it finishes (`finishAttested`), then reads each task once against the tasks the finish left, so a task the
+pass's own moves made finishable, rejoinable or movable stays as it is until the next fact settles. After-cutover PR:
+the settle fixpoint (`infra-6532/settle-fixpoint`: the pass again until it changes nothing). -/
+def SettleUnfixed (Z : Stepping) : Prop := (settleAttestations Z).s.tasks ≠ Z.s.tasks
+
+/-- **SHARED stall (row "Merger report with no pull request", ClassifyB).** The task stands idle at its merge, the
+merger's report of its run is taken (`ReportTaken`), and the task's own pull request is neither open, nor merged, nor
+closed: the record holds no pull request of the task. #10082's `report` takes a merger's completion at the merge and
+moves nothing (`Step.lean` has no branch for `Merging`), the settle and `agentAvailable` do not move a task idle at its
+merge, and no case of `NextMove` reads that configuration: M8 needs the own pull request open, M7's
+`mergedIntoIssueBase` and `closeHeld` need it merged, and M7's `pullRequestClosed` needs it closed. Main leaves the same
+(test `TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove`, `origin/infra-6532/classify-merge-closed-pull`
+e7e63fbe). After-cutover PR: p-after-cutover's "merger report with no pull request refused". -/
 def MergeAtClosedPull (s : State) (t : Task) : Prop :=
-  Idle t ∧ ReportTaken s t ∧ phaseAt t = Merging ∧ s.pullRequest.state ≠ PullRequestOpen ∧
-    s.pullRequest.state ≠ PullRequestMerged ∧ s.pullRequest.state ≠ PullRequestClosed
+  Idle t ∧ ReportTaken s t ∧ phaseAt t = Merging ∧ t.pullState ≠ PullRequestOpen ∧
+    t.pullState ≠ PullRequestMerged ∧ t.pullState ≠ PullRequestClosed
 
-/-- The exclusion of the finding `MergeAtClosedPull`. -/
+/-- The exclusion of `MergeAtClosedPull`. -/
 def NoMergeAtClosedPull (s : State) : Prop := ∀ t ∈ s.tasks, ¬ MergeAtClosedPull s t
+
+/-- **SHARED stall (row "Review round").** The task stands idle at its review and its reviewer's report of its run is
+taken (`ReportTaken`): the round is open. #10082's runner drops the round effect
+(`corerun/workflowcore/round_effect_test.go`; `core/daemon/workflow.go` passes it to no table), so no notice reaches the
+owner and nothing moves the task; `NoticeOwed` has no round case on this copy. After-cutover PR: the round's runner
+effect (`infra-6532/s3-round`). -/
+def ReviewRoundOpen (s : State) (t : Task) : Prop := Idle t ∧ phaseAt t = Reviewing ∧ ReportTaken s t
+
+/-- The exclusion of `ReviewRoundOpen`. -/
+def NoReviewRoundOpen (s : State) : Prop := ∀ t ∈ s.tasks, ¬ ReviewRoundOpen s t
 
 /-- An open task that passed or waits for its attestation. -/
 def OpenAttesting (s : State) (t : Task) : Prop := t ∈ s.tasks ∧ Finished t = false ∧ Attesting t
 
-/-- The row of the step the task stands at, as the settle of the attestations reads it (`Step.lean:499`). -/
+/-- The row of the step the task stands at, as the settle of the attestations reads it (`Step.lean`, `rowAt` of the
+settle's pass). -/
 def rowHere (s : State) (t : Task) : Row := rowAt s.rows t.id t.«at» (stepAt t t.«at»).1.role
 
 /-- The work of the step the task waits at does not stand: its row is not completed and holds no reviewer's own
-approval (`unstood`, `Step.lean:502`). -/
+approval (the settle's pass, `Step.lean`). -/
 def WorkUnstood (s : State) (t : Task) : Prop :=
   (rowHere s t).completed = 0 ∧ ((rowHere s t).decision.state ≠ DecisionApproved ∨ (rowHere s t).decision.person = true)
 
 /-- The inputs a task's own attestation reads (`attesterInputs`) are tasks that passed at a recorded head; the task's own
-id needs only its head (`attesterCovered`, `Attest.lean:635-636`). -/
+id needs only its head (`attesterCovered`, `Attest.lean`). -/
 def InputsHeaded (s : State) (t : Task) : Prop :=
   ∀ id ∈ attesterInputs s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
     (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)
 
-/-- **Finding (a finished attester whose inputs passed, uncovered, that the done-attester rerun does not take).** An
-open attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or standing as
-on main), does not cover its inputs at their passed heads, whose every input other than itself passed its steps, and
-that the settle's rerun of the done attesters does not take (`rerunsDone` false: it is not done, implements, is on
-main, its join is not ready, its own evidence is not stale, or its issue is out of the workflow or a task of it
-verifies; LEGION 2026-12-18 08:34Z and 15:08Z): `taskAttested` stays false, so the task is never made done. The settle
-rejoins a passed or waiting attester, and every pass first reruns each done attester `rerunsDone` takes (`rerunDone`),
-so the settle's fixpoint holds none (`SettleFixpoint.settle_fixpoint_parts`); no step moves any other finished
-attester. Where an input of the attester has not passed its steps, the task waits for that input
-(`WaitsFor.throughFinished`, LEGION 2026-12-18), so this finding names only the rest. The merge's gate on main (LEGION
-15:49Z) reads no done attester. The case left today is a done attester on main whose evidence went stale
-(`ProgressCloseCx.cx_finishedAttesterOnMain`); the same state off main is rejoined
-(`Faults/FinishedAttesterUncovered.lean` plants it against the settle without the rerun). -/
+/-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20", the done-attester rerun).** An open
+attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or standing as on
+main), does not cover its inputs at their passed heads, and whose every input other than itself passed its steps:
+`taskAttested` stays false, so the task is never made done. #10082's settle rejoins a passed or waiting attester only,
+and no step moves a finished one: the copy has no rerun of the done attesters. Where an input of the attester has not
+passed its steps, the task waits for that input (`WaitsFor.throughFinished`), so this names only the rest.
+After-cutover PR: stale evidence, its done-attester rerun incl. on main (`infra-6532/reach-rules` 383d1656). -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
-    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true) ∧ rerunsDone s u = false
+    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true)
 
-/-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean:637-641`):
-true where it fails. -/
+/-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean`): true
+where it fails. -/
 def coverFails (s : State) (t : Task) (p : Int64) (id : String) : Bool :=
   !(evidenceOf s.evidence id t.id p).2 || (taskOf s.tasks id).1.passedHead == "" ||
     id != t.id && !stepsPassed (taskOf s.tasks id).1 ||
@@ -119,26 +141,29 @@ def AtAttestedInput (s : State) (t : Task) (R : Int64 → String → Prop) : Pro
   ∃ k < t.line.length, isStepPlace t (Int64.ofNat (k + 1)) = true ∧
     ∃ id ∈ attestedInputs s t (Int64.ofNat (k + 1)), R (Int64.ofNat (k + 1)) id
 
-/-- **Finding (an attestation that went stale in a task that implements).** An open attesting task that implements,
-each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of them is
-stale (`EvidenceStale`: missing, or of another source head than the input's current passed head). Its coverage needs a
-current pass, which only its attesting step run again writes, and nothing runs it again: the settle's stale-evidence
-rerun (LEGION 2026-12-18 07:39Z) takes an attester that implements nothing and is not on main, and `rejoinAttester`
-returns at once for a task that implements. An attester on main that implements nothing waits at a step, where its
-work stands, the merge's gate on main (15:49Z) moves it on, so the settle's fixpoint holds none, and where it does not
-stand it is `WorkNotStanding`; a current pass with read head `""` is excluded by `Kept` (`PassReadHead`,
-`ProgressPassHead.not_noReadHead`). The case left: `ProgressCloseCx.cx_ownAttestationStale`, which the invariant
-`SelfCovered` excludes once it is proved (`ProgressSelfCovered.lean`). -/
+/-- **SHARED stall (row "Stale-evidence rerun, its two guards, rules 16 and 20").** An open attesting task that
+implements nothing and is not on main, each input its attestation reads passed at a recorded head (`InputsHeaded`),
+whose own evidence for one of them is stale (`EvidenceStale`) or a verdict other than a pass at the input's current
+head (`FailAtHead`). Its coverage needs a current pass, which only its attesting step run again writes. #10082's settle
+rejoins such an attester only where its join is stale, its work failed or its row requested changes, never for its own
+stale evidence, so the finish and the gate wait for its coverage. After-cutover PR: stale evidence
+(`infra-6532/stale-evidence`). -/
+def StaleOwnEvidence (s : State) : Prop :=
+  ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = false ∧ onMain t = false ∧
+    AtAttestedInput s t (fun p id => EvidenceStale s t p id ∨ FailAtHead s t p id)
+
+/-- **GAP: `SelfCovered` (an attestation that went stale in a task that implements).** An open attesting task that
+implements, each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of
+them is stale (`EvidenceStale`). Its coverage needs a current pass, which only its attesting step run again writes, and
+#10082's settle never runs it again: `rejoinAttester` returns at once for a task that implements. The invariant
+`SelfCovered` (`ProgressSelfCovered.lean`) excludes it once proved over the review writes. -/
 def OwnAttestationStale (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = true ∧ AtAttestedInput s t (EvidenceStale s t)
 
-/-- **Finding (an attester that implements failed the input's current work).** An open attesting task that implements,
-each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of them is a
-verdict other than a pass at that input's current passed head (`FailAtHead`). Its coverage needs a pass there, which
-only its attesting step run again writes, and nothing runs it again (as `OwnAttestationStale`: the rerun takes no task
-that implements, and the on-main case falls to the merge's gate or `WorkNotStanding`). The case left:
-`ProgressCloseCx3.cx_selfFail`, which the invariant `SelfCovered` excludes once it is proved
-(`ProgressSelfCovered.lean`). -/
+/-- **GAP: `SelfCovered` (an attester that implements failed the input's current work).** An open attesting task that
+implements, each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of
+them is a verdict other than a pass at that input's current passed head (`FailAtHead`). As `OwnAttestationStale`:
+nothing runs its attesting step again. The invariant `SelfCovered` excludes it once proved over the review writes. -/
 def FailedAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = true ∧ AtAttestedInput s t (FailAtHead s t)
 
@@ -154,63 +179,94 @@ instance (s : State) (t : Task) (R : Int64 → String → Prop) [∀ p id, Decid
 instance (s : State) : Decidable (OwnAttestationStale s) := by unfold OwnAttestationStale; infer_instance
 instance (s : State) : Decidable (FailedAtHead s) := by unfold FailedAtHead; infer_instance
 
-/-- **Finding (a merge task that implements nothing, whose read lacks an attestation's head).** The open attesting task
-that merges and implements nothing, whose joined head does not hold the head an input was attested at by an attester
-that does not read it (`containsAttestationHeads` false): the finish and the gate wait for it, and only a task that
-implements is returned for it (`readLacksInput`). LEGION's decision of 2026-12-18 08:34Z (#10082) applies the fence
-only to a task that implements or merges (`AttestHeadScope.fence_scope`): a task that does neither, as the two sibling
-testers of `Witnesses/SiblingTesters.lean`, now finishes (`AttestHeadScope.tester_finishes`), and this finding no
-longer names it (it was `MissingAttestationHead`). The merge task keeps the fence, on the decision's reading that its
-joins hold each tester's head. The copy's read answer (`EngineWrite.readAnswer`) writes any inputs, so nothing the copy
-states holds that reading (`ProgressCloseCx2.cx_mergeMissingAttestationHead`, a plan with one sink). Go writes only the
-heads that are ancestors of the task's head (`daemon/outbox_task_attestations.go:85-103`); a guard on the read's
-answer (`ReadAnswerOK`) or a rule for the merge task's fence may close this case. -/
+/-- **SHARED stall (row "Pull request moved after the pass; review approved behind the head").** An open task that
+passed or waits at the merge's gate, not on main, whose read of its own head stands for the inputs it needs now
+(`readStands`), while its own pull request stands at another head than the one it joined: `passedHeadCurrent` is
+false, so `finishAttested` never makes it done and the gate never opens on it, and #10082's `returnLacking` returns
+or rejoins it only where the read lacks an input or none can be asked (`readLacksInput`, `unreadable`, both false
+here). After-cutover PR: pull moved after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). -/
+def PullMovedAfterPass (s : State) : Prop :=
+  ∃ t, OpenAttesting s t ∧ onMain t = false ∧
+    (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true) ∧
+    readStands s t = true ∧ t.pullState ≠ "" ∧ t.pullHead ≠ t.joinedHead
+
+/-- **SHARED stall (row "Pull request moved after the pass; review approved behind the head").** An open task waits for
+its attestation at a review step, not on main, its join ready, its work standing, not rejoined by the settle (it
+implements, or its row neither failed nor requested changes and its join is current), and its row holds no approval at
+its own pull request's head: #10082's settle skips it (the review's `continue`), and nothing asks a review of the new
+head (the review step does not run while the task waits). After-cutover PR: the same, the approval re-entry
+(`infra-6532/pull-moved-after-pass`). -/
+def ApprovalNotAtHead (s : State) : Prop :=
+  ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+    (joinInputs s.tasks t).2 = true ∧ ¬ WorkUnstood s t ∧
+    ¬ (implements t = false ∧ ((rowHere s t).verdict = VerdictFail ∨
+      (rowHere s t).decision.state = DecisionChangesRequested ∨ joinedCurrent s.tasks t = false)) ∧
+    (stepAt t t.«at»).1.phase = Reviewing ∧ onMain t = false ∧
+    ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead)
+
+/-- **SHARED stall (row "Attestation-head scope").** An open passed task that neither implements nor merges, whose
+joined head does not hold the head an input was attested at by an attester that does not read it
+(`containsAttestationHeads` false): #10082's finish waits for it, and only a task that implements is returned for it
+(`readLacksInput`). The scope of the fence (LEGION 2026-12-18 08:34Z) applies it only to a task that implements or
+merges, so such a task finishes there. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`). -/
+def TesterMissingAttestationHead (s : State) : Prop :=
+  ∃ t ∈ s.tasks, OpenAttesting s t ∧ t.state = TaskPassed ∧ implements t = false ∧ merges t = false ∧
+    containsAttestationHeads s t = false
+
+/-- **SHARED stall (p-after-cutover's item, decided 2026-12-18 19:41Z).** The open attesting task that merges and
+implements nothing, whose joined head does not hold the head an input was attested at by an attester that does not
+read it (`containsAttestationHeads` false): #10082's finish and gate wait for it, and only a task that implements is
+returned for it (`readLacksInput`). After-cutover PR: the merge task whose read lacks an attestation head rejoins. -/
 def MergeMissingAttestationHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ implements t = false ∧ merges t = true ∧ containsAttestationHeads s t = false
 
 instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
   unfold MergeMissingAttestationHead; infer_instance
 
-/-- **Finding (a wait for attestation, at a step whose work does not stand, of a task that implements or is on
-main).** An open task waits for its attestation at a step whose row is not completed and holds no reviewer's own
-approval (`WorkUnstood`), while it implements or its own work is on main: the settle rejoins such a wait only of an
-attester that implements nothing and is not on main (`Step.lean:509-512`, LEGION 2026-12-18 08:34Z, item (9);
-`ReviewHandler.sheet_state_moves`), skips the rest (`Step.lean:513-514`), and no case of `NextMove` reads it but
-through its inputs. The cases left: `ProgressCloseCx.cx_workNotStandingImpl` and `cx_workNotStandingMain`. -/
+/-- **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1)").** An
+open task waits for its attestation, its join ready, at a step whose row is not completed and holds no reviewer's own
+approval (`WorkUnstood`): #10082's settle skips it (the unstood `continue`, before any rejoin), and no case of
+`NextMove` reads it but through its inputs. After-cutover PR: the review handler as an engine write
+(`infra-6532/review-handler`, its unstood rejoin). -/
 def WorkNotStanding (s : State) : Prop :=
-  ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ WorkUnstood s t ∧
-    (implements t = true ∨ onMain t = true)
+  ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+    (joinInputs s.tasks t).2 = true ∧ WorkUnstood s t
 
-/-- **Finding (a pass at no head).** An open attesting task reads as passed a task that carries no passed head: a need
-or implementation input that passed, or an input of its own attestation (itself, where it implements). `passAttested`
-records the row's commit, the review's approved head, or the task's pull request head (`Attest.lean:824-834`); a step
-that passes at no commit with no pull request records "". Then `joinInputs` is never ready (`Attest.lean:116`), so the
-task's finish, its join and its gate wait forever, and a finished input with no head gives no `WaitsFor` edge.
-ProgressProof keeps it a finding (2026-12-17): a step may pass at no commit and no pull request. -/
+/-- Every open attesting task reads its passed inputs and the inputs of its own attestation at a recorded head. Its
+negation, **a pass at no head**, is a **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED")**: `passAttested`
+records the row's commit, the review's approved head, or the task's pull request head (`Attest.lean`); a step that
+passes at no commit with no pull request records "". Then `joinInputs` is never ready, so the task's finish, its join
+and its gate wait forever, and a finished input with no head gives no `WaitsFor` edge. After-cutover PR: the review
+handler as an engine write (`infra-6532/review-handler`: a hand-off needs a head). -/
 def HeadsRecorded (s : State) : Prop :=
   ∀ t, OpenAttesting s t → ∀ u ∈ s.tasks,
     (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
       (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
 
-/-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
-next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `ProgressCloseCx3.lean` build each). The settle's
-fixpoint (`settle_fixpoint`, LEGION 2026-12-18 01:41Z) with the done-attester rerun first in each pass (15:08Z) and the
-stale-evidence rerun (07:39Z) leave no finish, no rejoin, no review to enter again and no release owed:
-`ProgressCloseSettle.lean` reads them from the copy, so no exclusion names them. The pass's returns and rejoins of a
-pull request that moved after the pass and of an unreadable merge (08:34Z), its re-entry of a review whose approval is
-not at the head (08:34Z), its rejoin of a wait whose work does not stand (08:34Z, item (9)) and the merge's gate on main
-(15:49Z) removed `PullMovedAfterPass`, `GateUnreadable` and `ApprovalNotAtHead`, and narrowed `WorkNotStanding`,
-`OwnAttestationStale`, `FailedAtHead` and `FinishedAttesterUncovered`. The attestation-head fence's scope (08:34Z,
-`AttestHeadScope.lean`) narrowed the missing attestation head to the merge task that implements nothing
-(`MergeMissingAttestationHead`). -/
+/-- **SHARED stall (row "mainGate stall and the close over an unmerged head").** An open task whose own work is on main
+waits for its attestation at its merge's gate, its own attestation not covering its inputs, while another task is not
+done: #10082's gate (`mergeAttested`, `GateOpen`) waits for every other task to be done even for a task on main, and
+the attesters reading it wait for it to pass. After-cutover PR: mainGate's workflow half (`infra-6532/main-gate`). -/
+def MainGateWaits (s : State) : Prop :=
+  ∃ t ∈ s.tasks, Finished t = false ∧ onMain t = true ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
+    merges t = true ∧ attesterCovered s t = false ∧ ∃ u ∈ s.tasks, u.id ≠ t.id ∧ inputDone u = false
+
+/-- None of the stalls the reading of the close's result needs absent holds of it: the conjunction of their negations.
+`ProgressCloseWhole.closeProgress_step` splits on each. -/
 structure Excluded (s : State) : Prop where
   mergeAtClosedPull : NoMergeAtClosedPull s
-  ownAttestationStale : ¬ OwnAttestationStale s
-  failedAtHead : ¬ FailedAtHead s
+  reviewRoundOpen : NoReviewRoundOpen s
+  staleOwnEvidence : ¬ StaleOwnEvidence s
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
+  pullMovedAfterPass : ¬ PullMovedAfterPass s
+  approvalNotAtHead : ¬ ApprovalNotAtHead s
+  testerMissingAttestationHead : ¬ TesterMissingAttestationHead s
   mergeMissingAttestationHead : ¬ MergeMissingAttestationHead s
   workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
+  mainGateWaits : ¬ MainGateWaits s
+  ownAttestationStale : ¬ OwnAttestationStale s
+  failedAtHead : ¬ FailedAtHead s
 
 /-! ## What the close leaves of the attesting tasks -/
 
@@ -236,7 +292,7 @@ def AttestSettled (s : State) : Prop :=
 /-! ## Reading the invariant -/
 
 theorem carried_of_inv {s : State} (h : Inv s) {t : Task} (ht : t ∈ s.tasks) : Carried s t :=
-  (h.2.2.1 t ht).2 (by simp)
+  (h.2.2.1 t ht).2.2 (by simp)
 
 theorem nodup_of_inv {s : State} (h : Inv s) : (s.tasks.map (·.id)).Nodup := h.1.1.1
 
@@ -267,20 +323,25 @@ theorem invalidAgentWait_keeps {s : State} {w : AgentWaiter} (h : invalidAgentWa
 
 /-! ## A task that waits for nothing and has started -/
 
-theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+/-- M1, M3, M7 or M8 of a task that waits for nothing at a step, from what it carries (`IdleCarried`), outside the
+stalls `ReviewRoundOpen` and `MergeAtClosedPull`. The merge cases read the task's own pull request (the take rule,
+LEGION 2026-12-18 01:51Z, which #10082 carries). -/
+theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
     (hi : Idle t) (hu : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨-, -, -, -, -, -, hMg, hIC, -⟩ := carried_of_inv hI ht
-  have merged : phaseAt t = Merging → s.pullRequest.state = PullRequestMerged → NextMove reaches s t := by
+  have merged : phaseAt t = Merging → t.pullState = PullRequestMerged → NextMove reaches s t := by
     intro hp hmg
-    rcases hMg hi hp hmg with hb | hh
+    cases hb : t.pullMergedIntoIssueBase
+    · have hh : s.closeHeld = true := by
+        rcases hMg hi hp hmg with h | h
+        · rw [hb] at h; exact absurd h (by decide)
+        · exact h
+      have hown : onMainByOwnPullRequest t = true := by simp [onMainByOwnPullRequest, hmg, hb]
+      exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hown hh) (hR _ _ (NoticeOwed.closeHeld hi hp hown hh))
     · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
         (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
-    · cases hb : s.pullRequest.mergedIntoIssueBase
-      · exact NextMove.notice _ (NoticeOwed.closeHeld hi hp hmg hb hh) (hR _ _ (NoticeOwed.closeHeld hi hp hmg hb hh))
-      · exact NextMove.notice _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb)
-          (hR _ _ (NoticeOwed.mergedIntoIssueBase hi hp hmg hb))
-  rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩ | hz
+  rcases hIC hi with ho | ⟨r, hr, h1, h2, h3⟩ | ha | ⟨hm, hpm, -⟩ | ⟨hm, hpo | hcl | ⟨hown, hh⟩⟩ | hz
   · exact NextMove.owed hi ho
   · by_cases hc : (rowAt s.rows t.id t.«at» r.role).completed = 0 ∨ ¬ WaitsAfterReport t
     · exact NextMove.report hi ⟨r, hr, h1, h2, h3, hc⟩
@@ -288,19 +349,22 @@ theorem idle_direct {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
       have hw : WaitsAfterReport t := Classical.byContradiction fun h => hc (Or.inr h)
       have hTk : ReportTaken s t := ⟨r, hr, h1, h2, h3, hc0, hw⟩
       rcases hw with hp | hp | hp
-      · exact NextMove.notice _ (NoticeOwed.reviewRound hi hp hTk) (hR _ _ (NoticeOwed.reviewRound hi hp hTk))
+      · exact absurd ⟨hi, hp, hTk⟩ (hC.reviewRoundOpen t ht)
       · exact NextMove.notice _ (NoticeOwed.pullRequestElsewhere hi hp hTk)
           (hR _ _ (NoticeOwed.pullRequestElsewhere hi hp hTk))
-      · by_cases ho : s.pullRequest.state = PullRequestOpen
+      · by_cases ho : t.pullState = PullRequestOpen
         · exact NextMove.mergeQueued ⟨hi, hp, ho⟩
-        · by_cases hmg : s.pullRequest.state = PullRequestMerged
+        · by_cases hmg : t.pullState = PullRequestMerged
           · exact merged hp hmg
-          · by_cases hcl : s.pullRequest.state = PullRequestClosed
+          · by_cases hcl : t.pullState = PullRequestClosed
             · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hp hcl)
                 (hR _ _ (NoticeOwed.pullRequestClosed hi hp hcl))
-            · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC t ht)
+            · exact absurd ⟨hi, hTk, hp, ho, hmg, hcl⟩ (hC.mergeAtClosedPull t ht)
   · exact NextMove.notice _ (NoticeOwed.acceptance hi ha) (hR _ _ (NoticeOwed.acceptance hi ha))
   · exact merged hm hpm
+  · exact NextMove.mergeQueued ⟨hi, hm, hpo⟩
+  · exact NextMove.notice _ (NoticeOwed.pullRequestClosed hi hm hcl) (hR _ _ (NoticeOwed.pullRequestClosed hi hm hcl))
+  · exact NextMove.notice _ (NoticeOwed.closeHeld hi hm hown hh) (hR _ _ (NoticeOwed.closeHeld hi hm hown hh))
   · exact absurd ⟨hi.1, hi.2, hz⟩ hu
 
 /-- A task at a step has started. -/
@@ -315,7 +379,7 @@ theorem not_unstarted_of_step {t : Task} (h : (stepAt t t.«at»).2 = true) : ¬
 /-- M2, by induction on the index of the held start in the queue: an occupant that holds the agent names a task that
 waits for nothing at a step or for a join (`Occupants`), and an earlier held start of the agent is its own task's held
 start. -/
-theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) :
     ∀ i, ∀ t ∈ s.tasks, t.state = TaskRunning → t.wait = WaitAgent → HeldStart s t i → NextMove reaches s t := by
   have hN := nodup_of_inv hI
@@ -349,7 +413,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoM
 
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
 through M2: it waits for nothing at a step, for its agent, or for a join. -/
-theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) {t : Task} (ht : t ∈ s.tasks)
     (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
@@ -526,7 +590,7 @@ def ByRank (t : Task) : Prop :=
 /-- M9 and M6 for a task that has yet to start, and M4 and M6 for one that waits for its attestation and does not merge,
 by induction on the rank the needs lower: a need not done has not passed (`open_of_not_needDone`) and does not merge,
 and a waiting task's need or input that has not passed is lower than it. -/
-theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
@@ -581,7 +645,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 /-- M4 and M6 over what the close leaves of the attesting tasks: a waiting task that does not merge by rank
 (`byRank_next`); then the passed tasks that do not merge, by induction on the rank the needs lower; then the task that
 merges, whose lower tasks do not merge. A task that does not attest is read by rank (has yet to start) or directly. -/
-theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : NoMergeAtClosedPull s)
+theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) :
     ∀ t ∈ s.tasks, Finished t = false → Attesting t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
@@ -636,11 +700,11 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : N
 
 /-! ## The guarantee from the result -/
 
-/-- **The reading of the close's result.** A state that keeps the invariant, holds no merge at rest on a closed pull
-request (the finding `MergeAtClosedPull`), and whose attesting tasks are settled (`AttestSettled`), has a next move for
-each of its open tasks, where each notice it owes reaches its recipient: an attesting task by `attest_next`, a task that
-has yet to start by `byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
-theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : NoMergeAtClosedPull s)
+/-- **The reading of the close's result.** A state that keeps the invariant, holds none of the stalls #10082's copy
+leaves (`Excluded`), and whose attesting tasks are settled (`AttestSettled`), has a next move for each of its open
+tasks, where each notice it owes reaches its recipient: an attesting task by `attest_next`, a task that has yet to
+start by `byRank_next` (M9, or M6 on a need), any other by `free_next`. -/
+theorem progressing_of_settled (reaches : Notice → Prop) (s : State) (hI : Inv s) (hC : Excluded s)
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) : Progressing reaches s := by
   intro _ t ⟨ht, hF⟩
   by_cases ha : Attesting t
