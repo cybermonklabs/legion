@@ -745,6 +745,20 @@ test("a credited end counts as a native end, and each cohort's record gives how 
   ).toThrow(/Inbox open credited ends/);
 });
 
+test("a record written before the lower-bound and credited-ends lines still checks while none of its ends is credited, and fails once one is", () => {
+  const older = (marks: ReturnType<typeof fast>) =>
+    renderReport(makeReport(input(marks)), [], [])
+      .split("\n")
+      .filter(
+        (line) => !/^Inbox open \w+ (lower bounds and view changes|credited ends): /.test(line)
+      )
+      .join("\n");
+  expect(() => checkRecord(older(fast()))).not.toThrow();
+  expect(() => checkRecord(older([...fast(19), credited("credited-1")]))).toThrow(
+    /Inbox open credited ends/
+  );
+});
+
 test("a native mark whose credit is out of its shape has unknown time, never a direct native end", () => {
   const garbled = [
     "body:root",

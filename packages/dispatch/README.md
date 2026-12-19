@@ -782,7 +782,9 @@ For named presses, **Draw estimate width** reports `render_bound_ms`, the time b
 That interval does not bound the paint time or measure the estimate's error.
 The error is unknown without a native paint time for the same draw.
 
-An Inbox open's frame estimate in a page that did not measure `element_timing: "unsupported"` also carries `missed_paint`, the page's record of why no native paint ended the open: where support is `supported`, and where it is `unknown`, as in a page whose decision step failed.
+An Inbox open's frame estimate also carries `missed_paint`, the page's record of why no native paint ended the open, in two cases.
+Where the page measured `element_timing: "supported"`, its native wait ran and ended at the estimate, as it does where the wait's decision step failed.
+Where support is `unknown`, no native wait ran, and the record still names the open's lower bound.
 It names the commit that armed the result watch (`commit_ms`), the completion check the watch's last pass stopped at (`incomplete`: `pending_markdown`, `picture_loading`, `body_without_target`, `no_body`, `later_shown`, `names_pending`, `target_unpainted` or `nothing_in_view`, a pass that got past every hold with no element demanded in view) and that pass's time (`checked_ms`), and the visible timed targets the pass found (`targets`), with the identifiers of those that had no accepted paint (`unpainted`).
 `moved_unpainted` names those of them that Chromium painted out of view and the page's own layout then moved into view in a frame that painted no entry of the open, so no paint of that frame can time it.
 A picture that has not finished loading and whose box lies in view stops the pass at `picture_loading`, as pending Markdown does, whatever its size: Chromium makes no entry for an image until it has loaded, and a picture nothing sizes lays out 0 × 0 until then, so no frame estimate is taken while one loads; a loading picture whose box lies outside the view holds nothing.
@@ -1180,7 +1182,8 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/scripts/expert-path/expert-path-timing.ts --check-record -
 ```
 
-`--check-record` validates timing report format 5 for both historical and post-roll reports, and each format a published record holds.
+`--check-record` validates every timing report format, from the first record, which has no format line, through format 6, for historical and post-roll reports alike.
+In a format 6 record's Inbox open evidence it reads the shapes this build's reader writes, and refuses a `held_back` completion check and a missed-paint record of renewals, which no deployed build wrote.
 Format 4 records hold no per-build rows.
 Format 3 has one answer row and one comment row for both issues, `Issue answer ask` and `Issue post comment`.
 A record with no format line is the first record: it has no press server parts and no delivery split, and times `Inbox Filter`, `Issue A Details`, `Issue B Details` and `Agent live Help`.

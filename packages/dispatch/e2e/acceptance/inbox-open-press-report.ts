@@ -144,6 +144,7 @@ import {
   type ListSize,
   type MarkEndEntry,
   type Mode,
+  type MovesSeen,
   openGeneration,
   PRESS_KINDS,
   type PressKind,
@@ -493,18 +494,42 @@ function markClassOf(mark: Mark | undefined): MarkClass {
   return "invalid";
 }
 
-/** How far a credited element's entering record may stand from where its mark's times put it:
- *  the mark gives ms from the press to a tenth, and the press is read from the frame's entry. */
+/** How far a credited element's times may stand from where its mark's times put them: the mark
+ *  gives ms from the press to a tenth, and the press is read from the frame's entry. */
 const CREDIT_TOLERANCE_MS = 1;
 
-/** How a native mark's credited end (`moved_into_view`) stands against its press's read-only
- *  record (`PressRecord.layoutMoves`): null where the mark credits nothing; `unchecked` where the
- *  press kept no such record, as one made before the recorder kept it, or the mark names only some
- *  of its credited elements; else `borne out` only where the record bears out every credited
- *  element (`creditProblem`). */
+/**
+ * How a native mark's credited end (`moved_into_view`) stands against its press's read-only
+ * record (`PressRecord.layoutMoves`): null where the mark credits nothing; `unchecked` where the
+ * press kept no such record, as one made before the recorder kept it, or the mark names only some
+ * of its credited elements; `not borne out` where the mark's own times contradict a credit (its
+ * frame presented at or before the press, or the open ending before the frame it credits) or the
+ * record refutes one (`creditOf`'s per-element check); else `unchecked` where the record can only
+ * bear a credit out by an entering record it set aside, and `borne out` where it bears out every
+ * credited element.
+ *
+ * The end rule's fourth condition, no reader's act between the out-of-view paint and the entering
+ * record, needs no check here: the lab's driver acts only at its input, before any paint of the
+ * press, and a page records its reader's acts only on a missing observation's mark, never on a
+ * credited native one, so no press record holds such an act.
+ */
 function creditOf(press: PressRecord, mark: Mark | undefined): CreditJudgement | null {
   const credit = mark?.movedIntoView;
   if (credit === undefined || credit === "out of shape") return null;
+  const contradicted = credit.moved_into_view.flatMap((item) => {
+    if (item.render_ms <= 0 || item.entered_ms <= 0) {
+      return [
+        `${item.id}: the mark puts its entering or its frame's presentation at or before the press`,
+      ];
+    }
+    const end = mark?.elapsed;
+    return end !== undefined && end + CREDIT_TOLERANCE_MS < item.render_ms
+      ? [
+          `${item.id}: the open ended ${end} ms after the press, before the frame it credits at ${item.render_ms} ms`,
+        ]
+      : [];
+  });
+  if (contradicted.length > 0) return { verdict: "not borne out", why: contradicted.join("; ") };
   const record = press.layoutMoves;
   if (record === undefined || record === null) {
     return {
@@ -530,54 +555,70 @@ function creditOf(press: PressRecord, mark: Mark | undefined): CreditJudgement |
     ?.identifier.split(":")
     .slice(0, 3)
     .join(":");
-  const problems = credit.moved_into_view.flatMap((item) => {
-    const why =
+  // The end rule reads an element's latest insertion at its decision, which the mark follows.
+  const moment = press.mark?.at ?? Number.POSITIVE_INFINITY;
+  const judged = credit.moved_into_view.map((item) => {
+    const judgement: CreditJudgement =
       prefix === undefined
-        ? "the record holds no entry of the open"
-        : creditProblem(record, `${prefix}:`, item);
-    return why === null ? [] : [`${item.id}: ${why}`];
+        ? { verdict: "not borne out", why: "the record holds no entry of the open" }
+        : creditProblem(record, `${prefix}:`, item, moment, press.inputAt);
+    return { ...judgement, why: judgement.why === null ? null : `${item.id}: ${judgement.why}` };
   });
-  return problems.length === 0
-    ? { verdict: "borne out", why: null }
-    : { verdict: "not borne out", why: problems.join("; ") };
+  for (const verdict of ["not borne out", "unchecked"] as const) {
+    const why = judged.flatMap((each) => (each.verdict === verdict ? [each.why] : []));
+    if (why.length > 0) return { verdict, why: why.join("; ") };
+  }
+  return { verdict: "borne out", why: null };
 }
 
-/** Why `record` refutes one credited element of a mark whose identifiers stand under `prefix`, or
- *  null where it bears it out: an element carrying the credited identifier, painted out of view
- *  after its latest insertion (`p`), whose first entering record after `p` (`t`) stands where the
- *  mark's `entered_ms` puts it, and an entry of `paint_id` painted in the frame of `t`, at or after
- *  the frame's sample and at or before `t`, whose render time is the mark's `render_ms`. */
+/** How `record` stands to one credited element of a mark whose identifiers stand under `prefix`,
+ *  decided at `moment` (page clock) on a press whose input came at `inputAt`: an element carrying
+ *  the credited identifier, painted out of view after its latest insertion at `moment` (`p`),
+ *  whose first entering record after `p` (`t`) stands where the mark's `entered_ms` puts it, and
+ *  an entry of `paint_id` painted in the frame of `t`, at or after the frame's sample and at or
+ *  before `t`, whose render time is the mark's `render_ms` after a press at or after the input.
+ *  Only an entering record the record set aside for a layout change bearing it out leaves it
+ *  unchecked. */
 function creditProblem(
   record: LayoutMoveRecord,
   prefix: string,
-  item: InboxOpenMovedIntoView
-): string | null {
+  item: InboxOpenMovedIntoView,
+  moment: number,
+  inputAt: number | null
+): CreditJudgement {
   const elements = new Set(
     record.entries
       .filter(({ identifier }) => identifier === `${prefix}${item.id}`)
       .map(({ element }) => element)
   );
-  if (elements.size === 0) return "the record holds no entry of the credited element";
+  const refuted = (why: string): CreditJudgement => ({ verdict: "not borne out", why });
+  if (elements.size === 0) return refuted("the record holds no entry of the credited element");
   const paints = record.entries.filter(
     ({ identifier, paintTime }) =>
       identifier === `${prefix}${item.paint_id}` && paintTime !== undefined
   );
-  if (paints.length === 0) return `the record holds no entry of ${item.paint_id} with a paint time`;
+  if (paints.length === 0) {
+    return refuted(`the record holds no entry of ${item.paint_id} with a paint time`);
+  }
   const reasons = [
     "the record holds no entering record of it",
-    "the record holds no paint of it out of view after its latest insertion and before it entered view",
+    "the record holds no paint of it out of view after its latest insertion before the mark and before it entered view",
     "the record holds no frame sample at or before its entering record",
     `no entry of ${item.paint_id} was painted in the frame that moved it`,
     `its entering record stands elsewhere than ${item.entered_ms} ms after the press`,
+    "the press its times give stands before the press's input",
   ];
   let reached = 0;
+  let setAside = false;
   for (const element of elements) {
-    const entered = record.entered.filter((each) => each.element === element).map(({ at }) => at);
-    for (const at of entered) {
+    const of = (list: MovesSeen["entered"], unsettled: boolean) =>
+      list.filter((each) => each.element === element).map(({ at }) => ({ at, unsettled }));
+    const candidates = [...of(record.entered, false), ...of(record.unsettled ?? [], true)];
+    for (const { at, unsettled } of candidates) {
       const inserted = Math.max(
         Number.NEGATIVE_INFINITY,
         ...record.insertions
-          .filter((each) => each.element === element && each.at <= at)
+          .filter((each) => each.element === element && each.at <= moment)
           .map((each) => each.at)
       );
       const paintedOut = Math.max(
@@ -593,7 +634,7 @@ function creditProblem(
       );
       if (
         paintedOut === Number.NEGATIVE_INFINITY ||
-        entered.some((each) => each > paintedOut && each < at)
+        candidates.some((each) => each.at > paintedOut && each.at < at)
       ) {
         reached = Math.max(reached, 1);
         continue;
@@ -605,22 +646,34 @@ function creditProblem(
         continue;
       }
       const frame = sampled;
-      const inFrame = paints.filter(
-        ({ paintTime = Number.NaN }) => paintTime >= frame && paintTime <= at
-      );
-      if (inFrame.length === 0) {
+      const pressedAt = paints
+        .filter(({ paintTime = Number.NaN }) => paintTime >= frame && paintTime <= at)
+        .map(({ renderTime }) => renderTime - item.render_ms);
+      if (pressedAt.length === 0) {
         reached = Math.max(reached, 3);
         continue;
       }
-      const placed = inFrame.some(
-        ({ renderTime }) =>
-          Math.abs(at - (renderTime - item.render_ms) - item.entered_ms) <= CREDIT_TOLERANCE_MS
+      const placed = pressedAt.filter(
+        (pressed) => Math.abs(at - pressed - item.entered_ms) <= CREDIT_TOLERANCE_MS
       );
-      if (placed) return null;
-      reached = Math.max(reached, 4);
+      if (placed.length === 0) {
+        reached = Math.max(reached, 4);
+        continue;
+      }
+      if (inputAt !== null && placed.every((pressed) => pressed < inputAt - CREDIT_TOLERANCE_MS)) {
+        reached = Math.max(reached, 5);
+        continue;
+      }
+      if (!unsettled) return { verdict: "borne out", why: null };
+      setAside = true;
     }
   }
-  return reasons[reached] ?? null;
+  return setAside
+    ? {
+        verdict: "unchecked",
+        why: "only an entering record the record set aside, for a change that could move the layout before it read it, bears it out",
+      }
+    : refuted(reasons[reached] ?? reasons[0] ?? "");
 }
 
 /** The times of the reader's acts a press's record names (page clock): a scroll key among the
