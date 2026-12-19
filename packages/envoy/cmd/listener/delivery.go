@@ -1431,14 +1431,14 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		// publishes, and the plugin drops a frame whose delivery mode it cannot read without a
 		// word.
 		if verdict != takeFollowedTopic {
-			// The attempt is recorded only where this path is the one report of the refusal: a
+			// The attempt is kept only where this path is the one report of the refusal: a
 			// session whose entry it read and nothing reaches, since a session receives what
 			// its own consumer delivers and nothing else. A refusal whose resolution found no
-			// entry at all records nothing -- the record would name a delivery this path never
-			// made -- and one of a session whose own consumer holds the message records nothing
-			// either: the relay of that consumer carries it, not this path.
-			recorded := target != nil && !relayed
-			applyDeliveryOutcome(cfg, item, fanoutRefusalOutcome(interest.SessionID, item, verdict, mode, attempt, recorded))
+			// entry at all gives its attempt up -- a kept attempt would stand for a delivery this
+			// path never made -- and one of a session whose own consumer holds the message has
+			// none: the relay of that consumer carries it, not this path (fanoutRefusalOutcome).
+			keep := target != nil && !relayed
+			applyDeliveryOutcome(cfg, item, fanoutRefusalOutcome(interest.SessionID, item, verdict, mode, attempt, keep))
 			continue
 		}
 		deliveryTimer := metrics.NewTimer()
