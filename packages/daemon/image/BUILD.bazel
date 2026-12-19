@@ -1,4 +1,20 @@
+# The worker image, composed: :runtime_base, the pulled base with the apt layers and :system, and
+# :image, the runtime base with the layers below in the order main's runtime stage copied them,
+# least often changed first, each a tar of its own package under this directory or a composition
+# here. Each layer's entries are root's, but for the runtime user's home and caches.
+load("@aspect_bazel_lib//lib:expand_template.bzl", "expand_template")
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("@rules_pkg//pkg:mappings.bzl", "REMOVE_BASE_DIRECTORY", "pkg_attributes", "pkg_files", "pkg_mkdirs")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("@tar.bzl//tar:tar.bzl", "tar")
 load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/image:defs.bzl", "base_file")
+load("//bazel/image:testing.bzl", "tool_binary")
+load("//bazel/images:defs.bzl", "built_image_loader")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":constants.bzl", "LEAK_CHECK_TAG")
+load(":notices.bzl", "image_notices")
+load(":omp_home.bzl", "omp_home")
 
 # The owner and mode overrides the worker's install scripts make, which
 # //packages/daemon/image:postinst_parity_test writes and the worker's deb_layer reads as its
@@ -55,4 +71,640 @@ exports_files(
 exports_files(
     ["etc/gitconfig"],
     visibility = ["//packages/daemon/internal/workspace:__pkg__"],
+)
+
+# The image is linux/amd64 only, so each of its targets is skipped on any other platform.
+_LINUX_AMD64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+_IMAGE = ["//packages/daemon/image:__subpackages__"]
+
+_BSDTAR = ["@bsd_tar_toolchains//:resolved_toolchain"]
+
+# Each http_file row's version, the folder of its downloaded_file_path, <version>/<file>, which the
+# row's own address carries: the notices name the releases by these, and the probes the pnpm,
+# yarn and Playwright builds they serve.
+_VERSIONED_ROWS = [
+    "corepack_pnpm",
+    "corepack_yarn",
+    "gcloud_components_json",
+    "gcloud_linux_amd64",
+    "kubectl_linux_amd64",
+    "notices_astral_sh_uv_license_apache",
+    "notices_aws_aws_cli_license_txt",
+    "notices_bazelbuild_bazel_license",
+    "notices_bazelbuild_bazelisk_license",
+    "notices_cli_cli_license",
+    "notices_colbymchenry_codegraph_license",
+    "notices_cybermonklabs_oh_my_pi_license",
+    "notices_github_gh_stack_license",
+    "notices_golang_go_license",
+    "notices_golang_tools_license",
+    "notices_jdx_mise_license",
+    "notices_jqlang_jq_copying",
+    "notices_kubernetes_kubernetes_license",
+    "notices_mikefarah_yq_license",
+    "notices_oven_sh_bun_license_md",
+    "notices_sjawhar_jj_license",
+    "notices_vercel_labs_agent_browser_cli_cargo_lock",
+    "playwright_ffmpeg",
+    "playwright_webkit",
+    "tar_source_debian",
+    "tar_source_orig",
+]
+
+[
+    genrule(
+        name = row + "_version",
+        srcs = ["@%s//file" % row],
+        outs = [row + "/VERSION"],
+        cmd = """
+path=$(execpath @{row}//file)
+case "$$path" in
+  */file/?*/?*) ;;
+  *)
+    echo "{row}: $$path is no <version>/<file> under the repository's file/" >&2
+    exit 1
+    ;;
+esac
+version=$${{path#*/file/}}
+printf '%s\\n' "$${{version%/*}}" > $@
+""".format(row = row),
+        visibility = _IMAGE,
+    )
+    for row in _VERSIONED_ROWS
+]
+
+# Layer 3, :system: the captured effects of the packages' install scripts (postinst/, which
+# //packages/daemon/image:postinst_parity_test writes, empty until its first run), the CA bundle,
+# dpkg's diversions with /usr/bin/tar's, postgresql.conf.sample with the image's two lines,
+# /etc/gitconfig, Legion's root-owned directories and testpg.log, and /home/legion with the base's
+# skeleton. The effects' mtree is the parity test's own, so every path it names is read as given:
+# tar.bzl's pruning of inputs the spec does not name may misread a spec it did not write.
+_POSTINST_TREE = glob(
+    ["postinst/*"],
+    allow_empty = True,
+    exclude = [
+        "postinst/effects.mtree",
+        "postinst/modes.tsv",
+    ],
+)
+
+tar(
+    name = "postinst_effects",
+    srcs = _POSTINST_TREE,
+    compute_unused_inputs = 0,
+    mtree = "postinst/effects.mtree",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+base_file(
+    name = "base_diversions",
+    image = "@worker_base_linux_amd64",
+    path = "/var/lib/dpkg/diversions",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# dpkg's diversions as the packages' install scripts leave them: the captured tree's file, or the
+# base's where the tree records none, since the tree holds only the paths the install changed. To
+# them it adds /usr/bin/tar diverted to /usr/libexec/tar.debian, a path on no PATH, as
+# `dpkg-divert --local --no-rename --divert /usr/libexec/tar.debian --add /usr/bin/tar` records it:
+# a later install of Debian's tar package writes its binary there and never over GNU tar.
+# diversions-old is the file before tar's lines, which dpkg-divert keeps as its backup. :system
+# takes this tar before the captured tree's, so these two files are the ones the layer holds.
+genrule(
+    name = "dpkg_diversions",
+    srcs = [
+        "postinst/effects.mtree",
+        ":base_diversions",
+    ] + _POSTINST_TREE,
+    outs = ["dpkg_diversions.tar"],
+    cmd = """
+set -eu
+effects=$(location postinst/effects.mtree)
+captured=$$(awk '$$1 == "./var/lib/dpkg/diversions" { for (i = 2; i <= NF; i++) if ($$i ~ /^contents=/) print substr($$i, 10) }' $$effects)
+if [ -n "$$captured" ]; then
+  diversions=$$captured
+else
+  diversions=$(location :base_diversions)
+fi
+if grep -qx /usr/bin/tar $$diversions; then
+  echo "dpkg_diversions: $$diversions already diverts /usr/bin/tar" >&2
+  exit 1
+fi
+work=$$(mktemp -d)
+{ cat $$diversions; printf '/usr/bin/tar\\n/usr/libexec/tar.debian\\n:\\n'; } > $$work/diversions
+{
+  echo '#mtree'
+  echo "./var/lib/dpkg/diversions type=file uid=0 gid=0 mode=0644 time=946684800 contents=$$work/diversions"
+  echo "./var/lib/dpkg/diversions-old type=file uid=0 gid=0 mode=0644 time=946684800 contents=$$diversions"
+} > $$work/spec
+$(BSDTAR_BIN) -cf $@ --format=gnutar @$$work/spec
+rm -r $$work
+""",
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = _BSDTAR,
+)
+
+# initdb copies this sample into each cluster, the browser harness's own included. It turns
+# pg_textsearch's segment compression off for the reason the header of
+# .github/scripts/postgres-service-settings.sh gives: 1.5.1 cannot read a compressed posting block
+# near a segment's end.
+genrule(
+    name = "pg_conf_sample",
+    srcs = ["@pgdg_postgresql_18//:data"],
+    outs = ["pg_conf_sample.tar"],
+    cmd = """
+set -eu
+work=$$(mktemp -d)
+sample=./usr/share/postgresql/18/postgresql.conf.sample
+$(BSDTAR_BIN) -xOf $< $$sample > $$work/sample
+printf "\\nshared_preload_libraries = 'pg_textsearch'\\npg_textsearch.compress_segments = off\\n" >> $$work/sample
+echo "#mtree
+$$sample type=file uid=0 gid=0 mode=0644 time=946684800 contents=$$work/sample" > $$work/spec
+$(BSDTAR_BIN) -cf $@ --format=gnutar @$$work/spec
+rm -r $$work
+""",
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = _BSDTAR,
+)
+
+# /etc/gitconfig, the pack settings of provisioning's git, whose runner removes the role
+# environment's (packages/daemon/internal/workspace's packWindowConfig); /opt/legion and its bin/
+# and githooks/, which later layers fill; the empty mount points an issue pod's roles bind their
+# shared state at, under /run, where the base's /var/run link points; and testpg.log, the mount
+# point of the pod's test server log, empty and read-only.
+genrule(
+    name = "system_files",
+    srcs = ["etc/gitconfig"],
+    outs = ["system_files.tar"],
+    cmd = """
+set -eu
+work=$$(mktemp -d)
+: > $$work/empty
+{
+  echo '#mtree'
+  echo "./etc/gitconfig type=file uid=0 gid=0 mode=0644 time=946684800 contents=$<"
+  for dir in opt/legion opt/legion/bin opt/legion/githooks run/legion run/legion/agent-secrets \\
+    run/legion/gh run/legion/private run/legion/state; do
+    echo "./$$dir type=dir uid=0 gid=0 mode=0755 time=946684800"
+  done
+  echo "./run/legion/testpg.log type=file uid=0 gid=0 mode=0444 time=946684800 contents=$$work/empty"
+} > $$work/spec
+$(BSDTAR_BIN) -cf $@ --format=gnutar @$$work/spec
+rm -r $$work
+""",
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = _BSDTAR,
+)
+
+base_file(
+    name = "base_login_defs",
+    image = "@worker_base_linux_amd64",
+    path = "/etc/login.defs",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+_SKELETON = [
+    ".bash_logout",
+    ".bashrc",
+    ".profile",
+]
+
+[
+    base_file(
+        name = "base_skel" + file,
+        image = "@worker_base_linux_amd64",
+        path = "/etc/skel/" + file,
+        target_compatible_with = _LINUX_AMD64,
+    )
+    for file in _SKELETON
+]
+
+# /home/legion as `useradd --create-home` makes it: the runtime user's, at the base's HOME_MODE,
+# with a copy of each file of the base's skeleton.
+genrule(
+    name = "home",
+    srcs = [":base_login_defs"] + [":base_skel" + file for file in _SKELETON],
+    outs = ["home.tar"],
+    cmd = """
+set -eu
+mode=$$(awk '$$1 == "HOME_MODE" {{ print $$2 }}' $(location :base_login_defs))
+case "$$mode" in
+  0[0-7][0-7][0-7]) ;;
+  *)
+    echo "home: the base's /etc/login.defs sets HOME_MODE to '$$mode', not one octal mode" >&2
+    exit 1
+    ;;
+esac
+work=$$(mktemp -d)
+{{
+  echo '#mtree'
+  echo "./home/legion type=dir uid=1000 gid=1000 mode=$$mode time=946684800"
+  {files}
+}} > $$work/spec
+$(BSDTAR_BIN) -cf $@ --format=gnutar @$$work/spec
+rm -r $$work
+""".format(files = "\n  ".join([
+        'echo "./home/legion/%s type=file uid=1000 gid=1000 mode=0644 time=946684800 contents=$(location :base_skel%s)"' % (file, file)
+        for file in _SKELETON
+    ])),
+    target_compatible_with = _LINUX_AMD64,
+    toolchains = _BSDTAR,
+)
+
+# Each part as it is, and no parent directory added: every parent is the base's, and one added here
+# would take another entry's owner. Where two parts hold a path, the first one's entry is the
+# layer's, so dpkg's diversions with tar's lines come before the captured tree.
+pkg_tar(
+    name = "system",
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+    deps = [
+        ":dpkg_diversions",
+        ":postinst_effects",
+        "//packages/daemon/image/apt:cacerts",
+        ":pg_conf_sample",
+        ":system_files",
+        ":home",
+    ],
+)
+
+# Layer 5: /opt/node and /opt/language-servers with its links.
+pkg_tar(
+    name = "toolchain_node",
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+    deps = [
+        "//packages/daemon/image/bun:language_servers_tar",
+        "//packages/daemon/image/downloads:toolchain_node",
+    ],
+)
+
+# Layer 9: the small tools and every /usr/local/bin link of /opt, gopls and az among them.
+pkg_tar(
+    name = "toolchain_small",
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+    deps = [
+        "//packages/daemon/image/azure:az_tar",
+        "//packages/daemon/image/downloads:toolchain_small_downloads",
+        "//packages/daemon/image/go:gopls_tar",
+    ],
+)
+
+# Layer 10: GNU tar in the place of Debian's, which :dpkg_diversions diverts.
+pkg_files(
+    name = "gnu_tar_files",
+    srcs = ["//packages/daemon/image/tar:tar_x86_64"],
+    attributes = pkg_attributes(mode = "0755"),
+    prefix = "usr/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "gnu_tar",
+    srcs = [":gnu_tar_files"],
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# Layer 15: Oh My Pi's first run, the CodeGraph plugin linked into the legion profile and the native
+# module of the AVX2 variant; and the processor that run had, which PR descriptions quote.
+omp_home(
+    name = "home_omp",
+    omp = "@omp_linux_amd64//:bin/omp",
+    plugins = "@omp_plugins_checkout//:install.tar",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+filegroup(
+    name = "home_omp_cpu",
+    srcs = [":home_omp"],
+    output_group = "cpu",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# Layer 16: the warm module cache at the download cache of the go a role runs, the runtime user's,
+# files 0644 in 0755 directories, so a role can add a module to it.
+_GO_MODULE_CACHE = "home/legion/go/pkg/mod/cache/download"
+
+pkg_mkdirs(
+    name = "go_module_cache_dirs",
+    attributes = pkg_attributes(
+        gid = 1000,
+        mode = "0755",
+        uid = 1000,
+    ),
+    dirs = [
+        "home/legion/go",
+        "home/legion/go/pkg",
+        "home/legion/go/pkg/mod",
+        "home/legion/go/pkg/mod/cache",
+        _GO_MODULE_CACHE,
+    ],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "go_module_cache_files",
+    srcs = ["//packages/daemon/image/go:worker_module_cache"],
+    attributes = pkg_attributes(
+        gid = 1000,
+        mode = "0644",
+        uid = 1000,
+    ),
+    prefix = _GO_MODULE_CACHE,
+    renames = {"//packages/daemon/image/go:worker_module_cache": REMOVE_BASE_DIRECTORY},
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# The directories and the tree go in as two tars, the directories first: rules_pkg refuses a
+# directory and a tree at one path, and the tree writes no entry for its own top.
+pkg_tar(
+    name = "go_module_cache_dirs_tar",
+    srcs = [":go_module_cache_dirs"],
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "go_module_cache_tree",
+    srcs = [":go_module_cache_files"],
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "go_module_cache",
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+    deps = [
+        ":go_module_cache_dirs_tar",
+        ":go_module_cache_tree",
+    ],
+)
+
+# Layer 18: the notices of every third-party piece the image ships, each text a declared input
+# (notices.sh says what each is).
+image_notices(
+    name = "third_party_notices",
+    files = {
+        "//packages/daemon:docker/azure-cli/requirements.in": "azure_requirements_in",
+        "//packages/daemon:docker/azure-cli/requirements.txt": "azure_requirements_txt",
+        "//packages/daemon/image/apt:dpkg_status": "dpkg_status",
+        "//packages/daemon/image/azure:azure_cli_license": "azure_license",
+        "//packages/daemon/image/azure:azure_cli_python_license": "azure_python_license",
+        "//packages/daemon/image/bun:plugins_tree": "plugins",
+        "//packages/daemon/image/downloads:toolchain_node": "node_layer",
+        "//packages/daemon/image/gcloud:sdk_license": "gcloud_license",
+        "//packages/daemon/image/gcloud:sdk_python_license": "gcloud_python_license",
+        "//packages/daemon/image/go:agent_secrets_go_notices": "go_notices_agent_secrets",
+        "//packages/daemon/image/go:legion_carry_go_notices": "go_notices_legion_carry",
+        "//packages/daemon/image/go:legion_go_notices": "go_notices_legion",
+        ":gcloud_linux_amd64_version": "gcloud_tag",
+        ":notices_astral_sh_uv_license_apache_version": "uv_tag",
+        ":notices_aws_aws_cli_license_txt_version": "aws_tag",
+        ":notices_bazelbuild_bazel_license_version": "bazel_tag",
+        ":notices_bazelbuild_bazelisk_license_version": "bazelisk_tag",
+        ":notices_cli_cli_license_version": "gh_tag",
+        ":notices_colbymchenry_codegraph_license_version": "codegraph_tag",
+        ":notices_cybermonklabs_oh_my_pi_license_version": "omp_tag",
+        ":notices_github_gh_stack_license_version": "gh_stack_tag",
+        ":notices_golang_go_license_version": "go_tag",
+        ":notices_golang_tools_license_version": "gopls_tag",
+        ":notices_jdx_mise_license_version": "mise_tag",
+        ":notices_jqlang_jq_copying_version": "jq_tag",
+        ":notices_kubernetes_kubernetes_license_version": "kubectl_tag",
+        ":notices_mikefarah_yq_license_version": "yq_tag",
+        ":notices_oven_sh_bun_license_md_version": "bun_tag",
+        ":notices_sjawhar_jj_license_version": "jj_tag",
+        ":notices_vercel_labs_agent_browser_cli_cargo_lock_version": "agent_browser_tag",
+        ":tar_source_orig_version": "tar_orig_tag",
+        "@acl_source//:doc/COPYING.LGPL": "acl_license",
+        "@acl_source//:version": "acl_version",
+        "@agent_browser_package//:LICENSE": "agent_browser_license",
+        "@agent_browser_package//:cli/src/native/a11y/LICENSE-axe-core-THIRD-PARTY.txt": "agent_browser_axe_third_party",
+        "@agent_browser_package//:cli/src/native/a11y/LICENSE-axe-core.txt": "agent_browser_axe",
+        "@aws_cli_linux_amd64//:aws/THIRD_PARTY_LICENSES": "aws_third_party",
+        "@language_servers_checkout//:install.tar": "language_servers",
+        "@musl_source//:COPYRIGHT": "musl_copyright",
+        "@musl_source//:version": "musl_version",
+        "@notices_astral_sh_uv_cargo_lock//file": "uv_cargo_lock",
+        "@notices_astral_sh_uv_license_apache//file": "uv_license_apache",
+        "@notices_astral_sh_uv_license_mit//file": "uv_license_mit",
+        "@notices_aws_aws_cli_license_txt//file": "aws_license",
+        "@notices_bazelbuild_bazel_license//file": "bazel_license",
+        "@notices_bazelbuild_bazel_maven_install_json//file": "bazel_maven_install",
+        "@notices_bazelbuild_bazel_third_party_build//file": "bazel_third_party_build",
+        "@notices_bazelbuild_bazelisk_go_mod//file": "bazelisk_go_mod",
+        "@notices_bazelbuild_bazelisk_license//file": "bazelisk_license",
+        "@notices_cli_cli_license//file": "gh_license",
+        "@notices_colbymchenry_codegraph_license//file": "codegraph_license",
+        "@notices_cybermonklabs_oh_my_pi_license//file": "omp_license",
+        "@notices_cybermonklabs_oh_my_pi_packages_coding_agent_third_party_notices_txt//file": "omp_coding_agent",
+        "@notices_cybermonklabs_oh_my_pi_packages_natives_third_party_notices_txt//file": "omp_natives",
+        "@notices_github_gh_stack_go_mod//file": "gh_stack_go_mod",
+        "@notices_github_gh_stack_license//file": "gh_stack_license",
+        "@notices_golang_go_license//file": "go_license",
+        "@notices_golang_tools_gopls_go_mod//file": "gopls_go_mod",
+        "@notices_golang_tools_license//file": "gopls_license",
+        "@notices_jdx_mise_cargo_lock//file": "mise_cargo_lock",
+        "@notices_jdx_mise_license//file": "mise_license",
+        "@notices_jqlang_jq_copying//file": "jq_copying",
+        "@notices_kubernetes_kubernetes_go_mod//file": "kubectl_go_mod",
+        "@notices_kubernetes_kubernetes_license//file": "kubectl_license",
+        "@notices_mikefarah_yq_go_mod//file": "yq_go_mod",
+        "@notices_mikefarah_yq_license//file": "yq_license",
+        "@notices_oven_sh_bun_license_md//file": "bun_license",
+        "@notices_sjawhar_jj_cargo_lock//file": "jj_cargo_lock",
+        "@notices_sjawhar_jj_license//file": "jj_license",
+        "@notices_vercel_labs_agent_browser_cli_cargo_lock//file": "agent_browser_cargo_lock",
+        "@notices_vercel_labs_agent_browser_cli_src_native_react_installhook_js//file": "agent_browser_install_hook",
+        "@notices_vercel_labs_agent_browser_pnpm_lock_yaml//file": "agent_browser_pnpm_lock",
+        "@tar_source_debian//file": "tar_debian",
+        "@tar_source_orig//file": "tar_orig",
+    },
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "notices_file",
+    srcs = [":third_party_notices"],
+    attributes = pkg_attributes(mode = "0644"),
+    renames = {":third_party_notices": "usr/share/doc/legion/THIRD_PARTY_NOTICES"},
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_mkdirs(
+    name = "notices_dir",
+    dirs = ["usr/share/doc/legion"],
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "notices",
+    srcs = [
+        ":notices_dir",
+        ":notices_file",
+    ],
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# Layer 20: legion, agent-secrets and legion-carry; the gh, git and jj wrappers a role runs first on
+# PATH; and the pre-push hook the git wrapper points git at, with its push step. Each is root's, so
+# no role can change what its siblings run.
+_PROGRAM = pkg_attributes(mode = "0755")
+
+pkg_files(
+    name = "legion_programs",
+    srcs = ["//packages/daemon/image/go:legion_binaries"],
+    attributes = _PROGRAM,
+    prefix = "opt/legion/bin",
+    renames = {"//packages/daemon/image/go:legion_binaries": REMOVE_BASE_DIRECTORY},
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "legion_wrappers",
+    srcs = [
+        "//packages/daemon:docker/gh",
+        "//packages/daemon:docker/git",
+        "//packages/daemon:docker/jj",
+    ],
+    attributes = _PROGRAM,
+    prefix = "opt/legion/bin",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_files(
+    name = "legion_githooks",
+    srcs = [
+        "//packages/daemon:docker/githooks/pre-push",
+        "//packages/daemon:docker/githooks/prepush-check",
+        "//packages/daemon:docker/githooks/prepush-work",
+    ],
+    attributes = _PROGRAM,
+    prefix = "opt/legion/githooks",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+pkg_tar(
+    name = "legion",
+    srcs = [
+        ":legion_githooks",
+        ":legion_programs",
+        ":legion_wrappers",
+    ],
+    create_parents = False,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+oci_image(
+    name = "runtime_base",
+    base = "@worker_base_linux_amd64",
+    target_compatible_with = _LINUX_AMD64,
+    tars = [
+        "//packages/daemon/image/apt:debs",
+        "//packages/daemon/image/apt:dpkg_db",
+        ":system",
+    ],
+)
+
+built_image_loader(
+    name = "runtime_base",
+    image = ":runtime_base",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# The variables the image sets, LEGION_LEAK_CHECK_TAG's value being constants.bzl's LEAK_CHECK_TAG.
+genrule(
+    name = "env",
+    srcs = ["env.txt"],
+    outs = ["env_resolved.txt"],
+    cmd = """awk -v tag='%s' '
+  $$0 == "LEGION_LEAK_CHECK_TAG={LEAK_CHECK_TAG}" { $$0 = "LEGION_LEAK_CHECK_TAG=" tag; n++ }
+  { print }
+  END { if (n != 1) { print FILENAME ": no one LEGION_LEAK_CHECK_TAG={LEAK_CHECK_TAG} line" > "/dev/stderr"; exit 1 } }
+' $< > $@""" % LEAK_CHECK_TAG,
+    target_compatible_with = _LINUX_AMD64,
+)
+
+# The image's source, and under --stamp its revision and version label, from the status command
+# the build names (packages/daemon/image/status): an unstamped build carries neither.
+expand_template(
+    name = "labels",
+    out = "labels.txt",
+    stamp_substitutions = {
+        "REVISION_LABEL": "org.opencontainers.image.revision={{STABLE_IMAGE_REVISION}}",
+        "VERSION_LABEL": "org.opencontainers.image.version={{STABLE_IMAGE_VERSION_LABEL}}",
+    },
+    substitutions = {
+        "REVISION_LABEL": "",
+        "VERSION_LABEL": "",
+    },
+    target_compatible_with = _LINUX_AMD64,
+    template = [
+        "org.opencontainers.image.source=https://github.com/cybermonklabs/legion",
+        "REVISION_LABEL",
+        "VERSION_LABEL",
+    ],
+)
+
+# The runtime user by number, so Kubernetes' runAsNonRoot can check it from the image alone.
+oci_image(
+    name = "image",
+    base = ":runtime_base",
+    entrypoint = ["legion"],
+    env = ":env",
+    labels = ":labels",
+    target_compatible_with = _LINUX_AMD64,
+    tars = [
+        "//packages/daemon/image/downloads:toolchain_go",
+        ":toolchain_node",
+        "//packages/daemon/image/downloads:toolchain_aws",
+        "//packages/daemon/image/gcloud:toolchain_gcloud",
+        "//packages/daemon/image/azure:toolchain_azure",
+        ":toolchain_small",
+        ":gnu_tar",
+        "//packages/daemon/image/downloads:tools",
+        "//packages/daemon/image/bun:codegraph",
+        "//packages/daemon/image/downloads:omp",
+        "//packages/daemon/image/downloads:testpg",
+        ":home_omp",
+        ":go_module_cache",
+        "//packages/daemon/image/downloads:claude_code_pin",
+        ":notices",
+        "//packages/daemon/image/bun:plugins_tree",
+        ":legion",
+    ],
+    user = "1000:1000",
+    workdir = "/home/legion",
+)
+
+built_image_loader(
+    name = "image",
+    image = ":image",
+    target_compatible_with = _LINUX_AMD64,
+)
+
+tool_binary(
+    name = "bsdtar",
+    tool = "bsdtar",
+)
+
+# omp-home.sh with Oh My Pi stand-ins: the layer, the CPU it records, and the failures of another
+# native variant, of two, of a file naming the action's scratch directory and of a plugins install
+# without the CodeGraph plugin.
+harness_test(
+    name = "omp_home_test",
+    src = "omp-home.test.sh",
+    args = ["$(rlocationpath :bsdtar)"],
+    data = [
+        "omp-home.sh",
+        ":bsdtar",
+    ],
 )
