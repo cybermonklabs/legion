@@ -66,6 +66,46 @@ func TestKeeperUpdatePreservesNewerFilters(t *testing.T) {
 	}
 }
 
+func TestOverlappingKeeperUnionDoesNotSwitchRetentionOrRemoveFilters(t *testing.T) {
+	t.Parallel()
+	_, js := startClusterJetStream(t)
+	cfg := *streamCfg
+	cfg.Replicas = 1
+	if _, err := js.AddStream(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	keeper := AddressedDurableConfig()
+	keeper.FilterSubjects = slices.DeleteFunc(keeper.FilterSubjects, func(subject string) bool {
+		return subject == "notifications.dispatch.>"
+	})
+	keeper.FilterSubjects = append(keeper.FilterSubjects, "notifications.dispatch.issue.>")
+	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
+		t.Fatalf("create the narrower keeper: %v", err)
+	}
+	logs := captureLogs()
+	cfg.Retention = nats.InterestPolicy
+	switched, err := holdAddressedLanes(testwait.Context(t), logs.logger, js, &cfg, &addressedLanes{})
+	var api *nats.APIError
+	if switched || !errors.As(err, &api) || api.ErrorCode != 10138 {
+		t.Fatalf("overlapping union switched=%v error=%v; want error 10138 and no switch", switched, err)
+	}
+	if records := logs.recordsWithMsg(t, "envoy nats keeper filter union overlaps"); len(records) != 1 || records[0]["level"] != "ERROR" {
+		t.Fatalf("overlap log = %v; want one ERROR", records)
+	}
+	info, err := js.ConsumerInfo(Stream, AddressedDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(keeper.FilterSubjects)
+	slices.Sort(info.Config.FilterSubjects)
+	if !slices.Equal(info.Config.FilterSubjects, keeper.FilterSubjects) {
+		t.Fatalf("keeper filters changed to %v; want %v", info.Config.FilterSubjects, keeper.FilterSubjects)
+	}
+	if got := readStream(t, js, Stream).Config.Retention; got != nats.LimitsPolicy {
+		t.Fatalf("retention = %s, want limits", got)
+	}
+}
+
 // The keeper must cover non-CI subjects even after another consumer is deleted.
 func TestKeeperRetainsNonCIWhenAConsumerIsDeleted(t *testing.T) {
 	t.Parallel()
