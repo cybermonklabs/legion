@@ -364,14 +364,15 @@ func unkeyedScansOfGrowingTables(t *testing.T, plan []byte, tables map[string]st
 }
 
 // TestTheCoverageReadScansNoTableWithoutAnIndexCondition holds R7b's plan: in every state the
-// route reads in, the report's statement reads every table but the base rows, the delta rows and
-// the two tables of one row through an index condition (explaintest.ScansWithoutIndexCond), in
-// both plans Postgres can run it by as Coverage runs it: the plan for its values (explainRead),
-// made for the configured identity and for none, and the generic plan a prepared statement settles
-// on (explaintest.GenericPlan, with the configured identity written in as its literal,
-// benchtime.PreparedArguments), read in a transaction set as Coverage's is (beginCoverageRead). The
-// generic plan is made with no value bound, so one identity reads it. Each state runs on a
-// database of its own, whose statistics alone its plans are made from, beside the others.
+// route reads in, the state's report statement (reportStatement) reads every table but the base
+// rows, the delta rows and the two tables of one row through an index condition
+// (explaintest.ScansWithoutIndexCond), in both plans Postgres can run it by as Coverage runs it: the
+// plan for its values (explainRead), made for the configured identity and for none, and the
+// generic plan a prepared statement settles on (explaintest.GenericPlan, with the state's arguments
+// for the configured identity written in as literals, benchtime.PreparedArguments), read in a
+// transaction set as Coverage's is (beginCoverageRead). The generic plan is made with no value
+// bound, so one identity reads it. Each state runs on a database of its own, whose statistics alone
+// its plans are made from, beside the others.
 func TestTheCoverageReadScansNoTableWithoutAnIndexCondition(t *testing.T) {
 	t.Parallel()
 	for _, state := range coverageRouteStates {

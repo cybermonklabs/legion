@@ -238,6 +238,14 @@ func dispatchTriggers() []triggerListing {
 	add("request_keys", "request_keys_wire_answer", "request_keys_wire_answer", "keyed writes")
 	add("merge_bot_stagings", "merge_bot_staging_prefix_index", "merge_bot_index_staging_prefixes", "merge bot")
 	add("merge_bot_tells", "merge_bot_notice_told", "merge_bot_mark_notice_told", "merge bot")
+	// The version counts (migration 20261203071001).
+	add("artifact_versions", "artifact_versions_version_count_insert", "artifact_versions_version_count", "version counts")
+	add("artifact_versions", "artifact_versions_version_count_delete", "artifact_versions_version_count", "version counts")
+	// The merge window's unread causes and checks versions (migrations 20261212195151 and 20261213070000).
+	add("pull_request_window_facts", "pull_request_window_unread_causes", "pull_request_window_unread_causes", "delivery")
+	add("pull_request_window_checks", "pull_request_window_checks_version", "pull_request_window_checks_version", "delivery")
+	add("pull_request_window_checks", "pull_request_window_checks_cause_insert", "pull_request_window_checks_cause", "delivery")
+	add("pull_request_window_checks", "pull_request_window_checks_cause_update", "pull_request_window_checks_cause", "delivery")
 	return list
 }
 
