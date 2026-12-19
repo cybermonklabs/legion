@@ -1,4 +1,4 @@
-/** The six Chromium facts the Inbox open's end rule rests on. Each row tags its text holders with
+/** The seven Chromium facts the Inbox open's end rule rests on. Each row tags its text holders with
  *  `elementtiming` before their first paint and reads Chromium's own Element Timing entries:
  *  (1) an element removed and inserted again, and one moved with `moveBefore`, each get a new
  *  entry and an insertion record; (2) an element painted below its scroller's fold gets an entry
@@ -10,7 +10,13 @@
  *  turn head) draw as main's, read from element screenshots in the app's own CSS, and keep main's
  *  height and baseline under a coarse pointer too; (6) a list item whose border box reaches 1 px
  *  into its scroller's view, with none of its text, gets an empty intersection, one whose text
- *  reaches in gets a non-empty one, and the in-view rule calls them out of view and in view. A
+ *  reaches in gets a non-empty one, and the in-view rule calls them out of view and in view; (7)
+ *  under a controlled frame schedule (`HeadlessExperimental.beginFrame`), an element painted out
+ *  of view that the page's layout moves into view is presented in the frame whose entries the end
+ *  rule reads for it: the frame its entering-view record falls in, which holds the paint of the
+ *  element whose insertion moved it, or of a picture above it whose load moved it where the column
+ *  does not anchor its scroll (where it does, the element keeps its place), while a move with no
+ *  element painted in its frame, or a reader's scroll, leaves that frame no entry of its own. A
  *  row that cannot decide its fact fails and says why. A last row records an observation and
  *  decides nothing: whether an inline name with a paint layer of its own, in a turn head whose
  *  line wraps, gets an entry of its own. Each row writes what it saw, with the Chromium version,
@@ -20,7 +26,9 @@
  *  rows of the fifth fact sign in and draw over the app's own page, for the app's built style
  *  sheet; every other row's page is answered by a route. */
 import { writeFileSync } from "node:fs";
+import { crc32, deflateSync } from "node:zlib";
 
+import { chromium } from "@playwright/test";
 import {
   AGENT_SPAN_CLASS,
   BYLINE_LINK_GROUP,
@@ -43,6 +51,8 @@ import {
   secondaryButtonBorder,
   textMutedOnSurfaceMuted,
 } from "../web/src/theme/shell-classes";
+import { decodePaintPNG, type PaintImage } from "./acceptance/inbox-thread-parity-compare";
+import { PAINT_BROWSER_FLAGS, PAINT_FRAME_INTERVAL_MS } from "./inbox-thread-parity-snapshot";
 import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 import { asUser } from "./users";
 
@@ -130,6 +140,7 @@ interface FactProbe {
 declare global {
   interface Window {
     __inboxOpenFacts?: FactProbe;
+    __moveFacts?: MoveFacts;
   }
 }
 
@@ -2301,4 +2312,714 @@ test("observation: whether an inline name with a paint layer of its own, in a tu
     Object.keys(observed.cases).sort(),
     "the observation did not record all four inline names"
   ).toEqual(LAYER_CASES.map(({ name }) => name).sort());
+});
+
+/** One frame a seventh-fact row commands, with the page's clock when the page last stood idle
+ *  before it. Chromium renders a frame only when one is commanded, so every piece of that frame's
+ *  rendering work (its scroll events, intersection records and paint) lies at or after `at` and
+ *  before the next frame's `at`. `png` is the frame's picture where the row asked for it and the
+ *  frame drew something new. */
+interface CommandedFrame {
+  readonly at: number;
+  readonly index: number;
+  readonly png: Buffer | null;
+}
+
+/** A page whose frames run only when its row commands them. */
+interface ControlledFactPage {
+  readonly frames: CommandedFrame[];
+  readonly page: Page;
+  close(): Promise<void>;
+  frame(capture?: boolean): Promise<CommandedFrame>;
+  /** Commands a frame without reading the page's clock, for a page still navigating, which has
+   *  no clock to read; such a frame is not in `frames`. */
+  pump(): Promise<void>;
+  /** Sends a wheel turn over the window point `(x, y)` and does not wait for its answer, which
+   *  can wait on a frame the row has not commanded yet. */
+  wheel(x: number, y: number, deltaY: number): void;
+}
+
+/** A target of its own in `browser`, created with begin-frame control, as the thread comparison
+ *  creates its pages (`inbox-thread-parity-snapshot.ts`, `controlledPaintPair`). */
+async function controlledFactPage(browser: Browser): Promise<ControlledFactPage> {
+  const root = await browser.newBrowserCDPSession();
+  const context = await browser.newContext({ viewport: { height: 720, width: 1280 } });
+  const temporary = await context.newPage();
+  const { targetInfo } = await (await context.newCDPSession(temporary)).send(
+    "Target.getTargetInfo"
+  );
+  const opened = context.waitForEvent("page", { timeout: 15_000 });
+  await root.send("Target.createTarget", {
+    browserContextId: targetInfo.browserContextId,
+    enableBeginFrameControl: true,
+    height: 720,
+    url: "about:blank",
+    width: 1280,
+  });
+  const page = await opened;
+  await temporary.close();
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("HeadlessExperimental.enable");
+  await cdp.send("Performance.enable");
+  const { metrics } = await cdp.send("Performance.getMetrics");
+  const timestamp = metrics.find((metric) => metric.name === "Timestamp")?.value;
+  if (timestamp === undefined) {
+    throw new Error("Chromium gave no monotonic timestamp to command the row's frames from");
+  }
+  const startTicks = timestamp * 1_000;
+  const frames: CommandedFrame[] = [];
+  const unanswered: Promise<unknown>[] = [];
+  let ticks = 0;
+  const begin = (capture: boolean) => {
+    ticks += 1;
+    return cdp.send("HeadlessExperimental.beginFrame", {
+      frameTimeTicks: startTicks + ticks * PAINT_FRAME_INTERVAL_MS,
+      interval: PAINT_FRAME_INTERVAL_MS,
+      noDisplayUpdates: false,
+      ...(capture ? { screenshot: { format: "png" as const } } : {}),
+    });
+  };
+  return {
+    close: async () => {
+      await context.close();
+      await Promise.allSettled(unanswered);
+    },
+    frame: async (capture = false) => {
+      const at = await page.evaluate(() => performance.now());
+      const answer = await begin(capture);
+      const frame = {
+        at,
+        index: frames.length + 1,
+        png:
+          answer.screenshotData === undefined ? null : Buffer.from(answer.screenshotData, "base64"),
+      };
+      frames.push(frame);
+      return frame;
+    },
+    pump: async () => {
+      await begin(false);
+    },
+    frames,
+    page,
+    wheel: (x, y, deltaY) => {
+      unanswered.push(
+        cdp.send("Input.dispatchMouseEvent", { deltaX: 0, deltaY, type: "mouseWheel", x, y })
+      );
+    },
+  };
+}
+
+/** One Element Timing entry as the seventh fact's page received it. */
+interface MovePaint {
+  readonly deliveredAt: number;
+  /** The entry's element by its id, else its tag name. */
+  readonly element: string | null;
+  readonly empty: boolean;
+  readonly identifier: string;
+  readonly paintTime: number | null;
+  readonly renderTime: number;
+}
+
+/** One record of the moved element's intersection with its column. */
+interface MoveCrossing {
+  readonly deliveredAt: number;
+  readonly intersecting: boolean;
+  readonly time: number;
+}
+
+/** What `installMoveProbe` records, as the application's watcher records it: read-only. */
+interface MoveFacts {
+  readonly crossings: MoveCrossing[];
+  readonly entries: MovePaint[];
+  /** When each frame's animation frame callbacks ran, by the page's clock: the frames the
+   *  application's watcher samples, each run before that frame's layout and paint. */
+  readonly frameSamples: number[];
+  readonly loads: number[];
+  readonly scrolls: number[];
+  readonly supported: boolean;
+  readonly wheels: number[];
+}
+
+/** Runs in the page, so it refers to nothing outside its own body. Puts the column at
+ *  `scrollTop` and observes, from before the first frame, every Element Timing entry, the moved
+ *  element's crossings of its column's edge, the column's scroll and wheel events and each
+ *  picture's load. */
+function installMoveProbe({ scrollTop }: { scrollTop: number }): void {
+  const column = document.getElementById("column");
+  const moved = document.getElementById("moved");
+  if (column === null || moved === null)
+    throw new Error("the fact's page has no #column or #moved");
+  column.scrollTop = scrollTop;
+  const facts: MoveFacts = {
+    crossings: [],
+    entries: [],
+    frameSamples: [],
+    loads: [],
+    scrolls: [],
+    supported: PerformanceObserver.supportedEntryTypes.includes("element"),
+    wheels: [],
+  };
+  if (facts.supported) {
+    new PerformanceObserver((list) => {
+      const deliveredAt = performance.now();
+      for (const entry of list.getEntries() as ElementTimingEntry[]) {
+        facts.entries.push({
+          deliveredAt,
+          element: entry.element === null ? null : entry.element.id || entry.element.localName,
+          empty: entry.intersectionRect.width <= 0 || entry.intersectionRect.height <= 0,
+          identifier: entry.identifier,
+          paintTime: entry.paintTime ?? null,
+          renderTime: entry.renderTime,
+        });
+      }
+    }).observe({ buffered: true, type: "element" });
+  }
+  new IntersectionObserver(
+    (records) => {
+      const deliveredAt = performance.now();
+      for (const record of records) {
+        facts.crossings.push({
+          deliveredAt,
+          intersecting: record.isIntersecting,
+          time: record.time,
+        });
+      }
+    },
+    { root: column, threshold: 0 }
+  ).observe(moved);
+  column.addEventListener("scroll", () => facts.scrolls.push(performance.now()), { passive: true });
+  column.addEventListener("wheel", () => facts.wheels.push(performance.now()), { passive: true });
+  for (const picture of document.querySelectorAll("img")) {
+    picture.addEventListener("load", () => facts.loads.push(performance.now()));
+  }
+  const sample = () => {
+    facts.frameSamples.push(performance.now());
+    requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+  window.__moveFacts = facts;
+}
+
+/** The moved element's fill, which the frame's picture is searched for. */
+const MOVED_FILL = [0, 160, 0] as const;
+
+const MOVE_STYLE = [
+  "#column { position: absolute; left: 0; top: 0; width: 600px; height: 300px;",
+  "  overflow-y: auto; overflow-anchor: none; font: 16px/20px sans-serif; }",
+  "#column > * { margin: 0; }",
+  "pre { font: 16px/20px monospace; }",
+  `#moved { height: 40px; background: rgb(${MOVED_FILL.join(", ")}); color: #fff; }`,
+].join("\n");
+
+const MOVED_REPLY = '<p id="moved" elementtiming="fact7-moved">The reply below</p>';
+
+/** `count` lines of code, 20 px each in the row's style. */
+function codeLines(count: number): string {
+  return Array.from({ length: count }, (_, line) => `line ${line + 1} of the source`).join("\n");
+}
+
+/** A PNG of one colour, for a picture the page loads only when the row answers it. */
+function solidPng(width: number, height: number, [red, green, blue]: readonly number[]): Buffer {
+  const chunk = (kind: string, data: Buffer): Buffer => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(data.length, 0);
+    head.write(kind, 4, "ascii");
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), data])) >>> 0, 0);
+    return Buffer.concat([head, data, sum]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.alloc(1 + width * 3);
+  for (let x = 0; x < width; x += 1) row.set([red, green, blue], 1 + x * 3);
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: height }, () => row)))),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** One case of the seventh fact. */
+interface MoveCase {
+  /** The column's content, which holds `#moved`. */
+  readonly body: string;
+  /** The ids of the elements the move puts into the page. */
+  readonly inserted: readonly string[];
+  /** Runs the move: its page work runs in one task, right before the row commands the next
+   *  frame. `release` answers the case's held picture. */
+  readonly move: (fact: ControlledFactPage, release: () => void) => Promise<void>;
+  readonly name: string;
+  /** The ids of the elements whose first paint the row waits for before the move. */
+  readonly painted: readonly string[];
+  readonly scrollTop?: number;
+  readonly style?: string;
+}
+
+/** What one case of the seventh fact saw. Frames are the commanded frames' indexes. */
+interface MoveObservation {
+  readonly crossings: readonly (MoveCrossing & {
+    readonly frame: number | null;
+    readonly sampledFrame: number | null;
+  })[];
+  /** The frame of the first record of `#moved` entering its column's view after the move, and
+   *  that record's time. */
+  readonly enteredFrame: number | null;
+  readonly enteredAt: number | null;
+  /** Every entry delivered after the move, with the frame its paint phase (`paintTime`), else
+   *  its presentation (`renderTime`), falls in, both by the commanded frames and by the frames
+   *  the page's animation frame callbacks sampled. */
+  readonly entriesAfter: readonly (MovePaint & {
+    readonly frame: number | null;
+    readonly sampledFrame: number | null;
+  })[];
+  /** The sampled frame the entering record falls in. */
+  readonly enteredSampledFrame: number | null;
+  readonly frameSamples: readonly number[];
+  readonly frames: readonly {
+    readonly at: number;
+    readonly drew: boolean;
+    readonly index: number;
+  }[];
+  readonly inserted: readonly string[];
+  readonly loadFrames: readonly (number | null)[];
+  readonly movedAt: number;
+  readonly movedBefore: readonly MovePaint[];
+  readonly painted: boolean;
+  /** Frames commanded while the page navigated, before the probe was on it: a page that
+   *  navigated with no frame painted nothing before the probe. */
+  readonly pumpedBeforeProbe: number;
+  readonly scrollFrames: readonly (number | null)[];
+  /** The share of `#moved`'s box drawn in its fill in the picture of the frame it entered view
+   *  in; null where that frame has no picture. */
+  readonly shownWhenEntered: number | null;
+  readonly supported: boolean;
+  readonly wheelFrames: readonly (number | null)[];
+}
+
+/** The frame `time` falls in: the last commanded frame whose `at` is at or before it. */
+function frameOf(frames: readonly CommandedFrame[], time: number): number | null {
+  let found: number | null = null;
+  for (const frame of frames) if (frame.at <= time) found = frame.index;
+  return found;
+}
+
+/** The index of the last sampled frame whose callbacks ran at or before `time`, as a watcher
+ *  sampling each frame would place it. */
+function sampledFrameOf(samples: readonly number[], time: number): number | null {
+  let found: number | null = null;
+  for (const [index, sample] of samples.entries()) if (sample <= time) found = index;
+  return found;
+}
+
+/** The entries, of `elements` or of any element, that a watcher pairs with `#moved`'s entering
+ *  record: painted (`paintTime`) in the frame it sampled last before that record, at or before the
+ *  record, which Chromium takes after the frame's paint. */
+function pairedEntries(
+  observed: MoveObservation,
+  elements?: readonly string[]
+): MoveObservation["entriesAfter"] {
+  const { enteredAt, enteredSampledFrame } = observed;
+  if (enteredAt === null || enteredSampledFrame === null) return [];
+  return observed.entriesAfter.filter(
+    (entry) =>
+      entry.paintTime !== null &&
+      entry.paintTime <= enteredAt &&
+      entry.sampledFrame === enteredSampledFrame &&
+      (elements === undefined || (entry.element !== null && elements.includes(entry.element)))
+  );
+}
+
+/** The share of `box`, in the window's pixels, that `image` draws in `MOVED_FILL`. */
+function filledShare(
+  image: PaintImage,
+  box: { bottom: number; left: number; right: number; top: number }
+): number {
+  let filled = 0;
+  let area = 0;
+  for (
+    let y = Math.max(0, Math.ceil(box.top));
+    y < Math.min(image.height, Math.floor(box.bottom));
+    y += 1
+  ) {
+    for (
+      let x = Math.max(0, Math.ceil(box.left));
+      x < Math.min(image.width, Math.floor(box.right));
+      x += 1
+    ) {
+      area += 1;
+      const at = (y * image.width + x) * image.channels;
+      if (MOVED_FILL.every((value, channel) => Math.abs(image.pixels[at + channel] - value) <= 8)) {
+        filled += 1;
+      }
+    }
+  }
+  return area === 0 ? 0 : filled / area;
+}
+
+/** Runs `moveCase` in a page of its own whose frames the row commands. */
+async function observeMove(browser: Browser, moveCase: MoveCase): Promise<MoveObservation> {
+  const fact = await controlledFactPage(browser);
+  try {
+    const { page } = fact;
+    const held = Promise.withResolvers<void>();
+    const picture = solidPng(200, 100, [200, 40, 40]);
+    await page.route(`${FACT_ORIGIN}/fact7-picture.png`, async (route) => {
+      await held.promise;
+      await route.fulfill({ body: picture, contentType: "image/png" });
+    });
+    // Never answered: a picture still loading when its row ends.
+    await page.route(`${FACT_ORIGIN}/fact7-held.png`, () => undefined);
+    const html = [
+      "<!doctype html>",
+      '<html lang="en"><head><meta charset="utf-8"><title>Inbox open facts</title><style>',
+      "html, body { margin: 0; } body { font-family: sans-serif; color: #111; background: #fff; }",
+      MOVE_STYLE,
+      moveCase.style ?? "",
+      `</style></head><body><div id="column">${moveCase.body}</div></body></html>`,
+    ].join("\n");
+    await page.route(`${FACT_ORIGIN}/${moveCase.name}`, (route) =>
+      route.fulfill({ body: html, contentType: "text/html; charset=utf-8" })
+    );
+    // The document parses with no frame, so nothing paints before the probe is on the page,
+    // unless Chromium holds the navigation for a frame, which the observation counts.
+    const navigated = page
+      .goto(`${FACT_ORIGIN}/${moveCase.name}`, { waitUntil: "domcontentloaded" })
+      .then(() => true);
+    let pumpedBeforeProbe = 0;
+    const after = (milliseconds: number) =>
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), milliseconds));
+    while (!(await Promise.race([navigated, after(pumpedBeforeProbe === 0 ? 5_000 : 50)]))) {
+      if (pumpedBeforeProbe >= 600)
+        throw new Error("the fact's page did not navigate in 600 frames");
+      await fact.pump();
+      pumpedBeforeProbe += 1;
+    }
+    await page.evaluate(installMoveProbe, { scrollTop: moveCase.scrollTop ?? 0 });
+    const read = () =>
+      page.evaluate(() => {
+        const facts = window.__moveFacts;
+        if (facts === undefined) throw new Error("the seventh fact's probe is not on the page");
+        return facts;
+      });
+    let painted = false;
+    for (let frame = 0; frame < 120 && !painted; frame += 1) {
+      await fact.frame();
+      const { entries } = await read();
+      painted = moveCase.painted.every((id) => entries.some((entry) => entry.element === id));
+    }
+    for (let frame = 0; frame < 3; frame += 1) await fact.frame();
+    const movedAt = await page.evaluate(() => performance.now());
+    await moveCase.move(fact, () => held.resolve());
+    for (let frame = 0; frame < 8; frame += 1) await fact.frame(true);
+    for (let frame = 0; frame < 6; frame += 1) await fact.frame();
+    const facts = await read();
+    const box = await page.evaluate(() => {
+      const rect = document.getElementById("moved")?.getBoundingClientRect();
+      if (rect === undefined) throw new Error("the fact's page lost #moved");
+      return { bottom: rect.bottom, left: rect.left, right: rect.right, top: rect.top };
+    });
+    const { frames } = fact;
+    const crossings = facts.crossings.map((crossing) => ({
+      ...crossing,
+      frame: frameOf(frames, crossing.time),
+      sampledFrame: sampledFrameOf(facts.frameSamples, crossing.time),
+    }));
+    const entered = crossings.find(
+      (crossing) => crossing.intersecting && crossing.deliveredAt >= movedAt
+    );
+    const enteredFrame = entered?.frame ?? null;
+    const enteredPng =
+      enteredFrame === null
+        ? null
+        : (frames.find((frame) => frame.index === enteredFrame)?.png ?? null);
+    return {
+      crossings,
+      enteredAt: entered?.time ?? null,
+      enteredFrame,
+      enteredSampledFrame: entered?.sampledFrame ?? null,
+      entriesAfter: facts.entries
+        .filter((entry) => entry.deliveredAt >= movedAt)
+        .map((entry) => ({
+          ...entry,
+          frame: frameOf(frames, entry.paintTime ?? entry.renderTime),
+          sampledFrame: sampledFrameOf(facts.frameSamples, entry.paintTime ?? entry.renderTime),
+        })),
+      frameSamples: facts.frameSamples,
+      frames: frames.map(({ at, index, png }) => ({ at, drew: png !== null, index })),
+      inserted: moveCase.inserted,
+      loadFrames: facts.loads.map((at) => frameOf(frames, at)),
+      movedAt,
+      movedBefore: facts.entries.filter(
+        (entry) => entry.element === "moved" && entry.deliveredAt < movedAt
+      ),
+      painted,
+      pumpedBeforeProbe,
+      scrollFrames: facts.scrolls.filter((at) => at >= movedAt).map((at) => frameOf(frames, at)),
+      shownWhenEntered: enteredPng === null ? null : filledShare(decodePaintPNG(enteredPng), box),
+      supported: facts.supported,
+      wheelFrames: facts.wheels.map((at) => frameOf(frames, at)),
+    };
+  } finally {
+    await fact.close();
+  }
+}
+
+/** Replaces `#raw`, in one task of the page, with the element `replacement` builds. */
+function replaceRaw(fact: ControlledFactPage, replacement: "formatted" | "picture"): Promise<void> {
+  return fact.page.evaluate((replacement) => {
+    const raw = document.getElementById("raw");
+    if (raw === null) throw new Error("the fact's page has no #raw");
+    if (replacement === "formatted") {
+      const formatted = document.createElement("p");
+      formatted.id = "formatted";
+      formatted.setAttribute("elementtiming", "fact7-formatted");
+      formatted.textContent = "The formatted body, shorter than its raw text.";
+      raw.replaceWith(formatted);
+      return;
+    }
+    const picture = document.createElement("img");
+    picture.id = "picture";
+    picture.alt = "";
+    picture.style.display = "block";
+    picture.setAttribute("elementtiming", "fact7-picture");
+    picture.src = "/fact7-held.png";
+    raw.replaceWith(picture);
+  }, replacement);
+}
+
+const MOVE_CREDITED_CASES: readonly MoveCase[] = [
+  {
+    // Row 12's case: a body's raw text, painted, replaced by its shorter formatted body.
+    body: `<pre id="raw" elementtiming="fact7-raw">${codeLines(30)}</pre>${MOVED_REPLY}`,
+    inserted: ["formatted"],
+    move: (fact) => replaceRaw(fact, "formatted"),
+    name: "fact7-format",
+    painted: ["raw", "moved"],
+  },
+  {
+    // Row 13's case: a Mermaid block's code, painted, replaced by its shorter drawing as
+    // `drawBlock` (`mermaid-diagrams.ts`) builds it, the code moved into the closed disclosure
+    // whose summary takes the code's tag.
+    body: `<pre id="raw" elementtiming="fact7-code">${codeLines(40)}</pre>${MOVED_REPLY}`,
+    inserted: ["summary"],
+    move: (fact) =>
+      fact.page.evaluate(() => {
+        const code = document.getElementById("raw");
+        if (code === null) throw new Error("the fact's page has no #raw");
+        const figure = document.createElement("figure");
+        const preview = document.createElement("div");
+        preview.attachShadow({ mode: "open" }).innerHTML =
+          '<svg width="400" height="80"><rect width="400" height="80" fill="#88f"/></svg>';
+        figure.append(preview);
+        const details = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.id = "summary";
+        summary.textContent = "Mermaid source";
+        summary.setAttribute("elementtiming", "fact7-code");
+        code.replaceWith(figure);
+        details.append(summary, code);
+        figure.append(details);
+      }),
+    name: "fact7-mermaid",
+    painted: ["raw", "moved"],
+  },
+];
+
+const MOVE_CONTROL_CASES: readonly MoveCase[] = [
+  {
+    body: `<pre id="raw" elementtiming="fact7-raw">${codeLines(30)}</pre>${MOVED_REPLY}`,
+    inserted: [],
+    move: (fact) =>
+      fact.page.evaluate(() => {
+        const raw = document.getElementById("raw");
+        if (raw === null) throw new Error("the fact's page has no #raw");
+        raw.style.height = "20px";
+        raw.style.overflow = "hidden";
+      }),
+    name: "fact7-shrink",
+    painted: ["raw", "moved"],
+  },
+  {
+    // A picture's reference words, one line, replaced by its picture before its load: the
+    // picture lays out 0 × 0 and makes no entry until it loads.
+    // The reply stands 10 px below the column's view, not on its edge, which an intersection
+    // observer counts as intersecting.
+    body: `<div style="height: 290px"></div><pre id="raw" elementtiming="fact7-words">The picture's caption</pre>${MOVED_REPLY}`,
+    inserted: ["picture"],
+    move: (fact) => replaceRaw(fact, "picture"),
+    name: "fact7-picture-words",
+    painted: ["raw", "moved"],
+  },
+  {
+    body: `<pre id="raw" elementtiming="fact7-raw">${codeLines(30)}</pre>${MOVED_REPLY}`,
+    inserted: [],
+    move: async (fact) => {
+      fact.wheel(300, 150, 400);
+    },
+    name: "fact7-reader-scroll",
+    painted: ["raw", "moved"],
+  },
+];
+
+/** The two fails every case starts with, after the row's own `expectDecidable`'s: the page did
+ *  not paint what the case needs before the move, or the move did not bring `#moved` into view. */
+function expectMovedIntoView(chromium: string, observed: MoveObservation, name: string): void {
+  expect(
+    observed.supported,
+    `Chromium ${chromium} has no Element Timing, so ${name} cannot be decided`
+  ).toBe(true);
+  expect(
+    observed.painted,
+    `cannot decide ${name}: the page did not paint ${observed.inserted.join(", ")}'s neighbours before the move`
+  ).toBe(true);
+  expect(
+    observed.movedBefore.length > 0 && observed.movedBefore.every((entry) => entry.empty),
+    `cannot decide ${name}: the reply's paints before the move were not all out of view (${JSON.stringify(observed.movedBefore)})`
+  ).toBe(true);
+  expect(
+    observed.enteredFrame,
+    `cannot decide ${name}: the move did not bring the reply into view`
+  ).not.toBeNull();
+}
+
+test("fact 7: an element painted out of view that the page's layout moves into view is presented in the frame its entering-view record falls in, which holds the paint of the element whose insertion moved it; a move whose frame paints no element, or a reader's scroll, leaves that frame no entry", async ({
+  browser,
+}, testInfo) => {
+  const controlled = await chromium.launch({ args: [...PAINT_BROWSER_FLAGS] });
+  try {
+    const credited: Record<string, MoveObservation> = {};
+    for (const moveCase of MOVE_CREDITED_CASES)
+      credited[moveCase.name] = await observeMove(controlled, moveCase);
+    const controls: Record<string, MoveObservation> = {};
+    for (const moveCase of MOVE_CONTROL_CASES)
+      controls[moveCase.name] = await observeMove(controlled, moveCase);
+    const version = await report(testInfo, browser, "fact7", {
+      controlled: controlled.version(),
+      controls,
+      credited,
+    });
+    for (const [name, observed] of Object.entries(credited)) {
+      expectMovedIntoView(version, observed, name);
+      const inFrame = observed.entriesAfter.filter(
+        (entry) => entry.frame === observed.enteredFrame
+      );
+      expect(
+        inFrame.filter(
+          (entry) => entry.element !== null && observed.inserted.includes(entry.element)
+        ),
+        `${name}: no entry of ${observed.inserted.join(", ")}, the element whose insertion moved the reply into view, was painted in frame ${observed.enteredFrame}, the frame the reply's entering-view record falls in`
+      ).not.toEqual([]);
+      expect(
+        pairedEntries(observed, observed.inserted),
+        `${name}: no entry of ${observed.inserted.join(", ")} was painted in sampled frame ${observed.enteredSampledFrame} at or before the reply's entering-view record (${observed.enteredAt}), so a watcher that pairs the record with the paints of the frame it sampled cannot credit the reply`
+      ).not.toEqual([]);
+      expect(
+        observed.shownWhenEntered ?? 0,
+        `${name}: frame ${observed.enteredFrame}'s own picture does not show the reply in its box, so the reply is not presented in the frame whose entries the rule reads`
+      ).toBeGreaterThan(0.5);
+      expect
+        .soft(
+          observed.entriesAfter.filter((entry) => entry.element === "moved"),
+          `${name}: Chromium made a new entry of the reply after the move`
+        )
+        .toEqual([]);
+    }
+    for (const [name, observed] of Object.entries(controls)) {
+      expectMovedIntoView(version, observed, name);
+      expect(
+        observed.entriesAfter.filter((entry) => entry.frame === observed.enteredFrame),
+        `${name}: frame ${observed.enteredFrame}, the frame the reply entered view in, has an entry of its own to read`
+      ).toEqual([]);
+      expect(
+        pairedEntries(observed),
+        `${name}: a watcher would pair the reply's entering-view record with an entry of sampled frame ${observed.enteredSampledFrame}`
+      ).toEqual([]);
+    }
+    const scrolled = controls["fact7-reader-scroll"];
+    expect(
+      scrolled?.wheelFrames.some(
+        (frame) => frame !== null && frame <= (scrolled.enteredFrame ?? 0)
+      ),
+      "the reader's wheel turn did not reach the page by the frame the reply entered view in"
+    ).toBe(true);
+    expect(
+      scrolled?.scrollFrames,
+      "the column's scroll event did not fire in the frame the reply entered view in"
+    ).toContain(scrolled?.enteredFrame);
+  } finally {
+    await controlled.close();
+  }
+});
+
+test("fact 7, a picture: a picture's load that moves an element painted above the column's view down into view paints in the frame of that element's entering-view record, with the column's scroll anchoring off as the Inbox's columns set it, and the element keeps its place with anchoring on", async ({
+  browser,
+}, testInfo) => {
+  const controlled = await chromium.launch({ args: [...PAINT_BROWSER_FLAGS] });
+  const load = (anchoring: "auto" | "none"): MoveCase => ({
+    body: `<img id="picture" alt="" style="display: block" elementtiming="fact7-picture" src="/fact7-picture.png">${MOVED_REPLY}<div style="height: 1200px"></div>`,
+    inserted: [],
+    move: async (fact, release) => {
+      release();
+      await fact.page.evaluate(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            const picture = document.getElementById("picture");
+            if (!(picture instanceof HTMLImageElement))
+              throw new Error("the fact's page has no picture");
+            if (picture.complete && picture.naturalWidth > 0) {
+              resolve();
+              return;
+            }
+            picture.addEventListener("load", () => resolve(), { once: true });
+            setTimeout(() => reject(new Error("the picture did not load within 10 s")), 10_000);
+          })
+      );
+    },
+    name: `fact7-picture-load-${anchoring}`,
+    painted: ["moved"],
+    scrollTop: 60,
+    style: `#column { overflow-anchor: ${anchoring}; }`,
+  });
+  try {
+    const unanchored = await observeMove(controlled, load("none"));
+    const anchored = await observeMove(controlled, load("auto"));
+    const pictureFrames = unanchored.entriesAfter
+      .filter((entry) => entry.element === "picture")
+      .map((entry) => entry.frame);
+    const observed = {
+      anchored: { ...anchored, keptOutOfView: anchored.enteredFrame === null },
+      controlled: controlled.version(),
+      unanchored: {
+        ...unanchored,
+        pictureFrames,
+        pairedInSampledFrame: pairedEntries(unanchored, ["picture"]).length > 0,
+        sameFrame:
+          unanchored.enteredFrame !== null && pictureFrames.includes(unanchored.enteredFrame),
+      },
+    };
+    const version = await report(testInfo, browser, "fact7-picture", observed);
+    expectMovedIntoView(version, unanchored, "the unanchored picture's case");
+    expect(pictureFrames, "cannot decide: the loaded picture made no entry").not.toEqual([]);
+    expect(
+      unanchored.shownWhenEntered ?? 0,
+      `frame ${unanchored.enteredFrame}'s own picture does not show the reply in its box`
+    ).toBeGreaterThan(0.5);
+    expect(
+      observed.unanchored.sameFrame,
+      `the picture's load entry (frames ${JSON.stringify(pictureFrames)}) is not in frame ${unanchored.enteredFrame}, the frame of the reply's entering-view record, so no paint of that frame witnesses the reply`
+    ).toBe(true);
+    expect(
+      pairedEntries(unanchored, ["picture"]),
+      `no entry of the picture was painted in sampled frame ${unanchored.enteredSampledFrame} at or before the reply's entering-view record (${unanchored.enteredAt})`
+    ).not.toEqual([]);
+    expect(
+      observed.anchored.keptOutOfView,
+      "with the column's scroll anchoring on, the picture's load moved the reply into view"
+    ).toBe(true);
+  } finally {
+    await controlled.close();
+  }
 });
