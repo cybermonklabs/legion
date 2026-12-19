@@ -1192,6 +1192,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressCloseActs": [
         "Cores.Workflow.ProgressCloseWhole",
+        "Cores.Workflow.ProgressHolds",
         "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.ProgressCloseAvail": [
@@ -1236,6 +1237,7 @@ MODULES = {
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.ProgressCloseAvail",
         "Cores.Workflow.ProgressCloseSettle",
+        "Cores.Workflow.ProgressHeldBlocked",
         "Cores.Workflow.ProgressKept",
         "Cores.Workflow.ProgressWhole",
         "Cores.Workflow.ProgressWrites",
@@ -1276,6 +1278,13 @@ MODULES = {
         "Cores.Workflow.ProgressEventsWhole",
         "Cores.Workflow.ProgressFact",
         "Cores.Workflow.ProgressReport",
+    ],
+    "Cores.Workflow.ProgressHeldBlocked": [
+        "Cores.Workflow.ProgressRelease2",
+    ],
+    "Cores.Workflow.ProgressHeldChain": [
+        "Cores.Workflow.ProgressClose",
+        "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.ProgressHolds": [
         "Cores.Workflow.ProgressStated",
@@ -1760,6 +1769,8 @@ ENTRIES = {
             "Cores.Workflow.ProgressEventsWhole",
             "Cores.Workflow.ProgressFact",
             "Cores.Workflow.ProgressFinal",
+            "Cores.Workflow.ProgressHeldBlocked",
+            "Cores.Workflow.ProgressHeldChain",
             "Cores.Workflow.ProgressHolds",
             "Cores.Workflow.ProgressKept",
             "Cores.Workflow.ProgressPassHead",
