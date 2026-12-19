@@ -76,6 +76,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 })
 
 func TestCapabilityMatrixRecords(t *testing.T) {
+	t.Parallel()
 	runCapabilityMatrix(t, "records")
 	// Whether a repository holds a commit is GitHub's to say, which only the call asks
 	// (recordDeploy, refuseUnknownCommit): no check of a deploy or of a result's record, by any

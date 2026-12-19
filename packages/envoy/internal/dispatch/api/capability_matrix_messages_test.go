@@ -73,6 +73,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 })
 
 func TestCapabilityMatrixMessages(t *testing.T) {
+	t.Parallel()
 	runCapabilityMatrix(t, "messages")
 	// A delivery reply's replier and a send's recipient are the Envoy listener's to say, which no
 	// transaction may wrap (packages/envoy/AGENTS.md): every check of the family, by every class,

@@ -226,7 +226,8 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 // to finish: the write commits, its key stores the answer, which a repeat under the key is
 // replayed, and the request line keeps the 201 the write answered, with no level=ERROR line from
 // the close. The insert waits on a lock this test holds on projects, so the close lands while the
-// write runs.
+// write runs: exclusive mode, which lets the create's read of whether the key is held
+// (heldProjectKeyRefusal) pass and holds its insert.
 func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureDebugLog, logtest.SetDefault).
 	handler, database := newTestHandlerWithStore(t)
@@ -236,7 +237,7 @@ func TestAKeyedWriteItsClientClosedFinishesWithNoErrorLine(t *testing.T) {
 		t.Fatalf("begin the lock's transaction: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(t.Context(), `lock table projects in access exclusive mode`); err != nil {
+	if _, err := lock.Exec(t.Context(), `lock table projects in exclusive mode`); err != nil {
 		t.Fatalf("lock projects: %v", err)
 	}
 

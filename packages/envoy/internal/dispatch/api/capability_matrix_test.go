@@ -206,7 +206,6 @@ type capabilityMatrixState struct {
 
 // runCapabilityMatrix runs the cases of family, one subtest per tool and class.
 func runCapabilityMatrix(t *testing.T, family string) {
-	t.Parallel()
 	matrix, registered := capabilityMatrixFamilies[family]
 	if !registered {
 		t.Fatalf("no capability matrix family %s is registered", family)

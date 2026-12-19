@@ -96,6 +96,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 })
 
 func TestCapabilityMatrixAsks(t *testing.T) {
+	t.Parallel()
 	runCapabilityMatrix(t, "asks")
 }
 

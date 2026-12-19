@@ -95,6 +95,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 })
 
 func TestCapabilityMatrixComments(t *testing.T) {
+	t.Parallel()
 	runCapabilityMatrix(t, "comments")
 	t.Run("a-session-mention-asks-no-listener", func(t *testing.T) {
 		listener, heard := newMentionListener(t)
