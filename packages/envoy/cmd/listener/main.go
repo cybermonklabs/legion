@@ -590,6 +590,7 @@ func runSelfHealthMonitor(
 	threshold int,
 ) {
 	ticks := clock.NewTicker(clk, interval, false)
+	logger.Info("self-health monitor started")
 	defer ticks.Stop()
 	failures := 0
 	terminalFailures := 0

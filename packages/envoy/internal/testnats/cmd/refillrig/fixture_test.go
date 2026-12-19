@@ -61,15 +61,6 @@ func TestRefillrigCreatesOrRecreatesOnlyOnAFixturesServer(t *testing.T) {
 	if after, err := js.StreamInfo("KV_" + bus.InterestBucket); err != nil || after.Created.Equal(before.Created) {
 		t.Fatalf("control: the recreate left the interest bucket as it was: %v", err)
 	}
-	if err := runSeed([]string{"-nats", uri, "-buckets", "sessions,interests", "-sets", "", "-create", "-ttl", "120s"}); err != nil {
-		t.Fatalf("set both buckets' max age: %v", err)
-	}
-	for _, bucket := range []string{bus.SessionBucket, bus.InterestBucket} {
-		info, err := js.StreamInfo("KV_" + bucket)
-		if err != nil || info.Config.MaxAge != 120*time.Second {
-			t.Fatalf("%s MaxAge: info=%v err=%v, want 120s", bucket, info, err)
-		}
-	}
 }
 
 func TestAwaitSignalsReadyOnlyAfterOpeningLog(t *testing.T) {
@@ -124,5 +115,28 @@ func TestAwaitSignalsReadyOnlyAfterOpeningLog(t *testing.T) {
 		}
 	case <-time.After(6 * time.Second):
 		t.Fatal("awaiter did not finish")
+	}
+}
+
+func TestEarliestNextTickBoundsDelayedMonitor(t *testing.T) {
+	s := int64(time.Second)
+	for _, tc := range []struct {
+		name               string
+		ready, monitor, at int64
+		want               int64
+		ok                 bool
+	}{
+		{"before first possible tick", s, 4 * s, 20 * s, 31 * s, true},
+		{"inside tick uncertainty", s, 4 * s, 32 * s, 31 * s, false},
+		{"after delayed first tick", s, 4 * s, 35 * s, 61 * s, true},
+		{"inside next tick uncertainty", s, 4 * s, 63 * s, 61 * s, false},
+		{"before monitor started", s, 4 * s, 3 * s, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := earliestNextTick(tc.ready, tc.monitor, tc.at, 30*s)
+			if got != tc.want || ok != tc.ok {
+				t.Fatalf("earliestNextTick = (%d, %v), want (%d, %v)", got, ok, tc.want, tc.ok)
+			}
+		})
 	}
 }

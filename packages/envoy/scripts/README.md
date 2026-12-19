@@ -174,12 +174,12 @@ packages/envoy/scripts/e2e-refill.sh [--scenario reread|interrupt|refuse|recreat
 The listener's watcher reads its bucket's stream every 2 s, so it finds a recreated bucket itself
 and starts the read of the new bucket at once. The `reread` and `interrupt` scenarios observe that
 read of a whole bucket, so the rig stops the listener (`SIGSTOP`) while it deletes, creates and
-fills the bucket, and continues it once the bucket is full. It starts the recreate at once when
-the listener's next 30 s self-health tick is at least 15 s away for a `reread` phase or 20 s for
-an `interrupt`; otherwise it waits until just after the next tick. If a read still takes long
-enough to cross that tick, the phase is `INVALID`, never a pass. Each scenario stops its polls
-once each list has answered ten times past the moment its judge holds the list to the bucket (the
-judge's settle after the completed read), not after a fixed wait.
+fills the bucket, and continues it once the bucket is full. The listener logs readiness before
+arming its self-health monitor's 30 s ticker and logs the monitor start afterwards. Those lines
+bound its tick times: the rig begins a phase only when at least 15 s (`reread`) or 20 s
+(`interrupt`) remain before the earliest possible next tick. A phase that may have crossed that
+tick is `INVALID`, unless the judge found a failure. The polls stop after each list has answered ten
+times past the judge's settle window following the read.
 
 - `reread`: registers 3,000 `old` and 3,000 `both` sessions, then recreates the session bucket
   holding `both` with changed titles and 3,000 `new`, the interest bucket the same way with changed
@@ -194,7 +194,7 @@ judge's settle after the completed read), not after a fixed wait.
   (`--interrupt-by stop|restart`, both by default). Nothing may be removed until a later read,
   which the listener starts itself, completes and sweeps; the verdict names which incomplete
   outcome the log shows.
-- `recreate-live`: recreates the session bucket under a running listener, 26 to 28 s before a
+- `recreate-live`: recreates the session bucket under a running listener before the next possible
   self-health tick, so the tick cannot be what reads it, in two shapes: an old stream shorter than
   the new one, and one longer (the old bucket's records written three times). The old bucket has a
   30 s `MaxAge` (the listener adopts a bucket's), 1,000 `same` and 1,000 `chg` sessions, and `hb`,
@@ -223,20 +223,15 @@ judge's settle after the completed read), not after a fixed wait.
   all three reasons.
 - `refuse`: a start on 40,000-record buckets, where every list answer is the refilling `503` with
   `Retry-After: 5` or the whole bucket and no gauge has a sample while its list refuses; NATS down
-  past the stale bound, where both lists answer the refilling `503` and `/metrics` has neither
-  gauge's sample, then a complete `200` within 30 s of NATS's return with both gauges equal to the
-  lists; and empty buckets, which answer `200 []` and `0` samples. The listener has no setting for
-  its stale bound (2 minutes, or half a bucket's `MaxAge` when that is shorter), so the outage
-  makes both buckets with a 2-minute `MaxAge`, which halves the bound to 1 minute and keeps every
-  record past the outage; NATS stays down until each poll has answered ten times 5 s past the
-  bound.
+  past the 2-minute default stale bound, where both lists answer the refilling `503` and `/metrics`
+  has neither gauge's sample, then a complete `200` within 30 s of NATS's return with both gauges
+  equal to the lists; and empty buckets, which answer `200 []` and `0` samples. NATS stays down
+  until each poll has answered ten times at least 5 s past the bound.
   `--during-refuse <command>` runs while both lists refuse and `--after-refuse <command>` once they
   are whole again, each with `bash -c`, `ENVOY_URL` and `REFILL_RIG_ROLE`, `REFILL_RIG_HOLDER` (a
   registered session whose topics make it that role's holder), `REFILL_RIG_SESSIONS` and
   `REFILL_RIG_DIR` exported, so another client (an MCP host, Dispatch) is checked in the same
-  window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`. With a
-  `--during-refuse` command the buckets keep the fixture's ages and the bound its 2 minutes, so
-  the hook has the same outage window as before.
+  window; their output is in `refuse/during-refuse.log` and `refuse/after-refuse.log`.
 
 Each scenario prints `verdict <scenario> PASS <what it saw>`, `FAIL <reason>`, or
 `INVALID <reason>` when the run missed the window it was there to observe (no poll inside the read,
@@ -244,11 +239,18 @@ a scan that finished before the interruption, a read that began before the bucke
 self-health tick inside the read of `recreate-live`), which is never a pass.
 `recreate-live` runs an `INVALID` shape again, up to three attempts (above).
 It exits 0 when every verdict passes, 1 on a `FAIL`, and 4 on an `INVALID` with no `FAIL`.
+
+The Bazel target `//packages/envoy/scripts:e2e_refill` runs two shards: one runs `reread`, both
+`interrupt` modes and `recreate-live`; the other runs `refuse`. Each shard checks that it recorded
+every verdict assigned to it. A direct script invocation still runs all selected scenarios.
+
 `--binaries <dir>` runs the refill rig, `fixturebuckets`, `loopbackhost`, the listener and natsd of that directory, built from this checkout, and builds none of them, so the run needs no Go.
 Without it the script builds each with the host `go` into `<out>/bin`.
 With it, the script refuses, before it creates or removes anything, an `--out` that shares a tree with that directory: the same directory, one inside the other, or either reached through a link to the other.
 `e2e-refill.test.sh` (`e2e_refill_test`) checks each of those refusals, and that disjoint directories pass, with stand-in programs and no NATS or listener.
-`--listener-bin` and `--natsd-bin` run other builds, such as the merge base's listener for a negative control.
+`--listener-bin` and `--natsd-bin` run other builds, such as a listener with a planted fault.
+The listener must log `self-health monitor started` after arming its monitor; an older binary that
+does not emit it cannot supply the tick bound and the run fails.
 A natsd given with `--natsd-bin` must honor `-a` and `-p`:
 the run claims its address, passes it with `-a` at each start, and refuses a server that reports another host.
 The evidence (each scenario's listener and NATS logs and every poll, one JSON line each) goes to `--out`
