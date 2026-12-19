@@ -124,10 +124,10 @@ func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 // through a member's parents, reads every issue of the tree (owningIssue). Every reader takes a
 // member's issue from the record, through Member or, at the daemon's send, through Store.Issue,
 // which skips a key the record holds no issue of. So none mistakes such a key for an issue in no
-// phase. ownerRuns reads the owner walk's runs over the tree (OwnerRuns), which the daemon's
-// readers name (WithOwnerRuns), nil for a reader that weighs the claims the store records
-// (ArchitectRuns). owner is that walk, built the first time an owner is asked (owningIssue), and
-// nil until then. openRuns caches each member's open runs for this read.
+// phase. ownerRuns reads the owner walk's runs over the tree (OwnerRuns), which a reader with a
+// live view of the claims names (WithOwnerRuns), nil for a reader that weighs the claims the store
+// records (ArchitectRuns). owner is that walk, built the first time an owner is asked
+// (owningIssue), and nil until then. openRuns caches each member's open runs for this read.
 type NewsClaims struct {
 	project   string
 	root      Issue
@@ -359,9 +359,11 @@ func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, 
 	return c.owner(member), nil
 }
 
-// WithOwnerRuns makes c weigh the owner walk by the runs read reads. The daemon's readers of a
-// member's news name theirs, so each names the holder of a member in accepting as the daemon's
-// outbox routes a notice of the member.
+// WithOwnerRuns makes c weigh the owner walk by the runs read reads, in place of the claims the
+// store records (ArchitectRuns). The daemon's start names its outbox's live view of its machines
+// (its liveOwnerRuns), which weighs them by the same rule (WalkHolds) and also passes over a claim
+// a decision in flight is stopping, so it names the holder of a member in accepting as the outbox
+// routes a notice of the member.
 func (c *NewsClaims) WithOwnerRuns(read OwnerRuns) *NewsClaims {
 	c.ownerRuns = read
 	return c

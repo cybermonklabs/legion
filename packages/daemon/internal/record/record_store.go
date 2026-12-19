@@ -747,8 +747,10 @@ type Store interface {
 	// writes names no session (workflow's baselineTold).
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, plan.AgentID, error)
 	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
-	// state, with its stored role, ordered by token: what a walk over every claim of an issue
-	// reads (workflow's claimTargets), so each row it writes names one stored claim.
+	// state, with its stored role and over mark, ordered by token: what a walk over every claim of
+	// an issue reads (workflow's claimTargets), so each row it writes names one stored claim, and
+	// what the removal of a removed task's working copies reads to pass over an over claim's
+	// delivery (the daemon's removeTaskCopy).
 	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the

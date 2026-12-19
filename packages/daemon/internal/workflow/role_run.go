@@ -116,29 +116,10 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 // startActs is whether queued is a start for current with an id above stop, the newest stop that
 // still acts (actingStop), which is a start that will reach the claim. queuedStartActs and
 // ArchitectRelaunchOf both read it, so they count the same starts. A start queued for news alone
-// is no such start (startsWork): it finishes without acting at a claim that is queued or failed, so
-// it is no relaunch of an architect's claim either.
+// is no such start (record.SuperviseRequest.StartsWork): it finishes without acting at a claim that
+// is queued or failed, so it is no relaunch of an architect's claim either.
 func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
-	return startsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
-}
-
-// startsWork says whether a queued supervise row is a start that brings its role the work it names:
-// every start but one queued for news of the approved design alone (record.SuperviseRequest.News).
-// Such a start names the member's phase only so that it finishes once the member has left that
-// phase. It carries no task of the phase and no entry. It reaches only a claim that was already
-// given the phase's current entry, and it finishes without acting at a claim that failed or is
-// queued (the daemon's newsOnlyRefusal), and wherever the record owes nothing
-// when it runs. So every rule that asks whether a queued start will bring a role its phase's work
-// reads the role's queued rows through this: the ready worker's task (queuedRowCovers), a
-// promotion's start (StartFor), the silence repair (unpromptedPhaseWorker), the
-// second stall arm's next move for a root architect's claim (ArchitectRelaunchOf), the root's wait
-// on its architect's work and the sweep's reading of a root architect's start on its way (owed,
-// queuedStart). Counted as a start,
-// such a row would turn each of them off for as long as it waits, and a merger's waits for the
-// whole time its design gate stays closed. An architect's would hold back the sweep's start of the
-// entry its row names while the news waits behind a turn of the architect's own.
-func startsWork(request record.SuperviseRequest) bool {
-	return request.Op == "start" && !request.News
+	return queued.Request.StartsWork() && queued.Request.Phase == current && queued.ID > stop
 }
 
 // OwedEntry is whether a role is owed the work the entry its phases row names stands for: entry
@@ -195,17 +176,4 @@ func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 		return 0
 	}
 	return run.Claim.GivenEntryOf(role)
-}
-
-// queuedStart says whether a start of the role that brings it work still waits in the outbox
-// (startsWork), which is one arm of owed and the only one the sweep's own reading keeps for a role
-// with no claim at all (ArchitectStartPending). A start queued for news alone is not one: it
-// reaches no claim that does not exist, and it hands no entry's work to one that does.
-func queuedStart(run record.RoleRun) bool {
-	for _, queued := range run.Queued {
-		if startsWork(queued.Request) {
-			return true
-		}
-	}
-	return false
 }

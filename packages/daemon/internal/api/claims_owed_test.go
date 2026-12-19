@@ -1167,10 +1167,12 @@ func TestClaimOwedResponseGolden(t *testing.T) {
 
 // The answer names the architect that owns the claim now, the end of the owner walk the daemon's
 // own notices about the claim's issue take (record.OwnerWalk.Architect from the issue itself): a
-// child's worker is owned by the child's own architect while that claim holds its role — a stop
-// leaves it queued with its session kept, and a queued claim still holds its role
-// (supervise.HoldsRole) — and once the child's architect has failed, by the nearest architect
-// above it whose claim does, here the tree root's. It is named whether or not the claim owes. An
+// child's worker is owned by the child's own architect while that claim holds its role for the
+// walk (record.WalkHolds). A stop leaves the claim queued with its session kept, and nothing starts
+// it before its child's next phase start, so while no start that brings it work is queued the
+// worker is owned by the nearest architect above whose claim holds its role, here the tree root's;
+// once such a start is queued, by the child's own again. Once the child's architect has failed, the
+// root's owns the worker whatever is queued. It is named whether or not the claim owes. An
 // architect's own ask names none, and neither does a worker on an issue the workflow does not
 // record, which has no tree to walk.
 func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
@@ -1209,8 +1211,26 @@ func TestClaimOwedNamesTheArchitectThatOwnsTheClaim(t *testing.T) {
 		t.Fatalf("the stopped child architect is %s on session %q, want it queued with its session kept: the case's own premise",
 			stopped.State, stopped.Session)
 	}
+	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: rootArchitect.token}); got != want {
+		t.Fatalf("the child's planner, its architect stopped and so queued with no start of it queued, is told %+v, want %+v", got, want)
+	}
+	start, err := record.NewOutboxRow("LEGION-209", record.SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect,
+		Generation: treeGeneration, Task: "plan the child"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var startRow int64
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		startRow, err = record.NewStore().EnqueueID(ctx, tx, start)
+		return err
+	}); err != nil {
+		t.Fatalf("queue a start of the stopped child architect: %v", err)
+	}
 	if got, want := planner.owed(t), (OwedResponse{Owes: true, Work: planning, Architect: childArchitect.token}); got != want {
-		t.Fatalf("the child's planner, its architect stopped and so queued, still holding its role, is told %+v, want %+v", got, want)
+		t.Fatalf("the child's planner, its stopped architect's start queued, is told %+v, want %+v", got, want)
+	}
+	if _, err := h.store.Pool().Exec(h.ctx, `delete from outbox where id = $1`, startRow); err != nil {
+		t.Fatalf("finish the queued start of the child architect: %v", err)
 	}
 
 	// The start of the queued architect resumes its kept session, and the runtime refuses every

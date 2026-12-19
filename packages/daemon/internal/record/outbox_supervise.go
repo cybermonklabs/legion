@@ -423,6 +423,25 @@ func (SuperviseRequest) OutboxKind() OutboxKind { return OutboxKindSupervise }
 // the entry, while the delivery carries entry zero.
 func (r SuperviseRequest) LevelResume() bool { return r.ResumeTask && r.ResendEntry }
 
+// StartsWork says whether r, a queued supervise row's request, is a start that brings its role the
+// work it names: every start but one queued for news of the approved design alone (News). Such a
+// start names the member's phase only so that it finishes once the member has left that phase. It
+// carries no task of the phase and no entry. It reaches only a claim that was already given the
+// phase's current entry, and it finishes without acting at a claim that failed or is queued (the
+// daemon's newsOnlyRefusal), and wherever the record owes nothing when it runs. So every rule that
+// asks whether a queued start will bring a role its phase's work reads the role's queued rows
+// through this: the ready worker's task (workflow's queuedRowCovers), a promotion's start
+// (workflow's StartFor), the silence repair (workflow's unpromptedPhaseWorker), the second stall
+// arm's next move for a root architect's claim (workflow's ArchitectRelaunchOf), the root's wait on
+// its architect's work and the sweep's reading of a root architect's start on its way (workflow's
+// owed and ArchitectStartPending, through RoleRun.StartQueued), and the owner walk's reading of
+// whether an architect whose session ended is coming (StartsComing). Counted as a start, such a row
+// would turn each of them off for as long as it waits, and a merger's waits for the whole time its
+// design gate stays closed. An architect's would hold back the sweep's start of the entry its row
+// names while the news waits behind a turn of the architect's own, and would keep a notice waiting
+// for an architect nothing starts.
+func (r SuperviseRequest) StartsWork() bool { return r.Op == "start" && !r.News }
+
 // SuperviseClaimNamed is the claim a supervise row of role on issue names for the claim token
 // stands for (SuperviseRequest.Claim): none where token is role's own token (claim.NewToken), the
 // claim a row that names none reads back as (SuperviseRequest.ClaimOf), so a row of a role's own

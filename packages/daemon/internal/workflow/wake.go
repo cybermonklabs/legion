@@ -126,8 +126,8 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 // and none records which of them it was, so each is woken alike. A person keeps a root off by
 // taking it out of the workflow (a move to backlog, icebox or triage), and a root out of the
 // workflow and one whose tree lingers start nothing here: a close or a park is what stopped them.
-// A start of the architect already queued, the start of a wake among
-// them, takes the wake (queuedStart). The one start row the wake queues names no phase, carries
+// A start of the architect already queued, the start of a wake among them, takes the wake
+// (record.RoleRun.StartQueued). The one start row the wake queues names no phase, carries
 // the report's kind and what it named, and its task says the session ended and the message is what
 // started it again (SessionWakeTask); the outbox finishes it without acting once the claim runs
 // again (internal/daemon's sessionWakeStale). It answers whether held is such an architect of a
@@ -152,7 +152,7 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
 		return false, err
 	}
 	kind, detail := wakeOfReport(fact)
-	if queuedStart(run) {
+	if run.StartQueued() {
 		e.logOnCommit(ctx, "wake: the root architect is coming back on a start already queued; this wake takes nothing",
 			"issue", root.Key, "kind", kind, "detail", detail)
 		return true, nil

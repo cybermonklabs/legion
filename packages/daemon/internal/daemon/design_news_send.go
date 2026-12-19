@@ -463,8 +463,8 @@ func sameOpening(a, b *record.DeliveryOpening) bool {
 
 // readNewsTree is the tree whose root is root, gated on steps as the deployment names them, read
 // once for every listener of it; nil when the record holds no such root. Its holders are named by
-// the owner walk over the architect claims the record holds (recordedOwnerRuns), as the reconcile
-// names them.
+// the owner walk over the architect claims the record holds (record.ArchitectRuns, NewsClaims'
+// own), as the reconcile names them.
 func readNewsTree(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, trees map[string]*newsTree,
 	root string) (*newsTree, error) {
 	if tree, read := trees[root]; read {
@@ -484,7 +484,7 @@ func readNewsTree(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		return nil, err
 	}
 	trees[root] = &newsTree{root: *issue, gates: gates, open: record.TreeGate{Steps: steps, Rows: gates}.Open(), told: told,
-		claims: record.NewNewsClaims(*issue, nil).WithOwnerRuns(recordedOwnerRuns(records))}
+		claims: record.NewNewsClaims(*issue, nil)}
 	return trees[root], nil
 }
 

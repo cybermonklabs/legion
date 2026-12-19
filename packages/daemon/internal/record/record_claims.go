@@ -130,6 +130,21 @@ type RoleRun struct {
 	Claim  *RoleClaim
 }
 
+// StartQueued says whether a start of the role that brings it work (SuperviseRequest.StartsWork)
+// still waits in the outbox among r's queued rows: one arm of workflow's owed, the only one the
+// sweep's own reading keeps for a role with no claim at all (workflow's ArchitectStartPending), and
+// the owner walk's reading of whether an architect whose session ended is coming (StartsComing). A
+// start queued for news alone is not one: it reaches no claim that does not exist, and it hands no
+// entry's work to one that does.
+func (r RoleRun) StartQueued() bool {
+	for _, queued := range r.Queued {
+		if queued.Request.StartsWork() {
+			return true
+		}
+	}
+	return false
+}
+
 // QueuedSupervise is one queued supervise row: its id, which orders it against the others and
 // against the newest start run on the claim, its request, how many of its runs ended without
 // success, whether a lane holds it under a live lease, how long ago it was queued and when.
