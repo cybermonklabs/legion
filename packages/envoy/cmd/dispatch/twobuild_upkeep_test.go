@@ -121,6 +121,7 @@ func TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource(t *test
 	requireUpkeepItemsKept(t, beforeActivation, requireUpkeepItemsMatchSource(t, db, headShape), written)
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, headShape), written)
 	waitForNoUpkeepMarks(t, db)
+	requireQueueAgreesWithOldShape(t, db)
 }
 
 func TestARollbackToTheReleaseBeforeKeepsEveryItem(t *testing.T) {
@@ -278,9 +279,11 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 		t.Fatal("the head's terminal failure was not mirrored to the old queue")
 	}
 	waitForNoUpkeepMarks(t, db)
-	// The head's own reading of every item and count before the rollback.
+	// The head's own reading of every item and count before the rollback, which the release
+	// before's rows must hold after it.
 	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), head)
-	requireUpkeepItemsKept(t, seededItems, requireUpkeepItemsMatchSource(t, db, headShape), issue.Key, "document_block:"+issue.PrimaryArtifactID)
+	headItems := requireUpkeepItemsMatchSource(t, db, headShape)
+	requireUpkeepItemsKept(t, seededItems, headItems, issue.Key, "document_block:"+issue.PrimaryArtifactID)
 	requireUpkeepWindowsKept(t, seeded, upkeepWindows(t, db, headShape))
 	windows := upkeepWindows(t, db, releaseBeforeShape)
 	stop(t, head)
@@ -291,7 +294,7 @@ func TestADeadMarkOfTheHeadStaysFailedAfterARollback(t *testing.T) {
 	if first.Kinds.Issue.Failed != 1 {
 		t.Fatalf("the first rollback read counts %+v, want one failed issue", first.Kinds.Issue)
 	}
-	requireUpkeepItemsMatchSource(t, db, releaseBeforeShape)
+	requireUpkeepItemsKept(t, headItems, requireUpkeepItemsMatchSource(t, db, releaseBeforeShape))
 	requireUpkeepWindowsKept(t, windows, upkeepWindows(t, db, releaseBeforeShape))
 	probe := createUpkeepIssue(t, older, "A later healthy issue proves its scanner ran")
 	upkeepWaitFor(t, db, "the earlier scanner to store the healthy probe", `select exists (select from embeddings where kind='issue' and id=$1 and embedding is not null)`, probe.Key)
