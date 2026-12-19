@@ -27,7 +27,8 @@ The database must be disposable and reserved for this run alone: the shared [two
 The login must own the database, since the rollback step sets two planner settings on it, and must be able to create and drop a trigger and a function and end its own sessions.
 Use PostgreSQL 18 with pgvector and pg_textsearch, and Go, Bun, curl, psql, Git, tar, OpenSSL, Python 3 with libpq and `sha256sum` on `PATH`.
 Both meaning readers use `DISPATCH_DEV_EMBEDDER=1`; no model service is reached.
-The default loopback ports are 19111, 19112, 19113 and 19114 for the base, the reader release, the head and the fake Envoy; `RETIREMENT_TWO_RELEASES_BASE_PORT`, `RETIREMENT_TWO_RELEASES_READER_PORT`, `RETIREMENT_TWO_RELEASES_HEAD_PORT` and `RETIREMENT_TWO_RELEASES_ENVOY_PORT` override them.
+The default loopback ports are 15111, 15112, 15113 and 15114 for the base, the reader release, the head and the fake Envoy; `RETIREMENT_TWO_RELEASES_BASE_PORT`, `RETIREMENT_TWO_RELEASES_READER_PORT`, `RETIREMENT_TWO_RELEASES_HEAD_PORT` and `RETIREMENT_TWO_RELEASES_ENVOY_PORT` override them.
+They sit below 16000, the first ephemeral port of a gVisor pod (its range is 16000–65535, Linux's 32768–60999): in the 19000s, a client socket of the proof's own `psql` and `curl` calls took a server's port often enough that its bind failed with "address already in use" (10 of 300 connections in one pod drew a port in 19000–19999).
 A run takes about fifteen minutes, five of them the retirement's lock bound, so run it through the external builds route, not in a shared pod.
 
 ## Steps
@@ -47,7 +48,8 @@ A run takes about fifteen minutes, five of them the retirement's lock bound, so 
 
 4. **Leftovers.** Two `REINDEX CONCURRENTLY` of the graph, each under a one-second `lock_timeout`, are cut short: one behind an idle reader's transaction after its swap, which leaves `embeddings_cosine_ccold` not valid but still taking writes, and one behind an idle writer's transaction before its build, which leaves `embeddings_cosine_ccnew`.
 
-5. **Retirement under maintenance.** A session holds `SHARE UPDATE EXCLUSIVE` on `embeddings`, as a vacuum or a rebuild does.
+5. **Retirement under maintenance.** A session holds `SHARE UPDATE EXCLUSIVE` on `embeddings`, as a vacuum or a rebuild does, and then sits idle in its transaction, so it holds the lock and no snapshot.
+   A vacuum holds no snapshot that a concurrent index build waits for either; a session that held one would hold up every `create index concurrently` among the head's own migrations, whatever its table, since such a build waits for every older snapshot (main's `20261217112820_issues_rank_order` did, and the head never answered `/healthz`).
    The retirement release starts beside the reader release, answers `/healthz`, and writes a comment while its drop waits behind the session; both releases answer their searches at the cut, and the graph is unchanged.
    The head logs the deferred attempt about 300 seconds after its drop began to wait (`pgmigrate.IndexBuildLockTimeout`), and still answers `/healthz`.
 

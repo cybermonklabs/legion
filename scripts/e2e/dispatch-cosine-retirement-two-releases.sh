@@ -29,10 +29,13 @@ timeout_hook=''
 # shellcheck source-path=SCRIPTDIR source=lib/two-builds.sh
 . "$root/scripts/e2e/lib/two-builds.sh"
 
-base_port=${RETIREMENT_TWO_RELEASES_BASE_PORT:-19111}
-head_port=${RETIREMENT_TWO_RELEASES_HEAD_PORT:-19113}
-envoy_port=${RETIREMENT_TWO_RELEASES_ENVOY_PORT:-19114}
-reader_port=${RETIREMENT_TWO_RELEASES_READER_PORT:-19112}
+# The defaults sit below 16000, the first ephemeral port of a gVisor pod (16000-65535, against Linux's
+# 32768-60999): there a client socket of the proof's own psql and curl calls takes a port in the 19000s
+# often enough that a server's bind failed with "address already in use".
+base_port=${RETIREMENT_TWO_RELEASES_BASE_PORT:-15111}
+head_port=${RETIREMENT_TWO_RELEASES_HEAD_PORT:-15113}
+envoy_port=${RETIREMENT_TWO_RELEASES_ENVOY_PORT:-15114}
+reader_port=${RETIREMENT_TWO_RELEASES_READER_PORT:-15112}
 reader_commit=${RETIREMENT_TWO_RELEASES_READER_COMMIT:-}
 control=${RETIREMENT_TWO_RELEASES_CONTROL:-}
 call_seconds=30
@@ -262,10 +265,22 @@ make_leftovers() {
   note "rebuilds cut short left: $(graphs_reading)"
 }
 
+# The maintenance session takes SHARE UPDATE EXCLUSIVE on embeddings and then sits idle in its
+# transaction, the client sleeping, so it holds the lock and no snapshot. A vacuum holds none that a
+# concurrent index build waits for either (PROC_IN_VACUUM). A session that held one, as a running
+# `select pg_sleep(900)` does, would hold up every `create index concurrently` in the head's own
+# migrations, whatever its table, since such a build waits for every older snapshot: main's
+# 20261217112820_issues_rank_order did exactly that, and the head never answered /healthz.
+maintenance_session() {
+  {
+    printf '%s\n' "set application_name = 'retirement-proof-maintenance';" 'begin;' \
+      'lock table embeddings in share update exclusive mode;'
+    sleep 900
+    printf '%s\n' 'commit;'
+  } | psql_env database_url -X -q -v ON_ERROR_STOP=1
+}
 maintenance_hold() {
-  start_process maintenance psql_env database_url -X -q -v ON_ERROR_STOP=1 \
-    -c "set application_name = 'retirement-proof-maintenance'" \
-    -c "begin" -c "lock table embeddings in share update exclusive mode" -c "select pg_sleep(900)" -c "commit"
+  start_process maintenance maintenance_session
   until_true 30 "the maintenance session to hold SHARE UPDATE EXCLUSIVE on embeddings" maintenance_holds
 }
 maintenance_holds() {
