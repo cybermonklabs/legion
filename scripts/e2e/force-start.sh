@@ -71,8 +71,8 @@ if [ -z "${LEGION_TEST_NATS_URL:-}" ] && [ -z "${LEGION_TEST_NATS_MONITOR_URL:-}
   said=$("$nats_server" --version 2>/dev/null) || fail "$nats_server --version failed, so this run cannot tell it is 2.15.3 or later; $nats_remedy"
   [[ "$said" =~ ^nats-server:\ v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] ||
     fail "$nats_server --version printed '${said%%$'\n'*}', which names no release; $nats_remedy"
-  major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]} patch=${BASH_REMATCH[3]} prerelease=${BASH_REMATCH[4]}
-  ((major > 2 || (major == 2 && (minor > 15 || (minor == 15 && (patch > 3 || (patch == 3 && ${#prerelease} == 0))))))) ||
+  nats_major=${BASH_REMATCH[1]} nats_minor=${BASH_REMATCH[2]} nats_patch=${BASH_REMATCH[3]} nats_prerelease=${BASH_REMATCH[4]}
+  ((nats_major > 2 || (nats_major == 2 && (nats_minor > 15 || (nats_minor == 15 && (nats_patch > 3 || (nats_patch == 3 && ${#nats_prerelease} == 0))))))) ||
     fail "$nats_server is nats-server ${said#nats-server: }, older than 2.15.3, the oldest packages/daemon/internal/testnats runs its tests on; $nats_remedy"
 fi
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh

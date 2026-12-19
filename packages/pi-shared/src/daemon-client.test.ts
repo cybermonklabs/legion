@@ -978,7 +978,8 @@ test("forceStart posts the authorized request's id on the issue's route and read
 // A refused decision is an answer, not a refusal: a 200 whose state is `refused`, with the code
 // and the sentence of the prerequisite that failed and no generation, since no run started.
 test("forceStart reads a refused decision with the prerequisite's code and sentence", async () => {
-  const message = "this run already holds its run permit and continues on it; Force start is not a resume";
+  const message =
+    "this run already holds its run permit and continues on it; Force start is not a resume";
   const { client } = forceStarting({
     ...without(daemonFixture("force-start.json"), "generation"),
     state: "refused",

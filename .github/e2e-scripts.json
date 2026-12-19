@@ -1036,6 +1036,14 @@
       "needs": "git with origin/main, jq, python3, kubectl, gcloud, a manager kubeconfig and the build bucket of LEGION_BUILD_JOB_SETTINGS; it runs in a build Job, never on a hosted runner"
     },
     {
+      "script": "force-start.sh",
+      "needs": "a build-cluster Job, never an issue pod: an isolated loopback PostgreSQL with pgvector and database creation rights (LEGION_TEST_PG_DSN), an absolute Chromium or Chrome executable (LEGION_E2E_FORCE_START_BROWSER), an absolute directory for its non-secret artifacts (LEGION_E2E_FORCE_START_OUT), go, bun with this repository's node_modules, and either an isolated NATS server with a restart executable (LEGION_TEST_NATS_URL, LEGION_TEST_NATS_MONITOR_URL and LEGION_E2E_FORCE_START_NATS_RESTART) or a nats-server 2.15.3 or later of its own (LEGION_E2E_FORCE_START_NATS_SERVER, else on PATH)"
+    },
+    {
+      "script": "force-start-nats.sh",
+      "needs": "the build Job force-start.sh runs in: it is that proof's private bus fixture, not a proof of its own, and takes the operation, a private state directory and a nats-server 2.15.3 or later that force-start.sh has checked, which it runs with JetStream on 127.0.0.1 alone"
+    },
+    {
       "script": "dispatch-two-builds.sh",
       "needs": "a commit of this repository's own history to build the base from, which it takes with `git archive` from `--base-commit`: a CI checkout is shallow and carries none but its own head, and which commit is `the build before the change` is a caller's choice no job can make. The property the script proves is covered in CI by the Go tests that write an older build's row by raw SQL and assert the drain re-indexes it (`store/refs_grammar_migrations_test.go` and `docs/refs_grammar_drain_test.go`); the script is the live proof of the same thing through two real `envoy-dispatch` binaries, run by hand from a full checkout with go, bun, curl, psql, git, tar, openssl and python3 (which the shared harness runs the loopback guard with) and a loopback PostgreSQL carrying pgvector (DATABASE_URL)"
     },

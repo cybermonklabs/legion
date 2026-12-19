@@ -84,6 +84,11 @@ The three share one module, which pins their dependency versions, and one image;
 - `agent-secrets` runs one command with the secrets in its environment, never the shell's.
   For a secret behind the broker's airlock, the command gets a placeholder and a proxy that puts the real credential only into requests its rules allow, so the session never holds the value.
 
+- Force start crosses from Dispatch to the daemon through the issue-event outbox, never a call from Dispatch to the daemon.
+  Dispatch records the authorized request and `issue.force_start_requested` in one transaction, the project's daemon decides, and only that project's broker-proven daemon session writes the decision back, once.
+  Dispatch never judges eligibility again, so a started decision stays started.
+  The grant inventory is the one read every authenticated credential may make, and it grants nothing else.
+
 ## Build and deploy
 
 - `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app) and `docker/merge-window.Dockerfile` the conflict worker; `.github/workflows/release-envoy-listener.yaml` publishes both from main.

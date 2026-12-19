@@ -219,7 +219,7 @@ func TestASettleThatStartsAHeldRetroOwesItsSlot(t *testing.T) {
 			}
 			bootBefore(t, pool, engine)
 			var owed bool
-			if _, err := intake.ApplyFact(t.Context(), pool, "api", "child-done", intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion",
+			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "child-done", intake.DispatchIssue{Key: heldParentChild, ResolvedRepo: "sjawhar/legion",
 				Seq: 2, Type: "issue.updated", Status: "done", Title: heldParentChild, Parent: root.Key, Rank: "V"},
 				engine, admissionStub{}, slotOwedAtSettle{owed: &owed}); err != nil {
 				t.Fatal(err)

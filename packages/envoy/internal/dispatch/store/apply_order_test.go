@@ -616,6 +616,17 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},
 	},
+	"explicit_scope_grants": {
+		meets: "explicit_scope_grants_check, a person's grant and a token's",
+		rows:  []map[string]string{{"token_id": "null"}, {"person": "null"}},
+	},
+	"explicit_scope_grants.scope": {meets: "explicit_scope_grants_scope_check", literal: "'force-start'"},
+	"force_start_decisions": {
+		meets: "force_start_decisions_state_check and force_start_decisions_check, a started decision with no refusal",
+		rows:  []map[string]string{{"state": "'started'", "code": "''", "message": "''"}},
+	},
+	"force_start_requests.credential_kind": {meets: "force_start_requests_credential_kind_check", literal: "'cookie'"},
+	"force_start_requests.deadline":        {meets: "force_start_requests_check, a deadline after every seeded created_at", literal: "'9999-01-01 00:00:00+00'"},
 	"github_connections": {
 		meets: "github_connections_state_check, github_connections_access_token_check, github_connections_refresh_token_check and " +
 			"the check that a connected row holds its user, its login and its access token: a connected row with its tokens and an unlinked one with none",

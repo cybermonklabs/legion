@@ -559,6 +559,7 @@ const writeCommands = [
   "dispatch_issue_blocker_add",
   "dispatch_issue_blocker_remove",
   "dispatch_claim",
+  "dispatch_force_start",
   "dispatch_project",
   "dispatch_project_update",
   "dispatch_architecture_sync",

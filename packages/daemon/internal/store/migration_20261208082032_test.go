@@ -66,6 +66,13 @@ func TestRunPermitMigrationAndWayBack(t *testing.T) {
 	exec(`update issues set phase = 'awaiting_children', children_wait_start = 'implementing',
 		children_wait_task = 'continue the work', children_wait_reason = 'open child',
 		children_wait_since = '2026-12-01 10:00:00+00' where key = 'LEGION-5'`)
+	// The release before this one wrote each run with no plan rows its plan of one task, default
+	// (20261207052831_step_runs), so a later migration (20261209072212_children_wait_owner) names
+	// that task the owner of the wait.
+	exec(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-5', 3, 0, 'default', '', '', now())`)
+	exec(`insert into plan_tasks (issue, generation, task, plan_version, block_text, steps_by_default, state, running_kind, position)
+		values ('LEGION-5', 3, 'default', 0, 'The project''s default steps.', true, 'running', 'step', 4)`)
 	exec(`insert into slots (issue, index, admitted_at) values
 		('LEGION-1', 0, '2026-12-01 08:00:00+00'),
 		('LEGION-9', 1, '2026-12-01 08:00:00+00'),

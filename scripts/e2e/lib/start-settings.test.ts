@@ -2657,6 +2657,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/plan-pointer-drive.sh:554: "${kept[@]}": an array whose words come at run time, from $kept',
         ],
       },
+      {
+        why: "client and monitor are the loopback ports force-start-nats.sh's own nats-server printed on its first start (force-start-nats.sh:51-52), which a restart reuses; they hold no secret.",
+        refused: [
+          'scripts/e2e/force-start-nats.sh:43: "$found_client": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+          'scripts/e2e/force-start-nats.sh:43: "$found_monitor": an array whose words come at run time, from "${BASH_REMATCH[1]}"',
+        ],
+      },
     ];
     expect(exceptions.every(({ why }) => why.length > 0)).toBe(true);
     expect(withoutLines(unreadableStarts().map(withOriginsSorted))).toEqual(

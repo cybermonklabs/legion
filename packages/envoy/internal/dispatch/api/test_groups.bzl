@@ -261,7 +261,6 @@ NO_DATABASE = [
     "TestShutdownStillHandsAnInTimeStopAnswerToTheCaller",
     "TestSubscribersReadTheSameListFromAListenerThatFiltersAndOneThatDoesNot",
     "TestSubscribersShowADeadSessionsLastHeartbeat",
-    "TestTheAPIWhoamiNamesTheOriginsAuthWhoamiNames",
     "TestTheAnswersReadKeepsTheFrozenV2SchemaNames",
     "TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable",
     "TestTheApprovePolicyStampsTheRowsTheListNames",

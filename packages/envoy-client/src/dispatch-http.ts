@@ -2161,21 +2161,24 @@ export class DispatchClient {
     return { ...answer.payload, created: answer.status === 201 };
   }
 
-  /** Creates one authorized request. A retry under `key` reads that request's current state. */
+  /** Creates one authorized request. A retry under `key` reads that request's current state. The
+   *  answer keeps the write's audience, which the response row leaves out. */
   async forceStart(
     issue: string,
     input: ForceStartInput = {},
     key?: string
-  ): Promise<ForceStartResponse> {
-    return WRITE_ROWS.forceStart.parse(
-      await this.#write(
-        "POST",
-        ["api", "v2", "issues", await this.#resolveIssue(issue), "force-start-requests"],
-        WRITE_ROWS.forceStart,
-        input,
-        { key }
-      )
+  ): Promise<WithWriteRecipients<ForceStartResponse>> {
+    const { write_recipients, ...answer } = await this.#write<
+      WithWriteRecipients<Record<string, unknown>>
+    >(
+      "POST",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "force-start-requests"],
+      WRITE_ROWS.forceStart,
+      input,
+      { key }
     );
+    const outcome = WRITE_ROWS.forceStart.parse(answer);
+    return write_recipients === undefined ? outcome : { ...outcome, write_recipients };
   }
 
   /** Recovers the daemon's result without creating a request or starting another run. */

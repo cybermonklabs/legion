@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func newForceStartAPIRig(t *testing.T, configured bool, options testServerOption
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() { fake.Advance(contracts.ForceStartRequestWindow) })
+	testcleanup.Add(t, func() { fake.Advance(contracts.ForceStartRequestWindow) })
 	return &forceStartAPIRig{controllerAPIRig: base, clock: fake, issue: issue}
 }
 
