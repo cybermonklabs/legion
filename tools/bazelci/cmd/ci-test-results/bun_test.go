@@ -923,6 +923,27 @@ func TestBunStoreOfACurrentLegIsReadByThePinnedReader(t *testing.T) {
 	}
 }
 
+// A store that holds no artifact of a job or a leg is unknown, never a pass: the pinned reader
+// prints a line naming the artifacts it looked for and exits 1, also with no file required.
+func TestThePinnedReaderReadsAStoreOfNoArtifactAsUnknown(t *testing.T) {
+	t.Parallel()
+	python(t)
+	f := newBunFixture(t)
+	script, err := writeBunReader(filepath.Join(f.dir, "reader", ".github", "scripts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := f.store("head"); len(p.refused) != 0 || len(p.inputs) != 0 {
+		t.Fatalf("head store: refused %+v, inputs %+v; want none", p.refused, p.inputs)
+	}
+	f.root("head")
+	status, rows, unsupported, err := f.read(script, "head", nil)
+	if err != nil || status != 1 || len(rows) != 0 || len(unsupported) != 1 ||
+		!strings.Contains(unsupported[0].Reason, "hold no bun-test-reports-<job id> or bazel-bep-<job>-<leg> artifact") {
+		t.Errorf("read: status %d, err %v, rows %+v, unsupported %+v; want exit 1 and one unknown line naming the artifacts", status, err, rows, unsupported)
+	}
+}
+
 // contractsTree is the contracts package at a commit: its BUILD file, with its bun_test call, and
 // its test file.
 var contractsTree = map[string]string{
@@ -943,7 +964,8 @@ func withFiles(files map[string]string) map[string]string {
 // services, whose public target bazel/bun/defs.bzl leaves untagged, beside a harness of the same
 // name pattern. suiteFiles gives a target's name only to a macro of a loaded file, which passes it
 // to a function of a file that file loads; macroFiles has the loaded macro pass it to bun_test.
-// aliasFiles calls bun_test under a name a load statement binds to it.
+// aliasFiles calls bun_test under a name a load statement binds to it, and aliasSuiteFiles has the
+// loaded macro do so with a literal name.
 var (
 	lanesFiles = map[string]string{
 		"packages/contracts/BUILD.bazel": `load("//bazel/bun:defs.bzl", "bun_test")
@@ -1010,6 +1032,10 @@ service_bun(
     services = [":db"],
 )
 `,
+	}
+	aliasSuiteFiles = map[string]string{
+		"packages/contracts/BUILD.bazel": suiteFiles["packages/contracts/BUILD.bazel"],
+		"packages/contracts/suite.bzl":   "load(\"//bazel/bun:defs.bzl\", bun = \"bun_test\")\n\ndef suite(name):\n    bun(name = \"bun_test_suite\", srcs = [\"src/a.test.ts\"])\n",
 	}
 )
 
@@ -1158,13 +1184,13 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 		{name: "a head failure in fresh/ alone, with only ordinary/ bound", runs: []string{"ordinary", "fresh"}, fresh: failed, ordinaryOnly: true, status: 1, want: []string{
 			`LOST "packages/contracts/src/a.test.ts: group > works" head=absent`,
 			`LOST "packages/contracts/src/a.test.ts: top" head=absent`,
-			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=2",
+			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=3",
 		}, shows: "UNSUPPORTED head head-leg: the reader reads the run fresh/, and the manifest does not bind fresh/bep.json"},
 		{name: "a job that started after the Bazel command", runs: ordinary, late: true, status: 1, want: kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2")},
 		{name: "the harnesses .github/scripts' family files declare, with no report", runs: ordinary,
 			unbound: []string{"//.github/scripts:bun_test_reports_test", "//.github/scripts:bun_test_steps_test"}, want: kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0")},
 		{name: "a bun_test-named target no file declares with another rule, with no report", runs: ordinary,
-			unbound: []string{"//.github/scripts:bun_test_other_test"}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4"}},
+			unbound: []string{"//.github/scripts:bun_test_other_test"}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=6"}},
 		{name: "a leg of a validated empty part beside the head leg", runs: ordinary, empty: []string{},
 			want: kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0"), shows: "artifact=bazel-bep-test-x86_64-4 empty-part"},
 		{name: "a leg bound as an empty part's whose archive also holds a run", runs: ordinary, empty: []string{"ordinary/test-results.jsonl"}, status: 1,
@@ -1181,7 +1207,7 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 		{name: "a bun_test label the head announces in a second configuration that holds no result of it", runs: ordinary, announce: []string{contractsConfig, "cfg-b"}, status: 1, want: []string{
 			`LOST "packages/contracts/src/a.test.ts: group > works" head=absent`,
 			`LOST "packages/contracts/src/a.test.ts: top" head=absent`,
-			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=2",
+			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=3",
 		}, shows: `UNSUPPORTED head head-leg: the build events of ordinary/bep.json announce or complete //packages/contracts:bun_test in the configuration "cfg-b" and hold no result of it there`},
 		{name: "a tagged lane of a list comprehension that a loaded file names, failing at the head", runs: ordinary, files: lanesFiles,
 			targets: []legTarget{
@@ -1200,15 +1226,15 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 				"KEPT-BUN base_pass=2 kept=1 lost=1 unsupported=0",
 			}},
 		{name: "a lane of a list comprehension that a loaded file names, with no report", runs: ordinary, files: lanesFiles,
-			targets: []legTarget{{name: "bun_test_hidden"}}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4"}, shows: unreported("bun_test_hidden")},
+			targets: []legTarget{{name: "bun_test_hidden"}}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=6"}, shows: unreported("bun_test_hidden")},
 		{name: "a service bun_test beside a harness of its name pattern", runs: ordinary, files: servicesFiles,
 			targets: []legTarget{{name: "bun_test_service", kind: "service_test rule", base: contractsJUnit, head: contractsJUnit, bound: true}, {name: "bun_test_harness"}},
 			want:    kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=0")},
 		{name: "a service bun_test with no report beside a harness of its name pattern", runs: ordinary, files: servicesFiles,
 			targets: []legTarget{{name: "bun_test_service", kind: "service_test rule"}, {name: "bun_test_harness"}},
-			status:  1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4"}, shows: unreported("bun_test_service")},
+			status:  1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=6"}, shows: unreported("bun_test_service")},
 		{name: "a tagged target only another function's call names, with no report", runs: ordinary, files: suiteFiles,
-			targets: []legTarget{{name: "bun_test_suite", tags: runner}}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4"}, shows: unreported("bun_test_suite")},
+			targets: []legTarget{{name: "bun_test_suite", tags: runner}}, status: 1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=6"}, shows: unreported("bun_test_suite")},
 		{name: "an untagged timed service target only another function's call names, failing at the head", runs: ordinary, files: suiteFiles,
 			targets: []legTarget{{name: "bun_test_suite", kind: "timed_service_test rule", base: contractsJUnit, head: failed, bound: true}},
 			status:  1, want: kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2"),
@@ -1226,7 +1252,7 @@ func TestKeptBunReadsACurrentLegThroughTheEmbeddedReader(t *testing.T) {
 			shows: "UNSUPPORTED head reader: {\"job_id\": 701, \"job\": \"test-x86_64 (3)\", \"attempt\": 1, \"report\": \"bazel-bep-test-x86_64-3/ordinary //packages/contracts:bun_test_suite\", \"unknown\": \"the directory bun ran it in is unknown"},
 		{name: "a report bound to a harness's result", runs: ordinary, files: servicesFiles,
 			targets: []legTarget{{name: "bun_test_harness", base: contractsJUnit, head: contractsJUnit, bound: true}},
-			status:  1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=4"},
+			status:  1, want: []string{"KEPT-BUN base_pass=0 kept=0 lost=0 unsupported=6"},
 			shows: "UNSUPPORTED head head-leg-ordinary-bun_test_harness: it binds the result of //packages/contracts:bun_test_harness, a harness the reader leaves out and prints no line of"},
 		{name: "a wrapper artifact of which the reader prints no line", runs: ordinary, unlisted: true, status: 1,
 			want:  kept("KEPT-BUN base_pass=2 kept=2 lost=0 unsupported=2"),
@@ -1355,6 +1381,7 @@ func TestBunStoreTakesATargetForAHarnessOnlyOnPositiveEvidence(t *testing.T) {
 		{"an untagged timed service target only another function's call names", suiteFiles, "bun_test_suite", "timed_service_test rule", nil, true},
 		{"a target a loaded macro passes its own name to bun_test for", macroFiles, "bun_test_suite", "", nil, true},
 		{"an untagged service bun_test called under a load alias", aliasFiles, "bun_test_aliased", "service_test rule", nil, true},
+		{"an untagged target an aliased bun_test call of a loaded file names", aliasSuiteFiles, "bun_test_suite", "", nil, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1388,14 +1415,16 @@ func TestBunStoreTakesATargetForAHarnessOnlyOnPositiveEvidence(t *testing.T) {
 }
 
 // Each side's reader requires the files of require_files its commit holds, the base each move's
-// from file and the head each move's to file, so a renamed file passes by its moves, listed by
-// either path. invocation.json records each side's reader command with its own list. A
-// require_files entry the base does not hold is refused unless it is a move's to file.
+// from file and the head each move's to file, so a renamed file listed by its base path passes by
+// its moves. invocation.json records each side's reader command with its own list. A require_files
+// entry the base does not hold is refused, a move's to file too.
 func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 	t.Parallel()
 	python(t)
-	a, b, added := "packages/contracts/src/a.test.ts", "packages/contracts/src/b.test.ts", "packages/contracts/src/c.test.ts"
+	a, b, added, other := "packages/contracts/src/a.test.ts", "packages/contracts/src/b.test.ts", "packages/contracts/src/c.test.ts", "packages/contracts/src/d.test.ts"
 	both := []bunCase{{"group > works", "pass"}, {"top", "pass"}}
+	// The base holds a.test.ts and d.test.ts; the head renames a.test.ts to b.test.ts.
+	baseTree := withFiles(map[string]string{other: "test(\"x\", () => {})\n"})
 	renamed := map[string]string{"packages/contracts/BUILD.bazel": contractsBuild, b: "test(\"top\", () => {})\n"}
 	moves := []moveInput{{From: a + ": group > works", To: b + ": group > works"}, {From: a + ": top", To: b + ": top"}}
 	keptMoved := []string{
@@ -1415,25 +1444,29 @@ func TestKeptBunRequiresOnEachSideTheFilesItsCommitHolds(t *testing.T) {
 		headRequires []string
 		fails        string
 	}{
-		{"a renamed file with its moves", renamed, junit("src/b.test.ts", both...), []string{a, b}, moves, 0, keptMoved, []string{a}, []string{b}, ""},
-		{"a renamed file listed by its base path alone, with its moves", renamed, junit("src/b.test.ts", both...), []string{a}, moves, 0, keptMoved, []string{a}, []string{b}, ""},
-		{"a renamed file listed by its head path alone, with its moves", renamed, junit("src/b.test.ts", both...), []string{b}, moves, 0, keptMoved, []string{a}, []string{b}, ""},
+		{"a renamed file listed by its base path, with its moves", renamed, junit("src/b.test.ts", both...), []string{a}, moves, 0, keptMoved, []string{a}, []string{b}, ""},
+		{"a renamed file listed by both paths, with its moves", renamed, junit("src/b.test.ts", both...), []string{a, b}, moves, 0, nil, nil, nil,
+			"require_files entry packages/contracts/src/b.test.ts is no file of base_sha"},
+		{"a renamed file listed by its head path, with its moves", renamed, junit("src/b.test.ts", both...), []string{b}, moves, 0, nil, nil, nil,
+			"require_files entry packages/contracts/src/b.test.ts is no file of base_sha"},
+		{"a renamed file listed by its head path, with another file's move into it", renamed, junit("src/b.test.ts", both...), []string{b, other},
+			[]moveInput{{From: other + ": x", To: b + ": x"}}, 0, nil, nil, nil, "require_files entry packages/contracts/src/b.test.ts is no file of base_sha"},
 		{"a renamed file listed by its base path alone, with no moves", renamed, junit("src/b.test.ts", both...), []string{a}, nil, 1, []string{
 			`LOST "packages/contracts/src/a.test.ts: group > works" head=absent`,
 			`LOST "packages/contracts/src/a.test.ts: top" head=absent`,
 			"KEPT-BUN base_pass=2 kept=0 lost=2 unsupported=0",
 		}, []string{a}, nil, ""},
-		{"a renamed file listed by its head path alone, with no moves", renamed, junit("src/b.test.ts", both...), []string{b}, nil, 0, nil, nil, nil,
-			"require_files entry packages/contracts/src/b.test.ts is no file of base_sha and no move's to file"},
+		{"a renamed file listed by its head path, with no moves", renamed, junit("src/b.test.ts", both...), []string{b}, nil, 0, nil, nil, nil,
+			"require_files entry packages/contracts/src/b.test.ts is no file of base_sha"},
 		{"an added file", withFiles(map[string]string{added: "test(\"added\", () => {})\n"}),
 			junitSuites(bunSuite{"src/a.test.ts", both}, bunSuite{"src/c.test.ts", []bunCase{{"added", "pass"}}}), []string{a, added}, nil, 0, nil, nil, nil,
-			"require_files entry packages/contracts/src/c.test.ts is no file of base_sha and no move's to file"},
+			"require_files entry packages/contracts/src/c.test.ts is no file of base_sha"},
 		{"a required file neither commit holds", contractsTree, contractsJUnit, []string{a, "packages/contracts/src/gone.test.ts"}, nil, 0, nil, nil, nil,
-			"require_files entry packages/contracts/src/gone.test.ts is no file of base_sha and no move's to file"},
+			"require_files entry packages/contracts/src/gone.test.ts is no file of base_sha"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			repo, base, head := bunCommits(t, contractsTree, c.headTree)
+			repo, base, head := bunCommits(t, baseTree, c.headTree)
 			f := newBunFixture(t)
 			f.m.BaseSHA, f.m.HeadSHA, f.m.RequireFiles, f.m.Moves = base, head, c.require, c.moves
 			result := executed(contractsLabel, contractsConfig, contractsXML)
@@ -1501,7 +1534,7 @@ func TestBunReadMakesAnUnknownLineUnsupportedAndAnUnexplainedExitIncomplete(t *t
 	}
 	output := t.TempDir()
 	m := &proofManifest{BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA, RequireFiles: []string{"packages/contracts/src/a.test.ts"}}
-	base := bunSideRead{Side: "base", rows: rows}
+	base := bunSideRead{Side: "base", RequireFiles: m.RequireFiles, rows: rows}
 	head := bunSideRead{Side: "head", Unsupported: []bunRefusal{{Side: "head", Subject: "reader", Reason: unknown}}, rows: rows}
 	status, err := writeKeptBun(m, base, head, output, &invocation{output: output})
 	report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
@@ -1555,7 +1588,7 @@ func TestKeptBunLosesABasePassThatDoesNotPassAtTheHead(t *testing.T) {
 	head := bunRows(rowLine(a, "kept", "pass"), rowLine(a, "fails", "fail"), rowLine(a, "split", "pass"), rowLine(a, "skipped", "skip"))
 	head = append(head, bunRow{Report: contractsLeg + " //packages/contracts:bun_test_slow", File: a, Name: "split", Status: "fail"})
 	output := t.TempDir()
-	status, err := writeKeptBun(m, bunSideRead{Side: "base", rows: base}, bunSideRead{Side: "head", rows: head}, output, &invocation{output: output})
+	status, err := writeKeptBun(m, bunSideRead{Side: "base", RequireFiles: m.RequireFiles, rows: base}, bunSideRead{Side: "head", rows: head}, output, &invocation{output: output})
 	report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
 	want := strings.Join([]string{
 		`LOST "packages/contracts/src/a.test.ts: fails" head=fail`,
@@ -1573,14 +1606,14 @@ func TestKeptBunLosesABasePassThatDoesNotPassAtTheHead(t *testing.T) {
 func TestKeptBunKeepsAMovedTest(t *testing.T) {
 	t.Parallel()
 	a, b := "packages/contracts/src/a.test.ts", "packages/contracts/src/b.test.ts"
-	m := &proofManifest{BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA, RequireFiles: []string{a, b}}
+	m := &proofManifest{BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA, RequireFiles: []string{a}}
 	base, head := bunRows(rowLine(a, "old name", "pass")), bunRows(rowLine(b, "new name", "pass"))
-	if tests, _ := keptBun(m, base, head); len(tests) != 1 || tests[0].Result != "lost" {
+	if tests, _ := keptBun(m, m.RequireFiles, base, head); len(tests) != 1 || tests[0].Result != "lost" {
 		t.Fatalf("without a move: %+v, want the test lost", tests)
 	}
 	m.Moves = []moveInput{{From: a + ": old name", To: b + ": new name"}, {From: a + ": never ran", To: b + ": never ran"}}
 	output := t.TempDir()
-	status, err := writeKeptBun(m, bunSideRead{Side: "base", rows: base}, bunSideRead{Side: "head", rows: head}, output, &invocation{output: output})
+	status, err := writeKeptBun(m, bunSideRead{Side: "base", RequireFiles: m.RequireFiles, rows: base}, bunSideRead{Side: "head", rows: head}, output, &invocation{output: output})
 	report, _ := os.ReadFile(filepath.Join(output, "report.txt"))
 	want := strings.Join([]string{
 		`KEPT "packages/contracts/src/a.test.ts: old name" -> "packages/contracts/src/b.test.ts: new name" moved head_reports="` + contractsLeg + ` ` + contractsLabel + `"`,
@@ -1598,7 +1631,7 @@ func TestKeptBunKeysATestByItsFileAndName(t *testing.T) {
 	t.Parallel()
 	a := "packages/contracts/src/a.test.ts"
 	m := &proofManifest{BaseSHA: bunBaseSHA, HeadSHA: bunHeadSHA, RequireFiles: []string{a}}
-	tests, _ := keptBun(m, bunRows(rowLine(a, "y: z", "pass")), bunRows(rowLine(a+": y", "z", "pass")))
+	tests, _ := keptBun(m, m.RequireFiles, bunRows(rowLine(a, "y: z", "pass")), bunRows(rowLine(a+": y", "z", "pass")))
 	if len(tests) != 1 || tests[0].Result != "lost" || len(tests[0].Statuses) != 0 {
 		t.Errorf("tests %+v, want the base test lost and absent at the head", tests)
 	}
@@ -1607,7 +1640,7 @@ func TestKeptBunKeysATestByItsFileAndName(t *testing.T) {
 // The reports the reader printed on a side are compared with the inputs the profile accepted
 // there: an accepted result under the reader's report of it, an accepted wrapper artifact under
 // its job. Each printed report of no accepted input, and each accepted input of which no line is
-// printed, is refused, but for a result whose test.xml declares tests="0", of which the reader
+// printed, is refused, but for a result whose test.xml declares no test, of which the reader
 // prints nothing.
 func TestBunSeamRefusesEachDifferenceBetweenTheReaderAndTheProfile(t *testing.T) {
 	t.Parallel()
@@ -1648,7 +1681,7 @@ func TestBunSeamRefusesEachDifferenceBetweenTheReaderAndTheProfile(t *testing.T)
 			unaccepted(currentLeg + "/fresh " + contractsLabel)},
 		{"a report of a job no accepted wrapper is of", append(slices.Clone(agreed), row(502, "packages/other/test.xml")), unaccepted("packages/other/test.xml")},
 		{"an accepted result of which no line is printed", agreed[1:], []string{
-			`UNSUPPORTED head head-leg-ordinary: the profile accepted its result as the reader's report "bazel-bep-test-x86_64-3/ordinary //packages/contracts:bun_test", and the reader printed no line of it, though its test.xml does not declare tests="0"`,
+			`UNSUPPORTED head head-leg-ordinary: the profile accepted its result as the reader's report "bazel-bep-test-x86_64-3/ordinary //packages/contracts:bun_test", and the reader printed no line of it, though its test.xml does not declare zero tests`,
 		}},
 		{"an accepted wrapper of which no line is printed", slices.Delete(slices.Clone(agreed), 2, 3), []string{
 			"UNSUPPORTED head head-shared: the profile accepted the wrapper artifact bun-test-reports-501 whole, and the reader printed no line of its job 501",

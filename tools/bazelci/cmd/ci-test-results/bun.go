@@ -199,8 +199,8 @@ type bunArtifact struct {
 
 // bunInput is an input a read takes: a wrapper artifact whole, the empty-part of a leg that ran no
 // test, or one bound executed Bazel result with the member of the run's build events that holds it,
-// since one leg's artifact can hold two runs. noTests says the result's test.xml declares
-// tests="0", so the reader prints no line of it.
+// since one leg's artifact can hold two runs. noTests says the result's test.xml declares no test
+// (bunNoTests), so the reader prints no line of it.
 type bunInput struct {
 	Side      string        `json:"side"`
 	Source    string        `json:"source"`
@@ -405,8 +405,6 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput, harness bunHa
 			refuse(s.Key, "%s %v", events, err)
 			return nil
 		}
-		// A target configured with the tag bun-runner, or as the public test of a bun_test with
-		// services, is a Bun test whatever any file declares.
 		isHarness := func(label string) (bool, error) {
 			if harness == nil || slices.ContainsFunc(stream.Configured, func(c bep.Configured) bool {
 				return c.Label == label && (slices.Contains(c.Tags, bunRunnerTag) || c.TargetKind != wrapperKind && slices.Contains(bunKinds, c.TargetKind))
@@ -613,9 +611,10 @@ func bunURIs(result *bep.TestResult) error {
 	return nil
 }
 
-// bunNoTests says the test.xml at name declares no test on its <testsuites> root, as the reader's
-// read_report reads the count: a decimal of at most 64 digits, here all zeros (tests="0" or
-// tests="00"), so the reader prints no line of it.
+// bunNoTests says the test.xml at name declares no test on its <testsuites> root: a tests count of
+// one to 64 ASCII zeros, which the reader's read_report reads as zero, so it prints no line of it.
+// Any other count, one the reader also reads as zero included, expects a line, so the seam refuses
+// a result the reader prints nothing of.
 func bunNoTests(name string) (bool, error) {
 	f, err := os.Open(name)
 	if err != nil {
@@ -1093,7 +1092,7 @@ func parseBunRead(status int, stdout, stderr []byte) ([]bunRow, []bunRefusal, []
 // accepted result is printed under its readerReport, and an accepted wrapper artifact, whose lines
 // name the reports inside it, under its job; a report that begins as a Bazel leg's names one. Each
 // printed report of no accepted input is refused, and so is each accepted input with no printed
-// line, but a result whose test.xml declares tests="0", of which the reader prints nothing.
+// line, but a result whose test.xml declares no test (bunNoTests), of which the reader prints nothing.
 func bunSeam(inputs []bunInput, printed []bunPrinted) []bunRefusal {
 	results := make(map[string]bunInput)
 	wrappers := make(map[int64]bunInput)
@@ -1125,7 +1124,7 @@ func bunSeam(inputs []bunInput, printed []bunPrinted) []bunRefusal {
 	}
 	for _, report := range slices.Sorted(maps.Keys(results)) {
 		if in := results[report]; !seen[report] && !in.noTests {
-			refused = append(refused, bunRefusal{Subject: in.Report, Reason: fmt.Sprintf("the profile accepted its result as the reader's report %q, and the reader printed no line of it, though its test.xml does not declare tests=\"0\"", report)})
+			refused = append(refused, bunRefusal{Subject: in.Report, Reason: fmt.Sprintf("the profile accepted its result as the reader's report %q, and the reader printed no line of it, though its test.xml does not declare zero tests", report)})
 		}
 	}
 	for _, job := range slices.Sorted(maps.Keys(wrappers)) {
@@ -1182,23 +1181,17 @@ func (t bunTest) line() string {
 	return "LOST " + name + " head=" + head
 }
 
-// keptBun gives each test that passed at the base in a required file, a file of require_files or a
-// move's from file, its result at the head, and the moves whose from passed at the base in no row.
-func keptBun(m *proofManifest, base, head []bunRow) ([]bunTest, []moveInput) {
-	required := make(map[string]bool, len(m.RequireFiles))
-	for _, f := range m.RequireFiles {
-		required[f] = true
-	}
-	for _, mv := range m.Moves {
-		required[parseBunKey(mv.From).File] = true
-	}
+// keptBun gives each test that passed at the base in a file the base read required (required, the
+// list bunRequired gives), its result at the head, and the moves whose from passed at the base in
+// no row.
+func keptBun(m *proofManifest, required []string, base, head []bunRow) ([]bunTest, []moveInput) {
 	moves := make(map[bunKey]bunKey, len(m.Moves))
 	for _, mv := range m.Moves {
 		moves[parseBunKey(mv.From)] = parseBunKey(mv.To)
 	}
 	passed := make(map[bunKey]bool)
 	for _, r := range base {
-		if r.Status == "pass" && required[path.Clean(r.File)] {
+		if r.Status == "pass" && slices.Contains(required, path.Clean(r.File)) {
 			passed[bunKeyOf(r)] = true
 		}
 	}
@@ -1250,7 +1243,7 @@ type bunSideRead struct {
 // or LOST row for each test that passed at the base, each unused move, and the count line. It
 // answers 0 only with no LOST and no UNSUPPORTED row.
 func writeKeptBun(m *proofManifest, base, head bunSideRead, output string, record *invocation) (int, error) {
-	tests, unused := keptBun(m, base.rows, head.rows)
+	tests, unused := keptBun(m, base.RequireFiles, base.rows, head.rows)
 	var lines []string
 	unsupported, lost := 0, 0
 	for _, side := range []bunSideRead{base, head} {
@@ -1285,30 +1278,24 @@ func writeKeptBun(m *proofManifest, base, head bunSideRead, output string, recor
 }
 
 // bunRequired gives the files each side's read requires: at the base each file of require_files
-// its commit holds and each move's from file, and at the head each file of require_files its
-// commit holds and each move's to file. An entry of require_files that the base does not hold is
-// refused unless it is a move's to file: a renamed file is listed by its base path or carried by
-// its moves, and an added file holds no test that passed at the base.
+// and each move's from file, and at the head each file of require_files its commit holds and each
+// move's to file. Every entry of require_files must be a file of the base: a renamed file is
+// listed by its base path and carried by its moves, and an added file holds no test that passed
+// at the base.
 func bunRequired(ctx context.Context, m *proofManifest, src *sourceRepo) (base, head []string, err error) {
 	base, head = []string{}, []string{}
-	targets := make(map[string]bool, len(m.Moves))
-	for _, mv := range m.Moves {
-		targets[parseBunKey(mv.To).File] = true
-	}
 	for _, f := range m.RequireFiles {
 		atBase, err := bunHolds(ctx, src, m.BaseSHA, f)
 		if err != nil {
 			return nil, nil, err
 		}
+		if !atBase {
+			return nil, nil, fmt.Errorf("require_files entry %s is no file of base_sha: list a renamed file by its base path and carry it by its moves, and an added file not at all", f)
+		}
+		base = append(base, f)
 		atHead, err := bunHolds(ctx, src, m.HeadSHA, f)
 		if err != nil {
 			return nil, nil, err
-		}
-		if !atBase && !targets[f] {
-			return nil, nil, fmt.Errorf("require_files entry %s is no file of base_sha and no move's to file: list a renamed file by its base path or carry it by its moves, and an added file not at all", f)
-		}
-		if atBase {
-			base = append(base, f)
 		}
 		if atHead {
 			head = append(head, f)

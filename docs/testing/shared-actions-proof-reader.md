@@ -206,7 +206,7 @@ Top-level fields:
 
 - `moves`: required for `same-suite-v1`, optional for `kept-bun-v1` and refused elsewhere; each is `{"test", "from", "to"}`, described below.
 
-- `require_files`: required for `kept-bun-v1` and refused elsewhere; the distinct changed Bun test files, from the repository's root, each a file of `base_sha` or a move's `to` file, whose entries the read of each side whose commit holds it needs: list a renamed file by its base path or carry it by its moves, and list no added file, which holds no test that passed at the base.
+- `require_files`: required for `kept-bun-v1` and refused elsewhere; the distinct changed Bun test files, from the repository's root, each a file of `base_sha`, whose entries the read of each side whose commit holds it needs: list a renamed file by its base path and carry it by its moves, and list no added file, which holds no test that passed at the base.
 
 - `pull_request`: required for `runs-recorded-v1` and refused elsewhere; `{"number", "base_ref"}` names the candidate pull request and the branch it merges into.
 
@@ -517,7 +517,7 @@ The profile does not read the suite classes `ci.yaml` gives or the run's title: 
 
 ### Bun kept model
 
-Use `profile: "kept-bun-v1"`, distinct `base_sha` and `head_sha`, `options: {}`, `require_files`, the Bun artifacts of both sides as `sources`, a `bun-junit` report for each Bazel result, and optional `moves`.
+Use `profile: "kept-bun-v1"`, distinct `base_sha` and `head_sha`, `options: {}`, `require_files`, the Bun artifacts of both sides as `sources`, a `bun-junit` report for each Bazel result of a `bun_test` target that is no harness, and optional `moves`.
 Each source is an artifact of `head_sha`, read on the head side, or of `base_sha` or the bound `measurement_commit`, read on the base side.
 It is a wrapper artifact named `bun-test-reports-<its job_id>`, a Bazel leg's `bazel-bep-*` artifact that declares the build events of at least one run (the member `bep.json`, `ordinary/bep.json` or `fresh/bep.json`), or the `bazel-bep-*` artifact of a leg of a validated empty part, which declares `empty-part` and no run's build events.
 Any other source refuses the manifest, with a reason that names its case.
@@ -585,17 +585,18 @@ No other profile records a job's steps.
 A diagnostic has no job listing: its jobs have no conclusion, steps or times, so the reader matches no artifact to a job, prints an unknown line for each artifact that holds a run, and the result fails.
 Each side's root holds the `BUILD.bazel` and `BUILD` files, at that side's `base_sha` or `head_sha`, of the package of each label named as a `bun_test` target in any run of its accepted legs, and each `.bzl` file of the main repository that BUILD file loads: they tell the reader the directory bun ran each target in, and which such names another rule declares.
 A measurement commit changes only `external` tags, so `base_sha`'s files stand for it.
-The provider runs `python3 -I bun_test_reports.py --store <store> --offline --root <root>` once for each side, with no token in its environment, and with `--require-file` for each file of `require_files` that the side's commit holds, and each move's `from` file at the base and `to` file at the head.
-So a renamed test file is kept by its moves, and the base passes of a move's `from` file count as passes of required files; an entry of `require_files` that `base_sha` does not hold and that is no move's `to` file is an invocation error.
+The provider runs `python3 -I bun_test_reports.py --store <store> --offline --root <root>` once for each side, with no token in its environment, and with `--require-file` for each file of `require_files` at the base and each the head holds, and each move's `from` file at the base and `to` file at the head.
+So a renamed test file is kept by its moves, and the base passes of a move's `from` file count as passes of required files; an entry of `require_files` that `base_sha` does not hold is an invocation error.
 `kept-bun.json` records the files each side's read required, and `invocation.json`'s `side_arguments` records each side's exact reader command.
 
 Each unknown line the reader prints is an `UNSUPPORTED <side> reader:` row with that line.
+A side whose store holds no accepted artifact, since the checks above refused each of its sources, gets the reader's unknown line for a store of no artifact too.
 A row the reader marks with `execution`, a reused result's row that the checks above refuse first, is an `UNSUPPORTED <side> reused:` row.
 The reader exits 1 exactly when it prints an unknown line: an exit 1 with none, a traceback, any other exit, or a line that is neither a test's row nor an unknown line leaves the invocation incomplete.
 
 The provider then compares the reports the reader printed on the side, each row's and each unknown line's `report`, with the inputs the side's store holds, so a difference between its checks and the reader's fails at one place.
 It names an accepted result as the reader does, `<artifact> <label>` or `<artifact>/<run> <label>`, then ` (run <n>, shard <n>, attempt <n>)` unless all three are 1, and an accepted wrapper artifact, whose lines name the reports inside it, by its job.
-Each printed report of no accepted input, and each accepted input of which the reader printed no line, is an `UNSUPPORTED <side>` row, but for a result whose `test.xml` declares `tests="0"`, of which the reader prints nothing.
+Each printed report of no accepted input, and each accepted input of which the reader printed no line, is an `UNSUPPORTED <side>` row, but for a result whose `test.xml` declares no test (a `tests` count of one to 64 ASCII zeros), of which the reader prints nothing.
 A line whose `report` is null names a job's or a leg's whole record, and stays out of the comparison.
 
 A test is `<file>: <name>`, as the reader prints its file, from the repository's root, and its name, the describe blocks and its own joined by ` > `.
