@@ -20,9 +20,11 @@ import (
 // field under EqualFold is unknown, and the decoder ignores it.
 
 // aliasFields is how encoding/json resolves the keys of an object decoded into one struct type:
-// the type of the field each exact name selects.
+// the type of the field each exact name selects, and the names whose selected field carries the
+// `string` option, which encoding/json reads from a JSON string.
 type aliasFields struct {
 	byName map[string]reflect.Type
+	quoted map[string]bool
 	names  [][]byte
 }
 
@@ -213,7 +215,8 @@ func decodedType(t reflect.Type) reflect.Type {
 // fieldsOf answers the fields encoding/json decodes into from an object of struct type t, by the
 // rules of its typeFields: exported fields under their tag or Go name, the fields of an untagged
 // embedded struct promoted, and of the fields with one name the shallowest kept, unless more than
-// one is shallowest and not exactly one of those is tagged.
+// one is shallowest and not exactly one of those is tagged. A kept bool, number or string field (or
+// a pointer to one) whose tag carries the `string` option is quoted.
 func fieldsOf(t reflect.Type) *aliasFields {
 	if cached, ok := aliasFieldCache.Load(t); ok {
 		return cached.(*aliasFields)
@@ -222,6 +225,7 @@ func fieldsOf(t reflect.Type) *aliasFields {
 		typ    reflect.Type
 		depth  int
 		tagged bool
+		quoted bool
 	}
 	found := map[string][]candidate{}
 	type level struct {
@@ -254,7 +258,7 @@ func fieldsOf(t reflect.Type) *aliasFields {
 				if tag == "-" {
 					continue
 				}
-				name, _, _ := strings.Cut(tag, ",")
+				name, options, _ := strings.Cut(tag, ",")
 				if field.Anonymous && name == "" && fieldType.Kind() == reflect.Struct {
 					next = append(next, level{fieldType, at.depth + 1})
 					continue
@@ -263,11 +267,17 @@ func fieldsOf(t reflect.Type) *aliasFields {
 				if !tagged {
 					name = field.Name
 				}
-				found[name] = append(found[name], candidate{field.Type, at.depth, tagged})
+				kind := field.Type.Kind()
+				if kind == reflect.Pointer {
+					kind = field.Type.Elem().Kind()
+				}
+				quoted := slices.Contains(strings.Split(options, ","), "string") &&
+					(kind == reflect.Bool || kind == reflect.String || (kind >= reflect.Int && kind <= reflect.Float64))
+				found[name] = append(found[name], candidate{field.Type, at.depth, tagged, quoted})
 			}
 		}
 	}
-	fields := &aliasFields{byName: map[string]reflect.Type{}}
+	fields := &aliasFields{byName: map[string]reflect.Type{}, quoted: map[string]bool{}}
 	for name, candidates := range found {
 		shallowest := candidates[0].depth
 		for _, c := range candidates {
@@ -282,13 +292,18 @@ func fieldsOf(t reflect.Type) *aliasFields {
 				}
 			}
 		}
+		var chosen candidate
 		switch {
 		case len(kept) == 1:
-			fields.byName[name] = kept[0].typ
+			chosen = kept[0]
 		case len(tagged) == 1:
-			fields.byName[name] = tagged[0].typ
+			chosen = tagged[0]
 		default:
 			continue
+		}
+		fields.byName[name] = chosen.typ
+		if chosen.quoted {
+			fields.quoted[name] = true
 		}
 		fields.names = append(fields.names, []byte(name))
 	}

@@ -1718,7 +1718,7 @@ func TestClaimRowLeasesADueRowExactlyOnceUntilItsLeaseLapses(t *testing.T) {
 	now := time.Date(2026, 9, 22, 16, 0, 0, 0, time.UTC)
 	var row OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"status":"testing"}`), NextAt: now}))
+		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"ordinary","status":"testing"}`), NextAt: now}))
 		due, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 		must(t, err)
 		if len(due) != 1 || due[0].LeaseToken != "" || due[0].LeaseUntil != nil {
@@ -2065,7 +2065,7 @@ func TestTheOutboxIsEachProjectsOwn(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	status := json.RawMessage(`{"status":"in_progress"}`)
+	status := json.RawMessage(`{"kind":"ordinary","status":"in_progress"}`)
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []string{"LEGION-208", "OTHER-7", "LEGION2-5"} {
 			must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: issue, Payload: status, NextAt: now}))
@@ -2992,8 +2992,8 @@ func TestPendingStatusWritesListsEveryUnfinishedStatusEffect(t *testing.T) {
 	records := NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"status":"testing"}`), NextAt: now}))
-		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-209", Payload: json.RawMessage(`{"status":"retro"}`), NextAt: now}))
+		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"ordinary","status":"testing"}`), NextAt: now}))
+		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindDispatchStatus, Issue: "LEGION-209", Payload: json.RawMessage(`{"kind":"ordinary","status":"retro"}`), NextAt: now}))
 		must(t, records.Enqueue(ctx, tx, OutboxRow{Kind: OutboxKindNotice, Issue: "LEGION-208", Payload: json.RawMessage(`{"kind":"phase-finished"}`), NextAt: now}))
 	})
 
@@ -3464,10 +3464,9 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 	}
 }
 
-// RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
-// statement without its first. A token no claim stands under is absent from the answer, which is
-// the nil claim RoleRuns reports for it. The
-// task a claim holds comes with it, as it does through RoleRuns, and so do the update round
+// RoleClaims returns the claims of the tokens it is given. A token no claim stands under is absent
+// from the answer, which is the nil claim RoleRuns reports for it. The task a claim holds comes
+// with it, as it does through RoleRuns, and so do the update round
 // the claim is in (RoleClaim.UpdateRound), the record of its agent's last step
 // (RoleClaim.Step) and what its own session last reported it was doing (RoleClaim.ActivityAt,
 // ActivityBackground, ActivityNextReminderAt), which a rule over a run reads to tell a worker

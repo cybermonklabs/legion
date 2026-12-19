@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
 // LockCatchUps takes the advisory lock of issue's catch-ups for the rest of tx, the lock a
@@ -35,7 +36,9 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	// The lock takes no row: a lane finishing a catch-up deletes its row and then waits on the
 	// decisions it claimed, which the callers of this drop have locked first (workflow.Adopt and
 	// spentKept lock them through UnclaimedKept before they queue a catch-up), so a row lock here
-	// would close a deadlock (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting).
+	// would close a deadlock (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting). The rows
+	// outboxread.LockReadable locks below are the rows the delete takes, by its own condition, so
+	// it waits on no row the delete would not.
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
 		return nil, err
 	}
@@ -43,14 +46,19 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
 	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
 	// this one claims are that telling's to settle.
-	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
+	const catchUps = `kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live
 			where live.kind = outbox.kind and live.issue = outbox.issue
 			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
-			and live.lease_token <> ''))
-		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
+			and live.lease_token <> ''))`
+	locked, err := outboxread.LockReadable(ctx, tx, catchUps, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
+	}
+	rows, err := tx.Query(ctx, `delete from outbox where `+catchUps+` and outbox.id = any($5) and `+string(outboxReadable)+`
+		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix, locked.IDs)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
 	}
@@ -84,18 +92,24 @@ type CatchUpLetOut struct {
 // turn's lateness — is written only where it holds something, so a row let out at its join carries
 // none of those keys (Notice.PacedDue). It answers whether the row was held. A row a newer
 // catch-up dropped, or one let out already, is left as it is, so a let-out made twice, or made
-// after the drop, changes nothing.
+// after the drop, changes nothing. A row this build cannot read (outboxread.LockReadable) is left
+// as it is too, and answers false.
 func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, out CatchUpLetOut) (bool, error) {
 	var due any
 	if !out.Due.IsZero() {
 		due = out.Due.UTC()
 	}
+	const heldCatchUp = `id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`
+	locked, err := outboxread.LockReadable(ctx, tx, heldCatchUp, id, CatchUpHeldAt)
+	if err != nil {
+		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)
+	}
 	tag, err := tx.Exec(ctx, `update outbox set next_at = $3,
 		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_at', to_jsonb($3::timestamptz))
 			|| jsonb_strip_nulls(jsonb_build_object('paced_due', $5::timestamptz, 'paced_passed_by', nullif($6::int, 0),
 				'paced_left_ahead', nullif($7::int, 0), 'paced_late', nullif($8::bigint, 0)))
-		where id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`,
-		id, CatchUpHeldAt, out.At.UTC(), out.Turns, due, out.PassedBy, out.LeftAhead, int64(out.Late))
+		where `+heldCatchUp+` and outbox.id = any($9) and `+string(outboxReadable),
+		id, CatchUpHeldAt, out.At.UTC(), out.Turns, due, out.PassedBy, out.LeftAhead, int64(out.Late), locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)
 	}
