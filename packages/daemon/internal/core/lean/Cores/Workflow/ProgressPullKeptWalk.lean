@@ -269,6 +269,21 @@ theorem absurd_mem_cons {a : String} {l : List String} {P : Prop} (h : a ∉ a :
 
 theorem absurd_ne_self {α : Type} {a : α} {P : Prop} (h : a ≠ a) : P := absurd rfl h
 
+theorem rowAt_role_eq (rows : List Row) (task : String) (p : Int64) (role : String) :
+    (rowAt rows task p role).role = role := (rowAt_key rows task p role).2.2
+
+theorem recordReview_role {s : State} {row : Row} {run : Run} {head : String} :
+    (recordReview s row run head).role = row.role := by
+  unfold recordReview
+  split <;> rfl
+
+/-- Closes `w.role ≠ Merger` of a row of another role the copy writes: `rowAt`'s role, through `if`s, a decision
+written (`{ _ with decision }`) and a review recorded (`recordReview`). -/
+macro "role_ne" : tactic => `(tactic| first
+  | decide
+  | (dsimp only; simp only [apply_ite Row.role, rowAt_role_eq, recordReview_role, ite_self] <;> decide)
+  | (simp only [apply_ite Row.role, rowAt_role_eq, recordReview_role, ite_self] <;> decide))
+
 /-! ### Through the copy's `do` blocks -/
 
 def KeepsPQP (a : Stepping) (ex : List String) (p : Bool × Stepping) : Prop := KeepsPQ a p.2 ex
@@ -628,6 +643,10 @@ macro "pq_side" : tactic => `(tactic| first
   | (refine absurd (?_ : _ = Merger) ?_; assumption; dsimp only; decide)
   | (apply absurd_ne_self; assumption)
   | (apply absurd_mem_cons; assumption)
+  | (rename_i hr _
+     exfalso
+     revert hr
+     role_ne)
   | (apply enteredRow_absurd; assumption)
   | (intro hst; refine absurd hst.1 ?_; dsimp only; decide)
   | (apply nmd_putWait <;> first | assumption | pq_rows)
@@ -793,16 +812,40 @@ elab "kq_step" : tactic => withMainContext do
           let lemma := mkIdent nm
           `(tactic| (show KeepsPQP _ _ _; apply $lemma))
         | none => throwError "kq_step: no step for {x}"
-      else if c == ``Workflow.Stepping.mk then
-        `(tactic| first
-          | refine KeepsPQ.upd ?_ rfl rfl rfl
-          | (refine KeepsPQ.putSame ?_ rfl rfl rfl ?hid ?hat ?hst ?hl ?_; case hid => pq_eq
-             case hat => pq_eq
-             case hst => pq_eq
-             case hl => pq_eq)
-          | (refine KeepsPQ.put ?_ rfl rfl rfl ?_ ?hD; case hD => try (intros; pq_side))
-          | (refine KeepsPQ.row ?_ rfl rfl rfl ?hw; case hw => try (intros; pq_side))
-          | fail "kq_step: no record update")
+      else if c == ``Workflow.Stepping.mk then do
+        -- The fields the update writes: a write of the rows (`putRow`) is a row write, a write of the tasks
+        -- (`putTask`) a task write; trying the other lemmas first would unfold the written field's terms.
+        let st := (x.getArg! 0).consumeMData
+        let fields := getStructureFieldsFlattened env ``Workflow.State (includeSubobjectFields := false)
+        let field (n : Name) : Option Expr :=
+          if st.isAppOfArity ``Workflow.State.mk fields.size then
+            (fields.findIdx? (· == n)).map fun i => (st.getArg! i).consumeMData
+          else none
+        let rowsPut := ((field `rows).map (·.isAppOf ``Workflow.putRow)).getD false
+        let tasksPut := ((field `tasks).map (·.isAppOf ``Workflow.putTask)).getD false
+        if rowsPut && !tasksPut then
+          `(tactic| first
+            | (refine KeepsPQ.row ?_ rfl rfl rfl ?hw; case hw => try (intros; pq_side))
+            | fail "kq_step: no row write")
+        else if tasksPut then
+          `(tactic| first
+            | (refine KeepsPQ.putSame ?_ rfl rfl rfl ?hid ?hat ?hst ?hl ?_; case hid => pq_eq
+               case hat => pq_eq
+               case hst => pq_eq
+               case hl => pq_eq)
+            | (refine KeepsPQ.put ?_ rfl rfl rfl ?_ ?hD; case hD => try (intros; pq_side))
+            | fail "kq_step: no task write")
+        else
+          `(tactic| first
+            | refine KeepsPQ.upd ?_ (by with_reducible rfl) (by with_reducible rfl) (by with_reducible rfl)
+            | (refine KeepsPQ.putSame ?_ rfl rfl rfl ?hid ?hat ?hst ?hl ?_; case hid => pq_eq
+               case hat => pq_eq
+               case hst => pq_eq
+               case hl => pq_eq)
+            | (refine KeepsPQ.put ?_ rfl rfl rfl ?_ ?hD; case hD => try (intros; pq_side))
+            | (refine KeepsPQ.row ?_ rfl rfl rfl ?hw; case hw => try (intros; pq_side))
+            | refine KeepsPQ.upd ?_ rfl rfl rfl
+            | fail "kq_step: no record update")
       else do
         let nm := Name.str `Workflow.KeepsPQ c.componentsRev.head!.toString
         unless env.contains nm do throwError "kq_step: no lemma {nm}"

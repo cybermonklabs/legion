@@ -209,18 +209,26 @@ theorem optKq_gate_bind {ti : Nat} {k : Bool × Stepping → Option Stepping} (h
   PassedNoMerge.opt_bind (J := fun p : Bool × Stepping => KeepsPQ a p.2 ex)
     (PassedNoMerge.opt_some (KeepsPQ.engineMergeAttested (ti := ti) h)) hk
 
-/-- `engineMoveOn`'s move past the task's line, from the tasks `L` of a stepping the walk reaches: the task done or
-verifying, its wait ended; no task it writes runs. -/
+/-- The task `engineMoveOn` writes past its line: done or verifying (`doneState`), its wait ended. -/
+abbrev movedDone (x : Stepping) (L : List Task) (ti : Nat) : Task :=
+  { L.getD ti default with state := doneState { x.s with tasks := L } (L.getD ti default), wait := "" }
+
+/-- The task `engineMoveOn` writes at its next place, its wait ended. -/
+abbrev movedNext (L : List Task) (ti : Nat) : Task :=
+  { L.getD ti default with «at» := (L.getD ti default).«at» + 1, wait := "" }
+
+/-- `engineMoveOn`'s move past the task's line, from the tasks `L` of a stepping the walk reaches: no task it writes
+runs. -/
 theorem KeepsPQ.moveDone {L : List Task} {ti : Nat} (h : KeepsPQ a { x with s.tasks := L } ex) :
-    KeepsPQ a (Workflow.arrived { x with s.tasks := putTask L ti
-      ({ L.getD ti default with state := doneState { x.s with tasks := L } (L.getD ti default), wait := "" }) }) ex :=
-  KeepsPQ.arrived (KeepsPQ.put (X := { x with s.tasks := L }) h rfl rfl rfl
-    (TaskPN.doneStateOf (h.pn.task ti) rfl rfl) fun _ _ => nmd_state (C5Reach.doneState_ne _ _))
+    KeepsPQ a (Workflow.arrived { x with s.tasks := putTask L ti (movedDone x L ti) }) ex := by
+  refine KeepsPQ.arrived (KeepsPQ.put h rfl rfl rfl ?_ fun _ _ => nmd_state ?_)
+  · exact TaskPN.doneStateOf (h.pn.task ti) (by unfold movedDone; rfl) (by unfold movedDone; rfl)
+  · unfold movedDone
+    exact C5Reach.doneState_ne _ _
 
 /-- `engineMoveOn`'s move to the task's next place, entered (`KeepsPQ.engineEnter`). -/
 theorem KeepsPQ.moveNext {L : List Task} {ti : Nat} (h : KeepsPQ a { x with s.tasks := L } ex) :
-    KeepsPQ a (Workflow.engineEnter (Workflow.arrived { x with s.tasks := putTask L ti
-      ({ L.getD ti default with «at» := (L.getD ti default).«at» + 1, wait := "" }) }) ti) ex :=
+    KeepsPQ a (Workflow.engineEnter (Workflow.arrived { x with s.tasks := putTask L ti (movedNext L ti) }) ti) ex :=
   KeepsPQ.engineEnter (x := { x with s.tasks := L }) h (TaskPN.congr (h.pn.task ti) rfl rfl) rfl
 
 set_option maxHeartbeats 2000000 in
@@ -239,9 +247,11 @@ theorem KeepsPQ.engineMoveOn {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
     | split)
   all_goals (try dsimp only [ForInStep.value, KeepsPQO])
   all_goals first
+    | assumption
     | (apply KeepsPQ.moveDone; repeat' kq_step)
     | (apply KeepsPQ.moveNext; repeat' kq_step)
     | (repeat' kq_step)
+  all_goals assumption
 
 theorem KeepsPQ.engineReturnAttested {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
     PassedNoMerge.Opt (KeepsPQO a ex) (Workflow.engineReturnAttested x ti row) := by
@@ -283,14 +293,6 @@ theorem KeepsPQ.engineSettleReview {ti : Nat} {row : Row} {before : Round} {said
 theorem rowHeld_of_role {row : Row} (h : row.role ≠ Merger) : RowHeld a x row := fun _ hr => absurd hr h
 
 end
-
-theorem rowAt_role_eq (rows : List Row) (task : String) (p : Int64) (role : String) :
-    (rowAt rows task p role).role = role := (rowAt_key rows task p role).2.2
-
-theorem recordReview_role {s : State} {row : Row} {run : Run} {head : String} :
-    (recordReview s row run head).role = row.role := by
-  unfold recordReview
-  split <;> rfl
 
 /-- The walk's end keeps `MergerKept`: where the start's own pull request has no state, no task is `MergerDone`. -/
 theorem mergerKept_of_keeps {a X : Stepping} (h : KeepsPQ a X []) : MergerKept X.s := by
@@ -334,7 +336,9 @@ elab "kqR_step" : tactic => withMainContext do
     return
   let x := tgt.appArg!.consumeMData
   if x.isLet then
-    evalTactic (← `(tactic| dsimp only))
+    -- Keep `{ s, … }.s.tasks` as it stands, so a record update of the stepping names it (`kq_step`'s lemmas read the
+    -- written stepping off the update's fields).
+    evalTactic (← `(tactic| dsimp (config := { proj := false }) only))
     return
   let env ← getEnv
   let hd := x.getAppFn.constName?
@@ -351,20 +355,11 @@ elab "kqR_step" : tactic => withMainContext do
   else if hd == some ``Prod.mk then
     evalTactic (← `(tactic| first | apply PullKeptStep.kqR_mk | apply PullKeptStep.kqR_state))
   else
-    evalTactic (← `(tactic| dsimp only))
+    evalTactic (← `(tactic| dsimp (config := { proj := false }) only))
 
 namespace PullKeptEngine
 
 open PullKeptStep
-
-/-- Closes `row.role ≠ Merger` of a reviewer's row the review handler writes: `rowAt`'s role, through a decision written
-(`{ _ with decision }`) and a review recorded (`recordReview`). -/
-local macro "role_ne" : tactic => `(tactic| first
-  | (rw [rowAt_role_eq]; decide)
-  | (dsimp only; rw [rowAt_role_eq]; decide)
-  | (rw [recordReview_role]; dsimp only; rw [rowAt_role_eq]; decide)
-  | (dsimp only; rw [recordReview_role]; dsimp only; rw [rowAt_role_eq]; decide)
-  | (dsimp only; rw [recordReview_role]; rw [rowAt_role_eq]; decide))
 
 set_option maxHeartbeats 4000000 in
 /-- **The review handler keeps `MergerKept`**: it writes the reviewer's row (no merger's), the linked pull requests and
@@ -379,14 +374,13 @@ theorem reviewHandler_mergerKept (s : State) (at_ : Core.Time) (v : ReviewFact) 
     all_goals first
       | exact h0
       | exact KeepsPN.refl _ hN
+      | exact KeepsPQ.upd h0 rfl rfl rfl
       | (rename_i hs
          refine KeepsPQ.engineSettleReview ?h (rowHeld_of_role ?r) _ hs
          case r => role_ne
          case h =>
            repeat' kq_step
            all_goals first | exact h0 | exact KeepsPN.refl _ hN | role_ne | (apply KeepsPQ.pn; exact h0))
-      | (repeat' kq_step
-         all_goals first | exact h0 | exact KeepsPN.refl _ hN | (apply KeepsPQ.pn; repeat' kq_step))
   obtain ⟨E, t, hX⟩ := hR
   exact mergerKept_of_keeps hX
 
