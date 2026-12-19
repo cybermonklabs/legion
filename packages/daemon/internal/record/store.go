@@ -229,7 +229,7 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 		where issues.project = $1 order by slot.slot_index, slot.slot_issue`
 
 // putIssueSQL is PutStanding's upsert of an issue, returning what Dispatch observes of the row it
-// wrote (observedIssueColumns) and the transaction's time.
+// wrote (observedIssueColumns), the transaction's time and the generation the row held before.
 //
 // These columns are named nowhere in the update set, so a copy of the issue read before a
 // write of any of them never writes the stored value back: repo, default_branch and
@@ -322,8 +322,12 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // statement that writes the issue, since the checks of the issues table hold the waits' columns
 // to the phase in one row (issues_awaiting_shape, issues_children_wait_shape), and Postgres defers
 // no check. children_wait_owner ($65) is the name alone of the task the wait on the children
-// holds (ChildrenWait.Owner); the issue row's own key and generation qualify it.
-var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
+// holds (ChildrenWait.Owner); the issue row's own key and generation qualify it. The statement also
+// answers the generation the row held before it (held, null for a new row): its CTE reads the row in
+// the statement's own snapshot, which the upsert's write does not reach, so the one writer of a
+// generation knows each write that opens one (PutStanding, GenerationsOpened).
+var putIssueSQL = builtSQL(`with held as (select generation from issues where key = $1)
+		insert into issues (key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, hold_reason, dispatch_status, repo, default_branch, github_repo,
 		awaiting_ask, awaiting_gate_version, awaiting_artifact, awaiting_answered_at, awaiting_answered_by, awaiting_answered_detail, awaiting_since_seq, awaiting_since,
 		ancestry, handed_over_from, told_parent, awaiting_answered_version, awaiting_answered_document_at, awaiting_answered_artifact, awaiting_answered_step, view_of,
 		children_wait_start, children_wait_task, children_wait_reason, children_wait_since, children_wait_children, children_waited_at, priority,
@@ -374,7 +378,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		issue_state = excluded.issue_state, children_wait_owner = excluded.children_wait_owner,
 		children_wait_pull_known = excluded.children_wait_pull_known, children_wait_pull_repo = excluded.children_wait_pull_repo,
 		children_wait_pull_number = excluded.children_wait_pull_number
-		returning ` + observedIssueColumns + `, now()`)
+		returning ` + observedIssueColumns + `, now(), (select generation from held)`)
 
 // queueStateChange queues the state event of one write that moved changes of issue (StateChange),
 // carrying state's run, in tx and due at due (EnqueueStateChange), and tells state it queued it

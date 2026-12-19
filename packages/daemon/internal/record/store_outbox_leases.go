@@ -270,6 +270,43 @@ func (s *Postgres) CarryOwedStart(ctx context.Context, tx pgx.Tx, project, issue
 	return nil
 }
 
+// LeftOwes is an issue that owes a start of a generation it has left: the issue and each such
+// generation, in order.
+type LeftOwes struct {
+	Issue       string
+	Generations []uint64
+}
+
+// IssuesOwingLeftGenerations is each issue of project the workflow core owes a start of a generation
+// the issue has left (a step obligation whose live projection, core_live_obligations, names another
+// generation than the issue's), by key: owes an earlier release left at the opening of a generation,
+// which nothing of this release reads but the opening of a generation (workflow.Engine's
+// OpenLeftGenerations).
+func (s *Postgres) IssuesOwingLeftGenerations(ctx context.Context, tx pgx.Tx, project string) ([]LeftOwes, error) {
+	rows, err := tx.Query(ctx, `select o.issue, array_agg(distinct o.generation order by o.generation)
+		from core_live_obligations o join issues i on i.key = o.issue
+		where o.core = 'workflow' and o.kind = 'step' and i.project = $1 and o.generation <> i.generation
+		group by o.issue order by o.issue`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of %s that owe a start of a generation they left: %w", project, err)
+	}
+	left, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (LeftOwes, error) {
+		var l LeftOwes
+		var generations []int64
+		if err := row.Scan(&l.Issue, &generations); err != nil {
+			return l, err
+		}
+		for _, g := range generations {
+			l.Generations = append(l.Generations, uint64(g))
+		}
+		return l, nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of %s that owe a start of a generation they left: %w", project, err)
+	}
+	return left, nil
+}
+
 // RecordRefusedStart records why the engine queued no start of an owed step (the workflow's
 // refuseLostStart: the deployment no longer defines its role or model), against that step's owed
 // effect at the obligation's generation, as the start error StartFailure reads and the obligation's

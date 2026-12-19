@@ -382,7 +382,7 @@ type StartAnswer int
 const (
 	// StartNothing: the core made nothing of the start. Its task no longer stands at that step of
 	// the line (the task moved, the step changed, or the task is not running), or the core already
-	// holds a wait of that task there, or already owes its start there.
+	// holds a wait of that task there (an owe of its start there is StartOwedAlready).
 	StartNothing StartAnswer = iota
 	// StartOwed: the step's agent is free, and the core owed the start at once (an owe_task whose
 	// carrier made it, Engine.StartHandedStep).
@@ -390,6 +390,10 @@ const (
 	// StartWaits: the step's agent is busy, and the core holds the start on its one wait for that
 	// agent (an await_agent whose carrier kept it, keepAgentWait).
 	StartWaits
+	// StartOwedAlready: the core made nothing of the start because it owes a start of that task at
+	// that step already, of the issue's generation: the start the task holds is that owe's, as a
+	// start the opening of a generation carried finds the owe it carried.
+	StartOwedAlready
 )
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch

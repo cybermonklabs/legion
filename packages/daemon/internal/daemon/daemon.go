@@ -746,10 +746,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
 		plan.nats.log(log)
-		// The open of the uncounted runs, the repair of the open production checks, the three
-		// probes and the cutover repair after them run one after another on this goroutine, so they
-		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
-		// ctx.
+		// The open of the uncounted runs, the opening of the generations left owing, the repair of
+		// the open production checks, the three probes and the cutover repair after them run one
+		// after another on this goroutine, so they share one hold mark (a sequential flow); whether
+		// the daemon is stopping is still read from ctx.
 		probing := pg.Track(ctx, pg.ClassBoot)
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
@@ -760,11 +760,18 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 		err := workflow.openUncountedRuns(opening)
 		cancelOpening()
-		// The repair of the open production checks (repairOpenChecks, which runs
-		// workflow.Engine.RepairOpenChecks) runs beside the open of the uncounted runs and for the
-		// same reason: before the listing's reconcile, whose leaves read a check's generation, and
-		// before any fact. It is one Postgres transaction with a bound of its own, and a failure of
-		// it stops the boot as the reconcile's own transaction's does.
+		// The opening of the generations an earlier release left owing (openLeftGenerations) runs
+		// after it and for the same reason: before any fact reads such an issue, whose owes of a
+		// generation it left the loader reads at that opening alone. The repair of the open
+		// production checks (repairOpenChecks, which runs workflow.Engine.RepairOpenChecks) runs
+		// beside them and for the same reason: before the listing's reconcile, whose leaves read a
+		// check's generation, and before any fact. Each is one Postgres transaction with a bound of
+		// its own, and a failure of one stops the boot as the reconcile's own transaction's does.
+		if err == nil {
+			leaving, cancelLeaving := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			err = workflow.openLeftGenerations(leaving)
+			cancelLeaving()
+		}
 		if err == nil {
 			repairing, cancelRepairing := context.WithTimeout(probing, programbound.Of(&bootTimeout))
 			err = workflow.repairOpenChecks(repairing)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -61,7 +62,8 @@ type runAt struct {
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds).
+// (EndRun), whose next change the settle judges again (changeAfterRunEnds). opened is the
+// generation of each issue whose opening the settle handed the workflow core (openGenerations).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -72,6 +74,7 @@ type factRuns struct {
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+	opened        map[string]uint64
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -161,7 +164,9 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // agent is free (the held release, Cores/Workflow/HeldRelease.lean). What the engine settles of the
 // issues around them, before the core settles them, is the tree's part, which no core decides yet
 // (settleBeside). An issue a settle writes is settled in turn, and so is each issue a handed start
-// of a later turn is of. A second settle of one fact settles nothing.
+// of a later turn is of. Each turn first opens in the core each generation a write of the fact
+// opened (openGenerations), before any start of that issue is given or it is settled. A second
+// settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -171,6 +176,9 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	settled := map[string]bool{}
 	lingered := map[string]bool{}
 	for {
+		if err := e.openGenerations(ctx, tx, runs); err != nil {
+			return err
+		}
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
 			if !settled[key] && !slices.Contains(own, key) {
@@ -204,6 +212,96 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 	}
+}
+
+// openGenerations hands the workflow core the opening of each generation a write of ctx's fact put
+// an issue at (record.GenerationsOpened: PutStanding, the one writer of an issue's generation, keeps
+// each), once per generation, in key order (openGeneration): the core carries each owe the
+// generation left whose task it carries at its place, and withdraws every other, before the settle
+// gives any start of the issue or ends its runs. So no opening of a generation leaves its owes to
+// the loader, which reads none of a generation the issue has left.
+func (e *Engine) openGenerations(ctx context.Context, tx pgx.Tx, runs *factRuns) error {
+	opened := record.GenerationsOpened(ctx)
+	for _, key := range slices.Sorted(maps.Keys(opened)) {
+		if err := e.openGeneration(ctx, tx, runs, key, opened[key]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// OpenGeneration hands the workflow core, at once, the opening of the generation a write of ctx's
+// fact put key at, where the fact opened one and the core has not had it (openGeneration): a
+// re-admission that carries an orphan's owes calls it once it has carried the orphan's plan and open
+// runs, so the owes it carries, and their queued starts, are of the new generation before anything
+// else of its fact reads them (admission's repair of the starts of another generation among it,
+// finishFencedStarts). The fact's settle opens every other generation the fact opened. A write no
+// fact holds keeps no opening (record.WithIssueWrites), and none is handed here; the boot's
+// OpenLeftGenerations opens what such a write left.
+func (e *Engine) OpenGeneration(ctx context.Context, tx pgx.Tx, key string) error {
+	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
+	if !ok {
+		return nil
+	}
+	generation, ok := record.GenerationsOpened(ctx)[key]
+	if !ok {
+		return nil
+	}
+	return e.openGeneration(ctx, tx, runs, key, generation)
+}
+
+// openGeneration is the core's readmitted of key at generation, under the key
+// readmitted:<issue>:<generation>, once in the fact.
+func (e *Engine) openGeneration(ctx context.Context, tx pgx.Tx, runs *factRuns, key string, generation uint64) error {
+	if raised, ok := runs.opened[key]; ok && raised == generation {
+		return nil
+	}
+	if runs.opened == nil {
+		runs.opened = map[string]uint64{}
+	}
+	runs.opened[key] = generation
+	return e.coreEvents.Readmitted(ctx, tx, key, openingKey(key, generation))
+}
+
+// openingKey is the key the opening of key's generation is applied under, one per generation.
+func openingKey(key string, generation uint64) string {
+	return fmt.Sprintf("readmitted:%s:%d", key, generation)
+}
+
+// OpenLeftGenerations opens in the workflow core, at the daemon's boot, the generation of each issue
+// of the project that the core owes a start of a generation it has left
+// (record.Store.IssuesOwingLeftGenerations): owes a release before this one left when it opened a
+// generation with no opening of the core, which the loader reads for no event but that opening. For
+// each, the open runs of each generation left that the issue's plan holds running at their place move
+// to its generation (record.Store.CarryOpenRuns), as a re-admission carries them, and the core then
+// carries each owe whose task the generation holds running at the owe's place and withdraws every
+// other (CoreEvents.Readmitted, under the opening's own key). It answers each issue it opened, in key
+// order; a boot after it finds none.
+func (e *Engine) OpenLeftGenerations(ctx context.Context, tx pgx.Tx) ([]string, error) {
+	left, err := e.store.IssuesOwingLeftGenerations(ctx, tx, e.cfg.Project)
+	if err != nil {
+		return nil, err
+	}
+	var opened []string
+	for _, owing := range left {
+		issue, err := e.store.Issue(ctx, tx, owing.Issue)
+		if err != nil {
+			return nil, err
+		}
+		if issue == nil {
+			continue
+		}
+		for _, from := range owing.Generations {
+			if err := e.store.CarryOpenRuns(ctx, tx, issue.Key, from, issue.Generation); err != nil {
+				return nil, err
+			}
+		}
+		if err := e.coreEvents.Readmitted(ctx, tx, issue.Key, openingKey(issue.Key, issue.Generation)); err != nil {
+			return nil, err
+		}
+		opened = append(opened, issue.Key)
+	}
+	return opened, nil
 }
 
 // closedUnread says whether the fact closed the linger of a tree whose runs the settle has not read
@@ -331,10 +429,8 @@ func (runs *factRuns) handsOffAt(issue, task string, place record.TaskPlace) boo
 // the record for the start after it. Before each, the core ends the issue's own runs that are over,
 // the run of the start's place among them (settleStart), as the engine's own start did before it
 // wrote its run (startStep): so the core decides the start on a state that holds no run, and owes no
-// entry, the fact already left, which would otherwise stand as the start's own live start. A start
-// the opening of a generation carried (startMarks.carried) is given with no such settle: the run and
-// the owe the opening carried at its place are the task's own, and a carried owe is its live start.
-// The hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
+// entry, the fact already left, which would otherwise stand as the start's own live start. The
+// hand-off rides on ctx to the start the core owes at once (givenStartKey, StartHandedStep). A start
 // that waits for its agent, and one the core made nothing of, which is no start any more, each log
 // a line naming the step and its agent. Once it holds no start of an issue, the parts of its moves
 // that read their starts run (afterStarts), in the order the fact held them, and a start one of them
@@ -356,10 +452,8 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		}
 		h := runs.handOffs[i]
 		runs.handOffs = slices.Delete(runs.handOffs, i, i+1)
-		if !h.marks.carried {
-			if err := e.settleStart(ctx, tx, h.issue, h.task, h.place, 0, ""); err != nil {
-				return err
-			}
+		if err := e.settleStart(ctx, tx, h.issue, h.task, h.place, 0, ""); err != nil {
+			return err
 		}
 		key := fmt.Sprintf("start:%s:%s:%s/%d", h.issue, h.task, h.place.Kind, h.place.Position)
 		answer, err := e.coreEvents.Start(context.WithValue(ctx, givenStartKey{}, h), tx, h.issue, key, h.task, h.place, h.begun.StartMovedBack,
@@ -371,6 +465,8 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 		switch answer {
 		case record.StartWaits:
 			e.logOnCommit(ctx, "workflow: a step waits for its agent", args...)
+		case record.StartOwedAlready:
+			e.logOnCommit(ctx, handedStartOwedLine, args...)
 		case record.StartNothing:
 			e.logOnCommit(ctx, handedStartRefusedLine, args...)
 		}
@@ -378,10 +474,15 @@ func (e *Engine) giveStarts(ctx context.Context, tx pgx.Tx, runs *factRuns, issu
 }
 
 // handedStartRefusedLine is the line giveStarts logs where the workflow core made nothing of a start
-// handed to it: its task no longer stands at that step, or the core holds a wait of it there already,
-// or owes its start there already. The guard's refusal is the one way a start the engine made can
-// vanish (the copy's NoLostStart), so it is never silent.
+// handed to it: its task no longer stands at that step, or the core holds a wait of it there already.
+// The guard's refusal is the one way a start the engine made can vanish (the copy's NoLostStart), so
+// it is never silent.
 const handedStartRefusedLine = "workflow: the workflow core made nothing of a start handed to it"
+
+// handedStartOwedLine is the line giveStarts logs where the workflow core made nothing of a start
+// handed to it because it owes that start already (record.StartOwedAlready): the start stands, as
+// the owe the opening of a generation carried stands for the start it hands the core.
+const handedStartOwedLine = "workflow: the workflow core owes a start handed to it already"
 
 // givenStartKey is the context key of the hand-off giveStarts gives the workflow core.
 type givenStartKey struct{}

@@ -142,6 +142,7 @@ go_test(
         "owed_start_test.go",
         "owned_child_wait_test.go",
         "owner_status_write_test.go",
+        "owes_apart_readmit_test.go",
         "p0_bound_test.go",
         "p0_priority_test.go",
         "p0_resolved_matrix_test.go",

@@ -178,6 +178,7 @@ go_test(
         "branch_from_test.go",
         "branch_refusals_test.go",
         "branch_started_test.go",
+        "carry_open_runs_test.go",
         "check_states_test.go",
         "child_in_backlog_elsewhere_test.go",
         "children_close_echo_test.go",

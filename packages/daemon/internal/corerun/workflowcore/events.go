@@ -172,8 +172,10 @@ func (e Events) Delivered(ctx context.Context, tx pgx.Tx, issue string, id core.
 // agent, opening that wait's start obligation where it holds none for it yet, and the wait's
 // carrier keeps begun, the start whole, on the task's row with the wait's mark and moment
 // (keepAgentWait), for the start after the wait. The start's claim, role and phase are those of the
-// step at place on the task's line as the core reads it, its move back and reason the start's. The
-// event's source time is the engine's clock (Engine.Now).
+// step at place on the task's line as the core reads it, its move back and reason the start's. Where
+// the core makes nothing of it, Start answers whether the core owes a start of that task at that step
+// of the issue's generation already (record.StartOwedAlready), as a start the opening of a generation
+// carried finds the owe it carried. The event's source time is the engine's clock (Engine.Now).
 func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, place record.TaskPlace, movedBack bool, reason string,
 	begun record.WaitedStart) (record.StartAnswer, error) {
 	stood, err := e.core.issue(ctx, tx, issue)
@@ -208,6 +210,15 @@ func (e Events) Start(ctx context.Context, tx pgx.Tx, issue, key, task string, p
 		case f.Workflow.Kind == workflow.EffectAwaitAgent:
 			return record.StartWaits, nil
 		}
+	}
+	var owed bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from core_live_obligations where core = $1 and project = $2 and issue = $3
+		and kind = $4 and generation = $5 and starts_with(subject, $6))`, Name, stood.Project, issue, workflow.ObligationStep,
+		int64(stood.Generation), fmt.Sprintf("%s/%s/%d/", issue, start.Task, start.Place)).Scan(&owed); err != nil {
+		return record.StartNothing, fmt.Errorf("read whether the workflow core owes the start of task %s of %s: %w", task, issue, err)
+	}
+	if owed {
+		return record.StartOwedAlready, nil
 	}
 	return record.StartNothing, nil
 }

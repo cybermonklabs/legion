@@ -186,6 +186,7 @@ go_test(
         "boot_resume_entry_test.go",
         "boot_resume_slot_test.go",
         "boot_status_test.go",
+        "carried_run_end_test.go",
         "catch_up_test.go",
         "check_backoff_test.go",
         "check_late_report_test.go",

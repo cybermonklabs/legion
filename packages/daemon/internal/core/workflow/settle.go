@@ -122,17 +122,16 @@ func settleStart(s State, at core.Time, starting StartPlace) (State, []Effect) {
 }
 
 // readmitted is the opening of the issue's generation (EventReadmitted): the record holds the new
-// generation, its carried plan, and the open runs it carries moved to it, and every owe the state
-// holds is one the generation it left made. Each owe whose task the new generation holds running
-// at the owe's place is carried to it (carry_owe), keeping its episode; every other owe is
-// withdrawn as run end. Then each open run that is over ends (endOverRuns), each of another
-// generation among them, so no owe and no run of the generation left stays open. A start held on a
-// wait of that generation is left to the next agent_available, which withdraws it as run end
-// (invalidAgentWait).
+// generation, its carried plan, and the open runs it carries moved to it, and Owed holds the owes
+// the generations the issue left made, which its load alone reads (the runner's loader reads no owe
+// of a generation the issue has left for any other event). Each owe whose task the new generation
+// holds running at the owe's place is carried to it (carry_owe), keeping its episode; every other
+// owe is withdrawn as run end. The open runs the opening did not carry are of the generation left,
+// and the fact's settle ends them (endOverRuns); a start held on a wait of that generation is left
+// to the next agent_available, which withdraws it as run end (invalidAgentWait).
 //
-// Obligations (C5): it withdraws, as run end, the step obligation of each owe it does not carry and
-// of each task Owed still holds for a run it ends; it opens and closes none, and the obligation of a
-// carried owe stays open.
+// Obligations (C5): it withdraws, as run end, the step obligation of each owe it does not carry; it
+// opens and closes none, and the obligation of a carried owe stays open.
 func readmitted(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	var kept []Owed
@@ -148,7 +147,6 @@ func readmitted(s State, at core.Time) (State, []Effect) {
 	if len(kept) != len(s.Owed) {
 		st.s.Owed = kept
 	}
-	st.endOverRuns(nil)
 	return st.s, st.effects
 }
 
