@@ -76,6 +76,60 @@ function managed(session: string, read: () => readonly BranchEntry[]): SessionCo
   };
 }
 
+/** `message` as the journal entry that holds it, under `parentId`. */
+function journaled(
+  id: string,
+  parentId: string | null,
+  message: { readonly timestamp: number }
+): BranchEntry {
+  const timestamp = new Date(message.timestamp).toISOString();
+  return { id, message, parentId, timestamp, type: "message" };
+}
+
+function prompt(text: string, timestamp: number) {
+  return { content: [{ text, type: "text" }], role: "user", timestamp };
+}
+
+/** An assistant message holding one `bash` call. */
+function bashCall(toolCallId: string, timestamp: number) {
+  return {
+    content: [
+      {
+        arguments: { command: "make" },
+        id: toolCallId,
+        intent: "Building",
+        name: "bash",
+        type: "toolCall",
+      },
+    ],
+    role: "assistant",
+    timestamp,
+  };
+}
+
+/** The journal entry Oh My Pi appends as the call `toolCallId` starts. */
+function callStarted(id: string, parentId: string, toolCallId: string, at: number): BranchEntry {
+  const startedAt = new Date(at).toISOString();
+  return {
+    customType: "tool_execution_start",
+    data: { startedAt, toolCallId, toolName: "bash" },
+    id,
+    parentId,
+    timestamp: startedAt,
+    type: "custom",
+  };
+}
+
+/** The status the newest of `frames` that holds the call `toolCallId` gives it. */
+function callStatus(frames: readonly AgentStreamFrame[], toolCallId: string) {
+  return frames
+    .flatMap((frame) => (frame.kind === "message" ? frame.message.parts : []))
+    .flatMap((part) =>
+      part.type === "tool-call" && part.toolCallId === toolCallId ? [part.status] : []
+    )
+    .at(-1);
+}
+
 describe("envoy OMP extension", () => {
   test("a resumed session's to-do list and subagents ride a replay that names them, and a child's cursor pages its own file", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
@@ -202,7 +256,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a live call's start and end give its status and times, a todo's end the plan and a task's progress its children", async () => {
+  test("a live call's start and end give a watching viewer its status and times, a todo's end the plan and a task's progress its children", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -234,16 +288,27 @@ describe("envoy OMP extension", () => {
       await hook("message_start", { message: call });
       branch = [...branch, { id: "e1", message: call, parentId: null, type: "message" }];
       await hook("message_end", { message: call });
+      // Oh My Pi ends the call's message before it runs the call, so the frames a watching viewer
+      // gets after the message's own carry the call's start and end.
+      const callParts = (from: number) =>
+        published(session)
+          .slice(from)
+          .flatMap((frame) =>
+            frame.kind === "message"
+              ? frame.message.parts.filter(
+                  (part) => part.type === "tool-call" && part.toolCallId === "b1"
+                )
+              : []
+          );
       const before = Date.now();
+      const sentBeforeStart = published(session).length;
       await hook("tool_execution_start", {
         args: call.content[0]?.arguments,
         intent: "Listing files",
         toolCallId: "b1",
         toolName: "bash",
       });
-      const running = (await replay(session, "inbox-tools-live-running")).flatMap((frame) =>
-        frame.kind === "message" ? frame.message.parts : []
-      );
+      const running = callParts(sentBeforeStart);
       expect(running).toMatchObject([
         {
           kind: "execute",
@@ -256,12 +321,14 @@ describe("envoy OMP extension", () => {
       const started = running[0]?.type === "tool-call" ? running[0].startedAt : undefined;
       expect(started).toBeGreaterThanOrEqual(before);
 
+      const sentBeforeEnd = published(session).length;
       await hook("tool_execution_end", {
         isError: true,
         result: { content: [{ text: "ls: no access", type: "text" }], details: { exitCode: 2 } },
         toolCallId: "b1",
         toolName: "bash",
       });
+      expect(callParts(sentBeforeEnd)).toMatchObject([{ startedAt: started, status: "failed" }]);
       const failed = {
         content: [{ text: "ls: no access", type: "text" }],
         details: { exitCode: 2 },
@@ -274,8 +341,8 @@ describe("envoy OMP extension", () => {
       await hook("message_start", { message: failed });
       branch = [...branch, { id: "e2", message: failed, parentId: "e1", type: "message" }];
       await hook("message_end", { message: failed });
-      const result = (await replay(session, "inbox-tools-live-ended")).find(
-        (frame) => frame.kind === "tool-result"
+      const result = published(session).findLast(
+        (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "b1"
       );
       expect(result).toMatchObject({
         result: { status: "failed", toolCallId: "b1", view: { exitCode: 2, kind: "execute" } },
@@ -395,6 +462,96 @@ describe("envoy OMP extension", () => {
           .slice(sentBefore)
           .filter((frame) => frame.kind === "subagents").length
       ).toBeLessThan(updates / 2);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a call whose process ended before its result reads incomplete once the session is taken up, and stays so through a branch move while a turn runs, whose own call stays open", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-ended"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_ended";
+    const ran = [
+      journaled("u1", null, prompt("Build it", 1_000)),
+      journaled("a1", "u1", bashCall("x1", 1_100)),
+      callStarted("s1", "a1", "x1", 1_200),
+    ];
+    const exitedAt = new Date(1_300).toISOString();
+    const exited: BranchEntry = {
+      customType: "session_exit",
+      data: { kind: "signal", reason: "SIGTERM", recordedAt: exitedAt },
+      id: "x",
+      parentId: "s1",
+      timestamp: exitedAt,
+      type: "custom",
+    };
+    let branch: readonly BranchEntry[] = [...ran, exited];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const hook = (name: string, event: unknown) => fixture.handlers.get(name)?.(event, context);
+    try {
+      expect(callStatus(await replay(session, "inbox-tools-ended-taken-up"), "x1")).toBe(
+        "incomplete"
+      );
+
+      // A turn runs on a branch the host moved to, which leaves the end's record behind; the move
+      // shows as its first message starts.
+      await hook("agent_start", {});
+      const sentBefore = published(session).length;
+      const next = journaled("a2", "u2", bashCall("y1", 2_100));
+      branch = [...ran, journaled("u2", "s1", prompt("Build it again", 2_000)), next];
+      await hook("message_start", { message: next.message });
+      await hook("message_end", { message: next.message });
+      await hook("tool_execution_start", { args: {}, toolCallId: "y1", toolName: "bash" });
+      const sent = published(session).slice(sentBefore);
+      expect(sent.some((frame) => frame.kind === "conversation-cleared")).toBe(true);
+      expect([callStatus(sent, "x1"), callStatus(sent, "y1")]).toEqual([
+        "incomplete",
+        "in_progress",
+      ]);
+      const frames = await replay(session, "inbox-tools-ended-moved");
+      expect([callStatus(frames, "x1"), callStatus(frames, "y1")]).toEqual([
+        "incomplete",
+        "in_progress",
+      ]);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a steer journaled as a user message while a call runs leaves the call running", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-steered"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_steered";
+    let branch: readonly BranchEntry[] = [];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const hook = (name: string, event: unknown) => fixture.handlers.get(name)?.(event, context);
+    const write = async (entry: BranchEntry) => {
+      await hook("message_start", { message: entry.message });
+      branch = [...branch, entry];
+      await hook("message_end", { message: entry.message });
+    };
+    try {
+      await replay(session, "inbox-tools-steered-watch");
+      await hook("agent_start", {});
+      await write(journaled("u1", null, prompt("Build it", 1_000)));
+      await write(journaled("a1", "u1", bashCall("x1", 1_100)));
+      await hook("tool_execution_start", { args: {}, toolCallId: "x1", toolName: "bash" });
+      branch = [...branch, callStarted("s1", "a1", "x1", 1_200)];
+      await write(journaled("u2", "s1", prompt("Also run the tests", 1_300)));
+      expect(callStatus(published(session), "x1")).toBe("in_progress");
+      expect(callStatus(await replay(session, "inbox-tools-steered"), "x1")).toBe("in_progress");
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

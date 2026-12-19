@@ -53,7 +53,7 @@ export function childSessionFile(sessionFile: string, id: string): string | unde
 }
 
 /**
- * The finished calls of a session file's active branch (`BranchCalls`), each read reading only
+ * The calls of a session file's active branch (`BranchCalls`), each read reading only
  * what the file gained since the last: an entry that follows the branch's newest goes on the
  * branch. An entry that starts another branch, or a file that shrank, has the whole file read
  * again.
@@ -71,7 +71,7 @@ export class SessionFileCalls {
     this.#file = file;
   }
 
-  /** The newest `count` finished calls, once what the file gained is read. */
+  /** The newest `count` calls, once what the file gained is read. */
   async read(count: number): Promise<BranchCall[]> {
     const gained = await this.#gained();
     if (gained === undefined || !this.#extend(journalEntries(gained))) {

@@ -202,6 +202,7 @@ import {
 import {
   AgentStreamPublisher,
   type AgentStreamSettingsState,
+  agentStreamKey,
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
@@ -4297,7 +4298,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       });
       const source = (answerSession: string): OmpCursorSource => ({
         branch: () => served()?.getBranch?.(),
-        page: (messages, earlier) => created.adapterPage(answerSession, messages, earlier),
+        page: (messages, earlier, ended) =>
+          created.adapterPage(answerSession, messages, earlier, ended),
       });
       const created: AgentStreamPublisher = new AgentStreamPublisher({
         answerCursor: (answerSession, body) => tools.answer(body, source(answerSession)),
@@ -4381,6 +4383,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           ? undefined
           : [...snapshot.running, ...snapshot.recent]
       );
+  };
+  /** Gives `ring` the newest turn boundary the session's records read hold
+   *  (`takeEndedTurn`), at the place it shows that turn's newest assistant message, so each call
+   *  at or before it with no result reads `incomplete`. `idle` says no turn of this process runs
+   *  on `session`, so every turn of those records has ended. */
+  const endAgentStreamTurns = (
+    ring: AgentStreamPublisher,
+    session: string,
+    idle: boolean
+  ): void => {
+    const message = agentStreamTools.get(ring)?.takeEndedTurn(idle);
+    const key = message === undefined ? null : agentStreamKey(message);
+    const at = key === null ? undefined : ring.placeOf(key);
+    if (at !== undefined) ring.turnEnded(agentStreamFramesSubject(session), at);
   };
   const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
     session === sessionID
@@ -4557,6 +4573,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       dispatchIdOf,
       whole
     );
+    endAgentStreamTurns(ring, session, agentStreamTurn?.session !== session);
     if (replace) ring.publishReplacement(subject);
     publishAgentStreamTools(session);
   };
@@ -4691,6 +4708,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           );
         }
       }
+      endAgentStreamTurns(stream, session, false);
       const inspected = end === branch.length ? tip : transcriptEntryId(branch[end - 1]);
       if (inspected === undefined) agentStreamTip.delete(stream);
       else agentStreamTip.set(stream, inspected);
@@ -5616,17 +5634,28 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // A call's start and end as the host runs it, and a `task` call's progress while its children
   // run: the times and status its frames carry, the to-do list a `todo` call leaves and the
   // subagents a `task` call starts. Only the top-level instance publishes, as for its messages
-  // (`recordAgentStreamMessage`).
+  // (`recordAgentStreamMessage`). The host ends a call's message before it runs the call, so its
+  // start and its end each show that message again.
   const agentStreamToolsFor = (
     context: SessionContext
-  ): { readonly session: string; readonly tools: OmpAgentStreamTools } | undefined => {
+  ):
+    | {
+        readonly ring: AgentStreamPublisher;
+        readonly session: string;
+        readonly tools: OmpAgentStreamTools;
+      }
+    | undefined => {
     const host = eventSessionID(context);
     if (sessionID === "" || host === "" || context.agent?.kind === "sub") return undefined;
-    const tools = agentStreamTools.get(agentStreamOf(host));
-    return tools === undefined ? undefined : { session: host, tools };
+    const ring = agentStreamOf(host);
+    const tools = agentStreamTools.get(ring);
+    return tools === undefined ? undefined : { ring, session: host, tools };
   };
   pi.on("tool_execution_start", async (event, context) => {
-    agentStreamToolsFor(context)?.tools.started(event.toolCallId, event.intent, Date.now());
+    const found = agentStreamToolsFor(context);
+    if (found === undefined) return;
+    found.tools.started(event.toolCallId, event.intent, Date.now());
+    found.ring.redrawCall(agentStreamFramesSubject(found.session), event.toolCallId);
   });
   pi.on("tool_execution_update", async (event, context) => {
     const found = agentStreamToolsFor(context);
@@ -5642,6 +5671,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (found === undefined) return;
     const toolName = typeof event.toolName === "string" ? event.toolName : "";
     found.tools.ended(event.toolCallId, toolName, event.result, event.isError === true, Date.now());
+    found.ring.redrawCall(agentStreamFramesSubject(found.session), event.toolCallId);
     publishAgentStreamTools(found.session);
   });
   // The host asks whether any extension handles `session_before_compact`, which turns its

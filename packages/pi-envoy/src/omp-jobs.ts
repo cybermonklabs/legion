@@ -6,11 +6,14 @@ import {
   type AgentStreamToolStatus,
   agentStreamSubagentEnded,
 } from "@legion/contracts";
-import { AgentWork, type AgentWorkEnd } from "@legion/pi-shared/agent-work";
+import { AgentWork, type AgentWorkEnd, type AgentWorkResult } from "@legion/pi-shared/agent-work";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The journal entry Oh My Pi appends when its process ends (`session_exit`). */
 const SESSION_EXIT = "session_exit";
+
+/** The journal entry Oh My Pi appends as each call starts (`TOOL_EXECUTION_START_CUSTOM_TYPE`). */
+export const TOOL_EXECUTION_START = "tool_execution_start";
 
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
 const ASYNC_RESULT = "async-result";
@@ -361,52 +364,59 @@ function noteEnd<T extends ChildTimes>(
   return true;
 }
 
-/** The status of the call `toolCallId` once it returned: the work it started gives it where it
- *  started any (`AgentWork.callStatus`), else its own error flag. The session's rows and a child's
- *  page and card all read a call's status by this rule. */
-export function returnedStatus<T>(
-  work: AgentWork<T>,
-  toolCallId: string,
-  failed: boolean
-): AgentStreamToolStatus {
-  return work.callStatus(toolCallId) ?? (failed ? "failed" : "completed");
-}
-
-/** One finished call of a session's branch, with its status as that session's records give it. */
+/** One call of a session's branch, with what that session's records give it. */
 export interface BranchCall {
   readonly toolCallId: string;
   readonly toolName: string;
   readonly intent: string | undefined;
-  readonly status: AgentStreamToolStatus;
+  /** The status and end its result goes out with (`AgentWork.result`); none while the branch holds
+   *  no result of it. */
+  readonly result: AgentWorkResult | undefined;
+  /** Its result's status, else `in_progress` where the branch records its start. */
+  readonly status: AgentStreamToolStatus | undefined;
 }
 
-/** The finished calls of a session's branch, oldest first, as its entries are added root first,
- *  each with the status the session's own rows give such a call (`returnedStatus`) from the same
- *  events (`noteWork`). */
+interface CallRecord {
+  readonly toolCallId: string;
+  toolName?: string;
+  intent?: string;
+  started?: boolean;
+  returned?: {
+    readonly failed: boolean;
+    readonly at: number | undefined;
+    readonly toolName?: string;
+  };
+}
+
+/** The calls of a session's branch, oldest first, as its entries are added root first: each call
+ *  its assistant messages name, and each result of one they do not, with the status and end the
+ *  session's own rows give such a call, by the same events (`noteWork`) and rule
+ *  (`AgentWork.result`). */
 export class BranchCalls {
   /** The work the branch's calls started. */
   readonly #work = new AgentWork<ChildTimes>();
-  readonly #named = new Map<string, { readonly toolName: string; readonly intent?: string }>();
-  readonly #finished: {
-    readonly toolCallId: string;
-    readonly toolName?: string;
-    readonly failed: boolean;
-  }[] = [];
+  readonly #calls: CallRecord[] = [];
+  readonly #byId = new Map<string, CallRecord>();
 
   add(raw: unknown): void {
     const record = jobRecord(raw);
     if (record !== undefined) {
       noteWork(this.#work, record, TIMES);
       if (record.kind === "call") {
-        this.#finished.push({
+        this.#call(record.toolCallId).returned = {
+          at: record.at,
           failed: record.failed,
-          toolCallId: record.toolCallId,
           ...(record.toolName && { toolName: record.toolName }),
-        });
+        };
       }
       return;
     }
     const entry = fields(raw);
+    if (entry?.type === "custom" && entry.customType === TOOL_EXECUTION_START) {
+      const toolCallId = text(fields(entry.data)?.toolCallId);
+      if (toolCallId !== undefined) this.#call(toolCallId).started = true;
+      return;
+    }
     const message = entry?.type === "message" ? fields(entry.message) : undefined;
     if (message?.role !== "assistant" || !Array.isArray(message.content)) return;
     for (const item of message.content) {
@@ -414,27 +424,45 @@ export class BranchCalls {
       const id = text(part?.id);
       const name = text(part?.name);
       if (part?.type !== "toolCall" || id === undefined || name === undefined) continue;
-      const intent = text(part.intent);
-      this.#named.set(id, { toolName: name, ...(intent && { intent }) });
+      const call = this.#call(id);
+      call.toolName = name;
+      call.intent = text(part.intent);
     }
   }
 
-  /** The newest `count` finished calls, else all of them. */
+  /** The newest `count` calls, else all of them. */
   calls(count?: number): BranchCall[] {
-    const finished = count === undefined ? this.#finished : this.#finished.slice(-count);
-    return finished.map(({ failed, toolCallId, toolName }) => {
-      const call = this.#named.get(toolCallId);
+    const calls = count === undefined ? this.#calls : this.#calls.slice(-count);
+    return calls.map(({ intent, returned, started, toolCallId, toolName }) => {
+      const result =
+        returned === undefined
+          ? undefined
+          : this.#work.result(toolCallId, {
+              status: returned.failed ? "failed" : "completed",
+              ...(returned.at !== undefined && { endedAt: returned.at }),
+            });
       return {
-        intent: call?.intent,
-        status: returnedStatus(this.#work, toolCallId, failed),
+        intent,
+        result,
+        status: result?.status ?? (started === true ? "in_progress" : undefined),
         toolCallId,
-        toolName: toolName ?? call?.toolName ?? "tool",
+        toolName: returned?.toolName ?? toolName ?? "tool",
       };
     });
   }
+
+  #call(toolCallId: string): CallRecord {
+    let call = this.#byId.get(toolCallId);
+    if (call === undefined) {
+      call = { toolCallId };
+      this.#byId.set(toolCallId, call);
+      this.#calls.push(call);
+    }
+    return call;
+  }
 }
 
-/** Each finished call of `branch`, oldest first (`BranchCalls`). */
+/** Each call of `branch`, oldest first (`BranchCalls`). */
 export function branchCalls(branch: readonly unknown[]): BranchCall[] {
   const walk = new BranchCalls();
   for (const raw of branch) walk.add(raw);

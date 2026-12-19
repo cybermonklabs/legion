@@ -86,7 +86,7 @@ function session(
   });
   const source = (sessionID: string): OmpCursorSource => ({
     branch: () => branch,
-    page: (messages, earlier) => publisher.adapterPage(sessionID, messages, earlier),
+    page: (messages, earlier, ended) => publisher.adapterPage(sessionID, messages, earlier, ended),
   });
   const publisher: AgentStreamPublisher = new AgentStreamPublisher({
     answerCursor: (sessionID, body) => tools.answer(body, source(sessionID)),
@@ -150,7 +150,7 @@ function toolResult(toolCallId: string, toolName: string, timestamp: number, det
 }
 
 /** `message` as the journal entry that holds it. */
-function journal(message: { readonly timestamp: number }) {
+function journal<M extends { readonly timestamp: number }>(message: M) {
   return {
     id: `e${message.timestamp}`,
     message,
@@ -162,7 +162,7 @@ function journal(message: { readonly timestamp: number }) {
 describe("Oh My Pi's tool calls in the live view", () => {
   test("each recorded call carries its kind, its intent as its title, its status, its start and its view", () => {
     const branch = recorded();
-    const { publisher } = restored(branch);
+    const { publisher, tools } = restored(branch);
     const frames = publisher.replay("s1").frames;
     const byCall = calls(frames);
 
@@ -196,9 +196,11 @@ describe("Oh My Pi's tool calls in the live view", () => {
       title: "Waiting for DefiniteSparrow to complete",
     });
 
+    // A call that started work ends at its work's end, and one that started none at its result.
+    const childrenEnd = Math.max(...tools.subagents().map(({ endedAt }) => endedAt ?? 0));
     const byResult = results(frames);
     expect(byResult.get(TASK)).toMatchObject({
-      endedAt: resultOf(branch, TASK).timestamp,
+      endedAt: childrenEnd,
       status: "completed",
       view: { children: ["ChronicPerch", "DefiniteSparrow"], kind: "subagent" },
     });
@@ -208,21 +210,27 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
   });
 
-  test("a task call whose children run in the background is in progress until a record ends each child", () => {
+  test("a task call whose children run in the background is in progress with no end until a record ends each child, and then ends at its children's end", () => {
     const branch = recorded();
     const firstEnd = branch.findIndex((each) => each.customType === "async-result");
     const lastEnd = branch.findIndex((each) => each.message?.toolCallId === WAIT);
     const { publisher, tools } = restored(branch.slice(0, firstEnd));
     const frames = publisher.replay("s1").frames;
     expect(calls(frames).get(TASK)?.status).toBe("in_progress");
-    expect(results(frames).get(TASK)?.status).toBe("in_progress");
+    expect(results(frames).get(TASK)).toMatchObject({ status: "in_progress" });
+    expect(results(frames).get(TASK)?.endedAt).toBeUndefined();
 
     for (const entry of branch.slice(firstEnd, lastEnd)) tools.entry(entry);
     expect(tools.takeRedraws()).toEqual([]);
     tools.entry(branch[lastEnd]);
     expect(tools.takeRedraws()).toEqual([TASK]);
     expect(tools.takeRedraws()).toEqual([]);
-    expect(results(publisher.replay("s1").frames).get(TASK)?.status).toBe("completed");
+    const childrenEnd = Math.max(...tools.subagents().map(({ endedAt }) => endedAt ?? 0));
+    expect(childrenEnd).toBeGreaterThan(resultOf(branch, TASK).timestamp);
+    expect(results(publisher.replay("s1").frames).get(TASK)).toMatchObject({
+      endedAt: childrenEnd,
+      status: "completed",
+    });
   });
 
   test("a todo result's whole list is its view and the session's plan, each entry as its phase holds it", () => {
@@ -285,6 +293,36 @@ describe("Oh My Pi's tool calls in the live view", () => {
       toolCallId: TASK,
     });
     expect(hostname?.outcome).toContain("Hostname: `example-host`");
+  });
+
+  test("a session_exit ends the turn of the newest assistant message before it, a message added to a running turn ends none, and a take-up with no turn running ends the newest", () => {
+    const { tools } = session([]);
+    const asked = journal({
+      content: [{ text: "Build it", type: "text" }],
+      role: "user",
+      timestamp: 1,
+    });
+    const called = journal(assistantCall("x1", "bash", "Building", 2));
+    const steered = journal({
+      content: [{ text: "Test it too", type: "text" }],
+      role: "user",
+      timestamp: 3,
+    });
+    const exited = { customType: "session_exit", type: "custom" };
+    const again = journal(assistantCall("y1", "bash", "Building again", 5));
+    tools.restore([], 0);
+    for (const entry of [asked, called, steered]) tools.entry(entry);
+    expect(tools.takeEndedTurn(false)).toBeUndefined();
+    tools.entry(exited);
+    tools.entry(again);
+    expect(tools.takeEndedTurn(false)).toBe(called.message);
+    expect(tools.takeEndedTurn(false)).toBeUndefined();
+
+    const branch = [asked, called, steered, exited, again];
+    tools.restore(branch, 0);
+    expect(tools.takeEndedTurn(false)).toBe(called.message);
+    tools.restore(branch, 0);
+    expect(tools.takeEndedTurn(true)).toBe(again.message);
   });
 
   test("a child still running when its session's process ended reads incomplete", () => {
@@ -870,20 +908,73 @@ describe("Oh My Pi's tool calls in the live view", () => {
       const cursor = publisher.mintCursor(JSON.stringify(["c", "Kid"]));
       if (cursor === undefined) throw new Error("no cursor for the child's page");
       const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
+      const result = results(page.frames).get("n1");
       return {
         card: tools.subagents()[0]?.recentCalls?.map(({ status }) => status),
-        page: results(page.frames).get("n1")?.status,
+        page: result?.status,
+        pageEnd: result?.endedAt,
       };
     };
 
     progress(1, 1_000);
     await until("the child's file read", () => changes >= 1);
-    expect(await statuses()).toEqual({ card: ["in_progress"], page: "in_progress" });
+    expect(await statuses()).toEqual({
+      card: ["in_progress"],
+      page: "in_progress",
+      pageEnd: undefined,
+    });
 
     appendFileSync(childFile, lines(records.slice(3)));
     progress(2, 2_000);
     await until("the child's file read again", () => changes >= 2);
-    expect(await statuses()).toEqual({ card: ["completed"], page: "completed" });
+    // The task call ends at the end of the last of its children, not at its own result's.
+    expect(await statuses()).toEqual({ card: ["completed"], page: "completed", pageEnd: 40 });
+  });
+
+  test("a call whose child ended before its result reads incomplete on the child's page and card, and in progress while the child runs", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const childFile = path.join(root, "session", "Kid.jsonl");
+    mkdirSync(path.dirname(childFile));
+    const started = new Date(11).toISOString();
+    const records = [
+      journal(assistantCall("k1", "bash", "Building", 10)),
+      {
+        customType: "tool_execution_start",
+        data: { startedAt: started, toolCallId: "k1", toolName: "bash" },
+        id: "e11",
+        timestamp: started,
+        type: "custom",
+      },
+    ].map((entry, index, all) => ({ ...entry, parentId: all[index - 1]?.id ?? null }));
+    writeFileSync(childFile, records.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+    let changes = 0;
+    const { publisher, tools } = session([], sessionFile, () => {
+      changes += 1;
+    });
+    tools.restore([], 0);
+    publisher.noteViewer();
+    tools.updated(
+      TASK,
+      "task",
+      { details: { progress: [{ assignment: "Build", id: "Kid", status: "running" }] } },
+      1_000
+    );
+    await until("the child's file read", () => changes >= 1);
+    const statuses = async () => {
+      const cursor = publisher.mintCursor(JSON.stringify(["c", "Kid"]));
+      if (cursor === undefined) throw new Error("no cursor for the child's page");
+      const page = (await publisher.answerHistory("s1", cursor)) as AgentStreamHistoryPage;
+      return {
+        card: tools.subagents()[0]?.recentCalls?.map(({ status }) => status),
+        page: calls(page.frames).get("k1")?.status,
+      };
+    };
+    expect(await statuses()).toEqual({ card: ["in_progress"], page: "in_progress" });
+
+    tools.entry({ customType: "session_exit", type: "custom" });
+    expect(tools.subagents()[0]?.state).toBe("incomplete");
+    expect(await statuses()).toEqual({ card: ["incomplete"], page: "incomplete" });
   });
 
   test("past the cap the session forgets an ended child before a running one and counts it, and a task's result counts the children past its view", () => {
@@ -1141,6 +1232,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const ask = tools.describer.call(
       { arguments: { html }, id: "q1", name: "ask", part: { intent: "Asking which database" } },
       { role: "assistant", timestamp: 20 },
+      false,
       false
     );
     expect(ask).toEqual({

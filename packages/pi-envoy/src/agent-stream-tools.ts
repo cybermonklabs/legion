@@ -17,8 +17,9 @@ import type {
   AgentStreamToolDescriber,
   AgentStreamToolResultFields,
 } from "@legion/pi-shared/agent-stream";
-import { AgentWork } from "@legion/pi-shared/agent-work";
+import { AgentWork, type AgentWorkResult, settledCallStatus } from "@legion/pi-shared/agent-work";
 import {
+  type BranchCall,
   branchCalls,
   type ChildKeeper,
   type ChildTimes,
@@ -28,7 +29,7 @@ import {
   jobRecord,
   noteWork,
   type OmpJob,
-  returnedStatus,
+  TOOL_EXECUTION_START,
 } from "./omp-jobs";
 import { childSessionFile, SessionFileCalls, sessionBranch } from "./omp-session-file";
 import {
@@ -46,9 +47,6 @@ import { transcriptHistoryStart, transcriptMessages } from "./transcript-message
 
 /** Oh My Pi's prefix for an image its session file keeps in its blob store, not inline. */
 const BLOB_REFERENCE = "blob:";
-
-/** The journal entry Oh My Pi appends as each call starts (`TOOL_EXECUTION_START_CUSTOM_TYPE`). */
-const TOOL_EXECUTION_START = "tool_execution_start";
 
 /** The key an image's cursor names its message by: a tool result by its call, any other message
  *  by its role and time. */
@@ -122,6 +120,19 @@ function recentKey(recentTools: unknown): string | undefined {
   return JSON.stringify(recentTools.map((raw) => [fields(raw)?.tool, fields(raw)?.endMs]));
 }
 
+/** A call of a child's own file as its card lists it: one with no result reads `incomplete` once
+ *  the child has ended (`settledCallStatus`), as on the child's page. */
+function cardCall(call: BranchCall, childEnded: boolean): AgentStreamSubagentCall {
+  const status =
+    call.result === undefined ? settledCallStatus(call.status, childEnded) : call.status;
+  return {
+    kind: ompToolKind(call.toolName),
+    toolName: capAgentStreamLine(call.toolName),
+    ...(status && { status }),
+    ...(call.intent && { title: capAgentStreamLine(agentStreamFirstLine(call.intent)) }),
+  };
+}
+
 interface CallRecord {
   startedAt?: number;
   endedAt?: number;
@@ -138,15 +149,16 @@ interface Child extends ChildTimes {
   outcome?: string;
   toolCount?: number;
   activity?: string;
+  /** Its last calls as Oh My Pi's progress lists them, until its own file is read. */
   recentCalls?: readonly AgentStreamSubagentCall[];
+  /** Its last calls as its own file holds them, which progress then no longer replaces. */
+  fileCalls?: readonly BranchCall[];
   transcript?: string;
   /** `recentKey` of the newest progress, and whether the child had ended, at the last read of its
    *  own file. */
   readKey?: string;
   /** `recentKey` of its newest progress. */
   progressKey?: string;
-  /** Whether its last calls come from its own file, which progress then no longer replaces. */
-  callsFromFile?: boolean;
   /** Its own file, read on from where its last read ended. */
   file?: SessionFileCalls;
   reading?: boolean;
@@ -168,10 +180,12 @@ export interface OmpAgentStreamHost {
 export interface OmpCursorSource {
   /** The session's active branch, or undefined once its host serves another session. */
   readonly branch: () => readonly unknown[] | undefined;
-  /** `AgentStreamPublisher.adapterPage` of the session's publisher. */
+  /** `AgentStreamPublisher.adapterPage` of the session's publisher; `ended` says the page's child
+   *  has ended. */
   readonly page: (
     messages: readonly unknown[],
-    earlier: (start: number) => string | undefined
+    earlier: (start: number) => string | undefined,
+    ended: boolean
   ) => AgentStreamHistoryPage;
 }
 
@@ -216,7 +230,7 @@ export class OmpAgentStreamTools {
       if (progress !== undefined) {
         if (isCount(progress.toolCount)) child.toolCount = progress.toolCount;
         child.activity = activityOf(progress) ?? child.activity;
-        if (child.callsFromFile !== true) {
+        if (child.fileCalls === undefined) {
           child.recentCalls = recentCallsOf(progress.recentTools) ?? child.recentCalls;
         }
         child.progressKey = recentKey(progress.recentTools) ?? child.progressKey;
@@ -236,11 +250,13 @@ export class OmpAgentStreamTools {
       };
     },
   };
-  /** The child whose own rows a page is being built of, so its images name its file, and the
-   *  status its own file gives each of its calls. */
-  #scope:
-    | { readonly child: string; readonly statuses: ReadonlyMap<string, AgentStreamToolStatus> }
-    | undefined;
+  /** The child whose own rows a page is being built of, so its images name its file, and what its
+   *  own file gives each of its calls. */
+  #scope: { readonly child: string; readonly calls: ReadonlyMap<string, BranchCall> } | undefined;
+  /** The newest assistant message read, and the newest a `session_exit` read since the last
+   *  `takeEndedTurn` follows. */
+  #newestReply: unknown;
+  #exitedReply: unknown;
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
@@ -273,6 +289,8 @@ export class OmpAgentStreamTools {
     this.#calls.clear();
     this.#work.clear();
     this.#plan = EMPTY_PLAN;
+    this.#newestReply = undefined;
+    this.#exitedReply = undefined;
     for (let index = liveStart; index < branch.length; index += 1) this.#noteCall(branch[index]);
     this.#unread =
       liveStart > 0
@@ -289,7 +307,7 @@ export class OmpAgentStreamTools {
       break;
     }
     for (let index = liveStart; index < branch.length; index += 1) {
-      this.#noteChildren(branch[index]);
+      this.#noteRecord(branch[index]);
     }
     if (jobs !== undefined) noteWork(this.#work, { jobs, kind: "listed" }, this.#keeper);
     this.#moved.clear();
@@ -298,9 +316,22 @@ export class OmpAgentStreamTools {
   /** One journal entry the session appended after those read. */
   entry(raw: unknown): void {
     this.#noteCall(raw);
-    this.#noteChildren(raw);
+    this.#noteRecord(raw);
     const snapshot = planSnapshot(raw);
     if (snapshot !== undefined) this.#plan = snapshot;
+  }
+
+  /**
+   * The newest assistant message read whose turn has ended, taken once: the newest a
+   * `session_exit` read since the last take follows, or, where `idle` says no turn runs on the
+   * session, the newest read, each turn of the records read having ended. Oh My Pi's journal keeps
+   * no entry of a turn's own end, and each call gets its result before its turn ends, so a call
+   * with none is one whose process ended first.
+   */
+  takeEndedTurn(idle: boolean): unknown {
+    const ended = idle ? this.#newestReply : this.#exitedReply;
+    this.#exitedReply = undefined;
+    return ended;
   }
 
   /** The host's `tool_execution_start`, at `at`. */
@@ -374,6 +405,9 @@ export class OmpAgentStreamTools {
           child.transcript = this.#host.mint(JSON.stringify(["c", id]));
         }
         const { transcript } = child;
+        const ended = agentStreamSubagentEnded(state);
+        const recentCalls =
+          child.fileCalls?.map((call) => cardCall(call, ended)) ?? child.recentCalls;
         return {
           id: capAgentStreamLine(id),
           state,
@@ -385,7 +419,7 @@ export class OmpAgentStreamTools {
           ...(endedAt !== undefined && { endedAt }),
           ...(child.toolCount !== undefined && { toolCount: child.toolCount }),
           ...(child.activity && { activity: child.activity }),
-          ...(child.recentCalls !== undefined && { recentCalls: child.recentCalls }),
+          ...(recentCalls !== undefined && { recentCalls }),
           ...(transcript && { transcript }),
         };
       });
@@ -404,9 +438,10 @@ export class OmpAgentStreamTools {
 
   /**
    * The answer to a cursor this session minted: a page of a subagent's own rows (`["c", id,
-   * end?]`, the newest that fit before the `end`th), each call with the status the child's own
-   * file gives it. A child is found among the session's own records and its file beside the
-   * session's, never by a path a cursor names. Undefined for any other body.
+   * end?]`, the newest that fit before the `end`th), each call with what the child's own file
+   * gives it, and each with no result `incomplete` once the child has ended. A child is found
+   * among the session's own records and its file beside the session's, never by a path a cursor
+   * names. Undefined for any other body.
    */
   async answer(body: string, source: OmpCursorSource): Promise<AgentStreamHistoryPage | undefined> {
     let parsed: unknown;
@@ -423,12 +458,15 @@ export class OmpAgentStreamTools {
     if (branch === undefined) return undefined;
     const { messages } = transcriptMessages(branch, branch.slice(transcriptHistoryStart(branch)));
     this.#scope = {
+      calls: new Map(branchCalls(branch).map((call) => [call.toolCallId, call])),
       child,
-      statuses: new Map(branchCalls(branch).map((call) => [call.toolCallId, call.status])),
     };
+    const state = this.#work.state(child)?.state;
     try {
-      return source.page(end === undefined ? messages : messages.slice(0, end), (start) =>
-        this.#host.mint(JSON.stringify(["c", child, start]))
+      return source.page(
+        end === undefined ? messages : messages.slice(0, end),
+        (start) => this.#host.mint(JSON.stringify(["c", child, start])),
+        state !== undefined && agentStreamSubagentEnded(state)
       );
     } finally {
       this.#scope = undefined;
@@ -526,12 +564,12 @@ export class OmpAgentStreamTools {
     const intent = text(fields(call.part)?.intent) ?? record?.intent;
     const status: AgentStreamToolStatus | undefined =
       record?.ended !== undefined
-        ? returnedStatus(this.#work, call.id, record.ended === "failed")
+        ? this.#work.result(call.id, { status: record.ended }).status
         : record?.startedAt !== undefined
           ? "in_progress"
           : streaming
             ? "pending"
-            : this.#scope?.statuses.get(call.id);
+            : this.#scope?.calls.get(call.id)?.status;
     const view = callView(call.name, call.arguments);
     return {
       kind: ompToolKind(call.name, call.arguments),
@@ -549,17 +587,19 @@ export class OmpAgentStreamTools {
     const scope = this.#scope;
     const record =
       scope === undefined && toolCallId !== undefined ? this.#calls.get(toolCallId) : undefined;
-    const endedAt = record?.endedAt ?? (isTime(message.timestamp) ? message.timestamp : undefined);
+    const ownEnd = record?.endedAt ?? (isTime(message.timestamp) ? message.timestamp : undefined);
+    const own: AgentWorkResult = {
+      status: message.isError === true ? "failed" : "completed",
+      ...(ownEnd !== undefined && { endedAt: ownEnd }),
+    };
+    const { endedAt, status } =
+      toolCallId === undefined
+        ? own
+        : scope === undefined
+          ? this.#work.result(toolCallId, own)
+          : (scope.calls.get(toolCallId)?.result ?? own);
     const view = resultView(text(message.toolName) ?? "", message);
     const images = this.#images(message, content);
-    const failed = message.isError === true;
-    let status: AgentStreamToolStatus = failed ? "failed" : "completed";
-    if (toolCallId !== undefined) {
-      status =
-        scope === undefined
-          ? returnedStatus(this.#work, toolCallId, failed)
-          : (scope.statuses.get(toolCallId) ?? status);
-    }
     return {
       status,
       ...(endedAt !== undefined && { endedAt }),
@@ -587,10 +627,17 @@ export class OmpAgentStreamTools {
   }
 
   /** The events a journal entry records (`jobRecord`, `noteWork`), a call's dated from its start
-   *  where the session's records hold it. */
-  #noteChildren(raw: unknown): void {
+   *  where the session's records hold it, and the newest assistant message, whose turn a
+   *  `session_exit` ends (`takeEndedTurn`). */
+  #noteRecord(raw: unknown): void {
     const record = jobRecord(raw);
-    if (record === undefined) return;
+    if (record === undefined) {
+      const entry = fields(raw);
+      const message = entry?.type === "message" ? fields(entry.message) : undefined;
+      if (message?.role === "assistant") this.#newestReply = message;
+      return;
+    }
+    if (record.kind === "exit") this.#exitedReply = this.#newestReply;
     noteWork(
       this.#work,
       record.kind === "call"
@@ -629,13 +676,7 @@ export class OmpAgentStreamTools {
             .read(AGENT_STREAM_TOOL_LIMITS.recentCalls)
             .catch(() => undefined);
           if (read === undefined || this.#work.facts(id) !== child) return;
-          child.recentCalls = read.map((call) => ({
-            kind: ompToolKind(call.toolName),
-            status: call.status,
-            toolName: capAgentStreamLine(call.toolName),
-            ...(call.intent && { title: capAgentStreamLine(agentStreamFirstLine(call.intent)) }),
-          }));
-          child.callsFromFile = true;
+          child.fileCalls = read;
         } while (child.readAgain);
       } finally {
         child.reading = false;
