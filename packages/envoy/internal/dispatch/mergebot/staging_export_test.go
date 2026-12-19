@@ -185,7 +185,8 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
-		"Download this run's selection", "Pull the test container images",
+		"Download the targets job's checkout", "Check out this run's commit from the targets job's checkout",
+		"Download this run's selection", "Pull the test container images", "Wait for the test container images",
 		"Run ./.github/actions/install-model-tools",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
 		"Run docker/setup-buildx-action",
