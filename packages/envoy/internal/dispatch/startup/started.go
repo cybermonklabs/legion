@@ -47,12 +47,11 @@ const Source = "dispatch"
 // reads the new announcement.
 const AnnouncedChannel = "dispatch_build_announced"
 
-// FleetRead is the message of the line a pass logs once it has read the live processes and
+// fleetRead is the message of the line a pass logs once it has read the live processes and
 // decided whether to announce: at, the database's time it read them by (RFC 3339, to the
 // microsecond); processes, how many were live; and commit, the one they all serve, empty where
-// they serve none or several. A test of the server reads it to know that every process's announcer
-// has read the registry since a change the test made.
-const FleetRead = "dispatch: read whether every live server process serves one build"
+// they serve none or several.
+const fleetRead = "dispatch: read whether every live server process serves one build"
 
 // Payload holds the commit every live server process serves and when the database clock
 // showed the fleet serving it (announced_at), in UTC to the second. The server.started
@@ -310,7 +309,7 @@ type announced struct {
 // no live process, so the fleet can agree on a commit it does not serve, and its row would name
 // that commit with another build's kinds. A rollback to a build announced before is a change too,
 // and is announced again under a new seq. Without the lock it decides nothing. FleetCommit is
-// updated, and a pass that decided logs FleetRead, once the transaction has committed.
+// updated, and a pass that decided logs fleetRead, once the transaction has committed.
 func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	ctx, cancel := context.WithTimeout(ctx, statementTimeout)
 	defer cancel()
@@ -353,7 +352,7 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	}
 	a.fleet.Store(latest)
 	if read.decided {
-		slog.Info(FleetRead, "at", now.UTC().Format(time.RFC3339Nano), "processes", len(live), "commit", commit)
+		slog.Info(fleetRead, "at", now.UTC().Format(time.RFC3339Nano), "processes", len(live), "commit", commit)
 	}
 	read.cutoff = now.Add(-processes.LiveWindow)
 	read.lapse = a.lapseAt(now, earliest)

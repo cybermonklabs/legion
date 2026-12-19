@@ -323,15 +323,15 @@ const staleExcerptCountsBeforeFreshness = `
 // is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
-// taskProgressOwed is the issues owed their task count, each of which a server's loop would count
-// (docs.Service.RunTaskProgressReconciliation) however many rows owe it, a statement of its own for
-// the same reason as searchItemsOwed (seedRun.taskProgressOwed).
-const taskProgressOwed = `select count(distinct issue_key) from task_progress_owed`
+// taskProgressOwedIssues is the issues owed their task count, each of which a server's loop
+// would count (docs.Service.RunTaskProgressReconciliation) however many rows owe it, a statement
+// of its own for the same reason as searchItemsOwed (seedRun.taskProgressOwed).
+const taskProgressOwedIssues = `select count(distinct issue_key) from task_progress_owed`
 
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
 // staleExcerptCountsBeforeFreshness, to searchItemsOwed where the run found the search table's
-// queue (seedRun.searchItems), and to taskProgressOwed where it found task_progress_owed
+// queue (seedRun.searchItems), and to taskProgressOwedIssues where it found task_progress_owed
 // (seedRun.taskProgressOwed).
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, tasks int
@@ -351,7 +351,7 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 		}
 	}
 	if r.taskProgressOwed {
-		if err := r.database.Pool.QueryRow(ctx, taskProgressOwed).Scan(&tasks); err != nil {
+		if err := r.database.Pool.QueryRow(ctx, taskProgressOwedIssues).Scan(&tasks); err != nil {
 			return fmt.Errorf("count the issues owed their task count: %w", err)
 		}
 	}
