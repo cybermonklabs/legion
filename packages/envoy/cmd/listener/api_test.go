@@ -3464,7 +3464,7 @@ func watchSubjects(t *testing.T, url string, subjects ...string) *subjectWatch {
 		t.Fatalf("lift the watch's pending limits: %v", err)
 	}
 	w.sub = sub
-	if err := watcher.Flush(); err != nil {
+	if err := watcher.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the subject watch: %v", err)
 	}
 	return w
@@ -3477,20 +3477,19 @@ func (w *subjectWatch) through(t *testing.T, conn *nats.Conn) []string {
 	if err := conn.Publish(w.control, nil); err != nil {
 		t.Fatalf("publish the watch's control message: %v", err)
 	}
-	if err := conn.Flush(); err != nil {
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the watch's control message: %v", err)
 	}
-	var before []string
-	testwait.Eventually(t, "the watch to see its control message, without which it watches nothing", func() bool {
+	before := testwait.Until(t, "the watch to see its control message, without which it watches nothing", func() ([]string, bool) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		index := slices.Index(w.seen, w.control)
 		if index < 0 {
-			return false
+			return slices.Clone(w.seen), false
 		}
-		before = slices.Clone(w.seen[:index])
+		sent := slices.Clone(w.seen[:index])
 		w.seen = slices.Clone(w.seen[index+1:])
-		return true
+		return sent, true
 	})
 	if dropped, err := w.sub.Dropped(); err != nil || dropped != 0 {
 		t.Fatalf("UNKNOWN: the watch's subscription dropped %d messages (%v), so it cannot say what reached its subjects", dropped, err)
@@ -3522,15 +3521,22 @@ func refusedTooLarge(t *testing.T, name string, answer *httptest.ResponseRecorde
 }
 
 // noWakeAndNothingWatched fails t unless the request name names raised no wake report on wakes and
-// the watch saw nothing reach its subjects while the route ran. A wake report takes its slot before
-// the route goes on and gives it back once the bus has it (wakeReporter.report), so a report the
-// route raised is in flight here or published, and the watch sees a published one, since wakes
-// publishes over conn, the connection the watch's control message goes out on.
+// the watch saw nothing reach its subjects while the route ran. The two checks are one read of the
+// watch, whose subjects hold the wake subject (bus.LegionWakeTopic). A wake report takes one of
+// wakes' slots before the route answers and gives it back once its publish has returned
+// (wakeReporter.report), so the helper first waits until wakes holds none in flight
+// (awaitNoWakeInFlight, which fails on a report whose publish has not returned when the shared
+// wait gives up), and only then sends the watch's control message on conn, the connection wakes
+// publishes over. The server hands one connection's messages on in the order it took them, so the
+// read catches each wake report the route raised and everything else conn published on a watched
+// subject before the control message. It does not catch a publish the route leaves running and
+// counts nowhere, which can reach the watch after the control message and be charged to a later
+// row: the refusal exception (publishRefusalException) is one, but its one caller sends it only
+// after the route has written a 404, so on a row that wants 413 it follows only a 404, which the
+// row's status assertion (refusedTooLarge) fails first.
 func noWakeAndNothingWatched(t *testing.T, name string, wakes *wakeReporter, watch *subjectWatch, conn *nats.Conn) {
 	t.Helper()
-	if inFlight := len(wakes.slots); inFlight != 0 {
-		t.Errorf("%s left %d wake reports in flight, want none", name, inFlight)
-	}
+	awaitNoWakeInFlight(t, wakes)
 	if sent := watch.through(t, conn); len(sent) != 0 {
 		t.Errorf("%s sent %v while the route ran, want nothing", name, sent)
 	}
@@ -3576,12 +3582,12 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 // the session bucket. The rows are those two sends and a topic publish. Every request must be 413
 // naming the server's max payload, with no Retry-After, recorded too_large at WARN, and the
 // connection every bus call of the routes runs on, which sends nothing of its own here
-// (newQuietKnownSessionRig), must send nothing for any of them: no wake report may be raised, and
-// nothing may reach the subjects a watch of the rows' sends, probes, session reads and wake reports
-// names. Beside each row's spent half, a short message under the same spent deadline is the
-// bus-unavailable 503 with Retry-After: 1 and is not recorded too_large: it fits whether or not the
-// read of the limit answers, and its spent bus work is the 503, so the early check answers only the
-// size.
+// (newQuietKnownSessionRig), must send nothing for any of them: no wake report may be raised, and a
+// watch of the rows' sends, probes, session reads and wake reports must see nothing of the row
+// (noWakeAndNothingWatched says what it catches). Beside each row's spent half, a short message
+// under the same spent deadline is the bus-unavailable 503 with Retry-After: 1 and is not recorded
+// too_large: it fits whether or not the read of the limit answers, and its spent bus work is the
+// 503, so the early check answers only the size.
 //
 // Four rows run with a live deadline only: their subject is the order of the 413 before the answer
 // the route would give the message otherwise, and under a spent deadline their pass would rest on
@@ -3664,7 +3670,7 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheD
 	}); err != nil {
 		t.Fatalf("subscribe %s's plugin to its relay subject: %v", live, err)
 	}
-	if err := plugin.Flush(); err != nil {
+	if err := plugin.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush %s's plugin: %v", live, err)
 	}
 	// request serves one request through the rig's routes and answers it with how many messages

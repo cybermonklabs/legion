@@ -373,12 +373,13 @@ func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.
 
 // A message past the max payload to a role no session holds is refused for its size before its
 // role is resolved, whether the publish asks to be kept or not: 413 naming the server's max
-// payload, with no Retry-After, recorded too_large, with no wake report raised, nothing reaching
-// the role's subjects or the wake subject, and nothing kept. The role's resolution would otherwise
-// answer it: with keep: false the 404 unclaimed, and with no keep flag the 404 of a role send that
-// names no source session, each with a wake report. The control is a short publish with keep: false
-// to the same role, the 404 and its wake report, which the same watch sees, so a watch that could
-// not see the route's sends cannot pass the refusals.
+// payload, with no Retry-After, recorded too_large, with no wake report raised and nothing kept.
+// The role's resolution would otherwise answer it: with keep: false the 404 unclaimed, and with no
+// keep flag the 404 of a role send that names no source session, each with a wake report. A watch
+// of the role's subjects and the wake subject reads what each row sent (noWakeAndNothingWatched
+// says what it catches). The control is a short publish with keep: false to the same role, the 404
+// and its wake report, which the same watch sees, so a watch that could not see the route's sends
+// cannot pass the refusals.
 func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
