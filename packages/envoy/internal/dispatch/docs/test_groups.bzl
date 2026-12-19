@@ -1116,7 +1116,6 @@ GROUPS = [
         "TestStoredOrderTwoBrowsersOutOfOrder",
         "TestStoredTextReadReadsTheRoomAfterAnAnchorWriteMovedTheStamp",
         "TestSupersededSettleGenerationDoesNotWrite",
-        "TestTaskProgressLockedThroughTheBootPassIsCountedByARetry",
         "TestTheAnchorFixtureHoldsAnAnchorOutsideTheCanonicalForm",
         "TestTheAppendGatesCloseWritesNoPendingSettlementRowASettlementTookInsideItsSnapshot",
         "TestTheBlockAndTheLinkThePreviousReleaseDroppedAreGoneAfterTheBackfill",

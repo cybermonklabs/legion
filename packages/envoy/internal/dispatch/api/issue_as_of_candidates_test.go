@@ -581,13 +581,16 @@ func (b cutBulk) write(t *testing.T, database *store.Store, template cutBulkTemp
 	newest := b.states[len(b.states)-1]
 	// The two deferred insert triggers would recompute issue_resolved and priority_members at commit
 	// one issue a call, thousands of calls a bulk; each recompute runs once instead, last, over the
-	// keys the triggers would have passed it, and writes the rows they would have written.
+	// keys the triggers would have passed it, and writes the rows they would have written. The
+	// deferred task_progress_owe_issues is off too: the bulk's issues hold no spec, the reads this
+	// file measures never read task_progress_owed, and an event it left pending at the enable below
+	// would refuse that ALTER TABLE (55006).
 	statements := []bulkStatement{
-		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert`, nil},
+		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert, disable trigger task_progress_owe_issues`, nil},
 		{`insert into issues (key, project_key, number, title, parent_key, created_by, labels, rank, created_at, updated_at, last_seq)
 		select ` + key + `, '` + b.project + `', n, ` + b.title + `, ` + newest.parent + `, $1::jsonb, '{}', lpad(n::text, 12, '0'), ` +
 			b.states[0].at + `, ` + newest.at + `, ` + fmt.Sprint(len(b.states)) + series, []any{template.actor}},
-		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert`, nil},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert, enable trigger task_progress_owe_issues`, nil},
 	}
 	for index, state := range b.states {
 		kind := "issue.updated"

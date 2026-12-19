@@ -2545,7 +2545,8 @@ What the two processes share, and what each keeps to itself:
   A process that finds every live process serving one stamped, non-empty commit that is its own and that the latest row of `server_build_announcements` does not name inserts a row, with `tuple_kinds` the relation kinds its build writes as tuples of the node and tuple store (`refs.TupleKinds`, the kinds `graph_edges`' tuple arm renders);
   a process whose heartbeat lapsed is no live process, so the fleet it reads can agree on another build's commit, and it inserts nothing for that commit, which it would otherwise name with its own build's kinds;
   any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>` and `started_at` the database's time of the announcement.
-  Each process looks every 5 seconds, and an advisory lock keeps two from inserting or publishing at once.
+  Each process looks when a process joins or leaves the registry and when an announcement is inserted (each commit notifies, migrations `20261217042200` and `20261217042202`), and at the earliest heartbeat lapse of a live process, a read of the registry alone; after a pass that could not decide or announce (a failed read, a held lock, a bus that is down, a failed publish) it looks again 5 seconds later.
+  An advisory lock keeps two from inserting or publishing at once.
   So a roll announces nothing until its last old process is gone, a restart of every process on one commit announces nothing, and a rollback to an earlier commit announces it again.
   A process whose NATS is down announces into the table and leaves the publish to one whose bus answers.
   Builds before this registry do not register:
@@ -3294,11 +3295,12 @@ A process that finds it held tries again
   No manual backfill is required.
   The [embedding queue package](../../internal/dispatch/embedqueue/) defines repair timing, identity checks and coordination.
 
-- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) counts, once at start, every issue whose stored task count is not this build's count of its latest version; every process runs it, with no lease.
-  Every version write records and stamps its count in its own transaction, so while the process runs new drift comes only from a row another writer held during the pass, and from a count a process of an earlier build writes during a rollout.
-  A held row is retried up to six more passes, the first a second later and doubling to at most a minute, and drift left after them is logged at WARN and left to the next start.
-  An earlier build's count also waits for the next start of a process of this build: no tick and no event starts another round, since each round reads every issue.
-  Until then the issue read and list answer that stored count, and a read at a cut (`as_of`) counts the version at the cut again.
+- The task progress reconciliation (`docs.Service.RunTaskProgressReconciliation`) owes, at start, every issue a stamp of another rule vouches for, and then counts the issues `task_progress_owed` holds, at start and again on each wake while the process serves; every process runs it, with no lease.
+  Every version write of this build and of the release before records and stamps its count in its own transaction, so it owes nothing.
+  A commit that leaves an issue's count behind its spec's latest version, or without this rule's stamp, owes the issue: deferred triggers on `artifact_versions` and `issues` append a row to `task_progress_owed` and notify `dispatch_task_progress_owed` at its commit (migrations `20261217042206` to `20261217042208`), and that notification wakes the loop, which counts the owed issues in pages of 50 and deletes exactly the rows it read.
+  At start and after each change of the registry's membership it also owes every issue a stamp of another rule vouches for, as a process of another build leaves one at the end of a roll.
+  An owed issue another writer holds stays owed and is tried again at a due time, the first a second later and doubling to at most a minute.
+  An idle process runs no round: no timer reads the issues, and the listener connection's wake after each LISTEN catches up a notification sent while it was down.
 
 **Timers that stay**, because nothing announces what they would miss
 — a webhook that never arrived (a push to a component source's branch among them, which the architecture import repairs), a delivery that failed, an expired key, a delivery a process that died still owes:
@@ -3452,10 +3454,10 @@ It runs as the server's detached work, so shutdown waits for the build in flight
 A list it could not build is logged at WARN and left to its first read.
 
 **The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
-The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
-It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
+The worker runs in every process with no lease: it drains `search_items_queue` at start, then on each notification on `dispatch_events`, at most once a second, and at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
+A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261217042201`), the notification every event insert sends, which Postgres folds into one per transaction; so the worker also wakes on events that queued nothing, and a pass first reads, with no lock, whether the queue holds a row, and drains only when it does.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
-A batch that fails is logged at ERROR and its queue rows wait for the next tick, since they go only with the batch's commit.
+A batch that fails is logged at ERROR and its queue rows stay, since they go only with the batch's commit; the worker tries again a second later, doubling to at most a minute while it keeps failing.
 The fill is leased as the embeddings `project_key` fill is (Running more than one process, above): one pass in the background, started at boot, that one process of a roll makes under the lease `search-items-fill` while the other tries for the lease again every five minutes until the record reads done.
 It walks the five kinds in key order, each batch one transaction under the same lock, and keeps its place in the one row of `search_items_fill`, so a process stopped mid-pass leaves the next pass its cursor.
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.

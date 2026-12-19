@@ -8,7 +8,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -51,24 +53,29 @@ func TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 }
 
 // With the test hooks on the router and on the document service, the hooks steer that service's
-// task progress worker: the read answers what its reconciliation has done - its boot round, and no
-// maintenance period, since this build runs no maintenance tick - a pause holds it at rest once its
+// task progress worker: the read answers what its loop has done, a pause holds it at rest once its
 // round has ended and answers it held, a second pause is refused 409 PAUSE_ARMED, and the resume
 // lets it go with no round run, after which a resume is refused 404 PAUSE_NOT_ARMED. The
-// /api/v2/_test path reads the same state.
+// /api/v2/_test path reads the same state. The loop runs as the server runs it, on the wakes of a
+// listener hub of the test's own, whose signal after each LISTEN can run a round beside the boot
+// round, so the pause is held after the boot round and any such round, which the read before it
+// may not yet count.
 func TestTheTaskProgressWorkerHooksSteerTheServicesWorker(t *testing.T) {
 	t.Parallel()
 	var service *docs.Service
-	handler, _ := newInteractionHandler(t, func(database *store.Store) docs.API {
+	var database *store.Store
+	handler, _ := newInteractionHandler(t, func(opened *store.Store) docs.API {
+		database = opened
 		service = docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour, TestHooks: true})
 		shutDownAtEnd(t, service)
 		return service
 	}, func(input *DepsInput) { input.TestHooksEnabled = true })
+	wakes := hubtest.Wakes(t, database, docs.TaskProgressOwedChannel, processes.MembershipChannel)
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunTaskProgressReconciliation(ctx)
+		service.RunTaskProgressReconciliation(ctx, wakes[0], wakes[1])
 	}()
 	testcleanup.Add(t, func() {
 		cancel()
@@ -86,8 +93,8 @@ func TestTheTaskProgressWorkerHooksSteerTheServicesWorker(t *testing.T) {
 		state := read(taskProgressWorkerHook)
 		return state, state.BootDone
 	})
-	if booted.Pause != docs.TaskProgressRunning || booted.Maintenance != "" {
-		t.Fatalf("the booted worker reads %+v, want it running, with no maintenance period", booted)
+	if booted.Pause != docs.TaskProgressRunning {
+		t.Fatalf("the booted worker reads %+v, want it running", booted)
 	}
 
 	paused := dispatchRequest(t, handler, http.MethodPut, taskProgressPauseHook, nil, "alice")
@@ -95,8 +102,8 @@ func TestTheTaskProgressWorkerHooksSteerTheServicesWorker(t *testing.T) {
 		t.Fatalf("PUT %s answered %d %s, want 200", taskProgressPauseHook, paused.Code, paused.Body.String())
 	}
 	held := decodeBody[docs.TaskProgressWorkerState](t, paused)
-	if held.Pause != docs.TaskProgressPaused || held.Rounds != booted.Rounds || held.LastRound == nil || held.LastRound.Cause != docs.TaskProgressBoot {
-		t.Fatalf("the pause answered %+v, want the worker paused after its boot round, %d round(s) in", held, booted.Rounds)
+	if held.Pause != docs.TaskProgressPaused || !held.BootDone || held.LastRound == nil {
+		t.Fatalf("the pause answered %+v, want the worker paused after its boot round", held)
 	}
 	if again := dispatchRequest(t, handler, http.MethodPut, taskProgressPauseHook, nil, "alice"); again.Code != http.StatusConflict || responseCode(t, again) != "PAUSE_ARMED" {
 		t.Fatalf("a second PUT %s answered %d %s, want 409 PAUSE_ARMED", taskProgressPauseHook, again.Code, again.Body.String())

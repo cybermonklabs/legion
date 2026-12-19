@@ -42,6 +42,7 @@ func (state *startupState) prepareServer() {
 	}
 	announcer := startup.New(startup.Deps{
 		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		MembershipWake: state.wakes.announcerMembership, AnnouncedWake: state.wakes.announcerAnnounced,
 	})
 
 	routesHandler, background := routes.New(appCtx)

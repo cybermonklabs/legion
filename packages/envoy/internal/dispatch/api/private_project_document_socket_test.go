@@ -12,8 +12,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -34,15 +38,28 @@ import (
 // TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject: the document socket's
 // heartbeat holds the socket to the rule it opened by. A person taken off the private project's
 // access list, and a person whose project is made private, lose their open sockets at the first
-// heartbeat after, closed as a socket whose sign-in no longer resolves is closed: with no close
-// frame. The owner's socket stays open through that heartbeat and the ones after it. The heartbeats
-// are on the server's clock, a fake the test moves one heartbeat at a time (driveHeartbeats).
+// heartbeat check that reads the project after the change, closed as a socket whose sign-in no
+// longer resolves is closed: with no close frame. No socket closes while every check so far read
+// the project before the change, and the owner's socket stays open through the checks after it.
+// The heartbeats are on the server's clock, a fake the test moves one heartbeat at a time
+// (driveHeartbeats).
+//
+// The server arms a socket's next heartbeat before its check runs, so a heartbeat seen armed does
+// not show the check before it done: one still reading would read the change, and close its socket
+// a heartbeat early. So the row holds every lookup of a caller that starts once it has moved
+// through its heartbeats (heldLookups), moves the clock to the next one, which starts a check on a
+// socket that had none under way, and changes the access only once each of the three sockets
+// waits on that hold: each check before then has read the project, each held one reads it only
+// after the release. A socket still short of the heartbeat the clock moves to is held as well, at
+// its next check, and arms the one after on the moved clock.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
 	const heartbeat = 250 * time.Millisecond
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, streamHeartbeat: heartbeat})
+	lookups := &heldLookups{Identity: rig.served.deps.Identity}
+	rig.served.deps.Identity = lookups
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
@@ -59,6 +76,22 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 	public := open(unlistedPerson, rig.public.document)
 	owner := open(brokerTestPerson, rig.private.document)
 	next := driveHeartbeats(t, fake, opened.Add(heartbeat), 2, heartbeat, 3)
+	release := lookups.hold(t)
+	fake.Set(next)
+	peers := []*docstest.Peer{listed, public, owner}
+	ended := func(peer *docstest.Peer) bool {
+		select {
+		case <-peer.Ended:
+			return true
+		default:
+			return false
+		}
+	}
+	// A socket that closed never looks its caller up again, so the wait ends at its close too, and
+	// the check after the writes names it.
+	waitUntil(t, "each socket's heartbeat lookup to wait on the hold", func() bool {
+		return lookups.waiting.Load() >= int64(len(peers)) || slices.ContainsFunc(peers, ended)
+	})
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
@@ -68,14 +101,10 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		_, _, err := access.SetVisibility(context.Background(), tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
 		return err
 	})
-	for _, peer := range []*docstest.Peer{listed, public, owner} {
-		select {
-		case <-peer.Ended:
-			t.Fatal("a socket closed before the heartbeat after its person's access changed")
-		default:
-		}
+	if slices.ContainsFunc(peers, ended) {
+		t.Fatal("a socket closed before a heartbeat check read its person's changed access")
 	}
-	fake.Set(next)
+	release()
 	for _, closing := range []struct {
 		what string
 		peer *docstest.Peer
@@ -99,6 +128,48 @@ func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testi
 		t.Fatal("the owner's socket closed, though the owner reads the project")
 	default:
 	}
+}
+
+// heldLookups is the API's Identity on a rig whose only lookups, once its sockets have opened, are
+// their heartbeat checks (signInStillReadsRoom). A check looks its caller up before it reads the
+// project, and a socket runs its checks one at a time, so a socket whose lookup waits on the hold
+// has no read of the project under way, and makes none until the release.
+type heldLookups struct {
+	identity.Identity
+	waiting atomic.Int64
+
+	mu sync.Mutex
+	// held is closed by the release; nil while nothing holds the lookups.
+	held chan struct{}
+}
+
+func (l *heldLookups) Login(r *http.Request) (string, error) {
+	l.mu.Lock()
+	held := l.held
+	l.mu.Unlock()
+	if held != nil {
+		l.waiting.Add(1)
+		<-held
+	}
+	return l.Identity.Login(r)
+}
+
+// hold makes every lookup that starts from now on wait until the release it answers runs. The
+// test's cleanup runs it too, so no lookup outlives a test that failed first.
+func (l *heldLookups) hold(t *testing.T) (release func()) {
+	t.Helper()
+	held := make(chan struct{})
+	release = sync.OnceFunc(func() {
+		l.mu.Lock()
+		l.held = nil
+		l.mu.Unlock()
+		close(held)
+	})
+	testcleanup.Add(t, release)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.held = held
+	return release
 }
 
 // TestTheDocumentSocketOpensOnlyForAPersonWhoReadsTheProject: the document socket of the private
