@@ -19,11 +19,13 @@ import (
 
 // search_items (migration 20261201082431) holds one row for every item the five keyword arms
 // search (api/search.go, buildSearchKeywordLegs), and a search of the present reads it through its
-// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two writers keep it, and
-// only these two: the worker, which takes the queue 20261201082432's triggers fill inside each
-// person's write (TryDrainSearchItemsQueue), and the fill, which walks every item once
-// (FillSearchItems). Both write from the same per-kind read (searchItemSources), compute the
-// name in Go (SearchNameOfIssue, SearchNameOfDocument), and write through the same upsert.
+// bm25 and GIN indexes (api/search_bm25.go) once the fill has finished. Two kinds of writer keep
+// it, and only these: the queue's drain, which takes the queue 20261201082432's triggers fill
+// inside each person's write, as the worker's batch (TryDrainSearchItemsQueue) or as the drain a
+// search where no worker runs and a seeded database make (DrainSearchItemsQueue); and the fill,
+// which walks every item once (FillSearchItems). Both write from the same per-kind read
+// (searchItemSources), compute the name in Go (SearchNameOfIssue, SearchNameOfDocument), and write
+// through the same upsert.
 
 // SearchNameWords is the one normalization of the name field: the words of text in lower case,
 // with each `-`, `_` and `.` read as a space, each run of white space read as one space, and no
@@ -372,13 +374,14 @@ const searchItemsWorkerLease = "search-items-worker"
 
 // SearchItemsWorkerIdleTimeout is how long a worker batch's session may sit idle inside its
 // transaction, between two of its statements, before Postgres ends the session
-// (searchItemsWorkerIdleQuery). A process that freezes in the middle of a batch (stopped, starved,
-// or cut off without its socket closing) would otherwise keep the worker key and the search items
-// lock, and every process's worker would skip or wait until it came back. It is far above the
-// longest gap the client leaves between a batch's statements, the time it takes to name the items
-// a batch read and to build its write, which the two-worker measurement under load
-// (api's TestTwoSearchWorkersLockWaitsUnderLoad) read at under 2 ms. A batch that waits on a lock
-// is not idle, so a batch behind a fill batch is not ended.
+// (searchItemsWorkerIdleQuery). A process that freezes between two statements of a batch
+// (stopped, starved, or cut off without its socket closing) would otherwise keep the worker key
+// and the search items lock, and every process's worker would skip or wait until it came back. It
+// covers only those idle gaps: a backend that is sending a read to a frozen client, or waiting on
+// a lock, is not idle, so a batch behind a fill batch is not ended. It is far above the longest gap
+// the client leaves between a batch's statements, the time it takes to name the items a batch read
+// and to build its write, which the two-worker measurement under load
+// (api's TestTwoSearchWorkersLockWaitsUnderLoad) logs.
 const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
 // searchItemsWorkerIdleQuery sets the idle timeout ($1, in milliseconds) for the rest of the
@@ -442,10 +445,11 @@ func (s *Store) DrainSearchItemsQueue(ctx context.Context) (int, error) {
 }
 
 // TryDrainSearchItemsQueue is the worker's batch (api.RunSearchItemsWorker): DrainSearchItemsQueue
-// in a transaction that first tries for searchItemsWorkerLease. Where another process's worker
-// batch holds that lease, it ends the transaction there and answers 0, having waited on nothing;
-// where it takes the lease, it sets the transaction's idle timeout (SearchItemsWorkerIdleTimeout),
-// takes the shared lock, blocking, and makes the batch.
+// in a transaction that first sets its idle timeout (SearchItemsWorkerIdleTimeout) and then tries
+// for searchItemsWorkerLease. Where another process's worker batch holds that lease, it ends the
+// transaction there and answers 0, having waited on nothing; where it takes the lease, it takes
+// the shared lock, blocking, and makes the batch. The timeout comes before the try so that no
+// moment of the transaction holds the lease without it.
 //
 // Why. Every Dispatch process runs the worker, each ticking every second, and one batch drains
 // the queue's head for all of them. When each batch took the shared lock alone, a tick that came
@@ -464,12 +468,12 @@ func (s *Store) TryDrainSearchItemsQueue(ctx context.Context) (int, error) {
 		return 0, fmt.Errorf("begin a batch of the search items queue: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if took, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !took {
-		return 0, err
-	}
 	idle := strconv.FormatInt(s.searchItemsWorkerIdle().Milliseconds(), 10)
 	if _, err := tx.Exec(ctx, searchItemsWorkerIdleQuery, idle); err != nil {
 		return 0, fmt.Errorf("set the search items worker batch's idle timeout: %w", err)
+	}
+	if took, err := duty.TryTransactionLease(ctx, tx, searchItemsWorkerLease); err != nil || !took {
+		return 0, err
 	}
 	return drainSearchItemsBatch(ctx, tx)
 }

@@ -564,27 +564,59 @@ func TestASearchWorkerWaitsForTheFillAndWritesTheNewerRead(t *testing.T) {
 	}
 }
 
-// A batch whose process freezes between two of its statements, holding the worker key and the
-// search items lock and sending nothing, costs the queue no more than the batch's idle timeout
-// and a tick of another process. The first process's batch stops before its write of
-// search_items (a statement gate that waits for the test's end), so its session sits idle in its
-// transaction, under the idle timeout its store gives it, 1 s here (store.SearchItemsWorkerIdle;
-// production's is store.SearchItemsWorkerIdleTimeout). Postgres ends that session once it has sat
-// idle that long, which gives the key and the lock back and puts back the queue row the batch
-// took. The other process's worker, refused until then, writes the rows of all eleven items
-// within the timeout, a tick and a second for its batch, counted from the moment the batch froze.
+// A batch whose process freezes between two of its statements, sending nothing, costs the queue no
+// more than the batch's idle timeout and a tick of another process, wherever it freezes once it
+// holds the worker key: at the first statement after the try that took the key, or later, holding
+// the search items lock and a queue row too, before its write of search_items. The first
+// process's batch stops there (a statement gate that waits for the test's end), so its session
+// sits idle in its transaction, under the idle timeout its store gives it, 1 s here
+// (store.SearchItemsWorkerIdle; production's is store.SearchItemsWorkerIdleTimeout). Postgres ends
+// that session once it has sat idle that long, which gives back what the batch held and puts back
+// any queue row it took. The other process's worker, refused until then, writes the rows of all
+// eleven items within the timeout, a tick and a second for its batch, counted from the moment the
+// batch froze.
 //
-// Negative control: a worker batch that sets no idle timeout keeps its session and its locks
-// while it is frozen, and the rows do not come.
+// Negative controls: a worker batch that sets no idle timeout keeps its session and its locks while
+// it is frozen, and the rows do not come; nor do they where the batch sets the timeout only after
+// the statement that follows the try, which leaves the key held with no timeout between the two.
 func TestASearchWorkerBatchFrozenIdleInItsTransactionLosesItsSessionAtItsTimeout(t *testing.T) {
 	// Not parallel: the drain after the frozen batch is held to its bound by the wall clock, and a
 	// parallel test's load would be in it.
+	for _, point := range []struct {
+		name  string
+		match func() func(pgx.TraceQueryStartData) bool
+	}{
+		{"at the first statement after the worker key", func() func(pgx.TraceQueryStartData) bool {
+			tried := false
+			return func(data pgx.TraceQueryStartData) bool {
+				if tried {
+					return true
+				}
+				tried = strings.Contains(data.SQL, "pg_try_advisory_xact_lock")
+				return false
+			}
+		}},
+		{"before its write of search_items", func() func(pgx.TraceQueryStartData) bool {
+			return func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "insert into search_items ") }
+		}},
+	} {
+		t.Run(point.name, func(t *testing.T) {
+			// Not parallel, as the test it is part of.
+			frozenSearchWorkerBatchLosesItsSession(t, point.match())
+		})
+	}
+}
+
+// frozenSearchWorkerBatchLosesItsSession is TestASearchWorkerBatchFrozenIdleInItsTransactionLosesItsSessionAtItsTimeout
+// with the first process's batch frozen at the first statement freezeAt accepts.
+func frozenSearchWorkerBatchLosesItsSession(t *testing.T, freezeAt func(pgx.TraceQueryStartData) bool) {
+	t.Helper()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	drainSearchItems(t, ctx, database)
 	key := searchItemKey{"comment", uuid.NewString()}
-	searchItemsCommit(t, database, "queue the comment the frozen batch takes", []searchItemsStatement{insertSearchComment(key.id, "A comment a frozen batch took.")})
+	searchItemsCommit(t, database, "queue a comment before the batch freezes", []searchItemsStatement{insertSearchComment(key.id, "A comment queued before a batch froze.")})
 
 	const idle = time.Second
 	gate := storetest.NewStatementGate()
@@ -593,16 +625,14 @@ func TestASearchWorkerBatchFrozenIdleInItsTransactionLosesItsSessionAtItsTimeout
 	})
 	frozen.SearchItemsWorkerIdle = idle
 	froze, thaw := make(chan time.Time, 1), make(chan struct{})
-	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "insert into search_items ")
-	}, func(context.Context, *pgx.Conn) {
+	gate.Arm(freezeAt, func(context.Context, *pgx.Conn) {
 		froze <- time.Now()
 		<-thaw
 	})
 	startSearchItemsWorker(t, frozen, drainSearchItemsQueue)
 	// Registered after the worker's stop, so it runs before it: the stop waits for the frozen pass.
 	testcleanup.Add(t, sync.OnceFunc(func() { close(thaw) }))
-	frozeAt := testwait.Receive(t, "the first process's batch to freeze before its write of search_items", froze)
+	frozeAt := testwait.Receive(t, "the first process's batch to freeze", froze)
 
 	second := newSearchWorkerProcess(t, database, "search-worker-second")
 	second.start(t, RunSearchItemsWorker)
