@@ -71,7 +71,7 @@ func TestLeaseWriteSurvivesPassCancellation(t *testing.T) {
 			if got := read(); !got.retryAt.Equal(want.retryAt) || got.failures != want.failures || got.pending != want.pending || got.completed != want.completed {
 				t.Fatalf("after lease write: got %+v, want %+v", got, want)
 			}
-			due := e.finishPass(lease, repo, fingerprint, false, time.Time{}, want.failures)
+			due := e.finishPass(lease, repo, fingerprint, false, time.Time{}, want.failures, nil)
 			if got := read(); got.retryAt.IsZero() || !got.retryAt.Equal(due.Truncate(time.Microsecond)) || got.failures != want.failures+1 {
 				t.Fatalf("after finishPass: retry_at=%v, failures=%d; want retry at %v with %d failures", got.retryAt, got.failures, due, want.failures+1)
 			}

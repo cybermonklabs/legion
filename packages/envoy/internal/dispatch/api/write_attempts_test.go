@@ -434,7 +434,7 @@ func checkRetryBudget(t *testing.T) {
 		runs := 0
 		h := testAttempt(&s, func(w http.ResponseWriter, r *http.Request) {
 			runs++
-			time.Sleep(7 * time.Second)
+			synctest.Sleep(7 * time.Second)
 			store.AttemptFrom(r.Context()).AddWait(func(ctx context.Context) error {
 				<-ctx.Done()
 				if !errors.Is(ctx.Err(), context.DeadlineExceeded) {

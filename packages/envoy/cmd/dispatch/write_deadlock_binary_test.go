@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 const daemonStatusRoute = "PATCH /api/v1/issues/{key}"
@@ -50,8 +49,9 @@ func TestADaemonStatusPatchThatPostgresStopsForADeadlockRunsAgain(t *testing.T) 
 	// The request must be the first backend to check the completed cycle: PostgreSQL aborts
 	// the detector, not necessarily the oldest waiter. Where allowed, give our transaction a
 	// longer deadlock timeout. With the same timeout, its check is due later because its wait
-	// starts at least 200 ms later. In either case, leave time to send the second lock request
-	// before the server's first check, even if the test's poll or sleep woke late.
+	// starts once the request's has lasted 200 ms (pg_locks.waitstart). In either case, leave
+	// time to send the second lock request before the server's first check, even if the test's
+	// poll woke late.
 	if canSetTimeout {
 		if _, err := holder.Exec(ctx, `select set_config('deadlock_timeout', $1, true)`, (serverTimeout + 10*time.Second).String()); err != nil {
 			t.Fatalf("extend the row holder's deadlock timeout: %v", err)
@@ -76,23 +76,26 @@ func TestADaemonStatusPatchThatPostgresStopsForADeadlockRunsAgain(t *testing.T) 
 		answered <- patchResult{answer, err}
 	}()
 
+	// waitMillis is how long the backend has waited for the row lock (pg_locks.waitstart), and
+	// ageMillis how long its statement has run (query_start), which bounds that wait from above.
 	type rowWait struct {
-		pid       int32
-		ageMillis int64
-		observed  time.Time
+		pid        int32
+		waitMillis int64
+		ageMillis  int64
+		observed   time.Time
 	}
-	waiting := testwait.UntilPolling(t, 5*time.Millisecond, "the PATCH backend to wait for the test transaction's issue row", func() (rowWait, bool) {
+	waiting := testwait.UntilPolling(t, 5*time.Millisecond, "the PATCH backend to have waited 200 ms for the test transaction's issue row", func() (rowWait, bool) {
 		seen := rowWait{observed: time.Now()}
-		err := database.Pool.QueryRow(ctx, `select pid, (extract(epoch from clock_timestamp() - query_start) * 1000)::bigint
-			from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.WaitingOn("transactionid")+`
-			  and $1::integer = any(pg_blocking_pids(pid))`, holderPID).Scan(&seen.pid, &seen.ageMillis)
+		err := database.Pool.QueryRow(ctx, `select a.pid, (extract(epoch from clock_timestamp() - l.waitstart) * 1000)::bigint,
+				(extract(epoch from clock_timestamp() - a.query_start) * 1000)::bigint
+			from pg_stat_activity a
+			join pg_locks l on l.pid = a.pid and not l.granted and l.locktype = 'transactionid' and l.waitstart is not null
+			where a.datname = current_database() and $1::integer = any(pg_blocking_pids(a.pid))`, holderPID).Scan(&seen.pid, &seen.waitMillis, &seen.ageMillis)
 		if err != nil && err != pgx.ErrNoRows {
 			t.Fatalf("read the PATCH's lock wait: %v", err)
 		}
-		return seen, err == nil
+		return seen, err == nil && seen.waitMillis >= 200
 	})
-	time.Sleep(200 * time.Millisecond)
 	if age := time.Duration(waiting.ageMillis)*time.Millisecond + time.Since(waiting.observed); age >= serverTimeout-100*time.Millisecond {
 		t.Fatalf("the PATCH backend %d has waited up to %s, too near its first deadlock check at %s to complete the cycle", waiting.pid, age, serverTimeout)
 	}
