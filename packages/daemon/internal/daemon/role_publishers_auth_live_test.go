@@ -33,8 +33,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -480,7 +480,7 @@ func rpDaemonAuthCase(t *testing.T, control string, flow roleFlow, scenario rpCa
 			t.Fatalf("the row the 429 refused is finished, want it queued until its Retry-After; logs %s", logs.String())
 		}
 		// An independent response-time clock determines both sides of the exact send floor.
-		floor := clock.response.Add(max(time.Duration(seconds)*time.Second, record.RetryBackoff(0)))
+		floor := clock.response.Add(max(time.Duration(seconds)*time.Second, fault.Backoff(0)))
 		rig.runner.now = func() time.Time { return floor.Add(-time.Nanosecond) }
 		if err := rig.runner.RunOnce(t.Context()); err != nil {
 			t.Fatal(err)
