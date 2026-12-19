@@ -2077,27 +2077,12 @@ func payloadStrings(payload any, key string) []string {
 
 // askAnswerText is the answer an ask.answered event's payload carries, as its one line
 // (model.AskAnswer.Line): the labels it selected, then its text. The payload's answer is read
-// for those two fields alone, each as the type it holds, so a label that is no string and a text
-// that is none read as absent, as a payload written before a field existed reads.
+// for those two fields alone, by the readers every payload field goes through (payloadStrings,
+// payloadString), so a label that is no string and a text that is none read as absent, as a
+// payload written before a field existed reads; Line reads an empty text as none.
 func askAnswerText(payload any) string {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return ""
-	}
-	written, ok := values["answer"].(map[string]any)
-	if !ok {
-		return ""
-	}
-	var answer model.AskAnswer
-	if options, ok := written["selected"].([]any); ok {
-		for _, option := range options {
-			if label, ok := option.(string); ok {
-				answer.Selected = append(answer.Selected, label)
-			}
-		}
-	}
-	if text, ok := written["text"].(string); ok {
-		answer.Text = &text
-	}
-	return answer.Line()
+	values, _ := payload.(map[string]any)
+	answer := values["answer"]
+	written := payloadString(answer, "text")
+	return model.AskAnswer{Selected: payloadStrings(answer, "selected"), Text: &written}.Line()
 }

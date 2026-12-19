@@ -2,11 +2,11 @@ package outbox
 
 import (
 	"encoding/json"
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/answercases"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -20,27 +20,8 @@ import (
 // stored an empty list does.
 func TestAnAnsweredAsksSummaryReadsTheSharedAnswerCases(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../model/testdata/cases/ask-answer-lines.json")
-	if err != nil {
-		t.Fatalf("read the answer cases: %v", err)
-	}
-	var cases []struct {
-		Name     string          `json:"name"`
-		Selected json.RawMessage `json:"selected"`
-		Text     json.RawMessage `json:"text"`
-		Line     string          `json:"line"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d answer cases: %v", len(cases), err)
-	}
-	for _, c := range cases {
-		answer := model.AskAnswer{User: "bob"}
-		if err := json.Unmarshal(c.Selected, &answer.Selected); err != nil {
-			t.Fatalf("%s: the selected %s is no list of labels: %v", c.Name, c.Selected, err)
-		}
-		if err := json.Unmarshal(c.Text, &answer.Text); err != nil {
-			t.Fatalf("%s: the text %s is no string: %v", c.Name, c.Text, err)
-		}
+	for _, c := range answercases.Read(t, "../model/testdata/cases/ask-answer-lines.json") {
+		answer := model.AskAnswer{User: "bob", Selected: c.Labels, Text: c.Written}
 		ask := model.Ask{
 			ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"),
 			Question: "Which transport?", State: "answered", Answer: &answer,

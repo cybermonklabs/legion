@@ -52,7 +52,10 @@ go_test(
         "//packages/contracts:src/dispatch-api-issues.ts",  # keep
     ],
     embed = [":model"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model/answercases",
+    ],
 )
 
 # The shared answer cases (ask_answer_test.go), which each reader of an answer's line reads too: refs'

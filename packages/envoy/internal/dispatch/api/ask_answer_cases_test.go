@@ -2,12 +2,11 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
-	"os"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/answercases"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -26,19 +25,7 @@ import (
 // before answers stored an empty list holds it.
 func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 	t.Parallel()
-	raw, err := os.ReadFile("../model/testdata/cases/ask-answer-lines.json")
-	if err != nil {
-		t.Fatalf("read the answer cases: %v", err)
-	}
-	var cases []struct {
-		Name     string          `json:"name"`
-		Selected json.RawMessage `json:"selected"`
-		Text     json.RawMessage `json:"text"`
-		Line     string          `json:"line"`
-	}
-	if err := json.Unmarshal(raw, &cases); err != nil || len(cases) == 0 {
-		t.Fatalf("read %d answer cases: %v", len(cases), err)
-	}
+	cases := answercases.Read(t, "../model/testdata/cases/ask-answer-lines.json")
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Answer lines", "A spec")
 	requireLine := func(name, askID, how, want string) {
@@ -49,14 +36,7 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 		}
 	}
 	for _, c := range cases {
-		var selected []string
-		if err := json.Unmarshal(c.Selected, &selected); err != nil {
-			t.Fatalf("%s: the selected %s is no list of labels: %v", c.Name, c.Selected, err)
-		}
-		var written *string
-		if err := json.Unmarshal(c.Text, &written); err != nil {
-			t.Fatalf("%s: the text %s is no string: %v", c.Name, c.Text, err)
-		}
+		selected, written := c.Labels, c.Written
 		options := make([]map[string]string, len(selected))
 		for index, label := range selected {
 			options[index] = map[string]string{"label": label}
