@@ -397,5 +397,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }
