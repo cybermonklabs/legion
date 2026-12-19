@@ -125,7 +125,7 @@ log=$work/go-test.log
     SERVED_ADDRESSES_E2E_BASE_BIN="$base_bin" \
     SERVED_ADDRESSES_E2E_ISSUER_BIN="$issuer_bin" \
     TMPDIR="$work/tmp" \
-    go -C "$root/packages/envoy" test -tags e2e -count=1 -v -run '^TestOpenAPIDocumentLive$' ./cmd/dispatch 2>&1 | tee "$log"
+    go -C "$root/packages/envoy" test -tags e2e,testhooks -count=1 -v -run '^TestOpenAPIDocumentLive$' ./cmd/dispatch 2>&1 | tee "$log"
 ) || fail "go test or its log writer exited $?"
 missing=$(go_tests_passed "$log" TestOpenAPIDocumentLive) || fail "$missing printed no --- PASS line"
 run_end

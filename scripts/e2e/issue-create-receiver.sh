@@ -100,7 +100,7 @@ if [ -z "$broker_bin" ]; then
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
 # Compile the driver once. Controls replace only the real Dispatch binary it boots.
-go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
   local label=$1 binary=$2

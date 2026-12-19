@@ -333,11 +333,13 @@ Those runs compiled the hooked copy and what imports it each time (22 build acti
 
 What the fill builds. The race test binaries of the packages the envoy module's forced-order
 targets name to forced-order.sh (internal/bus, consumernames, cmd/listener,
-internal/dispatch/legion and internal/topology) and of internal/session, with `go test -count=1
--race -run '^$'`, then the sizing program. hooktest and hooktest/skiponly hold odatrace test files
-alone, so outside forced-order.sh they have no test binary, and what their tests import the other
-packages' builds compile. Until this list the fill built the race test binaries of a broader one
-(the Dispatch API, docs, store and delivery packages among them) that no reader builds.
+internal/dispatch/legion and internal/topology), with `go test -count=1 -race -tags testhooks
+-run '^$'`, then the sizing program. testhooks is the tag every go test of the module passes, and
+forced-order.sh builds those packages under `-tags odatrace,testhooks`. hooktest and
+hooktest/skiponly hold odatrace test files alone, so outside forced-order.sh they have no test
+binary, and what their tests import the other packages' builds compile. Until this list the fill
+built the race test binaries of a broader one (the Dispatch API, docs, store and delivery packages
+among them) that no reader builds.
 
 Why `go test` and not `go build`. A fill of only the 899 packages hooktest's and cmd/listener's
 forced-order builds share with the checkout, `go build -race -tags odatrace -o /dev/null`, was run
