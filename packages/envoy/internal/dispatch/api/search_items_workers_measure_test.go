@@ -25,7 +25,7 @@ import (
 )
 
 // searchWorkersMeasureEnv names the variable that runs TestTwoSearchWorkersLockWaitsUnderLoad, a
-// measurement of a minute of wall clock that CI leaves unset.
+// measurement of a minute of wall clock enabled by its dedicated CI target or for a local run.
 const searchWorkersMeasureEnv = "DISPATCH_SEARCH_WORKERS_MEASURE"
 
 // searchWorkersMeasureFor is how long the measurement's load runs.

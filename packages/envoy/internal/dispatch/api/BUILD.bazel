@@ -973,6 +973,8 @@ DISPATCH_CLI = [
 # group holds it leaves it out of its -test.run.
 ACCESS_PLAN = ["TestTheProjectAccessTestsKeepEachStatementsPlan"]
 
+SEARCH_WORKERS_MEASUREMENT = ["TestTwoSearchWorkersLockWaitsUnderLoad"]
+
 # The tests that count their statements in the counted test binary (countedWalkBinary,
 # spec_form_terms_counted_test.go), which the declared go builds in the tree of the files its part
 # declares (source_tree): they run in api_norace_counted_test, in the sandbox. test_groups.bzl
@@ -2075,11 +2077,11 @@ go_test(
         "xid_fixture_test.go",
         "xid_window_test.go",
     ],
-    # The race legs' third group, and every test no group names (test_groups.bzl) but the tests
-    # that need no database, the bun tests and the access-plan check, each run by a part below.
+    # The race legs' third group, and every test no group names (test_groups.bzl), apart from the
+    # no-database, bun, access-plan and search-worker measurement tests each run by a part below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN),
+        anchored(GROUPS[0] + GROUPS[1] + NO_DATABASE + DISPATCH_CLI + ACCESS_PLAN + SEARCH_WORKERS_MEASUREMENT),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -2407,6 +2409,26 @@ go_test_part(
         "slow",
     ],
     tools = ["postgresql"],
+)
+
+# The lock-wait measurement runs alone so other tests do not contaminate its timings.
+# keep
+go_test_part(
+    name = "api_search_workers_measure_test",
+    timeout = "long",  # 72.7 s on the arm64 build Job: its measurement runs for one minute.
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(SEARCH_WORKERS_MEASUREMENT),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    env = {
+        "CIPHER_REFGEN": "$(rlocationpath //packages/envoy/cmd/cipher-refgen)",
+        "DISPATCH_SEARCH_WORKERS_MEASURE": "1",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    },
+    race = "on",
+    tags = ["exclusive"],
 )
 
 # The access-plan check (ACCESS_PLAN) alone, on a Postgres of its own (api_test's postgres service,
