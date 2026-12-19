@@ -41,7 +41,8 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 
 ## Optional servers for a target
 
-`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations; `go_test` and `deadline_test` also take `job_services`, the services whose servers the job runs and the target reads besides.
+`go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["postgres_commit_ts"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations; `go_test` and `deadline_test` also take `job_services`, the services whose servers the job runs and the target reads besides.
+`postgres_commit_ts` is the postgres service's server with `track_commit_timestamp=on` (`//bazel/postgres:server_commit_ts`), which gives its URL as `LEGION_TEST_PG_DSN`; the load tool's Postgres tests (`//packages/envoy/loadtest:loadtest_postgres_test`) run on it.
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
@@ -52,7 +53,7 @@ Tools and checks compose with services; `services` defaults to empty.
 A `go_test_part` inherits its base's services unless it selects its own.
 For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
 `bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
-Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), `bun_test` refuses `postgres` and `postgres_pg_stat`, and `//bazel/bun:service_test` holds that.
+Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), `bun_test` refuses `postgres`, `postgres_pg_stat` and `postgres_commit_ts`, and `//bazel/bun:service_test` holds that.
 A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide (`//bazel/bun:runner_test`).
 
 The wrapper drops the target's `no-sandbox`, `requires-network` and `local` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.

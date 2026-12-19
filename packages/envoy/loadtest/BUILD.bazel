@@ -6,6 +6,20 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 # keep
 ALONE = ["TestSamplerHeapReadDelaysNoSample"]
 
+# The tests that need a Postgres (loopTestPG), which loadtest_postgres_test runs on a server with
+# track_commit_timestamp on and loadtest_test skips.
+# keep
+POSTGRES = [
+    "TestLoopSeedCheckLive",
+    "TestLoopSeedExportCountsWhatItCouldNotFill",
+    "TestLoopSeedExportFromAWrittenSeed",
+    "TestLoopSeedReadsPublicUnderAShadowingUserSchema",
+    "TestLoopSeedWriteLiveResume",
+    "TestLoopSeedWriteLiveResumesAPartWrittenProposal",
+    "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
+    "TestTheDurableProbeReadsTheRowsCommitFromPostgres",
+]
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -228,15 +242,15 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE),
+        anchored(ALONE + POSTGRES),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
     ],
     embed = [":loadtest_lib"],
-    # Its optional database rows stay off (LEGION_TEST_PG_DSN empty): the target starts no server.
-    # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
-    # ENVOY_TEST_BINARIES).
+    # Its database rows stay off (LEGION_TEST_PG_DSN empty) and are skipped: loadtest_postgres_test
+    # runs them on a server of its own. oidcmint_test.go runs the listener Bazel built, not a host go
+    # build of it (cmdtest's ENVOY_TEST_BINARIES).
     env = {
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "envoy-listener",
@@ -294,6 +308,21 @@ go_test_part(
     ],
     deadline = 600,
     tags = ["exclusive"],
+)
+
+# The load tool's Postgres tests, on a server of their own with track_commit_timestamp on (the
+# postgres_commit_ts service, which gives LEGION_TEST_PG_DSN). LOADTEST_PG_TESTS=required makes a
+# test that cannot run fail rather than skip: no server, or one without commit timestamps.
+# keep
+go_test_part(
+    name = "loadtest_postgres_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(POSTGRES),
+    ],
+    env = {"LOADTEST_PG_TESTS": "required"},
+    services = ["postgres_commit_ts"],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
