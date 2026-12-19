@@ -523,8 +523,7 @@ func TestASweepStoppedByAMovedCatalogIsTriedAgainOverTheNewDefinition(t *testing
 	// loop stands must let it go to see its context end.
 	t.Cleanup(moved.release)
 	testwait.Receive(t, "the sweep to stand at its second issue's transaction", moved.standing)
-	applyBacklinkTestMigration(t, database, newestMigration(t, database)+1,
-		`alter table public.document_blocks alter column type type character varying(200)`)
+	applyBacklinkTestMigration(t, database, newestMigration(t, database)+1, countedColumnTypeMigration)
 	moved.release()
 	retryAt := backlinkSweepStart.Add(backlinkSweepRetry)
 	fake.AwaitArmedAt(t, "the sweep loop to wait to try again after the catalog moved under it", retryAt)

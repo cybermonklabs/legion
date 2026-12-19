@@ -504,9 +504,18 @@ func (r *backlinkFormRig) changedBlockRefListed(t *testing.T, marker string) str
 	return changed
 }
 
-// The migrations of the catalog checks: one that replaces a counted function's body, which the
-// definition's fingerprint reads, and two that change nothing the count reads.
+// The migrations of the catalog checks: one that replaces a counted function's body
+// (changedBlockRefListed) and one that changes the type of a column the count reads, both of
+// which the definition's fingerprint reads, and two that change nothing the count reads.
 const (
+	// countedColumnTypeMigration retypes graph_nodes.attributes to a domain over jsonb, so every
+	// read and write of it works as before. Postgres refuses to change the type of a column that a
+	// trigger's WHEN clause or column list or a view names (SQLSTATE 0A000); of the columns the
+	// count reads, attributes is the one none names that no foreign key ties to another column's
+	// type.
+	countedColumnTypeMigration = `
+		create domain public.graph_node_attributes as jsonb;
+		alter table public.graph_nodes alter column attributes type public.graph_node_attributes`
 	unrelatedTableMigration = `create table public.backlink_unrelated (id int primary key)`
 	unreadColumnMigration   = `alter table public.issues add column backlink_unread text`
 )
@@ -592,7 +601,7 @@ func TestReadForm(t *testing.T) {
 		rig.requireForm(t, late, "stored_or_live", "alice", count(rig.q(t, late)), countTrace{stored: true, live: 2})
 		rig.requireForm(t, lateBare, "stored_or_live", "alice", count(rig.q(t, lateBare)), countTrace{stored: true, live: 2})
 		_, sent := rig.read(t, withCountForm("/api/v1/issues/"+lateBare, "stored_or_live"), "alice")
-		liveBatch := []string{"set local plan_cache_mode = force_custom_plan", "set local work_mem = '8MB'", backlinkCountText(t, "issue", nil)}
+		liveBatch := []string{localSettingSQL, localSettingSQL, backlinkCountText(t, "issue", nil)}
 		if batches := sent.batches(); len(batches) != 2 || !slices.Equal(batches[1], liveBatch) {
 			t.Errorf("today's page's read of %s, which holds no artifact and no open ask and has no stored count, sent %d batches, want two, the second the live count with its plan settings:\n%s",
 				lateBare, len(batches), statementLines(sent))

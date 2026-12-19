@@ -90,6 +90,15 @@ func installedDefinitionMD5(t *testing.T, q store.Queryer, signature string) str
 	return sum
 }
 
+// countedColumnTypeMigration changes the type of graph_nodes.attributes, a column the statement
+// reads, to a domain over jsonb, so every read and write of it works as before. Postgres refuses
+// to change the type of a column that a trigger's WHEN clause or column list or a view names
+// (SQLSTATE 0A000); of the columns the statement reads, attributes is the one none names that no
+// foreign key ties to another column's type.
+const countedColumnTypeMigration = `
+	create domain public.graph_node_attributes as jsonb;
+	alter table public.graph_nodes alter column attributes type public.graph_node_attributes`
+
 // For each input the check reads the definition before and after a change
 // of that input alone, the catalog's changes in a transaction of their own that rolls back, and
 // requires the two identities to differ. The build's part: the statement, the node kinds, a
@@ -149,8 +158,7 @@ func TestDefinitionChanges(t *testing.T) {
 		{"relation", buildOnly(func(t *testing.T, changed *backlinkBuild) {
 			changed.relations = append(changed.relations, "projects:key")
 		})},
-		{"column", catalogOnly("change the type of document_blocks.type, which the statement reads",
-			`alter table public.document_blocks alter column type type character varying(200)`)},
+		{"column", catalogOnly("change the type of graph_nodes.attributes, which the statement reads", countedColumnTypeMigration)},
 		{"function-body", func(t *testing.T, tx pgx.Tx) (BacklinkDefinition, BacklinkDefinition) {
 			return catalogOnly("replace block_ref_listed's body", changedFunctionDefinition(t, tx, blockRefListedFunction, "the check's change"))(t, tx)
 		}},
@@ -748,8 +756,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 	t.Run("counted-column-type", func(t *testing.T) {
 		t.Parallel()
 		database, seed, process, definition, worker := running(t)
-		applyBacklinkTestMigration(t, database, newestMigration(t, database)+1,
-			`alter table public.document_blocks alter column type type character varying(200)`)
+		applyBacklinkTestMigration(t, database, newestMigration(t, database)+1, countedColumnTypeMigration)
 		requireStoredRead(t, database, "ACME-2", definition.ID, false, "once the migration committed,")
 		citeFromTheComment(t, database, seed, "ACME-2")
 		if _, err := worker.Pass(ctx); !errors.Is(err, ErrBacklinkCatalogMoved) {

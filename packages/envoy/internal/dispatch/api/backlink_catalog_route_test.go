@@ -113,7 +113,7 @@ func TestAProcessAcrossACatalogChange(t *testing.T) {
 			require("after the second migration")
 		}},
 		{name: "counted-column-type", migrate: func(t *testing.T, rig *backlinkFormRig, require func(string)) {
-			rig.applyRigMigration(t, rig.newestRigMigration(t)+1, `alter table public.document_blocks alter column type type character varying(200)`)
+			rig.applyRigMigration(t, rig.newestRigMigration(t)+1, countedColumnTypeMigration)
 			require("once the migration committed")
 		}},
 		{name: "unread-column-type-kept", kept: true, migrate: func(t *testing.T, rig *backlinkFormRig, require func(string)) {
