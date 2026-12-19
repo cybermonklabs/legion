@@ -532,6 +532,34 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "the merge window evaluator's check-run posts by installation, repo and head (mergewindow/evaluator_state.go)",
 	},
+	"merge_window_events": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's journal of each repo's pull request events and its verdicts of them (mergewindow/decisions.go); a replica holds no pull request of its own",
+	},
+	"merge_window_decisions": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's standing decision by repo and number (mergewindow/decisions.go); a replica holds no pull request of its own",
+	},
+	"merge_window_decision_inputs": {
+		Table: copyRuleGlobal,
+		Why:   "the input of the merge window's last decision of each repo, read by its evaluator (mergewindow/evaluator_state.go)",
+	},
+	"merge_window_dispatch_changes": {
+		Table: copyRuleOmit,
+		Why:   "a queue of Dispatch changes that merge_window_journal_dispatch_changes empties into merge_window_events; the copy's writes, with the triggers on, queue the copy's own",
+	},
+	"merge_window_code_owners": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's read of each repo's code owners file at its base, a file of the repository and no project's text",
+	},
+	"pull_request_window_files": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's read of each pull request's changed files by repo and number, which goes with pull_request_window_facts; a replica holds no pull request of its own",
+	},
+	"merge_window_stack_lending": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's stack lending by repo and pull request pair, kept once with the clone's issues; a replica holds no pull request of its own",
+	},
 	"pull_request_link_reads": {
 		Table: copyRuleGlobal,
 		Why:   "the pull request link reads due by repo and number, read by delivery's window facts and reconcile and the merge window's snapshot (delivery/window_facts.go, mergewindow/snapshot.go)",
@@ -975,6 +1003,21 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"artifact_id"},
 		MetaTextCols: []string{"step"},
 		PKCols:       []string{"issue", "step"},
+	},
+	"design_gate_publications": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue",
+		KeyCols:      []string{"issue"},
+		MetaTextCols: []string{"published_by"},
+		PKCols:       []string{"issue"},
+	},
+	// Each replica's issues hold their own design-gate changes, which GET
+	// /api/v2/design-gate-changes reads by day.
+	"design_gate_changes": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue",
+		KeyCols:     []string{"issue"},
+		PKCols:      []string{"id"},
 	},
 	"artifacts": {
 		Table:         copyRuleReplicate,
@@ -1989,6 +2032,14 @@ var copyRules = map[string]copyTableRule{
 	"merge_bot_stagings": {
 		Table: copyRuleGlobal,
 		Why:   "the merge bot's stagings of each repo's pull requests; a replica holds no pull request of its own",
+	},
+	"merge_bot_merges": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's merges of each staging, by repo, which goes with merge_bot_stagings; a replica holds no pull request of its own",
+	},
+	"merge_bot_person_order_journal": {
+		Table: copyRuleGlobal,
+		Why:   "the merge bot's journal of each person's merge-order answer by ask and answer event (mergebotstore/person_orders.go), kept once with the clone's asks; its reasons are the bot's own words",
 	},
 	"merge_bot_tells": {
 		Table: copyRuleGlobal,
