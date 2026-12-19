@@ -3794,8 +3794,13 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
 	class, _ := record.ControllerNoticeClass(payload.Kind)
 	if class == record.ClassAlert {
+		// The key names the row's created_at as well as its id, for the reason
+		// record.OutboxPublishKey gives: the alert sink posts one line for each key and UTC day,
+		// and a store made afresh, restored or cloned counts its row ids on from a number the old
+		// store already used.
+		key := "outbox/" + strconv.FormatInt(row.ID, 10) + "/" + strconv.FormatInt(row.CreatedAt.UnixMicro(), 10)
 		alert := alertline.Alert{Project: r.dispatchProject, Kind: string(payload.Kind), Issue: row.Issue,
-			Role: string(payload.Role), Key: "outbox/" + strconv.FormatInt(row.ID, 10), Text: alertText(record.Notice(payload))}
+			Role: string(payload.Role), Key: key, Text: alertText(record.Notice(payload))}
 		if err := r.alerts.Deliver(ctx, alert); err != nil {
 			return fmt.Errorf("deliver the %s alert for %s: %w", payload.Kind, row.Issue, err)
 		}

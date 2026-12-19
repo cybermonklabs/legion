@@ -142,14 +142,19 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			runner.alerts = alertRouteTo(t, &logged, topic)
 			enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-208", notice, time.Now()))
 			id := noticeRowID(t, runner.pool)
+			key := fmt.Sprintf("outbox/%d/%d", id, rowCreatedAt(t, runner.pool, id).UnixMicro())
 			if err := runner.RunOnce(context.Background()); err != nil {
 				t.Fatalf("run the outbox: %v", err)
 			}
 			if got := listener.attemptedTopics(); len(got) != 0 {
 				t.Fatalf("published to %v, want an alert to reach no controller", got)
 			}
-			if _, messages := topic.state(); len(messages) != 1 || messages[0]["summary"] == "" {
+			_, messages := topic.state()
+			if len(messages) != 1 || messages[0]["summary"] == "" {
 				t.Fatalf("the alert topic took %v, want the alert once", messages)
+			}
+			if got := messages[0]["key"]; got != "legion/LEGION/"+key {
+				t.Errorf("the alert topic's message has the key %v, want legion/LEGION/%s: the row's id and created_at", got, key)
 			}
 			if kept, found, err := store.PublishedControllerNotice(context.Background(), runner.pool, "LEGION", id, "", time.Now()); err != nil || found {
 				t.Fatalf("the read-back of row %d = %s, %t, %v; want no notice recorded for the controller", id, kept.Payload, found, err)
@@ -158,7 +163,7 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 			if len(lines) != 1 {
 				t.Fatalf("logged the alert lines %v, want one", lines)
 			}
-			want := map[string]any{"level": "WARN", "project": "LEGION", "kind": string(notice.Kind), "issue": "LEGION-208"}
+			want := map[string]any{"level": "WARN", "project": "LEGION", "kind": string(notice.Kind), "issue": "LEGION-208", "key": key}
 			for key, value := range want {
 				if lines[0][key] != value {
 					t.Errorf("the alert line's %s is %v, want %v", key, lines[0][key], value)

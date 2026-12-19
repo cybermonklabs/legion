@@ -18,11 +18,11 @@ import (
 )
 
 // parkedDecisionSource is the processed-event source of the parked-decision notices the outbox
-// writes. Its event id is the dedupe key the undelivered notice went under (record.Notice.
-// Published: a re-held copy's is its original row's), so one decision writes one notice however
-// many rows and reports carry it, and however often a row whose finish did not commit runs again.
-// Nothing downstream can: each relay is a controller row of its own, published under its own
-// row's key, so neither the listener's delivery caches nor a host's dedupe
+// writes. Its event id is the key of the row the undelivered notice names (record.OutboxKey, as
+// record.Notice.Published gives it: a re-held copy's is its original row's), so one decision writes
+// one notice however many rows and reports carry it, and however often a row whose finish did not
+// commit runs again. Nothing downstream can: each relay is a controller row of its own, published
+// under its own row's key, so neither the listener's delivery caches nor a host's dedupe
 // (dedupeKeyNamesItsEvent, packages/contracts/src/envelope.ts) can tell that two rows relay one
 // decision.
 const parkedDecisionSource = "parked-decision"
