@@ -849,6 +849,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
+		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},
 		// The edge listener's own machine's prefix shares the root's characters but not its token,
 		// so a render with JetStream in an account of its own exports it once per edge machine
 		// until the edge listener moves under the root.
@@ -1237,6 +1238,7 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Session(ses_a)":      session,
 		"Daemon()":            natsgrant.Daemon(),
 		"Measure()":           natsgrant.Measure(),
+		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
 		"JSRead()":            natsgrant.JSRead(),
 		"ProofFrontier(EX)":   frontier,
 		"StepDown()":          natsgrant.StepDown(),
