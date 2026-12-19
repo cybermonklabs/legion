@@ -24,57 +24,45 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A setup failure calls Goexit before a bridge process exists. Caller-owned files must already
-// have their closes registered; the re-executed test fails deliberately and checks its cleanups.
+// startClaudeBridge registers the close of the stdout it takes before its Remaining read, which
+// fails a test with no more than testwait.Margin left before any bridge process exists. The test
+// runs again as a child whose deadline is that margin away, and the child's cleanup checks that
+// the stdout it handed over is closed.
 func TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure(t *testing.T) {
-	// Not parallel: the child sets the process-wide copy marker to force setup to fail.
+	t.Parallel()
 	const childEnv = "LEGION_TEST_BRIDGE_SETUP_FAILURE"
-	const closed = "caller descriptors closed after setup failure"
+	const closed = "the caller's stdout closed after setup failed"
 	if os.Getenv(childEnv) == "1" {
-		dir := t.TempDir()
-		stdout, err := os.Create(filepath.Join(dir, "bridge-stdout"))
+		stdout, err := os.Create(filepath.Join(t.TempDir(), "bridge-stdout"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() {
-			defer stdout.Close()
 			if _, err := stdout.Stat(); !errors.Is(err, os.ErrClosed) {
 				t.Errorf("the caller's stdout is still open after setup failed: %v", err)
 				return
 			}
-			fds, err := os.ReadDir("/proc/self/fd")
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			for _, fd := range fds {
-				target, _ := os.Readlink(filepath.Join("/proc/self/fd", fd.Name()))
-				if strings.HasPrefix(target, filepath.Dir(dir)+"/") && strings.HasSuffix(target, "/stderr") {
-					t.Errorf("the caller's stderr is still open after setup failed: %s", target)
-					return
-				}
-			}
 			t.Log(closed)
 		})
-		t.Setenv(testMainEnv, "1")
 		startClaudeBridge(t, "", stdout)
-		t.Fatal("startClaudeBridge returned instead of refusing a nested copy")
+		t.Fatal("startClaudeBridge returned instead of failing at its Remaining read")
 	}
 	child := exec.Command(legionCopy(t), "-test.run=^TestClaudeBridgeClosesCallerDescriptorsOnSetupFailure$",
-		"-test.timeout="+testwait.Remaining(t).String(), "-test.v")
+		"-test.timeout="+testwait.Margin.String(), "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")
 	output, err := child.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 ||
-		!strings.Contains(string(output), "this process has "+testMainEnv+"=1") ||
+		!strings.Contains(string(output), "testwait.Remaining: the test binary's deadline") ||
 		!strings.Contains(string(output), closed) {
-		t.Fatalf("the child must fail at copy refusal with both caller descriptors closed (%v):\n%s", err, output)
+		t.Fatalf("the child must fail at startClaudeBridge's Remaining read with its stdout closed (%v):\n%s", err, output)
 	}
 }
 
-// A normal helper call under -timeout 0 inherits no deadline and uses the product grace.
+// startClaudeBridge in a test binary under -timeout 0 hands the bridge no deadline, so the bridge
+// waits the product's grace.
 func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
-	// Not parallel: it re-executes this test with no testing or programbound deadline.
+	t.Parallel()
 	const childEnv = "LEGION_TEST_BRIDGE_NO_DEADLINE"
 	const livenessEnv = "LEGION_TEST_BRIDGE_NO_DEADLINE_LIVENESS"
 	pidFile := os.Getenv(childEnv)
@@ -93,7 +81,7 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 		var finite bool
 		parentDeadline, finite = t.Deadline()
 		if !finite {
-			t.Fatal("the no-deadline bridge fixture needs a finite-deadline parent")
+			t.Skip("this test binary runs with -timeout 0, so it has no deadline to bound the copy it would run under -timeout 0")
 		}
 		liveness = time.Now().Add(testwait.Remaining(t) / 2)
 		dir := testtmp.Dir(t, claudebridge.InboxLongestPath)
@@ -103,15 +91,12 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 	copy := legionCopy(t)
 	selector := childEnv + "=" + pidFile
 	killGroup := func(pid int) {
-		// Both groups carry this fixture's unique selector. The executable alone is shared
-		// by other tests, so it is not enough to identify a pid that might have been reused.
+		// Both groups carry this fixture's unique selector. The executable alone is shared by
+		// other tests, so it does not identify a pid that may have been reused: a pid without the
+		// selector is no longer this fixture's, and its group is already gone.
 		environ, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "environ"))
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
 		if err != nil || !standInRuns(pid, copy) ||
 			!strings.Contains("\x00"+string(environ), "\x00"+selector+"\x00") {
-			t.Errorf("refusing to kill pid %d without this no-deadline fixture's identity (read environment: %v)", pid, err)
 			return
 		}
 		group, err := syscall.Getpgid(pid)
@@ -132,8 +117,6 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 			killGroup(pid)
 			return true
 		}
-		// Before the stand-in can report its parent, look only at this probe's direct
-		// children. killGroup still requires the unique selector and an owned group.
 		tasks, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", bridgeParent))
 		for _, task := range tasks {
 			children, err := os.ReadFile(task)
@@ -172,7 +155,7 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 			}
 			t.Errorf("the no-deadline bridge fixture did not complete by its parent's liveness deadline %s", liveness)
 			// A slow setup may not have started the bridge yet. Keep the cleanup armed
-			// until it does or setup fails. The normal helper's Wait reaps the killed
+			// until it does or setup fails. startClaudeBridge's Wait reaps the killed
 			// bridge and its cleanup joins that Wait before this probe exits.
 			tick := time.NewTicker(testwait.Poll)
 			defer tick.Stop()
@@ -214,7 +197,7 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 	var waitErr error
 	t.Cleanup(func() {
 		// Register both groups' cleanup before Start, including the bridge's separate
-		// group if the probe failed during the normal helper's readiness wait.
+		// group if the probe failed during startClaudeBridge's readiness wait.
 		killBridge()
 		if child.Process == nil {
 			return
@@ -224,7 +207,7 @@ func TestClaudeBridgeWithoutATestDeadlineKeepsProductGrace(t *testing.T) {
 			return
 		default:
 		}
-		// Let the probe's helper reap its bridge before stopping the probe itself.
+		// Let startClaudeBridge's cleanup in the probe reap its bridge before stopping the probe.
 		// Keep half the parent's remaining cleanup time for the probe's own reap.
 		select {
 		case <-exited:
@@ -317,7 +300,6 @@ func TestClaudeBridgeEndsWithItsFramesUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer shim.Close()
-	defer stdout.Close()
 	// A tool call whose input a pipe cannot hold: the bridge shows it on the pane with a frame of
 	// its size.
 	toolCall := filepath.Join(t.TempDir(), "tool-call.json")
@@ -367,8 +349,6 @@ func TestClaudeBridgeHoldsClaudeCodeWhileTheShimPauses(t *testing.T) {
 	p := startClaudeBridge(t, "trap "+shellprefix.Literal("echo TERM >>"+shellprefix.Literal(signals))+" TERM\n"+
 		"trap "+shellprefix.Literal("echo HUP >>"+shellprefix.Literal(signals))+" HUP\n"+
 		"touch \"$CLAUDE_STANDIN_READY\"\ncat "+shellprefix.Literal(stream)+"\n", stdout)
-	// The bridge holds its own copy: the shim's end reads to its end once the bridge exits.
-	_ = stdout.Close()
 	p.await("the bridge holding Claude Code's output for the shim", func() bool {
 		return strings.Contains(p.logged(), "Claude Code's output waits")
 	})

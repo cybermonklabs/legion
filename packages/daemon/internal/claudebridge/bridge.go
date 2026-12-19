@@ -59,14 +59,13 @@ const (
 // Released binaries keep the product's stop bounds. Tests running stand-ins give these waits
 // their deadline through programbound; tests of the product's timers leave that deadline unset.
 var (
-	graceBound             = Grace
-	drainTimeoutBound      = drainTimeout
-	inboxFlushTimeoutBound = inboxFlushTimeout
-	flushTimeoutBound      = flushTimeout
+	graceBound        = Grace
+	drainTimeoutBound = drainTimeout
+	flushTimeoutBound = flushTimeout
 )
 
 func init() {
-	programbound.Register(&graceBound, &drainTimeoutBound, &inboxFlushTimeoutBound, &flushTimeoutBound)
+	programbound.Register(&graceBound, &drainTimeoutBound, &flushTimeoutBound)
 }
 
 var (

@@ -76,9 +76,10 @@ func Of(bound *time.Duration) time.Duration {
 	return time.Until(deadline) - Margin
 }
 
-// SetDeadline gives every registered bound no test has set the deadline end (Of). Only a test
-// binary calls it, from its TestMain, before any test runs; anywhere else it panics, so no
-// production caller can stretch every bound (testing.Testing).
+// SetDeadline gives every registered bound no test has set the deadline end (Of), and the zero
+// time takes it away. Only a test binary calls it: from its TestMain, before any test runs, or
+// from a serial test, which sets back what it found before the parallel tests run. Anywhere else
+// it panics, so no production caller can stretch every bound (testing.Testing).
 func SetDeadline(end time.Time) {
 	if !testing.Testing() {
 		panic("programbound: SetDeadline outside a test binary")

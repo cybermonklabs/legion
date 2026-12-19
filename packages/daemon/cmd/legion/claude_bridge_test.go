@@ -69,7 +69,6 @@ func TestClaudeBridgeRemovesItsInboxWhenHungUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdout.Close()
 	p := startClaudeBridge(t, "touch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout)
 	state, left := p.hangUp()
 	// Claude Code's status is the bridge's: the stand-in ended by the bridge's SIGTERM.
@@ -104,12 +103,16 @@ func TestClaudeBridgeOutlivesTheShimItsPaneTookWithIt(t *testing.T) {
 	}
 }
 
-// The real child reports the grace it used after SIGTERM. A finite budget below the product
-// grace exercises the same margin compensation as the fixture's normal test-deadline budget.
+// The real child reports the grace it used after SIGTERM. A finite budget below the product grace
+// takes programbound's margin back as the budget startClaudeBridge gives from the test's deadline
+// does, so the grace is that budget less the time the bridge took to arm its kill wait.
 func TestClaudeBridgeChildBudgetUsesProgramboundMargin(t *testing.T) {
 	t.Parallel()
 	budget := min(claudebridge.Grace/2, testwait.Remaining(t)/2)
-	p := startClaudeBridgeWithBudget(t, "trap '' TERM\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", goneShim(t), budget)
+	stdout := goneShim(t)
+	t.Cleanup(func() { _ = stdout.Close() })
+	start := time.Now()
+	p := startClaudeBridgeWithBudget(t, "trap '' TERM\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n", stdout, budget)
 	state, _ := p.hangUp()
 	if code := state.ExitCode(); code != 128+int(syscall.SIGKILL) {
 		t.Fatalf("the bridge ended %v, want SIGKILL's exit %d after the child ignored SIGTERM:\n%s",
@@ -128,10 +131,11 @@ func TestClaudeBridgeChildBudgetUsesProgramboundMargin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the bridge child's reported grace %q does not parse: %v:\n%s", reported, err, p.logged())
 	}
+	least := budget - time.Since(start)
 	t.Logf("the bridge child had budget %s and reported grace %s; raw child stream:\n%s", budget, grace, p.logged())
-	if grace > budget || grace >= claudebridge.Grace {
-		t.Errorf("the bridge child used grace %s, want at most its %s budget and less than the product's %s:\n%s",
-			grace, budget, claudebridge.Grace, p.logged())
+	if grace > budget || grace < least || grace >= claudebridge.Grace {
+		t.Errorf("the bridge child used grace %s, want at least %s, its %s budget less the time since its start, at most that budget and less than the product's %s:\n%s",
+			grace, least, budget, claudebridge.Grace, p.logged())
 	}
 }
 
@@ -157,8 +161,6 @@ func TestClaudeBridgeExitsOnceTheShimHasReadEveryFrame(t *testing.T) {
 		"uuid=${prompt#*\\\"uuid\\\":\\\"}\nuuid=${uuid%%\\\"*}\n"+
 		`printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"`+"\n"+
 		"cat "+shellprefix.Literal(turn)+"\n", stdout)
-	// The bridge holds its own copy: the shim's end reads to its end once the bridge exits.
-	_ = stdout.Close()
 	p.send(shimwire.Prompt{ID: "p1", DeliveryID: "d-p1", Message: "go"})
 	// A shim that reads, slowly: 4 KiB every 25 ms, so the 256 KiB frame takes it over 1.5 s.
 	var read bytes.Buffer
@@ -207,7 +209,6 @@ func goneShim(t *testing.T) *os.File {
 		t.Fatal(err)
 	}
 	_ = shim.Close()
-	t.Cleanup(func() { _ = stdout.Close() })
 	return stdout
 }
 
@@ -221,7 +222,6 @@ func TestClaudeBridgeLogsNoURLCredentials(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stdout.Close()
 	// A port nothing listens on, so the report's post fails at its dial.
 	const daemon = "127.0.0.1:1"
 	daemonURL := "http://legion-reader@" + daemon + "/daemon?token=planted-query-token-3"
@@ -267,8 +267,10 @@ type claudeBridgeProcess struct {
 }
 
 // startClaudeBridge starts the bridge on the stand-in script with stdout as its stdout and env
-// added to its environment, and returns once its inbox is open and Claude Code is ready.
-// It registers stdout's cleanup before asking Remaining for the normal finite budget.
+// added to its environment, and returns once its inbox is open and Claude Code is ready. It takes
+// stdout from its caller: it closes this process's copy once the bridge holds its own, so a reader
+// of the other end reads to its end when the bridge exits, and at the test's end where setup fails
+// first.
 func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...string) *claudeBridgeProcess {
 	t.Helper()
 	t.Cleanup(func() { _ = stdout.Close() })
@@ -276,7 +278,9 @@ func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...stri
 	if _, finite := t.Deadline(); finite {
 		budget = testwait.Remaining(t)
 	}
-	return startClaudeBridgeWithBudget(t, script, stdout, budget, env...)
+	p := startClaudeBridgeWithBudget(t, script, stdout, budget, env...)
+	_ = stdout.Close()
+	return p
 }
 
 // startClaudeBridgeWithBudget starts a child with budget left after programbound's margin is

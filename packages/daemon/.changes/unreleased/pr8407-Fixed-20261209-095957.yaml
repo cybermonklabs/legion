@@ -1,12 +1,8 @@
 kind: Fixed
 body: >-
-  Read each claudebridge shutdown grace bound when its wait starts, so a
-  late-armed wait uses the remaining test deadline and logs its own bound.
-  Keep the test helper's finite child-budget compensation with
-  `programbound.Margin`, retain inherited product bounds without a test
-  deadline, and close caller stdout descriptors on setup failure.
-  Read the real bridge child's reported grace in the child-budget regression.
-  Cover both late grace arms and no-deadline product timers with real child processes.
+  Only cmd/legion's tests change: the Claude Code bridge they run takes each
+  of its stop bounds from the test's deadline when that bound's wait starts.
+  A released `legion` keeps the bridge's bounds.
 time: 2026-12-09T09:59:57Z
 custom:
   Issue: pr8407

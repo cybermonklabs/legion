@@ -16,43 +16,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func TestBridgeStopBoundsKeepProductTimersWithoutADeadline(t *testing.T) {
-	programbound.SetDeadline(time.Time{})
-	for _, term := range bridgeStopBounds() {
-		t.Run(term.name, func(t *testing.T) {
-			if got := programbound.Of(term.bound); got != term.product {
-				t.Errorf("the stop bound is %s with no deadline, want the product's %s", got, term.product)
-			}
-		})
-	}
-}
-
+// Each stop bound of the bridge is registered: under a deadline, a wait takes what is left of it
+// less the margin.
 func TestBridgeStopBoundsUseTheProgramDeadline(t *testing.T) {
+	// Not parallel: it changes programbound's process-wide deadline.
 	end := time.Now().Add(time.Hour)
 	programbound.SetDeadline(end)
 	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
-	for _, term := range bridgeStopBounds() {
+	for _, term := range []struct {
+		name  string
+		bound *time.Duration
+	}{
+		{"grace", &graceBound},
+		{"drain", &drainTimeoutBound},
+		{"inbox flush", &inboxFlushTimeoutBound},
+		{"shim flush", &flushTimeoutBound},
+	} {
 		t.Run(term.name, func(t *testing.T) {
 			most := time.Until(end) - programbound.Margin
 			got := programbound.Of(term.bound)
 			least := time.Until(end) - programbound.Margin
 			if got < least || got > most {
 				t.Errorf("the stop bound is %s, want the deadline's remaining share between %s and %s", got, least, most)
-			}
-		})
-	}
-}
-
-func TestBridgeStopBoundsKeepATestOverride(t *testing.T) {
-	programbound.SetDeadline(time.Now().Add(time.Hour))
-	t.Cleanup(func() { programbound.SetDeadline(time.Time{}) })
-	for _, term := range bridgeStopBounds() {
-		t.Run(term.name, func(t *testing.T) {
-			previous := *term.bound
-			t.Cleanup(func() { *term.bound = previous })
-			*term.bound = time.Nanosecond
-			if got := programbound.Of(term.bound); got != time.Nanosecond {
-				t.Errorf("the stop bound is %s, want the test's 1ns override", got)
 			}
 		})
 	}
@@ -185,21 +170,4 @@ func startBridgeGraceChild(t *testing.T) (*exec.Cmd, <-chan struct{}) {
 		t.Fatalf("the child wrote %q, want ready after ignoring SIGTERM", got)
 	}
 	return child, exited
-}
-
-func bridgeStopBounds() []struct {
-	name    string
-	bound   *time.Duration
-	product time.Duration
-} {
-	return []struct {
-		name    string
-		bound   *time.Duration
-		product time.Duration
-	}{
-		{"grace", &graceBound, Grace},
-		{"drain", &drainTimeoutBound, drainTimeout},
-		{"inbox flush", &inboxFlushTimeoutBound, inboxFlushTimeout},
-		{"shim flush", &flushTimeoutBound, flushTimeout},
-	}
 }

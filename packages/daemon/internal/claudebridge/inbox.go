@@ -118,6 +118,14 @@ const (
 	malformedDelivery = "an inbox delivery is one JSON object with an id and content"
 )
 
+// A released binary keeps inboxFlushTimeout. A test running stand-ins gives the flush its deadline
+// through programbound.
+var inboxFlushTimeoutBound = inboxFlushTimeout
+
+func init() {
+	programbound.Register(&inboxFlushTimeoutBound)
+}
+
 // owed is one response in the order the client wrote its inbox lines. A turns watch takes
 // over that connection after all earlier replies, if any.
 type owed struct {
