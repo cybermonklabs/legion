@@ -1053,10 +1053,10 @@ holds its answer to the copy its party gets. They are the rows of the one file
 `packages/dispatch/e2e/configurations.ts#busSpecPattern` selects, answer-parties.bus.e2e.ts,
 whose box rows run the driver writing-surfaces.e2e.ts runs every other box with.
 
-Why a project of its own. The outbox runs only for a server that has NATS
-(`packages/envoy/cmd/dispatch/startup_services.go#OutboxPublishes`), and a server with NATS is another
-server for every row of its stack: a mention's send waits for the events before it
-(`packages/envoy/internal/dispatch/api/comment_delivery.go#mentionCopyHolderFor`), and
+Why a project of its own. The outbox publishes events only for a server that has NATS (without it
+the outbox only relays delivery intents, `packages/envoy/internal/dispatch/outbox/intents.go#serveRelayOnly`),
+and a server with NATS is another server for every row of its stack: a mention's send waits for
+the events before it (`packages/envoy/internal/dispatch/outbox/intents.go#relayIntentLane`), and
 `GET /api/v1/messages/_test/queued` answers 404. So no other row may share the stack, and
 `packages/dispatch/e2e/global-setup.ts#globalSetup` refuses a run that selects the bus project
 beside any other (`packages/dispatch/e2e/configurations.ts#busRunOf`); every default project

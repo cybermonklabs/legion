@@ -615,40 +615,53 @@ func newAsOfListener(t *testing.T) string {
 // records the statements of each read the harness marks.
 func newAsOfRig(t *testing.T) *asOfRig {
 	t.Helper()
-	return newAsOfRigLoggingTo(t, nil)
+	return newTracedAsOfRig(t, testServerOptions{})
+}
+
+// newAsOfRigWithoutTheRelay is newAsOfRig whose server has no outbox relaying its delivery
+// intents beside it: the row that reads at a cut needs an event written between two cuts and
+// left unpublished, and publishes the events before it through an outbox of its own, which the
+// relay's would have taken the publisher hold from (dispatch://INFRA-7343).
+func newAsOfRigWithoutTheRelay(t *testing.T) *asOfRig {
+	t.Helper()
+	return newTracedAsOfRig(t, testServerOptions{noRelay: true})
 }
 
 // newAsOfRigLoggingTo is newAsOfRig on a server that writes its lines to logger
 // (testServerOptions.logger; nil is the default logger), for a test that reads them.
 func newAsOfRigLoggingTo(t *testing.T, logger *slog.Logger) *asOfRig {
 	t.Helper()
+	return newTracedAsOfRig(t, testServerOptions{logger: logger})
+}
+
+// newTracedAsOfRig is the rig on a traced store, with serving's settings beside the rig's own.
+func newTracedAsOfRig(t *testing.T, serving testServerOptions) *asOfRig {
+	t.Helper()
 	statements := &markedStatements{}
-	rig := newAsOfRigOnLoggingTo(t, storetest.TracedStore(t, storetest.Open(t), statements), logger)
+	rig := newAsOfRigOn(t, storetest.TracedStore(t, storetest.Open(t), statements), serving)
 	rig.statements = statements
 	return rig
 }
 
 // newAsOfRigOn is the package's broker-token rig on database, with the test hooks in (the harness
-// settles every document before it reads) and the listener above. It sets database's
-// TextVersionsReachMargin to asOfReachMargin before it builds the server, which reads it.
-func newAsOfRigOn(t *testing.T, database *store.Store) *asOfRig {
+// settles every document before it reads) and the listener above, beside serving's own settings.
+// It sets database's TextVersionsReachMargin to asOfReachMargin before it builds the server,
+// which reads it.
+func newAsOfRigOn(t *testing.T, database *store.Store, serving testServerOptions) *asOfRig {
 	t.Helper()
-	return newAsOfRigOnLoggingTo(t, database, nil)
+	database.TextVersionsReachMargin = asOfReachMargin
+	serving.store = database
+	serving.envoyURL = newAsOfListener(t)
+	serving.testHooks = true
+	rig := newBrokerTokenRigOn(t, serving)
+	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
 }
 
 // newAsOfRigOnLoggingTo is newAsOfRigOn on a server that writes its lines to logger
 // (testServerOptions.logger; nil is the default logger).
 func newAsOfRigOnLoggingTo(t *testing.T, database *store.Store, logger *slog.Logger) *asOfRig {
 	t.Helper()
-	database.TextVersionsReachMargin = asOfReachMargin
-	listener := newAsOfListener(t)
-	rig := newBrokerTokenRigOn(t, testServerOptions{
-		store:     database,
-		envoyURL:  listener,
-		testHooks: true,
-		logger:    logger,
-	})
-	return &asOfRig{brokerTokenRig: rig, key: newBrokerCaller(t)}
+	return newAsOfRigOn(t, database, testServerOptions{logger: logger})
 }
 
 // callers are the four credentials every row is read with, each said to the stub broker: a

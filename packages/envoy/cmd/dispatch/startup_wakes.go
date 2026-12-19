@@ -1,9 +1,6 @@
 package main
 
 import (
-	"context"
-
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -16,14 +13,13 @@ import (
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
 func (startup *startupState) configureWakes() {
-	database, documentService := startup.database, startup.documentService
 	embedder, natsClient, appCtx := startup.embedder, startup.natsClient, startup.appCtx
 	appCfg, mergeWindow := startup.appCfg, startup.mergeWindow
-	// This process's one shared LISTEN connection. Its name is what makes this process a member:
+	// This process's one shared LISTEN connection, which buildAppContext built (the server
+	// registers the relay's settle notices on it). Its name is what makes this process a member:
 	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
 	// one connection per process can answer for that, so the woken loops' wakes and the document
 	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
@@ -34,12 +30,7 @@ func (startup *startupState) configureWakes() {
 	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
 	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
 	// GitHub reads' record (startGitHubLoops), so none of those channels is LISTENed on.
-	listenerHub := &pglisten.Hub{
-		Owner: "dispatch",
-		Dial: func(ctx context.Context) (*pgx.Conn, error) {
-			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
-		},
-	}
+	listenerHub := startup.listenerHub
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
 	var gitHubAuthorityWake <-chan struct{}
 	if embedder != nil {

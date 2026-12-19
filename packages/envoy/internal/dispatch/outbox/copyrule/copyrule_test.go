@@ -31,16 +31,19 @@ const (
 	holderFile = "internal/dispatch/outbox/copyrule/copyrule.go"
 )
 
-// callers are the packages of the two roads of a copy, each of which must read the rule through
-// Holder: the API's send of a mention and the outbox's fallback pass.
-var callers = []string{"internal/dispatch/api", "internal/dispatch/outbox"}
+// callers are the files of the two roads of a copy, each of which must read the rule through
+// Holder: the relay's send of a mention's delivery intent (intents.go, relayIntentLane) and the
+// outbox's fallback pass (mentions.go). No write of the API sends a mention any more
+// (dispatch://INFRA-7343), so the API's package is no road of a copy.
+var callers = []string{"internal/dispatch/outbox/intents.go", "internal/dispatch/outbox/mentions.go"}
 
 // The copy rule has one reader, Holder, which both roads of a mention's copy call, so the rule is
 // read in one snapshot on both and a second copy of it cannot come back unseen. Across every
 // non-test Go file of the module (packages/envoy), nothing but the definitions of the rule's
 // statements in model.go and the body of Holder names one of those statements, by its name
-// qualified or not, or holds a fragment of their SQL in a string; and the API's package and the
-// outbox's each call Holder. The controls in the same run plant each fault alone, in memory - a
+// qualified or not, or holds a fragment of their SQL in a string; and the relay's file and the
+// fallback pass's each call Holder. The controls in the same run plant each fault alone, in
+// memory - a
 // caller that runs a statement of the rule itself, an inlined copy of its SQL, a road that no
 // longer calls Holder, a second reader beside the rule's definitions in model.go, a copy of its SQL
 // there, and a second reader beside Holder in copyrule.go - and the guard must name each.
@@ -104,8 +107,8 @@ func TestOnlyHolderReadsTheCopyRule(t *testing.T) {
 		{name: "an inlined copy of the rule's SQL", file: "internal/dispatch/outbox/planted_text.go",
 			source: "package outbox\n\nconst plantedText = `select k.id from events k where k.owed_keys && $1`\n",
 			want:   "internal/dispatch/outbox/planted_text.go holds the rule's SQL"},
-		{name: "a road that no longer calls Holder", file: "internal/dispatch/api/comment_delivery.go",
-			want: "internal/dispatch/api calls no copyrule.Holder"},
+		{name: "a road that no longer calls Holder", file: "internal/dispatch/outbox/intents.go",
+			want: "internal/dispatch/outbox/intents.go calls no copyrule.Holder"},
 		{name: "a second reader beside the rule's definitions", file: ruleFile, appended: true,
 			source: "\nfunc plantedRuleReader(ctx context.Context, db pgx.Tx) {\n\t_, _ = db.Query(ctx, MentionCopyRolesSQL, 1)\n}\n",
 			want:   ruleFile + " names model.MentionCopyRolesSQL"},
@@ -194,8 +197,8 @@ func fileFindings(t *testing.T, path string, source []byte) copyRuleFindings {
 }
 
 // copyRuleProblems is each fault of a module whose non-test Go files, by their path under the
-// module, hold findings: each file's problems, in path order, and a package of callers none of
-// whose files calls copyrule.Holder.
+// module, hold findings: each file's problems, in path order, and a file of callers that does not
+// call copyrule.Holder.
 func copyRuleProblems(findings map[string]copyRuleFindings) []string {
 	var problems []string
 	calls := map[string]bool{}
@@ -203,7 +206,7 @@ func copyRuleProblems(findings map[string]copyRuleFindings) []string {
 		file := findings[path]
 		problems = append(problems, file.problems...)
 		if file.callsHolder {
-			calls[filepath.ToSlash(filepath.Dir(path))] = true
+			calls[path] = true
 		}
 	}
 	for _, caller := range callers {
