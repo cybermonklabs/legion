@@ -154,7 +154,7 @@ func runActorAcceptRow(t *testing.T, h *identifierRefusalsHarness, rt actorAccep
 	baseSeq := h.caseCounter.Add(100) - 99
 
 	var outcomes []actorAcceptOutcome
-	var bObs, hObs map[string]actorReplyObs
+	observed := map[*identifierRoleStack]map[string]actorReplyObs{}
 	for _, run := range []struct {
 		kind  string
 		stack *identifierRoleStack
@@ -162,12 +162,7 @@ func runActorAcceptRow(t *testing.T, h *identifierRefusalsHarness, rt actorAccep
 		t.Run(run.kind, func(t *testing.T) {
 			obs, got := actorAcceptDrive(t, h, run.kind, run.stack, rt, entry, baseSeq)
 			outcomes = append(outcomes, got...)
-			switch run.kind {
-			case "B":
-				bObs = obs
-			case "H":
-				hObs = obs
-			}
+			observed[run.stack] = obs
 		})
 	}
 
@@ -180,34 +175,7 @@ func runActorAcceptRow(t *testing.T, h *identifierRefusalsHarness, rt actorAccep
 		steps = append(steps, cp.Form+"-keyed", cp.Form+"-unkeyed")
 	}
 	steps = append(steps, "first", "replay", "repeat")
-	for _, step := range steps {
-		t.Run("compare-b-to-h/"+step, func(t *testing.T) {
-			bo, bok := bObs[step]
-			ho, hok := hObs[step]
-			if !bok || !hok {
-				t.Fatalf("missing B or H observation for %s/%s", rt.name, step)
-			}
-			b.quiesce(t, "B before delivery-acceptance compare "+rt.name+"/"+step)
-			hs.quiesce(t, "H before delivery-acceptance compare "+rt.name+"/"+step)
-			binder := newIdentifierIDBinder()
-			if ho.req.AfterComparison != nil {
-				ho.req.AfterComparison(t, &ho.req, b, hs, bo.ans, ho.ans, binder)
-			}
-			res := compareIdentifierAnswers(
-				identifierObservedAnswer{Method: bo.req.Method, Status: bo.ans.status, Header: bo.ans.header, Body: bo.ans.body, Window: bo.win, BuildCommit: b.Health.Commit},
-				identifierObservedAnswer{Method: ho.req.Method, Status: ho.ans.status, Header: ho.ans.header, Body: ho.ans.body, Window: ho.win, BuildCommit: hs.Health.Commit},
-				identifierComparisonConfig{
-					Mode:           compareBToH,
-					IDBinder:       binder,
-					IDPaths:        ho.req.IDPaths,
-					TimestampPaths: ho.req.TimestampPaths,
-				},
-			)
-			if !res.Equal {
-				t.Errorf("%s (%s) B-to-H comparison failed:\n  %s", rt.name, step, strings.Join(res.Differences, "\n  "))
-			}
-		})
-	}
+	actorCompareSteps(t, h, "delivery-acceptance-controls/"+rt.name, steps, w, b, hs, observed)
 }
 
 // actorAcceptDrive runs one row on one stack. A first delivery takes the LF and CRLF spellings,
@@ -244,13 +212,13 @@ func actorAcceptDrive(
 		val, _ := actorAcceptFormValue(t, owner, form)
 		req := actorAcceptBuildReq(t, c, baseSeq+int64(1+i), rt, probed, val, key(form), nil, extra)
 		req.UserAgent = userAgent(form)
-		ans, win, logLines := stack.sendBuilt(t, req)
-		if code := actorOwnSessCode(ans.body); ans.status != http.StatusForbidden || code != "ACCEPT_FORBIDDEN" {
+		stepObs, logLines := actorSendObserved(t, stack, entry, req)
+		if code := actorOwnSessCode(stepObs.ans.body); stepObs.ans.status != http.StatusForbidden || code != "ACCEPT_FORBIDDEN" {
 			t.Errorf("%s %s: status=%d code=%q, want 403 ACCEPT_FORBIDDEN: the spelling names no session that owns the attempt",
-				label, form, ans.status, code)
+				label, form, stepObs.ans.status, code)
 		}
 		actorAcceptWarnings(t, stack, entry.ID, form, req, logLines)
-		obs[form] = actorReplyObs{req: req, ans: ans, win: win}
+		obs[form] = stepObs
 	}
 
 	seq := baseSeq + 10
@@ -294,9 +262,9 @@ func actorAcceptDrive(
 				}
 				req := actorAcceptBuildReq(t, c, stepSeq, rt, probed, val, reqKey, tokens, extra)
 				req.UserAgent = userAgent(step)
-				got, ans, win := actorAcceptCompat(t, kind, stack, entry.ID, label+"/"+step, mode, cp, req, extra)
+				got, stepObs := actorAcceptCompat(t, kind, stack, entry, label+"/"+step, mode, cp, req, extra)
 				outcomes = append(outcomes, got)
-				obs[step] = actorReplyObs{req: req, ans: ans, win: win}
+				obs[step] = stepObs
 			})
 		}
 	}
@@ -315,15 +283,15 @@ func actorAcceptDrive(
 	} {
 		req := actorAcceptBuildReq(t, c, baseSeq+50+int64(i), rt, accepted, owner, st.key, nil, extra)
 		req.UserAgent = userAgent(st.name)
-		ans, win, logLines := stack.sendBuilt(t, req)
-		if ans.status != st.want {
-			t.Fatalf("%s %s: status=%d, want %d (body=%s)", label, st.name, ans.status, st.want, string(ans.body))
+		stepObs, logLines := actorSendObserved(t, stack, entry, req)
+		if stepObs.ans.status != st.want {
+			t.Fatalf("%s %s: status=%d, want %d (body=%s)", label, st.name, stepObs.ans.status, st.want, string(stepObs.ans.body))
 		}
 		actorAcceptWarnings(t, stack, entry.ID, st.name, req, logLines)
 		if st.name == "first" {
 			actorAcceptAssertAccepted(t, stack, label, accepted, owner, st.key, st.want)
 		}
-		obs[st.name] = actorReplyObs{req: req, ans: ans, win: win}
+		obs[st.name] = stepObs
 	}
 	return obs, outcomes
 }
@@ -399,23 +367,26 @@ func actorAcceptLoneCR(t *testing.T, kind string, stack *identifierRoleStack, id
 	return out
 }
 
-// actorAcceptCompat sends a compat form. The only form is blank after the trim, so it is no
-// nonblank lone-CR form: every build answers it at bearerSessionActor's blank check (server.go:
-// 1864-1865 at W, :1953-1954 at B and H) with the inventory's compat answer, which a key stores.
+// actorAcceptCompat sends a compat form, inside a window of its own and in a request capture of its
+// own (actorSendObserved). The only form is blank after the trim, so it is no nonblank lone-CR form:
+// every build answers it at bearerSessionActor's blank check (server.go: 1864-1865 at W, :1953-1954
+// at B and H) with the inventory's compat answer, which a key stores.
 func actorAcceptCompat(
 	t *testing.T,
 	kind string,
 	stack *identifierRoleStack,
-	id, label, mode string,
+	entry identifierInventoryEntry,
+	label, mode string,
 	compat identifierInventoryCompat,
 	req identifierBuiltRequest,
 	extra []string,
-) (actorAcceptOutcome, httpAnswer, identifierTimeWindow) {
+) (actorAcceptOutcome, actorReplyObs) {
 	t.Helper()
 	preKeys := actorReplyReadKeyRows(t, stack)
 	stack.openWindow(t, stack.Role+" before "+label)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extra)
-	ans, win, logLines := stack.sendBuilt(t, req)
+	obs, logLines := actorSendObserved(t, stack, entry, req)
+	ans := obs.ans
 	stack.quiesce(t, stack.Role+" after "+label)
 	after := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extra)
 	actorReplyAssertPreexistingKeysUnchanged(t, stack, preKeys)
@@ -440,11 +411,11 @@ func actorAcceptCompat(
 			t.Errorf("%s: layered R4 scanner detected leak: %s", label, formatLeakFindingsSummary(findings))
 		}
 	} else {
-		actorAcceptWarnings(t, stack, id, compat.Form, req, logLines)
+		actorAcceptWarnings(t, stack, entry.ID, compat.Form, req, logLines)
 	}
 	t.Logf("accept %s: status=%d code=%q key_echo=%v key_rows=%d stored=%d %q",
 		label, out.shape.status, out.shape.code, out.shape.keyEcho, out.shape.keyRows, out.storedStatus, out.storedCode)
-	return out, ans, win
+	return out, obs
 }
 
 // actorAcceptQualification is the row's qualification record: on W and B, every lone-CR form the
