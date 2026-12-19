@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/loadtest/githubfake"
@@ -213,6 +214,8 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		ctx := t.Context()
 		// #7 holds an approval, so the pass reads it directly; #8 is open with its mergeability
 		// unread, so the pass reads that; the open list and the queue are read whatever the rows.
+		// The pass has an approval check, so the open list and the direct read select its
+		// settlements (approvalCheck) too.
 		const approved, unread = 7, 8
 		unreadHead := githubfake.HeadSHA(repository, unread)
 		eventAt := time.Now().Add(-time.Hour)
@@ -232,7 +235,8 @@ func TestTheFakeAnswersEachGraphQLQueryTheServerSends(t *testing.T) {
 		}
 		before := countsOf(t, base)
 		reconcile := delivery.NewWindowReconcile(database.Pool, client, noCIRecords{}, []string{repository}, slog.New(slog.DiscardHandler)).
-			WithHeads(delivery.NewAttributor(), nil).WithMergeableReadSince(time.Now(), time.Minute)
+			WithHeads(delivery.NewAttributor(), nil).WithMergeableReadSince(time.Now(), time.Minute).
+			WithApprovalCheck(mergewindow.ApprovalCheck{Name: "approval", AppID: 1})
 		if err := reconcile.Pass(ctx); err != nil {
 			t.Fatalf("the merge window's pass over the fake: %v", err)
 		}
