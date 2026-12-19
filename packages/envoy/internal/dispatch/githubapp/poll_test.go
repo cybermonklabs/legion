@@ -221,7 +221,7 @@ func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
 func TestHeadWorkflowRunsReadsTheHeadsRuns(t *testing.T) {
 	t.Parallel()
 	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, checkObjects("workflow_runs", []map[string]any{
+		_, _ = fmt.Fprint(w, checkObjects("workflow_runs", []map[string]any{
 			{"id": 48668131083, "name": "Pull request", "check_suite_id": 131569176232, "event": "pull_request", "status": "completed",
 				"conclusion": "success", "head_sha": "c0ffee", "path": ".github/workflows/pull-request.yaml", "run_attempt": 1,
 				"run_number": 562, "run_started_at": "2026-12-11T05:00:00Z", "workflow_id": 159038},
@@ -249,7 +249,7 @@ func TestHeadWorkflowRunsReadsTheHeadsRuns(t *testing.T) {
 
 	refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+		_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
 	})
 	if _, err := refusing.HeadWorkflowRuns(t.Context(), "installation-token", "acme", "widgets", "c0ffee", 10, nil); !errors.Is(err, ErrRepositoryUnreadable) {
 		t.Fatalf("a listing GitHub answered 403: %v, want ErrRepositoryUnreadable", err)

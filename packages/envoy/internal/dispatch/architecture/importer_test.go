@@ -234,10 +234,10 @@ func archTreeSHA(commit string, files map[string]string, followsCommit bool) str
 	sort.Strings(names)
 	digest := sha256.New()
 	if followsCommit {
-		fmt.Fprintf(digest, "%s\x00", commit)
+		_, _ = fmt.Fprintf(digest, "%s\x00", commit)
 	}
 	for _, name := range names {
-		fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
+		_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
 	}
 	return "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
 }
@@ -253,10 +253,10 @@ func ciChecksBlobSHA(content string) string {
 // tree sha derived from both.
 func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize int) {
 	digest := sha256.New()
-	fmt.Fprintf(digest, "%s\x00%s\x00", archSubdirName, subSHA)
+	_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", archSubdirName, subSHA)
 	entries := []map[string]any{{"path": archSubdirName, "mode": "040000", "type": "tree", "sha": subSHA}}
 	if mapSHA != "" {
-		fmt.Fprintf(digest, "%s\x00%s\x00", cichecks.FileName, mapSHA)
+		_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", cichecks.FileName, mapSHA)
 		entries = append(entries, map[string]any{
 			"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": mapSHA, "size": mapSize,
 		})

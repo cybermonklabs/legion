@@ -172,12 +172,6 @@ func ciRunSuiteOf(run map[string]any) int64 {
 	return ciNumberOf(suite["id"])
 }
 
-// runInSuite is run with suite as its check suite.
-func runInSuite(run map[string]any, suite int64) map[string]any {
-	run["check_suite"] = map[string]any{"id": suite}
-	return run
-}
-
 // ciReadWholeSHA is the head that pull request number of repo asks the CI reconcile to read
 // whole (pull_request_heads.ci_read_whole_sha), "" where it asks none.
 func ciReadWholeSHA(t *testing.T, database *store.Store, repo string, number int) string {
