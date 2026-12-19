@@ -1,0 +1,67 @@
+The page's document socket closes inside the absence window of document-picture.e2e.ts
+"pending picture: closing the issue keeps it and the closed spec accepts no files", and the
+page opens another socket and syncs on it before the files go in. Unlike its siblings, this
+patch plants a timing the row must survive, not a fault it must catch: the row passes with it,
+since the page's sync reply on the new socket repeats what the room holds, so the write watch
+(`documentWriteReader`, e2e/document-writes.ts) reads no write. A watch whose copy of the
+document starts empty with each socket, as main's did before cybermonklabs/legion#10601, fails
+the row with "the closed spec sent its document a write": a sync reply that changes the
+document (10 bytes, structs of 0 client(s)).
+
+--- a/packages/dispatch/e2e/document-picture.e2e.ts
++++ b/packages/dispatch/e2e/document-picture.e2e.ts
+@@ -557,6 +557,23 @@
+   const tail = "\n\nDrop here.\n";
+   // Every frame the page sends its document, from the load on, so the closed spec's can be read.
+   const sent = await watchDocumentWrites(page);
++  // Planted: each document socket the page opens, and how many frames it has taken.
++  await page.addInitScript(() => {
++    const Native = window.WebSocket;
++    const opened: { socket: WebSocket; received: number }[] = [];
++    Object.assign(window, { plantedDocSockets: opened });
++    window.WebSocket = class extends Native {
++      constructor(url: string | URL, protocols?: string | string[]) {
++        super(url, protocols);
++        if (!String(url).includes("/ws/doc/")) return;
++        const entry = { received: 0, socket: this as WebSocket };
++        opened.push(entry);
++        this.addEventListener("message", () => {
++          entry.received += 1;
++        });
++      }
++    };
++  });
+   const { document, path, uploads } = await openPendingSpec(page, `catXhat${tail}`);
+   await pastePending(page);
+   await expect.poll(uploads.posts).toBe(1);
+@@ -583,6 +600,30 @@
+   // What the page sent before the files is read first, so what is read after them is theirs.
+   await sent.heard();
+   const before = sent.writes.length;
++  // Planted: the page's document socket closes inside the window, and the page opens another and
++  // syncs on it (the server's step 1, admission and sync reply) before the files.
++  const count = await page.evaluate(() => {
++    const { plantedDocSockets } = window as unknown as {
++      plantedDocSockets: { socket: WebSocket; received: number }[];
++    };
++    plantedDocSockets.at(-1)?.socket.close();
++    return plantedDocSockets.length;
++  });
++  await expect
++    .poll(() =>
++      page.evaluate((closed) => {
++        const { plantedDocSockets } = window as unknown as {
++          plantedDocSockets: { socket: WebSocket; received: number }[];
++        };
++        const last = plantedDocSockets.at(-1);
++        return (
++          plantedDocSockets.length > closed &&
++          last?.socket.readyState === WebSocket.OPEN &&
++          last.received >= 3
++        );
++      }, count)
++    )
++    .toBe(true);
+   const posted = watchWritesUnder(page, [path]);
+   await pasteFiles(editor, [shot]);
+   await dropFilesAt(page, await pointInText(paragraph(page, "Drop here."), 4), [photo]);
