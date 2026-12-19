@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -1189,8 +1190,9 @@ func heldBroker(rig *rig, caller *signer, token string) (release func()) {
 
 // TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers: with no WaitArm, one
 // introspection gets five seconds. A broker that has taken it and holds its answer is the
-// unreachable outcome, never a refusal, reached while the broker still holds its answer and no
-// sooner than the bound.
+// unreachable outcome, never a refusal, reached no sooner than the bound. The broker answers at
+// the test's give-up (testwait.Context), so a verifier with no bound fails here on the caller it
+// was answered, not at the binary's deadline.
 func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *testing.T) {
 	t.Parallel()
 	rig := newRig(t)
@@ -1198,6 +1200,7 @@ func TestAnUnarmedIntrospectionEndsAtFiveSecondsBeforeALateBrokerAnswers(t *test
 	const token = "a-token-the-broker-holds-its-answer-on"
 	release := heldBroker(rig, caller, token)
 	t.Cleanup(release)
+	context.AfterFunc(testwait.Context(t), release)
 
 	began := time.Now()
 	_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
