@@ -77,18 +77,21 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 // Case (ii) through the settle: a maintainer requests changes again before c's join ends, which returns a and
 // puts c in its attestation wait over its join wait (the engine's rejectedAttestation and returnAttested,
 // written here as the record they leave); then a maintainer approves c1 (held by the engine while c waits);
-// then a passes again at a1. The approval must not pass c on its reviewer's report from before the rejoin: c
-// still waits for its attestation and its reviewer is to run. The control is (2a)'s recovery: with the second
-// request for changes as c's decision, the settle joins c again on the kept completion.
+// then a passes again at a1. c's row holds only the completion the rejoin kept, so no report on this join:
+// LEGION's ruling (A) of 2026-12-19 12:50:38Z joins c again, whatever the person decided, and the held
+// approval stays on the row (rejoinedRow). Its reviewer then reports on the new join, and the approval decides
+// the round on that report: c passes. The control is (2a)'s recovery: with the second request for changes as
+// c's decision, the settle joins c again on the kept completion, the request for changes cleared.
 func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) {
 	t.Parallel()
+	approval := ReviewDecision{State: DecisionApproved, Head: "c1", Body: "ok", Person: true}
 	for _, tc := range []struct {
 		name     string
 		decision ReviewDecision
-		rejoins  bool
+		held     ReviewDecision
 	}{
-		{name: "a person's approval on the report before the rejoin", decision: ReviewDecision{State: DecisionApproved, Head: "c1", Body: "ok", Person: true}},
-		{name: "control: (2a), a request for changes after the rejoin joins c again", rejoins: true,
+		{name: "a person's approval on the report before the rejoin", decision: approval, held: approval},
+		{name: "control: (2a), a request for changes after the rejoin joins c again",
 			decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "again", Person: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,14 +111,26 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			t.Logf("after a passed again: effects %v; a = %+v; c = state %s, place %d, wait %q, pass %d, join attempt %d, joined head %q, joined inputs %v; c's reviewer's row: commit %q, record %q, completed %d, verdict %q, decision %+v; owed %v; held starts %v",
 				kindsOf(effects), out.Tasks[0], c.State, c.At, c.Wait, c.Pass, c.JoinAttempt, c.JoinedHead, c.JoinedInputs, end.Commit,
 				end.Record, end.Completed, end.Verdict, end.Decision, out.Owed, out.AgentWaiters)
-			if tc.rejoins {
-				if c.Wait != WaitJoin || c.JoinAttempt != 3 || c.State != TaskRunning || c.At != 1 {
-					t.Errorf("after a passed again, c = %+v (%v); want it joined again at attempt 3", c, kindsOf(effects))
-				}
+			if c.Wait != WaitJoin || c.JoinAttempt != 3 || c.State != TaskRunning || c.At != 1 ||
+				len(effects) == 0 || effects[len(effects)-1].Kind != EffectJoin {
+				t.Fatalf("after a passed again, c = %+v (%v); want it joined again at attempt 3", c, kindsOf(effects))
+			}
+			want := Row{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Completed: 50, Decision: tc.held}
+			if !reflect.DeepEqual(end, want) {
+				t.Errorf("c's reviewer's row after the rejoin = %+v, want %+v", end, want)
+			}
+			if tc.held.State == "" {
 				return
 			}
-			if c.State != TaskRunning || c.At != 1 || c.Wait != WaitAttestation {
-				t.Errorf("after a passed again, c = state %s, place %d, wait %q (%v); want it still waiting for its attestation at its reviewer: the approval waits for the reviewer's report on the new join",
+			// The join ends and c's reviewer, started on the new join (entry 2), reports at c1: the held approval
+			// decides the round on that report.
+			out.Tasks[1].Wait = ""
+			out.Runs = putRun(out.Runs, Run{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
+			report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
+				Commit: "c1", Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
+			passed, effects := Step(out, NewReport(400, report))
+			if c := passed.Tasks[1]; c.State != TaskPassed {
+				t.Errorf("after c's reviewer's report on the new join, c = state %s, place %d, wait %q (%v); want it passed on the held approval",
 					c.State, c.At, c.Wait, kindsOf(effects))
 			}
 		})

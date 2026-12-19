@@ -12,9 +12,11 @@ import (
 // the join ends, which returns A and puts C in its attestation wait over its join wait; then a
 // maintainer approves C's head while C waits (approveAttestation holds a person's approval while any
 // wait stands, so the decision stays on C's reviewer's row); then A's implementer passes A again at
-// head-a. The approval must not pass C on the report C's reviewer gave before the rejoin: Z, which
-// needs C, waits. What follows is logged, not asserted (LEGION to rule): whether anything rejoins C
-// or starts its reviewer, or C waits for its attestation with nothing to start it.
+// head-a. C's reviewer's row then holds only the completion the rejoin kept, no report on this join, so
+// LEGION's ruling (A) of 2026-12-19 12:50:38Z joins C again, whatever the person decided, the held
+// approval staying on the row; Z, which needs C, waits. C's join ends, its reviewer reports on the new
+// join at head-c, and the held approval decides the round on that report: C passes at head-c. Without
+// the ruling C waits for its attestation with nothing to start its reviewer, as main does.
 func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *testing.T) {
 	t.Parallel()
 	r := rejoinedAtItsReviewer(t, "head-a", "head-c")
@@ -49,11 +51,37 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 		attempts, joinRowActs(later["c"], last), len(startsOfTask(t, f.pool, key, claim.RoleReviewer, "c")), reviewers,
 		row.HandoffCommit, row.HandoffRecord, row.Completed(), row.CompletedAt, row.Verdict, joinWaitDecision(row), later["z"].State,
 		len(taskStarts(t, f.pool, key, "z")))
-	if c := later["c"]; c.State == record.TaskPassed || c.State == record.TaskDone {
-		t.Errorf("C after A passed again = state %s, passed head %q; want it not passed: the person's approval waits for a report of C's reviewer on the new join",
-			c.State, c.PassedHead)
+	if c := later["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitJoin ||
+		c.JoinAttempt != mid["c"].JoinAttempt+1 || !joinRowActs(c, last) {
+		t.Fatalf("C after A passed again = state %s, place %+v, wait %q, attempt %d (its row acting: %t); want it joined again at its reviewer at attempt %d, its row acting: C's row holds no report on this join (LEGION's ruling (A))",
+			c.State, c.Place, c.StepWait, c.JoinAttempt, joinRowActs(c, last), mid["c"].JoinAttempt+1)
 	}
 	if z := later["z"]; z.State != record.TaskWaiting {
 		t.Errorf("Z, which needs C, after A passed again = state %s; want it waiting", z.State)
+	}
+	// C's join ends, its reviewer starts on the new join and reports at head-c: the held approval decides the
+	// round on that report.
+	joinEnds(t, f.pool, f.engine, key, "c")
+	joined := tasksOf(t, f.pool, f.engine, key)
+	row = reviewerRowOf(t, f.pool, key, "c")
+	t.Logf("after C's join: C = state %s, place %+v, wait %q, joined head %q; C's reviewer starts %d; C's reviewer's row: commit %q, record %q, completed %t, decision %s; Z = state %s",
+		joined["c"].State, joined["c"].Place, joined["c"].StepWait, joined["c"].JoinedHead, len(startsOfTask(t, f.pool, key, claim.RoleReviewer, "c")),
+		row.HandoffCommit, row.HandoffRecord, row.Completed(), joinWaitDecision(row), joined["z"].State)
+	if c := joined["c"]; c.State != record.TaskRunning || c.Place != stepPlace(1) || c.StepWait != record.StepWaitNone {
+		t.Fatalf("C after its join = state %s, place %+v, wait %q; want it running at its reviewer with no wait", c.State, c.Place, c.StepWait)
+	}
+	deliverStart(t, f.pool, key, "c", claim.RoleReviewer)
+	done := completedBy(t, key, claim.RoleReviewer, "rev-c", "c", "")
+	done.Commit, done.HandoffRecord = "head-c", "c-review-new-join"
+	done.Entry = taskRoleRun(t, f.pool, f.engine, key, "c", claim.RoleReviewer).Entry.Entry
+	reported := r.apply("c-review-new-join", done)
+	final := tasksOf(t, f.pool, f.engine, key)
+	row = reviewerRowOf(t, f.pool, key, "c")
+	t.Logf("after C's reviewer reported on the new join: result %+v (refusal %+v); C = state %s, place %+v, wait %q, passed head %q; C's reviewer's row: commit %q, record %q, decision %s; Z = state %s, starts %d",
+		reported, reported.Refusal, final["c"].State, final["c"].Place, final["c"].StepWait, final["c"].PassedHead,
+		row.HandoffCommit, row.HandoffRecord, joinWaitDecision(row), final["z"].State, len(taskStarts(t, f.pool, key, "z")))
+	if c := final["c"]; c.State != record.TaskPassed || c.PassedHead != "head-c" {
+		t.Errorf("C after its reviewer's report on the new join = state %s, passed head %q; want it passed at head-c on the held approval",
+			c.State, c.PassedHead)
 	}
 }

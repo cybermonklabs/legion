@@ -727,10 +727,25 @@ func enteredRow(s State, t Task, step LineStep) (Row, bool) {
 // history kept, but for the completion's time and verdict, the report's two fields the settle's
 // rejoin of a waiting task reads (settleAttestations). The kept report so serves only as that rejoin's
 // trigger: no round reads it as a report on the new join, and no decision from before the rejoin
-// stays to decide that round (LEGION 2026-12-19 11:30:16Z).
+// stays to decide that round (LEGION 2026-12-19 11:30:16Z). One decision stays: a person's approval on
+// a row that holds only a kept completion (unreported), which waited for a report on the join this
+// rejoin replaces; it stays held for the report of the new join (LEGION's ruling (A), 2026-12-19
+// 12:50:38Z).
 func rejoinedRow(row Row) Row {
-	return Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
+	out := Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, Verdict: row.Verdict, Completed: row.Completed,
 		ReviewedHead: row.ReviewedHead, Reviews: row.Reviews}
+	if unreported(row) && row.Decision.State == DecisionApproved {
+		out.Decision = row.Decision
+	}
+	return out
+}
+
+// unreported says whether row holds only the completion a rejoin kept (rejoinedRow): a completion and
+// no report (no Commit and no Record), and no reviewer's own approval to decide its round. A person's
+// approval on it waits for a report on the current join (LEGION's ruling (A), 2026-12-19 12:50:38Z).
+func unreported(row Row) bool {
+	return row.Completed != 0 && row.Commit == "" && row.Record == "" &&
+		!(row.Decision.State == DecisionApproved && !row.Decision.Person)
 }
 
 // withoutLinkedDecisions is linked with no decision held, as the reviewer's start on a new round
