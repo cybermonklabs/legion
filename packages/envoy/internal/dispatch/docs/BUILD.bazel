@@ -803,6 +803,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
+    timeout = "moderate",  # holds the deadline of 300 s below, twice the measured 144 s; short's 60 s would cut that deadline to 60 s
     of = "docs_test",
     args = [
         "-test.run",

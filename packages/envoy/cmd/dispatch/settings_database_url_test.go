@@ -27,6 +27,7 @@ var databaseURLReaders = []string{
 	"project-owner",
 	"issue-records",
 	"merge-window-tail",
+	"meaning-fill",
 }
 
 // databaseURLNonReaders are the subcommands that do not read DATABASE_URL.
