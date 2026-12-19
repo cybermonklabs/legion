@@ -68,6 +68,11 @@ const (
 	roomAppendBatchBytes   = 1 << 20
 )
 
+// roomCommitTimeout bounds a room batch's writes pipeline and its commit (appendRoomTx), which a
+// flush sends holding the room's state. It is far above a batch's commit under load and as long as
+// duty.LeaseCall gives one statement, so only a connection that stopped answering meets it.
+const roomCommitTimeout = 5 * time.Second
+
 // BrowserUpdate is one update an append stores (appendWrites): its bytes, whether it changes the
 // document's rendered content, its browser edit's in-flight credit (nil for none), and Observed,
 // when the room's observer took it, which gateAppend judges against the document's issue close in
@@ -154,7 +159,11 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // versions are recorded in flight on the cursor the run was gated on (recordInFlight), exactly as
 // a live write's commit holds its own (Ledger.takeRoomCursors, commitConsuming). So a writer that
 // takes the document's lock the instant the commit drops it waits for those versions
-// (roomCursor.resolved) and finds the run marked stored rather than storing it a second time.
+// (roomCursor.resolved) and finds the run marked stored rather than storing it a second time. The
+// writes pipeline and its commit go under roomCommitTimeout: every other holder of that state on
+// this process waits on them - the drain of the room's updates, a failure of the room, a live
+// write's open, a settlement - and on a half-open connection an unbounded commit would hold the
+// state until TCP gives the connection up.
 //
 // Once the writes pipeline and its commit have returned without error, the run lands on the
 // cursor (landInFlight) and it records what it stored: for a flush, the run and its cut on flush
@@ -163,11 +172,12 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // (dropDrainedShadowLocked) and the batch counted (committed), all under the state it took; for
 // given updates, their credits held.
 //
-// On a failed commit a flush fails its room while it still holds that state, and every ending
-// that did not land drops the run in a deferred step, so no version the store never took is ever
-// held. It returns zero and the error of holdRoom, a pipeline, the gate read, gateAppend
-// (ErrDocumentDeleted, ErrIssueClosed when it admits no update of the run, ErrRoomBehindHead) or
-// appendWrites.
+// On a failed commit, one that met roomCommitTimeout included, a flush fails its room while it
+// still holds that state, and every ending that did not land drops the run in a deferred step, so
+// no version the store never took is ever held. That step also lets go of a flush's state on every
+// ending that has not let go of it, a panic included. It returns zero and the error of holdRoom, a
+// pipeline, the gate read, gateAppend (ErrDocumentDeleted, ErrIssueClosed when it admits no update
+// of the run, ErrRoomBehindHead) or appendWrites.
 //
 // A flush whose run the gate refuses for the delete or the closed issue (ErrDocumentDeleted,
 // ErrIssueClosed), or from which it cuts the update whose call runs the flush (RoomFlush.caller),
@@ -384,15 +394,15 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	recordInFlight(cursor, run)
 	// landed is set once the commit has answered and the run has landed. Every other ending
 	// drops the run here, after a flush has failed its room below, so no version the store never
-	// took is ever held and a reader waiting on one finds a flush's room failed; a flush's state
-	// goes with it. Deferred last, it runs before the rollback finish makes and before the
-	// credits land, neither of which may hold a room's state.
+	// took is ever held and a reader waiting on one finds a flush's room failed. A flush's state
+	// goes here too unless the bookkeeping after the landing let go of it (state nil), so a panic
+	// on any path leaves the state free. Deferred last, it runs before the rollback finish makes
+	// and before the credits land, neither of which may hold a room's state.
 	landed := false
 	defer func() {
-		if landed {
-			return
+		if !landed {
+			dropInFlight(cursor, run)
 		}
-		dropInFlight(cursor, run)
 		if state != nil {
 			flush.service.unlockState(room, state)
 		}
@@ -409,7 +419,10 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	// The commit ends the writes pipeline, so the transaction holds its id for that one round trip.
 	second.Queue(`commit`)
-	if err := send(ctx, second); err != nil {
+	committing, cancel := context.WithTimeout(ctx, roomCommitTimeout)
+	err = send(committing, second)
+	cancel()
+	if err != nil {
 		err = fmt.Errorf("commit document update: %w", err)
 		if p.afterAppendCommitFailed != nil {
 			p.afterAppendCommitFailed(room, err)
@@ -454,6 +467,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	unlanded := flush.markStored(func(held *roomState) bool { return held == flush.state })
 	dropped := state.dropDrainedShadowLocked()
 	flush.service.unlockState(room, state)
+	state = nil
 	dropped.release()
 	for _, credit := range unlanded {
 		credit.landed()

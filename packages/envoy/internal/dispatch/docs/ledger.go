@@ -113,7 +113,7 @@ type Ledger struct {
 	flushes []*RoomFlush
 	// inFlight are the runs of versions this transaction recorded in flight on the rooms its
 	// writes and flushes reach, just before its commit (takeRoomCursors): the commit lands them
-	// all, and a commit that fails drops them all (fail).
+	// all, and every other ending of commitReading drops them all, after fail on a failed commit.
 	inFlight []inFlightRun
 	// removals holds, per document, each answered ask a person's own write of this transaction
 	// took the block of out of that document, by ask id (answerDroppedAnsweredAsks), which the
@@ -1446,8 +1446,15 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 	// a decision taken under the document's lock waits for them (roomCursor.resolved) and a
 	// catch-up, which reads the cursor without that lock, applies their stored rows rather than
 	// skipping them - the room's own, which changes nothing in Yjs, or another process's at a
-	// number a failed commit left free (catchUpRoom). The commit below lands them, and a commit
-	// that fails drops them and fails these rooms (fail).
+	// number a failed commit left free (catchUpRoom). The commit below lands them. Every other
+	// ending drops them in the deferred step, a panic included, and a failed commit fails these
+	// rooms first (fail), so a writer waiting on those versions finds a failed room rather than a
+	// room standing where the store may not. The step is deferred before the record, so a record
+	// cut short is dropped too, and a landing leaves it nothing to drop.
+	defer func() {
+		resolveInFlightRuns(l.inFlight, false)
+		l.inFlight = nil
+	}()
 	l.takeRoomCursors()
 	err = l.service.commitConsuming(ctx, l.tx, captures, func(error) {
 		// The transaction has ended whichever way the commit went, so a rebuild's room reads the
@@ -2017,14 +2024,14 @@ func (l *Ledger) publish() {
 	}
 }
 
-// fail fails the rooms a transaction wrote when its commit returned an error, and then drops the
-// versions that commit had in flight (takeRoomCursors). The commit may have gone through, so the
-// rooms cannot tell whether they should hold the writes, or the room updates the transaction
-// flushed; failed, they reload the durable document, whichever way the commit went. The drop
-// follows the failures, so a writer waiting on those versions (roomCursor.resolved) finds a
-// failed room rather than a room standing where the store may not, and no version this
-// transaction may never have stored is left in any cursor: a catch-up then applies the stored
-// row at that number, whoever wrote it.
+// fail fails the rooms a transaction wrote when its commit returned an error. The commit may have
+// gone through, so the rooms cannot tell whether they should hold the writes, or the room updates
+// the transaction flushed; failed, they reload the durable document, whichever way the commit
+// went. commitReading drops the versions that commit had in flight (takeRoomCursors) once this
+// returns, so a writer waiting on those versions (roomCursor.resolved) finds a failed room rather
+// than a room standing where the store may not, and no version this transaction may never have
+// stored is left in any cursor: a catch-up then applies the stored row at that number, whoever
+// wrote it.
 func (l *Ledger) fail(cause error) {
 	for _, flush := range l.flushes {
 		if write := l.live[flush.room]; len(flush.versions) > 0 && (write == nil || len(write.updates) == 0) {
@@ -2041,6 +2048,4 @@ func (l *Ledger) fail(cause error) {
 		}
 		l.service.finishLiveWrite(write)
 	}
-	resolveInFlightRuns(l.inFlight, false)
-	l.inFlight = nil
 }
