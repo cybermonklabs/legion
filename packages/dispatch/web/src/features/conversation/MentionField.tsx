@@ -136,6 +136,70 @@ function fitNextFrame(node: HTMLTextAreaElement, fit: () => void): void {
   });
 }
 
+/** A fitted box on the page: the width of its last fit, and its fit. */
+interface FittedBox {
+  width: number;
+  readonly fit: () => void;
+}
+/** Every fitted box on the page, which one window `resize` listener and one `loadingdone`
+ *  listener fit for all of them. */
+const fittedBoxes = new Map<HTMLTextAreaElement, FittedBox>();
+/** The font set the `loadingdone` listener was added to, which it is taken off again. */
+let watchedFonts: FontFaceSet | undefined;
+
+/** A window resize runs before the frame lays out and paints, so each box it changed the width of
+ *  is fitted in that frame. Every width is read before the first fit writes a height, so the page
+ *  is laid out once for the reading, not once per box. */
+function fitResized(): void {
+  const resized: FittedBox[] = [];
+  for (const [node, box] of fittedBoxes) {
+    const width = node.offsetWidth;
+    if (width === box.width) continue;
+    box.width = width;
+    resized.push(box);
+  }
+  for (const box of resized) box.fit();
+}
+
+/** The page's typeface arrived: every box is fitted again, its text drawn in another face. */
+function fitInNewFace(): void {
+  for (const box of fittedBoxes.values()) box.fit();
+}
+
+/** Fits `node` with `fit` again whenever its own width changes or the page's typeface arrives,
+ *  until the returned function is called. A width change a window resize makes is fitted as the
+ *  resize runs; any other is seen by a size observer after the frame's layout and fitted in the
+ *  next frame (`fitNextFrame`). The fit's own change of height, and a scrollbar's room inside the
+ *  box, leave its width as it is, so it does not loop. */
+function watchFit(node: HTMLTextAreaElement, fit: () => void): () => void {
+  const box: FittedBox = { fit, width: node.offsetWidth };
+  if (fittedBoxes.size === 0) {
+    window.addEventListener("resize", fitResized);
+    watchedFonts = document.fonts;
+    watchedFonts?.addEventListener("loadingdone", fitInNewFace);
+  }
+  fittedBoxes.set(node, box);
+  const sizes =
+    typeof ResizeObserver === "undefined"
+      ? undefined
+      : new ResizeObserver(() => {
+          const width = node.offsetWidth;
+          if (width === box.width) return;
+          box.width = width;
+          fitNextFrame(node, fit);
+        });
+  sizes?.observe(node, { box: "border-box" });
+  return () => {
+    sizes?.disconnect();
+    fitsDue.delete(node);
+    fittedBoxes.delete(node);
+    if (fittedBoxes.size > 0) return;
+    window.removeEventListener("resize", fitResized);
+    watchedFonts?.removeEventListener("loadingdone", fitInNewFace);
+    watchedFonts = undefined;
+  };
+}
+
 /** Whether `after` is `before` with text added at one place and nothing taken away, as typing or
  *  a paste with nothing selected leaves it. */
 function onlyAdded(before: string, after: string): boolean {
@@ -515,49 +579,19 @@ export function MentionField({
   // focus leaves, so a draft fitted while focused takes more lines after, and an inline box
   // narrowed with its page takes more lines too. The page's typeface arrives after the first
   // frame and can wrap the text again with no change of the box's width, and a box below its cap
-  // hides its overflow, so a line it then needs would be cut off. The box is fitted again whenever
-  // its own width changes and on the document's `loadingdone`; the fit's own change of height, and
-  // a scrollbar's room inside the box, leave that width as it is, so it does not loop.
+  // hides its overflow, so a line it then needs would be cut off. So the box is fitted again on
+  // both (`watchFit`).
   const lookLineMinimum = useRef(0);
   /** The text the look box held at its last fit. */
   const lookLineText = useRef("");
   useLayoutEffect(() => {
     lookLineMinimum.current = 0;
     const node = element.current;
-    const fitted = look !== undefined || inline;
-    if (!fitted || node === null) return;
-    const refit = () => {
+    if ((look === undefined && !inline) || node === null) return;
+    return watchFit(node, () => {
       if (look === undefined) fitInline(node);
       else lookLineMinimum.current = fitToText(node);
-    };
-    let width = node.offsetWidth;
-    const widthChanged = () => {
-      if (node.offsetWidth === width) return false;
-      width = node.offsetWidth;
-      return true;
-    };
-    const fonts: FontFaceSet | undefined = document.fonts;
-    fonts?.addEventListener("loadingdone", refit);
-    // A window resize runs before the frame lays out and paints, so the box is fitted in that frame.
-    const resized = () => {
-      if (widthChanged()) refit();
-    };
-    window.addEventListener("resize", resized);
-    // Any other change of its width is seen after the frame's layout; it is fitted in the next
-    // frame (`fitNextFrame`).
-    const widths =
-      typeof ResizeObserver === "undefined"
-        ? undefined
-        : new ResizeObserver(() => {
-            if (widthChanged()) fitNextFrame(node, refit);
-          });
-    widths?.observe(node, { box: "border-box" });
-    return () => {
-      fonts?.removeEventListener("loadingdone", refit);
-      window.removeEventListener("resize", resized);
-      widths?.disconnect();
-      fitsDue.delete(node);
-    };
+    });
   }, [fitInline, inline, look]);
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including

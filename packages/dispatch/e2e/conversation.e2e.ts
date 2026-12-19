@@ -326,7 +326,8 @@ test("no card of the Conversation's turn list may shrink, the open thread with i
 // The open thread's reply box is fitted again when its own width changes - the window narrowed and
 // widened, the turn list narrowed - and the fit changes the size of the box whose change its
 // observer is handling, which the browser can report on the window as an observer loop. Each
-// width ends with the box holding its text exactly, and no error reaches the window.
+// width ends with the box exactly as tall as its text - neither cut off nor with room to spare,
+// against the text's own height read on a mirror of the box - and no error reaches the window.
 test("the open thread's reply box is fitted again when its width changes, with no error on the window", async ({
   browser,
 }) => {
@@ -366,9 +367,32 @@ test("the open thread's reply box is fitted again when its width changes, with n
       step,
       ...(await box.evaluate((node) => {
         const field = node as HTMLTextAreaElement;
+        // The text's own height at the box's width: a mirror of the box (its attributes, so its
+        // rules), out of the flow, hidden, with no height or floor of its own, read and removed.
+        const mirror = field.cloneNode(false) as HTMLTextAreaElement;
+        mirror.removeAttribute("id");
+        mirror.value = field.value;
+        Object.assign(mirror.style, {
+          height: "0",
+          minHeight: "0",
+          overflowY: "hidden",
+          position: "absolute",
+          visibility: "hidden",
+          width: `${field.offsetWidth}px`,
+        });
+        field.after(mirror);
+        const style = getComputedStyle(field);
+        const borders =
+          Number.parseFloat(style.borderTopWidth) + Number.parseFloat(style.borderBottomWidth);
+        const text = Math.max(
+          Number.parseFloat(style.minHeight) || 0,
+          mirror.scrollHeight + borders
+        );
+        mirror.remove();
         return {
           height: field.offsetHeight,
           overflow: field.scrollHeight - field.clientHeight,
+          text,
           width: field.offsetWidth,
         };
       })),
@@ -392,8 +416,8 @@ test("the open thread's reply box is fitted again when its width changes, with n
     );
     expectNoneOf(reads, {
       amongAtLeast: 4,
-      are: (each) => each.overflow !== 0,
-      matched: "widths at which the box's text overflows it or leaves it taller than the text",
+      are: (each) => each.height !== each.text || each.overflow !== 0,
+      matched: "widths at which the box is taller or shorter than its text",
       measured: "widths of the reply box",
     });
     expect(

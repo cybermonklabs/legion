@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type DispatchWritingBoxRow, dispatchWritingBox } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -893,7 +893,7 @@ function renderLookLine(body = "", border = 0) {
   );
   const view = renderWithQueries(line(body));
   return {
-    field: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
+    field: within(view.container).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" }),
     readAtHeights,
     rerender: (text: string) => view.rerender(line(text)),
     setFace: (next: number) => {
@@ -1078,5 +1078,76 @@ test("a look line refits in the next frame after width changes but ignores heigh
   } finally {
     line.unmount();
     sizes.restore();
+  }
+});
+
+// A box taken down after its width change was seen, before the frame that fits it, is not fitted
+// in that frame: the frame holds no box that has left the page.
+test("a box unmounted before the frame that would fit it is not fitted", async () => {
+  const sizes = installResizeObserver();
+  const line = renderLookLine("x".repeat(60));
+  try {
+    expect(line.field.style.height).toBe("52px");
+    line.setWidth(100);
+    sizes.resize(line.field);
+    line.unmount();
+    line.readAtHeights.length = 0;
+    await nextFrame();
+    expect([line.field.style.height, line.readAtHeights]).toEqual(["52px", []]);
+  } finally {
+    sizes.restore();
+  }
+});
+
+// Every fitted box on the page shares one window `resize` listener and one `loadingdone`
+// listener. A resize reads the width of every box before the first fit writes a height, so the
+// page is laid out once for the reading rather than once per box, and the last box taken down
+// takes both listeners off.
+test("fitted boxes share one resize and one loadingdone listener, read every width before fitting on a resize, and the last box takes the listeners off", () => {
+  const { fonts, restore } = stubFonts();
+  const windowAdds = spyOn(window, "addEventListener");
+  const windowRemoves = spyOn(window, "removeEventListener");
+  const fontAdds = spyOn(fonts, "addEventListener");
+  const fontRemoves = spyOn(fonts, "removeEventListener");
+  const calls = (spy: { mock: { calls: unknown[][] } }, type: string) =>
+    spy.mock.calls.filter(([name]) => name === type).length;
+  const first = renderLookLine("x".repeat(60));
+  const second = renderLookLine("x".repeat(60));
+  try {
+    expect([calls(windowAdds, "resize"), calls(fontAdds, "loadingdone")]).toEqual([1, 1]);
+
+    // Each box's width and fit, in the order the resize reads them.
+    const order: string[] = [];
+    for (const [name, line] of [
+      ["first", first],
+      ["second", second],
+    ] as const) {
+      for (const property of ["offsetWidth", "scrollHeight"] as const) {
+        const own = Object.getOwnPropertyDescriptor(line.field, property);
+        Object.defineProperty(line.field, property, {
+          configurable: true,
+          get: () => {
+            order.push(`${name} ${property}`);
+            return own?.get?.call(line.field);
+          },
+        });
+      }
+      line.setWidth(100);
+    }
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect([first.field.style.height, second.field.style.height]).toEqual(["150px", "150px"]);
+    expect(order.slice(0, 2)).toEqual(["first offsetWidth", "second offsetWidth"]);
+    expect(order.slice(2).every((read) => read.endsWith("scrollHeight"))).toBe(true);
+
+    first.unmount();
+    expect([calls(windowRemoves, "resize"), calls(fontRemoves, "loadingdone")]).toEqual([0, 0]);
+    second.unmount();
+    expect([calls(windowRemoves, "resize"), calls(fontRemoves, "loadingdone")]).toEqual([1, 1]);
+  } finally {
+    windowAdds.mockRestore();
+    windowRemoves.mockRestore();
+    restore();
   }
 });
