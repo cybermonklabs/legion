@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -702,6 +704,53 @@ func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T
 	}
 	read("the first read after the room's last range went", "guardedCatchUpStatement")
 	read("a read of a room that holds no guarded range", "catchUpStatement")
+}
+
+// guardedRooms names a room by its document's id, and the process keeps the record, so a room
+// loaded again after its eviction would read its first catch-up as a room known to hold a guarded
+// range, and the entry of a document deleted while it held one would stay for as long as the
+// process does. The entry goes with the room's document, in the cleanup that takes the room's load
+// record (keepInstance): the room loaded again reads its first catch-up through catchUpStatement,
+// as the first catch-up of any room does.
+func TestARoomLoadedAgainAfterItsEvictionReadsItsFirstCatchUpAsAnyRoomDoes(t *testing.T) {
+	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
+	// evicted room's document to be collected).
+	db, _, room, _ := storeGuardedHistory(t, true, false)
+	s := newTestServiceOn(t, db)
+	s.settle = time.Hour
+	ctx := context.Background()
+	catchUp := func(step string, want ...string) {
+		t.Helper()
+		recorder := &statementRecorder{Queryer: s.store.Pool}
+		if _, err := s.catchUpRoom(ctx, recorder, room, s.srv.GetDoc(room)); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(recorder.sent, want) {
+			t.Errorf("%s: the catch-up sent %v, want %v", step, recorder.sent, want)
+		}
+	}
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	catchUp("the first catch-up of the room", "catchUpStatement", "guardedCatchUpStatement")
+	catchUp("a later catch-up of the room", "guardedCatchUpStatement")
+	key := weak.Make(s.srv.GetDoc(room))
+
+	if err := s.Evict(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "the evicted room's document to be collected", func() bool {
+		runtime.GC()
+		return key.Value() == nil
+	})
+	waitFor(t, 30*time.Second, "the cleanup of the evicted room's document to take its load record", func() bool {
+		_, recorded := s.roomLoads.Load(room)
+		return !recorded
+	})
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	catchUp("the first catch-up of the room loaded again", "catchUpStatement", "guardedCatchUpStatement")
 }
 
 func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {

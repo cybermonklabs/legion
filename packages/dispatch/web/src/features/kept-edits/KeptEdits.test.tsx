@@ -701,9 +701,9 @@ test("a read IndexedDB refuses with no rows kept in this tab draws the alert in 
   try {
     renderPanelAndList("carol", artifactId);
 
-    expect(
-      (await within(screen.getByTestId("panel")).findByRole("alert")).textContent
-    ).toContain("could not read the unsent edits it saved");
+    expect((await within(screen.getByTestId("panel")).findByRole("alert")).textContent).toContain(
+      "could not read the unsent edits it saved"
+    );
     const list = screen.getByTestId("list");
     expect((await within(list).findByRole("alert")).textContent).toContain(
       "could not read the unsent edits it saved"
