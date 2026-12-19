@@ -186,6 +186,37 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	}
 }
 
+// INFRA-6532, the plan contract the Lean copy's JoinedHeadKept carries (ProgressJoinedHead.lean,
+// ImplementingImplements): a step that runs as implementing is of the type implementation, so the
+// adapter marks it as implementing (corerun/workflowcore/line.go's lineSteps). Only the implementer
+// runs as implementing (RunsAs reads the role's name alone), Legion's implementer is of the type
+// implementation, and no deployment or plan may take its name (IsLegionName). So a task with no
+// implementer stands at no implementing step.
+func TestAnImplementingStepIsAnImplementation(t *testing.T) {
+	implementing := 0
+	for _, def := range BuiltinRolesInOrder() {
+		if RunsAs(def.Name) != phase.Implementing {
+			continue
+		}
+		implementing++
+		if def.Type != TypeImplementation {
+			t.Errorf("Legion's role %q runs as implementing with type %q, want %q", def.Name, def.Type, TypeImplementation)
+		}
+		if !IsLegionName(def.Name) {
+			t.Errorf("Legion's role %q runs as implementing, and a deployment or a plan may take its name", def.Name)
+		}
+	}
+	if implementing != 1 {
+		t.Errorf("%d of Legion's roles run as implementing, want 1, the implementer", implementing)
+	}
+	// Control: a role of the deployment or of the plan, whatever its type, runs as step, not implementing.
+	for _, role := range []string{"coder", "checker", "implementer-2"} {
+		if got := RunsAs(role); got == phase.Implementing {
+			t.Errorf("RunsAs(%q) = %q, want a phase other than implementing", role, got)
+		}
+	}
+}
+
 // A deployment defines the roles its table holds and no other: Legion's own step roles, and a
 // role its settings add beside them. A name the table does not hold is defined by none, and
 // neither is a role of Legion's that no step names.
