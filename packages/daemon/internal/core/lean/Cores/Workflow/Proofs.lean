@@ -36,6 +36,9 @@ event's time `t` and report `r` (`ValidReportAdvancesOn`; `ValidReportAdvances.a
    (R34 "a stale attempt").
 4. Another author than the step's worker: the work unchanged, the key not spent, one refusal
    `HANDOFF_NOT_THE_STEPS_WORKER` (R34 "different author").
+   a. A report read against a run a start owed above it supersedes (rule 7a: Owed holds a start of its task at its
+   place and role above the entry of that run, whose run the record does not hold; LEGION's decision of 2026-12-19
+   04:37:14Z, #10082 design row 3): the work unchanged, the key not spent, one refusal `HANDOFF_RUN_SUPERSEDED`.
 5. a. An entry the role's phase is not on, or above it: the work unchanged, one refusal.
    b. An entry behind the role's that does not answer for it: no task moves, and the current
    entry's task is owed to the claim again with its open, unless it is owed already; then the
@@ -783,6 +786,11 @@ def Leaves (B : Stepping) (id : String) (place : Int64) : Stepping :=
     effects := B.effects ++ emitted (mootOf B.s.issue Core.NoLongerWanted) B.s.lastEffect (leavingOwed B.s.owed id place),
     «at» := B.«at» }
 
+theorem Leaves_tasks (B : Stepping) (id : String) (place : Int64) : (Leaves B id place).s.tasks = B.s.tasks := rfl
+
+theorem Leaves_attests (B : Stepping) (id : String) (place : Int64) : (Leaves B id place).s.attests = B.s.attests :=
+  rfl
+
 /-- A return of `T` to `d`: to another place than `T`'s, `T` leaves its place (`Leaves`); to its own, `B` as it is. -/
 def LeavesFor (B : Stepping) (T : Task) (d : Int64) : Stepping := if d = T.«at» then B else Leaves B T.id T.«at»
 
@@ -794,7 +802,8 @@ theorem leftFrom_leavesFor (B : Stepping) (T : Task) (d : Int64) : leftFrom B T 
   unfold leftFrom LeavesFor
   by_cases h : d = T.«at»
   · simp [h]
-  · rw [if_neg h, if_pos (by simpa using h)]
+  · have h' : (d != T.«at») = true := by simpa using h
+    simp only [h, h', ↓reduceIte]
     exact mootOwed_leaves B T.id T.«at»
 
 /-- A move's entry from the stepping `B` the move starts at: `T` put as `T'` at its index, told the step's end,
@@ -990,12 +999,14 @@ def reconciled (s : State) (at_ : Core.Time) : Stepping :=
     effects := ms, «at» := at_ }
 
 /-- Clause 8's outcome: the return of a valid failed report (doc.go "To return"): `T`, its wait cleared, returns to
-its place (`target`), its pass count raised, and the place entered moved back. -/
+its place (`target`), its pass count raised, and the place entered moved back, from the taken step once `T` left its
+place for another (`LeavesFor`, LEGION 2026-12-19 04:37:14Z). -/
 def Returns (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := Case.task s r
   let n := target s r
   let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ readMerge s t r
-  Enters s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true (returnReason s t r) tail
+  EntersFrom (LeavesFor (taken0 s t r) T n) s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true
+    (returnReason s t r) tail
 
 /-- What every taken report does (rule 17): the key applied with its body, and `movedAt` the time. -/
 def TakenBase (s : State) (t : Core.Time) (r : Report) (s' : State) : Prop :=
@@ -1211,7 +1222,7 @@ the route's `AnswerOf` reads (INFRA-6532 (c): it infers no answer from an empty 
 theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf s.applied r.key).2 = false)
     (hu : (appliedOf (report s t r).1.applied r.key).2 = false) :
     ∃ l f, (report s t r).2 = l ++ [f] ∧ f.kind = EffectRefuse := by
-  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact refuse_last _ _ _ _
   · rw [report_noRun h]
     obtain ⟨code, w, h1⟩ :=
@@ -1222,6 +1233,8 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hA : (appliedOf
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]; exact refuse_last _ _ _ _
+  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact refuse_last _ _ _ _
@@ -1268,6 +1281,14 @@ theorem clause3_stale {s : State} {t : Core.Time} {r : Report} (h : StaleAttempt
 theorem clause4 {s : State} {t : Core.Time} {r : Report} (h : AnotherAuthor s r) :
     Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" (report s t r) := by
   obtain ⟨w, hw⟩ := report_author (t := t) h
+  rw [hw]
+  exact refused_refuse s t _ _ _
+
+/-- Clause 4a (rule 7a, LEGION 2026-12-19 04:37:14Z, #10082 design row 3): a report read against a run that a start
+owed above it supersedes is refused `HANDOFF_RUN_SUPERSEDED`: the work unchanged, the key not spent. -/
+theorem clause4a {s : State} {t : Core.Time} {r : Report} (h : RunSuperseded s r) :
+    Refused s 409 "HANDOFF_RUN_SUPERSEDED" (report s t r) := by
+  obtain ⟨w, hw⟩ := report_superseded (t := t) h
   rw [hw]
   exact refused_refuse s t _ _ _
 
@@ -1806,23 +1827,26 @@ theorem workedEnd_worked (s : State) (t : Core.Time) (r : Report) :
     workedEnd (worked s t r) = { worked s t r with result := ResultPassed } := by
   simp [workedEnd, worked_result]
 
-/-- A move on ends the task or enters the next step. -/
+/-- A move on leaves the task's place (`Leaves`), then ends the task or enters the next step. -/
 theorem moveOn_off {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : st.s.attests = false) (hi : ti < st.s.tasks.length) :
     let T := { st.s.tasks.getD ti default with wait := "" }
     let e : Effect := { (default : Effect) with kind := EffectEndStep, step := workedEnd w }
+    let L := Leaves { st with s.tasks := st.s.tasks.set ti T } T.id T.«at»
     moveOn st ti c n w =
       if T.«at» + 1 > Int64.ofNat T.line.length then
-        (emit (tellEnded { forgetRunningAgent { st with s.tasks := st.s.tasks.set ti T } T.id with
+        (emit (tellEnded { forgetRunningAgent L T.id with
           s.tasks := st.s.tasks.set ti { T with state := TaskDone } } n) e).2
       else
         let T' := { T with «at» := T.«at» + 1 }
-        (emit (enter { st with s.tasks := st.s.tasks.set ti T' } T' false c "" n) e).2 := by
-  intro T e
+        (emit (enter { L with s.tasks := st.s.tasks.set ti T' } T' false c "" n) e).2 := by
+  intro T e L
+  dsimp only [L]
   unfold moveOn
   rw [passAttested_off h]
-  simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, putTask, getD_set_self_proof hi, List.set_set,
-    doneState, h, Bool.false_and, forgetRunningAgent_tasks]
+  simp only [Bool.false_eq_true, ↓reduceIte, Id.run_bind, Id.run_pure, putTask, getD_set_self_proof hi,
+    mootOwed_leaves, forgetRunningAgent_tasks, Leaves_tasks, Leaves_attests, List.set_set, doneState, h,
+    Bool.false_and]
   dsimp only [T, e, workedEnd]
   split <;> rfl
 
@@ -2396,7 +2420,11 @@ theorem returnPlace_eq (t : Task) (rt : Int64) : returnPlace t rt = targetOf t r
   · simp [hp]
   · by_cases hr : returnTarget t = 0 <;> simp [hp, hr]
 
-/-- A fail whose inputs return nothing returns the task, its wait cleared, to its place (doc.go "To return"). -/
+theorem LeavesFor_tasks (B : Stepping) (T : Task) (d : Int64) : (LeavesFor B T d).s.tasks = B.s.tasks := by
+  unfold LeavesFor; split <;> rfl
+
+/-- A fail whose inputs return nothing returns the task, its wait cleared, to its place (doc.go "To return"), from the
+stepping it leaves its place in (`LeavesFor`). -/
 theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} (h : returnAttested st ti c = (false, st))
     (h0 : targetOf (st.s.tasks.getD ti default) rt ≠ 0) :
@@ -2404,13 +2432,14 @@ theorem returnWork_back {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
     let n' := targetOf T rt
     let T₂ := { T with wait := "", «at» := n', pass := T.pass + 1 }
     returnWork st ti rt c reason n w =
-      (emit (enter { st with s.tasks := st.s.tasks.set ti T₂ } T₂ true c reason n)
+      (emit (enter { LeavesFor st T n' with s.tasks := st.s.tasks.set ti T₂ } T₂ true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := n' })).2 := by
   dsimp only
   unfold returnWork
   rw [h]
   have h0' : (targetOf (st.s.tasks.getD ti default) rt == 0) = false := by simpa using h0
-  simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0'] <;> rfl
+  simp only [Bool.false_eq_true, ↓reduceIte, putTask, returnPlace_eq, h0', leftFrom_leavesFor, LeavesFor_tasks] <;>
+    rfl
 
 theorem attestedInputs_off {s : State} (h : s.attests = false) (t : Task) (p : Int64) : attestedInputs s t p = [] := by
   simp [attestedInputs, h]
@@ -3251,12 +3280,13 @@ theorem clause7 (hv : Valid s r) (ha : s.attests = false) (hp : Passing s t r) :
       rfl
     · unfold Same
       rw [hrest]
-      simp [hmap, unId, emit_eq, noticeOf, endStepOf, taken0]
+      simp [hmap, unId, emit_eq, noticeOf, endStepOf, taken0, Leaves]
   · have hd' : ¬ ({ (taken0 s t r).s.tasks.getD (Case.index s r) default with wait := "" } : Task).«at» + 1 >
         Int64.ofNat ({ (taken0 s t r).s.tasks.getD (Case.index s r) default with wait := "" } : Task).line.length := hd
     simp only [hd', ↓reduceIte] at hm
     have hr := report_finish0 hm hv
-    obtain ⟨h1, h2, h3, he⟩ := enters_from (t := t) (B := taken0 s t r)
+    obtain ⟨h1, h2, h3, he⟩ := enters_from (t := t)
+      (B := Leaves (taken0 s t r) (Case.task s r).id (Case.task s r).«at»)
       (T' := { Case.task s r with wait := "", «at» := (Case.task s r).«at» + 1 }) rfl
       (by show (taskIndex s.tasks (Case.task s r).id).1 = _; rw [hti]) hlt false ""
       { (default : Effect) with kind := EffectEndStep, step := { worked s t r with result := ResultPassed } }
@@ -3335,11 +3365,20 @@ theorem target_ne (hf : Failed s t r) : target s r ≠ 0 := by
 def returned (s : State) (r : Report) : Task :=
   { Case.task s r with wait := "", «at» := target s r, pass := (Case.task s r).pass + 1 }
 
+/-- `LeavesFor` is `B` itself, or `B` with `T` gone from its place, as the destination says. -/
+theorem leavesFor_cases (B : Stepping) (T : Task) (d : Int64) :
+    LeavesFor B T d = B ∨ LeavesFor B T d = Leaves B T.id T.«at» := by
+  unfold LeavesFor
+  split
+  · exact Or.inl rfl
+  · exact Or.inr rfl
+
 /-- A return to a place, from the taken step, in the statement's terms. -/
 theorem returnWork_taken0 (ha : s.attests = false) (h0 : target s r ≠ 0) {c : Handoff} {reason : String}
     {n : Notice} {w : StepRecord} :
     returnWork (taken0 s t r) (Case.index s r) (failRt s r) c reason n w =
-      (emit (enter { taken0 s t r with
+      (emit (enter { LeavesFor (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default)
+              (targetOf ((taken0 s t r).s.tasks.getD (Case.index s r) default) (failRt s r)) with
             s.tasks := (taken0 s t r).s.tasks.set (Case.index s r) (returned s r) } (returned s r) true c reason n)
         (endStepOf { w with result := ResultFailed, returnedTo := target s r })).2 := by
   rw [returnWork_back (st := taken0 s t r) (ti := Case.index s r) (rt := failRt s r)
@@ -3376,14 +3415,28 @@ theorem clause8 (hv : Valid s r) (ha : s.attests = false) (hf : Failed s t r) :
   unfold Returns
   dsimp only
   rw [returnWork_taken0 ha (target_ne hf)] at hm
+  have hLF : LeavesFor (taken0 s t r) ((taken0 s t r).s.tasks.getD (Case.index s r) default)
+      (targetOf ((taken0 s t r).s.tasks.getD (Case.index s r) default) (failRt s r)) =
+      LeavesFor (taken0 s t r) (Case.task s r) (target s r) := rfl
+  rw [hLF] at hm
   have hr := report_finish0 hm hv
   have hid : (returned s r).id = (Case.task s r).id := rfl
-  obtain ⟨h1, h2, h3, he⟩ := enters_from (t := t) (B := taken0 s t r) (T' := returned s r) hid.symm
-    (by show (taskIndex s.tasks (returned s r).id).1 = _; rw [hid, hti]) hlt true (returnReason s t r)
-    (endStepOf { worked s t r with result := ResultFailed, returnedTo := target s r })
-  have hr' := hr.trans (settleStep_pre (by exact h3.trans ha))
-  rw [hr']
-  exact ⟨⟨h1, h2⟩, he⟩
+  rcases leavesFor_cases (taken0 s t r) (Case.task s r) (target s r) with hB | hB
+  · rw [hB] at hr ⊢
+    obtain ⟨h1, h2, h3, he⟩ := enters_from (t := t) (B := taken0 s t r) (T' := returned s r) hid.symm
+      (by show (taskIndex s.tasks (returned s r).id).1 = _; rw [hid, hti]) hlt true (returnReason s t r)
+      (endStepOf { worked s t r with result := ResultFailed, returnedTo := target s r })
+    have hr' := hr.trans (settleStep_pre (by exact h3.trans ha))
+    rw [hr']
+    exact ⟨⟨h1, h2⟩, he⟩
+  · rw [hB] at hr ⊢
+    obtain ⟨h1, h2, h3, he⟩ := enters_from (t := t)
+      (B := Leaves (taken0 s t r) (Case.task s r).id (Case.task s r).«at») (T' := returned s r) hid.symm
+      (by show (taskIndex s.tasks (returned s r).id).1 = _; rw [hid, hti]) hlt true (returnReason s t r)
+      (endStepOf { worked s t r with result := ResultFailed, returnedTo := target s r })
+    have hr' := hr.trans (settleStep_pre (by exact h3.trans ha))
+    rw [hr']
+    exact ⟨⟨h1, h2⟩, he⟩
 
 end
 
@@ -5315,9 +5368,10 @@ theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Not
   cases held
   · simp only [Bool.false_eq_true, ↓reduceIte]
     split
-    · exact keeps_end (hg.trans ((grows_forgetRunningAgent st1 _).trans
-        (Grows.trans (grows_with_tasks _ _) (grows_tellEnded _ _)))) _
-    · exact keeps_end (hg.trans (Grows.trans (grows_with_tasks st1 _) (grows_enter _ _ _ _ _ _))) _
+    · exact keeps_end (hg.trans ((grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans
+        (Grows.trans (grows_with_tasks _ _) (grows_tellEnded _ _))))) _
+    · exact keeps_end (hg.trans ((grows_mootOwed _ _ _).trans
+        (Grows.trans (grows_with_tasks _ _) (grows_enter _ _ _ _ _ _)))) _
   · simp only [↓reduceIte]
     split
     · exact keeps_end hg _
@@ -6030,6 +6084,10 @@ theorem Al.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : Ste
   ok_unfold [Workflow.moveOn]
   repeat' al_step
 
+theorem Al.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Al L st) : Al L (leftFrom st t d) := by
+  ok_unfold [Workflow.leftFrom]
+  repeat' al_step
+
 theorem Al.returnInput {st : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
     (h : Al L st) : Al L (returnInput st id place why c) := by
   ok_unfold [Workflow.returnInput]
@@ -6094,7 +6152,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 
 theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (report s t r) := by
   have h0 : Al s.lastEffect { s, effects := [], «at» := t } := al_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact numbered_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -6109,6 +6167,8 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) : Numbered s (r
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
     rw [hw]; exact numbered_refuse h0
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]; exact numbered_refuse h0
+  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
     rw [hw]; exact numbered_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact numbered_refuse h0
@@ -6211,34 +6271,37 @@ theorem passAttested_through {st : Stepping} {ti : Nat} (hi : ti < st.s.tasks.le
   obtain ⟨h1, h2, h3⟩ := passGate_through hi (passRecorded_at st ti) hu h
   exact ⟨h1, h2, h3.trans (passRecorded_at st ti)⟩
 
-/-- A pass the gate lets through finishes the task or enters its next step, its run ending as `w` says. -/
+/-- A pass the gate lets through leaves the task's place (`Leaves`), then finishes the task or enters its next step,
+its run ending as `w` says. -/
 theorem moveOn_through {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : (passAttested st ti).1 = false) :
     let B := (passAttested st ti).2
     let T := B.s.tasks.getD ti default
     let e : Effect := { (default : Effect) with kind := EffectEndStep, step := workedEnd w }
+    let L := Leaves B T.id T.«at»
     moveOn st ti c n w =
       if T.«at» + 1 > Int64.ofNat T.line.length then
-        (emit (tellEnded { forgetRunningAgent B T.id with
+        (emit (tellEnded { forgetRunningAgent L T.id with
           s.tasks := B.s.tasks.set ti { T with state := doneState B.s T } } n) e).2
       else
-        (emit (enter { B with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1 } }
+        (emit (enter { L with s.tasks := B.s.tasks.set ti { T with «at» := T.«at» + 1 } }
           { T with «at» := T.«at» + 1 } false c "" n) e).2 := by
-  intro B T e
+  intro B T e L
   unfold moveOn
   simp only [Id.run_bind]
   generalize hp : passAttested st ti = p at h
   obtain ⟨held, st1⟩ := p
   simp only at h
   subst h
-  simp only [Bool.false_eq_true, ↓reduceIte]
+  simp only [Bool.false_eq_true, ↓reduceIte, mootOwed_leaves]
   have hB : B = st1 := by show (passAttested st ti).2 = st1; rw [hp]
   subst hB
-  dsimp only [T, e, workedEnd]
+  dsimp only [T, e, L, workedEnd]
   split
-  · simp only [putTask, forgetRunningAgent_tasks]
+  · simp only [putTask, forgetRunningAgent_tasks, Leaves_tasks]
     rfl
-  · rfl
+  · simp only [putTask, Leaves_tasks]
+    rfl
 
 /-- The task the review round reads once rule 17 took the report (its attestations kept). -/
 def reviewTask (s : State) (t : Core.Time) (r : Report) : Task := (takenSt s t r).s.tasks.getD (Case.index s r) default
@@ -6443,7 +6506,7 @@ theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
     · rw [hL]; rfl
     · unfold Same
       rw [hrest]
-      simp [hmap, unId, emit_eq, noticeOf, endStepOf]
+      simp [hmap, unId, emit_eq, noticeOf, endStepOf, Leaves]
   · simp only [hd, ↓reduceIte] at hm
     have hti' : (taskIndex B.s.tasks (B.s.tasks.getD (Case.index s r) default).id).1 = Case.index s r := by
       rw [taskIndex_map hids, hT]
@@ -6453,7 +6516,8 @@ theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
       have := congrArg List.length hids
       simp only [List.length_map] at this
       rw [this]; exact hlt
-    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
+    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r)
+      (B := Leaves B (B.s.tasks.getD (Case.index s r) default).id (B.s.tasks.getD (Case.index s r) default).«at»)
       (T' := { B.s.tasks.getD (Case.index s r) default with
         «at» := (B.s.tasks.getD (Case.index s r) default).«at» + 1 }) rfl hti' hlenB false ""
       { (default : Effect) with kind := EffectEndStep, step := { worked s t r with result := ResultPassed } }
@@ -7079,13 +7143,13 @@ end
 /-! ## Attesting plans: the return of a fail -/
 
 /-- The return of a valid fail from the stepping `B` (doc.go "To return"): `T` returns to its place (`targetOf`), its
-pass count raised, and the place entered moved back. -/
+pass count raised, and the place entered moved back, from `B` once `T` left its place for another (`LeavesFor`). -/
 def ReturnsFrom (B : Stepping) (i : Nat) (rt : Int64) (reason : String) (s : State) (t : Core.Time)
     (r : Report) (s' : State) (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
   let n := targetOf T rt
   let tail := endStepOf { worked s t r with result := ResultFailed, returnedTo := n } :: rated s t r ++ readMerge s t r
-  EntersFrom B s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true reason tail
+  EntersFrom (LeavesFor B T n) s t r s' effs { T with wait := "", «at» := n, pass := T.pass + 1 } true reason tail
 
 /-- On an attesting plan, a valid fail: a test or step fail, or a review round the reviewer rejects whose rejection of
 its inputs holds (`rejectedAttestation`). -/
@@ -7115,11 +7179,12 @@ def failTask (s : State) (t : Core.Time) (r : Report) : Task := (failBase s t r)
 /--
 The return of the failed input `id` from the stepping `B`, for the attesting task `t` whose row at its place is `row`
 (doc.go "To return"): an input that is not revocable (its steps did not pass, or its work is on main by its own pull
-request, `revocable`) or has no implementing place stays as it is. Else it moves to its last implementing place,
-running, its wait cleared and its pass count raised, and that place is entered moved back with no notice told
-(`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold and the merge). Of that entry's
-effects only the last `owe_task` or `await_agent` of the input changes, to carry why it failed (`FailureMark`). The
-allocator and the agent waits are left to the effects.
+request, `revocable`) or has no implementing place stays as it is. Else it leaves its place for its last implementing
+place (`LeavesFor`: to another place, each start still owed to it at its own is mooted no longer wanted, LEGION
+2026-12-19 04:37:14Z), moves there, running, its wait cleared and its pass count raised, and that place is entered
+moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold
+and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why
+it failed (`FailureMark`). The allocator and the agent waits are left to the effects.
 -/
 def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
     (s' : State) (effs : List Effect) : Prop :=
@@ -7129,11 +7194,12 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : 
                             pass := input.pass + 1 }
   let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                              reviewHead := row.decision.head, reviewBody := row.decision.body }
+  let L := LeavesFor B input (lastImplementation input)
   (revocable input = false ∨ lastImplementation input = 0 → s' = B.s ∧ effs = B.effects) ∧
   (revocable input = true → lastImplementation input ≠ 0 →
     ∃ s1 entered,
-      Entry B k moved true carried "" default [] s1 (B.effects ++ entered) ∧
-      FailureMark (B.effects ++ entered) effs B.effects.length id why ∧
+      Entry L k moved true carried "" default [] s1 (L.effects ++ entered) ∧
+      FailureMark (L.effects ++ entered) effs L.effects.length id why ∧
       ∃ last ws, s' = { s1 with lastEffect := last, agentWaiters := ws })
 
 /-- The returns of the failed inputs `ids` in turn, from `B` to `R`, at `B`'s time. -/
@@ -7276,31 +7342,46 @@ theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (id
       exact absurd hg (by decide)
     obtain ⟨hti, hlt⟩ := taskIndex_getD_self (id := id) hne
     have hid := returnedInput_id p.s id
-    obtain ⟨-, -, -, hE⟩ := enters (B := p) (i := (taskIndex p.s.tasks id).1) (T' := returnedInput p.s id)
-      hid.symm (by rw [hid]; exact hti) hlt true c "" default
     obtain ⟨entered, marked, he, hfm, hef⟩ := returnInputStep_effects p t row c id hmove
-    have hE' : Entry p (taskIndex p.s.tasks id).1 (returnedInput p.s id) true c "" default []
-        (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-          (returnedInput p.s id) true c "" default).s (p.effects ++ entered) := by
-      rw [← he]
-      exact hE
-    have hat := enter_at { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
-      (returnedInput p.s id) true c "" default
+    simp only [leftFrom_leavesFor] at he hfm
     have hstate : ∃ L ws, (returnInputStep p t row c id).s =
-        { (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+        { (enter { LeavesFor p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+              (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) with
+            s.tasks := putTask (LeavesFor p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+              (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))).s.tasks
+              (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
             (returnedInput p.s id) true c "" default).s with lastEffect := L, agentWaiters := ws } ∧
         (returnInputStep p t row c id).«at» = p.«at» := by
       rw [returnInputStep_moved p t row c id hmove]
       dsimp only
-      generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+      simp only [leftFrom_leavesFor]
+      generalize hLd : LeavesFor p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+        (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = Lq
+      have hLa : Lq.«at» = p.«at» := by rw [← hLd]; unfold LeavesFor; split <;> rfl
+      have hat := enter_at { Lq with s.tasks := putTask Lq.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+        (returnedInput p.s id) true c "" default
+      generalize enter { Lq with s.tasks := putTask Lq.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
         (returnedInput p.s id) true c "" default = E at hat ⊢
       generalize returnWhy p.s t row id = w
-      generalize p.effects.length = n
+      generalize Lq.effects.length = n
       obtain ⟨ws, hws⟩ := markAgentWait_eq { E with effects := oweFailedFrom E.effects n id w } n id w
       rw [hws]
-      exact ⟨E.s.lastEffect, ws, rfl, hat⟩
+      exact ⟨E.s.lastEffect, ws, rfl, hat.trans hLa⟩
     obtain ⟨L, ws, hs, ha⟩ := hstate
-    refine ⟨⟨fun h => ?_, fun _ _ => ⟨_, entered, hE', by rw [hef]; exact hfm, L, ws, hs⟩⟩, ha⟩
+    refine ⟨?_, ha⟩
+    unfold InputReturn
+    dsimp only
+    generalize hLdef : LeavesFor p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = Lq at he hfm hs ⊢
+    have hLt : Lq.s.tasks = p.s.tasks := by rw [← hLdef, LeavesFor_tasks]
+    obtain ⟨-, -, -, hE⟩ := enters (B := Lq) (i := (taskIndex p.s.tasks id).1) (T' := returnedInput p.s id)
+      (by rw [hLt]; exact hid.symm) (by rw [hLt, hid]; exact hti) (by rw [hLt]; exact hlt) true c "" default
+    have hE' : Entry Lq (taskIndex p.s.tasks id).1 (returnedInput p.s id) true c "" default []
+        (enter { Lq with s.tasks := putTask Lq.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) }
+          (returnedInput p.s id) true c "" default).s (Lq.effects ++ entered) := by
+      rw [← he]
+      exact hE
+    refine ⟨fun h => ?_, fun _ _ => ⟨_, entered, hE', by rw [hef]; exact hfm, L, ws, hs⟩⟩
     rcases h with h | h
     · rw [hgoes.1] at h; exact absurd h (by decide)
     · exact absurd h hgoes.2
@@ -7500,11 +7581,19 @@ theorem returns_from {B : Stepping} {i : Nat} {rt : Int64} {reason : String}
   dsimp only
   rw [returnWork_back hret (targetOf_ne rt hat)]
   let T := B.s.tasks.getD (Case.index s r) default
-  obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
-    (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
-    (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
-  unfold preSettle at he
-  exact he
+  rcases leavesFor_cases B T (targetOf T rt) with hB | hB
+  · rw [hB]
+    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := B)
+      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+    unfold preSettle at he
+    exact he
+  · rw [hB]
+    obtain ⟨-, -, -, he⟩ := enters_from (s := s) (t := t) (r := r) (B := Leaves B T.id T.«at»)
+      (T' := { T with wait := "", «at» := targetOf T rt, pass := T.pass + 1 }) rfl hidx hlt true reason
+      (endStepOf { worked s t r with result := ResultFailed, returnedTo := targetOf T rt })
+    unfold preSettle at he
+    exact he
 
 /-- No inputs are returned: the failed task implements, or its step attests no inputs, so `ReturnsFrom` states the
 outcome. A failure of inputs never returns its task by `returnPlace` (LEGION's decision of 2026-12-16 16:46Z), which is
@@ -8079,6 +8168,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (NoRun s r → ¬ RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
+    (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
     (StaleEntryAhead s r → ∃ code, Refused s 409 code out) ∧
     (StaleEntryBehind s r → BehindOutcome s r out) ∧
     (Invalid s r → InvalidOutcome s r out) ∧
@@ -9276,7 +9366,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
   intro s e he
   unfold ValidReportAdvancesOn
   simp only [step_report_eq he]
-  exact ⟨clause0, clause_spends, clause_unspent, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause5a,
+  exact ⟨clause0, clause_spends, clause_unspent, clause3_repeats, clause3_noRun, clause3_stale, clause4, clause4a,
+    clause5a,
     clause5b, clause6, clause_fenced,
     fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,
@@ -9612,8 +9703,8 @@ theorem late_eq : decide (Late s r) = Case.late s r := by
   show decide (Current s r ∧ CaseRules.LateReview s (task s r) (row s r) (entry s r) r) = _
   rw [Bool.decide_and, current_eq, task_eq, row_eq, entry_eq, ← lateReviewReport_rule]
 
-theorem runsAt_iff (tasks : List Task) (p : Phase) (role : String) :
-    RunsAt tasks p role ↔ runsAt tasks p role = true := by
+theorem runsAt_iff (s : State) (p : Phase) (role : String) :
+    RunsAt s p role ↔ runsAt s p role = true := by
   rw [runsAt_rule, decide_eq_true_iff]
 
 end Equal
@@ -9637,9 +9728,18 @@ def OfTask : Prop := Serves s r ∧ r.role ≠ Architect ∧ Found s r ∧ (task
 def AnotherAuthor : Prop :=
   OfTask s r ∧ (task s r).id ≠ "" ∧ worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ worker s r
 
-/-- Past rule 7. -/
+/-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): Owed holds a start of T at rolePlace(T, r.Role) and
+r.Role whose Entry is above entry's, a start whose run the record does not hold: entry's run is superseded. -/
+def Supersedes : Prop :=
+  ∃ o ∈ s.owed, o.task = (task s r).id ∧ o.place = place s r ∧ o.role = r.role ∧ o.entry > (entry s r).entry
+
+/-- Past rule 7, and not superseded (rule 7a). -/
 def OfTheWorker : Prop :=
-  OfTask s r ∧ ((task s r).id = "" ∨ worker s r = "" ∨ r.claim = "" ∨ r.claim = worker s r)
+  OfTask s r ∧ ((task s r).id = "" ∨ worker s r = "" ∨ r.claim = "" ∨ r.claim = worker s r) ∧ ¬ Supersedes s r
+
+/-- Rule 7a refuses r: past rule 7, and superseded. -/
+def RunSuperseded : Prop :=
+  OfTask s r ∧ ((task s r).id = "" ∨ worker s r = "" ∨ r.claim = "" ∨ r.claim = worker s r) ∧ Supersedes s r
 
 /-- Rule 8 (doc.go:451): r.Entry and entry's Entry both above 0 and differing. -/
 def EntryDiffers : Prop :=
@@ -9647,7 +9747,7 @@ def EntryDiffers : Prop :=
 
 /-- Rules 8a and 8b (doc.go:452-454): not runsAt(phase(T), r.Role), or r.Entry above entry's. -/
 def StaleEntryAhead : Prop :=
-  EntryDiffers s r ∧ (¬ RunsAt s.tasks (stands s r) r.role ∨ r.entry > (entry s r).entry)
+  EntryDiffers s r ∧ (¬ RunsAt s (stands s r) r.role ∨ r.entry > (entry s r).entry)
 
 /-- Rule 8c's exception (doc.go:455-456): phase(T) ends with a handoff record, entry was not raised by a move back,
 and r.Commit is named and is PullRequest.Head. -/
@@ -9656,7 +9756,7 @@ def Answers : Prop :=
 
 /-- Rule 8c (doc.go:455-458). -/
 def StaleEntryBehind : Prop :=
-  EntryDiffers s r ∧ RunsAt s.tasks (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
+  EntryDiffers s r ∧ RunsAt s (stands s r) r.role ∧ ¬ r.entry > (entry s r).entry ∧ ¬ Answers s r
 
 /-- Past rule 8. -/
 def Judged : Prop := OfTheWorker s r ∧ ¬ StaleEntryAhead s r ∧ ¬ StaleEntryBehind s r
@@ -9720,8 +9820,13 @@ theorem ofTask_iff : OfTask s r ↔ Workflow.OfTask s r := by
   simp only [OfTask, Workflow.OfTask, serves_iff, found_iff, task_eq]
 theorem anotherAuthor_iff : AnotherAuthor s r ↔ Workflow.AnotherAuthor s r := by
   simp only [AnotherAuthor, Workflow.AnotherAuthor, ofTask_iff, task_eq, worker_eq]
+theorem supersedes_iff : Supersedes s r ↔ Workflow.Supersedes s r := by
+  unfold Supersedes Workflow.Supersedes
+  rw [supersedingEntry_gt_iff, task_eq, place_eq, entry_eq]
 theorem ofTheWorker_iff : OfTheWorker s r ↔ Workflow.OfTheWorker s r := by
-  simp only [OfTheWorker, Workflow.OfTheWorker, ofTask_iff, task_eq, worker_eq]
+  simp only [OfTheWorker, Workflow.OfTheWorker, ofTask_iff, task_eq, worker_eq, supersedes_iff]
+theorem runSuperseded_iff : RunSuperseded s r ↔ Workflow.RunSuperseded s r := by
+  simp only [RunSuperseded, Workflow.RunSuperseded, ofTask_iff, task_eq, worker_eq, supersedes_iff]
 theorem entryDiffers_iff : EntryDiffers s r ↔ Workflow.EntryDiffers s r := by
   simp only [EntryDiffers, Workflow.EntryDiffers, ofTheWorker_iff, entry_eq]
 theorem staleEntryAhead_iff : StaleEntryAhead s r ↔ Workflow.StaleEntryAhead s r := by
@@ -9919,6 +10024,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.NoRun s r → ¬ ReportRule.RepeatsReceipt s r → Refused s 409 "HANDOFF_NO_RUN" out) ∧
     (StaleAttempt s r → RefusedSpent s r "HANDOFF_STALE_GENERATION" out) ∧
     (ReportRule.AnotherAuthor s r → Refused s 409 "HANDOFF_NOT_THE_STEPS_WORKER" out) ∧
+    (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
     (ReportRule.StaleEntryAhead s r → ∃ code, Refused s 409 code out) ∧
     (ReportRule.StaleEntryBehind s r → BehindOutcome s r out) ∧
     (ReportRule.Invalid s r → ReportRule.InvalidOutcome s r out) ∧
@@ -10018,7 +10124,8 @@ theorem validReportAdvancesRuleOn_iff (out : State × List Effect) (s : State) (
     AttestAdvances, HeldAnyOutcome, StaysAttest, StaysToldAttest, NormalReturnOutcome, ReturnsInputs, StuckAttest,
     GateHoldOutcome,
     ReportRule.noRun_iff, ReportRule.repeatsReceipt_iff,
-    ReportRule.anotherAuthor_iff, ReportRule.staleEntryAhead_iff, ReportRule.staleEntryBehind_iff,
+    ReportRule.anotherAuthor_iff, ReportRule.runSuperseded_iff, ReportRule.staleEntryAhead_iff,
+    ReportRule.staleEntryBehind_iff,
     ReportRule.invalid_iff, ReportRule.invalidOutcome_iff, ReportRule.fenced_iff, ReportRule.attestRefused_iff,
     ReportRule.attestCode_eq, ReportRule.valid_iff, ReportRule.passing_iff, ReportRule.failed_iff,
     ReportRule.heldImplementation_iff, ReportRule.still_iff, ReportRule.taken_iff, ReportRule.current_iff,

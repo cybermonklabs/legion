@@ -993,7 +993,7 @@ theorem reachAt_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepp
   | ite _ _ iha ihb => exact keeps_ite iha ihb
 
 theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (report s t r) := by
-  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
   · rw [report_noRun h]
@@ -1008,6 +1008,9 @@ theorem keptBy_report (s : State) (t : Core.Time) (r : Report) : KeptBy s (repor
     rw [hw]
     exact keptBy_refuseSpent (KeepsStarts.refl _) rfl
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]
+    exact keptBy_refuse (KeepsStarts.refl _) rfl
+  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
     rw [hw]
     exact keptBy_refuse (KeepsStarts.refl _) rfl
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h

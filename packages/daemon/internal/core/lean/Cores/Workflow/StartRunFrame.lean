@@ -604,7 +604,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
 entry owes again, and a taken report moves and settles its attestations. -/
 theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (report s t r) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
-  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]; exact runsKept_refuse h0
   · rw [report_noRun h]
     unfold servesNoRun
@@ -619,6 +619,8 @@ theorem report_runsKept (s : State) (t : Core.Time) (r : Report) : RunsKept s (r
   · obtain ⟨code, w, hw⟩ := report_noTask (t := t) h
     rw [hw]; exact runsKept_refuse (Rf.spend h0)
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]; exact runsKept_refuse h0
+  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
     rw [hw]; exact runsKept_refuse h0
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
     rw [hw]; exact runsKept_refuse h0
