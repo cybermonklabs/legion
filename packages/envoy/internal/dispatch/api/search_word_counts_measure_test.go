@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -51,7 +52,8 @@ const (
 	// slot taken waits, and is counted as behind the rate.
 	keptCountsInFlight = 256
 	// keptCountsWarmUp is how long the writes run before the walk starts, so that the walk starts
-	// under the load rather than beside its first writes.
+	// under the load rather than beside its first writes: the walk waits until the load has sent the
+	// writes its rate makes in that time.
 	keptCountsWarmUp = 30 * time.Second
 	// keptCountsQueueEvery and keptCountsRowsEvery are how often the lag's two watchers read the
 	// queue and the rows of the items written. The queue's is short because a queue row lives
@@ -223,7 +225,7 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	awaitKeptCountsQueueEmpty(t, ctx, database.Pool)
 
 	lag := &keptCountsLagTracker{pool: database.Pool, queue: map[store.SearchItemKey][]time.Time{},
-		rows: map[store.SearchItemKey][]time.Time{}, open: map[store.SearchItemKey]keptCountsOpen{}}
+		rows: map[store.SearchItemKey][]time.Time{}, open: map[store.SearchItemKey]keptCountsOpen{}, closed: make(chan struct{})}
 	load.queued = lag.readQueued
 	trackCtx, stopTracking := context.WithCancel(t.Context())
 	tracking := lag.watch(trackCtx)
@@ -233,7 +235,11 @@ func TestSearchWordCountsWalkUnderWritesOnTheSeededDatabase(t *testing.T) {
 	loadCtx, stopLoad := context.WithCancel(t.Context())
 	loadStarted := time.Now()
 	loadDone := load.run(loadCtx)
-	time.Sleep(keptCountsWarmUp)
+	warmUp := uint64(keptCountsRate() * keptCountsWarmUp.Seconds())
+	testwait.Until(t, fmt.Sprintf("the load to send its %d warm-up writes", warmUp), func() (uint64, bool) {
+		sent := load.sent.Load()
+		return sent, sent >= warmUp
+	})
 
 	walkStarted := time.Now()
 	counted, walkErr := walkStore.FillSearchWordCounts(ctx)
@@ -879,16 +885,10 @@ func (l *keptCountsLoad) markdown(rng *rand.Rand) string {
 // awaitKeptCountsQueueEmpty waits until the worker has taken every queued item.
 func awaitKeptCountsQueueEmpty(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Minute)
-	for {
-		if backlog := readKeptCountsBacklog(t, ctx, pool); backlog.rows == 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the worker left search_items_queue with rows for 5 minutes before the walk")
-		}
-		time.Sleep(time.Second)
-	}
+	testwait.Until(t, "the worker to take every row of search_items_queue before the walk", func() (int, bool) {
+		rows := readKeptCountsBacklog(t, ctx, pool).rows
+		return rows, rows == 0
+	})
 }
 
 // keptCountsBacklog is search_items_queue's rows and the distinct items they name, as read at at.
@@ -909,16 +909,20 @@ func readKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool) 
 }
 
 // awaitKeptCountsBacklog waits until the queue holds at least rows, and answers false where until
-// came first.
+// came first. It counts at most rows rows of the queue at each look.
 func awaitKeptCountsBacklog(t *testing.T, ctx context.Context, pool *store.Pool, rows int, until time.Time) bool {
 	t.Helper()
-	for readKeptCountsBacklog(t, ctx, pool).rows < rows {
-		if time.Now().After(until) {
-			return false
+	what := fmt.Sprintf("%d rows of search_items_queue, or the backlog measurement's end at %s", rows, until.Format(time.TimeOnly))
+	return testwait.Until(t, what, func() (bool, bool) {
+		var held int
+		if err := pool.QueryRow(ctx, `select count(*) from (select from search_items_queue limit $1) as held`, rows).Scan(&held); err != nil {
+			t.Fatalf("count search_items_queue: %v", err)
 		}
-		time.Sleep(time.Second)
-	}
-	return true
+		if held >= rows {
+			return true, true
+		}
+		return false, !time.Now().Before(until)
+	})
 }
 
 // keptCountsBacklogPoint is the creates read at one backlog, with the backlog before and after.
@@ -1115,6 +1119,9 @@ type keptCountsLagTracker struct {
 	queue map[store.SearchItemKey][]time.Time
 	rows  map[store.SearchItemKey][]time.Time
 	open  map[store.SearchItemKey]keptCountsOpen
+	// closed is closed, and replaced, each time readOpenRows closes an item, so a wait for no open
+	// item looks again then.
+	closed chan struct{}
 }
 
 // keptCountsOpen is an open item's newest write: when it was sent and whether its item is new.
@@ -1197,10 +1204,16 @@ func (l *keptCountsLagTracker) readOpenRows(ctx context.Context) {
 	l.note(l.rows, rows)
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	closedAny := false
 	for key, open := range l.open {
 		if _, _, resolved := l.resolveLocked(key, open.started, open.fresh); resolved {
 			delete(l.open, key)
+			closedAny = true
 		}
+	}
+	if closedAny {
+		close(l.closed)
+		l.closed = make(chan struct{})
 	}
 }
 
@@ -1242,17 +1255,22 @@ func (l *keptCountsLagTracker) resolveLocked(key store.SearchItemKey, started ti
 	return queued, wrote, !wrote.IsZero()
 }
 
-// awaitClosed waits until no item is open, or longest has passed.
+// awaitClosed waits until no item is open, or longest has passed: it looks again each time
+// readOpenRows closes an item.
 func (l *keptCountsLagTracker) awaitClosed(longest time.Duration) {
-	deadline := time.Now().Add(longest)
-	for time.Now().Before(deadline) {
+	deadline := time.After(longest)
+	for {
 		l.mu.Lock()
-		open := len(l.open)
+		open, closed := len(l.open), l.closed
 		l.mu.Unlock()
 		if open == 0 {
 			return
 		}
-		time.Sleep(keptCountsRowsEvery)
+		select {
+		case <-closed:
+		case <-deadline:
+			return
+		}
 	}
 }
 
