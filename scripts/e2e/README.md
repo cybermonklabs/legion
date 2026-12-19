@@ -31,8 +31,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
 
-## [adopt-large-checkout-job.sh](docs/adopt-large-checkout-job.md)
-
 ## [daemon-go-job.sh](docs/daemon-go-job.md)
 
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
@@ -184,16 +182,6 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [phase-entry-converge.sh](docs/phase-entry-converge.md)
 
 ## [provider-error-retry.sh](docs/provider-error-retry.md)
-
-## [adoption-delivery.sh](docs/adoption-delivery.md)
-
-## [turn-hold-delivery.sh](docs/turn-hold-delivery.md)
-
-## [long-hold-told.sh](docs/long-hold-told.md)
-
-## [relaunch-plugin-contract.sh](docs/relaunch-plugin-contract.md)
-
-## [silent-worker-stopped.sh](docs/silent-worker-stopped.md)
 
 ## [claim-compaction.sh](docs/claim-compaction.md)
 
@@ -408,8 +396,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/print-log.sh](docs/lib/print-log.md)
 
 ## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
-
-## [lib/daemon-go-job-checkout.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
