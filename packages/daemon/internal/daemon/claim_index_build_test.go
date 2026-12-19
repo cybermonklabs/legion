@@ -292,8 +292,15 @@ func (r *claimBuildRig) row(d *daemon, row int, builder int32, valid bool, grant
 		r.t.Fatalf("row %d: GET /readyz = %d %s, want 200", row, status, body)
 	}
 	c := r.idle[row-1]
-	if got := d.claim(c.Token).State; got != "idle" {
-		r.t.Fatalf("row %d: seeded claim %s is %s, want idle before its stop", row, c.Token, got)
+	stored := func() supervise.ClaimState {
+		var state supervise.ClaimState
+		if err := r.observer.QueryRow(r.ctx, "select state from claims where token = $1", string(c.Token)).Scan(&state); err != nil {
+			r.t.Fatal(err)
+		}
+		return state
+	}
+	if got := d.claim(c.Token); !claimHeldIn(got, supervise.StateIdle, stored) {
+		r.t.Fatalf("row %d: seeded claim %s is served %s (inTurn %t), want idle before its stop", row, c.Token, got.State, got.InTurn)
 	}
 	status, body := d.request(http.MethodPost, "/legion/v1/agents/stop", api.ClaimRequest{
 		GrantID: grant, Issue: c.Issue, Role: string(c.Role),

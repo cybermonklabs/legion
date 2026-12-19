@@ -181,8 +181,8 @@ func theOperatorStops(t *testing.T, d *daemon, token claim.Token) {
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("the operator's stop of %s = %d; body %s; want 200, the stop made", token, status, body)
 	}
-	if state := d.claim(token).State; state != string(supervise.StateQueued) {
-		t.Fatalf("%s reads %s straight after the stop, want %s: the stop route ends the claim's session and leaves it queued", token, state, supervise.StateQueued)
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) {
+		t.Fatalf("%s reads %s straight after the stop, want %s: the stop route ends the claim's session and leaves it queued", token, c.State, supervise.StateQueued)
 	}
 }
 

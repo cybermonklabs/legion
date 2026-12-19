@@ -43,7 +43,7 @@ func (r *idleWakeRig) defineCheckerOverAStoppedRole(issue idleRigIssue) {
 	r.t.Helper()
 	r.defineChecker(issue)
 	idleRigEventually(r.t, "the restarted daemon's boot to start the stopped role of "+issue.key+" again", func() bool {
-		return idleRigWorking(r.api.claim(r.token(issue)).State)
+		return idleRigWorking(r.api.claim(r.token(issue)))
 	})
 	r.stopRole(issue)
 }
@@ -230,7 +230,7 @@ func (r *idleWakeRig) awaitUnownedReleasedThenStarted(issue idleRigIssue, role c
 	idleRigEventually(r.t, "the "+string(role)+" of "+issue.key+" registered in a new pod", func() bool {
 		uid := r.podUID(issue)
 		return r.agents.role(issue.key, string(role)).Registered >= 1 && uid != "" && uid != before &&
-			r.claimOf(issue, role) && idleRigWorking(r.api.claim(claim.Token(token)).State)
+			r.claimOf(issue, role) && idleRigWorking(r.api.claim(claim.Token(token)))
 	})
 }
 
