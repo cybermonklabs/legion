@@ -306,7 +306,7 @@ func (w *driveWorld) seedStoredTexts(t *testing.T) {
 		map[string]any{"body": "Her **note** in the ask's thread.", "ask_id": hers.ID}, http.StatusCreated)
 
 	// The guide's approval, with the reason its review gave, which every read of that document
-	// and the references reads answer.
+	// answers. The references reads that cite the guide answer no approval (noTextOnACitedDocument).
 	write("the guide's approval, with its reason", http.MethodPost, "/api/v1/artifacts/"+w.values["guide"]+"/reviews",
 		map[string]any{"state": "approved", "reason": "The guide reads **well** enough."}, http.StatusCreated)
 

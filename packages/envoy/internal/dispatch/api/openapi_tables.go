@@ -117,8 +117,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(artifactReferencesRead{}): "ArtifactReferences",
 	reflect.TypeOf(myReviewRead{}):           "MyReviewRow",
 	reflect.TypeOf(myReviewsRead{}):          "MyReviewsResponse",
-	reflect.TypeOf(outgoingReferenceRead{}):  "OutgoingReference",
-	reflect.TypeOf(referenceMemberRead{}):    "ReferenceMember",
 
 	// The rows of a package other than this one whose texts a read gives trees: the row stays the
 	// package's own, which the read embeds or copies with the trees beside its texts, and the

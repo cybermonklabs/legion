@@ -232,7 +232,7 @@ var storedTextRegistry = []storedTextField{
 	{artifactText{}, "Markdown", treeSibling, nil, "the document text reads", nil},
 	{artifactVersionText{}, "Markdown", treeSibling, nil, "the version reads", nil},
 	{artifactV2{}, "Markdown", treeSibling, nil, "include=text of /api/v2's document reads", nil},
-	{model.ArtifactApproval{}, "Reason", treeSibling, nil, "every document read and the references reads", nil},
+	{model.ArtifactApproval{}, "Reason", treeSibling, nil, "every document read", nil},
 	{model.ArtifactReview{}, "Reason", treeSibling, nil, "the reviews reads", nil},
 	// A handoff's body strings.
 	{model.Handoff{}, "Body", treeHandoffFields, nil, "one handoff and the latest of a phase", nil},
@@ -818,7 +818,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	for _, path := range paths {
-		if path.noReadFills() {
+		if path.noReadFills(name) {
 			continue
 		}
 		t.Run("the document declares the tree of "+path.at(), func(t *testing.T) {
@@ -866,7 +866,7 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 		case held[path.at()] && exempt:
 			t.Errorf("%s answers %s (%s) filled, and noTextAtPath exempts it (%s): take that entry off",
 				name, path.at(), path.entry.reads, why)
-		case held[path.at()], path.noReadFills():
+		case held[path.at()], path.noReadFills(name):
 		case exempt:
 			t.Logf("%s answers %s (%s), which no record of the seed fills: %s", name, path.at(), path.entry.reads, why)
 		default:
@@ -915,32 +915,41 @@ type storedTextPlace struct {
 	where       string
 }
 
-// textsNoReadFills is every registry field that no read of this API answers filled. The walk asks
-// neither that a record of the seed fills one nor that the document declares a tree beside it,
-// since no answer holds such a text - and it asks nothing else less: wherever such a field does
-// hold a text, the tree beside it is held to the same rule as every other
-// (storedTextPlace.check), so a read that starts filling it without its tree fails at once.
+// textsNoReadFills is every registry field that no read of this API answers filled, and
+// readsNeverFill every reason of noTextAtPath that says the route's own read never reads the text
+// at that path. The walk asks neither that a record of the seed fills such a path nor that the
+// document declares a tree beside it, since no answer holds such a text - and it asks nothing else
+// less: wherever such a path does hold a text, the tree beside it is held to the same rule as
+// every other (storedTextPlace.check), and a path noTextAtPath names that an answer fills fails
+// on its own, so a read that starts filling one without its tree fails at once.
 //
-// Both are a graph node's text and the text its pin recorded. A node of an edge list, of a block
-// link, of a decision's links or of an issue references row is resolved by refs.resolveNodes
-// (refs/graph.go), which sets neither: the nodes it answers carry their kind, their address and
-// their facts, and the text it reads of a node goes into the edge's excerpt instead
-// (refs/graph.go, where edge.Excerpt is set from node.name), and refs.BlockLinks builds a link's
-// two ends from the same map (refs/blocks.go). The one node that carries a text is the node a
-// references read names, and only where that node is a block (api/references.go, where
+// The two fields are a graph node's text and the text its pin recorded. A node of an edge list,
+// of a block link, of a decision's links or of an issue references row is resolved by
+// refs.resolveNodes (refs/graph.go), which sets neither: the nodes it answers carry their kind,
+// their address and their facts, and the text it reads of a node goes into the edge's excerpt
+// instead (refs/graph.go, where edge.Excerpt is set from node.name), and refs.BlockLinks builds a
+// link's two ends from the same map (refs/blocks.go). The one node that carries a text is the node
+// a references read names, and only where that node is a block (api/references.go, where
 // blockReferenceNode and itemBlockReferenceNode set node.Text from refs.CurrentBlockText and
 // refs.CurrentItemBlockText); model.GraphNode's own doc comment states the rule - "Text and Pin
 // are set only on the node a reference read names". Each read drive names an issue or a document
 // at every such route, so no target of this walk reaches that one node either.
+//
+// The one reason is a document a references read cites (noTextOnACitedDocument): those reads
+// build it from its artifact columns alone, with no approval and with no include, so neither its
+// approval's reason, which every document read answers with its tree, nor its markdown and asks,
+// which include=text reads, is a text of theirs.
 var textsNoReadFills = map[reflect.Type][]string{
 	reflect.TypeOf(model.GraphNode{}): {"Text"},
 	reflect.TypeOf(model.BlockPin{}):  {"Text"},
 }
 
-// noReadFills is whether path's field is one no read of this API answers filled
-// (textsNoReadFills).
-func (path storedTextPath) noReadFills() bool {
-	return slices.Contains(textsNoReadFills[reflect.TypeOf(path.entry.row)], path.entry.field)
+var readsNeverFill = map[string]bool{noTextOnACitedDocument: true}
+
+// noReadFills is whether no read of route answers path filled (textsNoReadFills, readsNeverFill).
+func (path storedTextPath) noReadFills(route string) bool {
+	return slices.Contains(textsNoReadFills[reflect.TypeOf(path.entry.row)], path.entry.field) ||
+		readsNeverFill[noTextAtPath[route][path.at()]]
 }
 
 // The reasons a route fills a path with no record of this seed, each naming the code that shows

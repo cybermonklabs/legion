@@ -1470,13 +1470,8 @@ func (s *server) getArtifactReferences(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	answer := artifactReferencesRead{
-		Outgoing: outgoingReferenceReads(outgoing, reader), ReferencedBy: displaymodel.ReferencedByWithTrees(referencedBy),
-	}
-	reader.resolve()
-	registerBacklinkExcerpts(answer.ReferencedBy, trees)
+	answer := artifactReferencesRead{Outgoing: outgoing, ReferencedBy: displaymodel.ReferencedByWithTrees(referencedBy)}
+	registerBacklinkExcerpts(answer.ReferencedBy, wantsDisplayTrees(r))
 	WriteJSON(w, http.StatusOK, answer)
 }
 

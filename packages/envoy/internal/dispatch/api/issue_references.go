@@ -56,16 +56,13 @@ func (s *server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 	// written; the token names the reading and the parser that read the trees too
 	// (referencesETag), so a validator given for one reading never answers the other.
 	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	shaped := newIssueReferencesRead(model.IssueReferences{
+	var answer bytes.Buffer
+	if err := json.NewEncoder(&answer).Encode(newIssueReferencesRead(model.IssueReferences{
 		Members:    members,
 		Truncated:  false,
 		Links:      read.Links,
 		LinkedFrom: read.LinkedFrom,
-	}, reader, trees)
-	reader.resolve()
-	var answer bytes.Buffer
-	if err := json.NewEncoder(&answer).Encode(shaped); err != nil {
+	}, trees)); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("encode the issue's references: %w", err))
 		return
 	}

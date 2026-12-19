@@ -908,8 +908,6 @@ func TestTheReadShapesThatCopyARowHoldEveryMemberOfIt(t *testing.T) {
 		shape, row any
 		trees      map[string]string
 	}{
-		{outgoingReferenceRead{}, model.OutgoingReference{}, nil},
-		{referenceMemberRead{}, model.ReferenceMember{}, nil},
 		{artifactReferencesRead{}, model.ArtifactReferences{}, nil},
 		{displaymodel.SessionAnswerWithTrees{}, model.SessionAnswer{}, map[string]string{"text": "text_tree", "selected": "selected_trees"}},
 		{askRewriteRead{}, model.TextRewrite{}, nil},

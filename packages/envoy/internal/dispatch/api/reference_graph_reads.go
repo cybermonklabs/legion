@@ -118,39 +118,14 @@ func (s *server) withItemBlockTrees(r *http.Request, blocks *displaymodel.ItemBl
 	reader.resolve()
 }
 
-// outgoingReferenceRead is one item a document cites as the dashboard reads it: the edge, with
-// the cited document carrying the tree of its approval's reason. It declares
-// model.OutgoingReference's fields in that row's own order, as graphEdgeRead declares the
-// edge's, so an answer without the trees header is the bytes model.OutgoingReference writes.
-type outgoingReferenceRead struct {
-	Kind     string        `json:"kind"`
-	ToID     string        `json:"to_id"`
-	Artifact *artifactRead `json:"artifact,omitempty"`
-}
-
-// artifactReferencesRead is what GET /api/v1/artifacts/{id}/references answers: the items the
-// document cites, each cited document carrying the tree of its approval's reason, and the items
-// that cite it, each carrying the tree of its excerpt (displaymodel.ReferencedByWithTree).
+// artifactReferencesRead is what GET /api/v1/artifacts/{id}/references answers:
+// model.ArtifactReferences' fields in its own order, the items the document cites as refs.Outgoing
+// reads them and the items that cite it, each carrying the tree of its excerpt
+// (displaymodel.ReferencedByWithTree). A cited document is read from its artifact columns alone,
+// with no approval, so it holds no stored text and carries no tree.
 type artifactReferencesRead struct {
-	Outgoing     []outgoingReferenceRead             `json:"outgoing"`
+	Outgoing     []model.OutgoingReference           `json:"outgoing"`
 	ReferencedBy []displaymodel.ReferencedByWithTree `json:"referenced_by"`
-}
-
-// outgoingReferenceReads is the cited items shaped for the dashboard, each cited document's
-// approval reason registered with the request's reader: the reason is a stored text, whose tree
-// the review that wrote it stored.
-func outgoingReferenceReads(outgoing []model.OutgoingReference, reader *displayTreeReader) []outgoingReferenceRead {
-	reads := make([]outgoingReferenceRead, len(outgoing))
-	for index := range outgoing {
-		edge := &outgoing[index]
-		reads[index] = outgoingReferenceRead{Kind: edge.Kind, ToID: edge.ToID}
-		if edge.Artifact == nil {
-			continue
-		}
-		reads[index].Artifact = &artifactRead{Artifact: *edge.Artifact}
-		reads[index].Artifact.shape(reader)
-	}
-	return reads
 }
 
 // registerBacklinkExcerpts registers each backlink's excerpt with reader. An excerpt is a cut of
@@ -264,63 +239,25 @@ type referenceLinkRead struct {
 	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
 }
 
-// referenceMemberRead is one document of an issue's references read as the dashboard reads it:
-// the row, with the document carrying the tree of its approval's reason. It declares
-// model.ReferenceMember's fields in the row's own order, as referenceLinkRead declares the
-// link's.
-type referenceMemberRead struct {
-	Artifact artifactRead       `json:"artifact"`
-	Kind     string             `json:"kind,omitempty" enum:"artifact,lens"`
-	Address  string             `json:"address,omitempty"`
-	Depth    int                `json:"depth"`
-	Via      model.ReferenceVia `json:"via"`
-}
-
 // issueReferencesRead is what GET /api/v1/issues/{key}/references answers: model.IssueReferences'
-// fields in its own order, each member's document carrying the tree of its approval's reason and
-// each row of links and linked_from the tree of its name.
+// fields in its own order, each row of links and linked_from shaped to carry its name's tree.
 type issueReferencesRead struct {
-	Members    []referenceMemberRead `json:"members"`
-	Truncated  bool                  `json:"truncated"`
-	Links      []referenceLinkRead   `json:"links"`
-	LinkedFrom []referenceLinkRead   `json:"linked_from"`
+	Members    []model.ReferenceMember `json:"members"`
+	Truncated  bool                    `json:"truncated"`
+	Links      []referenceLinkRead     `json:"links"`
+	LinkedFrom []referenceLinkRead     `json:"linked_from"`
 }
 
-// referenceMemberReads is the members shaped to carry each document's approval reason, an absent
-// list staying absent. The list is made whole before any reason is registered, since each tree
-// field must stand where it will still stand when reader resolves.
-func referenceMemberReads(members []model.ReferenceMember, reader *displayTreeReader) []referenceMemberRead {
-	if members == nil {
-		return nil
-	}
-	reads := make([]referenceMemberRead, len(members))
-	for index := range members {
-		reads[index] = referenceMemberRead{
-			Artifact: artifactRead{Artifact: members[index].Artifact},
-			Kind:     members[index].Kind,
-			Address:  members[index].Address,
-			Depth:    members[index].Depth,
-			Via:      members[index].Via,
-		}
-	}
-	for index := range reads {
-		reads[index].Artifact.shape(reader)
-	}
-	return reads
-}
-
-// newIssueReferencesRead is an issue's references read shaped for the dashboard. Each row's name
-// is read into its tree where it stands for a caller that asked for the trees (shapeBuilt): a
-// name is the words the graph read shows for the far node (refs.Closure) - a document's name, an
-// issue's title, or the head of an item's text - a cut no writer stores a tree of, so it is read
-// as graphEdgeReads reads an excerpt, in the mode of its node, and stored nowhere. Each member's
-// approval reason is a stored text instead, whose tree the review that wrote it stored, so it
-// goes through the request's own reader.
-func newIssueReferencesRead(references model.IssueReferences, reader *displayTreeReader, trees bool) issueReferencesRead {
-	read := issueReferencesRead{Members: referenceMemberReads(references.Members, reader), Truncated: references.Truncated}
-	shapeBuilt(trees, func(built *displayTreeReader) {
-		read.Links = referenceLinkReads(references.Links, built)
-		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, built)
+// newIssueReferencesRead is an issue's references read shaped for the dashboard, each row's name
+// read into its tree where it stands for a caller that asked for the trees (shapeBuilt). A name
+// is the words the graph read shows for the far node (refs.Closure): a document's name, an
+// issue's title, or the head of an item's text, a cut no writer stores a tree of. So it is read
+// as graphEdgeReads reads an excerpt, in the mode of its node, and stored nowhere.
+func newIssueReferencesRead(references model.IssueReferences, trees bool) issueReferencesRead {
+	read := issueReferencesRead{Members: references.Members, Truncated: references.Truncated}
+	shapeBuilt(trees, func(reader *displayTreeReader) {
+		read.Links = referenceLinkReads(references.Links, reader)
+		read.LinkedFrom = referenceLinkReads(references.LinkedFrom, reader)
 	})
 	return read
 }
