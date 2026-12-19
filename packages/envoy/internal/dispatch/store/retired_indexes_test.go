@@ -486,6 +486,76 @@ func TestRetireIndexesLeavesAnIndexBuildInProgressAlone(t *testing.T) {
 	requireOnlyPerKindGraphs(t, store, before, nil, "after the build was cancelled")
 }
 
+// RetireIndexes sends no drop at all, the retired graph's own included, while an index build of
+// its table runs. A DROP INDEX CONCURRENTLY takes a snapshot before it queues for the table's SHARE
+// UPDATE EXCLUSIVE lock, which the build holds for its whole run, and a concurrent build waits in
+// its later phase for every snapshot older than its own: the queued drop would wait for the build
+// and the build for the drop, and Postgres would end the build with "deadlock detected". So with
+// the graph standing and a session's concurrent build of another index of embeddings waiting for
+// a writer, RetireIndexes answers at once ErrIndexRetirementDeferred naming the build's backend,
+// with no lock timeout, drops nothing, and leaves the build running; once the build has been
+// cancelled, the next call drops the graph. Control: drop the graph before reading the builds, as
+// the leftovers alone were guarded, and the call queues behind the build until its lock bound.
+func TestRetireIndexesSendsNoDropWhileAnIndexBuildOfItsTableRuns(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	ctx := context.Background()
+	requireRetiredGraphStands(t, store, "before the retirement")
+	writer := connectForTest(t, ctx, store)
+	writing, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writing.Rollback(context.Background()) }()
+	if _, err := writing.Exec(ctx, "lock table embeddings in row exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	builder := connectForTest(t, ctx, store)
+	buildPID := builder.PgConn().PID()
+	built := make(chan error, 1)
+	go func() {
+		_, err := builder.Exec(ctx, "create index concurrently embeddings_build_probe on embeddings (content_hash)")
+		built <- err
+	}()
+	testwait.Until(t, "the build of another index of embeddings to wait for the writer", func() (struct{}, bool) {
+		var found bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_stat_progress_create_index p
+			where p.pid = $1 and p.relid = 'public.embeddings'::regclass)`, buildPID).Scan(&found)
+		return struct{}{}, err == nil && found
+	})
+	store.locking.IndexBuildTimeout = 2 * time.Second
+	started := time.Now()
+	dropped, err := store.RetireIndexes(ctx)
+	var timedOut *pgmigrate.LockTimeoutError
+	if !errors.Is(err, ErrIndexRetirementDeferred) || errors.As(err, &timedOut) || len(dropped) != 0 ||
+		!strings.Contains(err.Error(), fmt.Sprintf("pid %d", buildPID)) {
+		t.Fatalf("RetireIndexes while a build of embeddings runs answered %q, %v; want nothing dropped and ErrIndexRetirementDeferred naming the build's pid %d, with no lock timeout", dropped, err, buildPID)
+	}
+	if took := time.Since(started); took >= store.locking.IndexBuildTimeout {
+		t.Fatalf("RetireIndexes while a build runs answered after %v; want at once, before any drop's lock bound of %v", took, store.locking.IndexBuildTimeout)
+	}
+	requireRetiredGraphStands(t, store, "while the build runs")
+	select {
+	case err := <-built:
+		t.Fatalf("the build of embeddings ended while the retirement deferred, with %v; want it still running", err)
+	default:
+	}
+	var cancelled bool
+	if err := store.Pool.QueryRow(ctx, "select pg_cancel_backend($1)", buildPID).Scan(&cancelled); err != nil || !cancelled {
+		t.Fatalf("cancel the build %d: %t, %v", buildPID, cancelled, err)
+	}
+	if err := <-built; err == nil {
+		t.Fatal("the cancelled build answered no error")
+	}
+	if err := writing.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	store.locking.IndexBuildTimeout = 0
+	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, []string{retiredGraph}) {
+		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want [%s]", dropped, err, retiredGraph)
+	}
+}
+
 // A drop that timed out answers ErrIndexRetirementDeferred joined to the runner's
 // *pgmigrate.LockTimeoutError, which holds its holders' diagnosis pending until the attempt returns
 // and finishIndexBuildSession runs DiagnoseLockTimeout. The joined error must render its message
