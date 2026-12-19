@@ -19,10 +19,7 @@ body: |-
   `200`, and a send whose forward went unacknowledged is answered `503` with code `maybe_stored`. A
   takeover's copy of a message its holder did not read keeps the time the message was first kept:
   its hour, and so its dead letter, counts from then, not from the copy's own store time, and
-  `kept_at` on a forwarded copy now means that first keep. A Legion daemon's role publish under its
-  own session may carry `keep_for`, as Dispatch's may, so its notice core can ask Envoy to keep each
-  publish for the time left of the notice's keep; that copy stays the daemon's own, with its
-  receipt and its dead letter, and every other caller's `keep_for` is still refused `403`.
+  `kept_at` on a forwarded copy now means that first keep.
 time: 2026-12-18T08:48:21Z
 custom:
     Issue: INFRA-3570

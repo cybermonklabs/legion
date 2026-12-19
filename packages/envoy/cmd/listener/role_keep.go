@@ -53,8 +53,9 @@ import (
 // role, and sends its sender a dead letter or Dispatch an expiry notice (judgeKeptRoleCopy).
 const roleKeepWindow = roleholder.KeptRoleWindow
 
-// maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for. It is the same
-// bound the bus applies when reading a kept copy (bus.KeptRoleWindowMax).
+// maxRoleKeepWindow is the longest window Dispatch may ask for in keep_for; a Legion daemon's token
+// may ask for no more than roleKeepWindow (parseKeepFor). It is the same bound the bus applies when
+// reading a kept copy (bus.KeptRoleWindowMax).
 const maxRoleKeepWindow = bus.KeptRoleWindowMax
 
 // keptCopyWindow returns the stored copy's requested keep time, or roleKeepWindow for an older
@@ -128,7 +129,9 @@ const roleKeepStaleAfter = time.Hour
 const (
 	keptByListener       = "listener"
 	keptByDispatchOutbox = "dispatch_outbox"
-	// keptByDispatchKeepFor labels a copy Dispatch asked the listener to keep for a chosen time.
+	// keptByDispatchKeepFor labels a copy Dispatch asked the listener to keep for a chosen time
+	// (bus.KeptCopyDispatchKept). A copy a Legion daemon's token asked a keep time for is the
+	// listener's, a session copy of the daemon's own session.
 	keptByDispatchKeepFor = "dispatch_keep_for"
 )
 
@@ -1957,7 +1960,8 @@ func (c leaderRoleClaims) RoleClaim(ctx context.Context, role string) (store.Rol
 // keptCopyKeptBy is who kept a copy of kind, as the kept_by label and attribute name it:
 // keptByDispatchOutbox for an outbox copy (bus.KeptCopyOutbox), keptByDispatchKeepFor for a
 // copy Dispatch asked the listener to keep for a chosen time, and keptByListener for every
-// other, a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery) among them.
+// other, a copy of Dispatch's delivery of a post (bus.KeptCopyDispatchDelivery) and a copy a Legion
+// daemon asked a keep time for among them.
 func keptCopyKeptBy(kind bus.KeptCopyKind) string {
 	switch kind {
 	case bus.KeptCopyOutbox:
@@ -2129,7 +2133,9 @@ type keptCopyVerdict struct {
 //     its age: Dispatch settles the delivery attempt by the notice, however late the walk that
 //     reads the copy is. A copy kept for a time Dispatch chose (bus.KeptCopyDispatchKept) is
 //     owed a notice on the same terms, naming its dedupe key and the duration Dispatch asked
-//     for. A copy the listener kept whose publish named no sender session
+//     for. A copy kept for a time a Legion daemon's token chose names the daemon's own session as
+//     its sender, so it is a session copy owed a dead letter to that session. A copy the listener
+//     kept whose publish named no sender session
 //     (bus.KeptCopyUnanswered) is owed neither, so its end tells no one: its drop line is an
 //     ERROR, and it is counted on envoy_role_kept_expired_unaccounted_total too.
 //  5. A walk with no holder stops at every other copy.
@@ -2184,7 +2190,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	if claim.kind == keptCopyKeyConflictClaimed {
 		return keptKeyConflictVerdict(&cfg, role, stored, item, at, claim.forwardUnconfirmed())
 	}
-	kind := bus.ClassifyKeptCopyFor(item, stored.Keep)
+	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	untold := unaccountedKeptCopy(kind, claim.forwardUnconfirmed())
 	endDrop := func(report func(), drop keptRoleDrop) keptCopyVerdict {
 		drop.forwarded = claim.forwardUnconfirmed()
@@ -2241,7 +2247,7 @@ func keptDropStep(kind bus.KeptCopyKind) keptCopyStep {
 }
 
 func keptKeyConflictVerdict(cfg *listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, item contracts.Envelope, at time.Time, forwarded bool) keptCopyVerdict {
-	kind := bus.ClassifyKeptCopyFor(item, stored.Keep)
+	kind := bus.ClassifyKeptCopyFor(item, stored.Keep.For)
 	verdict := keptCopyVerdict{
 		step: keptDropStep(kind),
 		item: item, at: at,
@@ -2537,7 +2543,7 @@ func keptCopyReceipt(role, msgID string, stored bus.StoredMessage, item contract
 // stream holds one receipt for each message and holder however many relays send it. key is the
 // key the sender gave the message, which the receipt carries in source_dedupe_key.
 func owedReceipt(role, msgID, key string, item contracts.Envelope, keep bus.Keep) bus.KeptReceipt {
-	if _, daemon := daemonReports(item, keep); !daemon || bus.ClassifyKeptCopyFor(item, keep) != bus.KeptCopySession {
+	if _, daemon := daemonReports(item, keep); !daemon || bus.ClassifyKeptCopyFor(item, keep.For) != bus.KeptCopySession {
 		return bus.KeptReceipt{}
 	}
 	return bus.KeptReceipt{ID: receiptKeyPrefix + role + "." + msgID, Key: key, Role: role}
@@ -2903,7 +2909,7 @@ func endKeptCopyWithExpiryNotice(ctx context.Context, lane *roleKeepLaneCursor, 
 			attrs: []slog.Attr{
 				slog.String("role", notice.Role),
 				slog.String("event_id", notice.EventID),
-				slog.String("kept_by", keptCopyKeptBy(bus.ClassifyKeptCopyFor(judged.item, stored.Keep))),
+				slog.String("kept_by", keptCopyKeptBy(bus.ClassifyKeptCopyFor(judged.item, stored.Keep.For))),
 				slog.Int("attempt", notice.Attempt),
 				slog.String("dedupe_key", notice.DedupeKey),
 				slog.Uint64("sequence", stored.Sequence),

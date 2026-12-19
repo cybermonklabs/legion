@@ -11,29 +11,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestAKeepTimeMakesACopyDispatchsUnlessItsSenderAskedForReceipts: a copy kept for a keep time
-// (Keep.For) is Dispatch's (KeptCopyDispatchKept), whose end the walk tells Dispatch, unless its
-// sender asked for receipts, a Legion daemon's publish under its own session, which stays the
-// daemon's own (KeptCopySession), so its dead letter reaches the daemon. A copy with no keep time
-// keeps its own kind either way.
-func TestAKeepTimeMakesACopyDispatchsUnlessItsSenderAskedForReceipts(t *testing.T) {
-	t.Parallel()
-	daemon := contracts.Envelope{Source: "agent", SourceSession: "legion-daemon:EXAMPLE", DedupeKey: "legion-outbox:13"}
-	for _, row := range []struct {
-		name string
-		keep Keep
-		want KeptCopyKind
-	}{
-		{"a keep time and receipts: the daemon's own", Keep{For: 59 * time.Minute, Receipts: true}, KeptCopySession},
-		{"control: a keep time and no receipts: Dispatch's", Keep{For: 59 * time.Minute}, KeptCopyDispatchKept},
-		{"control: no keep time: the sender's", Keep{Receipts: true}, KeptCopySession},
-	} {
-		if got := ClassifyKeptCopyFor(daemon, row.keep); got != row.want {
-			t.Errorf("%s: ClassifyKeptCopyFor = %v, want %v", row.name, got, row.want)
-		}
-	}
-}
-
 // TestAKeepCarriesItsReceiptsInItsHeaders: a keep's ask for receipts, the receipt a forward owes
 // and the time its message was first kept are written to a stored message's headers under the
 // wire names another release's listener reads (Envoy-Keep-Receipts, Envoy-Receipt-Id, -Key and

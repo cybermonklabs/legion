@@ -1528,7 +1528,7 @@ test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
   );
   for (const [name, settings, expected] of [
     ["role", { PG_SUPER: "f" }, "rolsuper=f"],
-    ["connections", { PG_CONNECTIONS: "1015" }, "max_connections=1015"],
+    ["connections", { PG_CONNECTIONS: "1030" }, "max_connections=1030"],
     ["prepared", { PG_PREPARED: "3" }, "max_prepared_transactions=3"],
   ] as const) {
     const out = join(dir, `out-${name}`);

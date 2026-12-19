@@ -16,6 +16,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -528,12 +529,18 @@ func (r *hourRig) copyOf(role, eventID string) laneCopy {
 	return laneCopy{}
 }
 
-// deadLetters is every dead letter from Envoy on sender's agent subject that names eventID as its
-// source event: a receipt (keptRoleReceipt), Envoy's other message there, is not one.
+// deadLetters is every dead letter from Envoy that names eventID as its source event, on sender's
+// agent subject, or, for a Legion daemon's session, on its project's report subject
+// (bus.LegionReportSubject), where a daemon's dead letters and receipts go. A receipt
+// (keptRoleReceipt), Envoy's other message there, is not one.
 func (r *hourRig) deadLetters(sender, eventID string) []contracts.Envelope {
 	r.t.Helper()
+	subject := contracts.LegacyAgentSubject(sender)
+	if project, daemon := strings.CutPrefix(sender, ciphertoken.LegionDaemonSessionPrefix); daemon && project != "" {
+		subject = bus.LegionReportSubject(project)
+	}
 	var found []contracts.Envelope
-	for _, item := range r.envelopesOn(contracts.LegacyAgentSubject(sender)) {
+	for _, item := range r.envelopesOn(subject) {
 		if isDeadLetter(item) && item.SourceEventID == eventID {
 			found = append(found, item)
 		}
