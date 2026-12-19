@@ -3098,11 +3098,11 @@ test("every Change newer than a decision's words is drawn under it", () => {
 
 // R7, R13 and R35: a decision the read sent no reading of is read by the stored-text reader, which
 // loads lazily, and a Change is matched to the decision whose words hold its quote. Until that
-// reader settles, whether such a decision waits on the reader is not known, so its node does not
-// wait and the Decisions filter counts nothing to review for it; once it has loaded, each waits by
-// the rule, and after its load failed each waits, as a decision none of whose Changes is placed
-// does.
-test("an unread decision's node is not waiting until the stored-text reader settles", async () => {
+// reader has loaded, whether such a decision waits on the reader is not known, so its node does
+// not wait and the Decisions filter counts nothing to review for it; once it has loaded, each
+// waits by the rule, and after its load failed its words are never read, so neither waits
+// (`decision-review.ts`).
+test("an unread decision's node is not waiting until the stored-text reader has loaded, nor after its load failed", async () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);
   const waiting = (id: string, text: string): Decision => ({
     ...decision(id, text, ["r1"]),
@@ -3155,8 +3155,8 @@ test("an unread decision's node is not waiting until the stored-text reader sett
     forgetStoredTextReader();
     await loadStoredTextReader(() => Promise.reject(new Error("the reader's chunk failed")));
     const failed = buildIssueTree(reads);
-    expect(waits(failed)).toEqual(["d1", "d2"]);
-    expect(toReview(failed)).toBe(2);
+    expect(waits(failed), "a decision whose reader failed to load waits").toEqual([]);
+    expect(toReview(failed)).toBeUndefined();
   } finally {
     forgetStoredTextReader();
     await loadStoredTextReader();

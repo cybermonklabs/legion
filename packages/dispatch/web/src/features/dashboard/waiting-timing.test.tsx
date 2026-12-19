@@ -426,11 +426,11 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
 
 // R4, R7 and R13: a decision the read sent no reading of is read by the stored-text reader, which
 // loads lazily, and a Change is matched to the decision whose words hold its quote. Until that
-// reader settles, whether such a decision waits is not known, so the list and the count leave it
-// out; once it has loaded they count it by the rule, here one waiting and one a Change of the
-// reader's has left, and after its load failed each counts as waiting, as a decision none of
-// whose Changes is placed does, with no Change to offer.
-test("a decision whose text came with no tree is counted neither waiting nor reviewed until the stored-text reader settles", async () => {
+// reader has loaded, whether such a decision waits is not known, so the list and the count leave
+// it out; once it has loaded they count it by the rule, here one waiting and one a Change of the
+// reader's has left, and after its load failed its words are never read, so the list and the
+// count still leave both out (`issue-page/decision-review.ts`).
+test("a decision whose text came with no tree is counted neither waiting nor reviewed until the stored-text reader has loaded, nor after its load failed", async () => {
   const store = questions(1);
   store.decisions = {
     ...store.decisions,
@@ -483,12 +483,10 @@ test("a decision whose text came with no tree is counted neither waiting nor rev
     }
     const failed = await settle("failed");
     try {
-      await expectCount(3);
-      for (const row of [asked, open]) {
-        const drawn = screen.getByTestId(item(row));
-        expect(within(drawn).getByRole("button", { name: "Keep" })).toBeTruthy();
-        expect(within(drawn).queryByRole("button", { name: "Change" })).toBeNull();
-      }
+      await expectCount(1);
+      expect(drawnIds(), "a decision whose reader failed to load was counted").toEqual([
+        "dashboard-item-question-q-0",
+      ]);
       expect(mismatches).toEqual([]);
     } finally {
       failed.unmount();

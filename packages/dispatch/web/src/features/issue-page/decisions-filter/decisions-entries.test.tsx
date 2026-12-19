@@ -260,11 +260,11 @@ test("the seam gives four parts from today's reads and makes no request", async 
 
 // R7, R8 and R35: a decision the read sent no reading of is read by the stored-text reader, which
 // loads lazily, and a Change is matched to the decision whose words hold its quote. Until the
-// reader settles, the decision is in no part, since whether it waits for review or the reader's
-// Change answered it is not known. Once it has loaded, the reader's Change places it with her
-// decisions, so it stays out of the review list; after its load failed no Change is placed on
-// it, and it waits for review.
-test("an unread decision is out of the review list until the stored-text reader settles", async () => {
+// reader has loaded, the decision is in no part, since whether it waits for review or the
+// reader's Change answered it is not known. Once it has loaded, the reader's Change places it with
+// her decisions, so it stays out of the review list; after its load failed its words are never
+// read, so it stays in no part (`decision-review.ts`).
+test("an unread decision is out of the review list until the stored-text reader has loaded, and after its load failed", async () => {
   const words = "The rail stays 56 px wide.";
   const children = [statement("s1"), decisionNode("asked", { text: words })];
   const made = [decision("asked", { links: [shaped(specRef("s1"))], text: words })];
@@ -329,7 +329,7 @@ test("an unread decision is out of the review list until the stored-text reader 
 
     const failed = await settled("failed");
     expect(failed.before.review).toEqual([]);
-    expect(failed.after.review).toEqual([D("asked")]);
+    expect(failed.after.review).toEqual([]);
     expect(failed.after.yours).toEqual([]);
   } finally {
     forgetStoredTextReader();
