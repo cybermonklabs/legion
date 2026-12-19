@@ -354,6 +354,8 @@ func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 // differ from this tree's left it through it, and a later Migrate applies this tree's set over it,
 // as the next release's boot does over that deployment (storetest's OpenAtSendRequestKeyColumn,
 // OpenAtQuestionMapRevisionsPending and OpenAtQuestionMapRevisionsFirstText).
+// Unlike Migrate, it records each file's own text as applied, not the earlier texts Migrate records
+// (earlierTexts).
 func (s *Store) MigrateSet(ctx context.Context, set fs.FS) error {
 	return s.migrate(ctx, set)
 }
