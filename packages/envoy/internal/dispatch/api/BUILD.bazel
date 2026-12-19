@@ -2552,8 +2552,9 @@ go_test_part(
 
 # The text guards, in //go:build !race files, so in the plain build: they read the module's
 # migrations, scripts and seeds as text (moduleRoot, through //packages/envoy:tree) and the
-# contracts' approval inventory, and run no go command. Carrying //packages/envoy:tree here alone
-# keeps unrelated edits under packages/envoy/ off the other api_test parts.
+# contracts' approval inventory, and run no go command; and the activity page's read, held to the
+# one spelling of the project match. Carrying //packages/envoy:tree here alone keeps unrelated
+# edits under packages/envoy/ off the other api_test parts.
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2564,6 +2565,7 @@ go_test_part(
             "TestNoMigrationOrScriptMovesASearchItemToAnotherProject",
             "TestNoMigrationOrScriptWritesTheIssueRoute",
             "TestNoMigrationSpellsWhoWaits",
+            "TestTheActivityPageReadsTheSharedProjectMatch",
             "TestTheApprovalReadersAnalyzersAnchorsAreTheInventorys",
             "TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList",
         ]),
