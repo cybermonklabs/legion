@@ -4,6 +4,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/scratchmodule"
 )
 
 // Module is one line of the module list: a module of the server, and the function of its handler
@@ -19,6 +20,7 @@ type Module struct {
 var modules = []Module{
 	{Name: "api", Bindings: api.Bindings},
 	{Name: "v1legacy", Bindings: api.V1LegacyBindings},
+	{Name: "scratch", Bindings: scratchmodule.Bindings},
 }
 
 // Modules is a copy of the module list, which a test composes with a module of its own added.
