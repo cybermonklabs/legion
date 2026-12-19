@@ -621,6 +621,60 @@ test("a key press while a chunk failure's reload waits for the save spends the r
   }
 });
 
+// One wait, one reload: a second chunk failure while the first reload waits for the save asks for
+// no second reload, so the page reloads once and spends one of the tab's three.
+test("a second chunk failure while the reload waits for the save asks for no second reload", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-second-failure");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
+    window.__dispatchChunkFailed?.();
+    expect(save.asked(), "the later failures asked no second save").toBe(1);
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(reload, "the page reloaded once").toHaveBeenCalledTimes(1);
+    expect(storedChunkReloads(), "one reload of the tab's three is spent").toHaveLength(1);
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// A reader who follows a link while the reload waits for the save is leaving the page, and the
+// reload must not replace their navigation: nothing reloads, and the tab's budget is as it was, so
+// the page they come back to can still recover from the same failure.
+test("a link followed while the reload waits for the save is not replaced by the reload", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-navigating");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked()).toBe(1);
+    // The reader follows a link: the browser asks the page to go.
+    window.dispatchEvent(new Event("beforeunload"));
+
+    save.answer({ unsaved: [] });
+    for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+    expect(reload, "the reader's navigation stands").not.toHaveBeenCalled();
+    window.dispatchEvent(new Event("pagehide"));
+    expect(storedChunkReloads(), "no reload was taken, so none is spent").toBeNull();
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
 // The notice's Reload waits until the open document's input is a saved row, or the store refused
 // it, and reloads only then: a reload taken at once would drop a keystroke the editor had not read
 // and a write IndexedDB had not committed.

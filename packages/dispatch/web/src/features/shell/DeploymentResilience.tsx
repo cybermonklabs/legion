@@ -250,7 +250,16 @@ function reloadForChunkFailure(): void {
     return;
   }
   chunkReloadAskedAt = now;
-  void reloadAfterSave();
+  void reloadAfterSave(() => {
+    // The reader began leaving the page while the save settled - a link followed, a form sent, an
+    // address typed. Their navigation stands: this reload would replace it, and the page they come
+    // back to meets the same failure with the tab's budget as it was.
+    if (leavingPage) {
+      chunkReloadAskedAt = undefined;
+      return false;
+    }
+    return true;
+  });
 }
 
 declare global {
