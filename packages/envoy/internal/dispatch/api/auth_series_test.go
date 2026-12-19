@@ -242,10 +242,10 @@ var authCredentials = [...]authCredential{
 // Each request is observed once, under the credential it presented: a sign-in cookie on a cookie
 // server, a personal token, a broker-issued token, the shared token, a service-account token,
 // header identity on a header server, an IAP assertion on an IAP server, and a request that
-// presents nothing on a route that resolves its caller, which is none. An issue create, which
-// resolves its caller more than once (requireAuthenticated, then requireActor), is one
-// observation too. Each row reads the series before and after its one request, so the requests a
-// server's setup sends are counted apart.
+// presents nothing on a route that resolves its caller, which is none. An issue create, whose
+// caller the write limit resolves once and carries to requireAuthenticated and requireActor
+// (holdWriteLimit, resolvedCallerKey), is one observation too. Each row reads the series before
+// and after its one request, so the requests a server's setup sends are counted apart.
 func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 	t.Parallel()
 	t.Run("on a header server", func(t *testing.T) {
@@ -281,7 +281,7 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		database := storetest.Open(t)
 		sessions := peoplestore.NewPgSessionStore(database.Pool)
 		// The cookie identity, counting its lookups, so the issue create's row can show it
-		// resolved its caller more than once.
+		// resolved its caller once.
 		logins := &countedLogins{Identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}}
 		handler, _, _ := newTestServer(t, testServerOptions{store: database, metrics: registry, identity: logins})
 		const person = "alice@d.example"
@@ -313,8 +313,8 @@ func TestEachRequestIsTimedOnceUnderItsCredential(t *testing.T) {
 		authRow{"an issue create", authCookie, http.StatusCreated, func() *httptest.ResponseRecorder {
 			return signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Timed once"})
 		}}.requireTimedOnce(t, registry)
-		if resolved := logins.looked.Load() - looked; resolved < 2 {
-			t.Errorf("the issue create resolved its caller %d times, want at least 2: the row shows one observation of several resolutions", resolved)
+		if resolved := logins.looked.Load() - looked; resolved != 1 {
+			t.Errorf("the issue create resolved its caller %d times, want once: the write limit resolves it and every later check reads what it carried", resolved)
 		}
 	})
 	t.Run("on a server whose agents present the broker's tokens", func(t *testing.T) {
