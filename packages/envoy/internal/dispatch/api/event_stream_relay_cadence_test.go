@@ -251,7 +251,7 @@ func newCadenceRelay(t *testing.T, deps Deps, database *store.Store) (*eventStre
 	served.horizonOnce.Do(func() { served.eventHorizon = events.NewHorizon(horizon) })
 	lifetime, stop := context.WithCancel(t.Context())
 	relay := newEventStreamRelay(served, lifetime)
-	fake := newRelayClock(relay)
+	fake := newRelayClock(t, relay)
 	relay.gapFallback = time.Hour
 	reads := make(chan relayRead, 64)
 	relay.afterRead = func(safe int64, gap events.Gap) {

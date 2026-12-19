@@ -511,7 +511,7 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	// The relay's coalescing window and its listener run on this clock, which stands still while the
 	// second subscription opens, so the relay is guaranteed to stand behind that subscription's
 	// since on every run without waiting out a real second.
-	fake := newRelayClock(rig.served.eventRelay)
+	fake := newRelayClock(t, rig.served.eventRelay)
 	issue := createPlainIssue(t, rig.handler, "TEST")
 
 	// The first subscription starts the relay, whose cursor stops at what has committed by now.
