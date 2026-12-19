@@ -108,7 +108,8 @@ The premises are the loader's contract `InvL` (`ContractL`, every part of the pr
 `Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
 acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands). Three configurations the Go
 reaches are excluded by no premise: a hold (`NoHolds`; the loader gives held task states, `corerun/workflowcore/line.go`),
-a carried running task that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`), and an owe beside an open run of
+a carried running task idle at a step that carries nothing (`Writes.ReadmitStalls`; `CarryPlan`, which ends every wait
+for an agent, `record/plan.go:1579-1583`), and an owe beside an open run of
 another place or generation (`OwesApart`). `fact_keeps_progress_step` reads the proof's form (`FactKeepsInv`,
 [ProgressFact.lean](ProgressFact.lean)) where none stands (a hold and an old owe at the fact's first state or after one
 of its writes, `AtWrites`; the PR-9 state at its first state); its other three branches are the first three rows
@@ -138,7 +139,7 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 | same | `¬ HeadsRecorded` | Review handler (HANDOFF_HEAD_REQUIRED) / same | `Stalls.headsUnrecorded_stalls` |
 | same | `MainGateWaits` | mainGate stall… / mainGate's workflow half | `Stalls.mainGate_stalls` |
 | same | `OwnAttestationStale`, `FailedAtHead` (two branches) | GAP: `SelfCovered` across the review writes / the self-cover invariant | — |
-| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle with nothing carried, or waiting with no held start of the generation | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls` |
+| ProgressWrites `writeKeeps` (readmit) | `Writes.ReadmitStalls`: a carried running task idle at a step that does not carry what it must (the re-admission ends every wait for an agent) | p-guarantee-reach PR-9 / re-admission as a core event | `Stalls.readmit_stalls`, `Stalls.readmit_agent_stalls` |
 | ProgressWrites `writeKeeps`, ProgressPassHead `write_passReadHead`, ProgressHolds `write_keeps_unheld` | `EngineWrite.reviewWrite` | Review handler… / the review handler as an engine write | `Stalls.reviewWrite_stalls` |
 | same three | `EngineWrite.unlisted` | GAP: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5) / the complete EngineWrite | — |
 

@@ -26,12 +26,14 @@ finds for each, whether the set holds the issue's close), or the write gives wha
 - the start of a run opens the run its task, running idle at that step, carries (`OpenRunAt`, `ledger_startRun`);
 - the end of a run that is over leaves its idle task owed a new start there (`RunOver`, `ledger_runEnd`);
 - an engine move to finished leaves its task verifying or done, waiting for nothing (`ledger_engineMove`);
-- a re-admission owes nothing on #10082 (Main 2026-12-18). Each task it carries keeps its fields but its own pull
-  request, which it merges nowhere new, so a task's merge carries. A carried running task at a step that is idle with
-  nothing it carries in the new generation, or that waits for its agent with no held start of the new generation, is
-  p-guarantee-reach PR-9's stall (`ReadmitStalls`); every other re-admission keeps the ledger (`ledger_readmit`);
-- a re-admission that is not an orphan's leaves every task unstarted, at place 0 waiting for nothing, which carries
-  what it must in any state (`carried_unstarted`, `ledger_readmitFresh`);
+- a re-admission that carries the plan owes nothing on #10082 (Main 2026-12-18). Each task it carries keeps its fields
+  but its own pull request, which it merges nowhere new, so a task's merge carries, and its wait for its agent, which
+  it ends (`record/plan.go:1579-1583`), so the task stands idle. A running task idle at a step that does not carry
+  what it must in the new generation is p-guarantee-reach PR-9's stall (`ReadmitStalls`); every other re-admission
+  keeps the ledger (`ledger_readmit`);
+- a re-admission that does not carry the plan leaves its generation's one task unstarted, and the first step's write
+  of the plan leaves every task unstarted, at place 0 waiting for nothing, which carries what it must in any state
+  (`carried_unstarted`, `ledger_unstarted`);
 - the engine's ancestry read writes `passedHeadOnMain` alone, which no clause of `Carried` reads (`keeps_ancestry`);
 - no clause of `Carried` reads the running steps or the issue's place in the workflow (`Keeps`);
 - the engine's review handler (`EngineWrite.reviewWrite`, SHARED row "Review handler") and the writes no constructor
@@ -672,70 +674,109 @@ theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.i
     · rw [ite_eq_left hw] at hv; exact absurd hv (by decide)
   · rw [ite_eq_left hk2] at hv; exact absurd hv (by decide)
 
-/-! ## A re-admission -/
+/-! ## A re-admission that carries the plan -/
 
-/-- p-guarantee-reach PR-9's configuration after a re-admission (the stall list's row "A carried running task idle at a
-step with nothing owed after a re-admission", widened by G1On10082 on 2026-12-19 to a task waiting for its agent): a
-running task at a step that is idle and carries nothing in the new generation (no start owed, no open run of the
-generation, no acceptance or merge it carries), or that waits for its agent with no held start of the new generation
-(its held start is of the old one). On #10082 the re-admission owes nothing (Main 2026-12-18): such a task waits for
-admission's next promotion pass, which the copy does not model. -/
+/-- A carried wait is no wait for an agent (`carriedWait`). -/
+theorem carriedWait_ne (w : String) : carriedWait w ≠ WaitAgent := by
+  unfold carriedWait
+  split
+  · decide
+  · assumption
+
+theorem carriedWait_of_ne {w : String} (h : w ≠ WaitAgent) : carriedWait w = w := by
+  unfold carriedWait; exact ite_eq_right h
+
+theorem carriedWait_agent : carriedWait WaitAgent = "" := by
+  unfold carriedWait; exact ite_eq_left rfl
+
+/-- p-guarantee-reach PR-9's configuration after a re-admission that carries the plan (the stall list's row "A carried
+running task idle at a step with nothing owed after a re-admission"): a running task idle at a step that does not
+carry what it must (`Carried`): nothing it carries in the new generation (no start owed, no open run of the
+generation, no acceptance or merge it carries, `IdleCarried`), or, at its merge, a merge its own pull request does not
+hold. On #10082 the re-admission owes nothing (Main 2026-12-18) and ends every wait for an agent (`Readmitted`,
+`record/plan.go:1579-1583`), so no task waits for its agent after it, and such a task waits for admission's next
+promotion pass, which the copy does not model. A task idle before the re-admission keeps its merge; one that waited for
+its agent stood at no merge in any state the core leaves (no merge waits for its agent: `agentBusyUnder`,
+`Step.lean:186-187`), which the copy's invariant does not record, so on the states #10082 reaches the configuration is
+the idle task that carries nothing. -/
 def ReadmitStalls (s' : State) : Prop :=
-  ∃ t ∈ s'.tasks, t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true ∧
-    (t.wait = "" ∧ ¬ IdleCarried s' t ∨ t.wait = WaitAgent ∧ ¬ ∃ i, HeldStart s' t i)
+  ∃ t ∈ s'.tasks, Idle t ∧ (stepAt t t.«at»).2 = true ∧ ¬ Carried s' t
 
 /-- A re-admission outside PR-9's configuration keeps every task's history: each task keeps its fields but its own pull
-request, which the re-admission merges nowhere new, so a merge it carried stays held; a running task at a step carries
-in the new generation (`ReadmitStalls` false), and one that has not started carries that. A task waiting for its agent
-held a held start before the re-admission, so it stands at a step (`heldStart_step`), and holds one of the new
-generation. -/
+request, which the re-admission merges nowhere new, so a merge it carried stays held, and its wait for its agent, which
+the re-admission ends. A running task idle at a step carries what it must in the new generation (`ReadmitStalls`
+false); a task that waited for its agent held a held start before the re-admission, so it stands at a step
+(`heldStart_step`) and is now such a task; every other task keeps what it carried, one that has not started that. No
+task waits for its agent after the re-admission, so none needs a held start. -/
 theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.tasks.map (·.id)).Nodup)
     (h : Readmitted s s') (hst : ¬ ReadmitStalls s') (hL : Ledger P s) :
     Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
-  obtain ⟨-, -, hlen, ht, hs'⟩ := h
+  obtain ⟨-, -, hlen, ht, -, hs'⟩ := h
   have hpart : ∀ k, k < s.tasks.length →
-      Same (s'.tasks.getD k default) (s.tasks.getD k default) ∧
+      (s'.tasks.getD k default).id = (s.tasks.getD k default).id ∧
+      (s'.tasks.getD k default).line = (s.tasks.getD k default).line ∧
+      (s'.tasks.getD k default).«at» = (s.tasks.getD k default).«at» ∧
+      (s'.tasks.getD k default).state = (s.tasks.getD k default).state ∧
+      (s'.tasks.getD k default).wait = carriedWait (s.tasks.getD k default).wait ∧
+      (s'.tasks.getD k default).ownersRetro = (s.tasks.getD k default).ownersRetro ∧
       ((s'.tasks.getD k default).pullState = PullRequestMerged →
         (s.tasks.getD k default).pullState = PullRequestMerged ∧
           (s'.tasks.getD k default).pullMergedIntoIssueBase = (s.tasks.getD k default).pullMergedIntoIssueBase) := by
     intro k hk
     have he := ht k hk
     dsimp only at he
-    refine ⟨?_, he.2⟩
-    rw [he.1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+    have h1 := congrArg Task.id he.1
+    have h2 := congrArg Task.line he.1
+    have h3 := congrArg Task.«at» he.1
+    have h4 := congrArg Task.state he.1
+    have h5 := congrArg Task.wait he.1
+    have h6 := congrArg Task.ownersRetro he.1
+    exact ⟨h1, h2, h3, h4, h5, h6, he.2⟩
   have hat : s'.attests = s.attests := by rw [hs']
   have hcl : s'.closeHeld = s.closeHeld := by rw [hs']
-  have hheld : ∀ k, k < s.tasks.length → HeldOwn s' (s'.tasks.getD k default) := by
-    intro k hkl hr hwa
-    have hk : k < s'.tasks.length := hlen ▸ hkl
-    obtain ⟨hS, -⟩ := hpart k hkl
-    obtain ⟨i, hi⟩ := Ledger.held hL (getD_mem hkl) (hS.2.2.2.1.symm.trans hr) (hS.2.2.2.2.1.symm.trans hwa)
-    have hs : (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true := by
-      rw [stepAt_line hS.2.1, hS.2.2.1]; exact heldStart_step hN (getD_mem hkl) hi
-    exact Classical.byContradiction fun hn => hst ⟨_, getD_mem hk, hr, hs, Or.inr ⟨hwa, hn⟩⟩
-  refine ledger_intro (fun u hu => ?_) (fun u hu => ?_) (fun u hu hnot => ?_)
+  refine ledger_intro (fun u hu => ?_) (fun u hu => heldOwn_of_ne ?_) (fun u hu hnot => ?_)
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
-    exact (Ledger.passed hL (getD_mem (hlen ▸ hk))).frame (hpart k (hlen ▸ hk)).1
+    obtain ⟨-, hl, hpl, hstt, -, -, -⟩ := hpart k (hlen ▸ hk)
+    have hP := Ledger.passed hL (getD_mem (hlen ▸ hk))
+    unfold PassedEnd at *
+    rw [hstt, hl, hpl]
+    exact hP
   · obtain ⟨k, hk, rfl⟩ := mem_getD hu
-    exact hheld k (hlen ▸ hk)
+    rw [(hpart k (hlen ▸ hk)).2.2.2.2.1]
+    exact carriedWait_ne _
   have hnP := (not_mem_append_filter hnot).1
   obtain ⟨k, hk, rfl⟩ := mem_getD hu
   have hkl : k < s.tasks.length := hlen ▸ hk
-  obtain ⟨hS, hm⟩ := hpart k hkl
-  rw [hS.1, hS.2.2.1] at hnP
+  obtain ⟨hid, hl, hpl, hstt, hw, hor, hm⟩ := hpart k hkl
+  by_cases hidle : Idle (s'.tasks.getD k default) ∧
+      (stepAt (s'.tasks.getD k default) (s'.tasks.getD k default).«at»).2 = true
+  · exact Classical.byContradiction fun hn => hst ⟨_, hu, hidle.1, hidle.2, hn⟩
+  rw [hid, hpl] at hnP
   have hC := Ledger.carried hL (getD_mem hkl) hnP
+  have hwa : (s.tasks.getD k default).wait ≠ WaitAgent := by
+    intro hwa
+    have hr : (s.tasks.getD k default).state = TaskRunning := by
+      rcases ((carried_iff s _).1 hC).1.2.1 with h0 | ⟨hr, -⟩
+      · rw [hwa] at h0; exact absurd h0 (by decide)
+      · exact hr
+    obtain ⟨i, hi⟩ := (Ledger.held hL (getD_mem hkl)) hr hwa
+    apply hidle
+    refine ⟨⟨hstt.trans hr, by rw [hw, hwa, carriedWait_agent]⟩, ?_⟩
+    rw [stepAt_line hl, hpl]
+    exact heldStart_step hN (getD_mem hkl) hi
+  have hS : Same (s'.tasks.getD k default) (s.tasks.getD k default) :=
+    ⟨hid, hl, hpl, hstt, hw.trans (carriedWait_of_ne hwa), hor⟩
   have hLoc : Local s.attests (s'.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
-  refine carried_frame (s := s) hS hat (fun _ _ hmh => ?_) (fun hi _ => ?_)
-    (fun hr ha _ => hheld k hkl (hS.2.2.2.1.trans hr) (hS.2.2.2.2.1.trans ha)) hC
+  refine carried_frame (s := s) hS hat (fun _ _ hmh => ?_) (fun hi _ => ?_) (fun _ ha _ => absurd ha hwa) hC
   · intro hum
     obtain ⟨htm, hb⟩ := hm hum
     rw [hb, hcl]; exact hmh htm
   · have hi' := hS.idle.2 hi
     rcases hLoc.running hi'.1 with hs | ⟨h0, -⟩
-    · exact Classical.byContradiction fun hn => hst ⟨_, getD_mem hk, hi'.1, hs, Or.inl ⟨hi'.2, hn⟩⟩
+    · exact absurd ⟨hi', hs⟩ hidle
     · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h0))))
 
-/-! ## A re-admission that is not an orphan's -/
+/-! ## A re-admission that does not carry the plan, and the first step's plan -/
 
 theorem stepAt_zero (t : Task) : stepAt t 0 = (default, false) := by
   unfold stepAt; simp
@@ -752,20 +793,20 @@ theorem carried_unstarted {s : State} {t : Task} (h : Unstarted t) : Carried s t
   unfold Local
   simp [hs, hw, h0, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
 
-/-- A re-admission that is not an orphan's leaves every task unstarted, each of which carries what it must; the held
-starts of the old generation it keeps are read by no unstarted task, which waits for no agent. -/
-theorem ledger_readmitFresh {P : List (String × Int64)} {s s' : State} (h : ReadmittedFresh s s') :
-    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) s' := by
-  obtain ⟨-, -, hlen, ht, -⟩ := h
-  have hU : ∀ u ∈ s'.tasks, Unstarted u := by
-    intro u hu
-    obtain ⟨k, hk, rfl⟩ := mem_getD hu
-    have he := ht k (hlen ▸ hk)
-    dsimp only at he
-    exact he.2.2.2.1
-  refine ledger_intro (fun u hu => passedEnd_of_ne ?_) (fun u hu => heldOwn_of_ne (by rw [(hU u hu).2.1]; decide))
-    (fun u hu _ => carried_unstarted (hU u hu))
-  rw [(hU u hu).1]; decide
+/-- A state whose every task has not started keeps every task's history, whatever starts the fact still owes: each task
+carries what it must (`carried_unstarted`), none passed, and none waits for its agent. -/
+theorem ledger_unstarted {E : List (String × Int64)} {s : State} (hU : ∀ u ∈ s.tasks, Unstarted u) : Ledger E s :=
+  ledger_intro (fun u hu => passedEnd_of_ne (by rw [(hU u hu).1]; decide))
+    (fun u hu => heldOwn_of_ne (by rw [(hU u hu).2.1]; decide)) (fun u hu _ => carried_unstarted (hU u hu))
+
+/-- A re-admission that does not carry the plan leaves its generation's one task unstarted (`NoPlanTask`); the held
+starts of the old generations it keeps are read by no unstarted task, which waits for no agent. -/
+theorem ledger_readmitFresh {E : List (String × Int64)} {s s' : State} (h : ReadmittedFresh s s') : Ledger E s' :=
+  ledger_unstarted fun u hu => (h.2.2.1 u hu).unstarted
+
+/-- The first step's write of the plan leaves every task unstarted. -/
+theorem ledger_firstPlan {E : List (String × Int64)} {s s' : State} (h : FirstPlan s s') : Ledger E s' :=
+  ledger_unstarted fun u hu => (h.2.1 u hu).1
 
 end Writes
 
@@ -795,10 +836,11 @@ theorem writeKeeps : WriteKeeps := by
   | snapshot ra _ => exact Writes.ledger_keeps (Writes.keeps_snapshot _ ra) hnil hL
   | readmit s' hre =>
     by_cases hst : Writes.ReadmitStalls s'
-    · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls` (ProgressStalls.lean)
+    · -- SHARED stall: p-guarantee-reach PR-9 (re-admission as a workflow-core event). After-cutover PR: PR-9. Reached by: `Workflow.Progress.Stalls.readmit_stalls` and, for a task whose wait for its agent the re-admission ends, `Workflow.Progress.Stalls.readmit_agent_stalls` (ProgressStalls.lean)
       sorry
     · exact Writes.ledger_readmit hN hre hst hL
   | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
+  | firstPlan s' hfp => exact Writes.ledger_firstPlan hfp
   | ancestry tasks hanc => exact Writes.ledger_keeps (Writes.keeps_ancestry hanc) hnil hL
   | engineMove i t hi hid _ hcase => exact Writes.ledger_engineMove hN hi hid hcase hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL

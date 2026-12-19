@@ -209,6 +209,7 @@ inductive ModelledWrite : State → State → Prop
       ModelledWrite s { s with runningAgents := ra }
   | readmit (s s' : State) : Readmitted s s' → ModelledWrite s s'
   | readmitFresh (s s' : State) : ReadmittedFresh s s' → ModelledWrite s s'
+  | firstPlan (s s' : State) : FirstPlan s s' → ModelledWrite s s'
   | ancestry (s : State) (tasks : List Task) : AncestryWrite s tasks → ModelledWrite s { s with tasks }
   | engineMove (s : State) (i : Nat) (t : Task) : i < s.tasks.length →
       t.id = (s.tasks.getD i default).id → t.line = (s.tasks.getD i default).line →
@@ -227,14 +228,16 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | snapshot ra h1 => exact ⟨_, _, .snapshot s ra h1⟩
   | readmit s' h1 => exact ⟨_, _, .readmit s s' h1⟩
   | readmitFresh s' h1 => exact ⟨_, _, .readmitFresh s s' h1⟩
+  | firstPlan s' h1 => exact ⟨_, _, .firstPlan s s' h1⟩
   | ancestry tasks h1 => exact ⟨_, _, .ancestry s tasks h1⟩
   | engineMove i t h1 h2 h3 h4 => exact ⟨_, _, .engineMove s i t h1 h2 h3 h4⟩
   | wanted out => exact ⟨_, _, .wanted s out⟩
 
 /-- **Every engine write the copy models keeps `SelfCovered`**, wherever the written state has distinct task ids
-(`Contract`): the writes but two keep what it reads (`selfCovered_congr`); a fresh re-admission leaves no task passed;
-the engine's move writes a task that is not passed (verifying, done or running), and keeps every other task, its id
-and its line. #10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any state:
+(`Contract`): the writes but three keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
+plan and the first step's plan leave no task passed; the engine's move writes a task that is not passed (verifying,
+done or running), and keeps every other task, its id and its line. #10082's review handler (`reviewWrite`) and the
+unmodelled writes (`unlisted`) admit any state:
 `round_write_breaks`. -/
 theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tasks.map (·.id)).Nodup)
     (h : SelfCovered s) : SelfCovered s' := by
@@ -255,7 +258,7 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     rfl
   | snapshot => exact h
   | readmit s' hr =>
-    obtain ⟨-, -, hl, hk, he⟩ := hr
+    obtain ⟨-, -, hl, hk, -, he⟩ := hr
     refine selfCovered_congr (s := s) (by rw [he]) (by rw [he]) ?_ h
     refine List.ext_getElem (by simp [hl]) fun j h1 h2 => ?_
     have hj : j < s.tasks.length := by simpa using h2
@@ -265,12 +268,12 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     rw [List.getElem_map, List.getElem_map, this]
     rfl
   | readmitFresh s' hr =>
-    obtain ⟨-, -, hl, hk, -⟩ := hr
     intro t ht _ hp
-    obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem ht
-    have := (hk j (hl ▸ hj)).2.2.2.1
-    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some] at this
-    rw [this.1] at hp
+    rw [(hr.2.2.1 t ht).unstarted.1] at hp
+    exact absurd hp (by decide)
+  | firstPlan s' hr =>
+    intro t ht _ hp
+    rw [(hr.2.1 t ht).1.1] at hp
     exact absurd hp (by decide)
   | ancestry tasks ha =>
     obtain ⟨hl, hk⟩ := ha

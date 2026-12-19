@@ -7424,6 +7424,11 @@
       "test": "TestLean_Progress_Stalls_readmit_start_stalls"
     },
     {
+      "name": "Workflow.Progress.Stalls.readmit_agent_stalls",
+      "module": "Cores.Workflow.ProgressStalls",
+      "test": "TestLean_Progress_Stalls_readmit_agent_stalls"
+    },
+    {
       "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
       "module": "Cores.Workflow.ProgressStallsReview",
       "test": "TestLean_Progress_Stalls_reviewWrite_stalls"

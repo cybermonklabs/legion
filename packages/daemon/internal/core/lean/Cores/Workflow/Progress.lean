@@ -312,9 +312,9 @@ holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, res
 states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []` (`ledger_unheld`), and no
 write makes them. An agent held by children leaves its held start unreleased, but M2 still reads it as a move (nothing
 holds the agent), so progress does not refute it: the no-obsolete-hold invariant would. A held start held by children
-that a re-admission makes its task's only current start leaves the task waiting with no held start M2 reads; the
-hand-off of its start changes nothing (its loop meets that start before the free branch), so the part
-`w.childrenHeld = false` is what the proof reads there (`ProgressHolds.lean`, `stale_children_excluded`). The proof's
+gives no counterexample on #10082 either: the re-admission, which on b66fed97's model made one its task's only current
+start, ends every wait for an agent and leaves no held start of its generation (`ProgressHolds.lean`,
+`readmit_ends_waits`, `stale_children_excluded`). The proof's
 invariant keeps `NoHolds` (every core event keeps it); the statement does not assume it: `fact_keeps_progress_step`
 (`ProgressFinal.lean`) splits on a hold at the fact's first state or after a write, a `sorry` naming p-core-holds,
 which removes these holds from the copy after the cutover (`ProgressHolds.holds_stalls` reaches it). -/
