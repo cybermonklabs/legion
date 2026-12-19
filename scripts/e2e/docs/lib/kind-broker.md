@@ -16,17 +16,31 @@ The daemon also logs in with its own ServiceAccount token (`POST /v1/launcher-cr
 `kind_broker_start ROOT WORK IMAGE` runs after `kind_sandbox_load_image IMAGE`:
 
 1. It bundles the fake with `bun build` from the checkout, after `bun install`.
+
 2. It makes the run's CA and a server certificate for the node's address on the kind network with `openssl`.
-3. It runs the bundle on the worker image's `bun` as the Deployment `fake-broker` of the namespace `legion-broker`, behind the NodePort Service `fake-broker` on port 30443. The daemon, in its container on the kind network, and the pods reach it at the same address.
-4. It makes the ServiceAccounts `legion-daemon` and `legion-worker` in the `legion` namespace, and writes a token the cluster issues `legion-daemon` for the broker's audience (`cipher`): the daemon's own token, with which it logs in and registers pods. The token lasts an hour, since the broker refuses one that lives longer, and the script writes a fresh one every 20 minutes while it runs, as a kubelet renews a projected token.
-5. It writes the CA to `WORK/broker/ca/ca.pem` and to the `legion` namespace's ConfigMap `legion-broker-ca`. Every pod mounts it at `/etc/legion-broker-ca`, with `SSL_CERT_DIR` (Go) and `NODE_EXTRA_CA_CERTS` (Bun and Node) naming it (`kindBroker` in `packages/daemon/internal/daemon/role_profile_config_test.go`).
+
+3. It runs the bundle on the worker image's `bun` as the Deployment `fake-broker` of the namespace `legion-broker`, behind the NodePort Service `fake-broker` on port 30443.
+   The daemon, in its container on the kind network, and the pods reach it at the same address.
+
+4. It makes the ServiceAccounts `legion-daemon` and `legion-worker` in the `legion` namespace, and writes a token the cluster issues `legion-daemon` for the broker's audience (`cipher`):
+   the daemon's own token, with which it logs in and registers pods.
+   The token lasts an hour, since the broker refuses one that lives longer, and the script writes a fresh one every 20 minutes while it runs, as a kubelet renews a projected token.
+
+5. It writes the CA to `WORK/broker/ca/ca.pem` and to the `legion` namespace's ConfigMap `legion-broker-ca`.
+   Every pod mounts it at `/etc/legion-broker-ca`, with `SSL_CERT_DIR` (Go) and `NODE_EXTRA_CA_CERTS` (Bun and Node) naming it (`kindBroker` in `packages/daemon/internal/daemon/role_profile_config_test.go`).
+
 6. It checks that the broker answers `/healthz` under the CA, and that a client without the CA is refused.
 
 It sets `kind_broker_url`, `kind_broker_token_file` and `kind_broker_ca_dir`, which the script hands the driver as `LEGION_E2E_BROKER_URL`, `LEGION_E2E_BROKER_TOKEN_FILE` and `SSL_CERT_DIR`.
 
 The broker lets `system:serviceaccount:legion:legion-daemon` log in as `legion-daemon`, register the pods of `system:serviceaccount:legion:legion-worker`, and enrol them, since `legion-daemon` launches the `legion-worker` service.
-Every pod of the proofs runs as `legion-worker` (`kindBrokerPodAccount`). A namespace's `default` account would not do: the broker refuses it in every setting, since every pod of the namespace that names no account runs as it.
-That account's one exchange entry names the project `KIND`, and no Dispatch of these proofs reads a token a pod trades for its project: the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other three proofs answers no pane's call.
+Every pod of the proofs runs as `legion-worker` (`kindBrokerPodAccount`).
+A namespace's `default` account would not do: the broker refuses it in every setting, since every pod of the namespace that names no account runs as it.
+That account's one exchange entry names the project `KIND`, and no Dispatch of these proofs reads a token a pod trades for its project:
+the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back only at the driver's own broker, and the Dispatch front of the other three proofs answers no pane's call.
 
-`kind_broker_logs FILE` writes the broker's log to `FILE`; each script calls it from its `EXIT` trap before the teardown, so the evidence holds `fake-broker.log`.
-`kind_broker_registrations` prints how many registrations the broker wrote; each script fails the run when it is zero, since then the proof did not go through the broker. `first-message-pod-kind.sh` makes that check its last step; the other three name it `broker-registrations`.
+`kind_broker_logs FILE` writes the broker's log to `FILE`;
+each script calls it from its `EXIT` trap before the teardown, so the evidence holds `fake-broker.log`.
+`kind_broker_registrations` prints how many registrations the broker wrote;
+each script fails the run when it is zero, since then the proof did not go through the broker.
+`first-message-pod-kind.sh` makes that check its last step; the other three name it `broker-registrations`.
