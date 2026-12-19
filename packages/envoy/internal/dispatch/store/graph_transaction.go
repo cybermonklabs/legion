@@ -54,7 +54,8 @@ const (
 //
 // Between the two, the tail fires the transaction's pending deferred work (graphFlushStatement):
 // in one statement, it reads the deferred constraint groups from pg_catalog alone - each distinct
-// (schema, constraint) of a deferrable constraint with a trigger, but the graph close,
+// (schema, constraint) of a deferrable constraint trigger (pg_trigger.tgdeferrable, which Postgres
+// keeps equal to its constraint's condeferrable), but the graph close,
 // public.graph_transactions_close - and sets them all IMMEDIATE, each name quoted as an
 // identifier, in byte order (COLLATE "C"), schema then name. A constraint of that name in another
 // schema is another group. ALL would fire the graph close before the seal (ErrGraphClosedEarly),
@@ -63,7 +64,8 @@ const (
 // or dropped since the process started is read as it is. Every group is IMMEDIATE from that
 // statement on, so the events a flushed trigger queues in another group fire at that trigger's
 // statement end, still before the seal. The head update comes first, so the flush also fires any
-// deferred work the update queues.
+// deferred work the update queues. The read starts from the few deferrable triggers, not from
+// pg_constraint, which holds a row for every key, check and not-null constraint of the schema.
 const (
 	graphOpenStatement  = `select public.graph_tx_open($1::jsonb, $2::text[], $3::text[], $4::text[], $5::text[])::text`
 	graphLockStatement  = `select public.graph_tx_lock_nodes($1::text[], $2::text[])`
@@ -83,10 +85,10 @@ begin
 	from (
 		select distinct n.nspname::pg_catalog.text collate pg_catalog."C" as schema_name,
 			c.conname::pg_catalog.text collate pg_catalog."C" as constraint_name
-		from pg_catalog.pg_constraint c
+		from pg_catalog.pg_trigger t
+		join pg_catalog.pg_constraint c on c.oid = t.tgconstraint
 		join pg_catalog.pg_namespace n on n.oid = c.connamespace
-		where c.condeferrable
-			and exists (select from pg_catalog.pg_trigger t where t.tgconstraint = c.oid)
+		where t.tgdeferrable
 			and not (n.nspname = 'public' and c.conname = 'graph_transactions_close')
 	) g;
 	if groups is not null then
