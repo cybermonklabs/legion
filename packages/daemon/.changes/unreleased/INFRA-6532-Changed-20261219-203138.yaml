@@ -14,7 +14,9 @@ body: |-
   task takes a later version only where that version attests the task; a version that changes a
   running task's steps is refused as before. A project's `default_steps` are held to the same rule
   at load, so a `legion.yaml` whose `default_steps` attest nothing, such as `[implementer]`, no
-  longer loads; Legion's own default steps, and `[implementer, reviewer]`, pass it.
+  longer loads; Legion's own default steps, and `[implementer, reviewer]`, pass it. The sentence
+  that heads the plan guidance in each owner's prompt, which said Legion refuses no plan for a step
+  it lacks, now names this one refusal.
 time: 2026-12-19T20:31:38Z
 custom:
   Issue: INFRA-6532

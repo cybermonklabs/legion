@@ -1091,15 +1091,16 @@ What each part is for:
 - **`plan_guidance`** (optional) names a Markdown file of your guidance for the plans that owners
   write: which steps a task takes, which agent takes each, what a review and a test must be. It is
   appended to the system prompt of each owner (each architect) alone, after its addressing and
-  before `instructions`; no other agent reads it. Legion requires none of it and refuses no plan
-  that does not follow it. The daemon reads the file at boot and refuses to start, as
-  `legion config check` refuses, when it is missing, unreadable or holds only blank lines
-  (`plan guidance file <path> is empty`), and, naming `plan_guidance`, when the path is not a
-  regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB. Where the path
-  is written with a character other than lower-case letters, digits, `.`, `_`, `-` and `/`, or
-  holds a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a run of 16
-  letters and digits, read in any case, no refusal prints it: each refusal names `plan_guidance`
-  alone (`plan_guidance names a file that is empty`).
+  before `instructions`; no other agent reads it. Legion requires none of this guidance, and
+  refuses a plan for a step it lacks in one case alone: an implementation task with no tester or
+  reviewer step after it and no reviewing task that needs it. The daemon reads the file at boot
+  and refuses to start, as `legion config check` refuses, when it is missing, unreadable or holds
+  only blank lines (`plan guidance file <path> is empty`), and, naming `plan_guidance`, when the
+  path is not a regular file (a directory, a FIFO or a device) or the file holds more than 64 KiB.
+  Where the path is written with a character other than lower-case letters, digits, `.`, `_`, `-`
+  and `/`, or holds a run of 8 hex digits, a run of 10 letters and digits that holds a digit, or a
+  run of 16 letters and digits, read in any case, no refusal prints it: each refusal names
+  `plan_guidance` alone (`plan_guidance names a file that is empty`).
   It writes its copy to `<state_dir>/plan-guidance.md` under the line
   `# Plan guidance of this deployment (<project>)`. It reads the file again before every launch,
   as it reads `instructions`, so a changed file reaches each owner at its next launch with no
