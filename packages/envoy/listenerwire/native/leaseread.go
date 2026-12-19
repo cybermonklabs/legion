@@ -6,6 +6,25 @@ import (
 	"slices"
 )
 
+// The request of envoy.roles.v1.read.<kind>.<caller> is one JSON object: protocol, then role and
+// project, the tokens RoleMailboxSubject(project, role) takes. The caller is the one the subject
+// names, never a field of the body.
+//
+// Its answer is one JSON object: protocol, then result:
+//   - LeaseResultLease: holder, holder_generation, holder_epoch and serving_side. holder is null
+//     for a vacant lease, which a release leaves with no holder and with its epoch pair, the count
+//     raised. Otherwise it is an object of the holder's session (ValidNativeSessionID), its
+//     client_instance_id, the client instance its presence names, and its holder_state. A
+//     session's connections that sent no instance id are one holder of their own, whose
+//     client_instance_id is "": the field is there either way. Held or vacant, holder_generation
+//     is from 1: 0 is what a role service that leaves it unset writes;
+//   - LeaseResultNoLease: nothing more.
+//
+// A number is a whole number up to JSONSequenceMax, and each decoder takes only the text its
+// encoder writes, so one value has one text. The TypeScript twins are in
+// packages/contracts/src/envoy-native-roles.ts, and both run
+// fixtures/envoy-native/role-lease-read.json.
+
 // RoleLeaseReadRequest is a lease read's request: the role mailbox whose role's lease the caller
 // reads.
 type RoleLeaseReadRequest struct {
@@ -18,6 +37,7 @@ func (r RoleLeaseReadRequest) MailboxSubject() (string, error) {
 	return RoleMailboxSubject(r.Project, r.Role)
 }
 
+// appendRoleLeaseReadRequest appends the text of r, whatever its values.
 func appendRoleLeaseReadRequest(dst []byte, r RoleLeaseReadRequest) []byte {
 	dst = fmt.Appendf(dst, `{"protocol":%d,"role":`, RoleLeaseReadProtocol)
 	dst = appendJSONString(dst, r.Role)
@@ -88,6 +108,7 @@ func (r RoleLeaseRead) Equal(o RoleLeaseRead) bool {
 	return r == o
 }
 
+// appendRoleLeaseRead appends the text of r, writing the fields of r's result alone.
 func appendRoleLeaseRead(dst []byte, r RoleLeaseRead) []byte {
 	dst = fmt.Appendf(dst, `{"protocol":%d,"result":`, RoleLeaseReadProtocol)
 	dst = appendJSONString(dst, string(r.Result))
@@ -164,6 +185,9 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 	return read, nil
 }
 
+// readHolder reads the holder of r's lease: an object of exactly session, client_instance_id and
+// holder_state, whose client_instance_id is the presence record's text (no control character, at
+// most PresenceClientInstanceIDMaxBytes), "" included.
 func readHolder(r *recordReader) *RoleLeaseHolder {
 	h := r.object("holder", r.fields["holder"])
 	h.keys([]string{"session", "client_instance_id", "holder_state"})

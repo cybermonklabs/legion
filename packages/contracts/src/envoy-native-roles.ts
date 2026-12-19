@@ -3,6 +3,34 @@ import { bodyText, RecordReader } from "./envoy-native-record-reader";
 import { ENVOY_PRESENCE_LIMITS } from "./envoy-native-records";
 import { roleMailboxSubject } from "./envoy-native-subjects";
 
+/**
+ * The role service's wire that a role holder's library speaks, and its codecs: the request and the
+ * answer of a lease read. The Go twin is in packages/envoy/listenerwire/native (leaseread.go),
+ * scripts/gen-go-envoy-native-roles.ts writes the words below into roles_generated.go there, and
+ * fixtures/envoy-native/role-lease-read.json is the vector set both run.
+ *
+ * Each is one JSON object in one field order, its strings written as `JSON.stringify` writes them.
+ * A decoder takes the body's bytes or its text and reads it with `RecordReader`, so a body that is
+ * not UTF-8 is refused, as Go refuses it. It reads the fields, writes them again and takes the text
+ * only when it is what it wrote, so white space, another field order, a field twice, an unknown
+ * field, a field of another lease result and an escape the writer does not write are each refused,
+ * and one value has one text. A number is a whole number up to JSON_SEQUENCE_MAX, read as
+ * `readNativeJson` reads one.
+ *
+ * A lease read's request is the body sent on `envoy.roles.v1.read.<kind>.<caller>`: `protocol`,
+ * then `role` and `project`, the tokens of the role's mailbox subject. The caller is the one the
+ * subject names, never a field of the body.
+ *
+ * A lease read's answer is `protocol`, then `result`:
+ * - `lease`: `holder`, `holder_generation`, `holder_epoch` and `serving_side`. `holder` is null for
+ *   a vacant lease, which a release leaves with no holder and with its epoch pair, the count raised.
+ *   Otherwise it is the holder's `session` (a session id), its `client_instance_id`, the client
+ *   instance its presence names, and its `holder_state`. A session's connections that sent no
+ *   instance id are one holder of their own, whose `client_instance_id` is empty. Held or
+ *   vacant, `holder_generation` is from 1: 0 is what a role service that leaves it unset writes;
+ * - `no_lease`: nothing more.
+ */
+
 /** The protocol version of a lease read's request and answer; a decoder refuses any other. */
 export const ROLE_LEASE_READ_PROTOCOL = 1;
 /** The results a lease read answers: a lease, held or vacant, or no lease. */
@@ -46,13 +74,16 @@ const ROLE_LEASE_READ = "role lease read";
 
 const REQUEST_FIELDS = ["protocol", "role", "project"] as const;
 const NO_LEASE_FIELDS = ["protocol", "result"] as const;
+/** The fields a lease carries after its result, none of which a `no_lease` answer carries. */
 const LEASE_FIELDS = ["holder", "holder_generation", "holder_epoch", "serving_side"] as const;
 const HOLDER_FIELDS = ["session", "client_instance_id", "holder_state"] as const;
 
+/** The text of `request`, whatever its values. */
 function writeRoleLeaseReadRequest(request: RoleLeaseReadRequest): string {
   return `{"protocol":${ROLE_LEASE_READ_PROTOCOL},"role":${JSON.stringify(request.role)},"project":${JSON.stringify(request.project)}}`;
 }
 
+/** The text of `read`, whatever its values. */
 function writeRoleLeaseRead(read: RoleLeaseRead): string {
   const head = `{"protocol":${ROLE_LEASE_READ_PROTOCOL},"result":${JSON.stringify(read.result)}`;
   if (read.result === "no_lease") return `${head}}`;
@@ -107,6 +138,7 @@ export function decodeRoleLeaseReadRequest(
       role: reader.string("role"),
       project: reader.string("project"),
     };
+    // Throws for a role and project that name no role mailbox.
     roleMailboxSubject(request.project, request.role);
     return writeRoleLeaseReadRequest(request) === text ? request : undefined;
   } catch {
@@ -114,6 +146,9 @@ export function decodeRoleLeaseReadRequest(
   }
 }
 
+/** A held lease's holder, an object of exactly its session, a session id; its client instance id,
+ *  the presence record's text (no control character, at most its bound), empty included; and its
+ *  state. */
 function readHolder(holder: RecordReader): RoleLeaseHolder {
   holder.keys(HOLDER_FIELDS);
   return {
@@ -123,6 +158,7 @@ function readHolder(holder: RecordReader): RoleLeaseHolder {
   };
 }
 
+/** The read `reader` holds, refusing one the library must not act on. */
 function readRoleLeaseRead(reader: RecordReader): RoleLeaseRead {
   reader.protocol(ROLE_LEASE_READ_PROTOCOL);
   const result = reader.oneOf("result", ROLE_LEASE_RESULTS);
