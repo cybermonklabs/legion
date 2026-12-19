@@ -1289,11 +1289,13 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	// answers or its authorization timeout passes (nats-server v2.15.1 server/auth_callout.go:457-464),
 	// and it starts that client's first PING timer before it asks (client.go:2352-2353): two seconds
 	// plus up to a fifth of that (client.go:7136-7142), against the callout's two. So a client the
-	// service never answers is now and then sent a PING before its refusal, and nats.go fails the
-	// connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization, which a test
-	// that waits out the hub's timeout for the refusal reads as a failure. The rig turns the short
-	// first PING off on such a server, so its first PING waits for the ping interval, two minutes,
-	// unless the test keeps it on because that PING racing the callout is what it checks.
+	// service never answers is now and then sent a PING before its refusal, and nats.go v1.56.0 and
+	// earlier failed the connect with "expected 'PONG', got 'PING'" rather than nats.ErrAuthorization,
+	// which a test that waits out the hub's timeout for the refusal read as a failure. The nats.go
+	// this module pins answers that PING and waits for the refusal (nats-io/nats.go#2301). The rig
+	// still turns the short first PING off on such a server, so its first PING waits for the ping
+	// interval, two minutes, unless the test keeps it on because that PING racing the callout is
+	// what it checks.
 	if opts.AuthCallout != nil && !settings.keepShortFirstPing {
 		opts.DisableShortFirstPing = true
 	}
