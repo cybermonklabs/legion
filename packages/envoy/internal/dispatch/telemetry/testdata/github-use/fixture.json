@@ -50,33 +50,40 @@
       ]
     },
     {
-      "name": "B, the installation, the first hour only, with two holds of the installation and a free time between them",
+      "name": "B, the installation, the first hour only, with two holds of the installation and a free time between them; the first is moved later once, and calls refused under each",
       "program": "legion-daemon", "deployment": "box-b", "project": "PUBLIC", "process": "box-b/7", "started": "2026-12-18T09:50:00Z",
       "scope": "installation", "first": "2026-12-18T10:00:40Z", "minutes": 60,
       "callers": ["token_mint", "workflow_reads"],
       "calls": [
-        {"caller": "workflow_reads", "from": 0, "to": 59, "every": 1, "resource": "core", "status_class": "2xx", "count": 1}
+        {"caller": "workflow_reads", "from": 0, "to": 9, "every": 1, "resource": "core", "status_class": "2xx", "count": 1},
+        {"caller": "workflow_reads", "from": 10, "to": 11, "every": 1, "resource": "core", "status_class": "refused", "count": 2},
+        {"caller": "workflow_reads", "from": 12, "to": 12, "every": 1, "resource": "core", "status_class": "2xx", "count": 1},
+        {"caller": "workflow_reads", "from": 13, "to": 14, "every": 1, "resource": "core", "status_class": "refused", "count": 1},
+        {"caller": "workflow_reads", "from": 15, "to": 59, "every": 1, "resource": "core", "status_class": "2xx", "count": 1}
       ],
       "windows": [
         {"minute": 0, "resource": "core", "limit": 15000, "remaining": 14997, "used": 3, "reset": "2026-12-18T10:59:00Z"}
       ],
       "holds": [
-        {"minute": 10, "hold_id": "installation:171974194@1797588720000", "scope_kind": "installation", "scope_id": "171974194", "stops": "all", "stops_name": "",
+        {"minute": 10, "hold_id": "installation:171974194@1797588605000", "scope_kind": "installation", "scope_id": "171974194", "stops": "all", "stops_name": "",
          "started_at": "2026-12-18T10:10:05Z", "until": "2026-12-18T10:12:00Z", "cause": "secondary_limit", "detail": "Retry-After: 115"},
-        {"minute": 13, "hold_id": "installation:171974194@1797588900000", "scope_kind": "installation", "scope_id": "171974194", "stops": "all", "stops_name": "",
+        {"minute": 11, "hold_id": "installation:171974194@1797588605000", "scope_kind": "installation", "scope_id": "171974194", "stops": "all", "stops_name": "",
+         "started_at": "2026-12-18T10:10:05Z", "until": "2026-12-18T10:12:30Z", "cause": "secondary_limit", "detail": "Retry-After: 50"},
+        {"minute": 13, "hold_id": "installation:171974194@1797588790000", "scope_kind": "installation", "scope_id": "171974194", "stops": "all", "stops_name": "",
          "started_at": "2026-12-18T10:13:10Z", "until": "2026-12-18T10:15:00Z", "cause": "primary_limit", "detail": "x-ratelimit-remaining: 0"}
       ]
     },
     {
-      "name": "B, the App's own key, the first hour only, with a hold of the App that lasted 35 s and is in one message",
+      "name": "B, the App's own key, the first hour only, with a hold of the App that lasted 35 s and is in one message, and a mint refused under it",
       "program": "legion-daemon", "deployment": "box-b", "project": "PUBLIC", "process": "box-b/7", "started": "2026-12-18T09:50:00Z",
       "scope": "app", "first": "2026-12-18T10:00:41Z", "minutes": 60,
       "callers": ["token_mint", "workflow_reads"],
       "calls": [
-        {"caller": "token_mint", "from": 0, "to": 59, "every": 10, "resource": "core", "status_class": "2xx", "count": 1}
+        {"caller": "token_mint", "from": 0, "to": 59, "every": 10, "resource": "core", "status_class": "2xx", "count": 1},
+        {"caller": "token_mint", "from": 21, "to": 21, "every": 1, "resource": "core", "status_class": "refused", "count": 1}
       ],
       "holds": [
-        {"minute": 21, "hold_id": "app:5341305/token_mint@1797589280000", "scope_kind": "app", "scope_id": "5341305", "stops": "caller", "stops_name": "token_mint",
+        {"minute": 21, "hold_id": "app:5341305/token_mint@1797589245000", "scope_kind": "app", "scope_id": "5341305", "stops": "caller", "stops_name": "token_mint",
          "started_at": "2026-12-18T10:20:45Z", "until": "2026-12-18T10:21:20Z", "cause": "own_backoff", "detail": "3 refusals in a row"}
       ]
     },

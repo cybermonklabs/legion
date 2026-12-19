@@ -8,7 +8,7 @@
 2026-12-18 10:00:00	installation	171974194	dispatch	planted_caller	core	2xx	120	collected
 2026-12-18 10:00:00	installation	171974194	dispatch	planted_caller	graphql	5xx	4	collected
 2026-12-18 10:00:00	installation	171974194	legion-daemon	token_mint			0	collected
-2026-12-18 10:00:00	installation	171974194	legion-daemon	workflow_reads	core	2xx	60	collected
+2026-12-18 10:00:00	installation	171974194	legion-daemon	workflow_reads	core	2xx	56	collected
 2026-12-18 11:00:00	app	5341305	dispatch	idle_caller			0	collected
 2026-12-18 11:00:00	app	5341305	dispatch	planted_caller	core	2xx	60	collected
 2026-12-18 11:00:00	app	5341305	legion-daemon	token_mint			\N	not collected

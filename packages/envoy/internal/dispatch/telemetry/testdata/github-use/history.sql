@@ -7,12 +7,14 @@
 --   - scope none for s % 5 = 0, the App 5341305 for s % 5 = 1, else installation 171974190 + s % 7;
 --   - restarted at minute @RESTART_MINUTE@ for s % 11 = 0: a new start time, seq from 1 again;
 --   - gone after minute @LEAVE_MINUTE@ for s % 17 = 0, its last message carrying leaving.
--- Each lists 16 callers: caller0 calls every minute, caller1, caller2 and caller3 every 2, 3 and
--- 15 minutes, caller4 to caller11 never; '' (an empty name) calls once a minute; dup_caller is
--- listed twice, and dup_pair lists one call twice. Messages are missing one at a time (1 in
--- 5,000), three in a row at minute 8,000 for s % 3 = 0, and for 90 minutes from minute 12,000 + s
--- for s % 4 = 1; 1 in 7,001 is malformed. An installation's streams report one shared hold every
--- 12 hours, and 1 in 997 messages a hold of its own.
+-- Each lists 16 callers: caller0 calls every minute and has 1 call refused every 11, caller1,
+-- caller2 and caller3 call every 2, 3 and 15 minutes, caller4 has 2 calls refused every 7 minutes
+-- and makes none, caller5 to caller11 never call; '' (an empty name) calls once a minute;
+-- dup_caller is listed twice, and dup_pair lists one call twice. Messages are missing one at a time
+-- (1 in 5,000), three in a row at minute 8,000 for s % 3 = 0, and for 90 minutes from minute
+-- 12,000 + s for s % 4 = 1; 1 in 7,001 is malformed. An installation's stream reports a hold every
+-- 12 hours in two messages, the second moving its end later with a new detail, and 1 in 997
+-- messages a hold of its own.
 INSERT INTO events.github_rate
 WITH toDateTime('@T0@', 'UTC') AS t0
 SELECT
@@ -23,19 +25,20 @@ SELECT
     toUInt8(leaves AND m = @LEAVE_MINUTE@) AS leaving,
     if(scope_kind = 'none', [], [tuple('core', toUInt64(15000), toUInt64(15000 - m % 15000), toUInt64(m % 15000), read_at + INTERVAL 3600 SECOND)]) AS windows,
     arrayConcat(arrayMap(i -> tuple(concat('caller', toString(i)), multiIf(
-            i = 0, [tuple('core', '2xx', toUInt64(m % 5 + 1))],
+            i = 0, arrayConcat([tuple('core', '2xx', toUInt64(m % 5 + 1))], if(m % 11 = 0, [tuple('core', 'refused', toUInt64(1))], [])),
             i = 1 AND m % 2 = 0, [tuple('core', '304', toUInt64(1))],
             i = 2 AND m % 3 = 0, [tuple('graphql', '2xx', toUInt64(3))],
             i = 3 AND m % 15 = 0, [tuple('core', '5xx', toUInt64(1))],
+            i = 4 AND m % 7 = 0, [tuple('core', 'refused', toUInt64(2))],
             [])), range(12)),
         [tuple('', [tuple('core', '2xx', toUInt64(1))]),
             tuple('dup_caller', [tuple('core', '2xx', toUInt64(1))]),
             tuple('dup_caller', [tuple('core', '2xx', toUInt64(2))]),
             tuple('dup_pair', [tuple('core', '2xx', toUInt64(1)), tuple('core', '2xx', toUInt64(2))])]) AS callers,
     multiIf(
-        scope_kind = 'installation' AND m % 720 = 0,
-            [tuple(concat('installation:', scope_id, '@', toString(toUnixTimestamp(t0 + toIntervalMinute(m + 1)) * 1000)), 'installation', scope_id, 'all', '',
-                read_at - INTERVAL 30 SECOND, read_at + INTERVAL 60 SECOND, 'secondary_limit', '')],
+        scope_kind = 'installation' AND m % 720 IN (0, 1),
+            [tuple(concat('installation:', scope_id, '@', toString(toUnixTimestamp64Milli(read_at - toIntervalSecond(m % 720 * 60 + 30)))), 'installation', scope_id, 'all', '',
+                read_at - toIntervalSecond(m % 720 * 60 + 30), read_at + INTERVAL 60 SECOND, 'secondary_limit', concat('Retry-After: ', toString(90 + m % 720 * 60)))],
         cityHash64(s, m) % 997 = 0,
             [tuple(concat(if(scope_kind = 'none', 'user', scope_kind), ':', scope_id, '/p', toString(s), '@', toString(toUnixTimestamp(read_at) * 1000)),
                 if(scope_kind = 'none', 'user', scope_kind), scope_id, 'caller', 'caller0', read_at - INTERVAL 20 SECOND, read_at + INTERVAL 40 SECOND, 'own_backoff', 'x')],

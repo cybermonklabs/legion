@@ -1,8 +1,10 @@
--- R37's three views as they were before R37's tables (commit 8f667451 of LINUX-2194's views pull
--- request): each reads events.github_rate's rows, every message, at each query.
+-- R37's views as they read events.github_rate's rows, every message, at each query: the three of
+-- before R37's tables (commit 8f667451 of LINUX-2194's views pull request), with the two rules of
+-- INFRA-3663's intake plan v23 that came after (a refused call in no call figure, and a hold's
+-- detail the one written with its latest end), and the refused calls read the same way.
 -- TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits makes them in the database control, compares
 -- them row for row with the views that read R37's tables, and reads the panel's 30 days through
--- both under legion_dispatch_reader's limits.
+-- the hourly one under legion_dispatch_reader's limits.
 
 CREATE VIEW IF NOT EXISTS events.github_use_hourly
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
@@ -25,7 +27,7 @@ WITH
                 tupleElement(x, 'status_class') AS status_class, sum(tupleElement(x, 'count')) AS calls
             FROM messages
             ARRAY JOIN callers AS c
-            LEFT ARRAY JOIN tupleElement(c, 'calls') AS x
+            LEFT ARRAY JOIN arrayFilter(x -> tupleElement(x, 'status_class') != 'refused', tupleElement(c, 'calls')) AS x
             GROUP BY hour, scope_kind, scope_id, program, caller, resource, status_class
         )
     ),
@@ -80,6 +82,28 @@ INNER JOIN listed USING (program, scope_kind, scope_id)
 ARRAY JOIN listed_callers AS caller
 WHERE state = 'not collected';
 
+CREATE VIEW IF NOT EXISTS events.github_refused_hourly
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+WITH
+    refused_cells AS (
+        SELECT toStartOfHour(toDateTime(assumeNotNull(read_at), 'UTC')) AS hour, scope_kind, scope_id, program,
+            tupleElement(c, 'caller') AS caller, tupleElement(x, 'resource') AS resource, sum(tupleElement(x, 'count')) AS attempts,
+            toUInt8(1) AS collected
+        FROM events.github_rate FINAL
+        ARRAY JOIN callers AS c
+        ARRAY JOIN arrayFilter(x -> tupleElement(x, 'status_class') = 'refused', tupleElement(c, 'calls')) AS x
+        WHERE empty(malformed)
+            AND (project = '' OR project IN (SELECT project_key FROM events.public_projects))
+        GROUP BY hour, scope_kind, scope_id, program, caller, resource
+    )
+SELECT hour, scope_kind, scope_id, program, caller, ifNull(resource, '') AS resource,
+    CAST(if(collected = 1, ifNull(attempts, 0), NULL) AS Nullable(UInt64)) AS refused, state
+FROM (
+    SELECT DISTINCT hour, scope_kind, scope_id, program, caller, state, toUInt8(state = 'collected') AS collected
+    FROM control.old_github_use_hourly
+) AS caller_hours
+LEFT JOIN refused_cells USING (hour, scope_kind, scope_id, program, caller, collected);
+
 CREATE VIEW IF NOT EXISTS events.github_quota
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT
@@ -115,7 +139,7 @@ SELECT
     min(started) AS started_at,
     max(ended) AS until,
     any(hold_cause) AS cause,
-    any(hold_detail) AS detail,
+    argMax(hold_detail, ended) AS detail,
     min(reported_at) AS first_reported_at,
     uniqExact(process, process_started_at) AS processes
 FROM (
