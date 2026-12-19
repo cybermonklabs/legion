@@ -4030,9 +4030,9 @@ Postgres ends the cancelled statement with SQLSTATE `57014`, which `watchExec` r
 A cancel whose answer the watch could not read (its query was sent and its read then ran out of its one-second bound, or the connection broke) counts as sent, so the `57014` still comes back as that error, naming the last wait the watch read.
 A `57014` of a `statement_timeout`, when the watch sent no cancel, is no deadline cut and comes back as the plain error it is.
 Each reading before `D` runs under a context whose deadline is `D` (its dial included), so a reading in flight at `D` does not hold the cut back.
-The bound after `D` holds while the watch can read: where its dial or its query fails after `D`, nothing cancels the wait, and the wait keeps its own bound.
+The bound after `D` holds while the watch can read: where every reading after `D` fails before it sends its query, nothing cancels the wait, and the wait keeps its own bound.
 The race: Postgres can grant the lock between the watch's read of `pg_locks` and the moment the cancel takes effect, in which case the cancel interrupts the statement's own work; a transactional attempt rolls back and the next start runs the migration again.
-So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup — not a promise that no work is ever interrupted.
+So the guarantee is that every wait that holds readers, which the watch sees from `D` on, is cancelled, and no such wait outlasts `D` by more than `deadlineInterval` (100 ms) plus the cleanup, plus the bound and the next tick's interval of each cutting reading that fails before the one that cancels — not a promise that no work is ever interrupted.
 The cleanup bound after `D` is the sum of `pgmigrate`'s own constants on that path: the cancel query's timeout (`deadlineCancelTimeout`, 1 s, covering the watch's dial too where it has none yet) + the close of the watch's connection (`watchCloseTimeout`, 1 s) + the deferred diagnosis ([`pgmigrate.LockTimeout`](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus `diagnosisCleanupTimeout`, 1 s) = `deadlineCleanup`, plus the rollback of the attempt's already-aborted transaction (one round trip on the attempt's open connection, which no constant bounds) and, in Dispatch, the release of the migration advisory key (`duty.FreeSessionLockThenReset`, each call under `duty`'s `LeaseCall` timeout).
 For a concurrent build or drop that fails, `ExecNonTransactional` also restores session settings, with the caller's cancellation removed, under `diagnosisCleanupTimeout` (1 s), and Dispatch's `closeAndDrop` closes its connection under `pgmigrate.LockTimeout`.
 A migration that succeeds restores them on the boot's context, with no timer, as the version record after it does, so a slow restore delays the start instead of failing a migration that applied.
@@ -4042,11 +4042,11 @@ A start that a cancel fails therefore fails by `D` + `deadlineInterval` + `deadl
 So the budget bounds the time a start spends in attempts that time out and in the pauses between them, not the start.
 A start also takes its migrations' successful attempts, however long they run, and the attempt running when the budget runs out overruns it in one of two ways:
 
-- where its wait holds readers, the watch cuts it within `deadlineInterval` of `D`, and its retry returns within the cleanup (`deadlineCleanup`), while the watch can read;
+- where its wait holds readers, the watch cuts it within `deadlineInterval` of `D` while the watch can read, and the package's own steps after that take at most the cleanup (`deadlineCleanup`);
 
 - where its waits hold none, it keeps each wait up to its own bound (its `lock_timeout`, or `IndexBuildLockTimeout` for a concurrent build or drop), and the diagnosis after it follows ([`pgmigrate.LockTimeout`](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) plus `diagnosisCleanupTimeout`, 1 s).
 
-In both cases the rollback follows, and in Dispatch the advisory key's release.
+In both cases the rollback of the attempt's transaction comes on top, and in Dispatch the advisory key's release.
 The deploy's Pulumi apply waits for the Deployment's roll up to its 600 s progress deadline (Kubernetes's default `progressDeadlineSeconds`, which Dispatch's Deployment in `infra/gcp/dispatch_kube.go` keeps): a release whose migrations run long must fit within it, since the runner does not enforce it.
 
 During a failed attempt, a read of a relation that a statement locked waits for the lock waits of that statement and of the statements after it in the attempt, each ended at its `lock_timeout`, and also for those statements' own execution and the transaction's commit or rollback.

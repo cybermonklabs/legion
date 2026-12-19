@@ -577,15 +577,15 @@ const (
 // So the budget bounds the time a start spends in attempts that time out and in the pauses
 // between them, not the start: a start also takes its migrations' successful attempts, however
 // long they run, and the attempt running when the budget runs out overruns it. Where that
-// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and its
-// retry returns within deadlineCleanup (8 s) after that, while the watch can read: each cutting
-// reading that fails before the one that cancels adds its own bound and the next tick's interval.
-// Where its waits hold none, it keeps each wait up to its own bound (its lock_timeout, or
-// IndexBuildLockTimeout for a concurrent build or drop), and the diagnosis after it follows
-// (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback follows, and in
-// Dispatch the advisory key's release. The deploy's Pulumi apply waits for the Deployment's roll
-// up to its progress deadline of 600 s (Kubernetes's default progressDeadlineSeconds, which
-// Dispatch's Deployment in
+// attempt's wait holds readers, the watch cuts it within deadlineInterval of the cut, and the
+// package's own steps after that take at most deadlineCleanup (8 s), while the watch can read:
+// each cutting reading that fails before the one that cancels adds its own bound and the next
+// tick's interval. Where its waits hold none, it keeps each wait up to its own bound (its
+// lock_timeout, or IndexBuildLockTimeout for a concurrent build or drop), and the diagnosis after
+// it follows (LockTimeout and diagnosisCleanupTimeout, 6 s). In both cases the rollback of the
+// attempt's transaction comes on top, and in Dispatch the advisory key's release. The deploy's
+// Pulumi apply waits for the Deployment's roll up to its progress deadline of 600 s (Kubernetes's
+// default progressDeadlineSeconds, which Dispatch's Deployment in
 // packages/envoy/infra/gcp/dispatch_kube.go keeps): a release whose migrations run long must fit
 // that deadline itself, since the runner does not enforce it.
 const LockTimeoutRetryBudget = 3 * time.Minute

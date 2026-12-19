@@ -2357,15 +2357,17 @@ func TestADiagnosisRunsAfterRollbackAndHoldsNoLock(t *testing.T) {
 // Nor does any subtest require the watch to have read the wait before the cut cancelled it, or
 // the holder's diagnosis to have been read. Each cutting reading, its dial included, is bounded by
 // deadlineCancelTimeout (1 s) on the wall clock, and on a database that cannot answer within it
-// every reading times out: the cancel still lands (a reading that fails after its query was sent
-// counts as one), and the error says the watch read no wait and why, as LockTimeoutError
-// documents. The diagnosis is bounded by LockTimeout (5 s), and one whose dial or transaction
-// cannot start within it is one diagnosis saying why (diagnoseHolders). requireWaitNamedOrUnread
-// holds each subtest to that: a wait read must be the right one, with its holder's diagnosis, or
-// with one that timed out where the run lasted LockTimeout past the earliest end of its attempt;
-// no wait read must come with the watch's timeout and no diagnosis. That the cut names the wait it
-// read when its own reading fails is TestACutNamesTheWaitWhenTheCuttingScanFails's verdict, on a
-// fake clock.
+// every reading times out: where a reading's query was sent, the cancel still lands (a reading
+// that fails after its query was sent counts as one), and the error says the watch read no wait
+// and why, as LockTimeoutError documents. Where no reading sends its query at all (every dial at
+// the cut outlasts its bound), nothing cancels the wait, and the subtest fails its RunDeadline
+// check: the product promises the cut only while the watch can read. The diagnosis is bounded by
+// LockTimeout (5 s), and one whose dial or transaction cannot start within it is one diagnosis
+// saying why (diagnoseHolders). requireWaitNamedOrUnread holds each subtest to that: a wait read
+// must be the right one, with its holder's diagnosis, or with one that timed out where the run
+// lasted LockTimeout past the earliest end of its attempt; no wait read must come with the
+// watch's timeout and no diagnosis. That the cut names the wait it read when its own reading fails
+// is TestACutNamesTheWaitWhenTheCuttingScanFails's verdict, on a fake clock.
 func TestARunsBudgetCutCancelsALockWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -2725,10 +2727,11 @@ func timedOutReading(err error) bool {
 }
 
 // timedOutDiagnosis reports whether diagnosis is the one diagnoseHolders returns when its dial or
-// its transaction's start timed out.
+// its transaction's start ran out of its bound: pgconn's timeout and the bare deadline both end
+// with the deadline's error.
 func timedOutDiagnosis(diagnosis string) bool {
 	why, ok := strings.CutPrefix(diagnosis, "diagnosis not collected: ")
-	return ok && (strings.Contains(why, "deadline exceeded") || strings.Contains(why, "timeout"))
+	return ok && strings.HasSuffix(why, context.DeadlineExceeded.Error())
 }
 
 // watchQueryTracer calls onStart / onEnd for each query traced on a connection.
