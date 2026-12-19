@@ -427,9 +427,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        # PLACEHOLDER: these four specs' measured seconds at four workers, from the full-lane
-        # shard Job of this group (e2e_full_shard_25); 360 stands in until that Job has run.
-        "seconds": 360,
+        # The four specs' test time over the lane's chromium and iphone projects, the only ones
+        # that select them, divided by four workers: 750 s in run
+        # 20261219T061159Z-efea24f8e290-3d5e, a build Job of this group at four workers.
+        "seconds": 188,
         "specs": [
             "e2e/inbox-document-place.e2e.ts",
             "e2e/inbox-open-completion.e2e.ts",
