@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A start's or the stream keeper's read of a stream that drew no answer within its read limit now
+  waits for NATS to reconnect when the connection drops before the read is sent again, and is sent
+  again once connected. It sent into the outage, where nats.go refused it, and the step ended with
+  `bus: NATS is reconnecting`. A first read refused while NATS reconnects still answers at once.
+time: 2026-12-18T04:42:53Z
+custom:
+    Issue: pr10314
