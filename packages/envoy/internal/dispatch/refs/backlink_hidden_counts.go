@@ -1,9 +1,11 @@
 package refs
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // This file holds how a backlink count leaves out the edges whose source belongs to a project the
@@ -53,6 +55,19 @@ func (t backlinkTarget) hiddenSource(kindSQL, address string) string {
 func (t backlinkTarget) hiddenRow(alias string) string {
 	return `(case when ` + alias + `.project_key is null then not ` + access.OpenClause(t.hides) +
 		` else not ` + access.ProjectClause(alias+`.project_key`, t.hides) + ` end)`
+}
+
+// CountKey is everything of viewer that a backlink count read for it reads (hiddenRow,
+// readsEveryRow), as one line: whether it is open, and every project or the projects it sees. An
+// answer kept or validated across readers that carries such a count names this line, so two
+// readers whose counts can differ never share it; a change to what hiddenRow reads of the viewer
+// changes this line beside it.
+func CountKey(viewer model.Viewer) string {
+	open := "open=" + strconv.FormatBool(viewer.Open)
+	if viewer.All {
+		return open + " all"
+	}
+	return open + " sees:" + strings.Join(viewer.Sees, ",")
 }
 
 // hiddenKind is hiddenSource of a node of kind, as the graph addresses it, at address, the id the

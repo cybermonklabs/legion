@@ -63,12 +63,13 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //     the write that makes it, which is another issue's comment, message or document, and that
 //     write moves that issue's sequence and no sequence of this one. It can be stale. The count
 //     is the reader's: it leaves out each edge whose source belongs to a project the reader does
-//     not read (loadAskPayloadDetails, refs.QueueBacklinkCounts), so the validator and the key
-//     name those projects (countedProjects), and a reader whose projects change - a project made
-//     private, a list that names them - is answered a new page. Every node Dispatch writes today
-//     is visible to everyone who may read its project (refs/visibility.go), so the projects are
-//     the whole of what the count is read for; a node kind reserved for its author would have to
-//     be named in this key.
+//     not read, and, for a reader that is not open (a restricted member), each edge whose source
+//     belongs to no project (loadAskPayloadDetails, refs.QueueBacklinkCounts), so the validator
+//     and the key name both (countedProjects, refs.CountKey), and a reader whose projects or
+//     openness change (a project made private, a list that names them, a member made restricted)
+//     is answered a new page. Every node Dispatch writes today is visible to everyone who may
+//     read its project (refs/visibility.go), so those are the whole of what the count is read for;
+//     a node kind reserved for its author would have to be named in this key.
 //   - The part ids of the options and the answer, and the ask's part revision, from ask_blocks.
 //     Every write of an ask indexes its parts in the transaction that appends the ask's event
 //     (queueAskParts, over docs.Ledger.QueueAskParts, which reviews.go reaches as the ask routes
@@ -186,17 +187,14 @@ func (s *server) eventFeedETag(lastSeq int, createdAt time.Time, options eventLi
 	return s.listETag(hash, trees)
 }
 
-// countedProjects is what of who's projects the ask counts of an event page are read for
-// (loadAskPayloadDetails), as a line of the page's validator: every project, the projects it
-// sees, or none for a reader that carries no projects, whose payloads carry no count.
+// countedProjects is what of who's viewer the ask counts of an event page are read for
+// (loadAskPayloadDetails), as a line of the page's validator: refs.CountKey, the line of
+// everything the count reads of the viewer, or none for a reader that carries no projects.
 func countedProjects(who model.Actor) string {
-	switch {
-	case who.Viewer == nil:
+	if who.Viewer == nil {
 		return "none"
-	case who.Viewer.All:
-		return "all"
 	}
-	return "sees:" + strings.Join(who.Viewer.Sees, ",")
+	return refs.CountKey(*who.Viewer)
 }
 
 // issueEventSequence is the newest event sequence of the issue key names and the created_at that
@@ -785,9 +783,10 @@ type decodedAskEventPayload struct {
 // appended it: the id of the event that opened the ask, its inbound backlink count, the part ids
 // of the options and answer it shows with the ask's part revision, and its anchor document. Each
 // is the ask's fact now, not the write's; the count is who's, and a payload many readers share
-// carries none (loadAskPayloadDetails). Ask payloads are decoded because those fields are added, and an
-// ask.answered payload's selected lists are read as model.AskAnswer reads them
-// (normalizeAnsweredSelected); every other payload passes through as the database returned it.
+// (withSharedAskPayloads) carries none (loadAskPayloadDetails). Ask payloads are decoded because
+// those fields are added, and an ask.answered payload's selected lists are read as model.AskAnswer
+// reads them (normalizeAnsweredSelected); every other payload passes through as the database
+// returned it.
 func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, events []model.Event) error {
 	asks := []model.Ask{}
 	payloads := []decodedAskEventPayload{}
@@ -853,17 +852,36 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 // carries that caller's projects (countingReader), and each ask is counted for them, as the
 // caller's own read of the ask counts it, so the payload agrees with that read and shows no edge
 // of a project the caller does not read. The live stream's replay and the relay send one encoding
-// to every subscriber and name no reader, so who carries no projects there and its asks carry no
-// count (loadSharedAskDetails): a page reads the count through its own read. A read at a cut counts
-// nothing (queueAskDetails), and no ask reads nothing.
+// to every subscriber and name no reader: they read under withSharedAskPayloads, and their asks
+// carry no count (loadSharedAskDetails), so a page reads the count through its own read. Every
+// other read counts, and one whose who carries no projects is refused (countReads), not answered
+// as shared. A read at a cut counts nothing (queueAskDetails), and no ask reads nothing.
 func (s *server) loadAskPayloadDetails(ctx context.Context, who model.Actor, asks []*model.Ask) error {
 	if len(asks) == 0 {
 		return nil
 	}
-	if who.Viewer == nil {
+	if sharedAskPayloads(ctx) {
 		return loadSharedAskDetails(ctx, s.deps.Store.Pool, asks)
 	}
 	return loadAskDetails(ctx, s.deps.Store.Pool, who, asks)
+}
+
+// sharedAskPayloadsKey marks a context whose event reads build payloads that every subscriber
+// shares (withSharedAskPayloads).
+type sharedAskPayloadsKey struct{}
+
+// withSharedAskPayloads is ctx for an event read whose payloads go to every subscriber alike -
+// the live stream's replay and the relay - so its asks carry no backlink count, which is one
+// reader's (loadAskPayloadDetails). It is the one way a read asks for that: a read that names no
+// reader without it is refused, so a feed that forgets its reader fails rather than drop counts.
+func withSharedAskPayloads(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sharedAskPayloadsKey{}, true)
+}
+
+// sharedAskPayloads is whether ctx reads payloads every subscriber shares (withSharedAskPayloads).
+func sharedAskPayloads(ctx context.Context) bool {
+	shared, _ := ctx.Value(sharedAskPayloadsKey{}).(bool)
+	return shared
 }
 
 // askEventShell is the ask refs.QueueAskPartIDs matches the stored parts against: its id and the

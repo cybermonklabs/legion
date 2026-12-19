@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -492,4 +494,50 @@ func TestAnsweredEventStoredWithNullSelectedServesEmptyLists(t *testing.T) {
 		t.Fatalf("live replay sent ask.answered %d first, want %d", replayed.ID, changedID)
 	}
 	requireBothSelectedEmpty("live replay", replayed.Payload)
+}
+
+// TestAnEventFeedsValidatorNamesWhetherItsReaderIsOpen (TQ10407b's B1): the ask counts of an event
+// page leave out an edge whose source belongs to no project for a reader that is not open, a
+// restricted member (refs.CountKey), so a full member and a restricted member who see the same
+// projects get different validators for the same page of both feeds, and the restricted member
+// sending the full member's validator is answered the page, not 304. The control: the same reader's
+// validator matches itself, and is answered 304.
+func TestAnEventFeedsValidatorNamesWhetherItsReaderIsOpen(t *testing.T) {
+	t.Parallel()
+	served := directServer(Deps{})
+	at := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	full := model.Actor{Kind: "user", ID: "full", Viewer: &model.Viewer{Person: "full", Open: true, Sees: []string{"BRK"}}}
+	restricted := model.Actor{Kind: "user", ID: "listed", Viewer: &model.Viewer{Person: "listed", Restricted: true, Sees: []string{"BRK"}}}
+	for _, feed := range []struct {
+		path string
+		etag func(model.Actor) string
+	}{
+		{"/api/v1/issues/BRK-1/events", func(who model.Actor) string {
+			return served.eventFeedETag(7, at, eventListOptions{limit: 50}, false, countedProjects(who))
+		}},
+		{"/api/v2/issues/BRK-1/events", func(who model.Actor) string {
+			return served.eventFeedV2ETag(7, at, ownerEventsRead{}, false, countedProjects(who))
+		}},
+	} {
+		if feed.etag(full) != feed.etag(full) {
+			t.Fatalf("GET %s: the full member's validator differs from itself", feed.path)
+		}
+		if feed.etag(full) == feed.etag(restricted) {
+			t.Errorf("GET %s: a full member and a restricted member who see the same projects share the validator %s", feed.path, feed.etag(full))
+		}
+		for _, row := range []struct {
+			name        string
+			sent        string
+			notModified bool
+		}{
+			{"the full member's validator", feed.etag(full), false},
+			{"the restricted member's own validator", feed.etag(restricted), true},
+		} {
+			request := httptest.NewRequest(http.MethodGet, feed.path, nil)
+			request.Header.Set("If-None-Match", row.sent)
+			if got := answerNotModified(httptest.NewRecorder(), request, feed.etag(restricted)); got != row.notModified {
+				t.Errorf("GET %s as the restricted member sending %s: answered 304 %t, want %t", feed.path, row.name, got, row.notModified)
+			}
+		}
+	}
 }
