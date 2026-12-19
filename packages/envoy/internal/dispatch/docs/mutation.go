@@ -1343,6 +1343,12 @@ func (u uploadAnchors) placeOf(lies []pmdoc.BlockSpan, stands map[*pmdoc.Node]*p
 	if err != nil || len(uploaded) != 1 {
 		return pmdoc.Range{}, false, err
 	}
+	// A mark across textblocks is written again only across their stand-ins too: an occurrence
+	// that starts after the first stand-in or ends before the last is words written anew inside
+	// one of them, which the mark never covered.
+	if last > 0 && (uploaded[0].From >= standing[0].Content.To || uploaded[0].To <= standing[last].Content.From) {
+		return pmdoc.Range{}, false, nil
+	}
 	return uploaded[0], true, nil
 }
 

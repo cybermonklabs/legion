@@ -698,7 +698,10 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 	})
 
 	t.Run("split, mark in the later half, by accept", func(t *testing.T) {
-		rig := newAnchorRig(t, testServerOptions{}, seedSplit)
+		// No timer settles the document, so the reads below see the accept's own write: a
+		// settlement's repair of a repeated id would otherwise pass a write that left the id on
+		// both halves.
+		rig := newAnchorRig(t, testServerOptions{settle: time.Hour}, seedSplit)
 		comment := rig.comment(t, "On gamma.", "gamma", nil)
 		// The quote takes the space on each side of beta: an accept keeps the whitespace at the
 		// split where a replace trims it, so a quote of beta alone would leave the halves
@@ -984,6 +987,9 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 				comment := rig.comment(t, "On beta.", "beta", nil)
 				held := *comment.Anchor.BlockID
 				rig.post(t, "resolve the comment", "/api/v1/comments/"+comment.ID+"/resolve", map[string]any{})
+				// The comment's write owes a settlement, whose refresh would write the mark's block
+				// id back over the empty one if it ran after the write below.
+				rig.settleNow(t)
 				// A row a release before block ids wrote can hold the empty id, which names no
 				// block (asof's undated writes hold one).
 				if _, err := rig.database.Pool.Exec(context.Background(),
@@ -1605,6 +1611,20 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphaned(t *testing.T) {
 		item := *read.Anchor.BlockID
 		requirePlacement(t, "after an upload made the two items one item of two paragraphs", read.Anchor,
 			read.AnchorPosition, placement{quote: "one Bravo", block: new(item), anchorBlock: item})
+	})
+
+	t.Run("upload, the quote a mark crosses written anew inside one stand-in", func(t *testing.T) {
+		rig := newAnchorRig(t, testServerOptions{}, "Intro.\n\n> # Head one\n>\n> Bravo two\n")
+		comment := rig.comment(t, "On one Bravo.", "one Bravo", nil)
+		held := *comment.Anchor.BlockID
+
+		rig.upload(t, "Intro.\n\n> # Head\n>\n> Bravo two one Bravo\n")
+
+		// The heading and the paragraph each stand in, changed, but the only occurrence of the
+		// quote across them is new words at the paragraph's end, which the mark never covered.
+		rig.requireComment(t, "after an upload wrote the quote anew inside the paragraph", comment.ID,
+			placement{quote: "one Bravo", orphaned: true})
+		rig.requireCleared(t, "after an upload wrote the quote anew inside the paragraph", "comments", comment.ID, held)
 	})
 
 	t.Run("upload, Q then Q", func(t *testing.T) {
