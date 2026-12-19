@@ -26,7 +26,9 @@
 # - compares (1) the installed packages and versions dpkg-query lists with those the status
 #   :dpkg_db writes lists as installed;
 # - lists the root, `find / -xdev -printf '%m %U %G %y %p\n'` less /probe and the other file
-#   systems, and lists :debs_shipped the same way, extracted as root;
+#   systems, and lists :debs_shipped the same way, extracted as root; and lists, for each package
+#   the install added or upgraded, the paths dpkg-query -L gives it, rewritten as the layer rewrites
+#   a data tar's (bazel/image/deb-layer.sh);
 # - runs the tree half below over / and writes the tree to /probe/outputs/postinst, which the runner
 #   copies out (its --output postinst), whether or not the tree differs.
 #
@@ -36,7 +38,7 @@
 # gives and the content <root> holds, a regular file's sha256 or a link's target. A listing line is
 # `<octal mode> <uid> <gid> <find's %y> <absolute path>`; the container records the base's state so.
 #
-#   postinst-parity.sh tree <root> <listing> <base state> <shipped listing> <committed> <out>
+#   postinst-parity.sh tree <root> <listing> <base state> <shipped listing> <shipped packages> <committed> <out>
 # makes the image's root comparable, writes the tree into <out>, an empty or absent directory, and
 # compares it with <committed>. The owners and modes are the listings', so a harness that cannot
 # give a file another owner writes them as listing lines; the content is <root>'s. It:
@@ -53,16 +55,23 @@
 #   listing gives otherwise, sorted;
 # - compares (2) effects.mtree and the files it names, and (3) modes.tsv, with <committed>'s,
 #   naming each path that differs and both of its values, and for a modes.tsv path the value the
-#   shipped listing gives it, which the layer keeps where modes.tsv has no line for it.
+#   shipped listing gives it, which the layer keeps where modes.tsv has no line for it;
+# - compares (4) each diversion of <root>'s /var/lib/dpkg/diversions, a `<from>`, `<to>`,
+#   `<package>` triple of lines, with the shipped listing and <shipped packages>
+#   (`<package>\t<path>` lines): dpkg puts a package's file at a diverted path at <to> instead,
+#   unless the package is the diversion's own, while the layer holds every file where its data tar
+#   names it, so the test fails, naming the diversion and the package, where a path of the shipped
+#   listing is a diversion's <from> and a package other than the diversion's ships it, or is its <to>.
 # It also fails, naming the path, where the install removed a base path or a shipped one, or left a
 # path no layer can carry (a socket, a device), or any ssl-cert-snakeoil path: a layer adds paths
 # and cannot remove one, and the image carries no private key.
 #
 # Excluded from the tree, since each is no image path or is another target's: /probe, /proc, /sys,
 # /dev and /tmp; /var/log, /var/cache/apt and /var/lib/apt, what apt leaves; dpkg's status,
-# status-old, available, diversions, info/ and triggers/, which :dpkg_db and the diversions file
-# hold; /etc/ssl/certs/ca-certificates.crt, which cacerts writes; /home/legion, which the home tar
-# writes; and the files normalized away above.
+# status-old, available, info/ and triggers/, which :dpkg_db holds;
+# /etc/ssl/certs/ca-certificates.crt, which cacerts writes; /home/legion, which the home tar
+# writes; and the files normalized away above. dpkg's diversions and diversions-old are captured
+# as the install leaves them, and the image's diversions add GNU tar's to that copy.
 #
 # Exit: 0 where the tree and modes.tsv are the committed ones and every comparison holds, 1 on a
 # difference, 2 on input this cannot read.
@@ -86,7 +95,9 @@ trap 'rm -rf "$scratch"' EXIT
 # The awk functions every step shares. parse(line) reads a listing line into L_mode (four octal
 # digits), L_uid, L_gid, L_type and L_path, and answers whether it is one. excluded(path) is the
 # rule above. escaped(name) is a name as an mtree spec writes it: a byte outside a safe set as
-# \ and its three octal digits, which libarchive's reader decodes.
+# \ and its three octal digits, which libarchive's reader decodes. merged(path) is a path under
+# /bin, /sbin, /lib, /lib32, /lib64 or /libx32 under /usr, as deb_layer rewrites a data tar's, which
+# drops those directories themselves.
 lib='
 function parse(line) {
   if (!match(line, /^[0-7]+ [0-9]+ [0-9]+ [a-zA-Z] \//)) return 0
@@ -100,7 +111,7 @@ function parse(line) {
 }
 function excluded(path) {
   return path ~ /^\/(probe|proc|sys|dev|tmp|var\/log|var\/cache\/apt|var\/lib\/apt|var\/lib\/dpkg\/info|var\/lib\/dpkg\/triggers|home\/legion)(\/|$)/ ||
-    path ~ /^\/var\/lib\/dpkg\/(status|status-old|available|diversions)$/ ||
+    path ~ /^\/var\/lib\/dpkg\/(status|status-old|available)$/ ||
     path == "/etc/ssl/certs/ca-certificates.crt" || path ~ /^\/var\/cache\/fontconfig\// ||
     path == "/var/cache/ldconfig/aux-cache"
 }
@@ -113,6 +124,9 @@ function escaped(name,   out, i, c) {
     out = out (c ~ /[A-Za-z0-9._\/:+,@%~-]/ ? c : sprintf("\\%03o", ord[c]))
   }
   return out
+}
+function merged(path) {
+  return path ~ /^\/(bin|sbin|lib|lib32|lib64|libx32)\/./ ? "/usr" path : path
 }
 '
 
@@ -220,9 +234,9 @@ names() {
 # tree <the arguments of the usage above>: sets t_result, 1 where anything differs and 0 where
 # nothing does. Its exit is no condition of its caller, where set -e would stop applying inside it.
 tree() {
-  t_root=${1%/} t_listing=$2 t_before=$3 t_shipped=$4 t_committed=$5 t_out=$6
+  t_root=${1%/} t_listing=$2 t_before=$3 t_shipped=$4 t_packages=$5 t_committed=$6 t_out=$7
   [ -d "$t_root/" ] || fail_input "the root $1 is no directory"
-  for t_file in "$t_listing" "$t_before" "$t_shipped"; do
+  for t_file in "$t_listing" "$t_before" "$t_shipped" "$t_packages"; do
     [ -f "$t_file" ] || fail_input "$t_file is no file"
   done
   [ -d "$t_committed" ] || fail_input "the committed tree $t_committed is no directory"
@@ -261,6 +275,37 @@ tree() {
     }
   ' "$scratch/after"
   touch "$scratch/written" "$scratch/modes" "$scratch/problems"
+
+  # (4) Each diversion, against the paths the layer holds and the packages that ship them.
+  if [ -f "$t_root/var/lib/dpkg/diversions" ]; then
+    LC_ALL=C awk -v shipped="$scratch/shipped" -v packages="$t_packages" "$lib"'
+      BEGIN {
+        while ((getline line < shipped) > 0) layer[substr(line, 1, index(line, "\t") - 1)] = 1
+        while ((getline line < packages) > 0) {
+          i = index(line, "\t")
+          path = substr(line, i + 1)
+          owners[path] = owners[path] SUBSEP substr(line, 1, i - 1)
+        }
+      }
+      { field[(NR - 1) % 3] = $0 }
+      NR % 3 == 0 {
+        diversion = "the diversion of " field[0] " to " field[1] " by " field[2] ": "
+        from = merged(field[0])
+        if (from in layer) {
+          n = split(owners[from], owner, SUBSEP)
+          for (k = 2; k <= n; k++)
+            if (owner[k] != field[2]) print diversion owner[k] " ships " from ", which the layer holds there and dpkg puts at " field[1]
+        }
+        to = merged(field[1])
+        if (to in layer) {
+          n = split(owners[to], owner, SUBSEP)
+          if (n < 2) print diversion "the layer holds " to ", the path dpkg puts the diverted file at"
+          for (k = 2; k <= n; k++) print diversion owner[k] " ships " to ", the path dpkg puts the diverted file at"
+        }
+      }
+      END { if (NR % 3 != 0) print "/var/lib/dpkg/diversions holds " NR " lines, which are no whole <from>, <to>, <package> triples" }
+    ' "$t_root/var/lib/dpkg/diversions" >> "$scratch/problems"
+  fi
 
   # The tree: a regular file's bytes under their sha256, and the spec, sorted by path.
   while IFS="$(printf '\t')" read -r w_path w_type _ _ _ w_content; do
@@ -341,6 +386,8 @@ container() {
 
   listing > "$scratch/base.listing"
   state / "$scratch/base.listing" > "$scratch/base.state"
+  dpkg-query -W -f '${db:Status-Status}\t${Package}\t${Version}\n' |
+    awk -F '\t' '$1 == "installed" { print $2 " " $3 }' | LC_ALL=C sort > "$scratch/installed-base"
 
   tar -xf "$files/parity_set.tar" -C "$work/set"
   printf '2.0\n' > "$work/debian-binary"
@@ -398,7 +445,14 @@ container() {
   find "$work/shipped" -mindepth 1 -printf '%m %U %G %y /%P\n' > "$scratch/shipped.listing"
   rm -rf "$work"
   listing > "$scratch/after.listing"
-  tree / "$scratch/after.listing" "$scratch/base.state" "$scratch/shipped.listing" "$files/committed" "$out"
+  # The paths of each package the install added or upgraded, as the layer names them.
+  LC_ALL=C comm -23 "$scratch/installed-here" "$scratch/installed-base" | cut -d ' ' -f 1 > "$scratch/added"
+  while read -r c_package; do
+    dpkg-query -L "$c_package" | LC_ALL=C awk -v package="$c_package" "$lib"'
+      /^\// && $0 !~ /^\/(bin|sbin|lib|lib32|lib64|libx32)$/ { print package "\t" merged($0) }'
+  done < "$scratch/added" > "$scratch/shipped.packages"
+  tree / "$scratch/after.listing" "$scratch/base.state" "$scratch/shipped.listing" "$scratch/shipped.packages" \
+    "$files/committed" "$out"
   [ "$t_result" = 0 ] || c_status=1
   return "$c_status"
 }
@@ -410,9 +464,9 @@ case ${1:-} in
     state "$2" "$3"
     ;;
   tree)
-    [ "$#" = 7 ] || fail_input "usage: postinst-parity.sh tree <root> <listing> <base state> <shipped listing> <committed> <out>"
-    tree "$2" "$3" "$4" "$5" "$6" "$7"
+    [ "$#" = 8 ] || fail_input "usage: postinst-parity.sh tree <root> <listing> <base state> <shipped listing> <shipped packages> <committed> <out>"
+    tree "$2" "$3" "$4" "$5" "$6" "$7" "$8"
     exit "$t_result"
     ;;
-  *) fail_input "usage: postinst-parity.sh [state <root> <listing> | tree <root> <listing> <base state> <shipped listing> <committed> <out>]" ;;
+  *) fail_input "usage: postinst-parity.sh [state <root> <listing> | tree <root> <listing> <base state> <shipped listing> <shipped packages> <committed> <out>]" ;;
 esac

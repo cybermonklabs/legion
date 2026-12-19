@@ -9,7 +9,10 @@
 #
 # Each case's root is a base, as @worker_base holds one, after an install on a given day; the
 # listing standing for :debs_shipped gives /etc/ssl/private and /usr/bin/ssh-agent the owner and
-# mode their packages ship, which the install scripts change. The cases:
+# mode their packages ship, which the install scripts change, and the install's diversions are
+# those of the worker's set, each diverting a path no other package ships: libreadline8t64's of its
+# own library by its unmerged /lib path, dictionaries-common's of /usr/share/dict/words and
+# postgresql-common's of /usr/bin/pg_config. The cases:
 #   - a first run, against an empty committed tree, fails and writes the tree: ucf's
 #     /var/lib/ucf/cache/:etc:postgresql-common:createcluster.conf as a file line naming
 #     postinst/<its sha256>, which holds its bytes; a symlink as a link line; a space as \040; each
@@ -17,7 +20,7 @@
 #     /etc/shadow-; /etc/machine-id and /var/lib/dbus/machine-id holding the fixed id, each at its
 #     own mode, and naming one file; no fontconfig cache and no ldconfig aux-cache; each data path
 #     whose owner or mode differs from :debs_shipped as a modes.tsv line, and no data path in
-#     effects.mtree;
+#     effects.mtree; /var/lib/dpkg/diversions as the install leaves it, a captured file;
 #   - a second run, on a later day with other random bytes, passes against the first's tree and
 #     writes it again byte for byte, modes.tsv among it: an unchanged lock passes twice;
 #   - an install that adds a captured path fails against that tree, naming the path, until the
@@ -28,6 +31,10 @@
 #     the image's value and :debs_shipped's; a committed file whose bytes are not its name; a
 #     committed file no captured path names; a base path the install removed; a socket; a snakeoil
 #     path; a shipped path the root lacks;
+#   - each of these fails, naming the diversion and the package: another package shipping a
+#     diversion's path (a words list beside dictionaries-common's, a second libreadline.so.8 under
+#     /usr/lib beside libreadline8t64's /lib diversion) or its target (libpq-dev's
+#     pg_config.libpq-dev);
 #   - a listing line it cannot read, an out directory that holds files and the wrong arguments are
 #     each refused with exit 2.
 #
@@ -59,6 +66,7 @@ base() {
   printf 'base\n' > "$1/usr/bin/base-tool"
   : > "$1/var/lib/dpkg/statoverride"
   printf 'Package: base-files\n' > "$1/var/lib/dpkg/status"
+  printf '/usr/share/man/man1/base-tool.1.gz\n/usr/share/man/man1/base-tool.1.gz.real\nbase-files\n' > "$1/var/lib/dpkg/diversions"
 }
 
 base_listing() {
@@ -76,6 +84,7 @@ base_listing() {
 0755 0 0 d /var/lib/dpkg
 0644 0 0 f /var/lib/dpkg/statoverride
 0644 0 0 f /var/lib/dpkg/status
+0644 0 0 f /var/lib/dpkg/diversions
 0755 0 0 d /var/cache
 0700 0 0 d /var/cache/ldconfig
 EOF
@@ -100,6 +109,20 @@ installed() {
   ln -s /usr/bin/t2-tool "$1/etc/alternatives/t2"
   ln -s /etc/alternatives/t2 "$1/usr/bin/t2"
   printf 'notes\n' > "$1/etc/t2 notes"
+  mkdir -p "$1/usr/lib/x86_64-linux-gnu"
+  printf 'readline\n' > "$1/usr/lib/x86_64-linux-gnu/libreadline.so.8"
+  cp "$1/var/lib/dpkg/diversions" "$1/var/lib/dpkg/diversions-old"
+  cat >> "$1/var/lib/dpkg/diversions" << 'EOF'
+/lib/x86_64-linux-gnu/libreadline.so.8
+/lib/x86_64-linux-gnu/libreadline.so.8.usr-is-merged
+libreadline8t64
+/usr/share/dict/words
+/usr/share/dict/words.pre-dictionaries-common
+dictionaries-common
+/usr/bin/pg_config
+/usr/bin/pg_config.libpq-dev
+postgresql-common
+EOF
 }
 
 installed_listing() {
@@ -122,6 +145,10 @@ installed_listing() {
 0755 0 102 f /usr/bin/ssh-agent
 0755 0 0 d /etc/ssl
 0710 0 101 d /etc/ssl/private
+0644 0 0 f /var/lib/dpkg/diversions-old
+0755 0 0 d /usr/lib
+0755 0 0 d /usr/lib/x86_64-linux-gnu
+0644 0 0 f /usr/lib/x86_64-linux-gnu/libreadline.so.8
 EOF
 }
 
@@ -135,11 +162,38 @@ shipped_listing() {
 0755 0 0 d /usr/bin
 0755 0 0 f /usr/bin/t2-tool
 0755 0 0 f /usr/bin/ssh-agent
+0755 0 0 d /usr/lib
+0755 0 0 d /usr/lib/x86_64-linux-gnu
+0644 0 0 f /usr/lib/x86_64-linux-gnu/libreadline.so.8
 EOF
 }
 
+# The paths dpkg lists for each package the install added or upgraded, as the layer names them.
+shipped_packages() {
+  printf '%s\t%s\n' \
+    ssl-cert /etc/ssl/private \
+    t2 /usr/bin/t2-tool \
+    openssh-client /usr/bin/ssh-agent \
+    libreadline8t64 /usr/lib/x86_64-linux-gnu/libreadline.so.8
+}
+
+# ships <name> <package> <mode> <path> [<content>]: setup <name>'s root, listing, shipped listing and
+# packages gain <path>, a file of <package>'s, or a directory where no content is given.
+ships() {
+  local dir=$work/$1
+  if [ "$#" = 5 ]; then
+    printf '%s\n' "$5" > "$dir/root$4"
+    printf '%s 0 0 f %s\n' "$3" "$4" | tee -a "$dir/listing" >> "$dir/shipped"
+  else
+    mkdir -p "$dir/root$4"
+    printf '%s 0 0 d %s\n' "$3" "$4" | tee -a "$dir/listing" >> "$dir/shipped"
+  fi
+  printf '%s\t%s\n' "$2" "$4" >> "$dir/packages"
+}
+
 # setup <name> <day>: $work/<name>/ holds root/ and listing, the base after an install on <day>,
-# before, the base's state as `state` prints it, and shipped, the listing of :debs_shipped.
+# before, the base's state as `state` prints it, shipped, the listing of :debs_shipped, and
+# packages, each path dpkg lists for a package the install added.
 setup() {
   local dir=$work/$1
   mkdir -p "$dir/base"
@@ -149,6 +203,7 @@ setup() {
   installed "$dir/root" "$2"
   installed_listing > "$dir/listing"
   shipped_listing > "$dir/shipped"
+  shipped_packages > "$dir/packages"
 }
 
 # tree <name> <committed> <out>: the tree half over setup <name>'s root; its output, stdout and
@@ -156,7 +211,7 @@ setup() {
 tree() {
   local dir=$work/$1
   status=0
-  output=$(sh "$probe" tree "$dir/root" "$dir/listing" "$dir/before" "$dir/shipped" "$2" "$3" 2>&1) || status=$?
+  output=$(sh "$probe" tree "$dir/root" "$dir/listing" "$dir/before" "$dir/shipped" "$dir/packages" "$2" "$3" 2>&1) || status=$?
   printf '%s\n' "$output" | sed "s/^/    $1: /"
 }
 
@@ -218,6 +273,12 @@ check "each data path whose owner or mode differs from :debs_shipped is a modes.
   "$(is "$(cat "$work/out1/modes.tsv")" "$(printf '/etc/ssl/private\t0710 0:101\n/usr/bin/ssh-agent\t0755 0:102')")"
 check "no data path is in effects.mtree" \
   "$(is "$(grep -c -e '^\./usr/bin/t2-tool ' -e '^\./usr/bin/ssh-agent ' -e '^\./etc/ssl ' -e '^\./etc/ssl/private ' "$work/out1/effects.mtree")" 0)"
+diversions_sum=$(sha < "$work/first/root/var/lib/dpkg/diversions")
+check "/var/lib/dpkg/diversions, as the install leaves it, is a captured file" \
+  "$(contains "$(cat "$work/out1/effects.mtree")" "^\./var/lib/dpkg/diversions type=file mode=0644 uid=0 gid=0 time=$time contents=$contents/$diversions_sum\$")"
+check "and its captured file holds the base's diversion and the install's three" \
+  "$(is "$(sed -n '1p;4p;7p;10p' "$work/out1/$diversions_sum")" "$(printf '%s\n' /usr/share/man/man1/base-tool.1.gz /lib/x86_64-linux-gnu/libreadline.so.8 /usr/share/dict/words /usr/bin/pg_config)")"
+check "the diversions, each of a path no other package ships, raise nothing" "$(is "$(grep -c 'the diversion of' <<< "$output")" 0)"
 
 setup second $((today + 3))
 tree second "$work/out1" "$work/out2"
@@ -297,10 +358,31 @@ tree unshipped "$work/out1" "$work/o-unshipped"
 expect "a shipped path the root lacks fails naming it" 1 \
   "the install leaves no /usr/bin/t2-gone, which a package ships, and a layer cannot remove it"
 
+setup words "$today"
+ships words wamerican 0755 /usr/share
+ships words wamerican 0755 /usr/share/dict
+ships words wamerican 0644 /usr/share/dict/words words
+tree words "$work/out1" "$work/o-words"
+expect "another package shipping a diversion's path fails, naming the diversion and the package" 1 \
+  "the diversion of /usr/share/dict/words to /usr/share/dict/words.pre-dictionaries-common by dictionaries-common: wamerican ships /usr/share/dict/words, which the layer holds there and dpkg puts at /usr/share/dict/words.pre-dictionaries-common"
+
+setup readline "$today"
+printf 'libreadline-other\t/usr/lib/x86_64-linux-gnu/libreadline.so.8\n' >> "$work/readline/packages"
+tree readline "$work/out1" "$work/o-readline"
+expect "another package shipping under /usr/lib the path a diversion names under /lib fails, naming both" 1 \
+  "the diversion of /lib/x86_64-linux-gnu/libreadline.so.8 to /lib/x86_64-linux-gnu/libreadline.so.8.usr-is-merged by libreadline8t64: libreadline-other ships /usr/lib/x86_64-linux-gnu/libreadline.so.8, which the layer holds there and dpkg puts at /lib/x86_64-linux-gnu/libreadline.so.8.usr-is-merged"
+
+setup target "$today"
+ships target libpq-dev 0755 /usr/bin/pg_config.libpq-dev pg_config
+tree target "$work/out1" "$work/o-target"
+expect "a package shipping a diversion's target fails, naming the diversion and the package" 1 \
+  "the diversion of /usr/bin/pg_config to /usr/bin/pg_config.libpq-dev by postgresql-common: libpq-dev ships /usr/bin/pg_config.libpq-dev, the path dpkg puts the diverted file at"
+
 setup badline "$today"
+lines=$(wc -l < "$work/badline/listing")
 echo 'not a listing line' >> "$work/badline/listing"
 tree badline "$work/out1" "$work/o-badline"
-expect "a listing line it cannot read is refused" 2 "line 33 is no \`<mode> <uid> <gid> <type> <path>\` line: not a listing line"
+expect "a listing line it cannot read is refused" 2 "line $((lines + 1)) is no \`<mode> <uid> <gid> <type> <path>\` line: not a listing line"
 
 tree second "$work/out1" "$work/out2"
 expect "an out directory that holds files is refused" 2 "holds files already, and the tree is written alone there"
