@@ -1145,6 +1145,19 @@ func TestEveryHubLimitIsABoundOfItsSeries(t *testing.T) {
 	}
 }
 
+// The judge reads the hub's two series by the names the server registers them under, so a
+// renamed series fails here rather than leaving the hub's measures unmeasured on every run.
+func TestTheHubSeriesAreTheServers(t *testing.T) {
+	for _, series := range []struct{ judged, server string }{
+		{hubDirtyAgeMetric, dispatchapi.DeliveryViewDirtyAgeMetric},
+		{hubRecomputeMetric, dispatchapi.DeliveryViewRecomputeMetric},
+	} {
+		if series.judged != series.server {
+			t.Errorf("the judge reads the series %q, and the server registers %q", series.judged, series.server)
+		}
+	}
+}
+
 // writeJudgeStep writes a step that holds judge-input.json of a one-hour window and each CPU file
 // given, by its name.
 func writeJudgeStep(t *testing.T, cpu map[string]cloudsqlCPUFile) string {

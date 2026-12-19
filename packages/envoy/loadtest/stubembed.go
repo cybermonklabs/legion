@@ -6,9 +6,9 @@ package main
 //
 // Dispatch's own client is the contract (internal/dispatch/embed/azure.go): the stub serves the
 // route and api-version that client posts to (azureEmbeddingsRoute, azureAPIVersion), answers one
-// vector per input text of embed.Dimension floats, and refuses what Azure refuses - a batch past
-// 96 texts or 320,000 bytes of input (azureMaxBatchTexts, azureMaxBatchBytes), a width other than
-// 1536, and a request whose api-key header is not the key the stub was given. Each vector is
+// vector per input text of embed.Dimension (1536) floats, and refuses what Azure refuses - a batch
+// past 96 texts or 320,000 bytes of input (azureMaxBatchTexts, azureMaxBatchBytes), a width other
+// than 1536, and a request whose api-key header is not the key the stub was given. Each vector is
 // derived from its text alone (stubEmbedVectorOf), so the same text has the same vector in every
 // process and on every machine: a seed embedded twice ranks the same both times.
 //
@@ -49,24 +49,22 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 )
 
-// What Dispatch's Azure client sends and accepts: the route and api-version it posts to
+// What Dispatch's Azure client sends and accepts, held here because the client holds them
+// unexported and the load test does not import the server: the route and api-version it posts to
 // (internal/dispatch/embed/azure.go:22-23, azureEmbeddingsRoute and azureAPIVersion), the key
-// header it sets for the key form of credential (azure.go:211) and the batch limits it is built
-// with (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes), held here because the
-// client holds them unexported. The width every vector has is embed.Dimension, which the embed
-// package exports (internal/dispatch/embed/embed.go:23, the width of embeddings.embedding and its
-// HNSW index).
+// header it sets for the key form of credential (azure.go:211), the batch limits it is built with
+// (azure.go:29 azureMaxBatchTexts, azure.go:36 azureMaxBatchBytes) and the width every vector has
+// (internal/dispatch/embed/embed.go:23, embed.Dimension, the width of embeddings.embedding and its
+// HNSW index), which TestStubEmbedAnswersDispatchsOwnAzureClient holds the stub's to.
 const (
 	stubEmbedRoute      = "/embeddings"
 	stubEmbedAPIVersion = "2024-05-01-preview"
 	stubEmbedKeyHeader  = "api-key"
 	stubEmbedMaxTexts   = 96
 	stubEmbedMaxBytes   = 320_000
-	stubEmbedDimension  = embed.Dimension
+	stubEmbedDimension  = 1536
 )
 
 // stubEmbedRequestLimit bounds how much of a request body is read. A batch the client means
@@ -81,6 +79,15 @@ const stubEmbedCertLife = 30 * 24 * time.Hour
 // stubEmbedDefaultHosts is what the certificate covers when -host names nothing: the loopback
 // names a Dispatch on the same box dials.
 var stubEmbedDefaultHosts = []string{"localhost", "127.0.0.1", "::1"}
+
+// stubEmbedRequest is what the stub reads of the body Dispatch's client sends: Azure's
+// embeddings request, which the decoder inventory holds to the client's own type
+// (embed.AzureEmbedRequest).
+type stubEmbedRequest struct {
+	Input      []string `json:"input"`
+	InputType  string   `json:"input_type"`
+	Dimensions int      `json:"dimensions"`
+}
 
 // stubEmbedVector is one answered vector: the index of the text it embeds, which the client
 // places the vector by rather than trusting the order (azure.go:placeAzureVectors).
@@ -170,7 +177,7 @@ func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	case len(payload) > stubEmbedRequestLimit:
 		return stubEmbedRefuse(http.StatusRequestEntityTooLarge, "request_too_large")
 	}
-	var request embed.AzureEmbedRequest
+	var request stubEmbedRequest
 	if err := json.Unmarshal(payload, &request); err != nil {
 		return stubEmbedRefuse(http.StatusBadRequest, "invalid_request")
 	}

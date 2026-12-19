@@ -8,8 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func synthIssues(n int, exists func(int) bool) replayState {
@@ -81,7 +79,7 @@ func TestReadKeysFile(t *testing.T) {
 }
 
 func cmt(id string, at int, mods ...func(*replayComment)) replayComment {
-	c := replayComment{ID: id, CreatedAt: tAt.Add(time.Duration(at) * time.Minute), Actor: model.Actor{Kind: "session", ID: "s1"}, Body: "body " + id, Open: true}
+	c := replayComment{ID: id, CreatedAt: tAt.Add(time.Duration(at) * time.Minute), Actor: servedActor{Kind: "session", ID: "s1"}, Body: "body " + id, Open: true}
 	for _, m := range mods {
 		m(&c)
 	}
@@ -92,13 +90,13 @@ func replyTo(root string) func(*replayComment) {
 	return func(c *replayComment) { c.ReplyTo = new(root); c.ThreadRootID = new(root) }
 }
 func anchoredOn(doc, quote string) func(*replayComment) {
-	return func(c *replayComment) { c.Anchor = &model.Anchor{ArtifactID: doc, Quote: quote} }
+	return func(c *replayComment) { c.Anchor = &servedAnchor{ArtifactID: doc, Quote: quote} }
 }
 func resolvedC(windowRefs bool) func(*replayComment) {
 	return func(c *replayComment) {
 		c.Open = false
 		c.WindowRefs = windowRefs
-		c.ResolvedBy = &model.Actor{Kind: "session", ID: "s2"}
+		c.ResolvedBy = &servedActor{Kind: "session", ID: "s2"}
 	}
 }
 func onAsk(ask string) func(*replayComment) { return func(c *replayComment) { c.AskID = new(ask) } }
@@ -149,7 +147,7 @@ func TestPlanCommentsSelectionAndOrder(t *testing.T) {
 
 func TestSplitAtAnswer(t *testing.T) {
 	thread := []commentStep{{C: cmt("a", 1)}, {C: cmt("b", 3)}, {C: cmt("c", 5)}}
-	before, after := splitAtAnswer(thread, &model.AskAnswer{At: tAt.Add(3 * time.Minute)})
+	before, after := splitAtAnswer(thread, &servedAskAnswer{At: tAt.Add(3 * time.Minute)})
 	if len(before) != 1 || len(after) != 2 {
 		t.Fatalf("before %d after %d", len(before), len(after))
 	}
@@ -223,10 +221,10 @@ func TestFallbackOrderDeterministic(t *testing.T) {
 
 func TestLoggedQuoteOrFallback(t *testing.T) {
 	text := "Alpha beta gamma delta epsilon.\n\nRepeat me here. Repeat me here.\n"
-	if q, ok := loggedQuote(text, &model.Anchor{Quote: "beta gamma"}); !ok || q != "beta gamma" {
+	if q, ok := loggedQuote(text, &servedAnchor{Quote: "beta gamma"}); !ok || q != "beta gamma" {
 		t.Fatal("a quote occurring once is used")
 	}
-	for name, a := range map[string]*model.Anchor{
+	for name, a := range map[string]*servedAnchor{
 		"absent":    {Quote: "not in the text"},
 		"ambiguous": {Quote: "Repeat me here."},
 		"orphaned":  {Quote: "beta gamma", Orphaned: true},
@@ -245,14 +243,14 @@ func TestApprovalSummaryAndReview(t *testing.T) {
 	if s := approvalSummary("Approve spec.md (version 3)?"); s != "" {
 		t.Fatalf("prefix alone gives %q", s)
 	}
-	body, err := reviewFor(&model.AskAnswer{Selected: []string{"Approve"}})
+	body, err := reviewFor(&servedAskAnswer{Selected: []string{"Approve"}})
 	if err != nil || body["state"] != "approved" {
 		t.Fatalf("approve: %v %v", body, err)
 	}
-	if _, err := reviewFor(&model.AskAnswer{Selected: []string{"Request changes"}}); err == nil {
+	if _, err := reviewFor(&servedAskAnswer{Selected: []string{"Request changes"}}); err == nil {
 		t.Fatal("changes without a reason must be refused")
 	}
-	body, err = reviewFor(&model.AskAnswer{Selected: []string{"Request changes"}, Text: new("synthetic reason")})
+	body, err = reviewFor(&servedAskAnswer{Selected: []string{"Request changes"}, Text: new("synthetic reason")})
 	if err != nil || body["state"] != "changes_requested" || body["reason"] != "synthetic reason" {
 		t.Fatalf("changes: %v %v", body, err)
 	}
@@ -260,28 +258,28 @@ func TestApprovalSummaryAndReview(t *testing.T) {
 
 func TestIssuePatchAndClaim(t *testing.T) {
 	want := &replayIssue{Status: "in_progress", Priority: new(2), Labels: []string{"b", "a"}, Parent: new("PRJ-1"),
-		BlockedBy: []string{"PRJ-2"}, Route: new("session:s1"), Claim: &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}}}
-	cur := model.Issue{Status: "triage", Labels: []string{}}
+		BlockedBy: []string{"PRJ-2"}, Route: new("session:s1"), Claim: &servedIssueClaim{Actor: servedActor{Kind: "session", ID: "s1"}}}
+	cur := servedIssue{Status: "triage", Labels: []string{}}
 	patch := issuePatch(cur, want)
 	for _, k := range []string{"status", "priority", "labels", "parent", "blocked_by", "route"} {
 		if _, ok := patch[k]; !ok {
 			t.Errorf("patch lacks %s", k)
 		}
 	}
-	same := model.Issue{Status: "in_progress", Priority: new(2), Labels: []string{"a", "b"}, Parent: new("PRJ-1"), BlockedBy: []string{"PRJ-2"}, Route: new("session:s1")}
+	same := servedIssue{Status: "in_progress", Priority: new(2), Labels: []string{"a", "b"}, Parent: new("PRJ-1"), BlockedBy: []string{"PRJ-2"}, Route: new("session:s1")}
 	if p := issuePatch(same, want); p != nil {
 		t.Fatalf("an issue that already matches needs no patch, got %v", p)
 	}
-	if p := issuePatch(model.Issue{Status: "triage"}, nil); p["status"] != "done" || len(p) != 1 {
+	if p := issuePatch(servedIssue{Status: "triage"}, nil); p["status"] != "done" || len(p) != 1 {
 		t.Fatalf("placeholder patch %v", p)
 	}
-	if issuePatch(model.Issue{Status: "done"}, nil) != nil {
+	if issuePatch(servedIssue{Status: "done"}, nil) != nil {
 		t.Fatal("a done placeholder needs no patch")
 	}
 	if !claimWanted(same, want) {
 		t.Fatal("an unclaimed issue wants its logged claim")
 	}
-	same.Claim = &model.IssueClaim{Actor: model.Actor{Kind: "session", ID: "s1"}}
+	same.Claim = &servedIssueClaim{Actor: servedActor{Kind: "session", ID: "s1"}}
 	if claimWanted(same, want) {
 		t.Fatal("an issue claimed by the logged actor wants no claim")
 	}

@@ -18,7 +18,6 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
 // loadgen mix-fetch reads one named day of production's request lines from the request-log view
@@ -511,8 +510,8 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 
 	exact := newMixTallies(mixBasisExact)
 	counted := map[mixKey]bool{}
-	for _, mount := range dispatchapi.DeclaredRoutes() {
-		if !mount.Workload || tallies.estimate(mount.Method, mount.Pattern) >= mixExactBelow {
+	for _, mount := range workloadMounts() {
+		if tallies.estimate(mount.Method, mount.Pattern) >= mixExactBelow {
 			continue
 		}
 		counted[mixKey{mount.Method, mount.Pattern}] = true

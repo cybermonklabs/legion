@@ -92,7 +92,7 @@ func call(t *testing.T, method, url, token string, body any, header http.Header)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 	read, err := io.ReadAll(response.Body)
 	if err != nil {
 		t.Fatalf("read the answer to %s %s: %v", method, url, err)
@@ -670,7 +670,7 @@ func TestTheFakeAnswersTheHeadersTheServersCounterCounts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }()
 		read, _ := io.ReadAll(response.Body)
 		return response, read
 	}
@@ -834,7 +834,7 @@ func TestTheCommandServesTheFakeUntilItsContextEnds(t *testing.T) {
 			err = githubfake.Serve(ctx, command, writer)
 		}
 		done <- err
-		writer.Close()
+		_ = writer.Close()
 	}()
 	lines := bufio.NewReader(reader)
 	first, err := lines.ReadString('\n')

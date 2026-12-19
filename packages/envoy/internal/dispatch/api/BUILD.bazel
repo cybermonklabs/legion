@@ -830,6 +830,7 @@ go_library(
     deps = [
         "//packages/envoy/cicase",
         "//packages/envoy/cievidence",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/fileerr",
         "//packages/envoy/githubrate",
         "//packages/envoy/going",

@@ -33,8 +33,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // --- sending ---------------------------------------------------------------------------------------
@@ -599,7 +597,7 @@ type observedAnswer struct {
 	LastSeq  *int64          `json:"last_seq"`
 	EditedAt json.RawMessage `json:"edited_at"`
 	Token    string          `json:"token"`
-	Ask      *model.Ask      `json:"ask"`
+	Ask      *servedAsk      `json:"ask"`
 }
 
 func (s *replayActionState) observe(body []byte) {
@@ -631,7 +629,7 @@ func responseField(body []byte, field string) string {
 	if field == "id" {
 		return idOf(body)
 	}
-	var is model.Issue
+	var is servedIssue
 	if json.Unmarshal(body, &is) != nil {
 		return ""
 	}

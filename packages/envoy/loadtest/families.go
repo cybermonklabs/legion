@@ -1,15 +1,23 @@
 package main
 
 import (
+	"cmp"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
-
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
+
+// mountedRoute is one route a Dispatch process mounts: the method it takes, "" for a mount that
+// takes every method (the GitHub proxy), and the pattern it was registered under.
+type mountedRoute struct {
+	Method  string
+	Pattern string
+}
 
 // mountPattern is a mounted route as its mux pattern and familyTable spell it: "<method> <path>",
 // or the path alone for a mount that takes every method.
-func mountPattern(route dispatchapi.MountedRoute) string {
+func mountPattern(route mountedRoute) string {
 	if route.Method == "" {
 		return route.Pattern
 	}
@@ -221,6 +229,8 @@ var familyTable = []struct {
 		"GET /api/v2/block-links",
 		"GET /api/v1/issues/{key}/references",
 		"GET /api/v2/issues/{key}/references",
+		"GET /api/v1/reference-reads",
+		"GET /api/v2/reference-reads",
 		"GET /api/v1/reference-targets",
 		"GET /api/v2/reference-targets",
 		"GET /api/v1/references",
@@ -246,6 +256,7 @@ var familyTable = []struct {
 		"GET /api/v2/asks/{id}",
 		"PATCH /api/v1/asks/{id}",
 		"PATCH /api/v2/asks/{id}",
+		"PUT /api/v1/asks/{id}/agreement",
 		"POST /api/v1/asks/{id}/answer",
 		"PUT /api/v1/asks/{id}/asked-of",
 		"POST /api/v1/asks/{id}/decline",
@@ -261,6 +272,7 @@ var familyTable = []struct {
 		"GET /api/v2/issues/{key}/asks",
 		"POST /api/v1/issues/{key}/asks",
 		"POST /api/v2/issues/{key}/asks",
+		"GET /api/v1/me/agreements",
 		"GET /api/v1/me/answers",
 		"GET /api/v2/me/answers",
 		"DELETE /api/v1/me/asks/{id}/snooze",
@@ -291,6 +303,7 @@ var familyTable = []struct {
 	{familyOther, []string{
 		"GET /api/v1",
 		"GET /api/v2",
+		"GET /api/v2/access/projects/{key}/repositories",
 		"GET /api/v1/agents",
 		"GET /api/v2/agents",
 		"GET /api/v1/agents/known",
@@ -302,6 +315,10 @@ var familyTable = []struct {
 		"POST /api/v2/agents/{session_id}/messages",
 		"/api/github/rest/",
 		"GET /auth/callback",
+		"GET /auth/github/callback",
+		"GET /auth/github/complete",
+		"POST /auth/github/complete",
+		"POST /auth/github/start",
 		"POST /auth/logout",
 		"GET /auth/start",
 		"GET /auth/whoami",
@@ -314,6 +331,10 @@ var familyTable = []struct {
 		"GET /api/v2/broadcasts/{id}",
 		"GET /api/v2/ci-reconcile-passes",
 		"GET /api/v1/ci-reconcile/passes",
+		"GET /api/v1/ci-verification",
+		"GET /api/v2/ci-verification",
+		"GET /api/v1/covered-repositories",
+		"GET /api/v2/covered-repositories",
 		"GET /api/v1/credential-grants",
 		"GET /api/v2/credential-grants",
 		"DELETE /api/v2/credential-grants/{id}",
@@ -435,6 +456,10 @@ var familyTable = []struct {
 		"PUT /api/v1/me/agents/{session_id}/state",
 		"GET /api/v1/me/documents/{id}/read",
 		"PUT /api/v1/me/documents/{id}/read",
+		"DELETE /api/v1/me/github-account",
+		"DELETE /api/v2/me/github-account",
+		"GET /api/v1/me/github-account",
+		"GET /api/v2/me/github-account",
 		"POST /api/v1/me/inbox/dismiss",
 		"POST /api/v1/me/inbox/read",
 		"PUT /api/v1/me/issues/{key}/state",
@@ -524,6 +549,8 @@ var familyTable = []struct {
 		"GET /api/v2/related-check-stats",
 		"GET /api/v1/related-checks",
 		"GET /api/v2/repositories/{owner}/{repo}/app-installation",
+		"GET /api/v1/repositories/{owner}/{repo}/snippet",
+		"GET /api/v2/repositories/{owner}/{repo}/snippet",
 		"POST /api/v1/results/{id}/retract",
 		"PUT /api/v2/results/{id}/state",
 		"GET /api/v1/schema/blocks",
@@ -533,6 +560,8 @@ var familyTable = []struct {
 		"POST /api/v1/search-records/{id}/opened-hits",
 		"POST /api/v2/search-records/{id}/opened-hits",
 		"GET /api/v1/search/coverage",
+		"GET /api/v1/server-processes",
+		"GET /api/v2/server-processes",
 		"POST /api/v2/session-groups",
 		"DELETE /api/v2/session-groups/{id}",
 		"PATCH /api/v2/session-groups/{id}",
@@ -589,6 +618,8 @@ var familyTable = []struct {
 		"GET /api/v1/me/reviews",
 		"GET /api/v2/merge-bot/groups",
 		"GET /api/v2/merge-bot/shadow",
+		"GET /api/v2/merge-bot/staging",
+		"GET /api/v2/merge-bot/tree-checks",
 		"GET /api/v2/openapi",
 		"GET /api/v1/people",
 		"POST /api/v1/projects/{key}/delivery-rank",
@@ -610,6 +641,27 @@ var familyIndex = sync.OnceValue(func() map[string]routeFamily {
 		}
 	}
 	return index
+})
+
+// workloadMounts is every workload route the server mounts, read from familyTable and sorted by
+// pattern and then method: the routes mix-fetch counts and route-census reads. The load test does
+// not import the server, so TestEveryMountedRouteHasOneFamily holds familyTable to the server's
+// own list of its mounts, which makes this list the build's own.
+var workloadMounts = sync.OnceValue(func() []mountedRoute {
+	var out []mountedRoute
+	for _, group := range familyTable {
+		for _, route := range group.routes {
+			method, pattern, named := strings.Cut(route, " ")
+			if !named {
+				method, pattern = "", route
+			}
+			out = append(out, mountedRoute{Method: method, Pattern: pattern})
+		}
+	}
+	slices.SortFunc(out, func(left, right mountedRoute) int {
+		return cmp.Or(cmp.Compare(left.Pattern, right.Pattern), cmp.Compare(left.Method, right.Method))
+	})
+	return out
 })
 
 // classifyRoute is the family and kind of a request of method to the route pattern names, as a

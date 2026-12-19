@@ -10,8 +10,6 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // --- replay-logical-dump -------------------------------------------------------------------------
@@ -308,7 +306,7 @@ func dumpAnchorOf(raw []byte, docOrd map[string]int, scope func(string) ordinals
 	if len(raw) == 0 {
 		return nil
 	}
-	var a model.Anchor
+	var a servedAnchor
 	if json.Unmarshal(raw, &a) != nil {
 		return &dumpAnchor{Quote: "<undecodable>"}
 	}

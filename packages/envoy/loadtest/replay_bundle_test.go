@@ -9,8 +9,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestKeepIssueDeterministicAndProportional(t *testing.T) {
@@ -110,8 +108,8 @@ func TestReadBundleRoundTripAndRefusal(t *testing.T) {
 // TestReplayDecodePayloadNamesTheEvent: a payload its handler cannot read is refused by event id
 // and type.
 func TestReplayDecodePayloadNamesTheEvent(t *testing.T) {
-	var c model.CommentEventPayload
-	ev := replayEvent{Event: model.Event{ID: 7, Type: evCommentCreated}, Payload: json.RawMessage(`{"id":7}`)}
+	var c servedCommentEventPayload
+	ev := replayEvent{servedEvent: servedEvent{ID: 7, Type: evCommentCreated}, Payload: json.RawMessage(`{"id":7}`)}
 	if err := decodePayload(ev, &c); err == nil ||
 		!strings.Contains(err.Error(), "event 7 (comment.created): ") {
 		t.Errorf("decodePayload error %v", err)

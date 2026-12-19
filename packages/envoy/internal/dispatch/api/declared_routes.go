@@ -45,12 +45,17 @@ func DeclaredRoutes() []MountedRoute {
 		// Deps.Docs serves websockets, as the process's document service does.
 		MountedRoute{Method: http.MethodGet, Pattern: "/ws/doc/{room}", Workload: true},
 		// internal/dispatch/routes/mounted_paths.go, the router's mounts: the sign-in routes, the
-		// browser's CSP reports and RUM forward, and the GitHub proxy, mounted at
-		// githubapi.Prefix, a package that imports this one.
+		// GitHub account link's start, callback and completion, the browser's CSP reports and RUM
+		// forward, and the GitHub proxy, mounted at githubapi.Prefix, a package that imports this
+		// one.
 		MountedRoute{Method: http.MethodGet, Pattern: "/auth/start", Workload: true},
 		MountedRoute{Method: http.MethodGet, Pattern: "/auth/callback", Workload: true},
 		MountedRoute{Method: http.MethodPost, Pattern: "/auth/logout", Workload: true},
 		MountedRoute{Method: http.MethodGet, Pattern: "/auth/whoami", Workload: true},
+		MountedRoute{Method: http.MethodPost, Pattern: "/auth/github/start", Workload: true},
+		MountedRoute{Method: http.MethodGet, Pattern: "/auth/github/callback", Workload: true},
+		MountedRoute{Method: http.MethodGet, Pattern: "/auth/github/complete", Workload: true},
+		MountedRoute{Method: http.MethodPost, Pattern: "/auth/github/complete", Workload: true},
 		MountedRoute{Method: http.MethodPost, Pattern: "/api/csp-reports", Workload: true},
 		MountedRoute{Method: http.MethodPost, Pattern: "/api/v2/rum/forward", Workload: true},
 		MountedRoute{Pattern: "/api/github/rest/", Workload: true},

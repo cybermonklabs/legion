@@ -20,8 +20,6 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // replay-fetch reads one project's issues, event logs, artifact listings and document texts from
@@ -227,7 +225,7 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 // server's version and its markdown, nil when the answer holds none.
 type versionText struct {
 	Markdown *string `json:"markdown"`
-	model.Version
+	servedVersion
 }
 
 // documentText is the answer of GET /api/v1/artifacts/{id}/text: the document's markdown and the
@@ -238,8 +236,8 @@ type documentText struct {
 }
 
 // versionAt is the listed version current at at: the largest number created before it.
-func versionAt(versions []model.Version, at time.Time) (model.Version, bool) {
-	var best model.Version
+func versionAt(versions []servedVersion, at time.Time) (servedVersion, bool) {
+	var best servedVersion
 	found := false
 	for _, v := range versions {
 		if v.CreatedAt.Before(at) && (!found || v.Number > best.Number) {
@@ -300,7 +298,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	if err != nil {
 		return counts, err
 	}
-	var listed []model.IssueSummary
+	var listed []servedIssueSummary
 	if err := json.Unmarshal(listBody, &listed); err != nil {
 		return counts, fmt.Errorf("issue listing: %w", err)
 	}
@@ -345,14 +343,14 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 	}
 	f.lg.Printf("logs: %d issues at at, %d window events", countExisting(rec.State.Issues), len(rec.Window))
 
-	listings := make(map[string][]model.Artifact)
+	listings := make(map[string][]servedArtifact)
 	var existing []string
 	for _, is := range rec.State.Issues {
 		if is.Exists {
 			existing = append(existing, is.Key)
 		}
 	}
-	listingsByIdx := make([][]model.Artifact, len(existing))
+	listingsByIdx := make([][]servedArtifact, len(existing))
 	g, gctx = errgroup.WithContext(ctx)
 	g.SetLimit(f.conc)
 	for i, k := range existing {
@@ -375,7 +373,7 @@ func (f *replayFetcher) run(ctx context.Context, project string, at, until time.
 		listings[k] = listingsByIdx[i]
 	}
 	unlisted := attachArtifacts(&rec.State, listings, rec.CreatedBefore, at)
-	byID := map[string]model.Artifact{}
+	byID := map[string]servedArtifact{}
 	for _, ls := range listings {
 		for _, la := range ls {
 			byID[la.ID] = la

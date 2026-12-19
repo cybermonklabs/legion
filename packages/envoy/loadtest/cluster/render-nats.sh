@@ -31,15 +31,11 @@
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-case ${1:-} in
-  -h | --help)
-    # shellcheck source=packages/envoy/loadtest/common.sh
-    source "$here/../common.sh"
-    help_text
-    ;;
-esac
 # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
 source "$here/cluster.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 
 # The vendored archive, nats-$CHART_VERSION.tgz, is the release asset
 #   https://github.com/nats-io/k8s/releases/download/nats-$CHART_VERSION/nats-$CHART_VERSION.tgz

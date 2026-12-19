@@ -116,7 +116,7 @@ func Serve(ctx context.Context, command Command, log io.Writer) error {
 	for _, held := range fake.installations {
 		installations = append(installations, held.label+"="+held.owner)
 	}
-	fmt.Fprintf(log, "githubfake: listening on %s, latency %s, installations %s\n", listener.Addr(), command.Options.Latency, strings.Join(installations, " "))
+	_, _ = fmt.Fprintf(log, "githubfake: listening on %s, latency %s, installations %s\n", listener.Addr(), command.Options.Latency, strings.Join(installations, " "))
 	server := &http.Server{Handler: fake, ReadHeaderTimeout: 10 * time.Second}
 	stopped := make(chan error, 1)
 	go func() {

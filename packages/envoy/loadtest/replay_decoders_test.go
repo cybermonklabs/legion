@@ -13,6 +13,7 @@ import (
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/wirecheck"
 )
@@ -47,8 +48,8 @@ func replayDecoderFile(name string) bool {
 }
 
 // serverPackages are the server's packages, whose types are the server's own shapes:
-// contracts.Envelope is listenerwire's.
-var serverPackages = []string{"model", "api", "docs", "contracts", "embed", "listenerwire"}
+// contracts.Envelope is listenerwire's, and live holds the live socket's frames (dispatchwire/live).
+var serverPackages = []string{"model", "api", "docs", "contracts", "embed", "listenerwire", "live"}
 
 // shape is the server's own shape of a JSON object: each key it carries, with the shape of that
 // key's value where the value is an object, nil where it is not or is not looked into.
@@ -84,12 +85,27 @@ func decodeRecords() map[string]decodeRecord {
 			answer("POST /api/v1/issues/{key}/comments", "POST /api/v1/issues/{key}/messages", "POST /api/v1/issues/{key}/asks",
 				"POST /api/v1/issues/{key}/artifacts", "POST /api/v1/artifacts/{id}/approval-requests", "POST /api/v1/issues")},
 		"main.artifactCreatedPayload": {artifactCreatedPayload{}, "artifact.created's payload", func(*testing.T) shape {
-			return mapShape(docs.ArtifactCreatedEventPayload(model.Artifact{}, model.ReferenceChanges{}))
+			payload := mapShape(docs.ArtifactCreatedEventPayload(model.Artifact{}, model.ReferenceChanges{}))
+			payload["artifact"] = goShape(reflect.TypeOf(model.Artifact{}), map[reflect.Type]bool{})
+			return payload
 		}},
 		"main.artifactVersionPayload": {artifactVersionPayload{}, "artifact.version's payload", func(*testing.T) shape {
 			diff := "diff"
-			return mapShape(docs.ArtifactVersionEventPayload("id", "name", model.Version{}, &diff, model.ReferenceChanges{}))
+			payload := mapShape(docs.ArtifactVersionEventPayload("id", "name", model.Version{}, &diff, model.ReferenceChanges{}))
+			payload["version"] = goShape(reflect.TypeOf(model.Version{}), map[reflect.Type]bool{})
+			return payload
 		}},
+		"main.servedIssueEventPayload":      {servedIssueEventPayload{}, "issue.created's, issue.updated's and issue.closed's payload", goType(model.IssueEventPayload{})},
+		"main.servedIssueClaimEventPayload": {servedIssueClaimEventPayload{}, "issue.claimed's and issue.released's payload", goType(model.IssueClaimEventPayload{})},
+		"main.servedCommentEventPayload":    {servedCommentEventPayload{}, "a comment.* event's payload", goType(model.CommentEventPayload{})},
+		"main.servedAskEventPayload":        {servedAskEventPayload{}, "an ask.* event's payload", goType(model.AskEventPayload{})},
+		"main.refsAnswer":                   {refsAnswer{}, "GET /api/v1/issues/{key}/references", goType(model.IssueReferences{})},
+		"main.servedIssue":                  {servedIssue{}, "an issue (POST /api/v1/issues, GET /api/v1/issues/{key})", goType(model.Issue{})},
+		"main.servedIssueSummary":           {servedIssueSummary{}, "a row of GET /api/v1/issues", goType(model.IssueSummary{})},
+		"main.servedArtifact":               {servedArtifact{}, "a row of an issue's artifact listing", goType(model.Artifact{})},
+		"main.servedArtifactBlock":          {servedArtifactBlock{}, "a block of GET /api/v1/artifacts/{id}/blocks", goType(model.ArtifactBlock{})},
+		"main.servedAsk":                    {servedAsk{}, "an ask", goType(model.Ask{})},
+		"main.stubEmbedRequest":             {stubEmbedRequest{}, "the body Dispatch's Azure client sends (Azure's embeddings request)", goType(embed.AzureEmbedRequest{})},
 	}
 }
 
@@ -238,9 +254,11 @@ func derefType(t reflect.Type) reflect.Type {
 	return t
 }
 
-// fromServer says whether t is declared in a package of the server.
+// fromServer says whether t is declared in a package of the server: an internal package, or a wire
+// package of dispatchwire.
 func fromServer(t reflect.Type) bool {
-	return t.PkgPath() != "" && strings.HasPrefix(t.PkgPath(), "github.com/sjawhar/envoy/internal/")
+	return strings.HasPrefix(t.PkgPath(), "github.com/sjawhar/envoy/internal/") ||
+		strings.HasPrefix(t.PkgPath(), "github.com/sjawhar/envoy/dispatchwire/")
 }
 
 // goShape is the shape of a server type as encoding/json writes it.

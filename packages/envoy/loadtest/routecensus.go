@@ -13,14 +13,13 @@ import (
 	"time"
 
 	"golang.org/x/oauth2"
-
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
 // loadgen route-census (F-dispatch-server-423) names the mounted workload routes nobody called in
-// the last days: for each workload route of api.DeclaredRoutes, one filtered read of its request
-// lines over the days with a page of one line, which says whether it had a call, beside the
-// requests a day a mix document (mix-fetch) gives it. It names the days the request log held,
+// the last days: for each workload route the server mounts (the family table, which
+// TestEveryMountedRouteHasOneFamily holds to the server's own list), one filtered read of its
+// request lines over the days with a page of one line, which says whether it had a call, beside
+// the requests a day a mix document (mix-fetch) gives it. It names the days the request log held,
 // each found by a read of one line of that day, since a view keeps no day before it was made: an
 // older bucket's view, where one holds the days before, is read beside it (-view twice).
 
@@ -130,10 +129,7 @@ func routeCensusCommand(ctx context.Context, args []string, tokenSource func(con
 	logger.Printf("the request log holds %d of the %d days from %s", len(held), *days, from.Format(time.DateOnly))
 
 	var routes []censusRoute
-	for _, mount := range dispatchapi.DeclaredRoutes() {
-		if !mount.Workload {
-			continue
-		}
+	for _, mount := range workloadMounts() {
 		route := censusRoute{Method: mount.Method, Pattern: mount.Pattern, Class: classifyRoute(mount.Method, mount.Pattern)}
 		for _, r := range mix.Routes {
 			if mountMatches(mount.Method, mount.Pattern, r.Method, r.Route) {
@@ -190,7 +186,7 @@ func renderRouteCensus(f routeCensusFacts) string {
 	var b strings.Builder
 	last := f.To.AddDate(0, 0, -1)
 	fmt.Fprintf(&b, "# Route census of %s to %s\n\n", f.From.Format(time.DateOnly), last.Format(time.DateOnly))
-	fmt.Fprintf(&b, "Read by `loadgen route-census` from %s, `%s`: for each mounted workload route (`api.DeclaredRoutes`), one filtered read of its request lines of the %d UTC days with a page of one line, which says whether it had a call. The requests a day are those of the mix `%s` of %s to %s (sha256 `%s`).\n\n",
+	fmt.Fprintf(&b, "Read by `loadgen route-census` from %s, `%s`: for each mounted workload route (the load test's family table, which a test holds to `api.DeclaredRoutes`), one filtered read of its request lines of the %d UTC days with a page of one line, which says whether it had a call. The requests a day are those of the mix `%s` of %s to %s (sha256 `%s`).\n\n",
 		plural(len(f.Views), "request-log view"), strings.Join(f.Views, "`, `"), f.Days, f.MixFile,
 		f.Mix.Source.From.Format(time.RFC3339), f.Mix.Source.To.Format(time.RFC3339), f.Mix.Source.SHA256)
 

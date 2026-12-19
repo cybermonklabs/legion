@@ -15,8 +15,6 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A replay bundle is one project's Dispatch state at an instant `at` plus every write of its issues
@@ -58,12 +56,12 @@ type replayState struct {
 	BlockMaps map[string]*replayBlockMap `json:"block_maps,omitempty"`
 }
 
-// replayIssue is one issue as it stood strictly before At: the server's issue of its last
+// replayIssue is one issue as it stood strictly before At: the issue (servedIssue) of its last
 // issue.created, issue.updated or issue.closed snapshot, with every later issue.claimed and
 // issue.released applied, and what the bundle adds to it: whether the issue exists at At, and its
 // artifacts, comments and asks at At.
 type replayIssue struct {
-	model.Issue
+	servedIssue
 	// Exists is false for a placeholder, which holds its key and number alone.
 	Exists bool `json:"exists"`
 	// Artifacts are the issue's artifacts that had a version before At and are still listed today.
@@ -77,7 +75,7 @@ type replayIssue struct {
 // replayArtifact is one artifact at At: the artifact today's listing answers (its Versions left
 // out: VersionSizes carries what the replay reads of them) and the version current at At.
 type replayArtifact struct {
-	model.Artifact
+	servedArtifact
 	// Version is the artifact's version at At: the largest number created before At.
 	Version int `json:"version"`
 	// Size is Version's size in bytes, MIME its type, when the listing gives them.
@@ -118,17 +116,17 @@ type replayInnerBlock struct {
 	Text string `json:"text,omitempty"`
 }
 
-// replayComment is one comment at At: the server's comment as its last comment.* event before At
-// carried it, and what the bundle adds to it. Its Body is the body at At, after every
-// comment.edited before it, and deletedPostBody for a comment its author deleted, whose every event
-// Dispatch serves without its body. Its DeletedAt is the delete mark its events carry; one deleted
-// before At stands live in the seed, written from deletedPostBody, since the seed's Dispatch
-// (35efd326) has no delete route; its count is replayCounts.CommentsDeleted.
+// replayComment is one comment at At: the comment (servedComment) as its last comment.* event
+// before At carried it, and what the bundle adds to it. Its Body is the body at At, after every
+// comment.edited before it, and deletedPostBody for a comment its author deleted, whose every
+// event Dispatch serves without its body. Its DeletedAt is the delete mark its events carry; one
+// deleted before At stands live in the seed, written from deletedPostBody, since the seed's
+// Dispatch (35efd326) has no delete route; its count is replayCounts.CommentsDeleted.
 type replayComment struct {
-	model.Comment
+	servedComment
 	// Actor is the comment.created event's actor, which carries the origin the comment's own
 	// author field lacks.
-	Actor model.Actor `json:"actor"`
+	Actor servedActor `json:"actor"`
 	// ThreadRootID is the payload's thread_root_id, or else the end of the reply_to chain; nil for
 	// a root comment.
 	ThreadRootID *string `json:"thread_root_id,omitempty"`
@@ -147,7 +145,7 @@ type replayComment struct {
 // requested (Approval), and a typed ask block lives in its document (BlockID, BlockArtifact), so
 // those two are re-created through the document rather than that POST.
 type replayAsk struct {
-	model.Ask
+	servedAsk
 	// AnswerVersion is, for an answered typed ask block, the version of its block's document whose
 	// settlement carried the answer (the first listed version created at or after the answer); 0
 	// when the listing names none at or below the document's Version.
@@ -175,7 +173,7 @@ func (a *replayAsk) UnmarshalJSON(data []byte) error {
 	var legacy struct {
 		BlockArtifactID *string `json:"block_artifact_id"`
 		Resolution      *struct {
-			By *model.Actor `json:"by"`
+			By *servedActor `json:"by"`
 		} `json:"resolution"`
 	}
 	if err := json.Unmarshal(data, (*plain)(a)); err != nil {
@@ -185,9 +183,9 @@ func (a *replayAsk) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	if a.BlockArtifact == nil && legacy.BlockArtifactID != nil {
-		a.BlockArtifact = &model.AskBlockArtifact{ID: *legacy.BlockArtifactID}
+		a.BlockArtifact = &servedAskBlockArtifact{ID: *legacy.BlockArtifactID}
 	}
-	if a.Resolution != nil && a.Resolution.Actor == (model.Actor{}) && legacy.Resolution != nil && legacy.Resolution.By != nil {
+	if a.Resolution != nil && a.Resolution.Actor == (servedActor{}) && legacy.Resolution != nil && legacy.Resolution.By != nil {
 		a.Resolution.Actor = *legacy.Resolution.By
 	}
 	return nil
@@ -303,8 +301,9 @@ const (
 	evPrefixUserState = "user_state."
 )
 
-// decodePayload decodes one event's payload into v, the server's own type of that payload,
-// naming the event and its type in the error. Every payload the replay reads goes through it.
+// decodePayload decodes one event's payload into v, the server's own type of that payload or a
+// record of it (replay_records.go), naming the event and its type in the error. Every payload the
+// replay reads goes through it.
 func decodePayload(ev replayEvent, v any) error {
 	if err := json.Unmarshal(ev.Payload, v); err != nil {
 		return fmt.Errorf("event %d (%s): %w", ev.ID, ev.Type, err)
@@ -312,10 +311,10 @@ func decodePayload(ev replayEvent, v any) error {
 	return nil
 }
 
-// replayEvent is one served event (a window.jsonl line), the server's event with its payload left
-// raw for the consumer to decode per Type (decodePayload); Raw is the whole line as served.
+// replayEvent is one served event (a window.jsonl line), the event (servedEvent) with its payload
+// left raw for the consumer to decode per Type (decodePayload); Raw is the whole line as served.
 type replayEvent struct {
-	model.Event
+	servedEvent
 	Payload json.RawMessage `json:"payload"`
 	Raw     []byte          `json:"-"`
 }
@@ -323,7 +322,7 @@ type replayEvent struct {
 // artifactCreatedPayload is the payload of artifact.created, which the server writes as a map
 // (docs.ArtifactCreatedEventPayload): the artifact the upload made.
 type artifactCreatedPayload struct {
-	Artifact model.Artifact `json:"artifact"`
+	Artifact servedArtifact `json:"artifact"`
 }
 
 // artifactVersionPayload is the payload of artifact.version, which the server writes as a map
@@ -332,7 +331,7 @@ type artifactCreatedPayload struct {
 type artifactVersionPayload struct {
 	ArtifactID string        `json:"artifact_id"`
 	Name       string        `json:"name"`
-	Version    model.Version `json:"version"`
+	Version    servedVersion `json:"version"`
 	Diff       *string       `json:"diff"`
 }
 

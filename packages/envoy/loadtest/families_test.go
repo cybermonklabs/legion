@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,9 +19,10 @@ import (
 )
 
 // Every route the server mounts is in one family: each workload route in exactly one row of the
-// table, each other mount in none of them, and each row a workload route the server mounts. The
-// example routes of the baseline's family table are each in their family, the two websockets
-// among them, with GET and POST of one pattern told apart by their kind.
+// table, each other mount in none of them, and each row a workload route the server mounts, so the
+// mounts mix-fetch and route-census read (workloadMounts) are the server's workload mounts in its
+// order. The example routes of the baseline's family table are each in their family, the two
+// websockets among them, with GET and POST of one pattern told apart by their kind.
 func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 	rows := map[string][]routeFamily{}
 	for _, group := range familyTable {
@@ -29,8 +31,12 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 		}
 	}
 	mounted := map[string]bool{}
+	var workloadRoutes []mountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		name := mountPattern(route)
+		name := mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})
+		if route.Workload {
+			workloadRoutes = append(workloadRoutes, mountedRoute{Method: route.Method, Pattern: route.Pattern})
+		}
 		mounted[name] = route.Workload
 		families := rows[name]
 		switch {
@@ -56,6 +62,9 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 		if workload, ok := mounted[name]; !ok || !workload {
 			t.Errorf("routeForms holds %s, which the server does not mount as a workload route", name)
 		}
+	}
+	if got := workloadMounts(); !slices.Equal(got, workloadRoutes) {
+		t.Errorf("workloadMounts is %v, want the server's workload mounts in their order, %v", got, workloadRoutes)
 	}
 	for _, example := range []struct {
 		method, pattern string
@@ -116,11 +125,11 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 func TestEveryMountBesideTheRouteTableIsDeclared(t *testing.T) {
 	declared := map[string]bool{}
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		declared[mountPattern(route)] = true
+		declared[mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})] = true
 	}
 	mounts := map[string]string{}
 	for _, row := range routing.All() {
-		mounts[mountPattern(dispatchapi.MountedRoute{Method: row.Method, Pattern: row.Pattern})] = row.Package
+		mounts[mountPattern(mountedRoute{Method: row.Method, Pattern: row.Pattern})] = row.Package
 	}
 	const process = "../cmd/dispatch/mounted_paths.go"
 	fset := token.NewFileSet()
@@ -155,7 +164,7 @@ func TestEveryMountBesideTheRouteTableIsDeclared(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", fset.Position(literal.Pos()), err)
 		}
-		mounts[mountPattern(dispatchapi.MountedRoute{Method: method, Pattern: pattern})] = process
+		mounts[mountPattern(mountedRoute{Method: method, Pattern: pattern})] = process
 		return true
 	})
 	for _, want := range []string{"/", "GET /healthz", "GET /auth/start"} {

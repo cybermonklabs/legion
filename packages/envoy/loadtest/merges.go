@@ -19,8 +19,8 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nats-io/nats.go"
 
+	dispatchlive "github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/contracts"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/natsconn"
 )
 
@@ -318,8 +318,8 @@ func deliveryViewFrame(i int, repo string, start time.Time) map[string]any {
 	from := start.Add(-mergeViewDays*24*time.Hour - time.Duration(i)*time.Second).UTC().Format(time.RFC3339)
 	to := start.Add(24 * time.Hour).UTC().Format(time.RFC3339)
 	query := "repo=" + repo
-	return map[string]any{"type": "subscribe", "sub": fmt.Sprintf("merges-%d", i), "view": dispatchapi.DeliveryLiveView{
-		Kind: "timeline", Window: &dispatchapi.DeliveryLiveWindow{From: &from, To: &to}, Query: &query,
+	return map[string]any{"type": "subscribe", "sub": fmt.Sprintf("merges-%d", i), "view": dispatchlive.DeliveryLiveView{
+		Kind: "timeline", Window: &dispatchlive.DeliveryLiveWindow{From: &from, To: &to}, Query: &query,
 	}}
 }
 
