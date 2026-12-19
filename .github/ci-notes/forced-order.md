@@ -32,12 +32,12 @@ It reads `DISPATCH_TEST_DATABASE_URL`, which the shell test macro adds to the `e
 The leg reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
-`forced_order_test`, `forced_order_linked_bus_test`, `forced_order_linked_test` and `forced_order_v2_10_29_test` set a 10-minute `GO_TEST_TIMEOUT`; `forced_order_daemon_test` sets none and takes `forced-order.sh`'s default, also 10 minutes.
+`forced_order_test`, `forced_order_linked_test` and `forced_order_v2_10_29_test` set a 10-minute `GO_TEST_TIMEOUT`, and `forced_order_linked_bus_test` an 11-minute one; `forced_order_daemon_test` sets none and takes `forced-order.sh`'s default, 10 minutes.
 Most of `internal/bus`'s rows, and two of `consumernames`', run on one copy, an R1 cluster and R3; the others run on one topology each.
 In one target's run of all seven packages, at e17571d3 in four four-CPU build Jobs with an empty Go cache, `internal/bus`, the longest package, took 234 to 297 s, the script's setup 172 to 232 s and the whole run 456 to 475 s (logs under `infra3149-busreading3-20261219T021727Z/` in the build bucket).
 The setup is everything from the script's start to the first test: preparing and patching the hooked server, fetching modules, compiling and listing.
 R5 counts that target's 900-second deadline as a guard, and 475 s is more than half of it, so `internal/bus` now runs in `forced_order_linked_bus_test`, and the other six packages in `forced_order_linked_test`.
-In SPLITREADING, `forced_order_linked_bus_test`'s setup took SPLITREADING s, `internal/bus` SPLITREADING s and its whole run SPLITREADING s; `forced_order_linked_test`'s setup took SPLITREADING s, its longest package SPLITREADING s and its whole run SPLITREADING s.
+Each of the two targets' readings, and the guard each sets from it, are in the comment above the targets in `packages/envoy/scripts/BUILD.bazel`.
 Earlier readings, before `internal/forcedorder` joined the run: 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
 

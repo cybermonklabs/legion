@@ -593,8 +593,8 @@ exports_files(
 # clustered hub runs: when go.mod moves to a version testdata/hooked has no hooks for, the script
 # refuses it and the run fails until the hooks are ported.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
-# envoy's run on the linked server is two targets, each under the 10-minute GO_TEST_TIMEOUT it
-# sets (env). forced_order_linked_bus_test runs the session consumers' rows (internal/bus) alone.
+# envoy's run on the linked server is two targets. forced_order_linked_bus_test runs the session
+# consumers' rows (internal/bus) alone.
 # forced_order_linked_test runs the hooks' own tests (hooktest), the forced-order rig's own rows
 # (internal/forcedorder), the naming protocol's rows (consumernames), the listener durable's
 # (cmd/listener), the Legion intake's (internal/dispatch/legion) and the consumer remake's rows
@@ -610,11 +610,13 @@ exports_files(
 # (ResourceManager.java), so each starts beside at most one running one-CPU action and starts no
 # other until it ends: the two never run at once.
 # The setup is everything from the script's start to the first test: preparing and patching the
-# hooked server, fetching modules, compiling and listing. So each package's timeout ends at the
-# setup plus 10 minutes, inside the deadline while the setup takes under five.
-# In SPLITREADING, forced_order_linked_bus_test's setup took SPLITREADING s, internal/bus
-# SPLITREADING s and its whole run SPLITREADING s; forced_order_linked_test's setup took
-# SPLITREADING s, its longest package SPLITREADING s and its whole run SPLITREADING s.
+# hooked server, fetching modules, compiling and listing. So each package's timeout
+# (GO_TEST_TIMEOUT, env) ends at the setup plus that timeout, which must end inside the deadline.
+# In four four-CPU build Jobs per target at d752f8a2, each target alone with an empty Go cache:
+# forced_order_linked_bus_test's setup took 111 to 116 s, internal/bus 268 to 275 s and its whole
+# run 379 to 391 s, so its timeout is 11 minutes (2 x 275 s x 1.2 = 660 s), and 116 s of setup
+# plus 660 s ends at 776 s; forced_order_linked_test's setup took 179 to 190 s, its longest
+# package, consumernames, 104 to 120 s and its whole run 283 to 307 s, under its 10 minutes.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -666,7 +668,7 @@ harness_test(
         "//packages/envoy/internal/testnats:all_files",
     ],
     deadline = 900,
-    env = {"GO_TEST_TIMEOUT": "10m"},
+    env = {"GO_TEST_TIMEOUT": "11m"},
     tags = [
         "cpu:4",
         "no-sandbox",
