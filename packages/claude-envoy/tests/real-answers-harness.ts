@@ -542,6 +542,29 @@ export async function heldRelay(session: string, cleanup: Cleanup, url: string) 
         },
       }
     },
+    /** An Envoy message another session sent this one (`envoy_send`), relayed at once. */
+    async send(body: string) {
+      const id = randomUUID()
+      released.push(id)
+      await sendRelayFrame({
+        connection,
+        newHeaders: headers,
+        sessionID: session,
+        subject: `notifications.agent.${session}`,
+        payload: codec.encode(
+          JSON.stringify({
+            dedupe_key: `agent-${id}`,
+            event_id: `agent-${id}`,
+            issued_at: Date.now(),
+            payload_summary: body,
+            source: "agent",
+            source_session: "real-reference-peer",
+            topic: `notifications.agent.${session}`,
+          }),
+        ),
+        seq: ++seq,
+      })
+    },
   }
 }
 

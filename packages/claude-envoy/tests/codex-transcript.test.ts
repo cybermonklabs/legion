@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs"
 import { join } from "node:path"
 import type { AgentStreamFrame } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
@@ -7,7 +16,7 @@ import {
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories"
-import { until } from "@legion/test-fixtures/wait"
+import { settled, until } from "@legion/test-fixtures/wait"
 import { codexRow } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
 import {
@@ -1017,6 +1026,28 @@ describe("followTranscript", () => {
       expect(lines).toEqual(["first", "second", "third"])
     } finally {
       follower.stop()
+    }
+  })
+
+  // Codex appends to the rollout it opened, and the farm's hourly archiver moves a rollout an hour
+  // untouched away from its path while its session runs (`rsync --remove-source-files`: a copy,
+  // then an unlink).
+  test("keeps reading a transcript moved away from its path while its writer still appends to it", async () => {
+    const path = join(directory, "archived.jsonl")
+    writeFileSync(path, "first\n")
+    const writer = openSync(path, "a")
+    const lines: string[] = []
+    const follower = followTranscript(path, (line) => lines.push(line), { pollMs: 20 })
+    try {
+      await follower.read()
+      expect(lines).toEqual(["first"])
+      rmSync(path)
+      writeSync(writer, "second\n")
+      await settled("a read of the transcript after it left its path", follower.read())
+      expect(lines).toEqual(["first", "second"])
+    } finally {
+      follower.stop()
+      closeSync(writer)
     }
   })
 

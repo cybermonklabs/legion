@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { type FSWatcher, watch } from "node:fs"
-import { open } from "node:fs/promises"
+import { type FileHandle, open } from "node:fs/promises"
 import { join } from "node:path"
 import {
   type AgentStreamDeliveredMessage,
@@ -959,7 +959,8 @@ function lineEvents(raw: string, deliveries: CodexDeliveries): CodexTranscriptEv
 export interface TranscriptFollower {
   stop(): void
   /** Reads through a size snapshot taken after this call, even when another read is in flight.
-   *  A missing file waits for a later poll. Stop releases pending reads without reading more. */
+   *  A file not yet at its path waits for a later poll; one that left its path after a read is
+   *  read on through the handle opened then. Stop releases pending reads without reading more. */
   read(signal?: AbortSignal): Promise<void>
 }
 
@@ -981,7 +982,10 @@ export interface TranscriptLineAt {
  * Codex appends, whole lines only: a line still being written waits for its newline. A line is cut
  * at the byte of its newline and decoded alone, so `at` gives its place in the file in bytes
  * whatever characters the lines before it hold. A file that does not exist yet is waited for. A
- * file shorter than what was read is read again from its first line. Change notifications wake it
+ * file that leaves its path is read on through the handle last opened there: Codex appends to the
+ * rollout it opened, and an archiver can move the rollout away while the session runs (a farm
+ * archives each rollout an hour untouched), which leaves its new lines only in that file. A file
+ * shorter than what was read is read again from its first line. Change notifications wake it
  * early; a poll covers a filesystem that sends none.
  */
 export function followTranscript(
@@ -1001,6 +1005,13 @@ export function followTranscript(
   let stopped = false
   let reading = false
   let again = false
+  /** The file last opened at `path`, open until another is opened there or the follower stops. */
+  let opened: FileHandle | undefined
+  const release = (): void => {
+    const handle = opened
+    opened = undefined
+    void handle?.close().catch(() => undefined)
+  }
   let watcher: FSWatcher | undefined
   let requested = 0
   const readers = new Map<number, () => void>()
@@ -1024,46 +1035,50 @@ export function followTranscript(
       do {
         again = false
         // A request made after this pass starts needs another pass: this one's size snapshot
-        // may already be stale, even while its lines or its file close are still being awaited.
+        // may already be stale, even while its lines or the close of the file it replaces are
+        // still being awaited.
         const through = requested
-        let handle: Awaited<ReturnType<typeof open>> | undefined
+        let fresh: FileHandle | undefined
         try {
-          handle = await open(path, "r")
+          fresh = await open(path, "r")
         } catch {
-          return
+          // Nothing at `path` now: read on through the file last opened there, if any.
         }
-        try {
-          const file = await handle.stat()
-          const { size } = file
-          if (size < offset) {
-            offset = 0
+        if (fresh !== undefined) {
+          const previous = opened
+          opened = fresh
+          await previous?.close()
+        }
+        const handle = opened
+        if (handle === undefined) return
+        const file = await handle.stat()
+        const { size } = file
+        if (size < offset) {
+          offset = 0
+          partial = []
+          lineStart = 0
+        }
+        while (offset < size && !stopped) {
+          const buffer = new Uint8Array(Math.min(size - offset, 1 << 20))
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
+          if (bytesRead === 0) break
+          const chunk = buffer.subarray(0, bytesRead)
+          const chunkStart = offset
+          offset += bytesRead
+          let from = 0
+          for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
+            const piece = chunk.subarray(from, end)
+            const body = partial.length === 0 ? piece : Buffer.concat([...partial, piece])
+            const start = lineStart
             partial = []
-            lineStart = 0
+            lineStart = chunkStart + end + 1
+            from = end + 1
+            const line = decoder.decode(body)
+            if (line.trim() !== "" && !stopped) onLine(line, { body, file, start })
           }
-          while (offset < size && !stopped) {
-            const buffer = new Uint8Array(Math.min(size - offset, 1 << 20))
-            const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
-            if (bytesRead === 0) break
-            const chunk = buffer.subarray(0, bytesRead)
-            const chunkStart = offset
-            offset += bytesRead
-            let from = 0
-            for (let end = chunk.indexOf(10); end !== -1; end = chunk.indexOf(10, from)) {
-              const piece = chunk.subarray(from, end)
-              const body = partial.length === 0 ? piece : Buffer.concat([...partial, piece])
-              const start = lineStart
-              partial = []
-              lineStart = chunkStart + end + 1
-              from = end + 1
-              const line = decoder.decode(body)
-              if (line.trim() !== "" && !stopped) onLine(line, { body, file, start })
-            }
-            if (from < chunk.length) partial.push(chunk.subarray(from))
-          }
-          finishRead(through)
-        } finally {
-          await handle.close()
+          if (from < chunk.length) partial.push(chunk.subarray(from))
         }
+        finishRead(through)
         if (watcher === undefined && !stopped) {
           try {
             watcher = watch(path, () => void read())
@@ -1079,6 +1094,7 @@ export function followTranscript(
       )
     } finally {
       reading = false
+      if (stopped) release()
     }
   }
 
@@ -1104,6 +1120,7 @@ export function followTranscript(
       stopped = true
       clearInterval(timer)
       watcher?.close()
+      if (!reading) release()
       finishRead(requested)
     },
   }
