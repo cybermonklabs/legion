@@ -4897,9 +4897,10 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
         );
       };
       // A letter whose item in Bob's view a write of Carol's deleted: R7 holds her delete in the
-      // replacement, so it reads nowhere but where the second case names a delete Alice saw. Her
-      // page, of this release, keeps that delete by deleting her copy's equal letter through its
-      // log where the place is certain; a trace where it is not would block here.
+      // replacement, so its count lets it read once only where the second case names a delete Alice
+      // saw, and her copy lacks it, so that read still fails her copy's order. Her page, of this
+      // release, keeps that delete by deleting her copy's equal letter through its log where the
+      // place is certain; a trace where it is not would block here.
       const carolTook = new Map(
         [...others.deleters].flatMap(([id, by]) => {
           const source = bobSources.get(id);
