@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // awaitPhase waits for key to stand in want.
@@ -33,16 +34,16 @@ func (r *versionNewsLive) awaitPhase(key string, want phase.Phase) {
 	})
 }
 
-// holdPhase holds that key stays in want for liveSettle.
+// holdPhase holds that key stays in want, read at each read of the wait until the daemon has done
+// what it will for key's tree and the claims of it (settled), and once more after it.
 func (r *versionNewsLive) holdPhase(key string, want phase.Phase) {
 	r.t.Helper()
-	deadline := time.Now().Add(liveSettle)
-	for time.Now().Before(deadline) {
+	tree := r.treeOf(key)
+	r.settled([]*versionNewsTree{tree}, r.claimsOf(tree), func() {
 		if got := r.stateIssue(key).Phase; got != want {
 			r.fail("%s moved to %s, want it to stay in %s", key, got, want)
 		}
-		time.Sleep(100 * time.Millisecond)
-	}
+	})
 }
 
 // awaitQueued waits for a task the daemon queued for c after mark that it has not sent, which is a
@@ -69,12 +70,23 @@ func (r *versionNewsLive) awaitQueued(c *versionNewsClaimant, mark time.Time) ap
 	return queued
 }
 
-// quiet holds that none of claimants was sent a prompt after mark until until, waiting until then:
-// until is a moment a delivery the same run makes was seen after mark, and liveSettle past it, so
-// the window these claimants were quiet in is one that sees a delivery.
-func (r *versionNewsLive) quiet(claimants []*versionNewsClaimant, mark, until time.Time) {
+// quiet holds that none of claimants was sent a prompt after mark, read once the daemon has done
+// what it will for their trees and their claims (settled). Each caller asks it once the approval
+// that could send them one has been taken in, which the gate it moved, or a delivery it made in the
+// same run, shows.
+func (r *versionNewsLive) quiet(claimants []*versionNewsClaimant, mark time.Time) {
 	r.t.Helper()
-	time.Sleep(time.Until(until))
+	var trees []*versionNewsTree
+	var tokens []claim.Token
+	seen := map[*versionNewsTree]bool{}
+	for _, c := range claimants {
+		if tree := r.treeOf(c.tree); !seen[tree] {
+			seen[tree] = true
+			trees = append(trees, tree)
+		}
+		tokens = append(tokens, c.token)
+	}
+	r.settled(trees, tokens, nil)
 	for _, c := range claimants {
 		if prompts := c.since(mark); len(prompts) > 0 {
 			r.fail("%s was sent %d prompts in the window, the first %q", c.name(), len(prompts), versionNewsFirstLine(prompts[0].message))
@@ -122,7 +134,7 @@ func versionNewsNamesCheck(text, check string) bool {
 // nothing, and once the driver ends the turn the task arrives naming `Design` and the two versions,
 // and not the `Summary` that did not change. The issue stays in reviewing until the reviewer's
 // request_backward_move, which moves it to implementing. The in-run negative: a second tree whose
-// gate the approval did not move was sent nothing, in the window the reviewer's task arrived in.
+// gate the approval did not move was sent nothing.
 //
 // The first five checks hold on a daemon from before the change as well; the sixth, the task
 // queued behind the turn, is the run's first one-approval check, where the negative control fails.
@@ -146,11 +158,11 @@ func (r *versionNewsLive) a2() {
 
 	queued := r.awaitQueued(reviewer, mark)
 	r.held("a task for %s is queued behind its open turn (delivery %s)", reviewer.name(), queued.ID)
-	time.Sleep(liveSettle)
+	r.settled([]*versionNewsTree{tree}, []claim.Token{reviewer.token}, nil)
 	if prompts := reviewer.since(mark); len(prompts) > 0 {
 		r.fail("%s was sent %q while its turn ran", reviewer.name(), versionNewsFirstLine(prompts[0].message))
 	}
-	r.held("%s's connection was sent nothing while its turn ran (%s)", reviewer.name(), liveSettle)
+	r.held("%s's connection was sent nothing while its turn ran, once its machine had handled the task queued behind it", reviewer.name())
 	ended := time.Now()
 	reviewer.endTurn()
 	task := reviewer.awaitPrompt("the news task", ended)
@@ -166,15 +178,15 @@ func (r *versionNewsLive) a2() {
 	r.held("the task queued behind the turn (delivery %s) reached %s only after its turn ended, naming the section \"Design\" and versions 1 and 2, and not \"Summary\"",
 		queued.ID, reviewer.name())
 	r.holdPhase(tree.root().key, phase.Reviewing)
-	r.held("%s stays in reviewing after the task (%s)", tree.root().key, liveSettle)
+	r.held("%s stays in reviewing after the task, once the daemon had done what it will for its tree", tree.root().key)
 	status, failure := reviewer.backward(phase.Implementing, "version 2 of the spec changed the Design section this review read")
 	if status != http.StatusOK {
 		r.fail("%s's request_backward_move to implementing = %d %s: %s, want 200", reviewer.name(), status, failure.Code, failure.Error)
 	}
 	r.awaitPhase(tree.root().key, phase.Implementing)
 	r.held("%s's request_backward_move moved %s to implementing", reviewer.name(), tree.root().key)
-	r.quiet(others, mark, task.at.Add(liveSettle))
-	r.held("%s, whose gate did not move, were sent nothing in the window the reviewer's task arrived in", versionNewsNames(others))
+	r.quiet(others, mark)
+	r.held("%s, whose gate did not move, were sent nothing for the approval that reached the reviewer of %s", versionNewsNames(others), tree.root().key)
 }
 
 // Step A1. One approval request names both documents of a tree, the architect registers the
@@ -266,8 +278,8 @@ func (r *versionNewsLive) a3() {
 	r.held("a checks-only approval reached the root architect, at entry %d of its phases row and given that entry, which holds %s in accepting, "+
 		"naming the changed check %s and versions 1 and 2", r.standingEntry(owner), accepting.root().key, accepting.check)
 	r.holdPhase(accepting.root().key, phase.Accepting)
-	r.held("%s stays in accepting (%s)", accepting.root().key, liveSettle)
-	r.quiet(silent, mark, task.at.Add(liveSettle))
+	r.held("%s stays in accepting, once the daemon had done what it will for its tree", accepting.root().key)
+	r.quiet(silent, mark)
 	r.held("the ask-only version sent %s nothing, in the window the accepting root's task arrived in", versionNewsNames(silent))
 
 	mark = time.Now()
@@ -322,7 +334,7 @@ func (r *versionNewsLive) a5() {
 		r.fail("%s's start task names %s, want the changed check %s and versions 2 and 1: %q", reviewer.name(), versionNewsFirstLine(task.message), tree.check, task.message)
 	}
 	r.held("%s's start task names the changed check %s and versions 1 and 2", reviewer.name(), tree.check)
-	r.quiet([]*versionNewsClaimant{tester}, mark, task.at.Add(liveSettle))
+	r.quiet([]*versionNewsClaimant{tester}, mark)
 	r.held("%s, whose phase ended before its task could go, was sent nothing in the window the reviewer's task arrived in", tester.name())
 
 	other := r.trees["a5-child"]
@@ -408,7 +420,7 @@ func (r *versionNewsLive) a6() {
 		r.fail("%s's task names %s, want the section \"Design\" and versions 2 and 1: %q", reviewer.name(), versionNewsFirstLine(task.message), task.message)
 	}
 	r.held("%s, unmerged in reviewing, was sent the task naming \"Design\" and versions 1 and 2", reviewer.name())
-	r.quiet([]*versionNewsClaimant{merger}, mark, task.at.Add(liveSettle))
+	r.quiet([]*versionNewsClaimant{merger}, mark)
 	r.held("%s, on a merged pull request, was sent nothing in the window %s's task arrived in", merger.name(), child.key)
 	status, failure := merger.backward(phase.Implementing, "version 2 of the spec changed the Design section")
 	if status == http.StatusOK || failure.Code != "BACKWARD_REFUSED" {
@@ -454,10 +466,10 @@ func (r *versionNewsLive) processed(source, eventID string) bool {
 
 // Step A7. A checks-only version closes one tree's gate while its retro runs, and the implementer
 // of that tree and of a second, whose gate stands open, each complete retro at once. The open
-// tree's merger is launched, and in that same window the closed tree's merger is not. The person's
-// approval then releases it: the merger is launched with a start task that holds the start's own
-// text, a blank line, and then the news, which opens with the gate's opening and names what
-// changed.
+// tree's merger is launched, and the closed tree's, whose start the closed gate holds, is not. The
+// person's approval then releases it: the merger is launched with a start task that holds the
+// start's own text, a blank line, and then the news, which opens with the gate's opening and names
+// what changed.
 func (r *versionNewsLive) a7() {
 	closed, open := r.trees["a7"], r.trees["a7-open"]
 	implementers := []*versionNewsClaimant{r.claimant(closed.root(), claim.RoleImplementer), r.claimant(open.root(), claim.RoleImplementer)}
@@ -480,18 +492,16 @@ func (r *versionNewsLive) a7() {
 	r.awaitPhase(closed.root().key, phase.Merging)
 	r.awaitPhase(open.root().key, phase.Merging)
 	r.held("both retros completed, and %s and %s are in merging", closed.root().key, open.root().key)
-	var launchedAt time.Time
 	r.await("the launch of "+string(released)+", whose gate is open", versionNewsWait, func() (bool, string) {
 		count := r.launches(released, r.rt.Calls())
-		launchedAt = time.Now()
 		return count > r.launches(released, before), fmt.Sprintf("%d launches", count)
 	})
 	r.held("the merger of %s, whose gate is open, was launched", open.root().key)
-	time.Sleep(time.Until(launchedAt.Add(liveSettle)))
+	r.mergerStartHeld(closed.root().key, held, before)
 	if count := r.launches(held, r.rt.Calls()); count != r.launches(held, before) {
 		r.fail("the merger of %s was launched while its gate was closed", closed.root().key)
 	}
-	r.held("in the window %s's merger was launched in, the merger of %s, its gate closed, was not", open.root().key, closed.root().key)
+	r.held("the merger of %s, whose start its closed gate held, was not launched, where the merger of %s, whose gate is open, was", closed.root().key, open.root().key)
 	r.approve(closed.verification, 2)
 	merger := r.connect(closed.root(), claim.RoleMerger, before)
 	task := merger.awaitPrompt("the merger's start task", mark)
@@ -501,6 +511,28 @@ func (r *versionNewsLive) a7() {
 		r.fail("%s's start task names %s, want the start's own text, a blank line, then %q and the changed check %s with versions 2 and 1: %q", merger.name(), versionNewsFirstLine(task.message), opening, closed.check, task.message)
 	}
 	r.held("the approval launched %s, whose start task holds its own text, a blank line, then %q, and names the changed check %s and versions 1 and 2", merger.name(), opening, closed.check)
+}
+
+// mergerStartHeld waits until the start of token, the merger of key, has been tried and held by its
+// tree's closed design gate (mergerWaitsForTheDesignGate), which its outbox row records as the
+// wait it runs again only on its backoff, or until the runtime has been asked to launch token more
+// often than in before, which only a start the gate did not hold asks.
+func (r *versionNewsLive) mergerStartHeld(key string, token claim.Token, before []fake.Call) {
+	r.t.Helper()
+	launched := r.launches(token, before)
+	r.await("the start of "+string(token)+" held by its closed design gate", versionNewsWait, func() (bool, string) {
+		if count := r.launches(token, r.rt.Calls()); count > launched {
+			return true, fmt.Sprintf("%d launches", count)
+		}
+		var attempts int
+		var lastError string
+		if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(max(attempts), 0), coalesce(string_agg(last_error, '; '), '')
+			from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start' and payload->>'role' = $2`,
+			key, string(claim.RoleMerger)).Scan(&attempts, &lastError); err != nil {
+			r.fail("read the merger start of %s: %v", key, err)
+		}
+		return attempts > 0 && strings.Contains(lastError, "waits for the design gate"), fmt.Sprintf("its start row: %d attempts, last error %q", attempts, lastError)
+	})
 }
 
 // Step R6. In a tree with children, an approved checks-only version of the root's Verification
@@ -529,7 +561,7 @@ func (r *versionNewsLive) r6() {
 	}
 	r.held("the same approval reached %s, at entry %d of its phases row and given that entry, with a summary naming the changed check %s and versions 1 and 2",
 		architect.name(), r.standingEntry(architect), tree.check)
-	r.quiet(children, mark, task.at.Add(liveSettle))
+	r.quiet(children, mark)
 	r.held("%s were sent no task, so none naming %s, in the window the root's task arrived in", versionNewsNames(children), tree.check)
 }
 
@@ -574,9 +606,9 @@ func (r *versionNewsLive) off() {
 		r.fail("%s's completion with a pass = %d %s: %s, want 200", tester.name(), status, failure.Code, failure.Error)
 	}
 	reviewer := r.connect(control.root(), claim.RoleReviewer, before)
-	task := reviewer.awaitPrompt("the control reviewer's start task", mark)
+	reviewer.awaitPrompt("the control reviewer's start task", mark)
 	r.held("in the same window %s's pass started %s, which was sent its task", tester.name(), reviewer.name())
-	r.quiet(silent, mark, task.at.Add(liveSettle))
+	r.quiet(silent, mark)
 	r.held("under gates.design off the approved version sent %s nothing, in the window %s's task arrived in", versionNewsNames(silent), reviewer.name())
 }
 

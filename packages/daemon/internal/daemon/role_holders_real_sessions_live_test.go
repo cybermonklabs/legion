@@ -58,6 +58,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,11 +68,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -106,6 +109,8 @@ type rhrRun struct {
 	faultMu sync.Mutex
 	fault   *rhrFault
 	puts    []rhrPut
+	// sup is the supervisor the latest boot built (overrides.supervising).
+	sup atomic.Pointer[supervisor]
 }
 
 // TestRoleHoldersRealSessionsLive runs the steps RH_MODE names against one daemon over real panes
@@ -233,6 +238,9 @@ func newRHRRun(t *testing.T) *rhrRun {
 	r.o.listen = heldSocketListen(socket, r.cfg.Port)
 	r.o.workflowTokens = &workflowTokenRecorder{}
 	r.o.githubAPI = r.github
+	r.o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.sup.Store(sup)
+	}
 	r.daemon = newRecordingLog(r.log())
 	r.logger = slog.New(r.daemon)
 	r.boot()
@@ -1175,9 +1183,9 @@ func (r *rhrRun) dispatchDownAtStart() {
 	if ok {
 		r.note("its task reached its model with Dispatch down, %s after the stop", asked.Sub(down).Round(time.Millisecond))
 	}
-	time.Sleep(5 * time.Second)
+	tried := r.publicationTried(r.w)
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.w)
-	r.note("role_holders_publish rows of %s while Dispatch is down: %d", r.w, rows)
+	r.note("role_holders_publish rows of %s while Dispatch is down: %d; one was tried and kept for its retry: %t", r.w, rows, tried)
 	r.dispatch.start()
 	back := time.Now()
 	r.note("Dispatch started again at %s, %s after its stop", back.UTC().Format(time.RFC3339Nano), back.Sub(down).Round(time.Millisecond))
@@ -1273,9 +1281,9 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 	r.dispatch.stop()
 	r.operator(z.Token, "suspend")
 	r.waitState(z.Token, "suspended")
-	time.Sleep(3 * time.Second)
+	tried := r.publicationTried(r.z)
 	rows := r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, r.z)
-	r.note("with Dispatch down, %s's publication row is queued: %d row(s)", r.z, rows)
+	r.note("with Dispatch down, %s's publication row is queued: %d row(s); one was tried and kept for its retry: %t", r.z, rows, tried)
 	r.check(rows == 1, "%d role_holders_publish rows of %s, want 1 queued", rows, r.z)
 
 	r.d.stop()
@@ -1443,14 +1451,53 @@ func (r *rhrRun) processOf(token claim.Token) string {
 }
 
 func (r *rhrRun) holdsWithin(within time.Duration, want func() bool) bool {
+	return testwait.Holds(within, 200*time.Millisecond, want)
+}
+
+// publicationTried waits up to 30 s for issue's role_holders_publish row to have been tried and
+// kept: a try that failed counts its attempt and leaves the row for its backoff (RetryOutbox). It
+// answers whether that held.
+func (r *rhrRun) publicationTried(issue string) bool {
+	return r.holdsWithin(30*time.Second, func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1 and attempts > 0`, issue) > 0
+	})
+}
+
+// publicationsSettled waits until token's machine has handled every event posted to it so far
+// (supervisor.drained) and ended every send it started (supervise.Machine.Wait), and then until
+// issue's outbox holds no role_holders_publish row. A claim write queues its issue's publication in
+// its own transaction (putClaim), and the outbox deletes the row only once its run has ended
+// (finishLease), so every PUT those writes owed has then reached the proxy, which records each one
+// before it forwards it. It answers whether all of that held within within.
+func (r *rhrRun) publicationsSettled(token claim.Token, issue string, within time.Duration) bool {
+	r.t.Helper()
 	deadline := time.Now().Add(within)
-	for time.Now().Before(deadline) {
-		if want() {
-			return true
-		}
-		time.Sleep(200 * time.Millisecond)
+	sup := r.sup.Load()
+	if sup == nil {
+		r.t.Fatal("the daemon's boot handed the proof no supervisor (overrides.supervising)")
 	}
-	return want()
+	handled := make(chan struct{})
+	sup.drained(token, handled)
+	select {
+	case <-handled:
+	case <-time.After(time.Until(deadline)):
+		return false
+	}
+	if machine, ok := sup.Machine(token); ok {
+		waited := make(chan struct{})
+		go func() {
+			machine.Wait()
+			close(waited)
+		}()
+		select {
+		case <-waited:
+		case <-time.After(time.Until(deadline)):
+			return false
+		}
+	}
+	return r.holdsWithin(time.Until(deadline), func() bool {
+		return r.count(`select count(*) from outbox where kind = 'role_holders_publish' and issue = $1`, issue) == 0
+	})
 }
 
 // ---- mode r4 -----------------------------------------------------------------------------------------
@@ -1518,8 +1565,7 @@ func (r *rhrRun) deletedRowBoot(issue string) {
 	start := time.Now()
 	status, _ := r.operatorStatus(c.Token, "suspend", nil)
 	r.waitState(c.Token, "suspended")
-	time.Sleep(2 * time.Second)
-	refused := r.holdsWithin(10*time.Second, func() bool {
+	refused := r.holdsWithin(12*time.Second, func() bool {
 		return slices.ContainsFunc(r.putsOf(issue, start), func(p rhrPut) bool { return p.fault == refusal })
 	})
 	stored, _ := r.storedState(c.Token)
@@ -1603,7 +1649,9 @@ func (r *rhrRun) freshRelaunch(issue string) {
 	r.check(registered.Attrs["session"] != c.Session, "%s: the fresh-session relaunch registered the old session %s", issue, c.Session)
 	r.awaitReady(c.Token)
 	r.converge(issue, 60*time.Second)
-	time.Sleep(3 * time.Second)
+	if !r.publicationsSettled(c.Token, issue, 30*time.Second) {
+		r.note("%s: 30 s after the set converged, %s's machine or the publication still had work: %s", issue, c.Token, r.rowLease(issue))
+	}
 	for _, p := range r.notePuts(issue, relaunchAt, "the fresh-session relaunch") {
 		r.check(!rhrNames(p.holders, c.Session), "%s: a PUT at +%s after the relaunch began names the old session: %v", issue, p.at.Sub(relaunchAt).Round(time.Millisecond), p.holders)
 	}

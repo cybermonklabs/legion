@@ -68,8 +68,9 @@
 // a check that does not hold prints `FAIL <step>: <what did not hold>` and ends the run. A failure
 // outside the checks, such as the harness's read of a daemon that died, prints the step's FAIL
 // line in words of no check (run). Every wait is bounded, and its failure names what it waited
-// for and what it last saw. Every check that nothing arrives watches a window in which a delivery
-// the same run makes does arrive.
+// for and what it last saw. Every check that nothing arrives, or that an issue stays where it is,
+// reads once the daemon has done what it will for the trees and claims it reads (settled), after
+// the approval or the move that could have sent or moved anything has been taken in.
 package daemon
 
 import (
@@ -85,6 +86,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,6 +96,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -165,6 +168,8 @@ type versionNewsLive struct {
 	// trees is the run's fixture by name, and claimants each role brought to ready, by token.
 	trees     map[string]*versionNewsTree
 	claimants map[claim.Token]*versionNewsClaimant
+	// sup is the supervisor the daemon in hand was booted with (overrides.supervising).
+	sup atomic.Pointer[supervisor]
 }
 
 // versionNewsTree is one tree of the fixture: its members, the root first, the root's spec, and its
@@ -216,7 +221,7 @@ func (tree *versionNewsTree) steps() []record.DesignStep {
 func TestAnApprovedVersionReachesItsHolderLive(t *testing.T) {
 	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
 	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
+	// would share.
 	r := newVersionNewsLive(t)
 	r.boot("root-issues", config.DesignGateRootIssues.Steps(), liveRepo, r.rootIssuesFixture)
 	r.run(versionNewsA2, r.a2)
@@ -328,6 +333,9 @@ func (r *versionNewsLive) boot(gates string, steps []record.DesignStep, repo str
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.pullsGitHub()
+	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.sup.Store(sup)
+	}
 	r.d = startDaemonLogging(t, cfg, o, r.log())
 	r.note("daemon booted under gates.design: %s, project %s, each tree's root on repository %s, dispatch_url %s", gates, cfg.Project, repo, r.dispatch.base)
 	// The boot's run of each seeded start is its claim's first launch, so none before it counts.
@@ -540,21 +548,136 @@ func (r *versionNewsLive) fail(format string, args ...any) {
 	r.t.Fatalf("%s: %s", r.running, message)
 }
 
-// await polls ready every 100 ms until it holds, and fails naming what after within, with what the
-// last poll saw.
+// await asks ready every 100 ms until it holds, and fails naming what after within, with what the
+// last ask saw.
 func (r *versionNewsLive) await(what string, within time.Duration, ready func() (bool, string)) {
 	r.t.Helper()
-	deadline := time.Now().Add(within)
+	var seen string
+	if testwait.Holds(within, 100*time.Millisecond, func() bool {
+		var ok bool
+		ok, seen = ready()
+		return ok
+	}) {
+		return
+	}
+	r.fail("waited %s for %s; last seen: %s", within, what, seen)
+}
+
+// settled waits until the daemon has done what it will for the members of trees and for the
+// claims of tokens, and calls watch, where it is not nil, at each read. What the daemon does for a
+// member is a fact's transaction, which queues the outbox rows it owes in that transaction, a run
+// of one of those rows, or a claim's machine deciding an event and sending what it decided. So it
+// waits until no row of a member is due, then until each claim's machine has handled every event
+// posted to it so far (supervisor.drained) and ended every send it started
+// (supervise.Machine.Wait), and then reads the rows again, starting over where the machines' work
+// made one due. A row that waits out its backoff has run and found that it waits, so it is not
+// due. The machines run on stillClock, so none of them sends later on a timer of its own.
+func (r *versionNewsLive) settled(trees []*versionNewsTree, tokens []claim.Token, watch func()) {
+	r.t.Helper()
+	sup := r.sup.Load()
+	if sup == nil {
+		r.fail("the daemon's boot handed the driver no supervisor (overrides.supervising)")
+	}
+	var keys []string
+	for _, tree := range trees {
+		for _, member := range tree.members {
+			keys = append(keys, member.key)
+		}
+	}
+	what := "no outbox row of " + strings.Join(keys, ", ") + " due"
+	deadline := time.Now().Add(versionNewsWait)
 	for {
-		ok, seen := ready()
-		if ok {
+		r.await(what, time.Until(deadline), func() (bool, string) {
+			if watch != nil {
+				watch()
+			}
+			due := r.dueRows(keys)
+			return due == "", "due " + due
+		})
+		for _, token := range tokens {
+			r.machineSettled(sup, token)
+		}
+		if watch != nil {
+			watch()
+		}
+		due := r.dueRows(keys)
+		if due == "" {
 			return
 		}
 		if time.Now().After(deadline) {
-			r.fail("waited %s for %s; last seen: %s", within, what, seen)
+			r.fail("waited %s for %s and for the machines of %v to settle; last seen: due %s", versionNewsWait, what, tokens, due)
 		}
-		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// dueRows says each outbox row of keys that is due now, which a lane runs or is to run at once,
+// and is "" where none is.
+func (r *versionNewsLive) dueRows(keys []string) string {
+	r.t.Helper()
+	var due string
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(string_agg(format('row %s %s of %s, %s attempts, last error %L',
+			id, kind, issue, attempts, left(last_error, 200)), '; ' order by id), '')
+		from outbox where issue = any($1) and next_at <= now()`, keys).Scan(&due); err != nil {
+		r.fail("read the due outbox rows of %s: %v", strings.Join(keys, ", "), err)
+	}
+	return due
+}
+
+// machineSettled waits until token's machine under sup has handled every event posted to it so
+// far (supervisor.drained) and ended every send it started (supervise.Machine.Wait). A claim the
+// daemon does not supervise has no machine to send anything, and drained answers it at once.
+func (r *versionNewsLive) machineSettled(sup *supervisor, token claim.Token) {
+	r.t.Helper()
+	handled := make(chan struct{})
+	sup.drained(token, handled)
+	r.receive("the events posted to "+string(token)+" handled", handled)
+	machine, ok := sup.Machine(token)
+	if !ok {
+		return
+	}
+	waited := make(chan struct{})
+	go func() {
+		machine.Wait()
+		close(waited)
+	}()
+	r.receive("the sends of "+string(token)+"'s machine ended", waited)
+}
+
+// receive waits versionNewsWait for ch to close, and fails naming what it waited for.
+func (r *versionNewsLive) receive(what string, ch <-chan struct{}) {
+	r.t.Helper()
+	timer := time.NewTimer(versionNewsWait)
+	defer timer.Stop()
+	select {
+	case <-ch:
+	case <-timer.C:
+		r.fail("waited %s for %s", versionNewsWait, what)
+	}
+}
+
+// treeOf is the tree key is a member of.
+func (r *versionNewsLive) treeOf(key string) *versionNewsTree {
+	r.t.Helper()
+	for _, tree := range r.trees {
+		for _, member := range tree.members {
+			if member.key == key {
+				return tree
+			}
+		}
+	}
+	r.fail("no tree of the run holds %s", key)
+	return nil
+}
+
+// claimsOf is the token of each claim of tree that boot or connect brought to ready.
+func (r *versionNewsLive) claimsOf(tree *versionNewsTree) []claim.Token {
+	var tokens []claim.Token
+	for token, c := range r.claimants {
+		if c.tree == tree.root().key {
+			tokens = append(tokens, token)
+		}
+	}
+	return tokens
 }
 
 // token is the claim token of role on issue, as the daemon spells it.
@@ -670,8 +793,10 @@ type versionNewsPrompt struct {
 }
 
 // serve reads every frame the daemon sends the shim until the connection closes. It answers
-// protocol negotiation and state probes and keeps every prompt. Between turns it starts work
-// on a prompt separately, so state probes still receive answers while the turn reports activity.
+// protocol negotiation and state probes and keeps every prompt, before it answers it: a send of
+// the daemon's ends with that answer, so a machine whose sends have ended (settled) has had each
+// of its prompts kept. Between turns it starts work on a prompt separately, so state probes still
+// receive answers while the turn reports activity.
 func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 	ctx, cancel := replyContext(d.t)
 	defer cancel()
@@ -695,7 +820,6 @@ func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
 		case shimwire.Prompt:
-			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			c.mu.Lock()
 			var before, done chan struct{}
 			if !c.turn && !c.promptTurn {
@@ -705,6 +829,7 @@ func (c *versionNewsClaimant) serve(d *daemon, st *store.Store) {
 			}
 			c.prompts = append(c.prompts, versionNewsPrompt{at: time.Now(), delivery: f.DeliveryID, message: f.Message})
 			c.mu.Unlock()
+			c.send(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			select {
 			case c.arrived <- struct{}{}:
 			default:
