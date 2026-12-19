@@ -290,7 +290,7 @@ func requestSessionSent(r *http.Request) string {
 // row of the INFRA-979 tree (OfINFRA979), which that tree's own spec decides, and a test hook,
 // which no rule of the parent's binds (dispatch://INFRA-2946/spec, R1). Only such a route is
 // keyed on every write method (R8, keyedMethod) and carries the v2 document's members of a row
-// (openAPIV2Members). The decoder reads it and the authority gate holds it, as they do every
+// (v2Extensions). The decoder reads it and the authority gate holds it, as they do every
 // route decoded names.
 func (route apiRoute) v2Bound() bool {
 	return route.Version == apiV2 && route.decoded()
@@ -690,7 +690,7 @@ func compileQueryField(field reflect.StructField, tag string) (QueryField, error
 func compileQuerySort(compiled QueryField, field reflect.StructField) (QueryField, error) {
 	switch {
 	case field.Type != querySortType() || compiled.Key != "sort":
-		return QueryField{}, errors.New("a list's order is a querySort under the one key sort (R1.6)")
+		return QueryField{}, errors.New("a list's order is a QuerySort under the one key sort (R1.6)")
 	case compiled.Comma:
 		return QueryField{}, errors.New("a sort names one field")
 	case len(compiled.Enum) == 0:

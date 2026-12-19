@@ -55,8 +55,8 @@
 // entries go in the module's own test files. A route still in this package keeps its route file
 // here until its module moves.
 //
-// Such a route file is route_<path>+<method>.go, one per declaration, named by the rule that
-// TestEachRouteIsDeclaredInTheFileItsNameNames holds. A v1 route uses declareRoute and sets
+// Such a route file is route_<path>+<method>.go, one per declaration, named by the rule that the
+// code-rule analyzer routefiles holds. A v1 route uses declareRoute and sets
 // Successor when it has one. A v2 row uses declareRow and names its facts in the row’s columns.
 //
 // The shared delivery and Legion rows declare both versions in their v2 route file. A test hook

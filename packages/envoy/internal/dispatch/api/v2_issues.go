@@ -334,11 +334,16 @@ func (body patchIssueV2Input) isStatusChange() bool {
 	return false
 }
 
-func (s *server) patchIssueKeyedRoute(r *http.Request) (keyedRoute, bool) {
-	if !v2Body[patchIssueV2Input](r).isStatusChange() {
-		return keyedRoute{}, false
+// patchIssueKeyedFor keys the issue PATCH's status-change form by the status change's keyed facts,
+// bound once with the row, and leaves every other PATCH to the row's own.
+func (s *server) patchIssueKeyedFor() func(*http.Request) (keyedRoute, bool) {
+	statusChange := s.statusChangeKeyedRoute()
+	return func(r *http.Request) (keyedRoute, bool) {
+		if !v2Body[patchIssueV2Input](r).isStatusChange() {
+			return keyedRoute{}, false
+		}
+		return statusChange, true
 	}
-	return s.statusChangeKeyedRoute(), true
 }
 
 // statusChangeInput rejects other PATCH fields before any step runs; they would otherwise

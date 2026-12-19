@@ -78,6 +78,14 @@ func (pair routeRegistries) of(module string) *routeRegistry {
 	return pair.api
 }
 
+// declaration is the route file declaration ref names. A row's reference names no declaration.
+func (pair routeRegistries) declaration(ref RouteRef) routeDecl {
+	if ref.row {
+		panic(fmt.Sprintf("api: a row of the %s registry has no route file declaration", ref.module))
+	}
+	return pair.of(ref.module).declarations()[ref.index]
+}
+
 // declarations is every route declaration of both registries, api's test hooks first.
 func (pair routeRegistries) declarations() []routeDecl {
 	return slices.Concat(pair.api.declarations(), pair.v1Legacy.declarations())

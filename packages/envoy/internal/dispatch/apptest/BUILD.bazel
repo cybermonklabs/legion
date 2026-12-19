@@ -15,5 +15,6 @@ go_library(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/routes",
+        "//packages/envoy/internal/testcleanup",
     ],
 )

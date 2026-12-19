@@ -45,9 +45,6 @@ var addedEntries []addedEntry
 // servedAsKeyed is the served route of an entry keyed "<method> <pattern>": its key.
 func servedAsKeyed(key string) []string { return []string{key} }
 
-// servedNowhere is the served routes of an entry keyed by something other than a route: none.
-func servedNowhere(string) []string { return nil }
-
 // keyedAsItself is the key of an entry that is its own key.
 func keyedAsItself(entry string) string { return entry }
 

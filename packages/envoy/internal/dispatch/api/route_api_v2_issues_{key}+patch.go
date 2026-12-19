@@ -120,7 +120,7 @@ var routePatchIssuesKey = declareRow(func(s *server) routeRow {
 			},
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
-		KeyedFor: s.patchIssueKeyedRoute,
+		KeyedFor: s.patchIssueKeyedFor(),
 		// A close or a reopen writes the state of its asks into their blocks (docs.WriteIssueAskStates).
 		Refusals: documentRefusals(issueFieldRefusals(
 			issueMissingRefusal, parentLoopRefusal, dependencyLoopRefusal, issueClosedRefusal,

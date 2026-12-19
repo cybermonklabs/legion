@@ -1,6 +1,7 @@
 package api_test
 
 import (
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -40,9 +41,11 @@ func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 		t.Errorf("%s binds a row to a route the composed server does not serve at /api/v1", tool)
 	}
 	leftOut := api.GoingToolsLeftOut()
-	for route, tool := range bound {
-		if slices.Contains(leftOut, tool) {
-			t.Errorf("%s binds %s, and the catalogue leaves the tool out", tool, route)
+	for _, route := range slices.Sorted(maps.Keys(bound)) {
+		for _, tool := range bound[route] {
+			if slices.Contains(leftOut, tool) {
+				t.Errorf("%s binds %s, and the catalogue leaves the tool out", tool, route)
+			}
 		}
 	}
 	for _, write := range writes {

@@ -16,4 +16,4 @@ body: |-
   OpenAPI document or route index changes.
 time: 2026-12-19T05:15:43Z
 custom:
-    Issue: route-form-prep
+    Issue: pr10759

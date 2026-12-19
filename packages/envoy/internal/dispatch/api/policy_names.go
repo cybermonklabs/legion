@@ -1,8 +1,8 @@
 package api
 
-// The policy types keep the names the route files write. Each exported type leaves package api for
-// package routing through the carry, which rewrites no route file, so the route files keep
-// naming these.
+// The policy types keep, as aliases, the names they had before they were exported, which the
+// route files and the rest of package api, its tests included, write. Each exported type leaves
+// package api for package routing through the carry, which rewrites none of those files.
 type (
 	routeAuth         = Auth
 	writeScope        = WriteScope
@@ -13,7 +13,6 @@ type (
 	readEntry         = Read
 	routeVersions     = Versions
 	resourceKind      = ResourceKind
-	positionType      = PositionType
 	positionField     = PositionField
 	listBounds        = ListBounds
 	bodyKind          = BodyKind

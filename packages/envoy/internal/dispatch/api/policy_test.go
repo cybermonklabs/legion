@@ -113,21 +113,30 @@ func routeFieldsOf(route reflect.Type) []string {
 	return fields
 }
 
-// TestAModuleDefaultSetsNoFactOnlyADeclarationStates: a module's default policy that decides who
-// its routes admit, or whether register keys them, is refused naming the module and the field,
-// one refusal for each such field; a default that sets only facts a default may fill is not.
+// TestAModuleDefaultSetsNoFactOnlyADeclarationStates: Register refuses a table whose module's
+// default policy decides who its routes admit, or whether register keys them, naming the module
+// and each such field; a default that sets only facts a default may fill mounts. Each table is
+// the package's own declarations in fresh registries, with v1legacy's defaults set.
 func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 	t.Parallel()
-	refused := defaultRefusals("scratch", Policy{Auth: authAny, NoRequestKey: true, VariesOnAsks: true, Freshness: 1})
-	want := []string{
-		"module scratch: its default policy sets Auth, which only a route's own declaration states",
-		"module scratch: its default policy sets NoRequestKey, which only a route's own declaration states",
+	withDefaults := func(defaults Policy) routeRegistries {
+		registries := withRouteRegistry(packageRegistries().declarations())
+		registries.v1Legacy.defaults = defaults
+		return registries
 	}
-	if !slices.Equal(refused, want) {
-		t.Errorf("a default setting Auth, NoRequestKey, VariesOnAsks and Freshness is refused %q, want %q", refused, want)
+	refusal := registerRefusalOf(t, withDefaults(Policy{Auth: authAny, NoRequestKey: true, VariesOnAsks: true, Freshness: 1}))
+	for _, field := range []string{"Auth", "NoRequestKey"} {
+		if want := "module v1legacy: its default policy sets " + field + ", which only a route's own declaration states"; !strings.Contains(refusal, want) {
+			t.Errorf("Register refused a default setting Auth, NoRequestKey, VariesOnAsks and Freshness with %q, want it to name %q", refusal, want)
+		}
 	}
-	if refused := defaultRefusals("scratch", Policy{VariesOnAsks: true, Freshness: 1}); len(refused) != 0 {
-		t.Errorf("a default setting only VariesOnAsks and Freshness is refused %q, want nothing refused", refused)
+	for _, field := range []string{"VariesOnAsks", "Freshness"} {
+		if strings.Contains(refusal, "sets "+field) {
+			t.Errorf("Register refused %s, a fact a default may fill: %q", field, refusal)
+		}
+	}
+	if refusal := registerRefusalOf(t, withDefaults(Policy{VariesOnAsks: true, Freshness: 1})); refusal != "" {
+		t.Errorf("Register refused a default setting only VariesOnAsks and Freshness: %q", refusal)
 	}
 }
 

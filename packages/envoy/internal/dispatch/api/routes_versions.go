@@ -262,7 +262,7 @@ type RequestBody struct {
 	// Optional is a route that takes an empty body as well as one it decodes; every other route
 	// with a body refuses an empty one (decodeJSON).
 	Optional bool
-	// Opaque is why a bodyBytes body carries no schema; empty for every other kind.
+	// Opaque is why a BodyBytes body carries no schema; empty for every other kind.
 	Opaque string
 	// TextChecked is a bodyJSON body whose handler checks the text it carries itself, as the
 	// /api/v1 route it answers for does, and refuses U+0000 in it under the upload's name for that
@@ -500,7 +500,7 @@ type routeRow struct {
 	// CallerIntrospection marks a caller-introspection route, which every credential class reaches:
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	// and a cut token past it, and the document names none of their refusals
-	// (openAPIOperationCodes). It changes neither the route's Auth nor its resource Kind, and only
+	// (RefusalCodes). It changes neither the route's Auth nor its resource Kind, and only
 	// the routes callerIntrospectionRoutes names may state it (readClassRefusals). Its handler
 	// applies the credential's own limits inside its answer.
 	CallerIntrospection bool
@@ -676,14 +676,8 @@ func v1Route(s *server, declaration routeDecl) apiRoute {
 	if strings.Contains(row.Pattern, "{session_id}") {
 		row.SessionPath = "session_id"
 	}
-	if declaration.Replay != nil {
-		row.Replay = declaration.Replay(s)
-	}
-	if refuse := declaration.RefuseKey; refuse != nil {
-		row.RefuseKey = func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
-			refuse(s, w, r, err, recovery)
-		}
-	}
+	keyed := declaration.keyed(s)
+	row.Replay, row.RefuseKey = keyed.replay, keyed.refuse
 	row.DocumentOwner = documentOwnerOf(row.Pattern)
 	return apiRoute{
 		routeRow: row, Version: apiV1, Successor: declaration.Successor, ResultsScope: declaration.ResultsScope,

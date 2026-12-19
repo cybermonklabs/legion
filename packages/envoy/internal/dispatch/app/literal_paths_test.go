@@ -1,6 +1,7 @@
 package app_test
 
 import (
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -13,7 +14,10 @@ import (
 // that declares an unversioned mount (package api's, package routes', and cmd/dispatch's, which
 // declares the process mux's), and fails, naming the file and the expression, for a route's
 // Pattern or a mount's path that is not a string literal: a reader finds each route by the path it
-// is served at, and a named constant hides it from a search of the tree.
+// is served at, and a named constant hides it from a search of the tree. It fails as well for a
+// file in which it checks no path, and for a call of routing.Mount whose arguments are not the
+// five it reads the path as the fourth of, so a change of either form cannot leave it passing
+// with nothing checked.
 func TestEveryRoutePatternIsALiteral(t *testing.T) {
 	t.Parallel()
 	routeFiles, err := filepath.Glob(filepath.Join(apiDir, "route_*+*.go"))
@@ -21,50 +25,65 @@ func TestEveryRoutePatternIsALiteral(t *testing.T) {
 		t.Fatal(err)
 	}
 	var faults []string
-	read := 0
+	checked := 0
+	check := func(file, what string, paths func(ast.Node) ([]ast.Expr, string)) {
+		found, inFile := nonLiteralPaths(t, file, paths)
+		faults = append(faults, found...)
+		if inFile == 0 {
+			faults = append(faults, file+": holds no "+what+" the walk checks")
+		}
+		checked += inFile
+	}
 	for _, file := range routeFiles {
 		if strings.HasSuffix(file, "_test.go") {
 			continue
 		}
-		read++
-		faults = append(faults, nonLiteralPaths(t, file, func(node ast.Node) []ast.Expr {
+		check(file, "Pattern", func(node ast.Node) ([]ast.Expr, string) {
 			pair, isPair := node.(*ast.KeyValueExpr)
 			if !isPair {
-				return nil
+				return nil, ""
 			}
 			if key, isKey := pair.Key.(*ast.Ident); isKey && key.Name == "Pattern" {
-				return []ast.Expr{pair.Value}
+				return []ast.Expr{pair.Value}, ""
 			}
-			return nil
-		})...)
+			return nil, ""
+		})
 	}
 	for _, file := range []string{
 		filepath.Join(apiDir, "mounted_paths.go"),
 		filepath.Join("..", "routes", "mounted_paths.go"),
 		filepath.Join("..", "..", "..", "cmd", "dispatch", "mounted_paths.go"),
 	} {
-		read++
-		faults = append(faults, nonLiteralPaths(t, file, func(node ast.Node) []ast.Expr {
+		check(file, "routing.Mount path", func(node ast.Node) ([]ast.Expr, string) {
 			call, isCall := node.(*ast.CallExpr)
 			if !isCall {
-				return nil
+				return nil, ""
 			}
-			if selector, isSelector := call.Fun.(*ast.SelectorExpr); isSelector && selector.Sel.Name == "Mount" && len(call.Args) == 5 {
-				return []ast.Expr{call.Args[3]}
+			selector, isSelector := call.Fun.(*ast.SelectorExpr)
+			if !isSelector || selector.Sel.Name != "Mount" {
+				return nil, ""
 			}
-			return nil
-		})...)
+			if pkg, isIdent := selector.X.(*ast.Ident); !isIdent || pkg.Name != "routing" {
+				return nil, ""
+			}
+			if len(call.Args) != 5 {
+				return nil, fmt.Sprintf("routing.Mount takes %d arguments here, and the walk reads the path as the fourth of five", len(call.Args))
+			}
+			return []ast.Expr{call.Args[3]}, ""
+		})
 	}
-	if read == 0 {
-		t.Fatal("the walk read no file")
+	if checked == 0 {
+		t.Fatal("the walk checked no path")
 	}
 	if len(faults) > 0 {
-		t.Errorf("%d paths are not string literals:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
+		t.Errorf("%d paths are not string literals or were not checked:\n\t%s", len(faults), strings.Join(faults, "\n\t"))
 	}
 }
 
-// nonLiteralPaths names each path that paths finds in file and that is not a string literal.
-func nonLiteralPaths(t *testing.T, file string, paths func(ast.Node) []ast.Expr) []string {
+// nonLiteralPaths names each path that paths finds in file and that is not a string literal, and
+// each node of file that paths cannot read a path of (the words paths gives), and counts the paths
+// it checked.
+func nonLiteralPaths(t *testing.T, file string, paths func(ast.Node) ([]ast.Expr, string)) ([]string, int) {
 	t.Helper()
 	fileSet := token.NewFileSet()
 	parsed, err := parser.ParseFile(fileSet, file, nil, parser.SkipObjectResolution)
@@ -72,18 +91,24 @@ func nonLiteralPaths(t *testing.T, file string, paths func(ast.Node) []ast.Expr)
 		t.Fatal(err)
 	}
 	var faults []string
+	checked := 0
 	ast.Inspect(parsed, func(node ast.Node) bool {
 		if node == nil {
 			return false
 		}
-		for _, path := range paths(node) {
+		found, unread := paths(node)
+		if unread != "" {
+			faults = append(faults, fileSet.Position(node.Pos()).String()+": "+unread)
+		}
+		for _, path := range found {
+			checked++
 			if literal, isLiteral := path.(*ast.BasicLit); !isLiteral || literal.Kind != token.STRING {
 				faults = append(faults, fileSet.Position(path.Pos()).String()+": "+expressionText(path))
 			}
 		}
 		return true
 	})
-	return faults
+	return faults, checked
 }
 
 // expressionText is how expression reads in its source, near enough to find it there.

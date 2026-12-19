@@ -2783,8 +2783,8 @@ func blockBoundError(err error) *apiError {
 // those writes is refused, because an ask already reaches a person, so a block inside one is ugly
 // rather than silent; because that wording is held by the ask's own check (validateAskWording,
 // asks.go) and not by the body bound the rule sits beside; and because refusing a person's answer
-// text would stop the one act the rule exists to protect. Each /api/v2 route of the same writes is
-// left alone for its /api/v1 route's reason.
+// text would stop the person answering the ask, which the rule exists to keep possible. Each
+// /api/v2 route of the same writes is left alone for its /api/v1 route's reason.
 const (
 	askExemption     = "an ask's question and options are held by validateAskWording, and an ask block in an ask is left alone, as an ask's own wording is"
 	askEditExemption = "an edit's question and options are held by validateAskWording against the ask as it will be stored, and an ask block in an ask is left alone, as an ask's own wording is"

@@ -51,11 +51,13 @@ func MountModules(modules []Module) func(api.RouteMux, context.Context, api.Deps
 	}
 }
 
-// Compose is the routes each module of modules serves on a server built with deps, in the list's
-// order, and every fault that stops the server from serving them: a route two modules declare, a
-// route with no handler, a v1legacy declaration whose handler key no module binds, and a route
-// whose policy leaves its read class or its write scope undecided.
+// Compose is the routes each module of modules serves on a server built with deps and the
+// handlers the modules bind (boundHandlers), in the list's order, and every fault that stops the
+// server from serving them: a route two modules declare, a route a line serves that is another
+// module's, a route with no handler, a v1legacy declaration whose handler key no module binds, and
+// a route whose policy leaves its read class or its write scope undecided.
 func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
+	deps.BoundHandlers = boundHandlers
 	var composed []ComposedRoute
 	var faults []string
 	declaredBy := map[string]string{}
@@ -68,7 +70,10 @@ func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
 				continue
 			}
 			declaredBy[key] = module.Name
-			if handlerKey := route.HandlerKey(); handlerKey != "" && boundHandlers[handlerKey] == nil {
+			if owner := route.Module(); owner != module.Name {
+				faults = append(faults, fmt.Sprintf("%s: %s is a route of module %s", module.Name, key, owner))
+			}
+			if handlerKey := route.HandlerKey(); handlerKey != "" && deps.BoundHandlers[handlerKey] == nil {
 				faults = append(faults, fmt.Sprintf("%s: %s names the handler key %s, which no module binds", module.Name, key, handlerKey))
 			} else if !route.Handled() {
 				faults = append(faults, fmt.Sprintf("%s: %s has no handler", module.Name, key))
@@ -80,8 +85,8 @@ func Compose(modules []Module, deps api.Deps) ([]ComposedRoute, []string) {
 	return composed, faults
 }
 
-// policyFaults names what the route's policy leaves undecided: a GET with no read class or no
-// as_of kind, and a write with no write scope, which no module default may decide for it.
+// policyFaults names what the route's policy leaves undecided: a GET with no read class, and a
+// write with no write scope, which no module default may decide for it.
 func policyFaults(route ComposedRoute) []string {
 	policy := route.Policy()
 	switch {
@@ -107,7 +112,7 @@ func routesOf(composed []ComposedRoute) []api.Route {
 // /api/v1's, version 2 GET /api/v2's, and any other is refused. `envoy-dispatch routes` prints
 // it, and the docs site's API reference is generated from that output.
 func WriteRouteIndex(w io.Writer, version int) error {
-	composed, faults := Compose(modules, api.Deps{BoundHandlers: boundHandlers})
+	composed, faults := Compose(modules, api.Deps{})
 	if len(faults) > 0 {
 		return errors.New("the composed routes cannot be served: " + strings.Join(faults, "; "))
 	}

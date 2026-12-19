@@ -1,7 +1,7 @@
 // Package routefile names the file that declares one Dispatch route in package api. It is the one
-// statement of the rule, and package api's tests hold every route file to it. A route's name is
-// what makes two branches that add one route meet as one file added twice, a conflict git shows,
-// rather than as two files that merge cleanly and declare the route twice.
+// statement of the rule, and the code-rule analyzer routefiles holds every route file to it. A
+// route's name is what makes two branches that add one route meet as one file added twice, a
+// conflict git shows, rather than as two files that merge cleanly and declare the route twice.
 package routefile
 
 import (

@@ -58,8 +58,10 @@ func registryRoutes(deps Deps, module string) []Route {
 	return routes
 }
 
-// policy is the Policy the mounted route holds, its approve-only admission as applyApprovePolicy
-// stamped it.
+// policy is the Policy the mounted route holds, with the results scope and the approve-only
+// admission (ApproveOnly, ApproveApprovalAsks) as applyApprovePolicy stamped them. The approve
+// list's states stay on the mounted route (ApproveStates): a declaration's ApproveState is its own
+// entry of that list, which a mounted route does not hold.
 func (route apiRoute) policy() Policy {
 	policy := route.routeRow.policy()
 	policy.ResultsScope = route.ResultsScope

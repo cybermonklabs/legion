@@ -229,8 +229,25 @@ func uploadReplayV1(s *server) keyedReplay {
 	return replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV1))
 }
 
+// keyed is the keyed facts the declaration states, bound to s: how a repeat is answered, whether
+// its steps resume, how it rereads a post, and how the keyed layer refuses in the route's shape.
+func (declaration routeDecl) keyed(s *server) keyedRoute {
+	route := keyedRoute{resumes: declaration.Resumes, reread: declaration.Reread}
+	if declaration.Replay != nil {
+		route.replay = declaration.Replay(s)
+	}
+	if refuse := declaration.RefuseKey; refuse != nil {
+		route.refuse = func(w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage) {
+			refuse(s, w, r, err, recovery)
+		}
+	}
+	return route
+}
+
+// statusChangeKeyedRoute is the status change's keyed facts as its own declaration states them,
+// which the issue PATCH's status-change form is keyed by too.
 func (s *server) statusChangeKeyedRoute() keyedRoute {
-	return keyedRoute{replay: statusChangeReplay(s), resumes: true, refuse: s.refuseStatusChangeKey}
+	return packageRegistries().declaration(routePostV1IssuesKeyStatusChange).keyed(s)
 }
 
 // refuseKeyed answers err, a refusal the keyed layer decides itself, as route answers one

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // Server is the router composed over a module list and mounted on Mux, with the routes the
@@ -47,21 +48,22 @@ func WithoutTestHooks() Option {
 	return func(set *settings) { set.noTestHooks = true }
 }
 
-// New mounts the router on a recording mux, its API composed over the module list as each option
-// changes it, and waits for the API's background work once the test's lifetime has ended.
+// New composes the API over the module list as each option changes it, failing the test on a
+// fault of the composition, then mounts the router on a recording mux and waits for the API's
+// background work once the test's lifetime has ended.
 func New(t testing.TB, options ...Option) Server {
 	t.Helper()
 	set := settings{modules: app.Modules()}
 	for _, option := range options {
 		option(&set)
 	}
-	mux := &routing.RecordingMux{}
-	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules))
-	t.Cleanup(background.Wait)
 	composed, faults := app.Compose(set.modules, api.Deps{TestHooksEnabled: !set.noTestHooks})
 	if len(faults) > 0 {
 		t.Fatalf("the composition refused the module list: %s", strings.Join(faults, "; "))
 	}
+	mux := &routing.RecordingMux{}
+	background := routes.MountOn(appContext(t, !set.noTestHooks), mux, app.MountModules(set.modules))
+	testcleanup.Add(t, background.Wait)
 	return Server{Mux: mux, Modules: set.modules, Composed: composed}
 }
 
@@ -73,7 +75,7 @@ func appContext(t testing.TB, testHooks bool) *routes.AppContext {
 	people := &memoryPeople{people: map[string]auth.PersonMembership{}}
 	who := identity.HeaderIdentity{People: people}
 	documents := docs.New(docs.Deps{Events: events.NewBroker(), Identity: who})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := docstest.Shutdown(t, context.Background(), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}

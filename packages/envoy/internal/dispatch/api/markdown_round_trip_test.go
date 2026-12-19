@@ -28,6 +28,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The /api/v1 patterns of the inline and the file round trips, and each route as
+// "<method> <pattern>", which the tests of both round trips send their requests to.
+const (
+	markdownRoundTripPattern = "/api/v1/markdown/round-trip"
+	markdownRoundTripRoute   = http.MethodPost + " " + markdownRoundTripPattern
+	fileRoundTripPattern     = "/api/v1/markdown/file-round-trip"
+	fileRoundTripRoute       = http.MethodPost + " " + fileRoundTripPattern
+)
+
 // markdownCorpus is every markdown document of the parser's corpus, which holds what the two
 // renderings have to agree on: tables, footnotes, typed blocks, lazy lines, escapes and the
 // generated cases a fuzzer found.

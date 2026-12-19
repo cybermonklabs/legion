@@ -23,7 +23,8 @@ go_test(
     # the absent-fields fixture the composed declarations are held to.
     data = [
         "//packages/envoy/cmd/dispatch:go_files",  # keep
-        "//packages/envoy/internal/dispatch/api:all_files",  # keep
+        "//packages/envoy/internal/dispatch/api:go_files",  # keep
+        "//packages/envoy/internal/dispatch/api:testdata/v1-only-routes.txt",  # keep
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep
         "//packages/envoy/internal/dispatch/routes:go_files",  # keep
     ],

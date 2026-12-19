@@ -29,8 +29,9 @@ const apiDir = "../api"
 // each module's routes. It fails, naming what it finds, for a registered pattern no module
 // declares, a route two declarations claim, a composed route the server does not register, and a
 // route file of package api that declares nothing; the composition (app.Compose) refuses a route
-// with no handler, a route whose policy is not resolved and a handler key no module binds before
-// the server is built. Each sub-test plants one of these and the walk names it.
+// with no handler, a route whose policy is not resolved, a handler key no module binds and a line
+// that serves another module's route before the server is built. Each sub-test plants one of
+// these and the walk names it.
 func TestEachRouteIsDeclaredByOneModule(t *testing.T) {
 	t.Parallel()
 	server := apptest.New(t)
@@ -64,6 +65,12 @@ func TestEachRouteIsDeclaredByOneModule(t *testing.T) {
 			Bindings: func(api.Deps) []api.Route { return []api.Route{claimed.Route} },
 		}), api.Deps{TestHooksEnabled: true})
 		requireFault(t, faults, "POST /api/v2/issues is declared by api and by scratch")
+	})
+	t.Run("a line that serves another module's routes", func(t *testing.T) {
+		renamed := app.Modules()
+		renamed[0].Name = "scratch"
+		_, faults := app.Compose(renamed, api.Deps{TestHooksEnabled: true})
+		requireFault(t, faults, "scratch: POST /api/v2/issues is a route of module api")
 	})
 	t.Run("a composed route the server does not register", func(t *testing.T) {
 		unmounted := slices.DeleteFunc(slices.Clone(server.Mux.Mounts), func(mount routing.RecordedMount) bool {

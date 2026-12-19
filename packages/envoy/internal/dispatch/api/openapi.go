@@ -1140,12 +1140,6 @@ func RefusalCodes(p Policy, facts RouteFacts) map[string]any {
 	return named
 }
 
-// openAPIOperationCodes are the refusal codes route can answer, by name, each with its status
-// (RefusalCodes).
-func openAPIOperationCodes(route apiRoute) map[string]any {
-	return RefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
-}
-
 // mountedPolicy is the Policy route is mounted under: its row's, with the admissions the table
 // stamps on the mount (applyApprovePolicy) and the bound its body is held to (routeRow.bodyLimit).
 func mountedPolicy(route apiRoute) Policy {

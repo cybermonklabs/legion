@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
@@ -19,11 +20,16 @@ import (
 // site's API reference is generated from: every route of one version that the composed server
 // registers, as GET /api/v1 or GET /api/v2 serves it, and no test hook. The server is composed with
 // no database and no test hook, mounted on a recording mux, and each index lists exactly the
-// patterns of its own version that the mux holds from the API's table, byte for byte as the
-// server's own GET answers it; GET /api/v2 answers them all on one page.
+// patterns of its own version that the mux holds from the API's table, each once and with the
+// auth and the description of its composed route, byte for byte as the server's own GET answers
+// it; GET /api/v2 answers them all on one page.
 func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 	t.Parallel()
 	server := apptest.New(t, apptest.WithoutTestHooks())
+	composed := make(map[string]app.ComposedRoute, len(server.Composed))
+	for _, route := range server.Composed {
+		composed[route.Key()] = route
+	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
 			version := 1
@@ -35,8 +41,10 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 				t.Fatal(err)
 			}
 			type printedEntry struct {
-				Method string `json:"method"`
-				Path   string `json:"path"`
+				Method      string `json:"method"`
+				Path        string `json:"path"`
+				Auth        string `json:"auth"`
+				Description string `json:"description"`
 			}
 			var printed struct {
 				Routes []printedEntry `json:"routes"`
@@ -58,9 +66,18 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 			}
 			listed := map[string]bool{}
 			for _, entry := range entries {
-				listed[entry.Method+" "+entry.Path] = true
+				key := entry.Method + " " + entry.Path
+				if listed[key] {
+					t.Errorf("the printed index lists %s twice", key)
+				}
+				listed[key] = true
 				if strings.Contains(entry.Path, "/_test") {
 					t.Errorf("the printed index carries the test hook %s %s", entry.Method, entry.Path)
+				}
+				if route, held := composed[key]; held {
+					if auth, description := string(route.Policy().Auth), api.RouteDescription(route.Route); entry.Auth != auth || entry.Description != description {
+						t.Errorf("%s is printed with auth %q and description %q; its composed route states %q and %q", key, entry.Auth, entry.Description, auth, description)
+					}
 				}
 			}
 			registered := map[string]bool{}
