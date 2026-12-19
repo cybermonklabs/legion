@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,7 +39,7 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 	// The skip stays here, before the subtests, although storetest.Open skips too: a skip of the
 	// subtests alone would still print this test's PASS line with no database, and that line is
 	// what the issue's check c-off reads.
-	storetest.SkipWithoutDatabase(t)
+	testdb.SkipWithoutServer(t)
 	t.Parallel()
 	t.Run("repository_named", func(t *testing.T) {
 		t.Parallel()

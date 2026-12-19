@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -17,11 +16,7 @@ import (
 // The test server (testdb.Server) needs a PostgreSQL 18 superuser, pgvector and pg_textsearch preloaded.
 func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
-	storetest.SkipWithoutDatabase(t)
-	serverURL, _, err := testdb.Server()
-	if err != nil {
-		t.Fatal(err)
-	}
+	serverURL := testdb.SkipWithoutServer(t)
 	ctx := t.Context()
 	admin, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, serverURL))
 	if err != nil {

@@ -291,7 +291,7 @@ func deploymentCollationStore(t *testing.T) *store.Store {
 	ctx := context.Background()
 	raw, set, err := testdb.Server()
 	if !set {
-		t.Fatal(testdb.ServerVariable() + " must name the test server")
+		t.Fatal(testdb.DatabaseURLEnv + " must name the test server")
 	}
 	if err != nil {
 		t.Fatal(err)

@@ -44,7 +44,7 @@ func TestStandaloneVersionReadersRefuseStoredFiles(t *testing.T) {
 	if _, set, _ := testdb.Server(); !set {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
-			t.Fatalf("could not run: set %s or LEGION_TEST_PG_DSN to a disposable test Postgres server", testdb.ServerVariable())
+			t.Fatalf("could not run: set %s or LEGION_TEST_PG_DSN to a disposable test Postgres server", testdb.DatabaseURLEnv)
 		}
 		t.Setenv(testdb.DatabaseURLEnv, dsn)
 	}

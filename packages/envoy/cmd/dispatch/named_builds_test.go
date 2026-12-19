@@ -267,7 +267,7 @@ func readNamedBuildInputs(roles []buildRole) (map[string]string, map[string]stri
 	}
 	if _, set, _ := testdb.Server(); !set {
 		missing = append(missing, fmt.Sprintf("%s is unset: name the Postgres server the builds' database is made on, as %s=\"$LEGION_TEST_PG_DSN\"",
-			testdb.ServerVariable(), testdb.DatabaseURLEnv))
+			testdb.DatabaseURLEnv, testdb.DatabaseURLEnv))
 	}
 	// An overlay builds sources that neither source contract records.
 	if os.Getenv("ENVOY_TEST_GO_OVERLAY") != "" {

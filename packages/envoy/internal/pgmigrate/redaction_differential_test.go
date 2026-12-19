@@ -780,22 +780,15 @@ func replacedMarker(text string) string {
 	return strings.Replace(text, marker, markerReplacement, 1)
 }
 
-// fixtureServer is the URL of the test server testdb.Server answers, at its postgres database,
-// which testdb.DatabaseOn makes a test's own database from, and skips the test with skip when no
+// fixtureServer is the URL of the test server testdb.SkipWithoutServer answers, at its postgres
+// database, which testdb.DatabaseOn makes a test's own database from, and skips the test when no
 // server is set. It does not call testpg.URL, which starts a container when none is. It makes
 // nothing and connects to nothing, so a test that splits into subtests skips at its start and
 // makes its database in the subtest that uses it (TestRedactionAgainstServerOutcomes).
-func fixtureServer(t *testing.T, skip string) string {
+func fixtureServer(t *testing.T) string {
 	t.Helper()
-	raw, set, err := testdb.Server()
-	if !set {
-		t.Skip(skip)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	// testdb.Server refused a URL that does not parse.
-	adminURL, _ := url.Parse(raw)
+	// testdb.SkipWithoutServer refused a URL that does not parse.
+	adminURL, _ := url.Parse(testdb.SkipWithoutServer(t))
 	adminURL.Path = "/postgres"
 	return adminURL.String()
 }
@@ -832,7 +825,7 @@ func TestRedactionAgainstServerOutcomes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("asks a server about thousands of statements")
 	}
-	server := fixtureServer(t, "DISPATCH_TEST_DATABASE_URL must be set")
+	server := fixtureServer(t)
 	settings := [2]string{"on", "off"}
 	sample := serverSample(t)
 	parts := slices.Collect(slices.Chunk(sample, sampleChunk))

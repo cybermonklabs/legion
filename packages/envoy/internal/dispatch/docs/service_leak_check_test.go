@@ -57,7 +57,7 @@ func TestTheLeakCheckWaitsForAShutDownServiceAndFailsOneNeverShutDown(t *testing
 	// plus 30 s of wall clock; beside the package's parallel tests those children would share the
 	// runner's 4 vCPU and its memory with them.
 	if _, set, _ := testdb.Server(); !set {
-		t.Skip(testdb.ServerVariable() + " is unset, so the child builds no service and nothing here is tested")
+		t.Skip(testdb.DatabaseURLEnv + " is unset, so the child builds no service and nothing here is tested")
 	}
 	for _, test := range []struct {
 		child    string

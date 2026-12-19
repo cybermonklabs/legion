@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"testing"
 )
 
 // DatabaseURLEnv names the Postgres server the tests run against. Its database path is ignored:
@@ -31,9 +32,9 @@ func ServerVariable() string {
 // one, and err, where it does not parse, is a fixed text that carries nothing of the URL. url.Parse's
 // error quotes the URL, and even the error it wraps can (an invalid port's quotes what follows the
 // authority's last colon, which for a password holding an unescaped '#', '/' or '?' is the
-// password's first part). Every test reads the server's URL through here, so each test of a binary
-// whose server DatabaseURLFromEnv names runs on that server rather than skipping
-// (internal/textcheck's TestEveryTestServerReadGoesThroughTestdb).
+// password's first part). Every test reads the server's URL through here or SkipWithoutServer, so
+// each test of a binary whose server DatabaseURLFromEnv names runs on that server rather than
+// skipping (internal/textcheck's TestEveryTestServerReadGoesThroughTestdb).
 func Server() (raw string, set bool, err error) {
 	variable := ServerVariable()
 	raw = os.Getenv(variable)
@@ -44,4 +45,18 @@ func Server() (raw string, set bool, err error) {
 		return "", true, errors.New(variable + " does not parse")
 	}
 	return raw, true, nil
+}
+
+// SkipWithoutServer is the test server's URL (Server) for a test that needs one: it skips t when no
+// server is set, naming the variables that set one, and fails t when the URL does not parse.
+func SkipWithoutServer(t testing.TB) string {
+	t.Helper()
+	raw, set, err := Server()
+	if !set {
+		t.Skip(DatabaseURLEnv + " (or the variable " + DatabaseURLFromEnv + " names) must be set to run Postgres-backed tests")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }

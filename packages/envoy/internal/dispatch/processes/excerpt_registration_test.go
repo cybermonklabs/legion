@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testtmp"
 )
 
@@ -531,11 +532,11 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 // and says neither that it passed nor that it skipped.
 //
 // It opens no database, but it skips where its neighbours' storetest.Open does, when no test
-// database is set (storetest.SkipWithoutDatabase). A run without a test database need not have
+// database is set (testdb.SkipWithoutServer). A run without a test database need not have
 // psql, and without psql the script exits with "psql is required" before the check runs.
 func TestExcerptWritesRegistrationCheckRefusesUnreachableDatabase(t *testing.T) {
 	t.Parallel()
-	storetest.SkipWithoutDatabase(t)
+	testdb.SkipWithoutServer(t)
 	socketDir := filepath.Join(testtmp.Dir(t, "no-server/.s.PGSQL.5432"), "no-server")
 	code, out := runRegistrationCheck(t, "postgres:///postgres?host="+url.QueryEscape(socketDir))
 	t.Logf("unreachable database:\n%s", out)

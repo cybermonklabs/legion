@@ -56,7 +56,7 @@ func serverReads(root string) (reads []string, read int, err error) {
 		if err != nil {
 			return err
 		}
-		if !bytes.Contains(source, []byte(testdb.DatabaseURLEnv)) && !bytes.Contains(source, []byte("DatabaseURL")) {
+		if !namesAServerVariable(source) {
 			return nil
 		}
 		file, err := parser.ParseFile(fileSet, at, source, parser.SkipObjectResolution)
@@ -155,9 +155,20 @@ func TestEveryTestServerReadGoesThroughTestdb(t *testing.T) {
 		t.Fatal("the walk parsed no Go file that names a test server variable: it saw nothing")
 	}
 	if len(reads) > 0 {
-		t.Errorf("Go files read a test server variable for themselves, so a run that sets only %s skips or fails them; read the server with testdb.Server (or storetest.SkipWithoutDatabase) and name its variable with testdb.ServerVariable:\n%s",
-			serverVariables["DatabaseURLFromEnv"], strings.Join(reads, "\n"))
+		t.Errorf("Go files read a test server variable for themselves, so a run that sets only %s skips or fails them; read the server with testdb.SkipWithoutServer (or testdb.Server) and name its variable with testdb.DatabaseURLEnv where none is set:\n%s",
+			testdb.DatabaseURLFromEnv, strings.Join(reads, "\n"))
 	}
+}
+
+// namesAServerVariable is whether source holds a test server variable's name, or its testdb
+// constant's: the files serverReads parses.
+func namesAServerVariable(source []byte) bool {
+	for constant, variable := range serverVariables {
+		if bytes.Contains(source, []byte(constant)) || bytes.Contains(source, []byte(variable)) {
+			return true
+		}
+	}
+	return false
 }
 
 // The guard finds each form of a read the module had, and passes over testdb's own tree and the

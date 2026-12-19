@@ -326,7 +326,7 @@ func defectsDatabase(t *testing.T) string {
 	raw, set, err := testdb.Server()
 	if !set {
 		t.Fatalf("%s names a build, which serves a database this test creates on the server %s names, and %s is unset",
-			defectsServerBinaryEnv, testdb.ServerVariable(), testdb.ServerVariable())
+			defectsServerBinaryEnv, testdb.DatabaseURLEnv, testdb.DatabaseURLEnv)
 	}
 	if err != nil {
 		t.Fatal(err)

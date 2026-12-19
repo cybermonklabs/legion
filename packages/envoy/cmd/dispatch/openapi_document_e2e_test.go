@@ -46,7 +46,7 @@ const (
 // real Dispatch processes. A missing input fails the proof rather than skipping a subtest.
 func TestOpenAPIDocumentLive(t *testing.T) {
 	if _, set, _ := testdb.Server(); !set {
-		t.Fatalf("%s is required", testdb.ServerVariable())
+		t.Fatalf("%s is required", testdb.DatabaseURLEnv)
 	}
 	head := openAPILiveBinary(t, e2eDispatchBinEnv)
 	base := openAPILiveBinary(t, e2eBaseBinEnv)

@@ -33,6 +33,6 @@ func TestMain(m *testing.M) {
 func requireDatabaseInCI(t *testing.T) {
 	t.Helper()
 	if _, set, _ := testdb.Server(); !set {
-		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", testdb.ServerVariable())
+		testdb.SkipOutsideCI(t, "set %s to run this acceptance test", testdb.DatabaseURLEnv)
 	}
 }

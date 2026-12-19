@@ -51,7 +51,7 @@ type issueCreateClientsConfig struct {
 func TestIssueCreateClientsLive(t *testing.T) {
 	// Serial: this proof upgrades one database and drives one browser cookie context.
 	if _, set, _ := testdb.Server(); !set {
-		t.Fatalf("%s is required; a skipped run is not a client proof", testdb.ServerVariable())
+		t.Fatalf("%s is required; a skipped run is not a client proof", testdb.DatabaseURLEnv)
 	}
 	for _, name := range []string{cipherstoretest.DatabaseURLEnv, "ISSUE_CREATE_CLIENTS_EVIDENCE_DIR", "ISSUE_CREATE_WEB_DIST", "ISSUE_CREATE_CLI_ROOT", "ISSUE_CREATE_BROWSER_TMPDIR"} {
 		if os.Getenv(name) == "" {

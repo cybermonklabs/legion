@@ -602,7 +602,7 @@ func findOrMakeOpen(end time.Time, bounded bool) (name string, made bool, host s
 		return "", false, "", err
 	}
 	if !set {
-		return "", false, "", errors.New(testdb.ServerVariable() + " is unset")
+		return "", false, "", errors.New(testdb.DatabaseURLEnv + " is unset")
 	}
 	// testdb.Server refused a URL that does not parse.
 	server, _ := url.Parse(raw)

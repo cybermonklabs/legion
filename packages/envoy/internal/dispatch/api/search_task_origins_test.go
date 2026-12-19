@@ -98,7 +98,7 @@ func TestCaptureSearchTaskOriginBaseline(t *testing.T) {
 		t.Fatalf("capture only the pinned baseline %s, with its own search and pmdoc code", searchTaskOriginBase)
 	}
 	if _, set, _ := testdb.Server(); !set {
-		t.Fatal(testdb.ServerVariable() + " must name a real PostgreSQL test server")
+		t.Fatal(testdb.DatabaseURLEnv + " must name a real PostgreSQL test server")
 	}
 	runSearchTaskOriginCases(t, out)
 }
