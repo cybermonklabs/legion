@@ -256,6 +256,12 @@ func (s *server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	// The page's stored texts carry their display trees under the header, as an issue's event log
+	// carries them (listIssueEvents): one pass registers each payload text and reads its stored
+	// tree.
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	attachEventTrees(events, reader)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, events)
 }
 
