@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -207,4 +208,9 @@ func resolveBootIdentityDevSignIn(env settingValues, boot bootConfig, devSignIn 
 		boot.DevSignIn = true
 	}
 	return boot, nil
+}
+
+func fillIdentityDepsInput(boot bootConfig, input *api.IdentityDepsInput) {
+	input.AgentSecretsURL = boot.AgentSecretsURL
+	input.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 }

@@ -357,8 +357,7 @@ type bootClock interface {
 func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.AppContextOptions {
 	built.SignInRule = signInRule(boot)
 	built.AgentTokens = boot.AgentTokens
-	built.NewIssueLabel = boot.NewIssueLabel
-	built.NewIssueSession = boot.NewIssueSession
+	fillIssuesDepsInput(boot, &built.IssuesDepsInput)
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
 	built.ConversationFrameOrigins = boot.ConversationFrameOrigins
@@ -368,21 +367,16 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.EnvoyToken = boot.EnvoyToken
 	built.EnvoyAccountTokenFile = boot.EnvoyAccountTokenFile
 	built.EnvoyGoogleAudience = boot.EnvoyGoogleAudience
-	built.GitHubAPIBase = boot.GitHubAPIBase
+	fillGitHubDepsInput(boot, &built.GitHubDepsInput)
 	// The link names the App main loaded: DISPATCH_APP_CLIENT_ID's client id where it is set,
 	// which the App's own client id then is, and app.json's where only that file names the App.
 	built.GitHubLink = boot.GitHubLink
 	if built.GitHubLink.ClientID == "" && built.App != nil {
 		built.GitHubLink.ClientID = built.App.ClientID
 	}
-	built.AgentSecretsURL = boot.AgentSecretsURL
-	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
-	built.IssueCreateScope = boot.IssueCreateScope
-	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
-	built.SearchHedgeAfter = boot.SearchHedgeAfter
-	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
-	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
-	built.SearchItemsWorkerRuns = true
+	fillIdentityDepsInput(boot, &built.IdentityDepsInput)
+	fillProjectsDepsInput(boot, &built.ProjectsDepsInput)
+	fillSearchDepsInput(boot, &built.SearchDepsInput)
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -390,7 +384,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.HorizonStallAfter = boot.HorizonStallAfter
 	built.HorizonWarnEvery = boot.HorizonWarnEvery
 	built.ListenerRosterUncached = boot.ListenerRosterUncached
-	built.OutboxPublishes = !boot.NATSDisabled
+	fillPostsDepsInput(boot, &built.PostsDepsInput)
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM

@@ -50,3 +50,10 @@ func resolveBootSearchTestSettings(env settingValues, boot bootConfig) (bootConf
 	}
 	return boot, nil
 }
+
+func fillSearchDepsInput(boot bootConfig, input *api.SearchDepsInput) {
+	input.SearchHedgeAfter = boot.SearchHedgeAfter
+	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
+	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).
+	input.SearchItemsWorkerRuns = true
+}

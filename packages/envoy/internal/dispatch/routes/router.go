@@ -30,25 +30,19 @@ import (
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -149,16 +143,7 @@ type AppContextOptions struct {
 	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
-	CIStamps    api.CIStamps
-	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
-	// typed words (cmd/dispatch: DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION); empty
-	// where the deployment configured neither. See api.DepsInput.
-	NewIssueLabel   string
-	NewIssueSession string
-	// SpecForm is the form of The Spec main built from DISPATCH_SPEC_ROOTS (api.NewSpecForm),
-	// which set the gate of Docs; nil names no root. See api.DepsInput.
-	SpecForm  *api.SpecForm
-	ServerURL string
+	ServerURL   string
 	// ServedOrigins are the other addresses the server serves beside ServerURL (cmd/dispatch:
 	// DISPATCH_SERVED_ORIGINS), and FormerOrigins the addresses it served before (cmd/dispatch:
 	// DISPATCH_FORMER_ORIGINS), each written as weborigin.Parse returns it: the router answers a
@@ -183,11 +168,6 @@ type AppContextOptions struct {
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
-	Embedder embed.Embedder
-	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
-	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
-	Answerer api.Answerer
 	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
 	// api.Deps.RewriteDefine.
@@ -198,46 +178,9 @@ type AppContextOptions struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations api.WriteDestinationResolver
-	App                      *auth.AppConfig
-	GitHubAPIBase            string
-	OIDC                     api.ServiceTokenVerifier
-	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
-	// for the rate reading); see api.DepsInput.
-	GitHubRate *githubrate.Counter
-	// BrokerTokens decides a caller presenting an access token the secrets broker issued, under
-	// the DPoP scheme; nil where no broker is configured. cmd/dispatch builds it
-	// (brokerTokenVerifier). See api.DepsInput.
-	BrokerTokens *ciphertoken.Verifier
-	AgentStream  agentstream.Source
-	// AgentPublisher queues a person's targeted message on its session's own subject when no store
-	// of the listener's holds that session: cmd/dispatch's NATS client, its recorder under the
-	// test hooks with NATS disabled, and nil otherwise. See api.Deps.AgentPublisher.
-	AgentPublisher api.AgentPublisher
 	// Lifetime is the process context the API's background work runs on, which New passes to
 	// api.Register as its lifetime; required, since api.Register refuses a nil one.
 	Lifetime context.Context
-	// MergeWindowRepos is the repositories the merge window runs for, none where it does not run;
-	// see api.DepsInput.
-	MergeWindowRepos []string
-	// MergeWindowQueueCaps is each of those repositories' queue cap, as the boot reads
-	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS; see api.DepsInput.
-	MergeWindowQueueCaps mergewindow.QueueCaps
-	// ConflictWorker is shared by the API and the merge-window evaluator.
-	ConflictWorker *api.ForwardMergeWorker
-	// AgentSecretsURL/AgentSecretsTokenFile configure the credential-request UI's secrets broker
-	// client; empty URL means the feature is off. See api.DepsInput.
-	AgentSecretsURL       string
-	AgentSecretsTokenFile string
-	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See api.Deps.IssueCreateScope.
-	IssueCreateScope bool
-	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS. See
-	// api.Deps.ProjectRepositoryReaders.
-	ProjectRepositoryReaders []api.ServiceSubject
-	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
-	SearchHedgeAfter time.Duration
-	// SearchItemsWorkerRuns says the process runs the search items worker. See
-	// api.Deps.SearchItemsWorkerRuns.
-	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store main built from DISPATCH_FILE_STORE_BUCKET; nil keeps
 	// files in Postgres. See api.DepsInput.
 	Files            files.Store
@@ -261,22 +204,8 @@ type AppContextOptions struct {
 	// ListenerRosterUncached is for end-to-end test processes only (cmd/dispatch:
 	// DISPATCH_TEST_ROSTER_UNCACHED); see api.DepsInput.
 	ListenerRosterUncached bool
-	// OutboxPublishes is that an outbox publishes this deployment's events (cmd/dispatch: every
-	// deployment but DISPATCH_NATS_DISABLED=1's); see api.Deps.OutboxPublishes.
-	OutboxPublishes bool
-	// CIRecords is the check states settler's reader of the listener's CI record bucket
-	// (cmd/dispatch: ciRecordReaders' settler reader), nil where the process has no NATS; see
-	// api.Deps.CIRecords.
-	CIRecords api.CIRecords
-	// CheckStatesCurrentHeadExpiry is on where NATS is on and no CI reconcile pass runs
-	// (cmd/dispatch: no GitHub App private key); see api.Deps.CheckStatesCurrentHeadExpiry.
-	CheckStatesCurrentHeadExpiry bool
 	// Metrics is the process's metrics registry (cmd/dispatch's /metrics); see api.Deps.Metrics.
 	Metrics *metrics.Registry
-	// AnswersLatency times the answers reads this process serves for the keyword fill's pause,
-	// which cmd/dispatch gives the fill too (textversions.Config.Latency); nil times none. See
-	// api.Deps.AnswersLatency.
-	AnswersLatency *sessionanswers.Latency
 	// DevSignIn mounts GET /auth/_dev/signin, which issues the session cookie for any person
 	// named with no sign-in issuer exchange, and makes the whole router refuse a request whose Host
 	// is not the dashboard origin. cmd/dispatch sets it from DISPATCH_DEV_SIGNIN behind its boot
@@ -286,9 +215,6 @@ type AppContextOptions struct {
 	// While it is ahead each /api/v1 answer carries a Sunset header naming it, and once it has
 	// passed every path under /api/v1 answers 410 API_V1_ENDED (endAPIV1).
 	APIV1End time.Time
-	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE as the boot read it; the zero value is off.
-	// See api.Deps.ParentStatusRule.
-	ParentStatusRule api.ParentStatusRule
 	// TrustedProxyRanges are the proxies whose X-Forwarded-For Dispatch trusts (cmd/dispatch:
 	// DISPATCH_TRUSTED_PROXY_RANGES): the caller address every request is keyed and logged by is
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
@@ -300,6 +226,20 @@ type AppContextOptions struct {
 	// these origins, in this order, and no X-Frame-Options. None leaves that page with no frame
 	// protection; every other page refuses every frame (setPageHeaders).
 	ConversationFrameOrigins []string
+	// Each module's part of api.DepsInput, which BuildAppContext hands to api.NewDeps whole but for
+	// GitHubDepsInput's GitHubTokenKeys and GitHubOAuth, which it makes of SigningKey and GitHubLink.
+	// The graph module's part it makes of SigningKey alone.
+	api.ChecksDepsInput
+	api.IssuesDepsInput
+	api.DocumentsDepsInput
+	api.SearchDepsInput
+	api.GoingDepsInput
+	api.GitHubDepsInput
+	api.DeliveryDepsInput
+	api.IdentityDepsInput
+	api.AgentsDepsInput
+	api.PostsDepsInput
+	api.ProjectsDepsInput
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.
@@ -355,14 +295,13 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
+	gitHub := opts.GitHubDepsInput
+	gitHub.GitHubTokenKeys = opts.SigningKey
+	gitHub.GitHubOAuth = githubOAuth
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
 		AgentTokens:              opts.AgentTokens,
-		CIStamps:                 opts.CIStamps,
-		NewIssueLabel:            opts.NewIssueLabel,
-		NewIssueSession:          opts.NewIssueSession,
-		SpecForm:                 opts.SpecForm,
 		ServerURL:                opts.ServerURL,
 		ServedOrigins:            opts.ServedOrigins,
 		FormerOrigins:            opts.FormerOrigins,
@@ -372,30 +311,10 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		Docs:                     opts.Docs,
-		Embedder:                 opts.Embedder,
-		Answerer:                 opts.Answerer,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
 		Events:                   opts.Events,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,
-		MergeWindowRepos:         opts.MergeWindowRepos,
-		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
-		ConflictWorker:           opts.ConflictWorker,
-		App:                      opts.App,
-		GitHubAPIBase:            opts.GitHubAPIBase,
-		GitHubTokenKeys:          opts.SigningKey,
-		GitHubOAuth:              githubOAuth,
-		GitHubRate:               opts.GitHubRate,
-		OIDC:                     opts.OIDC,
-		BrokerTokens:             opts.BrokerTokens,
-		AgentStream:              opts.AgentStream,
-		AgentPublisher:           opts.AgentPublisher,
-		AgentSecretsURL:          opts.AgentSecretsURL,
-		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
-		IssueCreateScope:         opts.IssueCreateScope,
-		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
-		SearchHedgeAfter:         opts.SearchHedgeAfter,
-		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		TestHooksEnabled:         opts.TestHooksEnabled,
 		RouteRosterTTL:           opts.RouteRosterTTL,
@@ -404,17 +323,23 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		HorizonStallAfter:        opts.HorizonStallAfter,
 		HorizonWarnEvery:         opts.HorizonWarnEvery,
 		ListenerRosterUncached:   opts.ListenerRosterUncached,
-		OutboxPublishes:          opts.OutboxPublishes,
-		CIRecords:                opts.CIRecords,
 		Metrics:                  opts.Metrics,
-		AnswersLatency:           opts.AnswersLatency,
 		DashboardEntry:           opts.DashboardEntry,
 		BuildCommit:              opts.BuildCommit,
-		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
 		DashboardAssets:          dashboardAssets,
-		ParentStatusRule:         opts.ParentStatusRule,
 
-		CheckStatesCurrentHeadExpiry: opts.CheckStatesCurrentHeadExpiry,
+		ChecksDepsInput:    opts.ChecksDepsInput,
+		IssuesDepsInput:    opts.IssuesDepsInput,
+		DocumentsDepsInput: opts.DocumentsDepsInput,
+		SearchDepsInput:    opts.SearchDepsInput,
+		GoingDepsInput:     opts.GoingDepsInput,
+		GitHubDepsInput:    gitHub,
+		DeliveryDepsInput:  opts.DeliveryDepsInput,
+		IdentityDepsInput:  opts.IdentityDepsInput,
+		AgentsDepsInput:    opts.AgentsDepsInput,
+		PostsDepsInput:     opts.PostsDepsInput,
+		ProjectsDepsInput:  opts.ProjectsDepsInput,
+		GraphDepsInput:     api.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(api.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)

@@ -39,3 +39,7 @@ func resolveBootProjectsFeatures(env settingValues, boot bootConfig) (bootConfig
 	}
 	return boot, nil
 }
+
+func fillProjectsDepsInput(boot bootConfig, input *api.ProjectsDepsInput) {
+	input.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
+}

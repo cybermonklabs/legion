@@ -2,6 +2,8 @@ package main
 
 import (
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
 // issuesBootConfig holds the issues module's part of bootConfig.
@@ -44,4 +46,10 @@ func resolveBootIssuesCreateScope(env settingValues, boot bootConfig) (bootConfi
 		return bootConfig{}, err
 	}
 	return boot, nil
+}
+
+func fillIssuesDepsInput(boot bootConfig, input *api.IssuesDepsInput) {
+	input.NewIssueLabel = boot.NewIssueLabel
+	input.NewIssueSession = boot.NewIssueSession
+	input.IssueCreateScope = boot.IssueCreateScope
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -47,4 +48,8 @@ func resolveBootGitHubTestSettings(env settingValues, boot bootConfig) (bootConf
 			strings.TrimSpace(env.get("DISPATCH_TEST_RATE_READING_BEFORE_RESET")), githubrate.LastMinute)
 	}
 	return boot, nil
+}
+
+func fillGitHubDepsInput(boot bootConfig, input *api.GitHubDepsInput) {
+	input.GitHubAPIBase = boot.GitHubAPIBase
 }
