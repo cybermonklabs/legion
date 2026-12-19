@@ -1,0 +1,38 @@
+# Never merged: INFRA-8857's t-smoke. Lists the listener image's layers on each platform, to find
+# the layers oci_load refuses as duplicate paths. Started by a push to its branch alone.
+name: Scratch smoke layers
+on:
+  push:
+    branches: [scratch/smoke-diag]
+permissions:
+  contents: read
+jobs:
+  layers:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+      - name: Build and list the layers
+        run: |
+          for t in listener heldport; do
+            bazel build --config=ci //packages/envoy/image:$t
+            layout=$(bazel cquery --config=ci --output=files //packages/envoy/image:$t)
+            root=$(bazel info --config=ci execution_root)
+            m=$(jq -r '.manifests[0].digest' "$root/$layout/index.json")
+            echo "== $t manifest $m"
+            jq -r '.layers[] | "\(.digest) \(.size)"' "$root/$layout/blobs/sha256/${m#sha256:}"
+            jq -r '.layers[].digest' "$root/$layout/blobs/sha256/${m#sha256:}" | sort | uniq -d | while read -r d; do
+              echo "duplicate layer $d:"; tar -tzvf "$root/$layout/blobs/sha256/${d#sha256:}" | head -20
+            done
+          done
+          for t in debs dpkg_db cacerts accounts envoy_home files; do
+            f=$(bazel cquery --config=ci --output=files //packages/envoy/image:$t | head -1)
+            echo "== $t $(sha256sum "$f" | cut -c1-16) $(stat -c %s "$f")"
+          done
