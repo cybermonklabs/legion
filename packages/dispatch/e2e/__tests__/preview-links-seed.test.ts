@@ -1,22 +1,31 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { settled, timeLeft } from "@legion/test-fixtures/wait";
 import type { Server } from "bun";
 
+import type { GraphEdge } from "../../web/src/api/types";
 import {
   churnUntil,
   compareCounts,
   countsUnder,
   createdSpec,
+  documentCounts,
   ensureProjects,
+  type LinkCounts,
+  type LinkSource,
   linkCounts,
   linkSources,
   PRIVATE_STAND_IN,
   Preview,
   parseOptions,
+  parseTimedTuplesLine,
   parseTuplesLine,
   seededLine,
   seededStandIns,
   seedPlan,
+  seedStandIn,
   standInProjects,
+  standInSummary,
+  TuplesLog,
   waitUntilPrivate,
   writePlan,
 } from "../preview-links-seed";
@@ -31,7 +40,9 @@ import { SHAPES_ANSWER } from "./source-shapes";
  * reads, their projects named as production's are, so a stand-in's name is told from them), the
  * map of projects, the writes it plans for a stand-in and sends to a stand-in preview of this
  * file's own, the private stand-in project and its wait, its stop once the preview's
- * `PREVIEW-TUPLES` lines reach a target, and the line it ends with.
+ * `PREVIEW-TUPLES` lines reach a target, its read of those lines by kubectl's time on each, the
+ * record of each stand-in against production's, a rerun that has nothing to write, and the line it
+ * ends with.
  */
 
 /** The shapes' answer with every key of their one project named as a production project's:
@@ -173,6 +184,9 @@ interface Seen {
 const seen: Seen[] = [];
 let preview: Server<undefined>;
 let made = 0;
+/** What the stand-in preview answers its reads with: the links into a stand-in, and the blocks of
+ *  each document by its id. */
+const held: { edges: unknown[]; blocks: Record<string, number> } = { blocks: {}, edges: [] };
 
 beforeAll(() => {
   preview = Bun.serve({
@@ -191,6 +205,16 @@ beforeAll(() => {
       made += 1;
       if (request.method === "GET" && url.pathname === "/api/v1/projects") {
         return Response.json([{ key: "ACME", name: "Stand-in ACME" }]);
+      }
+      if (request.method === "GET" && url.pathname === "/api/v1/references") {
+        return Response.json({ edges: held.edges, node: { id: url.searchParams.get("to") } });
+      }
+      const blocks =
+        held.blocks[/^\/api\/v1\/artifacts\/([^/]+)\/blocks$/.exec(url.pathname)?.[1] ?? ""];
+      if (request.method === "GET" && blocks !== undefined) {
+        return Response.json(
+          Array.from({ length: blocks }, (_, index) => ({ id: `b${index + 1}` }))
+        );
       }
       if (request.method === "POST" && url.pathname === "/api/v1/issues") {
         return Response.json(
@@ -219,6 +243,8 @@ afterAll(() => {
 
 beforeEach(() => {
   seen.length = 0;
+  held.edges = [];
+  held.blocks = {};
 });
 
 describe("the seeder's writes to a stand-in preview", () => {
@@ -343,7 +369,7 @@ describe("the seeder's tuple writes", () => {
     expect(parseTuplesLine('time=2026-12-18T12:00:00Z msg="dispatch: request"')).toBeUndefined();
   });
 
-  test("writes rounds until a PREVIEW-TUPLES line reaches the target, and stops there", async () => {
+  test("writes rounds until a PREVIEW-TUPLES line reaches the target, stops there, and records what each round wrote", async () => {
     const lines = [
       "PREVIEW-TUPLES ACME-12 1200",
       "PREVIEW-TUPLES ACME-12 3100",
@@ -356,9 +382,17 @@ describe("the seeder's tuple writes", () => {
       target: 4890,
       write: async (round) => {
         rounds.push(round);
+        return { removed: round * 50, retargeted: round * 50, written: 200 };
       },
     });
-    expect(reached).toEqual({ rounds: 2, tuples: 5050 });
+    expect(reached).toEqual({
+      before: 1200,
+      last: 5050,
+      rounds: [
+        { removed: 0, retargeted: 0, tuples: 3100, written: 200 },
+        { removed: 50, retargeted: 50, tuples: 5050, written: 200 },
+      ],
+    });
     expect(rounds).toEqual([0, 1]);
     expect(lines).toEqual([]);
   });
@@ -371,10 +405,191 @@ describe("the seeder's tuple writes", () => {
       target: 4890,
       write: async () => {
         writes += 1;
+        return { removed: 0, retargeted: 0, written: 200 };
       },
     });
-    expect(reached).toEqual({ rounds: 3, tuples: 10 });
+    expect(reached.last).toBe(10);
+    expect(reached.rounds).toHaveLength(3);
     expect(writes).toBe(3);
+  });
+
+  test("writes no round where the first count read already meets the target", async () => {
+    let reads = 0;
+    let writes = 0;
+    const reached = await churnUntil({
+      nextTuples: async () => {
+        reads += 1;
+        return 5050;
+      },
+      rounds: 200,
+      target: 4890,
+      write: async () => {
+        writes += 1;
+        return { removed: 0, retargeted: 0, written: 200 };
+      },
+    });
+    expect(reached).toEqual({ before: 5050, last: 5050, rounds: [] });
+    expect([reads, writes]).toEqual([1, 0]);
+  });
+});
+
+/** A line of the preview's log as `kubectl logs --timestamps` prints it, at second `second` of one
+ *  minute. */
+function logLine(second: number, tuples: number): string {
+  return `2026-12-19T02:03:${String(second).padStart(2, "0")}.352277354Z PREVIEW-TUPLES ACME-170 ${tuples}`;
+}
+
+/** One run of the stand-in log command: what it prints, as the test hands it out, and when it
+ *  began. */
+interface ScriptedRun {
+  readonly began: ReturnType<typeof Promise.withResolvers<void>>;
+  readonly stream: ReadableStream<Uint8Array>;
+  readonly print: ReadableStreamDefaultController<Uint8Array>;
+}
+
+/** A stand-in for the command that prints the preview pod's log: each run of it is a `bun` process
+ *  that prints what the test hands out as that run, in the order of the runs, and ends when the
+ *  test ends that run. TuplesLog starts a run only after the one before it ended and was read, so
+ *  a run that began says the run before it was read whole. */
+function scriptedLog() {
+  const runs: ScriptedRun[] = [];
+  const run = (index: number): ScriptedRun => {
+    const held = runs[index];
+    if (held !== undefined) return held;
+    let print: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        print = controller;
+      },
+    });
+    if (print === undefined) throw new Error("the stream gave no controller");
+    const made = { began: Promise.withResolvers<void>(), print, stream };
+    runs[index] = made;
+    return made;
+  };
+  let requests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch() {
+      const answered = run(requests);
+      requests += 1;
+      answered.began.resolve();
+      return new Response(answered.stream);
+    },
+  });
+  const encoder = new TextEncoder();
+  return {
+    command: [
+      process.execPath,
+      "-e",
+      `const answer = await fetch(${JSON.stringify(server.url.href)}); for await (const chunk of answer.body) process.stdout.write(chunk);`,
+    ],
+    /** Run `index`, counted from 1, prints `lines`, and ends unless it is a follow. */
+    print(index: number, lines: readonly string[], { follow = false } = {}): void {
+      const { print } = run(index - 1);
+      print.enqueue(encoder.encode(lines.map((line) => `${line}\n`).join("")));
+      if (!follow) print.close();
+    },
+    began: (index: number): Promise<void> =>
+      settled(`run ${index} of the log command`, run(index - 1).began.promise),
+    stop: (): void => {
+      server.stop(true);
+    },
+  };
+}
+
+describe("the seeder's read of the preview's log", () => {
+  test("reads the time kubectl prints before each line, and refuses a PREVIEW-TUPLES line with none", () => {
+    expect(
+      parseTimedTuplesLine("2026-12-19T02:03:43.352277354Z PREVIEW-TUPLES ACME-138 0")
+    ).toEqual({ at: "2026-12-19T02:03:43.352277354Z", key: "ACME-138", tuples: 0 });
+    expect(
+      parseTimedTuplesLine(
+        '2026-12-19T02:03:43.352277354Z time=2026-12-19T02:03:43Z msg="dispatch: request"'
+      )
+    ).toBeUndefined();
+    expect(parseTimedTuplesLine("")).toBeUndefined();
+    expect(() => parseTimedTuplesLine("PREVIEW-TUPLES ACME-138 0")).toThrow("--timestamps");
+  });
+
+  test("a run that prints fewer copies of a line than an earlier run printed, as after the kubelet rotated the log, still reads the later line after them", async () => {
+    const scripted = scriptedLog();
+    const log = new TuplesLog(scripted.command);
+    try {
+      scripted.print(1, [logLine(43, 1910), logLine(44, 1910), logLine(45, 1910)]);
+      expect(await log.next("ACME-170", timeLeft())).toBe(1910);
+      await scripted.began(2);
+      const next = log.next("ACME-170", timeLeft());
+      scripted.print(2, [logLine(45, 1910), logLine(46, 1910)]);
+      expect(await next).toBe(1910);
+    } finally {
+      log.stop();
+      scripted.stop();
+    }
+  });
+
+  test("a run that prints the whole log again reads none of its earlier lines again", async () => {
+    const scripted = scriptedLog();
+    const log = new TuplesLog(scripted.command);
+    try {
+      scripted.print(1, [logLine(43, 1900)]);
+      expect(await log.next("ACME-170", timeLeft())).toBe(1900);
+      const next = log.next("ACME-170", timeLeft());
+      scripted.print(2, [logLine(43, 1900)]);
+      await scripted.began(3);
+      scripted.print(3, [logLine(43, 1900), logLine(44, 1910)]);
+      // Had the second run's copy counted, the read would have answered its 1900.
+      expect(await next).toBe(1910);
+    } finally {
+      log.stop();
+      scripted.stop();
+    }
+  });
+
+  test("a run that prints only the lines after a time, as --since does, reads a count that did not move", async () => {
+    const scripted = scriptedLog();
+    const log = new TuplesLog(scripted.command);
+    try {
+      scripted.print(1, [logLine(43, 1910)]);
+      expect(await log.next("ACME-170", timeLeft())).toBe(1910);
+      const next = log.next("ACME-170", timeLeft());
+      scripted.print(2, [logLine(50, 1910)]);
+      expect(await next).toBe(1910);
+    } finally {
+      log.stop();
+      scripted.stop();
+    }
+  });
+
+  test("one long run, as a follow is, reads each line as it comes", async () => {
+    const scripted = scriptedLog();
+    const log = new TuplesLog(scripted.command);
+    try {
+      scripted.print(1, [logLine(43, 1900)], { follow: true });
+      expect(await log.next("ACME-170", timeLeft())).toBe(1900);
+      const second = log.next("ACME-170", timeLeft());
+      scripted.print(1, [logLine(50, 1910)], { follow: true });
+      expect(await second).toBe(1910);
+      const third = log.next("ACME-170", timeLeft());
+      scripted.print(1, [logLine(57, 1910)]);
+      expect(await third).toBe(1910);
+    } finally {
+      log.stop();
+      scripted.stop();
+    }
+  });
+
+  test("a log printed without kubectl's times is refused, naming --timestamps", async () => {
+    const scripted = scriptedLog();
+    const log = new TuplesLog(scripted.command);
+    try {
+      scripted.print(1, ["PREVIEW-TUPLES ACME-170 1910"]);
+      await expect(log.next("ACME-170", timeLeft())).rejects.toThrow("--timestamps");
+    } finally {
+      log.stop();
+      scripted.stop();
+    }
   });
 });
 
@@ -405,13 +620,15 @@ describe("the seeder's closing comparison and its line", () => {
   test("prints one line that names every stand-in and no production project", () => {
     const after = structuredClone(production);
     after["comment block"] = { ACME: 1 };
+    const tuples = {
+      before: 1200,
+      last: 5050,
+      rounds: [{ removed: 0, retargeted: 0, tuples: 5050, written: 200 }],
+      target: 4890,
+    };
     const line = seededLine({
       issues: [
-        {
-          kinds: compareCounts(production, {}, after),
-          stand_in: "ACME-12",
-          tuples: { last: 5050, rounds: 2, target: 4890 },
-        },
+        { documents: [], kinds: compareCounts(production, {}, after), stand_in: "ACME-12", tuples },
       ],
       reader: "reader",
       seconds: 42,
@@ -431,9 +648,10 @@ describe("the seeder's closing comparison and its line", () => {
     const met = seededLine({
       issues: [
         {
+          documents: [],
           kinds: compareCounts(production, {}, production),
           stand_in: "ACME-12",
-          tuples: { last: 5050, rounds: 2, target: 4890 },
+          tuples,
         },
       ],
       reader: "reader",
@@ -441,6 +659,287 @@ describe("the seeder's closing comparison and its line", () => {
       writer: "seeder",
     });
     expect(JSON.parse(met.slice("PREVIEW-LINKS-SEEDED ".length)).met).toBe(true);
+  });
+});
+
+/** A stand-in's production sources under their stand-in projects, as the seeder holds them: the
+ *  issue's own document, attached and citing it from two blocks; a document of the private
+ *  stand-in project citing it from one; and a comment of another issue. */
+const RERUN_SOURCES: LinkSource[] = [
+  {
+    document: "prod-plan",
+    key: "dispatch://PRODA-481/artifact/plan-md",
+    links: { "attached document": 1, "document block": 2 },
+    newest: "2026-11-01T10:00:00Z",
+    own: true,
+    project: "ACME",
+  },
+  {
+    document: "prod-notes",
+    key: "dispatch://PRODB-7/artifact/notes-md",
+    links: { "document block": 1 },
+    newest: "2026-11-02T10:00:00Z",
+    own: false,
+    project: PRIVATE_STAND_IN,
+  },
+  {
+    document: undefined,
+    key: "dispatch://PRODA-9/comment/c1",
+    links: { "comment block": 1 },
+    newest: "2026-11-03T10:00:00Z",
+    own: false,
+    project: "ACME",
+  },
+];
+const RERUN_COUNTS: LinkCounts = {
+  "attached document": { ACME: 1 },
+  "comment block": { ACME: 1 },
+  "document block": { ACME: 2, [PRIVATE_STAND_IN]: 1 },
+};
+
+/** The stand-in documents an earlier run wrote, named as the seeder names them, and the document
+ *  of that run's first round of tuples. */
+const OWN_DOCUMENT = "dispatch://ACME-12/artifact/seeded-acme-12-20261218t120000z-1-md";
+const PRIVATE_DOCUMENT = "dispatch://ACMEPRIV-1/artifact/seeded-acme-12-20261218t120000z-2-md";
+const ROUND_DOCUMENT = "dispatch://ACME-90/artifact/tuples-acme-12-20261218t120000z-1-md";
+
+function blockEdge(document: string, id: string, block: string, issue: string) {
+  return {
+    created_at: "2026-12-18T12:00:01Z",
+    kind: "mentions",
+    node: {
+      block_id: block,
+      document,
+      id: `${id}#${block}`,
+      issue_key: issue,
+      kind: "block",
+      parent: { id, kind: "artifact", ref: document },
+      project: issue.split("-")[0],
+      ref: `${document}#b-${block}`,
+    },
+  };
+}
+
+/** The links into the stand-in `ACME-12` after the earlier run: production's, and two block links
+ *  of its round of tuples. */
+const SEEDED_EDGES = [
+  {
+    created_at: "2026-12-18T12:00:00Z",
+    kind: "attached_to",
+    node: {
+      id: "pv-plan",
+      issue_key: "ACME-12",
+      kind: "artifact",
+      parent: { id: "ACME-12", kind: "issue", ref: "dispatch://ACME-12" },
+      project: "ACME",
+      ref: OWN_DOCUMENT,
+    },
+  },
+  blockEdge(OWN_DOCUMENT, "pv-plan", "b1", "ACME-12"),
+  blockEdge(OWN_DOCUMENT, "pv-plan", "b2", "ACME-12"),
+  blockEdge(PRIVATE_DOCUMENT, "pv-notes", "b1", "ACMEPRIV-1"),
+  {
+    created_at: "2026-12-18T12:00:02Z",
+    kind: "mentions",
+    node: {
+      block_id: "b1",
+      id: "comment/c-1#b1",
+      issue_key: "ACME-90",
+      kind: "block",
+      parent: { id: "c-1", kind: "comment", ref: "dispatch://ACME-90/comment/c-1" },
+      project: "ACME",
+      ref: "dispatch://ACME-90/comment/c-1#b-b1",
+    },
+  },
+  blockEdge(ROUND_DOCUMENT, "pv-round", "b1", "ACME-90"),
+  blockEdge(ROUND_DOCUMENT, "pv-round", "b2", "ACME-90"),
+];
+
+/** Production's blocks of each source document, by its production id. */
+const PRODUCTION_BLOCKS: Record<string, number> = { "prod-notes": 4, "prod-plan": 6 };
+
+describe("the seeder's record of each stand-in against production", () => {
+  const stand = (): Preview => new Preview(new URL(preview.url.origin), "dsession=seeder");
+  const edges = (): GraphEdge[] => parseReferencesAnswer({ edges: SEEDED_EDGES });
+
+  test("a rerun whose stand-in holds production's links, blocks and tuples writes nothing, reads production and the preview again, and records each as met", async () => {
+    held.edges = SEEDED_EDGES;
+    held.blocks = { "pv-notes": 4, "pv-plan": 6, "pv-round": 200 };
+    const asked: string[] = [];
+    const reads: string[] = [];
+    const sourceIssues: string[] = [];
+    const said: string[] = [];
+    const seeded = await seedStandIn({
+      churn: 200,
+      counts: RERUN_COUNTS,
+      decoy: "ACME-91",
+      log: {
+        next: async (key) => {
+          reads.push(key);
+          return 5050;
+        },
+      },
+      preview: stand(),
+      production: {
+        blocks: async (id) => {
+          asked.push(id);
+          return PRODUCTION_BLOCKS[id] ?? null;
+        },
+      },
+      run: "20261219T030000Z",
+      say: (line) => said.push(line),
+      sourceIssue: async (project) => {
+        sourceIssues.push(project);
+        return "ACME-90";
+      },
+      sources: RERUN_SOURCES,
+      standIn: "ACME-12",
+      target: 4890,
+    });
+    expect(seen.filter(({ method }) => method !== "GET")).toEqual([]);
+    expect(sourceIssues).toEqual([]);
+    expect(asked).toEqual(["prod-plan", "prod-notes"]);
+    expect(reads).toEqual(["ACME-12"]);
+    expect(said).toEqual(["ACME-12 lacks 0 sources"]);
+    expect(seeded.seeding).toEqual({ refusals: [], unwritten: [], written: [] });
+    expect(seeded.tuples).toEqual({ before: 5050, last: 5050, rounds: [], target: 4890 });
+
+    const documents = await documentCounts(stand(), "ACME-12", seeded.documents, edges());
+    expect(documents).toEqual([
+      {
+        document: OWN_DOCUMENT,
+        links: 2,
+        own: true,
+        preview: 6,
+        production: 6,
+        project: "ACME",
+        verdict: "met",
+      },
+      {
+        document: PRIVATE_DOCUMENT,
+        links: 1,
+        own: false,
+        preview: 4,
+        production: 4,
+        project: PRIVATE_STAND_IN,
+        verdict: "met",
+      },
+    ]);
+    // The round's document stands in for no production document, so its blocks are not read.
+    expect(seen.filter(({ path }) => path.endsWith("/blocks")).map(({ path }) => path)).toEqual([
+      "/api/v1/artifacts/pv-plan/blocks",
+      "/api/v1/artifacts/pv-notes/blocks",
+    ]);
+    const issue = {
+      documents,
+      kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
+      stand_in: "ACME-12",
+      tuples: seeded.tuples,
+    };
+    const line = seededLine({ issues: [issue], reader: "reader", seconds: 40, writer: "seeder" });
+    expect(JSON.parse(line.slice("PREVIEW-LINKS-SEEDED ".length)).met).toBe(true);
+    expect(standInSummary(issue)).toBe(
+      "stand-in ACME-12: links 4 of 4 met; documents 2 of 2 met; tuples 5050 of target 4890 met, 0 rounds this run (0 block links written, 0 removed, 0 retargeted)"
+    );
+  });
+
+  test("the closing line holds each source document's blocks against production's and each round of tuples as written, and a short document makes it unmet", async () => {
+    held.edges = SEEDED_EDGES;
+    held.blocks = { "pv-notes": 3, "pv-plan": 6 };
+    const counts = [1200, 3100, 5050];
+    const sourceIssues: string[] = [];
+    const seeded = await seedStandIn({
+      churn: 8,
+      counts: RERUN_COUNTS,
+      decoy: "ACME-91",
+      log: { next: async () => counts.shift() ?? 0 },
+      preview: stand(),
+      production: { blocks: async (id) => PRODUCTION_BLOCKS[id] ?? null },
+      run: "20261219T030000Z",
+      say: () => undefined,
+      sourceIssue: async (project) => {
+        sourceIssues.push(project);
+        return "ACME-90";
+      },
+      sources: RERUN_SOURCES,
+      standIn: "ACME-12",
+      target: 4890,
+    });
+    expect(sourceIssues).toEqual(["ACME", "ACME"]);
+    // Each round adds a document of `churn` links; from the second on, the round before's
+    // document is written again with a quarter of its links moved to the decoy.
+    const writes = seen.filter(({ method }) => method === "POST");
+    expect(writes.map(({ body, path }) => `${path} ${String(body?.name)}`)).toEqual([
+      "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-1.md",
+      "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-2.md",
+      "/api/v1/issues/ACME-90/artifacts tuples-acme-12-20261219t030000z-1.md",
+    ]);
+    const moved = String(writes[2]?.body?.content)
+      .split("\n\n")
+      .filter((paragraph) => paragraph.endsWith("dispatch://ACME-91"));
+    expect(moved).toHaveLength(2);
+    expect(seeded.tuples).toEqual({
+      before: 1200,
+      last: 5050,
+      rounds: [
+        { removed: 0, retargeted: 0, tuples: 3100, written: 8 },
+        { removed: 2, retargeted: 2, tuples: 5050, written: 8 },
+      ],
+      target: 4890,
+    });
+
+    const issue = {
+      documents: await documentCounts(stand(), "ACME-12", seeded.documents, edges()),
+      kinds: compareCounts(RERUN_COUNTS, seeded.before, linkCounts(edges())),
+      stand_in: "ACME-12",
+      tuples: seeded.tuples,
+    };
+    const line = seededLine({ issues: [issue], reader: "reader", seconds: 40, writer: "seeder" });
+    expect(line).not.toContain("PROD");
+    const report = JSON.parse(line.slice("PREVIEW-LINKS-SEEDED ".length));
+    expect(report.met).toBe(false);
+    expect(report.issues[0].documents[1]).toEqual({
+      document: PRIVATE_DOCUMENT,
+      links: 1,
+      own: false,
+      preview: 3,
+      production: 4,
+      project: PRIVATE_STAND_IN,
+      verdict: "short",
+    });
+    expect(report.issues[0].tuples.rounds[1]).toEqual({
+      removed: 2,
+      retargeted: 2,
+      tuples: 5050,
+      written: 8,
+    });
+    expect(standInSummary(issue)).toBe(
+      `stand-in ACME-12: links 4 of 4 met; documents 1 of 2 met (short: ${PRIVATE_DOCUMENT} with 3 of 4 blocks); tuples 5050 of target 4890 met, 2 rounds this run (16 block links written, 2 removed, 2 retargeted)`
+    );
+  });
+
+  test("a document production refused this pod is held to its linking blocks, and one with no stand-in document is short", async () => {
+    held.blocks = { "pv-plan": 2 };
+    const documents = await documentCounts(
+      stand(),
+      "ACME-12",
+      [
+        { blocks: null, links: 2, own: true, project: "ACME" },
+        { blocks: 4, links: 1, own: false, project: "BETA" },
+      ],
+      edges()
+    );
+    expect(
+      documents.map(({ document, preview, production, verdict }) => ({
+        document,
+        preview,
+        production,
+        verdict,
+      }))
+    ).toEqual([
+      { document: OWN_DOCUMENT, preview: 2, production: null, verdict: "met" },
+      { document: null, preview: null, production: 4, verdict: "short" },
+    ]);
   });
 });
 
@@ -453,6 +952,7 @@ describe("the seeder's command line", () => {
       "--",
       "kubectl",
       "logs",
+      "--timestamps",
       "pod/preview",
     ]);
     expect(options).toMatchObject({
@@ -460,7 +960,7 @@ describe("the seeder's command line", () => {
         { key: "PRODA-481", tuples: 4890 },
         { key: "PRODA-1098", tuples: 0 },
       ],
-      logCommand: ["kubectl", "logs", "pod/preview"],
+      logCommand: ["kubectl", "logs", "--timestamps", "pod/preview"],
       reader: "reader",
       writer: "seeder",
     });
