@@ -224,6 +224,27 @@ type Notice struct {
 	OwnerStep *NoticeStep `json:"ownerStep,omitempty"`
 }
 
+// validateObligation refuses a notice of issue whose obligation is incomplete, a core obligation
+// owner notice without its obligation or without a recipient claim of issue's project, and a claim
+// on any other kind.
+func (n Notice) validateObligation(issue string) error {
+	if err := n.Obligation.validate(); err != nil {
+		return err
+	}
+	if n.Kind != CoreObligationOwnerNotice {
+		if n.Claim != "" {
+			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", n.Kind)
+		}
+		return nil
+	}
+	project, ok := n.Claim.Project()
+	_, _, valid := n.Claim.Cut()
+	if !ok || !valid || !claim.KeyOfProject(project, issue) || n.Obligation == nil {
+		return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
+	}
+	return nil
+}
+
 // NoticeStep is one run of a step of an issue as an owner-step notice names it: the place of the
 // step in its task (StepPlace) and the count of starts of that place that began the run
 // (StepRef.Starts, StepRef.Notice).

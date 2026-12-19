@@ -135,20 +135,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("workspace removal requires the root generation of its linger")
 		}
 	case Notice:
-		if err := value.Obligation.validate(); err != nil {
-			return err
-		}
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Kind == CoreObligationOwnerNotice {
-			project, ok := value.Claim.Project()
-			_, _, valid := value.Claim.Cut()
-			if !ok || !valid || !claim.KeyOfProject(project, issue) || value.Obligation == nil {
-				return fmt.Errorf("a core obligation owner notice requires its obligation and a recipient claim of the same project")
-			}
-		} else if value.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only a core obligation owner notice does", value.Kind)
+		if err := value.validateObligation(issue); err != nil {
+			return err
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -209,14 +200,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case ControllerNotice:
-		if err := value.Obligation.validate(); err != nil {
-			return err
-		}
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
-		if value.Kind == CoreObligationControllerNotice && value.Obligation == nil {
-			return fmt.Errorf("a core obligation controller notice requires its obligation")
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -291,15 +279,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if value.Obligation != nil {
-			if err := value.Obligation.validate(); err != nil {
-				return err
-			}
-			if value.Op != "start" || value.ObligationGeneration == 0 || value.ObligationGeneration > maxInt64 || value.OwedEffect != value.Obligation.Episode {
-				return fmt.Errorf("a start's obligation requires its original generation and matching owed effect")
-			}
-		} else if value.ObligationGeneration != 0 {
-			return fmt.Errorf("an obligation generation requires its original obligation")
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
