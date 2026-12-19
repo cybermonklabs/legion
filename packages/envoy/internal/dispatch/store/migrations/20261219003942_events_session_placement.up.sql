@@ -22,21 +22,52 @@
 -- dispatch_rekey_document_events does. A message's events take their message's key, which a
 -- session's placement re-keys with the message (slice 6k), so this leaves them out.
 --
--- dispatch_rekey_session_events runs both. Its argument names the column of the written row that
--- holds the session's id. The triggers here fire after a session's row is inserted with a project
--- and after an update that changes its project, on the WHENs of dispatch_rekey_session_documents'
--- triggers; session_owners_rekey_events (20261219003943) fires it after a tie's insert, in a
--- migration of its own so no migration transaction holds one of the two tables' locks while it
--- waits for the other's.
+-- An event of a session's own inserted while the session is placed or tied must not keep the key the
+-- session had: its key trigger reads the session under its snapshot, and the placement's re-key
+-- cannot see the uncommitted event. dispatch_lock_session_key, run BEFORE each placement and tie,
+-- takes an advisory lock on the session exclusive (pg_advisory_xact_lock on
+-- hashtext('dispatch-session-key') and the session's hashtext), which dispatch_keys_of_event
+-- (20261219003933) takes shared for a session's own event before it reads the session's key. So an
+-- insert that came first makes the placement wait until it commits, and the placement's re-key then
+-- sees the event; a placement that came first makes the insert wait, and the insert then reads the
+-- placed session. A row lock `for key share` cannot do this: a first placement inserts the session's
+-- row, which no insert of an event could lock beforehand, and a tie inserts into session_owners. The
+-- lock is the session's alone, so it holds up no write of another session, and only a placement or
+-- a tie of that session waits on an insert. A file's events rest on the file's row lock and on the
+-- key-fill driver's repair pass (plan ledger H96).
+--
+-- dispatch_rekey_session_events runs both re-keys. Each trigger's argument names the column of the
+-- written row that holds the session's id. The triggers here fire on agent_sessions before (the
+-- lock) and after (the re-keys) a session's row is inserted with a project and an update that
+-- changes its project, on the WHENs of dispatch_rekey_session_documents' triggers; session_owners'
+-- (20261219003943) fire on a tie's insert, in a migration of its own so no migration transaction
+-- holds one of the two tables' locks while it waits for the other's.
 --
 -- The functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin).
 --
--- This makes two functions and two triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for
+-- This makes three functions and four triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for
 -- the catalog write alone; it reads no row, and rewrites and refuses none. The release before places
 -- sessions as this one does, and each placement now re-keys the session's events. Rollback is an
 -- image rollback; the triggers stay.
+create function public.dispatch_lock_session_key() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('dispatch-session-key'), hashtext(to_jsonb(new) ->> tg_argv[0]));
+  return new;
+end $$;
+revoke execute on function public.dispatch_lock_session_key() from public;
+grant execute on function public.dispatch_lock_session_key() to dispatch_app;
+
+create trigger agent_sessions_lock_session_key_placed before insert on public.agent_sessions
+	for each row when (new.project_key is not null)
+	execute function public.dispatch_lock_session_key('id');
+create trigger agent_sessions_lock_session_key_moved before update of project_key on public.agent_sessions
+	for each row when (old.project_key is distinct from new.project_key)
+	execute function public.dispatch_lock_session_key('id');
+
 create function public.dispatch_rekey_session_subject_events(session text) returns void
 language plpgsql security definer set search_path = pg_catalog, public
 as $$

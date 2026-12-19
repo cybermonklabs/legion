@@ -19,6 +19,12 @@
 --   and document-keyed key trigger does (20261217062945, 20261218184331), so an insert and the move
 --   of the issue or the document serialize and the move's re-key (20261219003939, 20261219003940)
 --   sees the row.
+-- - dispatch_keys_of_event takes, for a session's own event, the advisory lock on its session
+--   shared (pg_advisory_xact_lock_shared on hashtext('dispatch-session-key') and the session's
+--   hashtext), in a statement before the one that reads the session's key, so it reads that key
+--   after any placement or tie it waited on; a placement and a tie take the same lock exclusive
+--   (dispatch_lock_session_key, 20261219003942), so one that waited on the insert re-keys the
+--   committed event.
 -- - dispatch_keys_from_event writes owner and parties only where its argument is 'owner':
 --   project_access_changes holds a column named owner already, the project owner's login.
 -- - dispatch_session_subject_of_event(type, payload) is the session an event of no owner is the
@@ -165,6 +171,9 @@ begin
     select i.project_key into issue_project from public.issues i where i.key = new.issue_key for key share;
   elsif new.artifact_id is not null then
     perform 1 from public.artifacts a where a.id = new.artifact_id for key share;
+  elsif new.project_key is null and public.dispatch_session_subject_of_event(new.type, new.payload) is not null then
+    perform pg_advisory_xact_lock_shared(hashtext('dispatch-session-key'),
+      hashtext(public.dispatch_session_subject_of_event(new.type, new.payload)));
   end if;
   select s.subject_project, s.subject_owner, s.subject_parties
   into new.subject_project, new.subject_owner, new.subject_parties

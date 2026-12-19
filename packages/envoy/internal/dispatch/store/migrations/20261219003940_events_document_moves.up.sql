@@ -10,6 +10,9 @@
 -- as dispatch_rekey_document_rows (20261218184400) does for the tables a document owns, and
 -- artifacts_rekey_events calls it with the moved document's new key, on artifacts_rekey_children's
 -- WHEN; dispatch_rekey_session_events (20261219003942) calls it for a session's conversation files.
+-- A document's events are the events whose artifact_id names it and the references.published
+-- events of no owner whose payload names it, whose subject dispatch_subject_of_event takes from the
+-- document too; events_references_document (20261219003945) indexes the second.
 -- It re-keys a row that holds no key yet too: a key fill batch computes such a row's key from its
 -- statement's snapshot, so a placement that skipped the row and committed inside that window would
 -- leave the fill to write the old key, where a re-key that writes or waits on the row makes the
@@ -35,6 +38,16 @@ begin
       and (subject_project, subject_owner, subject_parties) is distinct from (key_project, key_owner, key_parties);
   update public.outbox_role_copy_expiries x set project_key = key_project, owner = key_owner, parties = key_parties
     where x.event_id in (select e.id from public.events e where e.artifact_id = document)
+      and (x.project_key, x.owner, x.parties) is distinct from (key_project, key_owner, key_parties);
+  update public.events set subject_project = key_project, subject_owner = key_owner, subject_parties = key_parties
+    where type = 'references.published' and num_nonnulls(project_key, issue_key, artifact_id) = 0
+      and payload ->> 'artifact_id' = document::text
+      and (subject_project, subject_owner, subject_parties) is distinct from (key_project, key_owner, key_parties);
+  update public.outbox_role_copy_expiries x set project_key = key_project, owner = key_owner, parties = key_parties
+    where x.event_id in (
+        select e.id from public.events e
+        where e.type = 'references.published' and num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+          and e.payload ->> 'artifact_id' = document::text)
       and (x.project_key, x.owner, x.parties) is distinct from (key_project, key_owner, key_parties);
 end $$;
 revoke execute on function public.dispatch_rekey_document_events(uuid, text, text, text[]) from public;

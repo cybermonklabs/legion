@@ -313,7 +313,8 @@ var eventsFill = `
 // the column project and its owner and parties in owner and parties, over e's parents as
 // eventParents joins them: the row is counted where it holds not exactly one of key and owner, or
 // where its key is not the one e's own columns give: e's project_key, its issue's project, its
-// document's key as dispatch_document_owner gives it (d), its session's key as
+// document's key as dispatch_document_owner gives it (d), the key of the document a
+// references.published event of no owner names in its payload (r), its session's key as
 // dispatch_session_owner gives it (s) for an event that is a session's own
 // (dispatch_session_subject_of_event), and the deployment for the events of no owner that name no
 // project. A document's and a session's events follow the session's placement and ties
@@ -325,17 +326,25 @@ func eventSubjectMismatch(project, owner, parties string) string {
 				or (e.project_key is not null and ` + project + ` is distinct from e.project_key)
 				or (e.issue_key is not null and ` + project + ` is distinct from i.project_key)
 				or (a.id is not null and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (d.project_key, d.owner, d.parties))
+				or (r.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (r.project_key, r.owner, r.parties))
 				or (s.found and (` + project + `, ` + owner + `, ` + parties + `) is distinct from (s.project_key, s.owner, s.parties))
 				or (num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
 					and e.type in ('priority.updated', 'access_group.changed', 'github_repository.invalidated')
 					and ` + owner + ` is distinct from 'deployment')`
 }
 
-// eventParents joins the issue i, the document a and the document's key d, and the session's key s
-// of an event that is a session's own, of an event e, which eventSubjectMismatch reads.
+// eventParents joins, for an event e, the issue i, the document a and its key d, the key r of the
+// document a references.published event of no owner names in its payload (read only where the
+// payload holds an id), and the session's key s of an event that is a session's own, which
+// eventSubjectMismatch reads.
 const eventParents = `left join public.issues i on i.key = e.issue_key
 			left join public.artifacts a on a.id = e.artifact_id
 			left join lateral (select * from public.dispatch_document_owner(a.project_key, a.session_id) where a.id is not null) d on true
+			left join lateral (select true as found, k.project_key, k.owner, k.parties
+				from public.artifacts ra cross join lateral public.dispatch_document_owner(ra.project_key, ra.session_id) k
+				where e.type = 'references.published' and num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0
+					and ra.id = case when e.payload ->> 'artifact_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+						then (e.payload ->> 'artifact_id')::uuid end) r on true
 			left join lateral (select true as found, k.project_key, k.owner, k.parties
 				from public.dispatch_session_owner(public.dispatch_session_subject_of_event(e.type, e.payload)) k
 				where num_nonnulls(e.project_key, e.issue_key, e.artifact_id) = 0

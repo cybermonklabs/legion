@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -105,6 +107,12 @@ var eventKeySeeds = []keySeed{
 		select 0, 'references.published', '{"kind":"user","id":"alice"}', jsonb_build_object('artifact_id', a.id, 'version', 1, 'seed', 'references'), false
 		from artifacts a where a.ref_key = 'PRIV/notes'`,
 		"PRIV", keyNull, keyNull),
+	// A references.published of ses_free's conversation file, which names the file in its payload
+	// alone: it takes the file's key, and follows the file when the session is placed or tied.
+	eventSeed("file references", `insert into events (seq, type, actor, payload, notify)
+		select 0, 'references.published', '{"kind":"session","id":"ses_free"}', jsonb_build_object('artifact_id', a.id, 'version', 1, 'seed', 'file references'), false
+		from artifacts a where a.session_id = 'ses_free'`,
+		keyNull, "session:ses_free", "{session:ses_free,person:bob}"),
 	eventSeed("priority", `insert into events (seq, type, actor, payload, notify)
 		values (0, 'priority.updated', '{"kind":"user","id":"alice"}', '{"id":"P1","change":"created","seed":"priority"}', false)`,
 		keyNull, "deployment", "{}"),
@@ -187,20 +195,23 @@ func outboxRecordOf(where string) string {
 // as the table owner with no trigger firing. Each wrong row meets one arm of eventSubjectMismatch:
 // the direct message's event with neither key nor owner (the count arm), PRIV's project event keyed
 // PUB (the project arm), PUB-1's event keyed PRIV and the expiry of its copy keyed PRIV (the issue
-// arm), an expiry of a copy of PRIV's document's event keyed PUB (the document arm), and the
-// priority event owned by person:alice (the deployment arm); and PRIV's access change keyed PUB.
-// Before those writes it counts no row of any table, so each count is the rows written, and every
-// other table's stays 0.
+// arm), an expiry of a copy of PRIV's document's event keyed PUB (the document arm), the
+// references.published events of PRIV's document keyed PUB and of ses_free's conversation file owned
+// by person:alice (the references arm, two rows, so its count tells it from the issue arm's), and
+// the priority event owned by person:alice (the deployment arm); and PRIV's access change keyed
+// PUB. Before those writes it counts no row of any table, so each count is the rows written, and
+// every other table's stays 0.
 //
-// Controls: eventSubjectMismatch without its issue arm counts 3 rows of events, not 4, and 1 of
-// outbox_role_copy_expiries, not 2; without its document arm, 1 of outbox_role_copy_expiries; with
-// neither, 3 of events and 0 of outbox_role_copy_expiries.
+// Controls: eventSubjectMismatch without its issue arm counts 5 rows of events, not 6, and 1 of
+// outbox_role_copy_expiries, not 2; without its document arm, 1 of outbox_role_copy_expiries;
+// without its references arm, 4 of events; with all three gone, 3 of events and 0 of
+// outbox_role_copy_expiries.
 func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	seedKeyWorld(t, ctx, database)
-	want := map[string]int64{"events": 4, "outbox_role_copy_expiries": 2, "project_access_changes": 1}
+	want := map[string]int64{"events": 6, "outbox_role_copy_expiries": 2, "project_access_changes": 1}
 	read := func(after string) map[string]int64 {
 		census, err := KeyCensus(ctx, database.Pool)
 		if err != nil {
@@ -234,6 +245,8 @@ func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 		`update events set subject_owner = null, subject_parties = null where payload->>'seed' = 'direct message'`,
 		`update events set subject_project = 'PUB' where payload->>'seed' = 'project'`,
 		`update events set subject_owner = 'person:alice', subject_parties = '{person:alice}' where payload->>'seed' = 'priority'`,
+		`update events set subject_project = 'PUB' where payload->>'seed' = 'references'`,
+		`update events set subject_owner = 'person:alice', subject_parties = '{person:alice}' where payload->>'seed' = 'file references'`,
 		`update outbox_role_copy_expiries set project_key = 'PRIV' where dedupe_key = 'seed'`,
 		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome, project_key)
 			select id, 'reviewer', 1, 10, 'document', now(), now(), null, null, 'PUB' from events where payload->>'seed' = 'project document'`,
@@ -250,10 +263,11 @@ func TestTheKeyCensusCountsAnEventKeyedAgainstItsParent(t *testing.T) {
 
 // TestTheEventsOfASessionFollowItsPlacementAndTies: the seeded conversation file's event
 // (eventKeySeeds' "conversation file", of ses_free, which no project places and session_owners ties
-// to bob), the session's own event ("free session", a user_agent_state.updated of ses_free) and an
-// expiry of a copy of each, written under the session's key, take the session's new key, each case
-// on a database of its own: when the session is placed in PRIV by its row's insert; when a row of no
-// project, as an earlier token held to no project leaves one, is updated to PRIV, as
+// to bob), the file's references.published event ("file references", which names the file in its
+// payload alone), the session's own event ("free session", a user_agent_state.updated of ses_free)
+// and an expiry of a copy of each, written under the session's key, take the session's new key,
+// each case on a database of its own: when the session is placed in PRIV by its row's insert; when a
+// row of no project, as an earlier token held to no project leaves one, is updated to PRIV, as
 // api.recordSessionProject's upsert and the key fill's placement update one; and when the session is
 // tied to carol too. The file's rows follow the file (dispatch_rekey_session_documents) and the
 // session's own rows the session (dispatch_session_owner), and the census of events and of
@@ -288,11 +302,14 @@ func TestTheEventsOfASessionFollowItsPlacementAndTies(t *testing.T) {
 					select id, 'reviewer', 1, 11, 'file', now(), now(), null, null from events where payload->>'seed' = 'conversation file'`,
 					`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
 					select id, 'reviewer', 1, 13, 'session', now(), now(), null, null from events where payload->>'seed' = 'free session'`,
+					`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+					select id, 'reviewer', 1, 15, 'file references', now(), now(), null, null from events where payload->>'seed' = 'file references'`,
 				}, write.statements...)...)
 			expiry := []string{"project_key", "owner", "parties"}
 			for _, row := range []struct{ name, event, expiry string }{
 				{"conversation file", `payload->>'seed' = 'conversation file'`, `dedupe_key = 'file'`},
 				{"session's own", `payload->>'seed' = 'free session'`, `dedupe_key = 'session'`},
+				{"file's references", `payload->>'seed' = 'file references'`, `dedupe_key = 'file references'`},
 			} {
 				if got := readKeys(t, ctx, database.Pool, "events", row.event, eventSubject); !slices.Equal(got, write.want) {
 					t.Errorf("after ses_free was %s, the %s event keys %v are %v, want %v", write.name, row.name, eventSubject, got, write.want)
@@ -322,14 +339,92 @@ func TestTheEventsOfASessionFollowItsPlacementAndTies(t *testing.T) {
 	}
 }
 
+// whileOpenRuns runs statement on a connection of its own while open, a transaction of the backend
+// openPID, is still open, and commits open once statement waits on it or has ended, so statement ran
+// its part while open held its rows or locks. It returns statement's error. A statement that does
+// not wait ends before open commits, which the caller's assertions then show.
+func whileOpenRuns(t *testing.T, ctx context.Context, database *Store, open pgx.Tx, openPID int, what, statement string) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		_, err := database.Pool.Exec(ctx, statement)
+		done <- err
+	}()
+	var result error
+	ended := testwait.Until(t, what+" waits on the open transaction, or has ended", func() (bool, bool) {
+		select {
+		case result = <-done:
+			return true, true
+		default:
+		}
+		var waiting int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, openPID).Scan(&waiting); err != nil {
+			t.Fatalf("read the backends the open transaction blocks: %v", err)
+		}
+		return false, waiting > 0
+	})
+	if err := open.Commit(ctx); err != nil {
+		t.Fatalf("commit the open transaction: %v", err)
+	}
+	if !ended {
+		result = <-done
+	}
+	return result
+}
+
+// beginOpen begins a transaction on a connection of its own and reads its backend's pid.
+func beginOpen(t *testing.T, ctx context.Context, database *Store, what string) (pgx.Tx, int) {
+	t.Helper()
+	open, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin %s: %v", what, err)
+	}
+	t.Cleanup(func() { open.Rollback(context.Background()) })
+	var pid int
+	if err := open.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the backend of %s: %v", what, err)
+	}
+	return open, pid
+}
+
+// reKeyWhileTheFillHolds leaves the seeded event seed and an expiry of its copy unkeyed, as rows
+// stored before their key migrations are, keys both in an open fill transaction to ses_free's key of
+// no project (session:ses_free, with bob), runs rekey while that transaction is open, and wants
+// both rows at PRIV once both commit: the re-key must wait on the rows the fill holds and then write
+// over the fill's key. A re-key that skipped a row holding no key would pass over both without
+// waiting and leave the fill's old key for good.
+func reKeyWhileTheFillHolds(t *testing.T, ctx context.Context, database *Store, seed, rekey string) {
+	t.Helper()
+	event := fmt.Sprintf(`payload->>'seed' = '%s'`, seed)
+	keyExec(t, ctx, database.Pool, "expire a copy of the "+seed+" event and leave both unkeyed",
+		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			select id, 'reviewer', 1, 12, 'race', now(), now(), null, null from events where `+event,
+		`update events set subject_project = null, subject_owner = null, subject_parties = null where `+event,
+		`update outbox_role_copy_expiries set project_key = null, owner = null, parties = null where dedupe_key = 'race'`)
+	fill, fillPID := beginOpen(t, ctx, database, "the fill's transaction")
+	keyExec(t, ctx, fill, "key the "+seed+" event and its expiry as the fill does, with the session's key of the moment",
+		`update events set subject_owner = 'session:ses_free', subject_parties = '{session:ses_free,person:bob}'
+			where subject_project is null and subject_owner is null and `+event,
+		`update outbox_role_copy_expiries set owner = 'session:ses_free', parties = '{session:ses_free,person:bob}'
+			where project_key is null and owner is null and dedupe_key = 'race'`)
+	if err := whileOpenRuns(t, ctx, database, fill, fillPID, "the re-key", rekey); err != nil {
+		t.Fatalf("re-key the %s event to PRIV: %v", seed, err)
+	}
+	want := []string{"PRIV", keyNull, keyNull}
+	if got := readKeys(t, ctx, database.Pool, "events", event, eventSubject); !slices.Equal(got, want) {
+		t.Errorf("after the re-key that waited on the fill, the %s event keys %v are %v, want %v", seed, eventSubject, got, want)
+	}
+	expiry := []string{"project_key", "owner", "parties"}
+	if got := readKeys(t, ctx, database.Pool, "outbox_role_copy_expiries", `dedupe_key = 'race'`, expiry); !slices.Equal(got, want) {
+		t.Errorf("after the re-key that waited on the fill, the expiry of a copy of the %s event keys %v are %v, want %v", seed, expiry, got, want)
+	}
+}
+
 // TestADocumentReKeyThatWaitsOnTheFillTakesTheFileEvent: the conversation file's event and an expiry
-// of its copy, unkeyed as rows stored before their key migrations are, are keyed by a fill's
-// transaction to ses_free's key of the moment (the session of no project, tied to bob); while that
-// transaction is open, a second connection re-keys the file's events to PRIV with
-// dispatch_rekey_document_events, as a placement's or a move's re-key does. The re-key waits on the
-// rows the fill holds and, once the fill commits, writes PRIV over the fill's key, so both rows hold
-// PRIV. A re-key that skipped a row holding no key would pass over both rows without waiting and
-// leave the fill's old key for good. It calls the helper itself, so no trigger stands between them;
+// of its copy, keyed by an open fill transaction (reKeyWhileTheFillHolds), take PRIV from
+// dispatch_rekey_document_events run on a second connection, as a placement's or a move's re-key
+// runs it. It calls the helper itself, so no trigger stands between them;
 // TestTheEventsOfASessionFollowItsPlacementAndTies holds the triggers that call it.
 //
 // Control: dispatch_rekey_document_events skipping rows that hold no key fails it at the event's
@@ -339,88 +434,31 @@ func TestADocumentReKeyThatWaitsOnTheFillTakesTheFileEvent(t *testing.T) {
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	seedKeyWorld(t, ctx, database)
-	file := `payload->>'seed' = 'conversation file'`
-	keyExec(t, ctx, database.Pool, "expire a copy of the file's event and leave both unkeyed",
-		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
-			select id, 'reviewer', 1, 12, 'race', now(), now(), null, null from events where `+file,
-		`update events set subject_project = null, subject_owner = null, subject_parties = null where `+file,
-		`update outbox_role_copy_expiries set project_key = null, owner = null, parties = null where dedupe_key = 'race'`)
-
-	fill, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the fill's transaction: %v", err)
-	}
-	defer fill.Rollback(ctx)
-	var fillPID int
-	if err := fill.QueryRow(ctx, `select pg_backend_pid()`).Scan(&fillPID); err != nil {
-		t.Fatalf("read the fill's backend: %v", err)
-	}
-	keyExec(t, ctx, fill, "key the file's event and expiry as the fill does, with the session's key of the moment",
-		`update events set subject_owner = 'session:ses_free', subject_parties = '{session:ses_free,person:bob}'
-			where subject_project is null and subject_owner is null and `+file,
-		`update outbox_role_copy_expiries set owner = 'session:ses_free', parties = '{session:ses_free,person:bob}'
-			where project_key is null and owner is null and dedupe_key = 'race'`)
-
-	rekeyed := make(chan error, 1)
-	go func() {
-		_, err := database.Pool.Exec(ctx, `select public.dispatch_rekey_document_events(a.id, 'PRIV', null, null)
-			from artifacts a where a.session_id = 'ses_free'`)
-		rekeyed <- err
-	}()
-	// The fill commits only once the re-key has run while the fill's transaction is open: it waits on
-	// a row the fill holds, or, where it passed over them, it has ended.
-	var rekey error
-	ended := testwait.Until(t, "the re-key waits on a row the fill holds, or has ended", func() (bool, bool) {
-		select {
-		case rekey = <-rekeyed:
-			return true, true
-		default:
-		}
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, fillPID).Scan(&waiting); err != nil {
-			t.Fatalf("read the backends the fill blocks: %v", err)
-		}
-		return false, waiting > 0
-	})
-	if err := fill.Commit(ctx); err != nil {
-		t.Fatalf("commit the fill's transaction: %v", err)
-	}
-	if !ended {
-		rekey = <-rekeyed
-	}
-	if rekey != nil {
-		t.Fatalf("re-key the file's events to PRIV: %v", rekey)
-	}
-
-	want := []string{"PRIV", keyNull, keyNull}
-	if got := readKeys(t, ctx, database.Pool, "events", file, eventSubject); !slices.Equal(got, want) {
-		t.Errorf("after the re-key that waited on the fill, the conversation file's event keys %v are %v, want %v", eventSubject, got, want)
-	}
-	expiry := []string{"project_key", "owner", "parties"}
-	if got := readKeys(t, ctx, database.Pool, "outbox_role_copy_expiries", `dedupe_key = 'race'`, expiry); !slices.Equal(got, want) {
-		t.Errorf("after the re-key that waited on the fill, the expiry of a copy of the file's event keys %v are %v, want %v", expiry, got, want)
-	}
+	reKeyWhileTheFillHolds(t, ctx, database, "conversation file", `select public.dispatch_rekey_document_events(a.id, 'PRIV', null, null)
+		from artifacts a where a.session_id = 'ses_free'`)
 }
 
-// TestASessionsReKeyTakesItsOwnEvents: ses_free placed in PRIV with no trigger firing, so its own
-// event ("free session", a user_agent_state.updated) and an expiry of its copy still hold the key
-// the session had (session:ses_free, with bob), are re-keyed to PRIV by
-// dispatch_rekey_session_subject_events('ses_free'), which the placement and tie triggers run; the
-// direct message's event, whose subject is its message's, keeps the key it was written with. It
-// calls the function itself, so no trigger stands between them;
-// TestTheEventsOfASessionFollowItsPlacementAndTies holds the triggers that call it.
+// TestASessionReKeyThatWaitsOnTheFillTakesTheSessionEvent: ses_free placed in PRIV with no trigger
+// firing, its own event ("free session") and an expiry of its copy, keyed by an open fill
+// transaction to the key the session had (reKeyWhileTheFillHolds), take PRIV from
+// dispatch_rekey_session_subject_events('ses_free') run on a second connection, as a placement's or
+// a tie's trigger runs it.
 //
-// Control: dispatch_rekey_session_subject_events writing no row fails it at the session's event's
-// keys.
-func TestASessionsReKeyTakesItsOwnEvents(t *testing.T) {
+// Control: dispatch_rekey_session_subject_events skipping events that hold no key fails it at the
+// event's keys.
+func TestASessionReKeyThatWaitsOnTheFillTakesTheSessionEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMigratedTestStore(t, latestVersion)
 	seedKeyWorld(t, ctx, database)
-	keyExec(t, ctx, database.Pool, "expire a copy of the session's event",
-		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
-			select id, 'reviewer', 1, 14, 'own', now(), now(), null, null from events where payload->>'seed' = 'free session'`)
+	placeWithNoTrigger(t, ctx, database)
+	reKeyWhileTheFillHolds(t, ctx, database, "free session", `select public.dispatch_rekey_session_subject_events('ses_free')`)
+}
+
+// placeWithNoTrigger places ses_free in PRIV with no trigger firing, so the session's events keep the
+// key it had until a test re-keys them itself.
+func placeWithNoTrigger(t *testing.T, ctx context.Context, database *Store) {
+	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the placement: %v", err)
@@ -432,6 +470,95 @@ func TestASessionsReKeyTakesItsOwnEvents(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the placement: %v", err)
 	}
+}
+
+// TestADocumentReKeyTakesItsReferencesEvents: dispatch_rekey_document_events, run for ses_free's
+// conversation file with PRIV, re-keys the file's references.published event ("file references"),
+// which names the file in its payload alone, and an expiry of its copy, and leaves PRIV's document's
+// references.published event ("references") as it was. It calls the helper itself, so no trigger
+// stands between them; TestTheEventsOfASessionFollowItsPlacementAndTies holds the triggers that call
+// it.
+//
+// Control: dispatch_rekey_document_events without its re-key of references.published events fails
+// it at the file's references event's keys.
+func TestADocumentReKeyTakesItsReferencesEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	keyExec(t, ctx, database.Pool, "expire a copy of the file's references event, then re-key the file to PRIV",
+		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			select id, 'reviewer', 1, 16, 'references', now(), now(), null, null from events where payload->>'seed' = 'file references'`,
+		`select public.dispatch_rekey_document_events(a.id, 'PRIV', null, null) from artifacts a where a.session_id = 'ses_free'`)
+	want := []string{"PRIV", keyNull, keyNull}
+	if got := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'file references'`, eventSubject); !slices.Equal(got, want) {
+		t.Errorf("after the file's re-key, its references event keys %v are %v, want %v", eventSubject, got, want)
+	}
+	expiry := []string{"project_key", "owner", "parties"}
+	if got := readKeys(t, ctx, database.Pool, "outbox_role_copy_expiries", `dedupe_key = 'references'`, expiry); !slices.Equal(got, want) {
+		t.Errorf("after the file's re-key, the expiry of a copy of its references event keys %v are %v, want %v", expiry, got, want)
+	}
+	if got := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'references'`, eventSubject); !slices.Equal(got, want) {
+		t.Errorf("after the file's re-key, PRIV's document's references event keys %v are %v, want %v, as it was", eventSubject, got, want)
+	}
+}
+
+// TestASessionsOwnEventAndItsPlacementSerialize: a session's own event (a user_agent_state.updated
+// of ses_free) and ses_free's placement in PRIV, each on its own connection, in both orders, leave
+// the event at PRIV. Insert first: the insert holds the session's advisory lock shared, the
+// placement waits for it (dispatch_lock_session_key) and then re-keys the committed event. Placement
+// first: the placement holds the lock exclusive, the insert waits for it in its key trigger and then
+// reads the placed session.
+//
+// Control: agent_sessions_lock_session_key_placed not made fails both orders at the event's keys.
+// The placement-first order reads it alone on the controls branch: the insert-first order also needs
+// the placement's re-key, which mutations 12 and 14 take away.
+func TestASessionsOwnEventAndItsPlacementSerialize(t *testing.T) {
+	t.Parallel()
+	insert := `insert into events (seq, type, actor, payload, notify)
+		values (0, 'user_agent_state.updated', '{"kind":"user","id":"alice"}', '{"login":"alice","session_id":"ses_free","seed":"race session"}', false)`
+	place := `insert into agent_sessions (id, project_key) values ('ses_free', 'PRIV')`
+	for _, order := range []struct{ name, first, second string }{
+		{"insert first", insert, place},
+		{"placement first", place, insert},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := openMigratedTestStore(t, latestVersion)
+			seedKeyWorld(t, ctx, database)
+			first, firstPID := beginOpen(t, ctx, database, "the first write's transaction")
+			keyExec(t, ctx, first, "write first", order.first)
+			if err := whileOpenRuns(t, ctx, database, first, firstPID, "the second write", order.second); err != nil {
+				t.Fatalf("write second: %v", err)
+			}
+			want := []string{"PRIV", keyNull, keyNull}
+			if got := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'race session'`, eventSubject); !slices.Equal(got, want) {
+				t.Errorf("%s, the session's event keys %v are %v, want %v", order.name, eventSubject, got, want)
+			}
+		})
+	}
+}
+
+// TestASessionsReKeyTakesItsOwnEvents: ses_free placed in PRIV with no trigger firing, so its own
+// event ("free session", a user_agent_state.updated) and an expiry of its copy still hold the key
+// the session had (session:ses_free, with bob), are re-keyed to PRIV by
+// dispatch_rekey_session_subject_events('ses_free'), which the placement and tie triggers run; the
+// direct message's event, whose subject is its message's, keeps the key it was written with. It
+// calls the function itself, so no trigger stands between them;
+// TestTheEventsOfASessionFollowItsPlacementAndTies holds the triggers that call it.
+//
+// Control: dispatch_rekey_session_subject_events without its re-key of the copies' expiries fails it
+// at the expiry's keys.
+func TestASessionsReKeyTakesItsOwnEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := openMigratedTestStore(t, latestVersion)
+	seedKeyWorld(t, ctx, database)
+	keyExec(t, ctx, database.Pool, "expire a copy of the session's event",
+		`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+			select id, 'reviewer', 1, 14, 'own', now(), now(), null, null from events where payload->>'seed' = 'free session'`)
+	placeWithNoTrigger(t, ctx, database)
 	before := readKeys(t, ctx, database.Pool, "events", `payload->>'seed' = 'free session'`, eventSubject)
 	if want := []string{keyNull, "session:ses_free", "{session:ses_free,person:bob}"}; !slices.Equal(before, want) {
 		t.Fatalf("before the re-key, the session's event keys %v are %v, want %v, so this test reads no stale key", eventSubject, before, want)
