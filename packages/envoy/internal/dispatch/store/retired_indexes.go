@@ -204,70 +204,101 @@ func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
 // IndexRetirementLockKey, under locking (RetireIndexes says which and how). afterDrop, when a test
 // sets it (Store.afterRetiredIndexDrop), runs once each drop has returned.
 //
-// It reads the index builds of index's table before each drop, and sends no drop at all while one
-// runs, the retired index's own included. A DROP INDEX CONCURRENTLY takes a snapshot before it
-// queues for the table's SHARE UPDATE EXCLUSIVE lock, which a concurrent build holds for its whole
-// run, and a concurrent build waits in its later phase for every snapshot older than its own: a
-// drop queued behind the build would wait for it while the build waited for the drop, and
-// Postgres would end the build with "deadlock detected", leaving its index not valid. The read
-// comes before each drop rather than once, since a drop can wait out its lock bound before the
-// next one is sent. A build that starts between a read and its drop's queueing can still meet
-// that, and so can one that waits for the table's lock behind another session, which
-// pg_stat_progress_create_index lists only once it holds that lock; the read makes the window one
-// round trip rather than a drop's whole lock bound.
+// It picks each drop from a read of the catalog made just before it (readRetirementState), the
+// retired index first and then its leftovers, and returns once a read finds nothing owed. A list
+// read once would go stale while a drop waits out its lock bound: a rebuild could finish a
+// leftover into a valid index that no rule drops, or leave another. A name that stands again once
+// its drop has returned is being made again by some session, so it is not chased: the call answers
+// ErrIndexRetirementDeferred naming it, and a later try drops it.
+//
+// While a read finds an index build of the table in progress it sends no drop at all, the retired
+// index's own included. A DROP INDEX CONCURRENTLY takes a snapshot before it queues for the
+// table's SHARE UPDATE EXCLUSIVE lock, which a concurrent build holds for its whole run, and a
+// concurrent build waits in its later phase for every snapshot older than its own: a drop queued
+// behind the build would wait for it while the build waited for the drop, and Postgres would end
+// the build with "deadlock detected", leaving its index not valid. A build that starts between a
+// read and its drop's queueing can still meet that, and so can one that waits for the table's lock
+// behind another session, which pg_stat_progress_create_index lists only once it holds that lock;
+// the read makes the window one round trip rather than a drop's whole lock bound.
 func retireIndex(ctx context.Context, conn *pgx.Conn, locking pgmigrate.Locking, index retiredIndex, afterDrop func(context.Context, string)) (dropped []string, err error) {
-	var stands, readable bool
-	err = conn.QueryRow(ctx, `select true, `+searchIndexReadable+`
-		from pg_index i join pg_class c on c.oid = i.indexrelid
-		where i.indrelid = to_regclass($1) and c.relname = $2`, index.qualifiedTable(), index.name).Scan(&stands, &readable)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
-	}
-	leftovers, _, err := readLeftovers(ctx, conn, index)
-	if err != nil {
-		return nil, err
-	}
-	type drop struct{ name, what string }
-	var drops []drop
-	if stands {
-		what := "retired index"
-		if !readable {
-			what = "retired index a cut-short drop left not valid"
-		}
-		drops = append(drops, drop{index.name, what})
-	}
-	for _, leftover := range leftovers {
-		drops = append(drops, drop{leftover, "leftover of a concurrent rebuild"})
-	}
-	for i, each := range drops {
-		_, builds, err := readLeftovers(ctx, conn, index)
+	done := map[string]bool{}
+	for {
+		state, err := readRetirementState(ctx, conn, index)
 		if err != nil {
 			return dropped, err
 		}
-		if len(builds) != 0 {
-			waiting := make([]string, 0, len(drops)-i)
-			for _, rest := range drops[i:] {
-				waiting = append(waiting, index.qualified(rest.name))
-			}
-			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
-				ErrIndexRetirementDeferred, strings.Join(waiting, ", "), index.qualifiedTable(), strings.Join(builds, "; "))
+		owed := state.owed(index)
+		if len(owed) == 0 {
+			return dropped, nil
 		}
-		if err := dropRetiredIndex(ctx, conn, locking, index, each.name, each.what); err != nil {
+		if len(state.builds) != 0 {
+			return dropped, fmt.Errorf("%w: %s wait while an index build of %s is in progress (%s)",
+				ErrIndexRetirementDeferred, strings.Join(qualifiedNames(index, owed), ", "), index.qualifiedTable(), strings.Join(state.builds, "; "))
+		}
+		next := owed[0]
+		if done[next.name] {
+			return dropped, fmt.Errorf("%w: %s stands again after its drop, so a session is making it again", ErrIndexRetirementDeferred, index.qualified(next.name))
+		}
+		done[next.name] = true
+		if err := dropRetiredIndex(ctx, conn, locking, index, next.name, next.what); err != nil {
 			return dropped, err
 		}
-		dropped = append(dropped, index.qualified(each.name))
+		dropped = append(dropped, index.qualified(next.name))
 		if afterDrop != nil {
-			afterDrop(ctx, index.qualified(each.name))
+			afterDrop(ctx, index.qualified(next.name))
 		}
 	}
-	return dropped, nil
 }
 
-// readLeftoversSQL reads, in one statement, the name of each index of the table $1 names, other
-// than $2, whose definition is $3's with its own name and which is not valid, ready and live; and
-// each index build in progress in this database on that table, or on a table this login cannot
-// read (relid null), with its backend, its phase and the index it builds.
-const readLeftoversSQL = `select
+// retirementDrop is one index retireIndex owes a drop: its name and what the log line calls it.
+type retirementDrop struct{ name, what string }
+
+// retirementState is what readRetirementState reads of a retired index's table.
+type retirementState struct {
+	// stands reports that an index of the retired name is on the table, and readable that it is
+	// valid, ready and live.
+	stands, readable bool
+	// leftovers are the verified leftovers of a concurrent rebuild of it (readRetirementStateSQL).
+	leftovers []string
+	// builds are the index builds in progress on the table, each with its backend.
+	builds []string
+}
+
+// owed is each drop state holds for index, the retired index first.
+func (state retirementState) owed(index retiredIndex) []retirementDrop {
+	var owed []retirementDrop
+	if state.stands {
+		what := "retired index"
+		if !state.readable {
+			what = "retired index a cut-short drop left not valid"
+		}
+		owed = append(owed, retirementDrop{index.name, what})
+	}
+	for _, leftover := range state.leftovers {
+		owed = append(owed, retirementDrop{leftover, "leftover of a concurrent rebuild"})
+	}
+	return owed
+}
+
+// qualifiedNames is each drop's index, schema-qualified.
+func qualifiedNames(index retiredIndex, drops []retirementDrop) []string {
+	names := make([]string, 0, len(drops))
+	for _, each := range drops {
+		names = append(names, index.qualified(each.name))
+	}
+	return names
+}
+
+// readRetirementStateSQL reads, in one statement, on the table $1 names: whether the index $2
+// stands and whether it is valid, ready and live; the name of each other index whose definition is
+// $3's with its own name and which is not valid, ready and live; and each index build in progress
+// in this database on that table, or on a table this login cannot read (relid null), with its
+// backend, its phase and the index it builds.
+const readRetirementStateSQL = `select
+	exists (select from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($1) and c.relname = $2),
+	coalesce((select ` + searchIndexReadable + ` from pg_index i join pg_class c on c.oid = i.indexrelid
+		where i.indrelid = to_regclass($1) and c.relname = $2), false),
 	coalesce((select array_agg(c.relname::text order by c.relname)
 		from pg_index i join pg_class c on c.oid = i.indexrelid
 		where i.indrelid = to_regclass($1) and c.relname <> $2
@@ -279,13 +310,14 @@ const readLeftoversSQL = `select
 		where p.datid = (select oid from pg_database where datname = current_database())
 		  and (p.relid is null or p.relid = to_regclass($1))), '{}')`
 
-// readLeftovers reads index's leftovers on its table and the index builds in progress there
-// (readLeftoversSQL).
-func readLeftovers(ctx context.Context, conn *pgx.Conn, index retiredIndex) (leftovers, builds []string, err error) {
-	if err := conn.QueryRow(ctx, readLeftoversSQL, index.qualifiedTable(), index.name, index.definition).Scan(&leftovers, &builds); err != nil {
-		return nil, nil, fmt.Errorf("read the leftovers of the retired index %s: %w", index.qualified(index.name), err)
+// readRetirementState reads index's table as readRetirementStateSQL says.
+func readRetirementState(ctx context.Context, conn *pgx.Conn, index retiredIndex) (retirementState, error) {
+	var state retirementState
+	if err := conn.QueryRow(ctx, readRetirementStateSQL, index.qualifiedTable(), index.name, index.definition).
+		Scan(&state.stands, &state.readable, &state.leftovers, &state.builds); err != nil {
+		return retirementState{}, fmt.Errorf("read the catalog's state of the retired index %s: %w", index.qualified(index.name), err)
 	}
-	return leftovers, builds, nil
+	return state, nil
 }
 
 // dropRetiredIndex drops the index name of index's table on conn through the runner's concurrent
