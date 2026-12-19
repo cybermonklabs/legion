@@ -43,7 +43,8 @@ const holdTokenWrite = "update duty_holds set token = "
 // start. The test arms one failure of the next token write, holds the durable's consumer lease so
 // no take-over runs, deletes the durable and moves the holder's hold clock to the check that finds
 // it gone; the retry waits on that clock, its wait reported by the tuning's retrying hook, and the
-// test moves the clock there.
+// test moves the clock there. The hold's row lasts a day on the database's clock (dayLongHoldRows),
+// so the renewals the moves bring land however much wall time a loaded machine puts between them.
 func TestALostDurablesStartIsRecordedOnceItsWriteLandsAfterAFailedTry(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -66,7 +67,7 @@ func TestALostDurablesStartIsRecordedOnceItsWriteLandsAfterAFailedTry(t *testing
 	}
 	tuningFor(t).retrying.Store(&retrying)
 
-	leases := &failFirstTokenWrite{DurableLeases: deliveryTestLeases(t, pool)}
+	leases := &failFirstTokenWrite{DurableLeases: dayLongHoldRows{deliveryTestLeases(t, pool)}}
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
 	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())

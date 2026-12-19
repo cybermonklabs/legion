@@ -28,10 +28,12 @@ import (
 // The holder then acknowledges two more, which no check reads: the replay delivers those again,
 // and they are the duplicate window the row measures. The test then cuts the holder off from
 // Postgres (cuttableLeases), deletes the durable, publishes two more pull requests, and moves the
-// hold clock to the check that finds the durable gone: its write of the start fails, and the hold's
-// row lapses on the database's clock once no renewal lands. A second intake, started then as a
-// process of its own, takes the hold once the row lapses and creates the durable again. It must
-// start at the floor, so the two published after the loss get their head rows.
+// hold clock to the check that finds the durable gone: its write of the start fails. Until the cut
+// the hold's row lasts a day on the database's clock (dayLongHoldRows), so the renewals land
+// however much wall time a loaded machine puts between the moves; after the durable's loss the test
+// lapses the row on the database's clock (lapseHoldRow), as the TTL passing with no renewal does. A
+// second intake, started then as a process of its own, takes the hold and creates the durable
+// again. It must start at the floor, so the two published after the loss get their head rows.
 func TestADurableLostWhileItsHolderCannotRecordTheStartIsCreatedAgainAtTheFloorItsRenewalsCarried(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -47,7 +49,7 @@ func TestADurableLostWhileItsHolderCannotRecordTheStartIsCreatedAgainAtTheFloorI
 	}
 	tuningFor(t).checked.Store(&checked)
 
-	holderLeases := &cuttableLeases{pool: deliveryTestLeases(t, pool)}
+	holderLeases := &cuttableLeases{pool: dayLongHoldRows{deliveryTestLeases(t, pool)}}
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
 	holder := newIntake(tuningFor(t), intakeTestClient(t), pool, holderLeases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -95,6 +97,7 @@ func TestADurableLostWhileItsHolderCannotRecordTheStartIsCreatedAgainAtTheFloorI
 	}, func() string {
 		return fmt.Sprintf("the holder's check of its deleted durable did not say at ERROR that it was lost: %v", logs())
 	})
+	lapseHoldRow(t, pool, holder.holder)
 
 	second := storetest.SecondProcess(t, &store.Store{Pool: pool})
 	standby := newIntake(tuningFor(t), intakeTestClient(t), second.Pool, deliveryTestLeases(t, second.Pool), newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, second.Pool), NewAttributor())
