@@ -62,7 +62,7 @@ export const legionStepRole = z.string().refine(isStepRole, {
  *
  * `fresh_session` has that claim leave the session it recorded behind and start again in a new
  * one, the effect `legion claims retry --fresh-session` runs for an operator. It reaches a claim
- * whose agent is registered, ready or idle, one that is queued, failed or retired, and one
+ * whose agent is registered, ready or idle, one that is queued or failed, and one
  * stored working that no process stands behind, a root architect included: one idle on the
  * provider-error ladder, one whose agent has registered and is not ready yet, one whose session
  * the daemon ended, a failed one, one an operator stopped, which retires it, and a dead
@@ -99,7 +99,7 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * finds it, and the compaction gives `CLAIM_UNSETTLED` for an agent whose claim moved out of
  * working before the shared read (without being read as running).
  * The compaction adds three refusals of its own: `CLAIM_NOT_RUNNING` for an agent whose claim is
- * queued, failed or retired, and for one whose claim is stored working and that no process
+ * queued or failed, and for one whose claim is stored working and that no process
  * stands behind, which has no live agent to ask either; all four run no session at all and
  * `fresh_session` reaches them.
  * `CLAIM_NOT_ON_OMP` is for a role running on Claude Code, which has no Oh My Pi session; and
@@ -126,13 +126,13 @@ export const LegionClaimRequest = z.strictObject({
  * restart that would have handed it one, so the claim is running and holds no work. The second is
  * a start that waits for an admission slot: the issue holds none while its phase keeps one, so the
  * start of its phase waits for that slot, and the sentence names the issue and the issues it waits
- * on. A suspended claim runs again at once and only its phase's task waits; a failed or retired
- * claim stays failed or retired, with its session left behind, until the slot comes. The third is
- * a start refused after the session was left behind: the claim stays failed, retired or
- * suspended with no session, and the sentence names the refusal. The fourth is the machine's:
+ * on. A queued claim runs again at once and only its phase's task waits; a failed claim stays
+ * failed, with its session left behind, until the slot comes. The third is
+ * a start refused after the session was left behind: the claim stays failed or
+ * queued with no session, and the sentence names the refusal. The fourth is the machine's:
  * this request stopped the claim, and a step that would have brought it back was refused — the
  * forget of the session it recorded, or the start of it in a new session. That sentence names the
- * state the step left the claim in: a suspended claim stays suspended until its phase's next
+ * state the step left the claim in: a queued claim stays queued until its phase's next
  * start or task resumes it, so a fresh session asked again is what starts it now, and a claim in
  * any other state is read in `read_state` before anything more is asked of it. Each rides a
  * success answer, because the request changed the claim either way. A reader of the claim cannot

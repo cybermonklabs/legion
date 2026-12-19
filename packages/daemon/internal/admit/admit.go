@@ -2235,7 +2235,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	var gates map[record.DesignStep]record.DesignGate
 	var pulls []record.PullRequest
 	var err error
-	// A member leaving another tree is suspended there and records the tree it left.
+	// A member leaving another tree has its roles' sessions there ended (leaveTree) and records the tree it left.
 	if orphan {
 		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
 			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)

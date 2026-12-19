@@ -2157,10 +2157,10 @@ const DaemonAPIFirstFloor = 293
 // idle, and from the relaunched agent's ready where that is later; and a task the root's own
 // record has superseded, one that carries an entry, of a run before its generation or of an entry
 // the row has moved past, raises the arm not at all, nor does a task of no entry, such as a
-// wake's), `claim-unreachable` (the claim is failed or
-// retired and no start of the root's run is the daemon's next move for it: a start the outbox is
+// wake's), `claim-unreachable` (the claim is failed, or queued with its session kept and the
+// start that would wake it has failed, and no start of the root's run is the daemon's next move for it: a start the outbox is
 // running is, and so is a start queued in the last ten minutes unless it has already run against
-// the claim and left it failed or retired, after which the outbox only runs it again on its
+// the claim and left it failed or queued, after which the outbox only runs it again on its
 // backoff; or no architect claim stands, no start of one was queued in the last ten minutes, and
 // the work of its entry has waited the same ten minutes; a root waiting on a person raises it as
 // any root does, since the daemon queues the next start of its architect only when that wait is

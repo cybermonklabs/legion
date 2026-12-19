@@ -188,12 +188,12 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionWaitNewsResponse>>;
   readonly exit: (input: ExitInput) => Promise<void>;
   /** The turn's outcome and the run of refused turns the daemon derived, or undefined when the
-   * claim retired before it could record the report. */
+   * claim's session ended before it could record the report. */
   readonly turnOutcome: (
     input: z.input<typeof LegionTurnOutcomeRequest>
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
   /** The session's activity, reported after each turn and on changes. The route answers 204
-   * when it records the report and 409 CLAIM_RETIRED when the claim has retired; both are normal.
+   * when it records the report and 409 CLAIM_RETIRED when the claim's session has ended; both are normal.
    * `signal` aborts the request and its body at the host's turn-end or between-turns bound. */
   readonly activity: (
     input: ActivityInput,
@@ -245,13 +245,13 @@ export interface LegionDaemonClient {
   readonly compact: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionCompactResponse>>;
-  /** The controller's `stop`: the agent on `role` of `issue` is stopped and
-   * retired, the effect `legion claims stop` runs for an operator; a turn it is in is cut off with
+  /** The controller's `stop`: the agent on `role` of `issue` is stopped and its
+   * claim left queued with its session kept, the effect `legion claims stop` runs for an operator; a turn it is in is cut off with
    * it. The answer is the claim's state after the stop. */
   readonly stopAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `retry`: an agent that failed, or that a stop retired,
+  /** The controller's `retry`: an agent that failed, or that a stop left queued,
    * starts again in the session its claim recorded, the effect a plain `legion claims retry` runs
    * for an operator; a phase worker is started through its issue's phase. Refused for an agent
    * whose claim is stored working (`CLAIM_IN_A_TURN`), and for every agent while the project is

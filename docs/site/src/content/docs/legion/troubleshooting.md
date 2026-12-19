@@ -1758,10 +1758,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   `launch_failure_limit` tries are refused, so the issue's architect is told. A waiting reviewer
   starts at the recorded head once its pull request is recorded; the first message waits in Envoy's
   keep meanwhile, and its sender gets a dead letter when the keep ends first. When the issue leaves
-  the workflow, the claim's suspension is held, as any launching claim's is, and the next try
-  suspends the claim instead of launching it; when the issue is its tree's root and the tree's
-  cleanup runs first (at once where the tree lingers for no time), the cleanup retires the claim.
-  Nothing to do.
+  the workflow, the next try ends the claim's session instead of launching it, and the claim stays
+  queued with its session kept; it is over, so it holds no role. Nothing to do.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row
   marked `firstMessage`) took no turn from that message within 3 hours 5 minutes of the row's

@@ -50,7 +50,7 @@ const (
 	// the form another project's claim takes there (agentDoor).
 	PodUpdateNoClaim PodUpdateRefusal = iota + 1
 	// PodUpdateNoPod: the issue's claims run no worker in a pod a round could ask, in either of two
-	// ways: no claim records a process in a pod (each is suspended or between launches, or the
+	// ways: no claim records a process in a pod (each is queued or between launches, or the
 	// runtime runs no pods); or the claims record a pod and none of them is a worker the round
 	// could ask (none has a session or waits on that pod for its launch, or each one that does has
 	// failed), so no claim would record the round. 404 NO_POD: the claims are there, and a worker

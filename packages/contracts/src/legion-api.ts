@@ -283,7 +283,7 @@ const legionFailureCause = z.enum(LEGION_FAILURE_CAUSES);
  * since a backfilled failure the store held no sentence for carries an empty one and the body
  * must still read. A claim carries the record from its failure until it is given another run,
  * because that run is what clears it, with the counts the record names: a claim an operator
- * retired after it failed carries it still, which is what lets an agent reading a retired claim
+ * stopped after it failed carries it still, which is what lets an agent reading that claim
  * say why it is there. */
 const legionClaimFailureView = z.object({
   cause: legionFailureCause.optional(),
@@ -1449,10 +1449,10 @@ const legionIssue = z.object({
    * working or idle, and from the relaunched agent's ready where that is later, and where a task
    * the root's own record has superseded — one that carries an entry, of a run before its
    * generation or of an entry the row has moved past — raises the arm not at all, nor does a task
-   * of no entry, such as a wake's; `claim-unreachable`, the claim is failed or
-   * retired and no start of the root's run is the daemon's next move for it (a start the outbox is
+   * of no entry, such as a wake's; `claim-unreachable`, the claim is failed, or queued with its
+   * session kept and the start that would wake it has failed, and no start of the root's run is the daemon's next move for it (a start the outbox is
    * running is, and so is a start queued in the last ten minutes unless it has already run against
-   * the claim and left it failed or retired, after which the outbox only runs it again on its
+   * the claim and left it failed or queued, after which the outbox only runs it again on its
    * backoff), or no architect claim stands, no start of one was queued in the last ten minutes,
    * and the work of its entry has waited the same ten minutes, which holds of a root waiting on a
    * person as of any root, since the daemon queues the next start of such a root's architect only
@@ -2617,8 +2617,8 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
  * `Invalid session secret`, with two exceptions, each answered 200 with `owes` false whatever the
  * secret, since neither claim holds a secret any more: a claim the daemon holds failed, asked from
- * the session the claim records (from any session when it records none), and a retired claim of
- * the daemon's project, asked from the session it records, whether or not the daemon still holds
+ * the session the claim records (from any session when it records none), and a claim of the
+ * daemon's project whose session ended (queued, its session kept), asked from that session, whether or not the daemon still holds
  * its machine (contract entry 20261211144214). */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
@@ -2669,7 +2669,7 @@ export type LegionWaitNews = z.output<typeof LegionWaitNewsResponse>;
  * daemon's own notices of the issue take: the issue's own architect while its claim holds its
  * role, else the nearest one above it that does, else the tree root's. It is named for a phase
  * worker whose issue the daemon records, owed or not, and absent for an architect, the
- * controller, a failed claim, a retired claim and an unrecorded issue; the reminder's architect
+ * controller, a failed claim, a queued claim and an unrecorded issue; the reminder's architect
  * notice and the stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
@@ -3005,7 +3005,7 @@ export const LegionOperatorClaimResponse = z.object({
   step: legionStepView.optional(),
   /** Why the claim failed, and absent for a claim the daemon holds no cause and sentence for: one
    * that never failed, and one that has been given another run since, which is what clears the
-   * record. It stands on a claim an operator retired after it failed, which is what lets the seat
+   * record. It stands on a claim an operator stopped after it failed, which is what lets the seat
    * reading the listing say why that worker is gone. */
   failure: legionClaimFailureView.optional(),
   /** The sentence the claim's latest launch try was refused with because the shared public leak

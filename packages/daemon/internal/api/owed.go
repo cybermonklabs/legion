@@ -32,7 +32,7 @@ type OwedRequest struct {
 // Architect is the architect claim that owns the claim now (owningArchitect): the issue's own
 // architect while its claim holds its role, else the nearest one above it whose claim does, else
 // the tree root's. It is named for a phase worker whose issue the workflow records, whether or not
-// the claim owes, and left out for an architect, the controller, a failed claim, a retired claim
+// the claim owes, and left out for an architect, the controller, a failed claim, a queued claim
 // and an issue the workflow does not record. The reminder's architect notice goes to it
 // (`tellArchitect` in packages/pi-shared/src/phase-reminder.ts), and so does the stall watch's
 // notice of a stuck call (packages/pi-legion/src/stall-evidence.ts), so both reach the architect
@@ -58,9 +58,9 @@ type OwedResponse struct {
 // so an unknown claim is still refused claim.InvalidSecret, but a store read that fails answers 500
 // where it answered 403; the plugins treat the two alike.
 //
-// A retired claim answers its recorded session that it owes nothing without checking the secret,
-// even when the daemon has dropped its machine. An unregistered retired claim answers no such
-// request. A failed claim in memory gives the same answer to its recorded session, or to any
+// A claim whose session ended (queued, its session kept) answers that session that it owes nothing
+// without checking the secret, even when the daemon has dropped its machine.
+// A failed claim in memory gives the same answer to its recorded session, or to any
 // session when it records none.
 //
 // The failed claim's answer ends reminders that can no longer reach a running worker.

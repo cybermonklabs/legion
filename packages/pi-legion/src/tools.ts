@@ -1324,8 +1324,8 @@ export function createLegionTool(deps: {
         "the claim's word after it: queued, starting, running or failed to start. " +
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
         "leaves its claim queued with its session kept on record. Only retry, or a start of its issue's phase, runs " +
-        "it again. The daemon refuses stop for a tree's root architect, which ends only with its tree: to " +
-        "stop the tree's work, set the root issue to backlog. " +
+        "it again. A stop of a tree's root architect leaves its claim queued like any agent's; to keep the " +
+        "tree's work off, set the root issue to backlog. " +
         "retry starts an agent that failed to start, or that a stop left queued, again in the session its claim recorded, with " +
         "new launch budgets. A phase worker is started through its issue's current phase, so it has that " +
         "phase's work, and the answer can show it failed to start or queued until that start runs. Where that start waits " +
