@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -492,8 +493,12 @@ func TestTheShadowReportNamesACIRunTheBotStarted(t *testing.T) {
 func TestTheShadowReportNamesAPullRequestsIssueOnlyToACallerWhoSeesItsProject(t *testing.T) {
 	t.Parallel()
 	priority := 2
-	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0"}
-	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1"}
+	privateOwn := deliveryrank.Base{Issue: "PRIV-7", Project: "PRIV", Board: "a0", CreatedAt: shadowDay, Private: true}
+	publicOwn := deliveryrank.Base{Issue: "PUB-3", Project: "PUB", Board: "a1", CreatedAt: shadowDay}
+	private := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PRIV-7", Project: "PRIV", Priority: &priority, BoardRank: "a0",
+		Ranked: deliveryrank.Ranked{Own: privateOwn, Effective: privateOwn}}
+	public := mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: "PUB-3", Project: "PUB", Priority: &priority, BoardRank: "a1",
+		Ranked: deliveryrank.Ranked{Own: publicOwn, Effective: publicOwn}}
 	records := &shadowRecords{
 		groups: []mergebot.Group{{Repo: shadowRepo, ID: uuid.Must(uuid.NewV7()), PassAt: shadowAt(0, 30), Size: 10, Mode: mergebot.ModePrint,
 			Members: []mergebot.Member{{Number: 21, Head: "h21", Rank: private}, {Number: 22, Head: "h22", Rank: public}},
