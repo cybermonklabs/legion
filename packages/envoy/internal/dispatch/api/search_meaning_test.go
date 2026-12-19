@@ -1690,7 +1690,7 @@ func TestTheFillsProgressReadLeavesNoSavepointOpen(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	served := directServer(deps)
-	present := context.Background()
+	present := testwait.Context(t)
 	cut := databaseCut(t, database)
 	atCut := asof.WithCut(present, cut)
 	for _, caller := range []struct {
