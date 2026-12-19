@@ -2361,14 +2361,17 @@ var identifierOwnHolds = map[string]time.Duration{
 // identifierOwnTimers is each leased timer a Dispatch process of W, B and H records its passes of
 // in duty_passes, by lease name: every loop that hands duty.Exclusive a period (duty.RunLeased,
 // RunLeasedTo, RunLeasedOn and RunLeasedAfterEachPassTo, and the loops that call Exclusive with a
-// period of their own). The names are the same at the three builds. A pass row's key is the
-// timer's name, or its name and the period, <name>/<period_ns> (duty/exclusive.go passKey).
+// period of their own). The names are the same at the three builds, but for hnsw-freeze, which W
+// has no code for: B and H run it hourly (hnswfreeze/freeze.go Run, duty.RunLeasedTo). A pass
+// row's key is the timer's name, or its name and the period, <name>/<period_ns>
+// (duty/exclusive.go passKey).
 var identifierOwnTimers = map[string]bool{
 	"architecture-import":    true,
 	"ci-reconcile":           true,
 	"delivery-reconcile":     true,
 	"document-compaction":    true,
 	"block-index":            true,
+	"hnsw-freeze":            true,
 	"issue-ask-repair":       true,
 	"merge-window-reconcile": true,
 	"refs-forms-result":      true,
