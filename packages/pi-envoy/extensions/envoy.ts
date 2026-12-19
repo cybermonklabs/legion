@@ -202,7 +202,6 @@ import {
 import {
   AgentStreamPublisher,
   type AgentStreamSettingsState,
-  agentStreamKey,
   type DispatchMessageCardDetails,
   modelReference,
 } from "@legion/pi-shared/agent-stream";
@@ -4384,19 +4383,35 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           : [...snapshot.running, ...snapshot.recent]
       );
   };
-  /** Gives `ring` the newest turn boundary the session's records read hold
-   *  (`takeEndedTurn`), at the place it shows that turn's newest assistant message, so each call
-   *  at or before it with no result reads `incomplete`. `idle` says no turn of this process runs
-   *  on `session`, so every turn of those records has ended. */
+  /** Gives `ring` the newest turn boundary the session's records read hold, so each call at or
+   *  before it with no result reads `incomplete`: where no turn of this process runs on `session`
+   *  (`idle`), every turn of those records has ended, so it stands at the newest place the ring
+   *  holds; else at the place of the newest assistant message a `session_exit` followed
+   *  (`takeExitedTurn`). */
   const endAgentStreamTurns = (
     ring: AgentStreamPublisher,
     session: string,
     idle: boolean
   ): void => {
-    const message = agentStreamTools.get(ring)?.takeEndedTurn(idle);
-    const key = message === undefined ? null : agentStreamKey(message);
-    const at = key === null ? undefined : ring.placeOf(key);
+    const exited = agentStreamTools.get(ring)?.takeExitedTurn();
+    const at = idle ? ring.newestPlace() : exited === undefined ? undefined : ring.placeOf(exited);
     if (at !== undefined) ring.turnEnded(agentStreamFramesSubject(session), at);
+  };
+  /** Oh My Pi ended a turn of `session` (`agent_end`), which its journal keeps no entry of: each
+   *  call the ring holds with no result had its turn end, so the boundary stands at the newest
+   *  place the ring holds. */
+  const endAgentStreamTurn = (session: string): void => {
+    const ring = agentStreams.get(session);
+    const at = ring?.newestPlace();
+    if (ring === undefined || at === undefined) return;
+    try {
+      ring.turnEnded(agentStreamFramesSubject(session), at);
+    } catch (error) {
+      logger.warn("envoy: could not end the agent stream's turn", {
+        error: messageFor(error),
+        sessionID: session,
+      });
+    }
   };
   const managedStreamSession = (session: string, readBranch: () => readonly unknown[]): boolean =>
     session === sessionID
@@ -8043,6 +8058,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     }
     cardWake.agentEnd(context);
     recordStreamBranchEvents(id, context, undefined, true);
+    endAgentStreamTurn(id);
     const lastReply = event.messages?.findLast((message) => message.role === "assistant");
     // An interrupted run may have taken back the cards it held (`UnwrittenFrames`): those handed
     // before its end are looked at by the next heartbeat.

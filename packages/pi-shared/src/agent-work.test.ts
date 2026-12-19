@@ -11,6 +11,7 @@ import {
   type AgentWorkEnd,
   type AgentWorkResult,
   type AgentWorkState,
+  cardCallStatus,
   fitSubagents,
   settledCallStatus,
 } from "./agent-work";
@@ -895,5 +896,27 @@ describe("the status and end of a call's result", () => {
       "incomplete",
     ]);
     expect(statuses.map((status) => settledCallStatus(status, false))).toEqual([...statuses]);
+  });
+
+  test("a subagent's card reads a call by its work, else its own, and incomplete once the subagent ended with no result to it", () => {
+    const work = new AgentWork<Facts>();
+    work.jobStarted("j1", "J", { at: 1 });
+    expect([
+      cardCallStatus(work, "J", "completed", true, false),
+      cardCallStatus(work, "J", "completed", true, true),
+      cardCallStatus(work, "B", "failed", true, true),
+      cardCallStatus(work, "B", "in_progress", true, true),
+      cardCallStatus(work, "B", "in_progress", false, false),
+      cardCallStatus(work, "B", "in_progress", false, true),
+      cardCallStatus(work, "B", undefined, false, true),
+    ]).toEqual([
+      "in_progress",
+      "in_progress",
+      "failed",
+      "in_progress",
+      "in_progress",
+      "incomplete",
+      "incomplete",
+    ]);
   });
 });

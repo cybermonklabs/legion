@@ -43,6 +43,27 @@ export function settledCallStatus(
     : status;
 }
 
+/**
+ * The status a subagent's card gives one of the subagent's own calls, as its page gives it: the
+ * status of the work the call started, else `own`, the call's own (`AgentWork.result`), and
+ * `incomplete` in place of an open status where no result answered the call (`answered`) and the
+ * subagent has ended (`childEnded`, `settledCallStatus`). `work` is what the subagent's own records
+ * say of the work its calls started.
+ */
+export function cardCallStatus<T>(
+  work: AgentWork<T>,
+  toolCallId: string,
+  own: AgentStreamToolStatus | undefined,
+  answered: boolean,
+  childEnded: boolean
+): AgentStreamToolStatus | undefined {
+  const status =
+    own === undefined
+      ? work.callStatus(toolCallId)
+      : work.result(toolCallId, { status: own }).status;
+  return settledCallStatus(status, childEnded && !answered);
+}
+
 /** A child the session's frame lists, with what the adapter keeps of it (`facts`). */
 export interface AgentWorkChild<T> extends AgentWorkState {
   readonly id: string;

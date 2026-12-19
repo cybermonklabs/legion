@@ -62,7 +62,8 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
 
 - A call with no result whose turn has ended goes out `incomplete` by one pi-shared rule (`settledCallStatus`) on every surface, so a viewer draws each call as the frames carry it.
-  Each adapter feeds the rule the turn boundaries its runtime's records hold (`turnEnded`), each a place in the conversation order rather than a time, since a frame compares it with its row's place.
+  Each adapter feeds the rule the turn ends its runtime itself reports, in its records or in its host's own turn-end event (`turnEnded`), each a place in the conversation order rather than a time, since a frame compares it with its row's place.
+  A `turn` frame's idle state ends no turn, since a host also reports it where only its link to the runtime dropped while a call runs.
   The publisher applies the newest boundary of the session to every frame it builds, through a clear, a replacement and a restore, and a child's page and card apply the child's end.
 
 ## Build and deploy

@@ -606,10 +606,10 @@ function fillEventParts(parts: EventTextPart[], texts: Iterable<string>, room: n
  *  what settles a call with no result. */
 export type FrameOf = (
   entry: RingEntry,
-  cleared?: ConversationCleared,
-  replayFrameBytes?: number,
-  hasHistory?: boolean,
-  settling?: CallSettling
+  cleared: ConversationCleared | undefined,
+  replayFrameBytes: number | undefined,
+  hasHistory: boolean,
+  settling: CallSettling
 ) => Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | undefined;
 
 /** The frame each ring entry becomes, which is where a frame reads a message's content. Two other
@@ -621,7 +621,7 @@ export type FrameOf = (
  *  before the newest turn boundary (`settling`) reads `incomplete` where the table gave it no end
  *  of its own, and the table is told its turn ended (`AgentStreamToolDescriber.call`). */
 export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
-  return (entry, cleared, replayFrameBytes, hasHistory = false, settling) => {
+  return (entry, cleared, replayFrameBytes, hasHistory, settling) => {
     const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
     const { dispatchMessageId, message } = entry;
     if (message.role === "toolResult" && message.toolCallId !== undefined) {
@@ -708,7 +708,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
       return fillEventParts(parts, texts, room) ? frame : undefined;
     }
     const content = message.host.content;
-    const reached = settling?.through !== undefined && entry.at <= settling.through;
+    const reached = settling.through !== undefined && entry.at <= settling.through;
     return {
       kind: "message",
       message: {
@@ -720,7 +720,7 @@ export function frameMaker(describe: FrameDescriber | undefined): FrameOf {
           describe === undefined
             ? undefined
             : (call) => {
-                const turnEnded = reached && settling?.answered(call.id) === false;
+                const turnEnded = reached && !settling.answered(call.id);
                 const fields = describe.call(call, message.host, entry.streaming, turnEnded);
                 const status = settledCallStatus(fields.status, turnEnded);
                 return status === undefined || status === fields.status

@@ -1,7 +1,8 @@
 // An Oh My Pi session file's active branch, read whole, or read on from where the last read ended.
 import { open } from "node:fs/promises";
 import path from "node:path";
-import { type BranchCall, BranchCalls } from "./omp-jobs";
+import type { AgentWork } from "@legion/pi-shared/agent-work";
+import { type BranchCall, BranchCalls, type ChildTimes } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
 /** The entries of an Oh My Pi session file a branch is made of, in file order: each with an id,
@@ -85,6 +86,11 @@ export class SessionFileCalls {
       this.#leaf = text(entries.at(-1)?.id);
     }
     return this.#walk.calls(count);
+  }
+
+  /** What the file's branch says of the work its calls started, as last read. */
+  get work(): AgentWork<ChildTimes> {
+    return this.#walk.work;
   }
 
   /** The whole lines the file gained since the last read, or undefined for a file that shrank. */

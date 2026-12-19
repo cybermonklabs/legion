@@ -11,7 +11,7 @@ import {
   type AgentStreamToolResult,
   readAgentStreamImagePiece,
 } from "@legion/contracts";
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream";
+import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import { OmpAgentStreamTools, type OmpCursorSource } from "./agent-stream-tools";
@@ -295,7 +295,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(hostname?.outcome).toContain("Hostname: `example-host`");
   });
 
-  test("a session_exit ends the turn of the newest assistant message before it, a message added to a running turn ends none, and a take-up with no turn running ends the newest", () => {
+  test("a session_exit ends the turn of the newest assistant message before it, named by its ring key, and a message added to a running turn ends none", () => {
     const { tools } = session([]);
     const asked = journal({
       content: [{ text: "Build it", type: "text" }],
@@ -312,17 +312,14 @@ describe("Oh My Pi's tool calls in the live view", () => {
     const again = journal(assistantCall("y1", "bash", "Building again", 5));
     tools.restore([], 0);
     for (const entry of [asked, called, steered]) tools.entry(entry);
-    expect(tools.takeEndedTurn(false)).toBeUndefined();
+    expect(tools.takeExitedTurn()).toBeUndefined();
     tools.entry(exited);
     tools.entry(again);
-    expect(tools.takeEndedTurn(false)).toBe(called.message);
-    expect(tools.takeEndedTurn(false)).toBeUndefined();
+    expect(tools.takeExitedTurn()).toBe(agentStreamKey(called.message) ?? "no key");
+    expect(tools.takeExitedTurn()).toBeUndefined();
 
-    const branch = [asked, called, steered, exited, again];
-    tools.restore(branch, 0);
-    expect(tools.takeEndedTurn(false)).toBe(called.message);
-    tools.restore(branch, 0);
-    expect(tools.takeEndedTurn(true)).toBe(again.message);
+    tools.restore([asked, called, steered, exited, again], 0);
+    expect(tools.takeExitedTurn()).toBe(agentStreamKey(called.message) ?? "no key");
   });
 
   test("a child still running when its session's process ended reads incomplete", () => {

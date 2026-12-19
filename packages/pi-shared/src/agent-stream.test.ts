@@ -1032,10 +1032,15 @@ describe("a call the runtime adapter describes", () => {
       timestamp: 5_000,
     }));
     const starts: number[] = [];
-    const page = publisher.adapterPage("s1", rows, (start) => {
-      starts.push(start);
-      return `before:${start}`;
-    });
+    const page = publisher.adapterPage(
+      "s1",
+      rows,
+      (start) => {
+        starts.push(start);
+        return `before:${start}`;
+      },
+      false
+    );
     expect(starts).toEqual([2]);
     expect(page.earlier).toBe("before:2");
     const texts = page.frames.map((frame) =>
@@ -1049,7 +1054,7 @@ describe("a call the runtime adapter describes", () => {
     expect(ats).toEqual([...ats].sort((left, right) => left - right));
     const ids = page.frames.map((frame) => (frame.kind === "message" ? frame.message.id : ""));
     expect(new Set(ids).size).toBe(ids.length);
-    const whole = publisher.adapterPage("s1", rows.slice(0, 3), () => "never");
+    const whole = publisher.adapterPage("s1", rows.slice(0, 3), () => "never", false);
     expect(whole.frames).toHaveLength(3);
     expect(whole.earlier).toBeUndefined();
   });
@@ -1062,7 +1067,7 @@ describe("a call the runtime adapter describes", () => {
       { content: [{ text: "before", type: "text" }], role: "user", timestamp: 1 },
       { content: Array.from({ length: 6 }, () => part), role: "assistant", timestamp: 2 },
     ];
-    const page = publisher.adapterPage("s1", rows, (start) => `before:${start}`);
+    const page = publisher.adapterPage("s1", rows, (start) => `before:${start}`, false);
     expect(page.earlier).toBeUndefined();
     const [first, large, ...rest] = page.frames;
     expect(rest).toEqual([]);
@@ -1207,7 +1212,7 @@ describe("a call the runtime adapter describes", () => {
 
 // The contract's `incomplete` is a call whose turn ended with no result. The publisher gives a call
 // that status on its part, so a viewer reads it from the frame rather than working it out. A turn
-// ends at a boundary the adapter records (`turnEnded`), or where the session's turn goes idle.
+// ends only at a boundary the adapter records (`turnEnded`), never at a `turn` frame's idle edge.
 describe("a call whose turn ended with no result", () => {
   type Step =
     | { readonly call: string; readonly at: number; readonly status?: AgentStreamToolStatus }
@@ -1262,11 +1267,11 @@ describe("a call whose turn ended with no result", () => {
     },
   ])[] = [
     [
-      "a call with no result reads incomplete once its turn ends, live and in the replay",
+      "a turn frame's idle edge settles no call",
       {
         steps: [{ turn: "running" }, { at: 10, call: "c1" }, { turn: "idle" }],
-        live: ["in_progress", "incomplete"],
-        replay: "incomplete",
+        live: ["in_progress"],
+        replay: "in_progress",
       },
     ],
     [
@@ -1276,7 +1281,7 @@ describe("a call whose turn ended with no result", () => {
           { turn: "running" },
           { at: 10, call: "c1" },
           { at: 11, result: "c1" },
-          { turn: "idle" },
+          { through: 11 },
         ],
         live: ["in_progress"],
         replay: "in_progress",
@@ -1296,9 +1301,10 @@ describe("a call whose turn ended with no result", () => {
         steps: [
           { turn: "running" },
           { at: 10, call: "c1" },
-          { turn: "idle" },
+          { through: 10 },
           { turn: "running" },
-          { turn: "idle" },
+          { user: 20 },
+          { through: 20 },
         ],
         live: ["in_progress", "incomplete"],
         replay: "incomplete",
@@ -1310,7 +1316,7 @@ describe("a call whose turn ended with no result", () => {
         steps: [
           { turn: "running" },
           { at: 10, call: "c1" },
-          { turn: "idle" },
+          { through: 10 },
           { at: 30, result: "c1" },
         ],
         live: ["in_progress", "incomplete"],
@@ -1320,7 +1326,7 @@ describe("a call whose turn ended with no result", () => {
     [
       "a call the adapter ended keeps the end it gave, also in the frame its turn's end sends again",
       {
-        steps: [{ turn: "running" }, { at: 10, call: "c1", status: "failed" }, { turn: "idle" }],
+        steps: [{ turn: "running" }, { at: 10, call: "c1", status: "failed" }, { through: 10 }],
         live: ["failed", "failed"],
         replay: "failed",
       },
@@ -1405,8 +1411,7 @@ describe("a call whose turn ended with no result", () => {
       read: () => ({ messages, withMessageBodies: (use) => use(async (message) => message) }),
     });
     publisher.restore(early);
-    publisher.setTurn(SUBJECT, running);
-    publisher.setTurn(SUBJECT, idle);
+    publisher.turnEnded(SUBJECT, 3);
     for (const message of later) publisher.record(SUBJECT, message, false);
     publisher.noteViewer();
     const replay = publisher.replay("s1");
@@ -1447,8 +1452,7 @@ describe("a call whose turn ended with no result", () => {
       read: () => ({ messages, withMessageBodies: (use) => use(async (message) => message) }),
     });
     publisher.restore(messages);
-    publisher.setTurn(SUBJECT, running);
-    publisher.setTurn(SUBJECT, idle);
+    publisher.turnEnded(SUBJECT, publisher.newestPlace() ?? 0);
     publisher.noteViewer();
     const replay = publisher.replay("s1");
     if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
@@ -1462,13 +1466,50 @@ describe("a call whose turn ended with no result", () => {
     publisher.noteViewer();
     publisher.setTurn(SUBJECT, running);
     publisher.record(SUBJECT, called(10, "c1"), false);
-    publisher.setTurn(SUBJECT, idle);
+    publisher.turnEnded(SUBJECT, 10);
     published.length = 0;
     publisher.replaceConversation(SUBJECT, [user(5, "first"), called(10, "c1")]);
     expect({
       sent: statusesOf(published, "c1"),
       replay: statusesOf(publisher.replay("s1").frames, "c1"),
     }).toEqual({ sent: ["incomplete"], replay: ["incomplete"] });
+  });
+
+  test("a clear keeps the boundary before it for the rows its next restore brings", () => {
+    const { publisher } = describing();
+    publisher.setTurn(SUBJECT, running);
+    publisher.record(SUBJECT, called(10, "c1"), false);
+    publisher.turnEnded(SUBJECT, 10);
+    publisher.resetConversation();
+    publisher.restore([user(5, "first"), called(10, "c1")]);
+    publisher.noteViewer();
+    expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual(["incomplete"]);
+  });
+
+  test("a page the ring answers reads a call the boundary reached incomplete", async () => {
+    const { publisher } = describing();
+    // Rows the ring holds whole, too large for one replay, so the replay leaves the call to a page.
+    const large = Array.from({ length: 4 }, () => ({
+      text: "x".repeat(AGENT_STREAM_LIMITS.partChars),
+      type: "text",
+    }));
+    const rows = [
+      called(1, "c1"),
+      ...Array.from({ length: 10 }, (_, index) => assistant(10 + index, large)),
+    ];
+    publisher.attachHistory("s1", {
+      read: () => ({ messages: rows, withMessageBodies: (use) => use(async (message) => message) }),
+    });
+    for (const row of rows) publisher.record(SUBJECT, row, false);
+    publisher.turnEnded(SUBJECT, 1);
+    publisher.noteViewer();
+    const replay = publisher.replay("s1");
+    if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+    const earlier = await publisher.history("s1", replay.earlier);
+    expect([statusesOf(replay.frames, "c1"), statusesOf(earlier?.frames ?? [], "c1")]).toEqual([
+      [],
+      ["incomplete"],
+    ]);
   });
 
   test("the adapter's table is told a call's turn ended only for a call with no result at or before the boundary", () => {
@@ -1494,16 +1535,17 @@ describe("a call whose turn ended with no result", () => {
     expect(["c1", "c2", "c3"].map((id) => told.get(id))).toEqual([true, false, false]);
   });
 
-  test("a host that places no rows names a boundary by the place the ring holds its row at", () => {
+  test("a host that places no rows names a boundary by the place the ring holds its row at, or the newest place it holds", () => {
     const { publisher } = describing();
     publisher.noteViewer();
+    expect(publisher.newestPlace()).toBeUndefined();
     publisher.setTurn(SUBJECT, running);
     publisher.record(SUBJECT, user(5, "go"), false);
     const call = called(5, "c1");
     publisher.record(SUBJECT, call, false);
     const key = agentStreamKey(call);
     const place = key === null ? undefined : publisher.placeOf(key);
-    expect([place, publisher.placeOf("m:a99")]).toEqual([6, undefined]);
+    expect([place, publisher.placeOf("m:a99"), publisher.newestPlace()]).toEqual([6, undefined, 6]);
     // The call's own stamp stands before the place its row took, so it would end no call.
     publisher.turnEnded(SUBJECT, 5);
     expect(statusesOf(publisher.replay("s1").frames, "c1")).toEqual(["in_progress"]);

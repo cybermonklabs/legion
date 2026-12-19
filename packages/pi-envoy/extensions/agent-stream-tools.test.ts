@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   AGENT_STREAM_PROTOCOL,
@@ -10,6 +10,7 @@ import {
   agentStreamControlSubject,
   agentStreamFramesSubject,
 } from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import type { EnvoyModule } from "../test/envoy-module";
 import { createPi, sessionContext, useExtensionHarness } from "../test/extension-harness";
@@ -24,6 +25,8 @@ const TASK = "toolu_0139ELP6Uw79tYSxqVy41nYw";
 const TODO_LAST = "toolu_01V9e2UFJd7RhFog6ZUVxzzX";
 
 const decoder = new TextDecoder();
+
+const scratch = temporaryDirectories("omp-ended-child");
 
 function answerOn(inbox: string): Promise<unknown> {
   return until(`the answer on ${inbox}`, () => {
@@ -552,6 +555,114 @@ describe("envoy OMP extension", () => {
       await write(journaled("u2", "s1", prompt("Also run the tests", 1_300)));
       expect(callStatus(published(session), "x1")).toBe("in_progress");
       expect(callStatus(await replay(session, "inbox-tools-steered"), "x1")).toBe("in_progress");
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a call left with no result when Oh My Pi's turn ends reads incomplete, live and in the replay", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-turn-end"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_turn_end";
+    let branch: readonly BranchEntry[] = [];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const hook = (name: string, event: unknown) => fixture.handlers.get(name)?.(event, context);
+    const write = async (entry: BranchEntry) => {
+      await hook("message_start", { message: entry.message });
+      branch = [...branch, entry];
+      await hook("message_end", { message: entry.message });
+    };
+    try {
+      await replay(session, "inbox-tools-turn-end-watch");
+      await hook("agent_start", {});
+      await write(journaled("u1", null, prompt("Build it", 1_000)));
+      const called = journaled("a1", "u1", bashCall("x1", 1_100));
+      await write(called);
+      expect(callStatus(published(session), "x1")).not.toBe("incomplete");
+      await hook("agent_end", { messages: [called.message] });
+      expect(callStatus(published(session), "x1")).toBe("incomplete");
+      expect(callStatus(await replay(session, "inbox-tools-turn-end"), "x1")).toBe("incomplete");
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a session taken up while no turn of this process runs reads a call with no result incomplete, though no session_exit ended it", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-idle-take-up"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_idle_take_up";
+    const branch = [
+      journaled("u1", null, prompt("Build it", 1_000)),
+      journaled("a1", "u1", bashCall("x1", 1_100)),
+      callStarted("s1", "a1", "x1", 1_200),
+    ];
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      expect(callStatus(await replay(session, "inbox-tools-idle-take-up"), "x1")).toBe(
+        "incomplete"
+      );
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
+  test("a page of an ended child's own file reads its call with no result incomplete", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-ended-child"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_ended_child";
+    // The recorded session, its first child's file cut before its call's result.
+    const directory = scratch();
+    const file = path.join(directory, "session.jsonl");
+    writeFileSync(file, readFileSync(SESSION_FILE));
+    mkdirSync(path.join(directory, "session"));
+    const childFile = path.join(path.dirname(SESSION_FILE), "session", "ChronicPerch.jsonl");
+    const cut = readFileSync(childFile, "utf8").split("\n").slice(0, 3);
+    writeFileSync(path.join(directory, "session", "ChronicPerch.jsonl"), `${cut.join("\n")}\n`);
+    const branch = readFileSync(SESSION_FILE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const base = managed(session, () => branch);
+    const context = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getSessionFile: () => file },
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      const named = await replay(session, "inbox-tools-ended-child-named", ["subagents"]);
+      const child = named
+        .flatMap((frame) => (frame.kind === "subagents" ? frame.subagents : []))
+        .find(({ id }) => id === "ChronicPerch");
+      expect(child?.state).toBe("completed");
+      if (child?.transcript === undefined) throw new Error("the child carries no transcript");
+      natsState.controls
+        .get(agentStreamControlSubject(session))
+        ?.push(
+          JSON.stringify({ before: child.transcript, type: "history", v: AGENT_STREAM_PROTOCOL }),
+          "inbox-tools-ended-child"
+        );
+      const page = (await answerOn("inbox-tools-ended-child")) as AgentStreamHistoryPage;
+      const call = page.frames
+        .flatMap((frame) => (frame.kind === "message" ? frame.message.parts : []))
+        .find((part) => part.type === "tool-call");
+      expect(call).toMatchObject({ status: "incomplete" });
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     }

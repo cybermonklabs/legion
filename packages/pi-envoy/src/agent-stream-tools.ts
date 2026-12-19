@@ -10,14 +10,15 @@ import {
   capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts";
-import type {
-  AgentStreamHostCall,
-  AgentStreamHostImage,
-  AgentStreamToolCallFields,
-  AgentStreamToolDescriber,
-  AgentStreamToolResultFields,
+import {
+  type AgentStreamHostCall,
+  type AgentStreamHostImage,
+  type AgentStreamToolCallFields,
+  type AgentStreamToolDescriber,
+  type AgentStreamToolResultFields,
+  agentStreamKey,
 } from "@legion/pi-shared/agent-stream";
-import { AgentWork, type AgentWorkResult, settledCallStatus } from "@legion/pi-shared/agent-work";
+import { AgentWork, type AgentWorkResult, cardCallStatus } from "@legion/pi-shared/agent-work";
 import {
   type BranchCall,
   branchCalls,
@@ -120,11 +121,20 @@ function recentKey(recentTools: unknown): string | undefined {
   return JSON.stringify(recentTools.map((raw) => [fields(raw)?.tool, fields(raw)?.endMs]));
 }
 
-/** A call of a child's own file as its card lists it: one with no result reads `incomplete` once
- *  the child has ended (`settledCallStatus`), as on the child's page. */
-function cardCall(call: BranchCall, childEnded: boolean): AgentStreamSubagentCall {
-  const status =
-    call.result === undefined ? settledCallStatus(call.status, childEnded) : call.status;
+/** A call of a child's own file as its card lists it, as on the child's page (`cardCallStatus`):
+ *  `work` is what the file says of the work its calls started. */
+function cardCall(
+  call: BranchCall,
+  work: AgentWork<ChildTimes>,
+  childEnded: boolean
+): AgentStreamSubagentCall {
+  const status = cardCallStatus(
+    work,
+    call.toolCallId,
+    call.own,
+    call.result !== undefined,
+    childEnded
+  );
   return {
     kind: ompToolKind(call.toolName),
     toolName: capAgentStreamLine(call.toolName),
@@ -253,10 +263,10 @@ export class OmpAgentStreamTools {
   /** The child whose own rows a page is being built of, so its images name its file, and what its
    *  own file gives each of its calls. */
   #scope: { readonly child: string; readonly calls: ReadonlyMap<string, BranchCall> } | undefined;
-  /** The newest assistant message read, and the newest a `session_exit` read since the last
-   *  `takeEndedTurn` follows. */
-  #newestReply: unknown;
-  #exitedReply: unknown;
+  /** The ring key of the newest assistant message read, and of the newest a `session_exit` read
+   *  since the last `takeExitedTurn` follows. */
+  #newestReply: string | undefined;
+  #exitedReply: string | undefined;
 
   constructor(host: OmpAgentStreamHost) {
     this.#host = host;
@@ -322,14 +332,13 @@ export class OmpAgentStreamTools {
   }
 
   /**
-   * The newest assistant message read whose turn has ended, taken once: the newest a
-   * `session_exit` read since the last take follows, or, where `idle` says no turn runs on the
-   * session, the newest read, each turn of the records read having ended. Oh My Pi's journal keeps
-   * no entry of a turn's own end, and each call gets its result before its turn ends, so a call
-   * with none is one whose process ended first.
+   * The ring key of the newest assistant message a `session_exit` read since the last take
+   * follows, taken once: that exit ended its turn. Oh My Pi's journal keeps no entry of a turn's
+   * own end, and each call gets its result before its turn ends, so a call with none is one whose
+   * process ended first.
    */
-  takeEndedTurn(idle: boolean): unknown {
-    const ended = idle ? this.#newestReply : this.#exitedReply;
+  takeExitedTurn(): string | undefined {
+    const ended = this.#exitedReply;
     this.#exitedReply = undefined;
     return ended;
   }
@@ -406,8 +415,11 @@ export class OmpAgentStreamTools {
         }
         const { transcript } = child;
         const ended = agentStreamSubagentEnded(state);
+        const { file, fileCalls } = child;
         const recentCalls =
-          child.fileCalls?.map((call) => cardCall(call, ended)) ?? child.recentCalls;
+          file === undefined || fileCalls === undefined
+            ? child.recentCalls
+            : fileCalls.map((call) => cardCall(call, file.work, ended));
         return {
           id: capAgentStreamLine(id),
           state,
@@ -628,13 +640,13 @@ export class OmpAgentStreamTools {
 
   /** The events a journal entry records (`jobRecord`, `noteWork`), a call's dated from its start
    *  where the session's records hold it, and the newest assistant message, whose turn a
-   *  `session_exit` ends (`takeEndedTurn`). */
+   *  `session_exit` ends (`takeExitedTurn`). */
   #noteRecord(raw: unknown): void {
     const record = jobRecord(raw);
     if (record === undefined) {
       const entry = fields(raw);
       const message = entry?.type === "message" ? fields(entry.message) : undefined;
-      if (message?.role === "assistant") this.#newestReply = message;
+      if (message?.role === "assistant") this.#newestReply = agentStreamKey(message) ?? undefined;
       return;
     }
     if (record.kind === "exit") this.#exitedReply = this.#newestReply;

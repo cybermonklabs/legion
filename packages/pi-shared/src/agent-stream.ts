@@ -592,24 +592,19 @@ export class AgentStreamPublisher {
     }
   }
 
-  /** Keeps the latest turn state for replay and sends a change at once while watched. A turn's
-   *  end is a turn boundary at the newest place the ring holds then (`turnEnded`). */
+  /** Keeps the latest turn state for replay and sends a change at once while watched. Its idle
+   *  edge ends no turn: a host can report idle where only its link to the runtime dropped while a
+   *  call still runs, so only a boundary the adapter reads from its runtime ends one (`turnEnded`). */
   setTurn(subject: string, state: AgentStreamTurnState): void {
     // A caller can report the same state with its properties in a different order.
     const json = JSON.stringify(
       Object.fromEntries(Object.entries(state).sort(([left], [right]) => left.localeCompare(right)))
     );
     if (json === this.#turnJson) return;
-    const ends = this.#turn?.running !== false && !state.running;
     this.#turnJson = json;
     this.#seq += 1;
     this.#turn = { ...state, kind: "turn", seq: this.#seq, v: AGENT_STREAM_PROTOCOL };
     if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#turn));
-    if (ends) {
-      let newest: number | undefined;
-      for (const { at } of this.#history.values()) newest = Math.max(newest ?? at, at);
-      if (newest !== undefined) this.turnEnded(subject, newest);
-    }
     this.#fitCommands(subject);
   }
 
@@ -902,6 +897,14 @@ export class AgentStreamPublisher {
     return this.#history.get(key)?.at;
   }
 
+  /** The newest place the ring holds, by which a host whose own turn end comes as a live event
+   *  rather than a record names that boundary (`turnEnded`); undefined while the ring is empty. */
+  newestPlace(): number | undefined {
+    let newest: number | undefined;
+    for (const { at } of this.#history.values()) newest = Math.max(newest ?? at, at);
+    return newest;
+  }
+
   /** Correct the place of a row its host placed itself, without changing its payload or streaming
    *  state. Rows placed after it stand after its new place. */
   reposition(subject: string, key: string, position: AgentStreamPosition): void {
@@ -910,9 +913,7 @@ export class AgentStreamPublisher {
     if (this.#kindOf(previous.written, previous.committed) === "counted") {
       this.#order.count({ at: position.at, key });
     }
-    const entry = { ...previous, at: position.at, seq: ++this.#seq };
-    this.#history.set(key, entry);
-    this.#show(subject, entry);
+    this.#showAgain(subject, previous, position.at);
   }
 
   /** Shows the result of the call `toolCallId` again, under a new `seq`, its frame built again
@@ -923,9 +924,7 @@ export class AgentStreamPublisher {
     const key = `t:${toolCallId}`;
     const previous = this.#history.get(key);
     if (previous === undefined) return;
-    const entry = { ...previous, seq: ++this.#seq };
-    this.#history.set(key, entry);
-    this.#show(subject, entry);
+    this.#showAgain(subject, previous);
   }
 
   /** Shows the assistant message that holds the call `toolCallId` again, under a new `seq`, its
@@ -940,9 +939,7 @@ export class AgentStreamPublisher {
       ) {
         continue;
       }
-      const entry = { ...previous, seq: ++this.#seq };
-      this.#history.set(previous.key, entry);
-      this.#show(subject, entry);
+      this.#showAgain(subject, previous);
       return;
     }
   }
@@ -969,15 +966,21 @@ export class AgentStreamPublisher {
       ) {
         continue;
       }
-      const entry = { ...previous, seq: ++this.#seq };
-      this.#history.set(previous.key, entry);
-      this.#show(subject, entry);
+      this.#showAgain(subject, previous);
     }
   }
 
   /** What settles a call in a frame the ring's rows make: a result the ring holds answers it. */
   #ringSettling(): CallSettling {
     return { answered: (id) => this.#history.has(`t:${id}`), through: this.#turnEndedThrough };
+  }
+
+  /** Shows `previous` again, at `at`, under a new `seq`, its frame built again: a viewer keeps a
+   *  frame only when its `seq` beats the one it already applied. */
+  #showAgain(subject: string, previous: RingEntry, at = previous.at): void {
+    const entry = { ...previous, at, seq: ++this.#seq };
+    this.#history.set(entry.key, entry);
+    this.#show(subject, entry);
   }
 
   /** Publishes `entry`'s frame while a viewer watches, else marks `subject`'s replay stale through
@@ -1551,7 +1554,7 @@ export class AgentStreamPublisher {
     sessionID: string,
     messages: readonly unknown[],
     earlier: (start: number) => string | undefined,
-    ended = false
+    ended: boolean
   ): AgentStreamHistoryPage {
     return buildAdapterPage(this.#frameFor, sessionID, messages, earlier, ended);
   }

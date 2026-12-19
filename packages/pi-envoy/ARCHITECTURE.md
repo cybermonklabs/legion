@@ -38,8 +38,8 @@ claude-envoy is the same design for Claude Code.
   A child's own page and its card read its calls from its file by those events and the same rules (`BranchCalls`), so a call, a `task` call included, reads alike in the session's rows and on a child's page.
   No record of a child written before its end undoes that end.
 
-- The adapter reports a turn boundary only where Oh My Pi's records end a turn, never at a message a person or a card adds to a running turn, and pi-shared alone gives a call left with no result at a boundary `incomplete`.
-  Oh My Pi's journal keeps no entry of a turn's end, and each call gets its result before its turn ends, so a call with none is one whose process ended first: the boundaries are the end of the session's process (`session_exit`), a take-up of the session while no turn of this process runs on it, and the session's turn going idle.
+- The adapter reports a turn boundary only where Oh My Pi itself ends a turn, in its records or at its own turn's end (`agent_end`), never at a message a person or a card adds to a running turn, and pi-shared alone gives a call left with no result at a boundary `incomplete`.
+  Oh My Pi's journal keeps no entry of a turn's end, and each call gets its result before its turn ends, so a call with none is one whose run or process stopped first.
 
 ## Build and deploy
 
