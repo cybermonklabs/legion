@@ -3338,12 +3338,15 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// on a pod whose fill never ends, and the stop would wait behind it with its caller long gone. It
 	// cancels only where the stop itself can act once it holds the lock: an operator's or the
 	// controller's (askedBy), a stop no suspension of the operator's refuses (Claim.HeldAgainst), of
-	// a claim that is no tree's root, which only its tree's close ends (stop). The start then ends
-	// as one its own context cut short, with the claim launching and no process recorded, and the
-	// stop retires the claim. The cancel's cause is ErrStartStopped, which the cut start's error
-	// wraps, so whoever asked for that start does not ask for it again over the retired claim.
+	// a claim that is no tree's root, which only its tree's close ends (stop), and not the
+	// controller's own claim, whose release the runtime can refuse (the sandbox runtime's
+	// guardControllerVolumeReap) and which would then be left launching with no start in flight.
+	// The start then ends as one its own context cut short, with the claim launching and no process
+	// recorded, and the stop retires the claim. The cancel's cause is ErrStartStopped, which the cut
+	// start's error wraps, so whoever asked for that start does not ask for it again over the
+	// retired claim.
 	if request, stopping := ev.(RequestStop); stopping && request.Asked && request.By.Holds() {
-		if view := m.View(); !view.Claim.treeRoot() && view.HeldAgainst(request.By) == nil {
+		if view := m.View(); !view.Claim.treeRoot() && view.Claim.Role != claim.RoleController && view.HeldAgainst(request.By) == nil {
 			if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 				return err
 			}
