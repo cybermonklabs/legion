@@ -17,6 +17,7 @@ import {
   readLiveViews,
 } from "./live-views";
 import { openAgentFromRail } from "./rail";
+import { armTurnRenders, readTurnRenders, watchTurnRenders } from "./react-renders";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -213,6 +214,45 @@ test("a sleeping view leaves no session publishing", async ({ browser }) => {
     await expectConversationInFront(page, COST_RIG_IDS[0]);
     await expect(page.getByText("Published while nobody watched.")).toHaveCount(0);
     await expect(page.getByText("Published while a viewer watched.")).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+// The view a press puts behind another keeps what it drew: React renders none of its turns
+// again and mounts none anew. Every render of a live view's thread used to convert and render its
+// whole transcript again (`keepMessage` in `web/src/features/agent-view/AgentRuntimeThread.tsx`),
+// and the press that opens a second view renders the first twice as it goes behind, so that press
+// re-rendered two hundred turns twice in a view nobody sees. A remount of the view's thread would
+// draw them all again into new elements: the count takes a turn element that was not there at the
+// commit before as a render, and every element it armed on must still be a turn after the press.
+// Both readings of the view behind must find all of its turns, so a count that saw no turn fails
+// the row rather than passing it on zero.
+// SLOW(>=2s): two live views, each a two-hundred-turn transcript at the stream's limit.
+test("the view a press puts behind renders none of its turns again", async ({ browser }) => {
+  test.setTimeout(120_000);
+  await seedPinnedRigsAtLimit();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await watchTurnRenders(page);
+    await page.goto("/");
+    const [behind, front] = COST_RIG_IDS;
+    await openAgentFromRail(page, behind);
+    await expectConversationInFront(page, behind);
+    expect(await armTurnRenders(page, behind)).toBe(COST_RIG_TURNS);
+
+    await openAgentFromRail(page, front);
+    await expectConversationInFront(page, front);
+    const renders = await readTurnRenders(page);
+    expect(renders.commits, "no commit of the press found the view behind").toBeGreaterThan(0);
+    expect(renders, "turns of the view behind rendered or mounted again by the press").toEqual({
+      commits: renders.commits,
+      renders: 0,
+      turnsArmed: COST_RIG_TURNS,
+      turnsKept: COST_RIG_TURNS,
+      turnsLast: COST_RIG_TURNS,
+    });
   } finally {
     await context.close();
   }
