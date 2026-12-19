@@ -38,6 +38,7 @@ go_library(
         "ask_transitions.go",
         "asks.go",
         "authorities_v2.go",
+        "batch_settings.go",
         "block_containers.go",
         "block_cut_hook.go",
         "block_footnotes.go",
@@ -178,6 +179,7 @@ go_library(
         "meaning_vectors_indexes.go",
         "merge_bot.go",
         "merge_bot_groups.go",
+        "merge_bot_journal.go",
         "merge_bot_shadow.go",
         "merge_bot_staging.go",
         "merge_bot_tell.go",
@@ -225,6 +227,7 @@ go_library(
         "put_unchanged_v2.go",
         "question_map_etag.go",
         "read_classes.go",
+        "read_shape.go",
         "reader_words.go",
         "reasoning_routes.go",
         "reasoning_write.go",
@@ -673,6 +676,7 @@ go_library(
         "route_api_v2_me_signins_{id}+delete.go",
         "route_api_v2_me_threads+get.go",
         "route_api_v2_merge-bot_groups+get.go",
+        "route_api_v2_merge-bot_journal+get.go",
         "route_api_v2_merge-bot_shadow+get.go",
         "route_api_v2_merge-bot_staging+get.go",
         "route_api_v2_merge-bot_tree-checks+get.go",
@@ -1049,6 +1053,8 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
+        # key_cases_test.go reads the shared key cases.
+        "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
         "//packages/envoy/internal/explaintest:testdata/verbose_buffers.json",  # keep
@@ -1585,6 +1591,12 @@ filegroup(
 go_srcs(
     name = "commands_go_srcs",
     deps = ["//packages/envoy/cmd/dispatch"],
+)
+
+# keep
+exports_files(
+    ["testdata/asof_corpus_derive.test.sql"],
+    visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:
