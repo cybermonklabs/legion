@@ -159,7 +159,7 @@ func start(ctx context.Context, command []string) (*Server, error) {
 		Started: true,
 	})
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("start Postgres: %w", err), testcontainers.TerminateContainer(ctr))
+		return nil, errors.Join(fmt.Errorf("start Postgres: %w", err))
 	}
 	endpoint, err := ctr.PortEndpoint(ctx, "5432/tcp", "")
 	if err != nil {
