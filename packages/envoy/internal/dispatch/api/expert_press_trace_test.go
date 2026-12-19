@@ -93,11 +93,15 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       49,
 		expertPressBlockAnswerChange: 54,
 		expertPressAskReply:          36,
-		// The one Inbox read is one statement beside the cookie's session read (cookie-get-ask's
-		// first): the list and the counts alone each send those two. The shared agent token holds
-		// no person scope, so the subtest reads as the page does, by the cookie.
-		meInboxCookieList:   2,
-		meInboxCookieCounts: 2,
+		// The one Inbox read is two statements over one snapshot beside the cookie's session read
+		// (cookie-get-ask's first, inbox.Read): the list sends the session read, the exporting
+		// transaction's begin, its snapshot export and the ask statement, the importing
+		// transaction's begin, its snapshot import and the thread statement, and each
+		// transaction's rollback; the counts alone send the session read and the two counting
+		// statements, in no transaction. The shared agent token holds no person scope, so the
+		// subtest reads as the page does, by the cookie.
+		meInboxCookieList:   9,
+		meInboxCookieCounts: 3,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             10,
@@ -110,8 +114,8 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressBlockAnswer:       16,
 		expertPressBlockAnswerChange: 20,
 		expertPressAskReply:          11,
-		meInboxCookieList:            2,
-		meInboxCookieCounts:          2,
+		meInboxCookieList:            9,
+		meInboxCookieCounts:          3,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {

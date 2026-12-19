@@ -83,6 +83,7 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	}, func(context.Context) error {
 		var err error
 		askPage, err = readHalf(exportCtx, exporter, asks)
+		endReadOnly(exportCtx, exporter)
 		return err
 	})
 	if err != nil {
@@ -94,11 +95,12 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	return mergeHalves(askPage, threadPage), nil
 }
 
-// endReadOnly ends a half's read-only transaction beside the read rather than on its path: its
-// rows are read whole, so the rollback, a round trip of its own that changes nothing, need not
-// hold up the decoding of what it read, and its connection goes back to the pool once it is done.
+// endReadOnly ends a half's read-only transaction with its rollback, which changes nothing. Each
+// half ends its own as soon as it has read its row, so each rollback runs beside the other half's
+// read, and the read returns only once both connections are back in the pool. A second call, on
+// a path that returns early, finds the transaction closed and sends nothing.
 func endReadOnly(ctx context.Context, tx pgx.Tx) {
-	go func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	_ = tx.Rollback(context.WithoutCancel(ctx))
 }
 
 // readCounts runs the two halves' counting statements side by side, each on a connection of its
