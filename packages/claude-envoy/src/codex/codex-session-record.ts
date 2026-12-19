@@ -4,6 +4,7 @@ import { homedir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
 import { z } from "zod"
+import codexHooks from "../../codex/hooks/hooks.json" with { type: "json" }
 import { processExists, processReads } from "../session-identity"
 import { pruneStateDirectory, writeAtomicStateFile } from "../session-state"
 import { codexServersDirectory, withSharedCodexMutation } from "./codex-owner"
@@ -508,10 +509,25 @@ function procParent(pid: number): number | undefined {
   }
 }
 
+/** The `timeout` codex/hooks/hooks.json gives `event`'s `codex-hook.js <mode>` command, in ms.
+ *  Codex reads the hook's timeout from that one file, so the steps the hook sizes from it
+ *  (`hookDeadline`) follow it. */
+function codexHookTimeoutMs(event: "SessionStart" | "SessionEnd", mode: string): number {
+  const timeouts = codexHooks.hooks[event]
+    .flatMap((group) => group.hooks)
+    .filter((hook) => hook.command.endsWith(`codex-hook.js" ${mode}`))
+    .map((hook) => hook.timeout)
+  const [seconds] = timeouts
+  if (timeouts.length !== 1 || seconds === undefined) {
+    throw new Error(`codex/hooks/hooks.json names ${timeouts.length} codex-hook.js ${mode} hooks`)
+  }
+  return seconds * 1_000
+}
+
 /** The `timeout` codex/hooks/hooks.json gives the `SessionStart` hook, in ms. */
-export const SESSION_START_HOOK_TIMEOUT_MS = 20_000
+export const SESSION_START_HOOK_TIMEOUT_MS = codexHookTimeoutMs("SessionStart", "session-start")
 /** The `timeout` codex/hooks/hooks.json gives the `SessionEnd` hook, in ms. */
-export const SESSION_END_HOOK_TIMEOUT_MS = 3_000
+export const SESSION_END_HOOK_TIMEOUT_MS = codexHookTimeoutMs("SessionEnd", "session-end")
 /** How much earlier than Bun's own clock (`performance.now()`) Codex's clock for a hook starts: it
  *  runs `$SHELL -lc "bun …"`, and a login bash and Bun's start took 135 to 288 ms before Bun's
  *  clock began on the dev box at a load of 1,050, so this keeps over three times that. */
