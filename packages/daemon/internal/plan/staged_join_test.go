@@ -17,6 +17,11 @@ func TestAJoinIsAccepted(t *testing.T) {
 			}
 		})
 	}
+	t.Run("owner acceptance", func(t *testing.T) {
+		if got := Refusals(oneTask("change", "implementer tester+acceptance:owner"), builtin); len(got) != 0 {
+			t.Fatalf("a join containing the owner's acceptance was refused: %+v", got)
+		}
+	})
 }
 
 // A join may contain a plan role or steps sharing a key, but it does not remove model checks.

@@ -227,15 +227,15 @@ def groupUnready (members : List Int64) (head : String) (reports : List GroupRep
     | none => true
     | some report => report.head != head || groupFailed report
 
-def groupReturnTarget (fallback : Int64) (reports : List GroupReport) : Int64 :=
+def groupReturnTarget (fallback : Int64 → Int64) (reports : List GroupReport) : Int64 :=
   reports.foldl (fun earliest report =>
     if groupFailed report then
-      let target := if report.returnTo > 0 then report.returnTo else fallback
+      let target := if report.returnTo > 0 then report.returnTo else fallback report.place
       if earliest == 0 || target < earliest then target else earliest
     else earliest) 0
 
 /-- Decide a suffix only after its reports agree. Advancing additionally checks the whole original group. -/
-def decideGroup (whole active : List Int64) (head : String) (fallback : Int64)
+def decideGroup (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
     (reports : List GroupReport) : GroupDecision :=
   let found := groupReportsOf active reports
   if head == "" || whole.isEmpty || active.isEmpty ||
@@ -251,12 +251,40 @@ def decideGroup (whole active : List Int64) (head : String) (fallback : Int64)
       if !unfinished.isEmpty then .rerun unfinished
       else .passed (groupReportsOf whole reports)
 
-theorem decideGroup_waits_for_every_report (whole active : List Int64) (head : String) (fallback : Int64)
+theorem decideGroup_waits_for_every_report (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
     (reports : List GroupReport) (h : (groupReportsOf active reports).length ≠ active.length) :
     decideGroup whole active head fallback reports = .waiting := by
   simp [decideGroup, h]
 
-theorem decideGroup_passed_requires_whole (whole active : List Int64) (head : String) (fallback : Int64)
+theorem decideGroup_returned_has_all_active (whole active : List Int64) (head : String) (fallback : Int64 → Int64) (target : Int64)
+    (reports kept : List GroupReport) (reviewChanges : Bool)
+    (h : decideGroup whole active head fallback reports = .returned target kept reviewChanges) :
+    (groupReportsOf active reports).length = active.length := by
+  apply Classical.byContradiction
+  intro hn
+  have hw := decideGroup_waits_for_every_report whole active head fallback reports hn
+  rw [hw] at h
+  contradiction
+
+theorem decideGroup_returned_keeps_reports (whole active : List Int64) (head : String) (fallback : Int64 → Int64) (target : Int64)
+    (reports kept : List GroupReport) (reviewChanges : Bool)
+    (h : decideGroup whole active head fallback reports = .returned target kept reviewChanges) :
+    kept = groupReportsOf active reports ∧ target = groupReturnTarget fallback kept ∧
+      reviewChanges = (kept.any fun report => report.verdict == DecisionChangesRequested) := by
+  simp only [decideGroup] at h
+  repeat' split at h <;> simp_all
+  rcases h with ⟨ht, hk, hr⟩
+  subst kept
+  exact ⟨ht.symm, hr.symm⟩
+
+theorem decideGroup_returned_at_one_head (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
+    (target : Int64) (reports kept : List GroupReport) (reviewChanges : Bool)
+    (h : decideGroup whole active head fallback reports = .returned target kept reviewChanges) :
+    ∀ report ∈ kept, report.head = head := by
+  simp only [decideGroup] at h
+  repeat' split at h <;> simp_all
+
+theorem decideGroup_passed_requires_whole (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
     (reports kept : List GroupReport) (h : decideGroup whole active head fallback reports = .passed kept) :
     (groupUnready whole head reports).isEmpty = true := by
   simp only [decideGroup] at h
@@ -280,7 +308,7 @@ theorem groupUnready_empty_has_passes (members : List Int64) (head : String) (re
     simp [hf, Bool.or_eq_false_iff] at hn
     exact ⟨report, hm, beq_iff_eq.mp he, hn.1, hn.2⟩
 
-theorem decideGroup_passed_has_whole_head (whole active : List Int64) (head : String) (fallback : Int64)
+theorem decideGroup_passed_has_whole_head (whole active : List Int64) (head : String) (fallback : Int64 → Int64)
     (reports kept : List GroupReport) (h : decideGroup whole active head fallback reports = .passed kept) :
     ∀ place ∈ whole, ∃ report ∈ reports, report.place = place ∧ report.head = head ∧ groupFailed report = false :=
   groupUnready_empty_has_passes whole head reports (decideGroup_passed_requires_whole whole active head fallback reports kept h)
@@ -288,24 +316,28 @@ theorem decideGroup_passed_has_whole_head (whole active : List Int64) (head : St
 private def groupExampleReport (place : Int64) (head verdict : String) (target : Int64) : GroupReport :=
   { place, head, verdict, returnTo := target, report := "" }
 
-example : decideGroup [2, 3] [2, 3] "h" 1 [groupExampleReport 2 "h" VerdictFail 1] = .waiting := by decide
+example : decideGroup [2, 3] [2, 3] "h" (fun _ => 1) [groupExampleReport 2 "h" VerdictFail 1] = .waiting := by decide
 
-example : decideGroup [2, 3] [2, 3] "h2" 1
+example : decideGroup [2, 3] [2, 3] "h2" (fun _ => 1)
     [groupExampleReport 2 "h1" VerdictPass 0, groupExampleReport 3 "h2" VerdictPass 0] = .rerun [2] := by decide
 
-example : decideGroup [2, 3] [2, 3] "h" 1
+example : decideGroup [2, 3] [2, 3] "h" (fun _ => 1)
     [groupExampleReport 2 "h" VerdictFail 2, groupExampleReport 3 "h" DecisionChangesRequested 1] =
       .returned 1 [groupExampleReport 2 "h" VerdictFail 2, groupExampleReport 3 "h" DecisionChangesRequested 1] true := by decide
 
-example : decideGroup [2, 3, 4] [3, 4] "h2" 1
+example : decideGroup [2, 3, 4] [3, 4] "h2" (fun _ => 1)
     [groupExampleReport 2 "h1" VerdictPass 0, groupExampleReport 3 "h2" VerdictPass 0,
       groupExampleReport 4 "h2" VerdictPass 0] = .rerun [2] := by decide
 
-example : decideGroup [2, 3, 4] [3, 4] "h" 1
+example : decideGroup [2, 3, 4] [3, 4] "h" (fun _ => 1)
     [groupExampleReport 2 "h" VerdictPass 0, groupExampleReport 3 "h" VerdictPass 0,
       groupExampleReport 4 "h" VerdictPass 0] =
       .passed [groupExampleReport 2 "h" VerdictPass 0, groupExampleReport 3 "h" VerdictPass 0,
         groupExampleReport 4 "h" VerdictPass 0] := by decide
+
+example : decideGroup [2, 3] [2, 3] "h" (fun place => if place == 2 then 2 else 1)
+    [groupExampleReport 2 "h" VerdictFail 0, groupExampleReport 3 "h" VerdictFail 0] =
+      .returned 1 [groupExampleReport 2 "h" VerdictFail 0, groupExampleReport 3 "h" VerdictFail 0] false := by decide
 
 def isStepPlace (t : Task) (place : Int64) : Bool :=
   let (step, ok) := stepAt t place

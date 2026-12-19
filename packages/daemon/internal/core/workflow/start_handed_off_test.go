@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"reflect"
 	"testing"
 )
@@ -91,5 +92,26 @@ func TestAWaitHeldByAStoredClaimStartsOnlyOnceThatClaimIsFree(t *testing.T) {
 	}
 	if started != 1 {
 		t.Fatalf("once the stored claim's other run ended, the agent_available emitted %s; want one start of a\nthis case catches: the wait is lost or started twice", encoded(effects))
+	}
+}
+
+func TestAJoinedMemberWaitsForAnAgentOccupiedByItsSibling(t *testing.T) {
+	t.Parallel()
+	var line []LineStep
+	if err := json.Unmarshal([]byte(`[{"Role":"tester","Agent":"shared"},{"Role":"reviewer","Agent":"shared","Together":true}]`), &line); err != nil {
+		t.Fatal(err)
+	}
+	task := Task{ID: "a", At: 1, State: TaskRunning, Line: line}
+	state := State{RunningAgentsKnown: true, RunningAgents: []AgentOccupant{{Task: "a", Place: 1, Agent: "shared"}}}
+	if !startBusy(state, task, line[1], "reviewer-claim") {
+		t.Fatal("reviewer did not wait for the same task's running tester on their shared agent")
+	}
+	state.RunningAgents[0].Place = 2
+	if startBusy(state, task, line[1], "reviewer-claim") {
+		t.Fatal("a member's own occupancy made that same member busy")
+	}
+	state.RunningAgents[0] = AgentOccupant{Task: "b", Place: 1, Agent: "shared"}
+	if !startBusy(state, task, line[1], "reviewer-claim") {
+		t.Fatal("a different task's running step did not hold the shared agent")
 	}
 }
