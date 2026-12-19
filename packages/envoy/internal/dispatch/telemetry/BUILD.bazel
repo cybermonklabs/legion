@@ -21,8 +21,9 @@ go_library(
 )
 
 # The cases that run the event store, a ClickHouse and a NATS server in containers of their own
-# (telemetrytest): telemetry_containers_test. Every test of the package that starts the store
-# (migratedStore, telemetrytest.Start) is one, so telemetry_test, which loads no image, runs none.
+# (telemetrytest): telemetry_containers_test, and the reader's rules, telemetry_reader_rules_test.
+# Every test of the package that starts the store (migratedStore, telemetrytest.Start) is one of
+# them, so telemetry_test, which loads no image, runs none.
 # keep
 CONTAINERS = [
     "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
@@ -31,7 +32,6 @@ CONTAINERS = [
     "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     "TestOneRecord",
     "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
-    "TestTheCIReaderDropsDispatchsKindsAndAcknowledgesThem",
     "TestTheMigrationsApplyBeforeTheCIStreamExists",
     "TestTheReaderRolesReadTheStoreUnderTheirLimits",
     "TestTheReferencePageListsEveryColumn",
@@ -40,26 +40,29 @@ CONTAINERS = [
     "TestTwoRunnersApplyEachVersionOnceUnderTheKey",
 ]
 
+# keep
+READER_RULES = ["TestTheReaderTakesOnlyGenuineLaneMessages"]
+
 go_test(
     name = "telemetry_test",
     srcs = [
-        "ci_examples_test.go",
-        "ci_reader_test.go",
         "export_test.go",
+        "reader_rules_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
     ],
-    # The container cases are telemetry_containers_test's.
+    # The container cases are telemetry_containers_test's and telemetry_reader_rules_test's.
     args = [
         "-test.skip",
-        anchored(CONTAINERS),
+        anchored(CONTAINERS + READER_RULES),
     ],  # keep
     # TestTheReferencePageListsEveryColumn reads the page, a top-level document test_files leaves out.
     data = ["REFERENCE.md"],  # keep
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -67,6 +70,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -102,6 +106,34 @@ go_test_part(
         "REFERENCE.md",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage",
     ],
+    env = {
+        "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
+        "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
+        "TELEMETRY_STORE_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage)",
+    },
+    images = [
+        "//bazel/images:ci_clickhouse_server",
+        "//bazel/images:ci_nats_2_15_4_alpine",
+        "//bazel/images:ci_redpanda_connect",
+    ],
+    tags = ["requires-docker"],
+)
+
+# The reader's rules (reader/redpanda-connect.yaml), each tried on a store of its own by the shipped
+# configuration and by a control without that rule: seven stores one after another, the same
+# images as telemetry_containers_test, in a part of their own so neither part's run waits on the
+# other's.
+# keep
+go_test_part(
+    name = "telemetry_reader_rules_test",
+    timeout = "long",
+    of = "telemetry_test",
+    args = [
+        "-test.run",
+        anchored(READER_RULES),
+    ],
+    data = ["//packages/envoy/internal/dispatch/telemetry/telemetrytest/cmd/storeimage"],
     env = {
         "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
         "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],

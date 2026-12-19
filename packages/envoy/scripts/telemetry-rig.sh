@@ -25,7 +25,8 @@
 # The senders. TestOneRecord sends through the direct sender (telemetrytest.Direct): it builds each
 # message with its route's own function (Dispatch's outbox envelope, the listener's message
 # envelope, GitHub envelopes, the CI lane's workflow_job envelope or marker, or a stored body) and
-# publishes it with no Nats-Msg-Id. TestOneRecordThroughTheListener (cmd/listener) sends each case
+# publishes it under the Nats-Msg-Id its producer sends (telemetrytest.ProducerMsgID), which the
+# reader's rules require. TestOneRecordThroughTheListener (cmd/listener) sends each case
 # whose every publish takes a listener route through the real listener on the store's NATS, with
 # ENVOY_CI_LANE on: a daemon's message through POST /v1/messages/publish as the daemon's publisher
 # sends it, and a GitHub delivery, a workflow_job one included, through the signed webhook, each

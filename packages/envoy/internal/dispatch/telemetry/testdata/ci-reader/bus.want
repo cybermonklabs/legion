@@ -1,3 +1,0 @@
-workflow_job	3c4d5e6f-4b5a-11f1-8000-000000000032		1
-repair	repair:workflow_job:acme/gadgets:88002:1797403860000000000	workflow_job	1
-repair	repair:workflow_run:acme/gadgets:6601:1797403920000000000	workflow_run	1

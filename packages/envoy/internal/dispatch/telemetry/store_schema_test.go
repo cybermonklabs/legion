@@ -477,17 +477,26 @@ func dispatchRecord(t *testing.T, id int64, project, issue string) telemetrytest
 // dispatchRecordBy is dispatchRecord written by actor.
 func dispatchRecordBy(t *testing.T, id int64, project, issue string, actor model.Actor) telemetrytest.Publish {
 	t.Helper()
+	return dispatchRecordOn(t, "notifications.dispatch.record."+project+"."+issue+".step.recorded", id, project, issue, actor)
+}
+
+// dispatchRecordOn is dispatchRecordBy published on subject, the envelope's topic too: a publish of
+// an envelope goes on its own topic, and the reader takes a message of Dispatch's lane only there
+// (reader/redpanda-connect.yaml).
+func dispatchRecordOn(t *testing.T, subject string, id int64, project, issue string, actor model.Actor) telemetrytest.Publish {
+	t.Helper()
 	item, err := outbox.Envelope(model.Event{ID: id, IssueKey: &issue, Project: project, Type: "step.recorded",
 		Actor: actor, CreatedAt: time.Now().UTC(),
 		Payload: map[string]any{"issue": issue, "role": "tester", "step": 1}}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	item.Topic = subject
 	body, err := json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return telemetrytest.Publish{Route: "stored", Subject: "notifications.dispatch.record." + project + "." + issue + ".step.recorded", Body: body}
+	return telemetrytest.Publish{Route: "stored", Subject: subject, Body: body}
 }
 
 // privateRowsSeen counts what legion_reader reads of project PV and of the row of no project
@@ -850,12 +859,6 @@ func TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID(t *testing.T) {
 	t.Logf("control: ranked by (event_id, is_snapshot) alone, legion_reader reads %d rows of PT over 1, 2 and 4 threads", shown)
 }
 
-// recordUnder is publish sent on subject.
-func recordUnder(subject string, publish telemetrytest.Publish) telemetrytest.Publish {
-	publish.Subject = subject
-	return publish
-}
-
 // A Dispatch row of no project carries its owner and parties as Dispatch's own rows of no project
 // do (graphstore.AuthorOf, graph_nodes.parties): the writer the event records, a person by their
 // login as Dispatch folds it (person:<login>), a session by its id (session:<id>), and a personal
@@ -888,8 +891,7 @@ func TestADispatchRowOfNoProjectCarriesItsOwnerAndParties(t *testing.T) {
 			"dispatch_events", "owner= parties=", 9705, "a system actor", "nobody"},
 		{dispatchEventBy(t, 9706, "PB", "PB-1", "issue.updated", issue, model.Actor{Kind: "user", ID: "olga@example.com"}),
 			"dispatch_events", "owner= parties=", 9706, "a person, on a row of a project", "its project"},
-		{recordUnder("notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded",
-			dispatchRecordBy(t, 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"})),
+		{dispatchRecordOn(t, "notifications.dispatch.record.NOPROJECT.LEGACY-6.step.recorded", 9707, "", "LEGACY-6", model.Actor{Kind: "session", ID: "ses_record"}),
 			"dispatch_records", "owner=session:ses_record parties=session:ses_record", 9707, "a session's record of no project", "its id"},
 		{dispatchRecordBy(t, 9708, "PB", "PB-1", model.Actor{Kind: "session", ID: "ses_record"}),
 			"dispatch_records", "owner= parties=", 9708, "a session's record of a project", "its project"},

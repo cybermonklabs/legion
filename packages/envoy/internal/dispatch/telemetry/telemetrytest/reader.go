@@ -4,11 +4,15 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -54,9 +58,60 @@ type readerSetup struct {
 	log                       string
 }
 
-// runningReader is a reader that runs: stop ends it and waits until it has.
+// runningReader is a reader that runs: stop ends it and waits until it has, and address is where
+// its HTTP server answers the test.
 type runningReader struct {
-	stop func(t testing.TB)
+	stop    func(t testing.TB)
+	address string
+}
+
+// Drop is one count of legion_reader_dropped_total, the reader's count of the messages its rules
+// dropped (reader/redpanda-connect.yaml): the stream a message was on and the reason.
+type Drop struct {
+	Stream, Reason string
+}
+
+// droppedLine is one sample of legion_reader_dropped_total in Prometheus's text format, its labels
+// in any order, and metricLabel one label of it.
+var (
+	droppedLine = regexp.MustCompile(`^legion_reader_dropped_total\{([^}]*)\} ([0-9.e+]+)$`)
+	metricLabel = regexp.MustCompile(`(\w+)="([^"]*)"`)
+)
+
+// Dropped is the running reader's legion_reader_dropped_total, read from its /metrics, by stream and
+// reason, summed over the labels Redpanda Connect adds (label, path). A count the reader has not
+// made is absent.
+func (s *Store) Dropped(t testing.TB) map[Drop]int {
+	t.Helper()
+	if s.running == nil {
+		t.Fatal("read the reader's drops: no reader runs")
+	}
+	answer, err := http.Get("http://" + s.running.address + "/metrics")
+	if err != nil {
+		t.Fatalf("read the reader's /metrics: %v", err)
+	}
+	defer answer.Body.Close()
+	body, err := io.ReadAll(answer.Body)
+	if err != nil || answer.StatusCode != http.StatusOK {
+		t.Fatalf("read the reader's /metrics: %s, %v", answer.Status, err)
+	}
+	dropped := map[Drop]int{}
+	for line := range strings.Lines(string(body)) {
+		sample := droppedLine.FindStringSubmatch(strings.TrimSpace(line))
+		if sample == nil {
+			continue
+		}
+		labels := map[string]string{}
+		for _, label := range metricLabel.FindAllStringSubmatch(sample[1], -1) {
+			labels[label[1]] = label[2]
+		}
+		value, err := strconv.ParseFloat(sample[2], 64)
+		if err != nil {
+			t.Fatalf("the reader's /metrics line %q: %v", line, err)
+		}
+		dropped[Drop{Stream: labels["stream"], Reason: labels["reason"]}] += int(value)
+	}
+	return dropped
 }
 
 // StartReader starts the store's reader: Redpanda Connect on the configuration the schema ships
@@ -180,7 +235,7 @@ func (s *Store) startReaderProcess(t testing.TB, config string, log *os.File) *r
 		stop(t)
 		t.Fatalf("start the reader %s: %v\nits log:\n%s", s.reader.binary, err, s.ReaderLog(t))
 	}
-	return &runningReader{stop: stop}
+	return &runningReader{stop: stop, address: address}
 }
 
 // startReaderContainer has the store image helper run the reader image on config, its output
@@ -207,7 +262,7 @@ func (s *Store) startReaderContainer(t testing.TB, config string) *runningReader
 		stop(t)
 		t.Fatalf("start the reader's container from %s: %v\nits log:\n%s", image, err, s.ReaderLog(t))
 	}
-	return &runningReader{stop: stop}
+	return &runningReader{stop: stop, address: address}
 }
 
 // awaitReader waits until the reader's HTTP server at address answers /ping, for at most
