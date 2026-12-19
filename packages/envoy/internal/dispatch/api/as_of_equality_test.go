@@ -1131,7 +1131,7 @@ func (c asOfComparison) problems(then, asOf asOfAnswer) []string {
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.cut))
 	}
 	absent := absentPointers(asOf.header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(c.route, absent); err != nil {
+	if err := asof.ValidAbsent(c.route, declaredAbsent(c.route), absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	thenDoc, thenErr := decodeAsOfBody(then.body)

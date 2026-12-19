@@ -16,21 +16,22 @@ import (
 
 // TestAPastTimeAnswerNamesItsCutAndItsAbsentFields: an issue read at a cut names its cut in
 // Dispatch-As-Of, and in Dispatch-As-Of-Absent exactly the members the answer leaves out, each
-// once by its pointer in asof.AbsentFields, and each of them is omitted from the answer, never
-// written null. The issue has a route and a session holds it, so the read leaves out the route's
-// reach and the holder's liveness, which only the route roster gives, now; it leaves out its
-// design gates and its backlink count, which keep no history; and both its open asks, the one
-// answered after the cut and the one that did not change, leave out their revision and their
-// options' part ids, which the present tables give now (reason P, leaveOutAskParts), and their
-// rewrite, which ask_rewrites gives now (askFieldsAtTheCut). Progress counts the task items of
-// the spec's version at the cut, not those of the version a write after the cut stored a count
-// for (decision 9). The present read gives every one of those members but the rewrite, which no
-// Rewrite wrote here, so the test cannot pass on an answer that leaves out nothing. A refusal at
-// the cut, of an issue no record holds, carries no Dispatch-As-Of: only an answer names the cut.
+// once by its pointer in the route's list (routeDecl.AbsentFields), and each of them is omitted
+// from the answer, never written null. The issue has a route and a session holds it, so the read
+// leaves out the route's reach and the holder's liveness, which only the route roster gives, now;
+// it leaves out its design gates and its backlink count, which keep no history; and both its open
+// asks, the one answered after the cut and the one that did not change, leave out their revision
+// and their options' part ids, which the present tables give now (reason P, leaveOutAskParts),
+// and their rewrite, which ask_rewrites gives now (askFieldsAtTheCut). Progress counts the task
+// items of the spec's version at the cut, not those of the version a write after the cut stored a
+// count for (decision 9). The present read gives every one of those members but the rewrite,
+// which no Rewrite wrote here, so the test cannot pass on an answer that leaves out nothing. A
+// refusal at the cut, of an issue no record holds, carries no Dispatch-As-Of: only an answer names
+// the cut.
 //
-// And a member that AbsentFields does not hold for the route makes the writer refuse the answer:
-// in a test build the handler panics, naming the member, rather than name a member the contract
-// does not hold.
+// And a member that the route's list does not hold makes the writer refuse the answer: in a test
+// build the handler panics, naming the member, rather than name a member the contract does not
+// hold.
 func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), testHooks: true})
@@ -149,19 +150,20 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 			missing.Code, contracts.DispatchAsOfHeader, missing.Header().Get(contracts.DispatchAsOfHeader))
 	}
 
-	t.Run("a member AbsentFields does not hold", func(t *testing.T) {
+	t.Run("a member the route's list does not hold", func(t *testing.T) {
+		const route = "GET /api/v1/issues/{key}"
 		recorder := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key, nil)
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
-			serveAtCut(recorder, request, "GET /api/v1/issues/{key}", cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			serveAtCut(recorder, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
 			return nil
 		}()
 		if refusal == nil || !strings.Contains(fmt.Sprint(refusal), "/title") {
-			t.Fatalf("the writer took an answer that leaves out /title, which AbsentFields does not hold for the route (refusal %v)", refusal)
+			t.Fatalf("the writer took an answer that leaves out /title, which the route's list does not hold (refusal %v)", refusal)
 		}
 		if named := recorder.Header().Get(contracts.DispatchAsOfAbsentHeader); named != "" {
 			t.Errorf("the refused answer names %q absent", named)
@@ -191,7 +193,7 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 				t.Fatalf("server mode panicked: %v", panicked)
 			}
 		}()
-		serveAtCut(response, request, route, cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+		serveAtCut(response, request, route, declaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 			leaveOut(r.Context(), "/route_status", "/title")
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("ETag", `"the present answer"`)
@@ -216,8 +218,8 @@ func TestAMisnamedPastTimeAnswerRefusesWithoutPanickingInServerMode(t *testing.T
 // The handler's body holds the present value of /route_status, which the records at a cut do not
 // give. Each answer below names a member it may not leave out, and each is refused 500 INTERNAL
 // with none of the handler's body, with no Dispatch-As-Of and no Dispatch-As-Of-Absent, and with
-// no ETag and no Dispatch-Document-Retired of the refused answer: a member that AbsentFields does
-// not hold for the route (asof.WriteHeaders), a body that the members cannot be taken out of
+// no ETag and no Dispatch-Document-Retired of the refused answer: a member that the route's list
+// does not hold (asof.WriteHeaders), a body that the members cannot be taken out of
 // (asof.OmitAbsent), and a member named after the status was decided, while the status is held. A
 // member named after the status went out cannot be answered 500: the writer sends none of the body
 // written after it, and aborts the response (http.ErrAbortHandler), so that net/http drops the
@@ -236,7 +238,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 	// the response panics with, and nil when it does not panic.
 	serve := func(handler http.HandlerFunc) (response *httptest.ResponseRecorder, problems []string, aborted any) {
 		response = httptest.NewRecorder()
-		answer := &pastAnswer{ResponseWriter: response, route: route, cut: cut, misnamed: func(_, problem string) {
+		answer := &pastAnswer{ResponseWriter: response, route: route, absent: declaredAbsent(route), cut: cut, misnamed: func(_, problem string) {
 			problems = append(problems, problem)
 		}}
 		defer func() { aborted = recover() }()
@@ -255,7 +257,7 @@ func TestAPastTimeAnswerThatNamesWhatItMayNotLeaveOutFailsClosed(t *testing.T) {
 		problem string
 	}{
 		{
-			name: "a member AbsentFields does not hold for the route",
+			name: "a member the route's list does not hold",
 			handler: func(w http.ResponseWriter, r *http.Request) {
 				leaveOut(r.Context(), "/route_status", "/title")
 				writeHeaders(w)
@@ -361,4 +363,11 @@ func progressTasks(read map[string]any) string {
 		return "null"
 	}
 	return fmt.Sprintf("%v/%v", tasks["done"], tasks["total"])
+}
+
+// declaredAbsent is the list of the members that the past-time answer of the route named name
+// ("<method> <pattern>") can leave out, as its declaration states it (routeDecl.AbsentFields).
+func declaredAbsent(name string) []asof.AbsentField {
+	route, _ := declaredRoute(name)
+	return route.AbsentFields
 }

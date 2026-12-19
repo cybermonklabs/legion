@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -17,4 +18,6 @@ var _ = declareRoute(routeDecl{
 	Successor: successorIs(http.MethodGet, "/events"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfAnswers, AtACut: "At a cut the route pages only the events written at or before the cut, and no page reaches past the largest id among them. " + asOfEventLogAtACut, WriteNote: "Writes nothing itself. Reading the safe horizon (events.Horizon) may run the horizon's observation on this request's goroutine, and that observation writes event_horizon on a context of its own (writePersisted), at most once a second, after its waiters have their answer: the server's write for every reader of the event log alike, not this request's."},
 	Shape:     routeShape{Status: http.StatusOK, Response: []model.Event{}, Params: eventLogQuery{}},
+	// An ask event's payload gives the wording that the event wrote, which is a record.
+	AbsentFields: asof.EventLogFields(),
 })

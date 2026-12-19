@@ -8138,7 +8138,7 @@ A `/api/v2` route of kind answers names the members of the `/api/v1` rows of kin
 Two members of those rows have no `/api/v2` member at a cut: the pull request of an issue read, which `GET /api/v2/issues/{key}` does not answer, and the snooze of an Inbox row, which is the caller's mark (`include=mark`), a form a cut refuses.
 Each member that a `/api/v2` route can leave out is optional in the `/api/v2` OpenAPI document, and is in each present answer that holds it now.
 
-The reasons, which `asof.AbsentFields` gives for each member:
+The reasons, which each route's declaration gives for each member it can leave out (`routeDecl.AbsentFields`, in each route's file under `internal/dispatch/api`, from the reasons in `internal/dispatch/asof/absent.go`):
 
 - The route roster and the Envoy listener keep no past state, so a route's status and holder and a claim holder's liveness are left out.
 
