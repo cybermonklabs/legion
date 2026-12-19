@@ -3,12 +3,12 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A settle that moves a task the rule leaves waiting is no settle
 
-doc.go:652: only "each task whose join is ready (each input it joins passed at a recorded head) is settled";
-doc.go:659-660: a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
+doc.go "To settle the attestations": only "each task whose join is ready (each input it joins passed at a recorded head)
+is settled", and a task waiting at reviewing moves "only on an approval of its pull request's head". At `e6eeae09`
 `AttestRule` stated nothing about a task its clauses did not name, and the frame let a task that waited for attestation
 become anything once an `end_step` named it, so `notReadyOut` and `reviewOut` met `settle_moves` and `settle_passes`.
-The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins nor moves
-on by the rule is left (`chain_left`).
+The pass is now the chain of its tasks' steps (`SettleAttest.SettleStep`), in which a task that neither rejoins nor
+moves on by the rule is left (`chain_left`).
 
 `notReadyCase`: `x` waits for attestation and needs `z`, which still runs, so `x`'s join is not ready and the copy
 leaves it waiting. `reviewCase`: `r` waits for attestation at reviewing on a completed review approving head `old`,

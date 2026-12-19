@@ -3,12 +3,12 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A settle that makes done a task whose attestation is not complete is no settle
 
-doc.go:651-652 makes done "each task whose attestation is complete", and only those: a task is done once its
-attestation (doc.go:565-569) holds. At `e6eeae09` `settle_moves`' frame let the output of any task be
-`{ T with state := TaskDone, wait := "" }` whatever `T` was, and `AttestRule` said only that a complete one is made
-done, never that an incomplete one is not. The pass is now the chain of its tasks' steps (`SettleAttest.SettleChain`):
-it starts from the tasks the rounds leave (`finishedTasks`), which make done only complete tasks, and a task that
-neither rejoins nor moves on by the rule is left (`chain_left`).
+doc.go "To settle the attestations" makes done "each task whose attestation is complete", and only those: a task is done
+once its attestation (doc.go "The merge's gate opens") holds. At `e6eeae09` `settle_moves`' frame let the output of any
+task be `{ T with state := TaskDone, wait := "" }` whatever `T` was, and `AttestRule` said only that a complete one is
+made done, never that an incomplete one is not. The pass is now the chain of its tasks' steps
+(`SettleAttest.SettleChain`): it starts from the tasks the rounds leave (`finishedTasks`), which make done only complete
+tasks, and a task that neither rejoins nor moves on by the rule is left (`chain_left`).
 
 `incompleteCase` is `completeCase` without the read that proves its own head (`joinedInputs` empty): its attestation
 is not complete, and the copy leaves it passed. `runCase` has one task that runs and waits for nothing. The
