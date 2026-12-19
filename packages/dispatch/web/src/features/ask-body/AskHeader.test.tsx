@@ -169,7 +169,7 @@ test("the answered record draws the urgency mark, the asker's name and the copy 
     expect(head.dataset.askAsker).toBe("Architect for CORE-1 (for sjawhar)");
     expect(head.dataset.askAt).toBe("2026-09-10T09:00:00Z");
     expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
-    expect(within(head).getByText("BLOCKING")).toBeDefined();
+    expect(within(head).getByText("Blocking")).toBeDefined();
     expect(labels(head)).toEqual(["Answered"]);
     expect(within(head).getByRole("link", { name: "Architect for CORE-1" })).toBeDefined();
     expect(
@@ -191,7 +191,7 @@ test("the resolved record draws the urgency mark and the copy control beside its
     expect(head.dataset.askAsker).toBe("Architect for CORE-1 (for sjawhar)");
     expect(head.dataset.askAt).toBe("2026-09-10T09:00:00Z");
     expect(head.dataset.askCopy).toBe("dispatch://CORE-1/ask/ask-1");
-    expect(within(head).getByText("BLOCKING")).toBeDefined();
+    expect(within(head).getByText("Blocking")).toBeDefined();
     expect(within(head).getByTestId("ask-resolution-badge").textContent).toBe("Resolved");
     expect(labels(head)).toEqual(["Resolved"]);
     expect(

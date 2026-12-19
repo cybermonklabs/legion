@@ -441,7 +441,7 @@ async function expectRecordNotch(
   const notch = listForm(strip ?? record, "urgency", "notch");
   await expect(notch).toHaveCount(1);
   await expect(notch).toHaveAttribute("data-ask-urgency-notch", "");
-  await expect(notch).toHaveText(seeded.urgency.toUpperCase());
+  await expect(notch).toHaveText(seeded.urgency === "blocking" ? "Blocking" : "High");
   await expectDecorative(notch);
   if (strip !== undefined) {
     await expect(listForm(record, "urgency", "notch")).toHaveCount(0);
