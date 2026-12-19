@@ -10,7 +10,6 @@ import {
   ALIGNMENT_RUNS,
   BASE_NODE_TYPE,
   type Baseline,
-  C2D_NODE_TYPE,
   C04D_COMMIT,
   C04D_E2_MEDIANS,
   CASE_NAMES,
@@ -25,6 +24,7 @@ import {
   type Pass,
   PLAN_GATE_MS,
   PLAN_RUNS,
+  type Pod,
   passMedians,
   run,
   SLOWEST_PER_GATE,
@@ -34,13 +34,24 @@ import { committed, gitIn } from "./committed-tree";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 
-/** Names of an e2-standard-32, an e2-highmem-16, a c2d-highcpu and a c2d-highmem node, in the form
- *  GKE gives a node of a pool it made itself, with placeholders for the cluster name and the
+/** Names of an e2-standard-32, an e2-highmem-16, a c2d-highcpu, a c2d-highmem, a c2d-standard and
+ *  an e2-medium node, in the form GKE gives a node of a pool it made itself, and one of a pool
+ *  whose name holds a hash and no machine type, with placeholders for the cluster name and the
  *  hash. */
 const STANDARD_NODE = "gk3-example-cluster-nap-e2-standard--nodehash-bdhv";
 const HIGHMEM_NODE = "gk3-example-cluster-nap-e2-highmem-1-nodehash-vhnr";
 const C2D_NODE = "gk3-example-cluster-nap-c2d-highcpu--nodehash-wbzj";
 const C2D_HIGHMEM_NODE = "gk3-example-cluster-nap-c2d-highmem--nodehash-z84v";
+const C2D_STANDARD_NODE = "gk3-example-cluster-nap-c2d-standard--nodehash-k3mq";
+const E2_MEDIUM_NODE = "gk3-example-cluster-nap-e2-medium-nodehash-p7rt";
+const UNKNOWN_NODE = "gk3-example-cluster-nap-nodehash-q2wd";
+
+/** A pod on `node` with the CPU request and limit, in millicores, and the architecture of the Job
+ *  the e2 gates were measured in, written out so that the rows hold the tool to them, and
+ *  `changes` over them. */
+function pod(node: string, changes: Partial<Omit<Pod, "node">> = {}): Pod {
+  return { arch: "x64", cpuLimit: "8000", cpuRequest: "4000", node, ...changes };
+}
 
 /** A page that is nowhere, which a run must refuse as c04d7c22's rather than fail to bundle. */
 const MISSING_PAGE = fileURLToPath(new URL("./no-such-carry-timing-page.ts", import.meta.url));
@@ -111,12 +122,13 @@ const KINDS = [
   [PLAN_GATE_MS, PLAN_RUNS, 1_000, 1_500],
 ] as const;
 
-/** A measurer of `passes`, one each call, counting its calls. */
-function measurer(passes: (call: number) => Pass) {
+/** A measurer of `passes`, one each call, counting its calls, in a browser that sees `cores`
+ *  cores, the e2 gates' 8 unless a row names others. */
+function measurer(passes: (call: number) => Pass, cores = 8) {
   const calls = { count: 0 };
   const measure = async (): Promise<Measurement> => ({
     browser: "chromium 0",
-    machine: { hardwareConcurrency: 4 },
+    machine: { hardwareConcurrency: cores, userAgent: "test" },
     pass: passes(calls.count++),
   });
   return { calls, measure };
@@ -127,6 +139,24 @@ function lineOf(stdout: readonly string[]) {
   expect(stdout).toHaveLength(1);
   return JSON.parse(stdout[0].replace(/^CARRY-TIMING /, ""));
 }
+
+/** The node as the line records a run on `name`, of `type`, in the pod `pod` makes and a browser
+ *  that sees 8 cores. */
+function nodeRecord(name: string, type: string) {
+  return {
+    arch: "x64",
+    cores: 8,
+    cpu_limit_millicores: 8000,
+    cpu_request_millicores: 4000,
+    name,
+    type,
+  };
+}
+
+/** The pages a paired run times, in order: c04d7c22's first on odd passes. */
+const PAIRED_ORDER = [1, 2, 3, 4, 5].flatMap((p) =>
+  p % 2 === 1 ? ["c04d7c22", "head"] : ["head", "c04d7c22"]
+);
 
 /** A checkout of its own laid out as c04d7c22's is for the tool: the page at its place, a source
  *  of packages/proof-editor, and a copy of the page outside that package, committed at a commit
@@ -142,13 +172,14 @@ function checkout() {
   return { commit: git("rev-parse", "HEAD"), env, git, page: join(repo, PAGE_IN_CHECKOUT), repo };
 }
 
-/** The run on c2d-highcpu handed `baseline` as c04d7c22's page, both pages measured at figures
- *  that pass: what it answered, and how many passes of either page it timed. */
-async function runOn(baseline: Omit<Baseline, "measure">) {
-  const head = measurer(() => flat((name) => E2_GATES[name]));
-  const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
+/** The run in `on`, c2d-highcpu unless a row names another pod, handed `baseline` as c04d7c22's
+ *  page, both pages measured at figures that pass in a browser that sees `cores` cores: what it
+ *  answered, and how many passes of either page it timed. */
+async function runOn(baseline: Omit<Baseline, "measure">, on = pod(C2D_NODE), cores = 8) {
+  const head = measurer(() => flat((name) => E2_GATES[name]), cores);
+  const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]), cores);
   const { commit, env, page } = baseline;
-  const result = await run(C2D_NODE, {
+  const result = await run(on, {
     baseline: { commit, env, measure: () => c04d.measure, page },
     head: head.measure,
   });
@@ -166,20 +197,23 @@ async function expectTimed(baseline: Omit<Baseline, "measure">): Promise<void> {
   });
 }
 
-/** What `runOn` answers where it refuses `baseline`'s page for `why`: nothing timed, exit 2. */
-function refused({ commit, page }: Omit<Baseline, "measure">, why: string) {
-  return {
-    calls: 0,
-    code: 2 as const,
-    stderr: [`CARRY-TIMING not run: "${page}" is not the page of ${commit}: ${why}`],
-    stdout: [],
-  };
+/** What `runOn` answers where it refuses for `reason` after timing `calls` passes, exit 2. */
+function notRun(reason: string, calls = 0) {
+  return { calls, code: 2 as const, stderr: [`CARRY-TIMING not run: ${reason}`], stdout: [] };
 }
 
-test("a node of a node pool GKE made names its machine family and series, e2-standard and c2d-highcpu the types the tool times on, and any other name names none", () => {
+/** What `runOn` answers where it refuses `baseline`'s page for `why`: nothing timed, exit 2. */
+function refused({ commit, page }: Omit<Baseline, "measure">, why: string) {
+  return notRun(`"${page}" is not the page of ${commit}: ${why}`);
+}
+
+test("a node of a node pool GKE made names its machine family and series, and any other name names none", () => {
   expect(nodeType(STANDARD_NODE)).toBe(BASE_NODE_TYPE);
-  expect(nodeType(C2D_NODE)).toBe(C2D_NODE_TYPE);
+  expect(nodeType(C2D_NODE)).toBe("c2d-highcpu");
+  expect(nodeType(C2D_STANDARD_NODE)).toBe("c2d-standard");
   expect(nodeType(HIGHMEM_NODE)).toBe("e2-highmem");
+  expect(nodeType(E2_MEDIUM_NODE)).toBe("e2-medium");
+  expect(nodeType(UNKNOWN_NODE)).toBeUndefined();
   expect(nodeType("gke-example-cluster-default-pool-nodehash-x7k2")).toBeUndefined();
   expect(nodeType("")).toBeUndefined();
 });
@@ -339,7 +373,7 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
   for (const extra of [0, 0.01]) {
     const head = measurer(() => flat((name) => E2_GATES[name] + extra));
     const baseline = measurer(() => flat(() => 1));
-    const { code, stderr, stdout } = await run(STANDARD_NODE, {
+    const { code, stderr, stdout } = await run(pod(STANDARD_NODE), {
       baseline: {
         commit: C04D_COMMIT,
         env: {},
@@ -353,7 +387,7 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
       head: 1,
     });
     const line = lineOf(stdout);
-    expect(line.node).toEqual({ name: STANDARD_NODE, type: BASE_NODE_TYPE });
+    expect(line.node).toEqual(nodeRecord(STANDARD_NODE, "e2-standard"));
     expect(line.passes).toEqual(["head"]);
     expect(line.cases.map(({ gate_ms }: { gate_ms: number }) => gate_ms)).toEqual(
       CASE_NAMES.map((name) => E2_GATES[name])
@@ -365,7 +399,7 @@ test("the run on e2-standard times the head's page once and holds it to the unsc
             code: 1,
             stderr: CASE_NAMES.map(
               (name) =>
-                `CARRY-TIMING ${name} is over its gate: median ${E2_GATES[name] + 0.01} ms, bound ${E2_GATES[name]} ms`
+                `CARRY-TIMING ${name} is over its gate on node type e2-standard: median ${E2_GATES[name] + 0.01} ms, bound ${E2_GATES[name]} ms`
             ),
           }
     );
@@ -380,7 +414,7 @@ test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five 
     const head = measurer(() =>
       flat((name) => (atC2d ? medianGate(name, c04d(name)) : E2_GATES[name]))
     );
-    const { code, stderr, stdout } = await run(C2D_NODE, {
+    const { code, stderr, stdout } = await run(pod(C2D_NODE), {
       baseline: { commit, env, measure: () => baseline.measure, page },
       head: head.measure,
     });
@@ -389,10 +423,8 @@ test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five 
       head: PASSES,
     });
     const line = lineOf(stdout);
-    expect(line.node).toEqual({ name: C2D_NODE, type: C2D_NODE_TYPE });
-    expect(line.passes).toEqual(
-      [1, 2, 3, 4, 5].flatMap((p) => (p % 2 === 1 ? ["c04d7c22", "head"] : ["head", "c04d7c22"]))
-    );
+    expect(line.node).toEqual(nodeRecord(C2D_NODE, "c2d-highcpu"));
+    expect(line.passes).toEqual(PAIRED_ORDER);
     expect(
       line.cases.map(({ c04d_median_ms, gate_ms }: { c04d_median_ms: number; gate_ms: number }) => [
         c04d_median_ms,
@@ -405,10 +437,10 @@ test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five 
         : {
             code: 1,
             stderr: CASE_NAMES.flatMap((name) => [
-              `CARRY-TIMING ${name} is over its gate: median ${E2_GATES[name]} ms, bound ${medianGate(name, c04d(name))} ms`,
+              `CARRY-TIMING ${name} is over its gate on node type c2d-highcpu: median ${E2_GATES[name]} ms, bound ${medianGate(name, c04d(name))} ms`,
               ...[1, 2, 3, 4, 5].map(
                 (p) =>
-                  `CARRY-TIMING ${name} is over its gate: slowest ${E2_GATES[name]} ms, bound ${slowestGate(name, c04d(name))} ms (pass ${p})`
+                  `CARRY-TIMING ${name} is over its gate on node type c2d-highcpu: slowest ${E2_GATES[name]} ms, bound ${slowestGate(name, c04d(name))} ms (pass ${p})`
               ),
             ]),
           }
@@ -416,37 +448,141 @@ test("the run on c2d-highcpu times c04d7c22's page and the head's in turn, five 
   }
 });
 
+test("a c2d-standard node runs paired: the run times c04d7c22's page and the head's in turn, five passes each, and the line records the node's type with the cores, the CPU request and limit and the architecture it accepted", async () => {
+  const { commit, env, page } = checkout();
+  const baseline = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
+  const head = measurer(() => flat((name) => E2_GATES[name]));
+  const { code, stderr, stdout } = await run(pod(C2D_STANDARD_NODE), {
+    baseline: { commit, env, measure: () => baseline.measure, page },
+    head: head.measure,
+  });
+  const { node, passes } = lineOf(stdout);
+  expect({ calls: [baseline.calls.count, head.calls.count], code, node, passes, stderr }).toEqual({
+    calls: [PASSES, PASSES],
+    code: 0,
+    node: nodeRecord(C2D_STANDARD_NODE, "c2d-standard"),
+    passes: PAIRED_ORDER,
+    stderr: [],
+  });
+});
+
+test("a node whose name holds no machine type runs paired as type unknown, which the line records and each gate it names on stderr carries", async () => {
+  const c04d = (name: string) => C04D_E2_MEDIANS[name] * factor(name);
+  const { commit, env, page } = checkout();
+  const baseline = measurer(() => flat(c04d));
+  const head = measurer(() => flat((name) => E2_GATES[name]));
+  const { code, stderr, stdout } = await run(pod(UNKNOWN_NODE), {
+    baseline: { commit, env, measure: () => baseline.measure, page },
+    head: head.measure,
+  });
+  const { node, passes } = lineOf(stdout);
+  expect({ calls: [baseline.calls.count, head.calls.count], code, node, passes }).toEqual({
+    calls: [PASSES, PASSES],
+    code: 1,
+    node: nodeRecord(UNKNOWN_NODE, "unknown"),
+    passes: PAIRED_ORDER,
+  });
+  const [first] = CASE_NAMES;
+  expect(stderr[0]).toBe(
+    `CARRY-TIMING ${first} is over its gate on node type unknown: median ${E2_GATES[first]} ms, bound ${medianGate(first, c04d(first))} ms`
+  );
+  expect(stderr).toHaveLength(CASE_NAMES.length * (1 + PASSES));
+  expect(
+    stderr.filter((line) => !line.includes(" is over its gate on node type unknown: "))
+  ).toEqual([]);
+});
+
+test("a node of a shared-core machine type, e2-micro, e2-small or e2-medium, times nothing and is refused with exit 2, where the same run on c2d-highcpu times", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  for (const [node, type] of [
+    ["gk3-example-cluster-nap-e2-micro-nodehash-m4xz", "e2-micro"],
+    ["gk3-example-cluster-nap-e2-small-nodehash-s9vn", "e2-small"],
+    [E2_MEDIUM_NODE, "e2-medium"],
+  ] as const) {
+    expect(await runOn(checked, pod(node))).toEqual(
+      notRun(`node "${node}" is of type ${type}, a shared-core type`)
+    );
+  }
+});
+
+test("a pod whose CPU request and limit are not the e2 gates' Job's 4,000 and 8,000 millicores, or that the Job does not hand in, times nothing and is refused with exit 2, on e2-standard as on c2d-highcpu", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  for (const [node, cpuRequest, cpuLimit, figures] of [
+    [C2D_NODE, "2000", "8000", "is 2000m and its limit 8000m"],
+    [C2D_NODE, "4000", "16000", "is 4000m and its limit 16000m"],
+    [C2D_NODE, "4", "8", "is 4m and its limit 8m"],
+    [C2D_NODE, undefined, "8000", "is unset and its limit 8000m"],
+    [C2D_NODE, "4000", undefined, "is 4000m and its limit unset"],
+    [STANDARD_NODE, "8000", "8000", "is 8000m and its limit 8000m"],
+  ] as const) {
+    expect(await runOn(checked, pod(node, { cpuLimit, cpuRequest }))).toEqual(
+      notRun(`the pod's CPU request ${figures}, not 4000m and 8000m`)
+    );
+  }
+});
+
+test("a run on an architecture other than x64 times nothing and is refused with exit 2, on e2-standard as on c2d-highcpu", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  for (const node of [C2D_NODE, STANDARD_NODE]) {
+    expect(await runOn(checked, pod(node, { arch: "arm64" }))).toEqual(
+      notRun("this process runs on arm64, not x64")
+    );
+  }
+});
+
+test("a run whose Chromium sees other than the e2 gates' 8 cores stops at its first pass, judges nothing and is refused with exit 2, on e2-standard as on c2d-highcpu", async () => {
+  const checked = checkout();
+  await expectTimed(checked);
+  for (const [node, cores, page] of [
+    [C2D_NODE, 16, "c04d7c22"],
+    [C2D_NODE, 4, "c04d7c22"],
+    [STANDARD_NODE, 16, "head"],
+  ] as const) {
+    expect(await runOn(checked, pod(node), cores)).toEqual(
+      notRun(`Chromium saw ${cores} cores timing the ${page} page, not 8`, 1)
+    );
+  }
+});
+
 /** The runs the tool refuses before it times or bundles anything, none of which reaches git: each
- *  a node's name or none, the page `CARRY_TIMING_BASELINE` names or none, and the reason. */
-const REFUSED: readonly (readonly [string | undefined, string | undefined, string])[] = [
-  [
-    HIGHMEM_NODE,
-    CARRY_TIMING_PAGE,
-    `node "${HIGHMEM_NODE}" is of type e2-highmem, not e2-standard or c2d-highcpu`,
-  ],
-  [
-    C2D_HIGHMEM_NODE,
-    CARRY_TIMING_PAGE,
-    `node "${C2D_HIGHMEM_NODE}" is of type c2d-highmem, not e2-standard or c2d-highcpu`,
-  ],
-  [undefined, CARRY_TIMING_PAGE, `node "" is of type unknown, not e2-standard or c2d-highcpu`],
-  [
-    C2D_NODE,
-    undefined,
-    `the gates on c2d-highcpu node "${C2D_NODE}" need c04d7c22's page, and none was given`,
-  ],
-  [
-    C2D_NODE,
-    MISSING_PAGE,
-    `"${MISSING_PAGE}" is not the page of ${C04D_COMMIT}: no file resolves from it (ENOENT)`,
-  ],
+ *  a pod, the page `CARRY_TIMING_BASELINE` names or none, and the reason. */
+const REFUSED: readonly { readonly on: Pod; readonly page?: string; readonly reason: string }[] = [
+  {
+    on: pod(E2_MEDIUM_NODE),
+    page: CARRY_TIMING_PAGE,
+    reason: `node "${E2_MEDIUM_NODE}" is of type e2-medium, a shared-core type`,
+  },
+  {
+    on: pod(STANDARD_NODE, { cpuLimit: undefined, cpuRequest: undefined }),
+    reason: "the pod's CPU request is unset and its limit unset, not 4000m and 8000m",
+  },
+  {
+    on: pod(C2D_NODE),
+    reason: `the gates on node "${C2D_NODE}" of type c2d-highcpu need c04d7c22's page, and none was given`,
+  },
+  {
+    on: pod(HIGHMEM_NODE),
+    reason: `the gates on node "${HIGHMEM_NODE}" of type e2-highmem need c04d7c22's page, and none was given`,
+  },
+  {
+    on: pod(""),
+    reason: `the gates on node "" of type unknown need c04d7c22's page, and none was given`,
+  },
+  {
+    on: pod(C2D_HIGHMEM_NODE),
+    page: MISSING_PAGE,
+    reason: `"${MISSING_PAGE}" is not the page of ${C04D_COMMIT}: no file resolves from it (ENOENT)`,
+  },
 ];
 
-test("the run on a node of another type or with no node name, or on c2d-highcpu with no c04d7c22 page or one that names no file, measures nothing and is refused with exit 2", async () => {
-  for (const [node, page, reason] of REFUSED) {
+test("the run on a shared-core machine type, with no CPU request and limit, on any node but e2-standard with no c04d7c22 page, or with one that names no file, measures nothing and is refused with exit 2", async () => {
+  for (const { on, page, reason } of REFUSED) {
     const head = measurer(() => flat(() => 1));
     const baseline = measurer(() => flat(() => 1));
-    const result = await run(node ?? "", {
+    const result = await run(on, {
       baseline:
         page === undefined
           ? undefined
@@ -461,9 +597,9 @@ test("the run on a node of another type or with no node name, or on c2d-highcpu 
 });
 
 test(
-  "on a node of another type, with no node name, or on c2d-highcpu where CARRY_TIMING_BASELINE names no page or no file, the tool times nothing: it says it did not run and exits 2",
+  "on a shared-core machine type, where the Job hands in no CPU request and limit, on any node but e2-standard where CARRY_TIMING_BASELINE names no page, or where it names no file, the tool times nothing: it says it did not run and exits 2",
   async () => {
-    for (const [node, page, reason] of REFUSED) {
+    for (const { on, page, reason } of REFUSED) {
       const { code, stderr, stdout } = await runBounded({
         argv: ["bun", "e2e/tools/carry-timing.ts"],
         bound: "short",
@@ -471,7 +607,9 @@ test(
         env: {
           HOME: process.env.HOME ?? "",
           PATH: process.env.PATH ?? "",
-          ...(node === undefined ? {} : { CARRY_TIMING_NODE: node }),
+          ...(on.node === "" ? {} : { CARRY_TIMING_NODE: on.node }),
+          ...(on.cpuRequest === undefined ? {} : { CARRY_TIMING_CPU_REQUEST: on.cpuRequest }),
+          ...(on.cpuLimit === undefined ? {} : { CARRY_TIMING_CPU_LIMIT: on.cpuLimit }),
           ...(page === undefined ? {} : { CARRY_TIMING_BASELINE: page }),
         },
         from: import.meta.url,
@@ -562,7 +700,7 @@ test("c04d7c22's page is timed from the real path the check resolved: a baseline
   const head = measurer(() => flat((name) => E2_GATES[name]));
   const c04d = measurer(() => flat((name) => C04D_E2_MEDIANS[name]));
   const built: string[] = [];
-  const { code, stdout } = await run(C2D_NODE, {
+  const { code, stdout } = await run(pod(C2D_NODE), {
     baseline: {
       commit: checked.commit,
       env: checked.env,
@@ -601,7 +739,7 @@ test("c04d7c22's figures on c2d-highcpu are medians: with its runs in each pass 
   const baseline = measurer((call) => pass((name, gate) => skewed(name, gate, loads[call])));
   const head = measurer(() => flat((name) => medianGate(name, c04d(name))));
   const { commit, env, page } = checkout();
-  const { code, stderr, stdout } = await run(C2D_NODE, {
+  const { code, stderr, stdout } = await run(pod(C2D_NODE), {
     baseline: { commit, env, measure: () => baseline.measure, page },
     head: head.measure,
   });

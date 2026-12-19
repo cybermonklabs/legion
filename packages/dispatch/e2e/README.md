@@ -359,34 +359,38 @@ It times three whole `planCarry` cases 7 times each, every run building its docu
 that 999-letter item, which the planner aligns by its whole table (999,000 entries) before the embedding;
 the fallback on a 1,048,000-character item, the largest a server write makes, where the page typed `KEPT`;
 and the same fallback where the page typed 1,000 letters under the authorship mark, each of which the plan looks for among the update's spare characters.
-It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, an e2-standard node, the Chromium of `@playwright/test` 1.64), or in the same Job on a c2d-highcpu node with its gates scaled as below, never in CI or an issue pod, where the load of other work would read as the carry's.
-The Job's spot class also makes other types of node, such as e2-highmem, on which one timing Job read the same code about twice as slow, and GKE's admission on the build workers refuses the node selectors that would tell them apart (`node.kubernetes.io/instance-type`, and `cloud.google.com/machine-family` beside a custom compute class, as the running-heavy-jobs skill's `references/admission.md` states; that label reads `e2` on both e2 kinds of node).
-So the Job hands its pod's node name to the tool through the downward API, in its container's `env`:
+It runs only in a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64), never in CI or an issue pod, where the load of other work would read as the carry's.
+The Job's spot class makes several types of node, such as e2-highmem, on which one timing Job read the same code about twice as slow as on e2-standard, and GKE's admission on the build workers refuses the node selectors that would tell them apart (`node.kubernetes.io/instance-type`, and `cloud.google.com/machine-family` beside a custom compute class, as the running-heavy-jobs skill's `references/admission.md` states; that label reads `e2` on both e2 kinds of node).
+So the Job hands the tool its pod's node name, and its container's CPU request and limit in millicores, through the downward API, in its container's `env`:
 
 ```yaml
 env:
   - name: CARRY_TIMING_NODE
     valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+  - name: CARRY_TIMING_CPU_REQUEST
+    valueFrom: { resourceFieldRef: { resource: requests.cpu, divisor: 1m } }
+  - name: CARRY_TIMING_CPU_LIMIT
+    valueFrom: { resourceFieldRef: { resource: limits.cpu, divisor: 1m } }
 ```
 
-The tool reads the machine type from that name, which holds it for a node of a pool GKE made itself (`gk3-<cluster>-nap-e2-standard--<hash>-<suffix>`).
-On a node of a type other than e2-standard or c2d-highcpu, or with no name, it times nothing: it prints `CARRY-TIMING not run: node "<name>" is of type <type>, not e2-standard or c2d-highcpu` on stderr and exits 2, and the Job's run is no c-limits result.
-A cluster whose node pools have hashed names (`gk3-<cluster>-nap-<hash>-<suffix>`, with no machine type in it) reads `unknown` for every node, so a Job that MultiKueue places there never times: submit it again until it lands on a node whose name holds its type.
+The tool reads the machine type from the node's name, which holds it for a node of a pool GKE made itself (`gk3-<cluster>-nap-e2-standard--<hash>-<suffix>`), and reads `unknown` from any other name, such as a node of a pool with hashed names (`gk3-<cluster>-nap-<hash>-<suffix>`) or no name at all.
+It times only in the pod and browser the e2 gates were measured in, since more cores hide a slowdown that garbage collection causes: a machine type that is no shared-core type (e2-micro, e2-small or e2-medium), a CPU request and limit of 4000 and 8000 millicores, an x64 process (`process.arch`), and a Chromium that sees 8 cores (`navigator.hardwareConcurrency`, read in every pass, so a run that breaks it stops after its first pass).
+Otherwise it prints `CARRY-TIMING not run: <reason>` on stderr and exits 2, and the Job's run is no c-limits result; these conditions hold on e2-standard as on every other type.
 
 On e2-standard the tool times the page once and holds each case to Verification's gates: 50 ms for the median of each alignment, band and embedding case, 1,000 ms for each whole `planCarry`'s, and 1.5 times that for the slowest run.
 The spot class ranks e2 last of its machine families, so it seldom makes an e2-standard node.
-On a c2d-highcpu node the tool also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names.
+On a node of any other type, `unknown` included, the run is paired: the tool also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names.
 Before it times anything there, it checks that the file is that commit's page (`baselineProvenance`): `git rev-parse --show-toplevel HEAD`, run from the file's directory, finds a checkout at c04d7c22 (`C04D_COMMIT`), `git status --porcelain -- packages/proof-editor` prints nothing there, `git ls-files -v -- packages/proof-editor` marks no entry assume-unchanged (a lower-case tag) or skip-worktree (`S`), whose edits `git status` does not read, and the file's real path is that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
 It then bundles that real path, not the name it was given, so a link retargeted after the check does not change what it times.
 With no file named, or one that fails the check, such as the head's own page or a checkout that failed and left the head's tree, it times nothing: it prints `CARRY-TIMING not run: …` on stderr and exits 2.
 It runs `PASSES` passes, each timing every case of c04d7c22's page and of the head's in turn, c04d7c22's first on odd passes, in a fresh Chromium for each page.
 Each case's ratio is c04d7c22's median there over its median on e2-standard (`C04D_E2_MEDIANS`, from the Job its comment names), at most 1 (`RATIO_CAP`), since the budget is e2-standard's.
 The head's median of its per-pass medians is held to the e2 gate times the ratio from c04d7c22's median of its per-pass medians, and each pass's slowest run to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too, gets its own gate.
-So the head passes where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard.
-It prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name and type, the browser and its version, `navigator.hardwareConcurrency` and the user agent.
-It exits 1 naming each gate a case is over, and 0 otherwise; it writes nothing.
+So the head passes where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard, a rule that asks nothing of the node's type.
+It prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name, type, cores, CPU request and limit and architecture (`node`), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
+It exits 1 naming each gate a case is over, with the node's type, and 0 otherwise; it writes nothing.
 
-To run it on a c2d-highcpu node, the Job checks out c04d7c22 beside the head, installs both, and sets `CARRY_TIMING_BASELINE` to that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
+To run it on a node other than e2-standard, the Job checks out c04d7c22 beside the head, installs both, and sets `CARRY_TIMING_BASELINE` to that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
 
 Playwright's own `--workers <n>` runs the suite in parallel, and the config's
 default is 1. `e2e/global-setup.ts` starts one stack

@@ -15,21 +15,27 @@
  *  `Bun.build`.
  *
  *  Who runs it: a builds-linux Job of the class its gates are set for (gVisor, 4 CPUs requested
- *  and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64, 156.0.8078.4), on an
- *  e2-standard or a c2d-highcpu node. Never CI or an issue pod: the load other work puts on those
- *  machines would read as the carry's. The Job hands its pod's node name in as
- *  `CARRY_TIMING_NODE`, from `spec.nodeName` through the downward API, since the spot class it
- *  runs in also makes other types of node and no node selector that admission takes tells them
- *  apart. On a node of another type, or with no name, it times nothing: it prints
- *  `CARRY-TIMING not run: …` on stderr and exits 2.
+ *  and 8 as the limit, 8 GiB, the Chromium of `@playwright/test` 1.64, 156.0.8078.4). Never CI or
+ *  an issue pod: the load other work puts on those machines would read as the carry's. The spot
+ *  class the Job runs in makes several types of node, and no node selector that admission takes
+ *  tells them apart, so the Job hands in, through the downward API, its pod's node name as
+ *  `CARRY_TIMING_NODE` (from `spec.nodeName`) and its container's CPU request and limit in
+ *  millicores as `CARRY_TIMING_CPU_REQUEST` and `CARRY_TIMING_CPU_LIMIT`.
+ *
+ *  It times only in the pod and browser the e2 gates were measured in, since more cores hide a
+ *  slowdown that garbage collection causes: the node's machine type is no shared-core type
+ *  (`SHARED_CORE_TYPES`), the CPU request and limit are 4,000 and 8,000 millicores, this process
+ *  runs on x64, and Chromium sees 8 cores (`navigator.hardwareConcurrency`, read in every pass).
+ *  Otherwise it prints `CARRY-TIMING not run: …`, naming the condition, on stderr and exits 2.
  *
  *  On e2-standard it times the page once and holds each case to Verification's gates: 50 ms for
  *  the median of each alignment, band and embedding case and 1,000 ms for each whole
  *  `planCarry`'s, and 1.5 times that for the slowest run. The spot class seldom makes that node.
- *  On c2d-highcpu it also times c04d7c22's page, the file `CARRY_TIMING_BASELINE` names, in
- *  `PASSES` passes that each time both pages in turn, and scales each case's gates by c04d7c22's
- *  median there over its median on e2-standard (`judge`): the head passes where its time, against
- *  c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard. Before it times
+ *  On a node of any other type, or one whose name holds no type (`unknown`), it also times
+ *  c04d7c22's page, the file `CARRY_TIMING_BASELINE` names, in `PASSES` passes that each time both
+ *  pages in turn, and scales each case's gates by c04d7c22's median there over its median on
+ *  e2-standard (`judge`): the head passes where its time, against c04d7c22's on the same node, fits
+ *  the margin c04d7c22 had on e2-standard, which asks nothing of the node's type. Before it times
  *  anything there it checks that the file is c04d7c22's page (`baselineProvenance`): its checkout
  *  stands at `C04D_COMMIT`, `git status` shows no change under packages/proof-editor and no entry
  *  there is marked assume-unchanged or skip-worktree, and the file's real path is that
@@ -40,10 +46,12 @@
  *  It prints one line, `CARRY-TIMING <json>`: each case with its sizes, its gates and its ratio,
  *  c04d7c22's medians on the node and on e2-standard, and each of the head's passes with its runs,
  *  its median and its slowest run, in milliseconds; c04d7c22's page, by its real path and its
- *  checkout's commit, and its runs on the node; the order of the passes; the node's name and type;
- *  the browser and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1,
- *  naming on stderr each gate a case is over, and 0 otherwise. A page that throws, as it does for
- *  a case that did not run as the row needs, fails the run before the line. It writes nothing.
+ *  checkout's commit, and its runs on the node; the order of the passes; the node's name, type
+ *  (`unknown` where its name holds none), cores, CPU request and limit, and architecture; the
+ *  browser and its version; `navigator.hardwareConcurrency`; and the user agent. It exits 1,
+ *  naming on stderr, with the node's type, each gate a case is over, and 0 otherwise. A page
+ *  that throws, as it does for a case that did not run as the row needs, fails the run before
+ *  the line. It writes nothing.
  */
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -95,17 +103,27 @@ export const PLAN_GATE_MS = 1_000;
  *  on the node slowed pass while the median holds, and none of them may pass 1.5 times the gate. */
 export const SLOWEST_PER_GATE = 1.5;
 
-/** The node type the gates are set for, as `nodeType` reads it. */
+/** The node type the gates are set for, as `nodeType` reads it, where a run times the head
+ *  alone; on any other the run is paired with c04d7c22's page. */
 export const BASE_NODE_TYPE = "e2-standard";
-/** The other node type the tool times on, where c04d7c22's times on the node scale each gate. */
-export const C2D_NODE_TYPE = "c2d-highcpu";
 
-/** The passes on c2d-highcpu, each timing c04d7c22's page and the head's in turn, c04d7c22's
+/** The machine types whose node shares its cores with other machines, on which no run times. */
+const SHARED_CORE_TYPES: readonly string[] = ["e2-micro", "e2-small", "e2-medium"];
+
+/** The pod and browser the e2 gates were measured in, the Job `C04D_E2_MEDIANS` names: its CPU
+ *  request and limit in millicores, as the downward API gives them with a divisor of 1m, the
+ *  architecture as `process.arch` names it, and the cores Chromium sees. */
+const BASE_CPU_REQUEST_MILLICORES = 4_000;
+const BASE_CPU_LIMIT_MILLICORES = 8_000;
+const BASE_ARCH = "x64";
+const BASE_CORES = 8;
+
+/** The passes of a paired run, each timing c04d7c22's page and the head's in turn, c04d7c22's
  *  first on odd passes: an odd count, so the middle pass's median is the median of them. */
 export const PASSES = 5;
 
-/** The most a c2d-highcpu ratio may be: the budget is e2-standard's, and a ratio above 1 means a
- *  loaded node, where the run counts only if the head passes the unscaled gate. */
+/** The most a ratio may be: the budget is e2-standard's, and a ratio above 1 means a loaded
+ *  node, where the run counts only if the head passes the unscaled gate. */
 const RATIO_CAP = 1;
 
 /** `values`, a figure for each case, in the order of `CASE_NAMES`; it throws, naming `what`,
@@ -139,7 +157,7 @@ export const E2_GATES: Readonly<Record<string, number>> = caseRecord(
   )
 );
 
-/** c04d7c22's median of each case on e2-standard, the strict side of every c2d-highcpu ratio
+/** c04d7c22's median of each case on e2-standard, the strict side of every ratio
  *  (Verification v40): its tool's one run in Job l3417-bt-c04d-timing-1-2p8xd, whose results the
  *  issue's evidence keeps. A later measurement never replaces it. */
 export const C04D_E2_MEDIANS: Readonly<Record<string, number>> = caseRecord("C04D_E2_MEDIANS", {
@@ -153,7 +171,7 @@ export const C04D_E2_MEDIANS: Readonly<Record<string, number>> = caseRecord("C04
   "fallback with 1000 authored letters": 883.6,
 });
 
-/** The commit whose page a run on c2d-highcpu times beside the head's. */
+/** The commit whose page a paired run times beside the head's. */
 export const C04D_COMMIT = "c04d7c2232ac7176772f97e2a588cd6c7dec1a4e";
 
 /** The page's package, whose sources the page bundles, and the page, each from the top of a
@@ -198,7 +216,7 @@ function caseRuns(what: string, pass: Pass): Measured[] {
   });
 }
 
-/** Each case's median in `pass`, by name: what a c2d-highcpu pass of c04d7c22's page gives
+/** Each case's median in `pass`, by name: what a pass of c04d7c22's page in a paired run gives
  *  `judge`. */
 export function passMedians(pass: Pass): Record<string, number> {
   const runs = caseRuns("c04d7c22's pass", pass);
@@ -248,8 +266,8 @@ function round(time: number): number {
 
 /**
  * Each case of `CASES` judged on one run. Without a baseline (e2-standard) a case's median and
- * slowest run are held to its gate of `e2Gates` and `SLOWEST_PER_GATE` times it. With one
- * (c2d-highcpu), `baseline[i]` holds c04d7c22's median of each case in the head's pass i: the
+ * slowest run are held to its gate of `e2Gates` and `SLOWEST_PER_GATE` times it. With one (a
+ * paired run), `baseline[i]` holds c04d7c22's median of each case in the head's pass i: the
  * head's median of its per-pass medians is held to the e2 gate times c04d7c22's median of its
  * per-pass medians over its e2-standard median (`C04D_E2_MEDIANS`), and each pass's slowest run
  * to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows
@@ -329,15 +347,25 @@ export function judge(input: {
   });
 }
 
-/** What one pass of a page in Chromium measured: every case's sizes and times, the browser and
- *  the machine. */
+/** What one pass of a page in Chromium measured: every case's sizes and times, the browser, and
+ *  the cores Chromium saw and its user agent. */
 export interface Measurement {
   readonly pass: Pass;
   readonly browser: string;
-  readonly machine: Readonly<Record<string, unknown>>;
+  readonly machine: { readonly hardwareConcurrency: number; readonly userAgent: string };
 }
 
-/** The page a run on c2d-highcpu is handed as c04d7c22's: the file, the commit its checkout must
+/** What a run reads of the pod it runs in: its node's name, its container's CPU request and
+ *  limit in millicores as the downward API gives them, undefined where the Job hands none, and
+ *  the architecture of this process. */
+export interface Pod {
+  readonly node: string;
+  readonly cpuRequest: string | undefined;
+  readonly cpuLimit: string | undefined;
+  readonly arch: string;
+}
+
+/** The page a paired run is handed as c04d7c22's: the file, the commit its checkout must
  *  stand at, the environment git reads that checkout in, and how a pass of the page at a path is
  *  timed. `run` hands `measure` the real path `baselineProvenance` checked, never `page`, so the
  *  file timed is the file checked even where `page` is a link retargeted after the check. */
@@ -419,58 +447,69 @@ export function baselineProvenance({ commit, env, page }: Baseline): Provenance 
 }
 
 /**
- * The run on the node named `nodeName`. Where its type has no gates, or it is c2d-highcpu and
- * there is no c04d7c22 page to time or the page fails `baselineProvenance`, it times nothing and
- * is refused (exit 2); a page that passes is timed from the real path the check resolved. On
- * e2-standard it times the head's page once; on c2d-highcpu `PASSES` times, each pass timing
- * c04d7c22's page and the head's in turn, c04d7c22's first on odd passes. It judges the head
- * (`judge`) and answers the line, each gate a case is over, and the exit status. The main block
- * is this with Chromium as the measurers, so a row reaches every choice the tool makes.
+ * The run in `pod`. It times nothing and is refused (exit 2) on a shared-core machine type, with a
+ * CPU request or limit other than the e2 gates' Job's, where a paired run has no c04d7c22 page or
+ * the page fails `baselineProvenance`, and on an architecture other than x64; and it stops,
+ * refused, at the first pass in which Chromium sees other than 8 cores. On e2-standard it times
+ * the head's page once; on a node of any other type, `unknown` included, `PASSES` times, each pass
+ * timing c04d7c22's page, from the real path the check resolved, and the head's in turn,
+ * c04d7c22's first on odd passes. It judges the head (`judge`) and answers the line, each gate a
+ * case is over, and the exit status. The main block is this with Chromium as the measurers and
+ * the pod's own figures, so a row reaches every choice the tool makes.
  */
 export async function run(
-  nodeName: string,
+  pod: Pod,
   measure: Measurers
 ): Promise<{ readonly code: 0 | 1 | 2; readonly stdout: string[]; readonly stderr: string[] }> {
-  const node = { name: nodeName, type: nodeType(nodeName) ?? null };
+  const type = nodeType(pod.node) ?? "unknown";
   const refuse = (reason: string) => ({
     code: 2 as const,
     stderr: [`CARRY-TIMING not run: ${reason}`],
     stdout: [],
   });
-  if (node.type !== BASE_NODE_TYPE && node.type !== C2D_NODE_TYPE) {
+  if (SHARED_CORE_TYPES.includes(type)) {
+    return refuse(`node "${pod.node}" is of type ${type}, a shared-core type`);
+  }
+  if (
+    pod.cpuRequest !== String(BASE_CPU_REQUEST_MILLICORES) ||
+    pod.cpuLimit !== String(BASE_CPU_LIMIT_MILLICORES)
+  ) {
+    const millicores = (figure: string | undefined) =>
+      figure === undefined ? "unset" : `${figure}m`;
     return refuse(
-      `node "${nodeName}" is of type ${node.type ?? "unknown"}, not ${BASE_NODE_TYPE} or ${C2D_NODE_TYPE}`
+      `the pod's CPU request is ${millicores(pod.cpuRequest)} and its limit ${millicores(pod.cpuLimit)}, not ${BASE_CPU_REQUEST_MILLICORES}m and ${BASE_CPU_LIMIT_MILLICORES}m`
     );
   }
-  const given = node.type === C2D_NODE_TYPE ? measure.baseline : undefined;
-  if (node.type === C2D_NODE_TYPE && given === undefined) {
+  const given = type === BASE_NODE_TYPE ? undefined : measure.baseline;
+  if (type !== BASE_NODE_TYPE && given === undefined) {
     return refuse(
-      `the gates on ${C2D_NODE_TYPE} node "${nodeName}" need c04d7c22's page, and none was given`
+      `the gates on node "${pod.node}" of type ${type} need c04d7c22's page, and none was given`
     );
   }
   const provenance = given === undefined ? undefined : baselineProvenance(given);
   if (typeof provenance === "string") return refuse(provenance);
+  if (pod.arch !== BASE_ARCH) return refuse(`this process runs on ${pod.arch}, not ${BASE_ARCH}`);
   const measureBaseline =
     given === undefined || provenance === undefined ? undefined : given.measure(provenance.path);
   const order: string[] = [];
   const head: Measurement[] = [];
   const baseline: Measurement[] = [];
-  const timeHead = async () => {
-    order.push("head");
-    head.push(await measure.head());
-  };
-  if (measureBaseline === undefined) {
-    await timeHead();
-  } else {
-    const timeBaseline = async () => {
-      order.push("c04d7c22");
-      baseline.push(await measureBaseline());
-    };
-    for (let pass = 1; pass <= PASSES; pass++) {
-      for (const time of pass % 2 === 1 ? [timeBaseline, timeHead] : [timeHead, timeBaseline]) {
-        await time();
-      }
+  const headTurn = { into: head, measure: measure.head, page: "head" };
+  const turns =
+    measureBaseline === undefined
+      ? [headTurn]
+      : Array.from({ length: PASSES }, (_, at) => {
+          const c04dTurn = { into: baseline, measure: measureBaseline, page: "c04d7c22" };
+          return at % 2 === 0 ? [c04dTurn, headTurn] : [headTurn, c04dTurn];
+        }).flat();
+  for (const turn of turns) {
+    order.push(turn.page);
+    const measurement = await turn.measure();
+    const cores = measurement.machine.hardwareConcurrency;
+    if (cores !== BASE_CORES) {
+      return refuse(`Chromium saw ${cores} cores timing the ${turn.page} page, not ${BASE_CORES}`);
     }
+    turn.into.push(measurement);
   }
   const cases = judge({
     baseline:
@@ -481,7 +520,7 @@ export async function run(
   const over = cases.flatMap((timing) =>
     timing.over.map(
       ({ bound_ms, ms, pass, run }) =>
-        `CARRY-TIMING ${timing.name} is over its gate: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
+        `CARRY-TIMING ${timing.name} is over its gate on node type ${type}: ${run} ${ms} ms, bound ${bound_ms} ms${pass === undefined ? "" : ` (pass ${pass})`}`
     )
   );
   const c04dRuns = baseline.map(({ pass }, at) => caseRuns(`c04d7c22's pass ${at + 1}`, pass));
@@ -495,6 +534,14 @@ export async function run(
           ),
         };
   const { browser, machine } = head[0];
+  const node = {
+    arch: pod.arch,
+    cores: machine.hardwareConcurrency,
+    cpu_limit_millicores: Number(pod.cpuLimit),
+    cpu_request_millicores: Number(pod.cpuRequest),
+    name: pod.node,
+    type,
+  };
   const line = { browser, ...machine, cases, ...c04d, node, passes: order };
   return {
     code: over.length > 0 ? 1 : 0,
@@ -589,7 +636,13 @@ function inChromium(page: string): () => Promise<Measurement> {
 
 if (import.meta.main) {
   const page = process.env.CARRY_TIMING_BASELINE;
-  const { code, stderr, stdout } = await run(process.env.CARRY_TIMING_NODE ?? "", {
+  const pod = {
+    arch: process.arch,
+    cpuLimit: process.env.CARRY_TIMING_CPU_LIMIT,
+    cpuRequest: process.env.CARRY_TIMING_CPU_REQUEST,
+    node: process.env.CARRY_TIMING_NODE ?? "",
+  };
+  const { code, stderr, stdout } = await run(pod, {
     baseline: page
       ? { commit: C04D_COMMIT, env: process.env, measure: inChromium, page }
       : undefined,
