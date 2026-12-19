@@ -80,6 +80,11 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # (DISPATCH_SERVED_ORIGINS), as a deployment serves its second hostname through that one callback.
 # DISPATCH_E2E_SERVER_LOG_DIR, when set, gets a copy of the server's log as
 # dispatch-<DISPATCH_E2E_PROCESS_NAME>.log, which the account rows read for token values.
+#
+# App key: the server takes a fresh 2048-bit RSA key from `openssl genrsa` on each run, unless
+# DISPATCH_E2E_APP_PEM_FILE names a file that holds one in PEM form. Generating the key is the
+# largest step of a run, so a caller that starts this script many times without a real server
+# (e2e/__tests__/run-server-spec-roots.test.ts) makes one key for all of its runs.
 case "${DISPATCH_E2E_PROCESSES:-1}" in
   1)
     own_port_variable=DISPATCH_E2E_PORT
@@ -589,6 +594,13 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
+# The App key's file, read before the sweep below (see the header).
+app_pem_file="${DISPATCH_E2E_APP_PEM_FILE:-}"
+if [ -n "$app_pem_file" ] && [ ! -r "$app_pem_file" ]; then
+  echo "run-server.sh: DISPATCH_E2E_APP_PEM_FILE=$app_pem_file is not a readable file" >&2
+  exit 2
+fi
+
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
   case "$name" in
@@ -597,9 +609,9 @@ for name in "${inherited[@]}"; do
 done
 
 # Architecture-source access checks run against the fake GitHub listener with
-# throwaway App credentials: a fresh RSA key per run (nothing secret to
-# commit) beside a fake client id. Identity is the production cookie: the server
-# mints it for the email a test names at its dev sign-in route
+# throwaway App credentials: a fresh RSA key per run, or the one DISPATCH_E2E_APP_PEM_FILE
+# names (nothing secret to commit), beside a fake client id. Identity is the production cookie:
+# the server mints it for the email a test names at its dev sign-in route
 # (DISPATCH_DEV_SIGNIN=1) with a signing key it generates for this process
 # alone, or in two-process mode derives from the shared key above, so no
 # signing key is passed and nothing reaches the caller's persistent data dir;
@@ -614,7 +626,11 @@ done
 # sign-in's /auth/callback, and the Playwright config's baseURL. Dev sign-in
 # also refuses a DATABASE_URL whose host is not loopback or a unix socket, and
 # any DISPATCH_SIGNIN_* setting.
-app_pem="$(openssl genrsa 2048 2>/dev/null)"
+if [ -n "$app_pem_file" ]; then
+  app_pem="$(cat "$app_pem_file")"
+else
+  app_pem="$(openssl genrsa 2048 2>/dev/null)"
+fi
 
 cd "$(dirname "$0")/../../envoy"
 # Build first, in the caller's toolchain environment, and exec the binary itself - or exec the
