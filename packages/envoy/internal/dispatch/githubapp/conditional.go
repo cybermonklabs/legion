@@ -65,13 +65,13 @@ const conditionalReadsLogEvery = time.Minute
 // Link and all, and a later page whose body has not changed still names the cursor after it. The
 // listings whose every page carries the list's total_count (the commit listings, CheckRunsAt, an
 // installation's repositories, the Actions listings, ReadListPages) change every page when the
-// list grows. The other listings walkPages reads, and ListIssueCommentsSince and
-// NewestIssueCloseEventSince, which list oldest first by page number, read the page after a
-// replayed full page whose Link names none (walkPages, numberedPerPage). NewestIssueCloseEventSince
-// goes from the first page to the furthest page a Link names by last or next, and then walks back
-// by each page's prev, reading a page it skipped only when it needs it. None of them reads a page
-// again without its validator. A read made under Unconditional is never conditional on a kept
-// answer; Unconditional says which reads take it.
+// list grows. The other listings walkPages reads, ListIssueCommentsSince among them, and
+// NewestIssueCloseEventSince, which pages oldest first by page number on its own, read the page
+// after a replayed full page whose Link names none (walkPages, numberedPerPage).
+// NewestIssueCloseEventSince goes from the first page to the furthest page a Link names by last or
+// next, and then walks back by each page's prev, reading a page it skipped only when it needs it.
+// None of them reads a page again without its validator. A read made under Unconditional is never
+// conditional on a kept answer; Unconditional says which reads take it.
 //
 // It sits in the REST transport above the rate counter, the native receipts and the request
 // observer (buildREST), so each of them sees GitHub's own answer: the request observer counts a
@@ -144,9 +144,9 @@ type unconditionalKey struct{}
 // prove its head current; a GET whose URL never repeats, such as a listing whose window ends at the
 // caller's own moment, since a kept answer to it could never be sent as a validator and would only
 // push out answers that do repeat; and a GET GitHub charges nothing for whose body its caller reads
-// as GitHub's of that moment, the rate reading's GET /rate_limit. It is not for a list paged by
-// GitHub's Link header, which is read conditionally, its kept Link taken as a hint
-// (ConditionalReads).
+// as GitHub's of that moment, the rate reading's GET /rate_limit. A list paged by GitHub's Link
+// header whose URL repeats does not take it: it is read conditionally, its kept Link taken as a
+// hint (ConditionalReads).
 func Unconditional(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unconditionalKey{}, true)
 }

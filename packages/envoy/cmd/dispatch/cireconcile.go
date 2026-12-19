@@ -84,7 +84,7 @@ func (r *registeredInstance) get() string {
 // next, so the loop's lease is never held past the pass that is due next, unless a test process
 // sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
 // pass leaves cireconcile.RequestPace between two of its requests, and the verify loop starts its
-// requests cireconcile.VerifyRequestPace apart across every answer it runs at once.
+// REST requests for heads cireconcile.VerifyRequestPace apart across every answer it runs at once.
 //
 // instance is the holder the registration fills in (registeredInstance), which each pass records
 // its row under: the loop starts before the process is registered, so a pass has to ask for the

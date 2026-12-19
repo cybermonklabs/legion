@@ -85,8 +85,8 @@
 // App is missing from (checkApp). The verify loop's answers to verify requests are the one
 // exception to reading serially: a listener holds a settlement on each, so a verify pass answers
 // up to verifyAnswerConcurrency of them at once, each head's own read still one request after
-// another, and the loop starts its requests VerifyRequestPace apart across all of them (Verify,
-// paceVerify).
+// another, and the loop starts its REST requests for heads VerifyRequestPace apart across all of
+// them (Verify, paceVerify).
 //
 // After the heads, a pass reads each CI-results run an event missed (readCIResultsRuns): for each
 // repository a project defaults to, it lists the runs of the two CI-results workflows
@@ -209,9 +209,9 @@ type Reconciler struct {
 	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
 	// nothing.
 	Pace time.Duration
-	// VerifyPace is the least time between the starts of two of the verify loop's requests to
-	// GitHub, across every answer it runs at once (VerifyRequestPace, paceVerify). Zero waits for
-	// nothing.
+	// VerifyPace is the least time between the starts of two of the verify loop's REST requests for
+	// heads, across every answer it runs at once (VerifyRequestPace says which, paceVerify). Zero
+	// waits for nothing.
 	VerifyPace time.Duration
 	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
 	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it

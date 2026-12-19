@@ -41,7 +41,7 @@ func (r *timedReads) arrivals() []time.Time {
 	return slices.Clone(r.took)
 }
 
-// The verify loop starts its requests to GitHub at most one each 200 ms (VerifyRequestPace),
+// The verify loop starts its REST requests for heads at most one each 200 ms (VerifyRequestPace),
 // across every answer it runs at once and the read requests' answers after them: the answers
 // running at once bound how many requests are in flight, not how many start, and at 281 ms a
 // request, the fastest of six production check-run reads through Dispatch's proxy, eight of them

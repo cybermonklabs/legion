@@ -96,8 +96,9 @@ const (
 	// (answerVerify): the number delivery's reconcile reads pull requests with
 	// (reconcilePartialConcurrency) and the results read reads heads' check runs with (api's
 	// ciHeadReadConcurrency), each head's own read still one request after another. It bounds the
-	// requests in flight, not how many start, which VerifyRequestPace bounds across every answer
-	// running at once (paceVerify): at that pace the loop answers up to 100 heads a minute.
+	// requests in flight, not how many start, which VerifyRequestPace bounds for the REST requests
+	// for heads across every answer running at once (paceVerify): at that pace the loop answers up
+	// to 100 heads a minute.
 	verifyAnswerConcurrency = 8
 )
 
@@ -156,8 +157,8 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // done, which is what nearly every pass is. A pass that lists some answers them under VerifyLease
 // (VerifyLeases; a Reconciler with none, a test's, answers them with no lease): the verify
 // requests first, since a listener holds a settlement on each, up to verifyAnswerConcurrency at
-// once, and then the read requests one at a time (answer), each request to GitHub of all those
-// answers started VerifyPace after the one before it (paceVerify).
+// once, and then the read requests one at a time (answer), each REST request for a head of all
+// those answers started VerifyPace after the one before it (VerifyRequestPace, paceVerify).
 //
 // The verify requests are taken up in two groups, each oldest first (answerVerify): first every
 // request of a head that is the current head of an open pull request by Dispatch's own row of it,
