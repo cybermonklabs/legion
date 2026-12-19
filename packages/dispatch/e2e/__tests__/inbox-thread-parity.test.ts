@@ -222,7 +222,7 @@ describe("the Inbox parity comparison", () => {
     }
   );
 
-  test("a narrow run passes against the kinds it recorded, and fails a kind it names that neither recording holds", async () => {
+  test("a narrow run fails the kinds it left out with no --kinds, passes against the kinds it recorded, and fails a kind it names that neither recording holds", async () => {
     const scratch = process.env.TMPDIR;
     if (scratch === undefined) throw new Error("the CLI fixture requires TMPDIR");
     const directory = await mkdtemp(join(scratch, "narrow-kinds-cli-"));
@@ -241,20 +241,30 @@ describe("the Inbox parity comparison", () => {
       const candidatePath = join(directory, "candidate.json");
       await writeFile(basePath, JSON.stringify(narrow(base)));
       await writeFile(candidatePath, JSON.stringify(narrow(candidate())));
-      const run = async (kinds: string) => {
+      const run = async (...kinds: string[]) => {
         const child = Bun.spawn(
           [
             process.execPath,
             fileURLToPath(new URL("../acceptance/inbox-thread-parity-compare.ts", import.meta.url)),
             basePath,
             candidatePath,
-            kinds,
+            ...kinds,
           ],
           { stderr: "pipe", stdout: "pipe" }
         );
         const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
         return { code, stderr };
       };
+      const unnamed = await run();
+      expect({
+        code: unnamed.code,
+        failures: unnamed.stderr.split("\n").filter((line) => line.startsWith("FAIL: ")),
+      }).toEqual({
+        code: 1,
+        failures: RECORDED_KINDS.filter((kind) => !recorded.includes(kind)).map(
+          (kind) => `FAIL: ${kind}: neither recording holds a record of this kind`
+        ),
+      });
       expect((await run("--kinds=issue-comment,issue-message")).code).toBe(0);
       const missing = await run("--kinds=issue-comment,agent");
       expect({
