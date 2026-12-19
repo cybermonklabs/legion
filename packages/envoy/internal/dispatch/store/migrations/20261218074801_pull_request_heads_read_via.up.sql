@@ -1,0 +1,22 @@
+-- 20261218074801_pull_request_heads_read_via.up.sql
+--
+-- The repository a parent's pull request was learned through, for a pull request GitHub names
+-- among a fork's commit's pull requests whose repository the App is installed on nowhere.
+--
+--   read_via  the fork whose commit read named the pull request (delivery.PullRequestHead.ReadVia):
+--             the repository whose installation token every read of the row is made with, and the
+--             one its attribution is held to, while the row is keyed under the pull request's own
+--             repository, the parent's, which no event of Dispatch's App reaches. The delivery
+--             reconcile reads each open such row once an hour (delivery.ParentPullRequestReadEvery)
+--             and moves to the parent's key each row the release before keyed under the fork
+--             (delivery.Reconcile.ReadParentPullRequests). Null on every other row: a write that
+--             names none keeps the row's (headLaidRules).
+--
+-- Null on every row this migration finds. A nullable column with no default writes the catalog
+-- alone, so the statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and
+-- rewrites no row. The release before this one neither reads nor writes the column, and its upsert
+-- names its columns in every insert, so a row it inserts reads null, and an update of its leaves the
+-- column as this release last wrote it. That release serves beside this one unchanged, and rolling
+-- back past this migration is an image rollback alone, with no down step (cmd/dispatch/README.md,
+-- "Database migrations").
+alter table pull_request_heads add column read_via text;

@@ -36,13 +36,16 @@ type checkStateHead struct {
 	pullRequests []checkStatePullRequest
 }
 
-// checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
-// says the commit is a former head of it, where false says the commit is its current open head.
-// At a commit two pull requests share, the commit can be a former head of one and the current head
-// of the other, so each carries its own.
+// checkStatePullRequest is one pull request at a subject's commit: its number, isFormer, which
+// says the commit is a former head of it, where false says the commit is its current open head,
+// and rowRepo, the repository its pull_request_heads row is keyed under, which is the subject's
+// own but for a pull request of a fork's parent, whose row is the parent's while its commit is the
+// fork's (delivery.AttributedHead.PullRepo). At a commit two pull requests share, the commit can be
+// a former head of one and the current head of the other, so each carries its own.
 type checkStatePullRequest struct {
 	number   int
 	isFormer bool
+	rowRepo  string
 }
 
 // checkStateCI is the read of one check CI proves at one subject: ci, its `ci` member as the
@@ -66,11 +69,13 @@ type ciExpiry struct {
 // prExpiry is when one pull request's records at a subject's commit leave the bucket: earliest,
 // when the first of its keys does, and latest, when the last does, both zero where the bucket has
 // no MaxAge (cistore.State.ExpiresAt and LastExpiresAt, or the same of a cistore.OverflowError);
-// multiKey, whether it holds more than one key there; and isFormer, the pull request's own
-// checkStatePullRequest.isFormer.
+// multiKey, whether it holds more than one key there; and isFormer and rowRepo, the pull request's
+// own checkStatePullRequest.isFormer and rowRepo, the repository its row is keyed under, on which
+// recordCIExpiry stores the expiry.
 type prExpiry struct {
 	earliest, latest   time.Time
 	multiKey, isFormer bool
+	rowRepo            string
 }
 
 // checkStatesCIAt reads the CI of head's checks CI proves from the listener's record of head, and
@@ -157,7 +162,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		switch {
 		case errors.As(err, &overflow):
 			expiry.byPR[pr.number] = prExpiry{earliest: overflow.ExpiresAt, latest: overflow.LastExpiresAt,
-				multiKey: overflow.MultiKey, isFormer: pr.isFormer}
+				multiKey: overflow.MultiKey, isFormer: pr.isFormer, rowRepo: pr.rowRepo}
 			if overflowed == nil {
 				overflowed = err
 			}
@@ -167,7 +172,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 			}
 		case held:
 			expiry.byPR[pr.number] = prExpiry{earliest: state.ExpiresAt, latest: state.LastExpiresAt,
-				multiKey: state.MultiKey, isFormer: pr.isFormer}
+				multiKey: state.MultiKey, isFormer: pr.isFormer, rowRepo: pr.rowRepo}
 			states = append(states, state)
 		}
 	}

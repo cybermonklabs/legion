@@ -73,8 +73,21 @@ type Reconcile struct {
 	// on which a page GitHub answered its own timeout is asked again only once the test moves the
 	// fake past the wait before it.
 	clock reconcileClock
-	// log is where the pass writes each recovered_by_search line (logRecovered): slog.Default
-	// where nil, as NewReconcile leaves it, and a test's logger where it reads those lines.
+	// parentReadEvery is what ReadParentPullRequestsEvery set, zero for ParentPullRequestReadEvery.
+	parentReadEvery time.Duration
+	// installedParents is each repository, lowercased, that the parent pull requests step found the
+	// App installed on, and notParents each row its guard left, its repository lowercased
+	// (moveParentPullRequests), both for the process's life. Only runOnce touches them, and the loop
+	// runs it on one goroutine.
+	installedParents map[string]bool
+	notParents       map[pullRequestKey]bool
+	// buildCommit is the commit this process serves (ServesBuild), "" where the caller named none:
+	// the move of the parent pull requests runs only while every live process serves it
+	// (fleetServesThisBuild).
+	buildCommit string
+	// log is where the pass writes each recovered_by_search line (logRecovered) and where the parent
+	// pull requests step writes its lines: slog.Default where nil, as NewReconcile leaves it, and a
+	// test's logger where it reads those lines (logger).
 	log *slog.Logger
 }
 
@@ -95,6 +108,14 @@ func NewReconcile(pool *store.Pool, github *githubapp.Client, broker *events.Bro
 // ClosePullRequests sets the close step. A nil closer leaves the step off.
 func (r *Reconcile) ClosePullRequests(c PullRequestCloses) *Reconcile {
 	r.prCloses = c
+	return r
+}
+
+// ServesBuild names the commit this process serves, which the move of the parent pull requests
+// waits for every live process to serve (fleetServesThisBuild). An empty commit leaves the move
+// waiting for nothing, as a build stamped with none has no commit to compare.
+func (r *Reconcile) ServesBuild(commit string) *Reconcile {
+	r.buildCommit = commit
 	return r
 }
 
@@ -202,7 +223,10 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 // and a result recorded at a head a later push replaced stands at no basis there too. It is
 // outside the deploy repository's permission check for the same reason: that check asks about
 // the deploy repository's Actions and Pull-requests grants, while the head pass reads each
-// row's own repository with that row's own token.
+// row's own repository with that row's own token. The parent pull requests step
+// (ReadParentPullRequests) follows it, whatever the settings say, for the same reason: it moves
+// the rows of a fork's parent's pull requests to the parent's key and reads each open one on its
+// timer, the one read such a row ever gets.
 //
 // The close step reads those same rows, so it runs after the refresh whatever the settings say.
 // The close logs a missing pull_requests: write grant each pass without failing the pass.
@@ -238,6 +262,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := r.clock.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
+	parentErr := r.ReadParentPullRequests(ctx, now)
 	// The intake records the effects of each delivery it applies whether or not delivery is
 	// configured (a pull request's head among them), so their prune runs beside the head pass,
 	// ahead of every step the settings gate. A failure is logged, and the next pass prunes again.
@@ -258,6 +283,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 			err  error
 		}{
 			{"reconcile pull request heads", headErr},
+			{"reconcile parent pull requests", parentErr},
 			{"close pull requests", closeErr},
 		} {
 			if step.err != nil {
@@ -327,6 +353,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The refresh and any close step ran before the settings were read. Record their failures
 	// here so last_error names the steps in this list's order.
 	recordRead("reconcile pull request heads", headErr)
+	recordRead("reconcile parent pull requests", parentErr)
 	recordRead("close pull requests", closeErr)
 	recordRead("reconcile deploy workflow runs", r.reconcileWorkflow(ctx, owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now))
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {

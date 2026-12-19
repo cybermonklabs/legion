@@ -79,7 +79,9 @@ const rateReadingCaller = "rate_reading"
 //
 // The kinds are architecture_import, delivery_reconcile and ci_reconcile for those leased passes
 // (the one githubreads.Begin of each pass names its read and tags its calls), architecture_import
-// also for the import a push of a source's branch starts (architecture.Importer.Pushed), ci_verify
+// also for the import a push of a source's branch starts (architecture.Importer.Pushed),
+// parent_pull_requests for the delivery reconcile's hourly read of the pull requests of a fork's
+// parent (delivery.Reconcile.ReadParentPullRequests), ci_verify
 // for the CI verify loop's answers to verify and read requests, merge_window for every call of the
 // merge window's reconcile passes and refreshes and its evaluator's passes (mergewindow.Run), the
 // reads that confirm the conflict worker's token mints among them (mergewindow.GitHubCaller),
