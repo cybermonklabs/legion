@@ -115,7 +115,7 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 					askID = runtimePersonOrderAsk(t, h, orderedHead, "Keep the hold", "", false)
 				}
 			}
-			h := startMergeBotRuntime(t, tc.mode, scenario, true)
+			h := startMergeBotRuntime(t, tc.mode, scenario)
 			testwait.Until(t, "the window to hold #2 behind #1", func() (string, bool) {
 				var conclusion, title string
 				err := h.database.Pool.QueryRow(t.Context(), `select conclusion,title from merge_window_verdicts where repo=$1 and head_sha=$2`, personOrderRepo, h.pulls[1].Head).Scan(&conclusion, &title)
@@ -245,7 +245,7 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 			h.pulls[1].Files = []string{"pkg/one.go"}
 			h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 		}
-		h := startMergeBotRuntime(t, "land", scenario, true)
+		h := startMergeBotRuntime(t, "land", scenario)
 		first := h.awaitStaging("first staging to run", func(s mergebot.Staging) bool {
 			return len(s.Pushes) > 0 && s.Pushes[0].Run != 0 && s.EndedAt.IsZero()
 		})

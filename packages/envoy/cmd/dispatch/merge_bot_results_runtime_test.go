@@ -65,7 +65,7 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 		extra[number] = map[string]string{"go-checks": conclusion, "lint": "success"}
 	}
 	h := startMergeBotRuntime(t, "print", runtimeScenario{Name: "results-snapshot", Pulls: pulls, OneIssue: true,
-		Verification: runtimeResultsVerification, ExtraChecks: extra}, true)
+		Verification: runtimeResultsVerification, ExtraChecks: extra})
 	records := mergebotstore.New(h.database.Pool)
 	testwait.Until(t, "the first group the bot records", func() (withOutput[string], bool) {
 		group, found, err := records.LastGroup(t.Context(), runtimeRepo)
