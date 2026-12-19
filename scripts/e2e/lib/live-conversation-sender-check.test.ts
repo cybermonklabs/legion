@@ -70,6 +70,7 @@ import {
   removeTaken,
 } from "./live-conversation-hook-hold";
 import { nativeTurnEnd } from "./live-conversation-native-codex";
+import { appendixAnswer } from "./live-conversation-native-pi";
 import {
   blocks,
   type Fields,
@@ -3307,6 +3308,27 @@ test("The session's SessionStart contexts are a JSON hook's additionalContext wo
     { command: start, context: "This Codex session reaches Dispatch.\n\nNo asks." },
     { command: first, context: "<dispatch-first-skill>\nwords\n" },
   ]);
+});
+
+test("The native Oh My Pi appendix's scripted provider answers each padding prompt in turn after its two turns, and refuses any other request", () => {
+  const asked = (prompt: string, model = "gpt-6.2-sol") => ({
+    model,
+    input: [{ role: "user", content: [{ type: "input_text", text: prompt }] }],
+  });
+  expect(appendixAnswer(3, asked("Native Pi appendix padding prompt 1."))).toEqual({
+    reply: "Native Pi appendix padding reply 1.",
+  });
+  expect(appendixAnswer(103, asked("Native Pi appendix padding prompt 101."))).toEqual({
+    reply: "Native Pi appendix padding reply 101.",
+  });
+  // Another prompt than the turn's, another model, and a request past the padding.
+  expect(appendixAnswer(3, asked("Native Pi appendix padding prompt 2."))).toHaveProperty("error");
+  expect(appendixAnswer(3, asked("Native Pi appendix padding prompt 1.", "other"))).toHaveProperty(
+    "error"
+  );
+  expect(appendixAnswer(104, asked("Native Pi appendix padding prompt 102."))).toHaveProperty(
+    "error"
+  );
 });
 
 test("A native turn ends at its turn/completed, and at its rollout's task_complete only where the app server never started it", () => {

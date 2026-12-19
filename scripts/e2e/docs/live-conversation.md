@@ -324,17 +324,19 @@ On the baseline, the same native journal appends occur, but the two rows are abs
 Both runs check live frames and replay after reload.
 They require the private section name and words and the three state records to stay off the wire and page.
 The receipt records the provider request count and added tool names, not the private section.
-This Oh My Pi session is not judged in the earlier turns.
-Its provider answers exactly two requests, so no row may come from a turn, and no other padding draws more than 200 rows on both sides: the test extension's `/conversation-history-cards` needs that extension loaded, which changes the resumed session's roster that the `Added tools: read.` case checks, and the Oh My Pi shell rows `main`'s plugin does not send, which would leave the baseline's cases in its replay.
-The kinds it checks, and whether another run reads that kind in "Load earlier turns":
+Its cases are then judged again in the earlier turns (`Oh My Pi native append-only context, Load earlier turns`), back to the session's start and again after a reload, on the head and the baseline, whose `main` answers history pages.
+The resumed session keeps its roster: its scripted provider answers, after its two turns, 101 padding prompts, each its own words and a reply of its number (`appendixAnswer` in `lib/live-conversation-native-pi.ts`), and refuses any other request, so the 202 rows they write push every case out of the replay on both sides.
+Those padding turns are the scripted provider's alone, so they are the one padding whose model calls are expected (`earlierTurnsPhase`'s `scriptedTurns`), and the padding fails unless that provider answered each prompt.
+`The native Oh My Pi appendix's scripted provider answers each padding prompt in turn after its two turns, and refuses any other request` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) checks that provider.
+The kinds it checks, each now judged in "Load earlier turns" by this phase, and whether another run reads that kind there too:
 
-- `system-prompt-change` (`The system prompt changed.` under `Oh My Pi runtime`): no other run reads it.
+- `system-prompt-change` (`The system prompt changed.` under `Oh My Pi runtime`): no other run.
 
-- `additional-tools` (`Added tools: read.` under `Oh My Pi runtime`): no other run reads it; the regular proof's `runtime tool roster notice` is the other kind `tool-roster-notice`.
+- `additional-tools` (`Added tools: read.` under `Oh My Pi runtime`): no other run; the regular proof's `runtime tool roster notice` is the other kind `tool-roster-notice`.
 
-- The state records `system-prompt`, `system-prompt-digest` and `openai-responses-prefix`, each withheld: no other run reads them; the regular proof's withheld `instruction-section-notice` is another kind.
+- The state records `system-prompt`, `system-prompt-digest` and `openai-responses-prefix`, each withheld: no other run; the regular proof's withheld `instruction-section-notice` is another kind.
 
-- The assistant reply after the resume (`assistant order control`): the regular proof's Oh My Pi replies are judged in its earlier turns.
+- The assistant reply after the resume (`assistant order control`): the regular proof's Oh My Pi replies are judged in its earlier turns too.
 
 ## Native file and directory mentions
 

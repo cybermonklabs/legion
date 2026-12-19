@@ -749,7 +749,8 @@ export async function servesHistoryPages(
 
 /**
  * c-shown-local step 4 for one session's `phases`, as their checks judged them: `pad` writes more
- * rows the view draws than the replay keeps messages, none of them a turn, and the view on session
+ * rows the view draws than the replay keeps messages, none of them a turn unless `scriptedTurns`
+ * says a scripted loopback provider answers the padding's own prompts, and the view on session
  * `id`, opened only then, must draw no case in its opening replay and each from the pages "Load
  * earlier turns" reads back to the session's start, once, under its sender, in transcript order,
  * live and after a reload. Each case fails with its own phase's failed native operation, and every
@@ -769,6 +770,7 @@ export async function earlierTurnsPhase({
   historyOffered = true,
   reference,
   globalPrivateValues,
+  scriptedTurns = false,
 }: {
   view: ConversationPage;
   id: string;
@@ -783,13 +785,14 @@ export async function earlierTurnsPhase({
   reference?: MainReference;
   /** The guards of the phases' own checks, kept over every frame and the whole page. */
   globalPrivateValues?: readonly string[];
+  scriptedTurns?: boolean;
 }): Promise<Report[]> {
   const taken = earlierTurnsCases(phases, historyOffered);
   let padding: Padding | undefined;
   let padFailed: string | undefined;
   try {
     padding = await pad();
-    if (padding.modelCalls > 0) throw new Error("A padding row started a turn");
+    if (!scriptedTurns && padding.modelCalls > 0) throw new Error("A padding row started a turn");
   } catch (error) {
     padFailed = recordFailure(new Map(), phase, padOperation, error, view.signal);
   }
