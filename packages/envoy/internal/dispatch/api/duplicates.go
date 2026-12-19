@@ -54,32 +54,24 @@ func duplicateCandidatesSQL(candidates string) string {
 const duplicateCandidateLimit = 5
 
 // The two bars the near-copy score is read against. A score is the share of the new text's picked
-// rarest-word weight that a candidate holds, so both are fractions of one.
+// rarest-word weight that a candidate holds, so both are fractions of one. Both bars are
+// INFRA-1160's decision (dispatch://INFRA-1160/comment/a16564a9-4dee-42c9-a58a-8cc4a2d27dbd).
+// INFRA-1160's spec sets a ceiling for each, named beside its constant below.
 //
-// TestNearCopyRefusalReplay measures them: it replays every create of INFRA from 2026-10-20 to
-// 2026-11-04 against the project as it stood at each create, over the corpus
-// `near-copy-corpus.jsonl` attached to dispatch://INFRA-1160, and reports the false-refusal and
-// nudge rates at each bar. It holds the two constants to the ceilings the spec gives them, but
-// it is env-gated and CI never runs it (near_copy_replay_test.go), so nothing fails when the
-// numbers below go stale. A change to the term picker, to the project's term statistics or to
-// the scoring statement invalidates this calibration, and the replay is the recalibration to
-// run by hand after it.
+// TestNearCopyRefusalReplay replays every create of INFRA from 2026-10-20 to 2026-11-04 against
+// the project as it stood at each create, over the corpus `near-copy-corpus.jsonl.gz` attached to
+// dispatch://INFRA-1160. It holds both bars to their ceilings, but it is env-gated and CI never
+// runs it (near_copy_replay_test.go), so nothing fails when the calibration goes stale. A change
+// to the term picker, to the project's term statistics or to the scoring statement needs the
+// replay run again by hand.
 const (
 	// duplicateRefuseScore is the score at or above which a create is refused 409
 	// POSSIBLE_DUPLICATE. At most 5% of the creates the replay judges not duplicates may reach it
-	// (dispatch://INFRA-1160/spec#b-r2). Measured over 1,159 INFRA creates, with the project's
-	// term statistics refreshed every ten minutes of replayed time as a live server refreshes
-	// them (dispatch://INFRA-1160/artifact/near-copy-replay-md, version 3): 55 refused, 43 of
-	// them not duplicates, 3.76% of the 1,144 creates not marked. It is not the lowest bar under
-	// that ceiling - the next bar down, 0.75, refuses 57 that are not duplicates, 4.98%, which
-	// holds too - and the architect kept 0.80 for the margin 3.76% leaves: the two creates 0.75
-	// refuses and 0.80 does not are both above the nudge bar, so their filer is told of the
-	// issue either way.
+	// (dispatch://INFRA-1160/spec#b-r2).
 	duplicateRefuseScore = 0.80
 	// duplicateNudgeScore is the score at or above which the closest open issue is named to the
 	// filer as a likely duplicate, without refusing the create. At most 15% of the replay's
-	// creates may reach it (dispatch://INFRA-1160/spec#b-r4). Measured on the same replay: 131
-	// creates nudged, 11.30%. The next bar down, 0.55, nudges 15.53%, over that ceiling.
+	// creates may reach it (dispatch://INFRA-1160/spec#b-r4).
 	duplicateNudgeScore = 0.60
 	// duplicateMinTerms is how many terms the new text must carry before the gate scores it at
 	// all. The score is a share of the picked terms, and pickRelatedTerms keeps only a term some
