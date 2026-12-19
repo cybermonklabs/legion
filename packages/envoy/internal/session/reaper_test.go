@@ -511,16 +511,29 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				relay.HoldNext(ch)
 				return release
 			}
+			reaped := make(chan int, 1)
+			// A pass that returned before the relay held one of its reads sends no more, so the
+			// wait ends at its return too and fails by name rather than waiting for a read that
+			// never comes.
 			awaitHeld := func(what string) {
 				t.Helper()
-				testwait.Until(t, what, func() (int, bool) {
-					sent := relay.Sent()
-					return sent, sent >= 1
+				returned := testwait.Until(t, what, func() (int, bool) {
+					if relay.Sent() >= 1 {
+						return -1, true
+					}
+					select {
+					case got := <-reaped:
+						return got, true
+					default:
+						return -1, false
+					}
 				})
+				if returned >= 0 {
+					t.Fatalf("the reaper pass returned before %s: it reaped %d", what, returned)
+				}
 			}
 
 			releaseFirst := holdNext()
-			reaped := make(chan int, 1)
 			go func() {
 				reaped <- r.reapSessions(ctx, reaper, fake)
 			}()
