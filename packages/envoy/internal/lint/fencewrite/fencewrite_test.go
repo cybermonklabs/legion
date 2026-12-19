@@ -112,10 +112,9 @@ func TestEachTransactionOnAContextThatIsNotTheRequestsIsReported(t *testing.T) {
 }
 
 // A write route the Legion daemon's client calls that the walk does not reach (the raise, and a
-// route whose OAuth scopes a daemon lacks) is reported at its declaration, naming the route and
-// the client's call, in any non-test file of the client and through any receiver, a variable or a
-// field; one the walk
-// reaches, a GET, and a call in a test file of the client are not.
+// route whose OAuth scopes a daemon lacks) is reported at its declaration, naming the route and the
+// client's call, in any non-test file of the client and through any receiver, a variable or a
+// field; one the walk reaches, a GET, and a call in a test file of the client are not.
 func TestAClientWriteRouteTheWalkDoesNotReachIsReported(t *testing.T) {
 	t.Parallel()
 	got := reported(t, analysistest.TestData(), client)

@@ -69,11 +69,10 @@
 //     parameters, not an implementation's.
 //   - A function returned through a longer chain of returned calls than program.Program.Returned
 //     follows.
-//   - A Replay is followed from a route's declaration only where the declaration names one; one it
-//     does not name is followed only where the walk reaches it otherwise, as the issue PATCH's
-//     KeyedFor (patchIssueKeyedRoute) reaches replayStatusChange. A Replay function the keyed
-//     layer's own tables hand replayRecovered for a /api/v1 route file is followed only where a
-//     declaration names the same function, and no Reread is followed.
+//   - A Replay is followed from a route's declaration only where the declaration names one; any
+//     other, a Replay function keyedReplays hands replayRecovered for a /api/v1 route file among
+//     them, is followed only where the walk reaches it otherwise, as the issue PATCH's KeyedFor
+//     (patchIssueKeyedRoute) reaches replayStatusChange. No Reread is followed.
 //   - For a field, the context rule reads only the writers the walk reached, so an unreached
 //     function that fills it from another context goes unseen.
 //   - For a call whose callee has no body the summaries keep (another module's, package
