@@ -1328,6 +1328,42 @@ A process that starts before the listener created it logs WARN `dispatch ci inta
   `envoy_dispatch_ci_intake_replayed_total{kind}` (replay messages applied, never counted as repair answers),
   and `envoy_dispatch_ci_parked_retry_attempts{kind}` (the most `RetryLater` attempts of a waiting parked row of each kind, set by the check after each fetch and at each bind, from the same read of the parked rows' index that asks whether a row is due).
 
+### The CI record of check runs (`ci_check_runs`)
+
+Dispatch keeps one row a check run in `ci_check_runs`, keyed by GitHub's check-run id (migration `20261219054623_ci_check_runs`).
+Only the CI-lane intake's `check_run` handler writes it (`cievents.CheckRunHandler`, effect `ci_check_run`, version 1), from the GitHub deliveries the listener publishes on the CI lane and the repair and backfill answers Dispatch publishes there.
+
+- **The run's state** (name, App id and slug, suite id, status, conclusion, start and completion times, URL, output title and summary) moves only where `cievidence.CompareRun` says the incoming state is newer, computed in Go on the row read `for update`, so the record holds the source's order of a run's states, never their arrival order.
+  A repair answer is ordered as a read answer with its boundary, the stream's last (epoch, sequence) when the read began: it settles a completed state taken at or before that boundary, and a completion published at or before the boundary of the read answer the record holds is one that read saw.
+  Two completed states that differ leave the run `unresolved`, with `unresolved_at` the publish time of the message that unsettled it, until a read answer settles it.
+  A payload's explicit `null` clears a stored value; a member it does not carry keeps it.
+  The output's title and summary are cut together to 2,000 characters (`cievidence.CutOutput`), and every string loses its U+0000 bytes and any tail that is not UTF-8 before it is written, so such a body is stored, never parked.
+- **The stream position** (`stream_epoch`, `stream_seq`) and `delivery` (the message's claim: a delivery's `X-GitHub-Delivery`, a repair answer's message id) are those of the message whose state the row holds: the insert, a newer state, or a read answer of the same observation.
+  A replay keeps the parked message's own position.
+  An older or equal delivery leaves them; a differing completion or a marker moves them to the later position, so a read settles the run only once it began after every message the row took.
+  The epoch is the stream's created time in microseconds (`bus.StreamEpoch`), carried as that integer everywhere, and positions compare epoch first.
+- **The read facts.** `read_at`, `read_status` and `read_phase` are the read time, GitHub's HTTP status and the phase (`object` or `token`) of the newest repair answer of the run; an answer the intake parked is recorded with status 0 (`cievents.RecordParkedRead`).
+  `read_boundary` and `read_boundary_epoch` are the boundary of the read answer the run's state was taken from, and null while the state is a delivery's.
+  `first_stored_at` is the publish time of the message that inserted the row, of any source; `first_delivery_at` and `last_delivery_at` move only for GitHub deliveries, never for a repair or backfill answer; `last_message_at` is the newest message of any source.
+- **Marks.** A marker envelope (`contracts.GithubCIMarker`, a delivery whose body the lane left out) stores the run `body_omitted`; a run the record lacks is stored as its id, repository and head alone.
+  A read answer with a body, of a read that began after the row's position, clears it.
+  GitHub's 404 or 410 to a read of the run itself (phase `object`) marks it `gone`; a 404 while minting the installation's token does not.
+  A GitHub delivery of the run, or a 200 answer to a read of it, clears `gone`.
+  A read answer with no body, of a run the record lacks, writes nothing in this release.
+
+**The reader.** `cievents.Read(ctx, q, repo, sha)` answers one head: the rows whose `lower(repo)` is the spelling asked for, and the rows of the same `repository_id` under another spelling (a renamed repository), at that commit.
+`Head.Runs` holds every run the record knows a state of; `Head.Known` says the record holds any row of the head; `Head.Generation` is the sequence of the newest (epoch, sequence) among its rows; and `Head.Missing` lists its gaps, each a `Gap{SuiteID, Name, Reason}`:
+
+- `unresolved` (`cievents.GapUnresolved`): an unresolved run; it touches the run's own name.
+- `body_omitted` (`cievents.GapBodyOmitted`): a run stored from a marker with no read since; it touches the run's own name, or every name where the record knows no name or suite of the run.
+- `gone` (`cievents.GapGone`): a gone run; it touches every name of the run's suite the head holds, or every name where the record knows no name or suite of it.
+
+`Head.Whole()` is true when no gap is listed.
+`Head.Touched(name)` names the gap that touches a name: a gap of a name touches that name; a gap whose names are not known touches every name of its suite and every name the record does not hold at the head, or every name where its suite is unknown.
+A name a gap touches reads `unread`, never a pass.
+This record holds check runs alone so far: messages of check suites, workflow runs and commit statuses are parked `no_handler` until a build with their handlers replays them.
+The intake's parking reasons are `cievents.ParkedReasons` (`undecodable`, `no_handler`, `poison`), the values of `ci_event_parked.reason`.
+
 ## CI reconcile
 
 The Envoy listener records a check run and a check suite from the webhook GitHub sends it, and the Legion daemon reads the settlement those records produce.
