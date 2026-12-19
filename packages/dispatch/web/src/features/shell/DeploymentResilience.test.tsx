@@ -242,7 +242,9 @@ test("a reload the reader cancels at the leave prompt spends nothing of the tab'
     window.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
     expect(reload).toHaveBeenCalledTimes(1);
 
-    // The prompt is answered "stay": no `pagehide`, and the reader goes on using the page.
+    // The reload raises the prompt (`beforeunload`), and it is answered "stay": no `pagehide`,
+    // and the reader goes on using the page.
+    window.dispatchEvent(new Event("beforeunload"));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
     window.dispatchEvent(new Event("pagehide"));
     expect(storedChunkReloads()).toBeNull();
@@ -584,6 +586,34 @@ test("a chunk failure's reload waits for the open document's save", async () => 
     expect(reload).not.toHaveBeenCalled();
     save.answer({ unsaved: [] });
     await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    save.close();
+    reload.mockRestore();
+    window.sessionStorage.clear();
+  }
+});
+
+// A reload the recovery takes counts against the tab's budget, whatever the reader does while it
+// waits for the save. A key press during that wait says the page is still theirs, and it stops no
+// reload: the page's assets failed, so it reloads once the save is done. Only a reload the reader
+// turned down at a leave prompt - after `beforeunload`, which is what raises the prompt - leaves
+// the budget as it was.
+test("a key press while a chunk failure's reload waits for the save spends the reload all the same", async () => {
+  window.sessionStorage.clear();
+  installChunkFailureRecoveryForTest();
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  const save = heldSession("artifact-chunk-keypress");
+  try {
+    window.__dispatchChunkFailed?.();
+    expect(save.asked(), "the failure asked the document's save").toBe(1);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    expect(reload, "a key press stops no reload").not.toHaveBeenCalled();
+
+    save.answer({ unsaved: [] });
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+
+    expect(storedChunkReloads()).toHaveLength(1);
   } finally {
     save.close();
     reload.mockRestore();

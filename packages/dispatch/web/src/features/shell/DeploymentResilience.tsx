@@ -131,11 +131,18 @@ function markPageLeavingForAnotherDocument(event: NavigateEvent): void {
 }
 
 function markPageStaying(): void {
+  // A reload the reader turned down at a leave prompt - one an unconfirmed keyed send raises -
+  // leaves the tab's budget as it was: the page is plainly still theirs, so nothing is spent. Such
+  // a prompt follows `beforeunload`, so the page that was leaving is the one whose reload was
+  // refused. A page that was not leaving has a recovery reload still waiting for the open
+  // documents' save (`reloadAfterSave`), which the reader cannot stop and which will happen, so
+  // that reload's record stays and `pagehide` spends it: a reader typing through the wait is the
+  // case that wait exists for, and the reload it takes counts against the budget like any other.
+  if (leavingPage) {
+    chunkReloadAskedAt = undefined;
+  }
   leavingPage = false;
   lastDownloadUrl = undefined;
-  // A reload the reader turned down at a leave prompt - one an unconfirmed keyed send raises -
-  // leaves the tab's budget as it was: the page is plainly still theirs, so nothing is spent.
-  chunkReloadAskedAt = undefined;
 }
 
 function markPageStayingWhenVisible(): void {
@@ -290,6 +297,8 @@ export function installChunkFailureRecovery(): () => void {
     if (window.__dispatchChunkFailed === reloadForChunkFailure) {
       delete window.__dispatchChunkFailed;
     }
+    // Nothing of this recovery is left to spend a reload it asked for, so its record ends here.
+    chunkReloadAskedAt = undefined;
     markPageStaying();
   };
 }

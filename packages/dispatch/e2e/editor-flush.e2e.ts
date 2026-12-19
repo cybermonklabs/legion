@@ -27,6 +27,7 @@ import {
   deleteDocument,
   restoreAnnounced,
 } from "./safe-delete";
+import { tabReloads } from "./shell";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -643,9 +644,12 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
     });
     await page.keyboard.type(CHUNK_FAILURE_TEXT);
     await expect(documentEditor(page)).toContainText(CHUNK_FAILURE_TEXT.trim());
-    let loads = 0;
-    page.on("load", () => {
-      loads += 1;
+    // The page's own navigations, counted as each is asked for rather than as its load ends: a
+    // reload the page took but whose load a loaded machine has not finished is a reload all the
+    // same, and a row that counted `load` events would read it as none.
+    let navigations = 0;
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations += 1;
     });
     const reloaded = page.waitForEvent("load");
     // A modulepreload of an asset this build's server never had: the browser fails it as it fails
@@ -657,11 +661,14 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
       document.head.append(link);
     });
     await sleep(1_000);
-    expect(loads, "the page waits for the held save before it reloads").toBe(0);
+    expect(navigations, "the page asks for no navigation while the save is held").toBe(0);
     await page.evaluate(() => {
       window.__holdEditWrites = false;
     });
     await reloaded;
+    expect(navigations, "the save settled, and the page reloaded once").toBe(1);
+    // The reload the recovery took counts against the tab's budget of three in five minutes.
+    expect(await tabReloads(page), "the tab recorded the reload").toHaveLength(1);
     expect(await keptWithin(page, notes.id, CHUNK_FAILURE_TEXT.trim()), KEPT).toBe(true);
   } finally {
     await alice.close();
@@ -680,14 +687,19 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
   try {
     const page = await alice.newPage();
     await openWritable(page, notes);
-    const reloaded = page.waitForEvent("load", { timeout: 3_000 });
+    // The navigation the reload asks for, not the load that ends it: the row reads what the page
+    // decided, which a loaded machine's slow load cannot hide.
+    const reloading = page.waitForRequest(
+      (request) => request.isNavigationRequest() && request.frame() === page.mainFrame(),
+      { timeout: 10_000 }
+    );
     await page.evaluate(() => {
       const link = document.createElement("link");
       link.rel = "modulepreload";
       link.href = `/assets/replaced-${Date.now()}.js`;
       document.head.append(link);
     });
-    await reloaded;
+    await reloading;
   } finally {
     await alice.close();
   }
