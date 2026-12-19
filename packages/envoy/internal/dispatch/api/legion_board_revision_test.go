@@ -220,7 +220,7 @@ func infraSizedLegionRows(now time.Time) map[string]legionfacts.Row {
 // the body is legionBoardCompute's over the stored rows infraSizedLegionRows makes. The
 // revision-ns/op metric is the part of each encode its revisions took.
 //
-//	go test -run '^$' -bench '^BenchmarkEncodeALegionBoardOfInfrasSize$' -benchtime 20x ./internal/dispatch/api/
+//	go test -tags testhooks -run '^$' -bench '^BenchmarkEncodeALegionBoardOfInfrasSize$' -benchtime 20x ./internal/dispatch/api/
 func BenchmarkEncodeALegionBoardOfInfrasSize(b *testing.B) {
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	body := legionBoardCompute(&legionBoardPopulation{project: "INFRA", facts: infraSizedLegionRows(now)}, now)

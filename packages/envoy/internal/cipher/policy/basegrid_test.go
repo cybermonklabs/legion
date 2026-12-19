@@ -12,7 +12,7 @@ package policy_test
 //
 //	git worktree add <tmp>/d-golden 545b2116
 //	git show b0fe15172cee:packages/envoy/internal/cipher/policy/basegrid_test.go | sed -e 's#envoy/internal/cipher/#envoy/internal/broker/#' -e 's/policy\.TypeGitHubApp/policy.KindGitHubApp/g; s/policytest\.TypeSecret/policytest.KindSecret/g' > <tmp>/d-golden/packages/envoy/internal/broker/policy/basegrid_test.go
-//	go test -C <tmp>/d-golden/packages/envoy ./internal/broker/policy -run TestAPrivateProjectSecretBaseGridIsRecorded -args -write-golden
+//	go test -C <tmp>/d-golden/packages/envoy -tags testhooks ./internal/broker/policy -run TestAPrivateProjectSecretBaseGridIsRecorded -args -write-golden
 //	cp <tmp>/d-golden/packages/envoy/internal/broker/policy/testdata/evaluate-merge-base.json packages/envoy/internal/cipher/policy/testdata/
 //	git worktree remove <tmp>/d-golden
 //

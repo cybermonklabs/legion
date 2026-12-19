@@ -58,7 +58,7 @@ const Freshness = time.Minute
 // Postgres instance holds the horizon, and so the event, back for as long as it stands, as it
 // holds every reader of the horizon (events.Horizon), and the pass that meets it waits for
 // nothing. Measured against the pod's test Postgres by TestAPassHoldsTheFreshnessRequirement
-// (`go test -count=1 -v -run '^TestAPassHoldsTheFreshnessRequirement$'
+// (`go test -tags testhooks -count=1 -v -run '^TestAPassHoldsTheFreshnessRequirement$'
 // ./internal/dispatch/legionfacts/` from packages/envoy), over two runs on 2026-11-27 in a pod of
 // 2 CPUs shared with other work: one pass that reads one event on one issue, timed alone with the
 // horizon awaited before its timer starts, takes 66 ms to 72 ms over the 252 issues of the facts'

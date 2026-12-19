@@ -8,7 +8,7 @@ import (
 
 // TestTheWriteBoundBenchmarksOpenTheirIssues opens the four issues
 // BenchmarkTheWritePathsThatStoreADisplayTree opens, in its order, twice over in one server, as
-// the acceptance's own command for A6 runs that benchmark: `go test -bench … -count 10` at the
+// the acceptance's own command for A6 runs that benchmark: `go test -tags testhooks -bench … -count 10` at the
 // base and at the head, compared with benchstat.
 //
 // The benchmark opens one issue per write path through writeBoundIssue, and go test re-invokes

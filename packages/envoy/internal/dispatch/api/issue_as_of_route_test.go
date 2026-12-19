@@ -26,7 +26,7 @@ func TestTheIssueReadAtACutSendsTheCandidateForms(t *testing.T) {
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	settle := func() {
 		t.Helper()
-		asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
+		quiesceDocumentRooms(t, handler)
 		awaitBackgroundWrites(t, served)
 		safeHorizon(t, served)
 	}

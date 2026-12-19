@@ -13,7 +13,7 @@ import (
 // same call:
 //
 //	jj file show -r f164e6a27756 packages/envoy/internal/dispatch/delivery/attribution.go > attribution.go
-//	go test ./internal/dispatch/delivery/ -run TestZZProbe        # a scratch probe over this list
+//	go test -tags testhooks ./internal/dispatch/delivery/ -run TestZZProbe        # a scratch probe over this list
 //
 // hostIsNotGitHub marks a body whose authority before the issue path is not github.com. The
 // default branch credits each of them by matching the bytes `github.com/` wherever they fall;

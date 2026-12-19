@@ -63,7 +63,8 @@
 # number.
 #
 #   go   <dir> is the package directory. The run is
-#          go -C <dir> test -json -count=1 -run <regex> .
+#          go -C <dir> test -json -count=1 [-tags testhooks] -run <regex> .
+#        with -tags testhooks where dir is in packages/envoy and not its infra module (module_tags),
 #        and the tool reads go's stream of events, in which each result is an event of its own,
 #        apart from what a test prints: a test that prints "--- FAIL: X" and passes reads as passed.
 #        Its reader of the stream is a Go program of its own (scripts/red-at-base/go-verdict), which
@@ -109,8 +110,9 @@
 #        GREEN. A case that never started, or one that started and printed no ok in a run that
 #        exits 0 (it skipped, or reported nothing), makes the line NO-TEST.
 #        The driver. An e2e script of this repository runs its cases with a driver it builds
-#        first, the e2e test binary of a Go package (go test -c -tags e2e), and a driver that does
-#        not build ends the run before any case starts. So the tool builds that binary itself, in
+#        first, the e2e test binary of a Go package (go test -c -tags e2e, beside testhooks in
+#        packages/envoy), and a driver that does not build ends the run before any case starts.
+#        So the tool builds that binary itself, in
 #        each directory that holds a Go file of the line: before the copy, where the base builds a
 #        Go file there with the tag e2e, it builds the base's own driver, and a base whose driver
 #        does not build there without the line's files makes the line NO-TEST, as a go line's
@@ -513,10 +515,26 @@ build_program() {
   ((status == 0)) || refuse "the tool could not build its $2 (its build is above)"
 }
 
+# module_tags <dir> [<tag>...]: the -tags argument, one word a line, of a go command in dir with the
+# tags given. A directory of packages/envoy outside its infra module, a Go module of its own, adds
+# testhooks, under which that module builds its test hooks and the tests that use them, as Bazel
+# builds every test of the module. No tag at all prints nothing.
+module_tags() {
+  local dir=$1 tags
+  shift
+  tags=$(IFS=,; printf '%s' "$*")
+  case ${dir#./}/ in
+  packages/envoy/infra/*) ;;
+  packages/envoy/*) tags=${tags:+$tags,}testhooks ;;
+  esac
+  [[ -z $tags ]] || printf '%s\n' -tags "$tags"
+}
+
 # check_base_package <dir> [<go build flag>...]: result set to NO-TEST when the base's own package
 # in dir builds a Go file, with the flags given, and does not build its test binary with them. A
 # base that builds no Go file there, because dir is new or a build constraint leaves each file out,
-# has no package of its own to break. A go line gives no flag, and an e2e line's driver -tags e2e.
+# has no package of its own to break. A go line gives module_tags of dir, and an e2e line's driver
+# module_tags of the driver's directory with e2e.
 check_base_package() {
   local dir=$1 files with=''
   shift
@@ -587,8 +605,9 @@ missing_symbols() {
 # is NO-TEST instead, since no list of files can avoid that error (the header's "What the change
 # removed").
 check_line_driver() {
-  local dir=$1 lacks
-  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c -tags e2e -gcflags=-e -o /dev/null .
+  local dir=$1 lacks tags
+  mapfile -t tags < <(module_tags "$dir" e2e)
+  run_logged "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -c "${tags[@]}" -gcflags=-e -o /dev/null .
   ((status != 0)) || return 0
   if grep -q -E 'redeclared|other declaration of' -- "$log"; then
     result="NO-TEST"$'\t'"the e2e driver in $dir declares one name twice, which no list of files can avoid: $(first_error)"
@@ -596,7 +615,7 @@ check_line_driver() {
   fi
   lacks="$(missing_symbols)"
   ((${#lacks} <= 600)) || lacks="${lacks:0:600}..."
-  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c -tags e2e) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
+  result="BUILD-FAILED"$'\t'"the e2e driver in $dir (go test -c ${tags[*]}) does not build with the line's files${lacks:+; what the base lacks: $lacks}: $(first_error)"
 }
 
 # bun_verdict <exit status>: "<VERDICT><tab><what decided it>" for a bun test run of one file, read
@@ -783,15 +802,18 @@ for i in "${!kinds[@]}"; do
   make_worktree
   result=''
   drivers=()
+  line_tags=()
   if [[ $kind == go ]]; then
     remove_changed_tests "$dir"
-    check_base_package "$dir"
+    mapfile -t line_tags < <(module_tags "$dir")
+    check_base_package "$dir" "${line_tags[@]}"
   elif [[ $kind == e2e ]]; then
     mapfile -t drivers < <(e2e_packages "${files[@]}")
     remove_changed_tests "${drivers[@]}"
     for driver in "${drivers[@]}"; do
       [[ -z $result ]] || break
-      check_base_package "$driver" -tags e2e
+      mapfile -t line_tags < <(module_tags "$driver" e2e)
+      check_base_package "$driver" "${line_tags[@]}"
     done
   fi
   if [[ -z $result ]]; then
@@ -799,7 +821,7 @@ for i in "${!kinds[@]}"; do
     mirror_installed_packages
     case $kind in
     go)
-      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 -run "$test" .
+      run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 "${line_tags[@]}" -run "$test" .
       # The reader writes the run's text to stderr, and its verdict to stdout.
       result="$("$go_reader" "$test" "$status" <"$log")" || result=''
       echo "   exit $status" >&2

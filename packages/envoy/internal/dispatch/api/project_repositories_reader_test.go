@@ -64,7 +64,8 @@ func TestAListedReadersTokenIsRefusedOnEveryOtherRoute(t *testing.T) {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, firstLine(response.Body.String()), want)
 				}
 			}
-			if wantAdmitted := map[bool]int{true: 1, false: 0}[caller.admitted]; admitted != wantAdmitted || refused < 500 {
+			// 400 is below both builds' tables: 487 routes without the test hooks, 541 with them.
+			if wantAdmitted := map[bool]int{true: 1, false: 0}[caller.admitted]; admitted != wantAdmitted || refused < 400 {
 				t.Fatalf("the walk sent %d routes that admit the token and %d others, want %d and the table's hundreds of others", admitted, refused, wantAdmitted)
 			}
 			live := agentRequest(t, handler, http.MethodGet, "/ws/live", nil, caller.token)

@@ -293,7 +293,7 @@ The following forced-order reader analysis and measurements predate the graph-on
 The forced-order targets
 (`forced_order_test`, `forced_order_linked_test` and
 `forced_order_v2_10_29_test`) read the race standard library, reusable objects from the fill's
-race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
+race build, and their vet facts: forced-order.sh runs `go test -tags odatrace,testhooks -race` on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
 That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build

@@ -5,12 +5,14 @@
 # other legs. On release and other named routes, which admit no arm64 leg, targets runs the same
 # command instead. Every admitted route runs it exactly once; refused routes never run it.
 # Any other caller (a local pre-push route) runs this same command, with no list of its own.
-# It runs three checks, each under its own ceiling and to its end however the others end:
+# It runs four checks, each under its own ceiling and to its end however the others end:
 #   the image trigger check  .github/scripts/check-image-trigger-paths.sh, 600 s;
 #   the test inventory       bazel/test-inventory.sh, 360 s: every test file in a target, each
 #                            wrapper's inner, and the lock inputs of the Bun tests;
 #   the graph-input audit    .github/scripts/graph_inputs.py, then the Go name lists
-#                            (.github/scripts/go_name_lists.py), 600 s for both.
+#                            (.github/scripts/go_name_lists.py), 600 s for both;
+#   the envoy test-tag check .github/scripts/envoy_test_tags.py, 120 s: each go test or go vet of
+#                            the Envoy module passes testhooks, then the check's controls.
 # A ceiling is the check's bound, not a measured time: a check that runs past it is stopped and
 # fails as incomplete, and the command prints each check's seconds, so a reading of them can tell
 # when a bound needs a faster check rather than more time.
@@ -71,4 +73,5 @@ export BAZEL=$bazel
 check "the image trigger check" 600 .github/scripts/check-image-trigger-paths.sh
 check "the test inventory" 360 bazel/test-inventory.sh --rules "$rules"
 check "the graph-input audit" 600 bash -c 'python3 .github/scripts/graph_inputs.py --execution "$1" --rules "$2" && python3 .github/scripts/go_name_lists.py --rules "$2"' graph-input-audit "$execution" "$rules"
+check "the envoy test-tag check" 120 python3 .github/scripts/envoy_test_tags.py
 exit "$failed"

@@ -68,7 +68,7 @@ func TestNodesDecodeToTheirData(t *testing.T) {
 }
 
 // updateFixtures is this package's one -update flag: it rewrites decodedFixtures from the YAML
-// fixtures, `go test ./internal/dispatch/specgraph -run TestEachYAMLFixtureDecodesAsItsData
+// fixtures, `go test -tags testhooks ./internal/dispatch/specgraph -run TestEachYAMLFixtureDecodesAsItsData
 // -update`, after which `bunx biome format --write` gives the file biome's form.
 var updateFixtures = flag.Bool("update", false, "rewrite testdata/fixtures.decoded.json from the YAML fixtures of testdata")
 

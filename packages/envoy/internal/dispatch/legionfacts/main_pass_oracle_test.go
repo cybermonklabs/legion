@@ -16,7 +16,7 @@ package legionfacts
 //	mkdir -p "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84"
 //	cp packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/*.sql "$d/packages/envoy/internal/dispatch/legion/metrics/testdata/main-6fe28d84/"
 //	(cd "$d/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGIONFACTS_RECORD_MAIN_PASS=1 GOWORK=off \
-//		go test -count=1 -run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/)
+//		go test -tags testhooks -count=1 -run '^(TestAPassWritesMainsFactsAndFilings|TestAPassKeepsMainsOtherStatements)$' ./internal/dispatch/legionfacts/)
 //
 // run from the root of a workspace of this head, and the file that wrote under
 // "$d/packages/envoy/internal/dispatch/legionfacts/testdata/" copied here. Two recordings write the

@@ -184,7 +184,7 @@ The Postgres-backed tests read `DISPATCH_TEST_DATABASE_URL` (Dispatch) and
 prints its URL, and `scripts/database-skips.sh` (`scripts/README.md`) reads one package's
 `go test -json` report and fails on any skip its table does not expect.
 
-Build tags hold the slow and live suites, which `go test ./...` does not build: among them
+Build tags hold the slow and live suites, which `go test -tags testhooks ./...` does not build: among them
 `natslive` (a NATS image, so it needs Docker), `smoke` (the listener image),
 `multiprocess` (Dispatch and the broker), and Dispatch's `twobuild` and `memory`
 (`cmd/dispatch/README.md`, "Tests"). The Bazel targets in each package's `BUILD.bazel` show

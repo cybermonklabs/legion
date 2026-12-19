@@ -70,7 +70,7 @@ type deliveryOracleFixture struct {
 //
 // The files were recorded once, on a checkout of the base head 02a7b3c6 that a recorder test and
 // the delivery/deliverytest package it seeds through were copied into (that head holds neither),
-// with `go test -count=1 -tags goldenrecord -run TestRecordDeliveryGolden ./internal/dispatch/api/`
+// with `go test -count=1 -tags goldenrecord,testhooks -run TestRecordDeliveryGolden ./internal/dispatch/api/`
 // from packages/envoy against a database of its own: it seeded the history fixture.json names
 // and drew its 20 windows from a math/rand/v2 PCG source of seed 18 (counting from 1, the first
 // seed whose 20 draws hold a window of one day, one ending at the history's end and one of 80 days

@@ -19,7 +19,7 @@ The API package's existing `storetest` harness makes a file-copy database with J
 No database URL or credential is written into the capture.
 
 ```bash
-cd packages/envoy && DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" DISPATCH_SEARCH_ORIGINS_BASE=f6e969538d9747d457ad3cf40e39593b7e7e07c6 DISPATCH_SEARCH_ORIGINS_CAPTURE="$PWD/internal/dispatch/api/testdata/search_task_origins/main.json" go test -count=1 -timeout=10m -run '^TestCaptureSearchTaskOriginBaseline$' -v ./internal/dispatch/api/
+cd packages/envoy && DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" DISPATCH_SEARCH_ORIGINS_BASE=f6e969538d9747d457ad3cf40e39593b7e7e07c6 DISPATCH_SEARCH_ORIGINS_CAPTURE="$PWD/internal/dispatch/api/testdata/search_task_origins/main.json" go test -tags testhooks -count=1 -timeout=10m -run '^TestCaptureSearchTaskOriginBaseline$' -v ./internal/dispatch/api/
 ```
 
 The output is `packages/envoy/internal/dispatch/api/testdata/search_task_origins/main.json`, beside these sources.
@@ -96,7 +96,7 @@ It adds a sibling of the existing `api/testdata/search_split` captures, not a re
 The existing real-PostgreSQL headline/tag cases can still be run from the repository root with:
 
 ```bash
-go -C packages/envoy test -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
+go -C packages/envoy test -tags testhooks -count=1 -run '^(TestSearchScanTakesARowWithANullHeadline|TestSearchScanReadsTheSnippetOutOfTheTextTheHeadlineWasCutFrom|TestSearchSnippetsKeepTagTextInACommentAndADocument|TestSearchSnippetKeepsEveryTagShapeTheParserReads|TestSearchScanMarksAMatchInsideABlockOfHTMLTags|TestSearchSnippetsKeepTagsBesideStoredSentinels|TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree)$' ./internal/dispatch/api/
 ```
 
 ## Main symbols used by the harness

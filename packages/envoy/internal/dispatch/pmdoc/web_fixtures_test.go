@@ -18,8 +18,8 @@ import (
 // check, so a reading of a corpus text that changed and a fixture nobody regenerated is a red
 // check rather than a web test quietly asserting against a stale tree.
 //
-//	go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture
-//	go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture -args --check
+//	go test -tags testhooks ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture
+//	go test -tags testhooks ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture -args --check
 var checkWebFixture = flag.Bool("check", false, "fail when the committed web display fixture is stale instead of writing it")
 
 // pmdocSourceDir is this package's own folder, found from this file's own path rather than from
@@ -295,10 +295,10 @@ func TestWebDisplayFixture(t *testing.T) {
 	if *checkWebFixture {
 		committed, err := os.ReadFile(path)
 		if err != nil {
-			t.Fatalf("read %s: %v (run `go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`)", path, err)
+			t.Fatalf("read %s: %v (run `go test -tags testhooks ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`)", path, err)
 		}
 		if string(committed) != string(encoded) {
-			t.Fatalf("the committed web display fixture is stale: run `go test ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`")
+			t.Fatalf("the committed web display fixture is stale: run `go test -tags testhooks ./internal/dispatch/pmdoc/ -run TestWebDisplayFixture`")
 		}
 		t.Logf("web display fixture up to date (%d texts)", len(cases))
 		return

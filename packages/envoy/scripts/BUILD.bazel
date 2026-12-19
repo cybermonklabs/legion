@@ -608,7 +608,8 @@ exports_files(
 
 # The forced-order runs of the daemon's and envoy's forced-order packages:
 # forced-order.sh copies nats-server out of the module cache, patches it with
-# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` of the
+# internal/testnats/testdata/hooked and runs the host go's `go test -tags odatrace -race` (envoy's with
+# -tags odatrace,testhooks) of the
 # packages against the copy, in the checkout: no-sandbox, requires-network. It fails a package
 # whose forced-order tests all skipped. Each holds what that go test compiles (go_srcs, and the
 # packages' own files, whose odatrace files no default build compiles) and the hooks.

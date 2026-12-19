@@ -485,6 +485,7 @@ go_test(
         "room_catch_up_cause_test.go",
         "room_catch_up_test.go",
         "room_change_test.go",
+        "room_change_testhooks_test.go",
         "room_door_test.go",
         "room_door_testhooks_test.go",
         "room_handover_test.go",

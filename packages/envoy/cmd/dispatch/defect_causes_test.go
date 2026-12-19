@@ -5,7 +5,7 @@ package main
 // run needs none. The baseline quote runs the same test against the base release, whose binary
 // DISPATCH_DEFECTS_SERVER_BINARY names, as
 //
-//	DISPATCH_DEFECTS_SERVER_BINARY=$TMPDIR/base-dispatch go test -tags basebuild ./cmd/dispatch/ -run '^TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel$' -count=1 -v
+//	DISPATCH_DEFECTS_SERVER_BINARY=$TMPDIR/base-dispatch go test -tags basebuild,testhooks ./cmd/dispatch/ -run '^TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel$' -count=1 -v
 //
 // Whatever binary that names, the test asserts all three defects, so a run with the variable set
 // passes only for a binary in which all three are gone. It passes only for a build of the commit

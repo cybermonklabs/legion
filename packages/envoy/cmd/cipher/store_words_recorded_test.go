@@ -9,7 +9,7 @@
 //
 //	git worktree add --detach <tmp>/main 67bcd7c78393
 //	cp packages/envoy/cmd/cipher/store_words_recorded_test.go <tmp>/main/packages/envoy/cmd/cipher/
-//	go test -C <tmp>/main/packages/envoy ./cmd/cipher/ -run RecordedOnMain -args -record
+//	go test -C <tmp>/main/packages/envoy -tags testhooks ./cmd/cipher/ -run RecordedOnMain -args -record
 //	cp <tmp>/main/packages/envoy/cmd/cipher/testdata/recorded-on-main/* packages/envoy/cmd/cipher/testdata/recorded-on-main/
 //	git worktree remove --force <tmp>/main
 //

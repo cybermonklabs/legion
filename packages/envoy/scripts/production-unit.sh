@@ -58,7 +58,10 @@ for dir in "${dirs[@]}"; do
   fi
   import=$(go list "$dir")
   status=0
-  events=$(IFS='|' && go test -count=1 -json -run "^(${tests[*]})\$" "$dir") || status=$?
+  # The inner go test is a plain one: each test binary runs in its package's directory. Under the
+  # unit's own Bazel target, TEST_SRCDIR, TEST_WORKSPACE and TEST_TARGET would make testcheckout
+  # read every package as the target's directory, packages/envoy, where cmdtest builds nothing.
+  events=$(IFS='|' && env -u TEST_SRCDIR -u TEST_WORKSPACE -u TEST_TARGET go test -count=1 -json -run "^(${tests[*]})\$" "$dir") || status=$?
   passed=$(jq -rR --arg p "$import" 'fromjson? | select(.Action == "pass" and .Package == $p and (.Test // "/" | contains("/") | not)) | .Test' <<<"$events" | LC_ALL=C sort -u)
   mapfile -t missing < <(LC_ALL=C comm -23 <(printf '%s\n' "${tests[@]}") <(printf '%s\n' "$passed") | { grep . || true; })
   if [ "$status" -ne 0 ] || [ "${#missing[@]}" -gt 0 ]; then

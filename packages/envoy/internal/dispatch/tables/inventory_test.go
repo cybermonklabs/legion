@@ -23,7 +23,7 @@ import (
 
 const sharedPackagesFile = PackageDir + "/shared-packages.txt"
 
-// dispatchRoot is the repository whose notes and source tree the tests read. go test -args
+// dispatchRoot is the repository whose notes and source tree the tests read. go test -tags testhooks -args
 // -dispatch-root=<checkout> points them at another checkout.
 var dispatchRoot = flag.String("dispatch-root", "../../../../..", "the repository whose architecture notes and source tree the tests read")
 

@@ -54,8 +54,11 @@ func quiesceDocumentRooms(t *testing.T, handler http.Handler) {
 }
 
 // documentsIdle is the quiet wait's read of a document service (quietBusy):
-// docs.Service.IdleForTest, which only this build holds. The production build's twin skips the
-// test.
-func documentsIdle(_ testing.TB, ctx context.Context, documents *docs.Service) error {
+// docs.Service.IdleForTest, which only this build holds.
+func documentsIdle(ctx context.Context, documents *docs.Service) error {
 	return documents.IdleForTest(ctx)
 }
+
+// requireDocumentsIdle does nothing: this build reads a document service's work (documentsIdle).
+// The production build's twin skips the test.
+func requireDocumentsIdle(testing.TB) {}

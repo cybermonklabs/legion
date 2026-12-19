@@ -13,7 +13,7 @@ The test fills its stores with the fill in `recipients_bench_test.go` (`openFill
 The command, from `packages/envoy`:
 
 ```sh
-go test -count=1 -run '^TestRecipientCountsEqualMainsOverOneThousandPublishes$' ./cmd/listener/ -update
+go test -tags testhooks -count=1 -run '^TestRecipientCountsEqualMainsOverOneThousandPublishes$' ./cmd/listener/ -update
 ```
 
 Two runs of that command at the baseline wrote byte-identical files, and so did a run at main `e1406d7c2db599fec9c590e69fcacfdd88fc0b37`.
@@ -41,7 +41,7 @@ The image was `golang:1.27.3-bookworm`, the CPU `Intel(R) Xeon(R) CPU @ 2.20GHz`
 The Job ran 15 rounds, and each round ran the four arms once, in the order above, each with this command from that arm's `packages/envoy`:
 
 ```sh
-go test -run '^$' -bench '^BenchmarkRecipientCountsOnBroadTopics$' -benchmem -count=1 -timeout 60m ./cmd/listener/
+go test -tags testhooks -run '^$' -bench '^BenchmarkRecipientCountsOnBroadTopics$' -benchmem -count=1 -timeout 60m ./cmd/listener/
 ```
 
 The Job wrote that schedule down before its first timed run.

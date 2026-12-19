@@ -29,7 +29,7 @@ const modelBuildPath = "lean/.lake/build/bin/airlock-model"
 
 // modelPath names the built airlock-model binary: AIRLOCK_MODEL, and nothing else. With
 // that variable unset, or naming no file, it answers "" and FuzzAirlock skips, so a plain
-// `go test ./...` of this module needs no Lean toolchain and no built model, and a run
+// `go test -tags testhooks ./...` of this module needs no Lean toolchain and no built model, and a run
 // that does compare the two sides says which model it compared against rather than
 // picking up whatever a past lake build left in the tree.
 func modelPath() string {
@@ -452,7 +452,7 @@ func compare(t testing.TB, c wireCase) answer {
 
 // FuzzAirlock compares the two sides on every case the byte string generates. The committed
 // corpus under testdata/fuzz/FuzzAirlock reaches every refusal reason, both answers of Validate
-// and each of its refusals, and each mutant of testdata/mutants, so `go test -run FuzzAirlock`
+// and each of its refusals, and each mutant of testdata/mutants, so `go test -tags testhooks -run FuzzAirlock`
 // is already the differential test; -fuzz goes on from those seeds. Before the generated cases,
 // the anthropic kind's calls of TestTheAnthropicKind go to both sides as they are.
 func FuzzAirlock(f *testing.F) {

@@ -21,7 +21,7 @@ It does not compare the `event_id` and `source_event_id`, which are made from th
 The command that writes the file, from `packages/envoy`:
 
 ```sh
-go test -count=1 -run '^TestTheProjectWakeFixtureIsTheListenersEnvelope$' ./cmd/listener/ -update
+go test -tags testhooks -count=1 -run '^TestTheProjectWakeFixtureIsTheListenersEnvelope$' ./cmd/listener/ -update
 ```
 
 The command names its test with `-run` because the listener package's one `-update` flag also has `TestRecipientCountsEqualMainsOverOneThousandPublishes` write `packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json`.

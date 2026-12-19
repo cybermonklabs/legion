@@ -31,7 +31,7 @@ import (
 // (DISPATCH_TEST_DATABASE_URL), as every test of this package does.
 func goldenRecordCommand(base string) string {
 	return "cd packages/envoy && DISPATCH_RECORD_GOLDENS=1 DISPATCH_RECORD_BASE=" + base +
-		" go test -count=1 -v -run '^(TestRecordTheCollaboratorsParityGoldens|TestTheAgentsListAnswersTheSameBytes)$' ./internal/dispatch/api/"
+		" go test -tags testhooks -count=1 -v -run '^(TestRecordTheCollaboratorsParityGoldens|TestTheAgentsListAnswersTheSameBytes)$' ./internal/dispatch/api/"
 }
 
 // goldenRecorderCommit is the commit the goldens were recorded at (goldenRecordCommand): the base

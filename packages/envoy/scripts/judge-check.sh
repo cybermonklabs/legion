@@ -1800,7 +1800,8 @@ check_k10f() {
 # (Machine.judgeKey), the judge's own admin check, which stops a run before any model is asked
 # (Runner.checks), and the guard currentPolicyAdmits makes for the judge inside the decision
 # transaction. The copy leaves out
-# the two large build products at the module root (out/ and the dispatch-e2e binary), which no
+# the large build products at the module root (out/, and the dispatch-e2e and dispatchd-test
+# binaries), which no
 # build of cmd/cipherd reads, and GOWORK=off below builds it as the module it is rather than
 # through the repository's workspace, so nothing of this run touches go.work.sum.
 #

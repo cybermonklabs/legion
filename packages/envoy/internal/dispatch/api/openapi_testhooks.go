@@ -64,18 +64,17 @@ func openAPIHooksInfo() openapi31.Info {
 	return info
 }
 
-// routeKeys is the method and pattern of each route, as a set.
-func routeKeys(routes []apiRoute) map[string]bool {
+// hooksOffRouteKeys is the method and pattern of each route a server with the hooks off mounts, as
+// a set, built once for the process: servedOpenAPIRoutes and openAPIHookDocumentRoutes read it, and
+// the table does not change.
+var hooksOffRouteKeys = sync.OnceValue(func() map[string]bool {
+	routes := (&server{}).routes()
 	keys := make(map[string]bool, len(routes))
 	for _, route := range routes {
 		keys[route.Method+" "+route.Pattern] = true
 	}
 	return keys
-}
-
-// hooksOffRouteKeys is routeKeys of a server with the hooks off, built once for the process:
-// every server's register reads it (servedOpenAPIRoutes), and the table does not change.
-var hooksOffRouteKeys = sync.OnceValue(func() map[string]bool { return routeKeys((&server{}).routes()) })
+})
 
 // openAPIHookDocumentRoutes are the routes the test hooks' document describes: every route a
 // server with Deps.TestHooks.Enabled mounts (hooksOn) and a server with the hooks off does not

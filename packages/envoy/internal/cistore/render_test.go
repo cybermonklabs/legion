@@ -338,7 +338,7 @@ func TestRenderSummaryCancelledAndFailingChecks(t *testing.T) {
 }
 
 // TestRenderSummaryExample prints the JSON for a realistic full CI run so the
-// exact checks notification shape is visible in test output (go test -run Example -v).
+// exact checks notification shape is visible in test output (go test -tags testhooks -run Example -v).
 func TestRenderSummaryExample(t *testing.T) {
 	spec := map[string][2]string{
 		"infra-tests":      {"completed", "failure"},

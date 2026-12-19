@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"testing"
 
@@ -32,10 +33,16 @@ func quiesceDocumentRooms(t *testing.T, _ http.Handler) {
 	t.Skip("closing the document rooms needs the testhooks build (POST /api/v1/artifacts/_test/quiesce)")
 }
 
-// documentsIdle skips the test: the quiet wait reads a document service's work through
-// docs.Service.IdleForTest, which only the testhooks build holds.
-func documentsIdle(t testing.TB, _ context.Context, _ *docs.Service) error {
+// documentsIdle refuses: the quiet wait reads a document service's work through
+// docs.Service.IdleForTest, which only the testhooks build holds. awaitQuiet skips the test
+// before it reads (requireDocumentsIdle), so no wait reaches this.
+func documentsIdle(context.Context, *docs.Service) error {
+	return errors.New("waiting out a document service's work needs the testhooks build (docs.Service.IdleForTest)")
+}
+
+// requireDocumentsIdle skips the test on its own goroutine: a skip from the quiet wait's read,
+// which runs off it, would end that read alone and leave the test waiting.
+func requireDocumentsIdle(t testing.TB) {
 	t.Helper()
 	t.Skip("waiting out a document service's work needs the testhooks build (docs.Service.IdleForTest)")
-	return nil
 }

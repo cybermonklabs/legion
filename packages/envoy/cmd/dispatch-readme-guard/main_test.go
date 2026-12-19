@@ -667,7 +667,6 @@ func TestBadArguments(t *testing.T) {
 // nothing of its build. It keeps the tree's test hooks' document beside the build where the tree
 // holds its entries, and fails on entries that do not assemble.
 func TestBuildDispatchBinariesBuildsEveryTreeWithTheTestHooksTag(t *testing.T) {
-	const tagged = "//go:build testhooks\n\npackage main\n"
 	t.Run("a tree whose files name no tag", func(t *testing.T) {
 		root := t.TempDir()
 		writeTreeFile(t, root, "packages/envoy/cmd/dispatch/main.go", "package main\n")
@@ -693,7 +692,6 @@ func TestBuildDispatchBinariesBuildsEveryTreeWithTheTestHooksTag(t *testing.T) {
 	})
 	t.Run("the tree's hooks document", func(t *testing.T) {
 		root := t.TempDir()
-		writeTreeFile(t, root, "packages/envoy/cmd/dispatch/hooks.go", tagged)
 		entries := openapifiles.Directory(testHooksDocument)
 		writeTreeFile(t, root, filepath.Join(entries, "metadata.json"), `{"openapi":"3.1.0","info":{},"components":{}}`)
 		writeTreeFile(t, root, filepath.Join(entries, "paths", "%2Fapi%2Fv1%2Flive%2F_test%2Frotate.json"), `{"post":{}}`)
@@ -712,7 +710,6 @@ func TestBuildDispatchBinariesBuildsEveryTreeWithTheTestHooksTag(t *testing.T) {
 	})
 	t.Run("an incomplete hooks document", func(t *testing.T) {
 		root := t.TempDir()
-		writeTreeFile(t, root, "packages/envoy/cmd/dispatch/hooks.go", tagged)
 		writeTreeFile(t, root, filepath.Join(openapifiles.Directory(testHooksDocument), "paths", "%2Fapi%2Fv1%2F_test%2Fhook.json"), `{"post":{}}`)
 		out := filepath.Join(t.TempDir(), "head")
 		err := buildDispatchBinaries(root, "", out, func(string, string, ...string) ([]byte, string, int) { return nil, "", 0 })
