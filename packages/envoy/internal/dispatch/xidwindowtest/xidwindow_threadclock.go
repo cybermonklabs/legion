@@ -1,4 +1,4 @@
-package storetest
+package xidwindowtest
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 
 // XidRequireGapsEnv names the environment variable that makes a run that cannot judge a window's
 // statement-free gaps fail instead of judging the window's shape alone (Measure). The plain CI
-// targets that judge gaps set it in their env (storetest_alone_test, the api, delivery and docs
+// targets that judge gaps set it in their env (xidwindowtest_alone_test, the api, delivery and docs
 // packages' _alone_test parts, and refs_test), so a runner whose kernel stops showing a thread's
 // clocks turns that target red with the reason rather than green on shape alone.
 const XidRequireGapsEnv = "DISPATCH_XID_REQUIRE_GAP_JUDGMENT"
