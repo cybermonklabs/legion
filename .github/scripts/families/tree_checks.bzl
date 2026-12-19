@@ -3,7 +3,7 @@ its base, each with its harnesses.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets()."""
 
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test")
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 
@@ -295,13 +295,12 @@ def tree_checks_targets():
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
     # Bun build an image stage runs, with the pinned Bun, in the target's own copy of the whole tree
-    # on the declared install (bazel/bun/defs.bzl), whose generated Dispatch API modules the root
-    # manifest's postinstall would write there (GEN_API), and reads every Dockerfile of that copy
+    # on the declared install (bazel/bun/defs.bzl), which runs no install script, as the leg's
+    # `bun install --ignore-scripts` it replaces ran none, and reads every Dockerfile of that copy
     # with the declared PyYAML.
     bun_script_test(
         name = "check_image_build_inputs",
         timeout = "long",
-        before = GEN_API,
         command = [
             "bash",
             ".github/scripts/check-image-build-inputs.sh",
