@@ -43,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -567,7 +568,8 @@ func main() {
 	// The broker's one read of Dispatch, where BROKER_JUDGE_DISPATCH_URL names one: the request
 	// machine and the model judge share it, its token cache and its client.
 	dispatch := judgeDispatch(cfg)
-	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
+	retry := secrets.NewRetry(registry)
+	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, retry, dispatch, groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
 	reqMachine.Issuers, reqMachine.ProjectRepositories = identities.Issuers, projectRepositories
 	reqMachine.ScopeTokenReleases = requests.NewScopeTokenReleases(registry)
@@ -773,7 +775,8 @@ func main() {
 		APIAccounts: cfg.APIAccounts, Callers: identities.Registry.Callers(identity.UseAPI),
 		PodRegistrars: cfg.PodRegistrars, PodRegistrationTokens: identities.PodRegistration,
 		EdgeListeners: edgeListeners, ProjectRepositories: projectRepositories,
-		Enroll: enr, Machine: reqMachine, MachineLogin: mach,
+		AppOperations: newAppOperations(serving, cfg, current, secretStore, newGitHubApp(cfg, retry), slog.Default()),
+		Enroll:        enr, Machine: reqMachine, MachineLogin: mach,
 		OAuth: provider, DeviceLogin: mach.LoginDevice, TokenHooks: mach.TokenHooks(),
 		Proof:  &proof.Verifier{Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Lookup: enr.Lookup, LookupLauncher: enr.AuthenticateLauncher, Replay: enr.Replay},
 		Policy: current, SecretsStore: storeBackend.Name(), SecretsPrefix: cfg.Secrets.Prefix(),
@@ -1647,7 +1650,7 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // groupReader is the broker's one reader of group members (newGroupReader), which the machine's
 // decisions, revokes and lists and its chain check ask who is a member of a group.
 func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
-	githubApp := secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
+	githubApp := newGitHubApp(cfg, retry)
 	// The grant re-checks compare a frozen source under the two prefixes in the store's own source
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
 	// (BROKER_SECRETS_SECOND_PREFIX), and nothing else of the broker reads the second.
@@ -2028,6 +2031,95 @@ func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, a
 		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
 		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
 	}
+}
+
+// newGitHubApp is the one GitHub App minter the releases and the App operations share, so both
+// reach the same GitHub, the stand-in a test names included.
+func newGitHubApp(cfg config.Config, retry *secrets.Retry) secrets.GitHubApp {
+	return secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
+}
+
+// AppOperationUnboundMessage is logged, at WARN, once after boot for each caller of the GitHub App
+// operations whose every operation the route would refuse, followed by caller=, which names it and
+// why (appOperationsUnresolved). The broker serves all the same.
+const AppOperationUnboundMessage = "broker: a caller of the GitHub App operations would be refused every operation"
+
+// appOperationsCheckTimeout bounds the boot check of the App operations' bindings, which reads one
+// store value for each binding: sixty of the broker's time units (config.Config.TimeUnit), a minute
+// where no test sets BROKER_TEST_SECOND. It runs beside serving, so the bound ends its goroutine
+// rather than holding up the start: the AWS SDK sets no limit on waiting for an answer.
+func appOperationsCheckTimeout(cfg config.Config) time.Duration {
+	return 60 * cfg.TimeUnit()
+}
+
+// newAppOperations is the broker's executor of the GitHub App operations (POST
+// /v1/github/app-operations): each caller's binding of BROKER_GITHUB_APP_OPERATIONS, read from the
+// live policy current and the store secretStore at every operation, and signed and sent by
+// githubApp, the releases' GitHub App minter (newGitHubApp). It checks the bindings beside
+// serving (checkAppOperations), logging to logger: the check only logs, and a slow store must not
+// delay the start of a broker whose sockets are already bound.
+func newAppOperations(serving context.Context, cfg config.Config, current *policy.Current, secretStore secretstore.Store, githubApp secrets.GitHubApp, logger *slog.Logger) *appops.Executor {
+	executor := &appops.Executor{Policy: current, Store: secretStore, GitHub: githubApp, Bindings: cfg.AppOperations}
+	for _, account := range unscopedAppAccounts(cfg) {
+		logger.Warn(AppOperationUnscopedMessage, "account", account)
+	}
+	go checkAppOperations(serving, cfg, executor, logger)
+	return executor
+}
+
+// AppOperationUnscopedMessage is logged, at WARN, once at boot for each account
+// unscopedAppAccounts names, followed by account=: the repository scope is opt-in, so such an
+// account may ask getRepositoryInstallation about any repository until
+// BROKER_GITHUB_APP_REPOSITORIES gives it a list.
+const AppOperationUnscopedMessage = "broker: an account may name any repository in its GitHub App operations, since BROKER_GITHUB_APP_REPOSITORIES gives it no list"
+
+// unscopedAppAccounts is each account BROKER_API_ACCOUNTS lists, as it writes it, in order, whose
+// caller BROKER_GITHUB_APP_OPERATIONS binds and may make getRepositoryInstallation, and to which
+// BROKER_GITHUB_APP_REPOSITORIES gives no repositories.
+func unscopedAppAccounts(cfg config.Config) []string {
+	var unscoped []string
+	for account, entry := range cfg.APIAccounts {
+		_, bound := cfg.AppOperations[entry.Name]
+		if bound && len(entry.Repositories) == 0 && slices.Contains(api.AppOperationsOf(entry.Name), wire.AppOperationGetRepositoryInstallation) {
+			unscoped = append(unscoped, account.Address)
+		}
+	}
+	slices.Sort(unscoped)
+	return unscoped
+}
+
+// checkAppOperations logs, to logger, each caller appOperationsUnresolved names
+// (AppOperationUnboundMessage), reading the bindings within appOperationsCheckTimeout. It writes
+// nothing once serving has ended: a read the end of serving cut off is no binding fault.
+func checkAppOperations(serving context.Context, cfg config.Config, executor *appops.Executor, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(serving, appOperationsCheckTimeout(cfg))
+	defer cancel()
+	unresolved := appOperationsUnresolved(ctx, cfg, executor)
+	if serving.Err() != nil {
+		return
+	}
+	for _, caller := range unresolved {
+		logger.Warn(AppOperationUnboundMessage, "caller", caller)
+	}
+}
+
+// appOperationsUnresolved is each caller executor would refuse every operation, by the live policy
+// and the store (appops.Executor.Unresolved): a caller name BROKER_API_ACCOUNTS lists that may make
+// App operations and that BROKER_GITHUB_APP_OPERATIONS binds to no App, and a binding whose secret
+// the policy serves as no GitHub App, the store does not answer, or names another App. None while
+// BROKER_GITHUB_APP_OPERATIONS binds no caller: the operations are then not set up at all, and
+// dispatch, which every deployment lists, holds them whether or not it is meant to make them.
+func appOperationsUnresolved(ctx context.Context, cfg config.Config, executor *appops.Executor) []string {
+	if len(cfg.AppOperations) == 0 {
+		return nil
+	}
+	var listed []string
+	for _, account := range cfg.APIAccounts {
+		if len(api.AppOperationsOf(account.Name)) > 0 {
+			listed = append(listed, account.Name)
+		}
+	}
+	return executor.Unresolved(ctx, executor.Policy.Get(), listed)
 }
 
 // The sign-in client check's lines (checkSignInClient). Each says that a pass found other than
