@@ -3,8 +3,9 @@ import Cores.Workflow.ProgressWrites
 /-!
 # ProgressHolds: each hold `NoHolds` excludes, against progress (INFRA-6532)
 
-`NoHolds` (`Progress.lean`) excludes the holds R29, R41 and R42 forbid and the s2 copy still has (#10082). For holds
-(1) to (3) this file gives, on the unchanged copy's `step`, a state `s` that meets `Contract`, `Ledger []` and
+`NoHolds` (`Progress.lean`) excludes the holds R29, R41 and R42 forbid and the copy still has, here on #10082's core
+(INFRA-6532, re-checked 2026-12-19: each counterexample and control below holds on that core). For holds
+(1) to (3) this file gives, on the copy's `step`, a state `s` that meets `Contract`, `Ledger []` and
 `Occupants` and fails `NoHolds` in that one part (the same state without the hold meets `Inv`), and a fact whose acts
 meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
 control: the same fact from the state without the hold meets `FactActs` and leaves that task a next move (M1, its start
@@ -22,12 +23,13 @@ the old reading and the new.
 - (3) `awaiting_children` (R29): `awaiting_cx`, control `planning_impl_control`.
 - (4) `held` (R42): no state that meets `Ledger []` has a task in `held`, `held_for_children` or `awaiting_children`
   (`ledger_unheld`), so these three parts of `NoHolds` add nothing to `Inv`; (2) and (3) reach the last two through
-  `beneath`, `resting` and `openChildren`. No engine write from a state that keeps the invariant within a fact puts a
-  task in one of those states (`write_keeps_unheld`); the review handler and the settle of a review round follow Go's
-  `transition`, which writes no retro's or children's hold, so they hold no task even where `beneath` stands
-  (`review_holds_none`). No rule file of the copy writes `held`; they only read it (`Step.lean:55, 95, 774`,
-  `Stepping.lean:152, 301`). A held task has no next move (`stopped_no_move`), shown on a state outside `Ledger []`:
-  `held_cx`, control `held_control`.
+  `beneath`, `resting` and `openChildren`. No engine write a constructor models, from a state that keeps the invariant
+  within a fact, puts a task in one of those states (`write_keeps_unheld`); #10082's engine review handler
+  (`EngineWrite.reviewWrite`) and the writes no constructor models (`EngineWrite.unlisted`) admit any state, so their
+  two cases are `sorry`s naming the stall row and the gap, as in `writeKeeps`. b66fed97's `review_holds_none` read
+  that copy's model of the review handler (`ReviewHandler.lean`), which this core does not have; it is gone. No rule
+  file of the copy writes `held`; they only read it. A held task has no next move (`stopped_no_move`), shown on a
+  state outside `Ledger []`: `held_cx`, control `held_control`.
 - (5) An agent held by children (R29): no progress counterexample. The held start of a task whose agent is held by
   children stays held after every fact (`agentWaitReady`, `Step.lean:163-164`), yet M2 holds of it, since no occupant
   and no earlier held start holds its agent: `agent_held_moves`; control `agent_free_control`. What refutes this hold
@@ -39,12 +41,10 @@ the old reading and the new.
   reads (`agentWaitReady`, `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. A
   re-admission into the generation of a stored start held by children makes that start the task's only current one
   (Go's re-admission enters `Generation + 1`, `admit/admit.go:2303`, but neither `Contract` nor `Readmitted` says that
-  no start of a later generation is stored). The hand-off of the task's start then meets `EventOK` and changes nothing:
-  its loop meets that start, valid (it reads no `childrenHeld`), before the free branch that ends the wait (LEGION's
-  rule of 2026-12-18 08:34Z). The close does not release it, and the task has no next move. Until that rule the
-  hand-off also failed the exclusion `HandOffNotStale`, so this file said (6) gave no counterexample of the statement;
-  with that exclusion gone, `NoHolds`' part `childrenHeld = false` is what excludes the fact. What refutes this hold is
-  the no-obsolete-hold invariant.
+  no start of a later generation is stored). On #10082 the re-admission owes nothing; the engine's hand-off of the
+  task's start (`adoptWaits`) meets `EventOK` and changes nothing: its loop meets that start, valid (it reads no
+  `childrenHeld`). The close does not release it, and the task has no next move. `NoHolds`' part
+  `childrenHeld = false` is what excludes the fact. What refutes this hold is the no-obsolete-hold invariant.
 -/
 
 namespace Workflow
@@ -137,11 +137,8 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
       obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
       exact hR ⟨r, hr, h1, h2, h3⟩
     | mergedIntoIssueBase _ hp _ _ => exact hM hp
-    | closeHeld _ hp _ _ _ => exact hM hp
+    | closeHeld _ hp _ _ => exact hM hp
     | pullRequestClosed _ hp _ => exact hM hp
-    | reviewRound _ _ hr =>
-      obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
-      exact hR ⟨r, hr, h1, h2, h3⟩
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady hu _ => exact h0 hu.2.2
@@ -398,27 +395,19 @@ or done. So no state meeting `Ledger []` fails `NoHolds` in its `held`, `held_fo
 part. -/
 theorem ledger_unheld {s : State} (h : Ledger [] s) : ∀ t ∈ s.tasks, Unheld t := by
   intro t ht
-  rcases ((h t ht).2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
+  rcases ((h t ht).2.2 List.not_mem_nil).1 with hs | hs | hs | hs <;>
     (unfold Unheld; rw [hs]; decide)
 
-/-- A task a review write leaves (`Writes.MovedTask`) is unheld where the task it was is: the same state, a state the
-core writes outside a hold (`Settled`), or running. -/
-theorem unheld_moved {a : Bool} {t' t : Task} (hm : Writes.MovedTask a t' t) (hu : Unheld t) : Unheld t' := by
-  rcases hm.2.2 with hS | hS | hS
-  · exact unheld_of_state hS.2.2.2.1 hu
-  · rcases hS.1.1 with h | h | h | h <;> (unfold Unheld; rw [h]; decide)
-  · exact running_unheld hS.1.1
-
-/-- No engine write from a state that keeps the invariant within a fact puts a task in a held state: each keeps every
-task's state, moves one task to running or to verifying or done, or (a fresh re-admission) leaves every task running at
-place 0; the review handler and the settle of a review round leave each task as it was, settled or running
-(`Writes.moves_reviewHandler`, `Writes.moves_roundSettle`, `unheld_moved`). -/
+/-- No engine write that a constructor models, from a state that keeps the invariant within a fact, puts a task in a
+held state: each keeps every task's state, moves one task to running or to verifying or done, or (a fresh
+re-admission) leaves every task running at place 0. The writes of #10082's engine review handler (`reviewWrite`) and
+the writes no constructor models (`unlisted`) admit any state: each is one `sorry` case, as in `writeKeeps`. -/
 theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw : EngineWrite s s' Q R)
     (hI : InvAt P s) : ∀ t ∈ s'.tasks, Unheld t := by
   have h : ∀ t ∈ s.tasks, Unheld t := fun t ht =>
     ⟨(hI.2.1.2.2.2.2.1 t ht).1, (hI.2.1.2.2.2.2.1 t ht).2.1, (hI.2.1.2.2.2.2.1 t ht).2.2.1⟩
   cases hw with
-  | readAnswer i inputs _ _ _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
+  | readAnswer i inputs digest _ _ _ _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
   | joinAnswer i head inputs _ => exact unheld_set h (unheld_of_state rfl (unheld_getD h i))
   | startRun r _ _ => exact h
   | runEnd r _ _ => exact h
@@ -431,7 +420,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     refine unheld_pointwise h hr.2.2.1 fun k hk => ?_
     have he := hr.2.2.2.1 k (hr.2.2.1 ▸ hk)
     dsimp only at he
-    have he' := congrArg Task.state he
+    have he' := congrArg Task.state he.1
     exact he'
   | readmitFresh s' hr =>
     intro t ht
@@ -450,50 +439,12 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     · exact unheld_set h (isDone_unheld hf)
     · exact unheld_set h (running_unheld hr)
   | wanted out => exact h
-  | reviewHandler «at» v hl =>
-    intro t' ht'
-    obtain ⟨t, ht, hm⟩ := (Writes.moves_reviewHandler hI.1.1.2.2 hl).mem ht'
-    exact unheld_moved hm (h t ht)
-  | roundSettle «at» task before said answered hl =>
-    intro t' ht'
-    obtain ⟨t, ht, hm⟩ := (Writes.moves_roundSettle hI.1.1.2.2 hl).mem ht'
-    exact unheld_moved hm (h t ht)
-
-/-- A review step that attests nothing (the retro after it is `retroStep`). -/
-def reviewPlain : LineStep :=
-  { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "L-1/reviewer" }
-
-/-- Task `a` at its review, before its retro, waiting for nothing; its own pull request merged; an issue beneath. -/
-def reviewBeneath : State :=
-  { (default : State) with
-    issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", runningAgentsKnown := true,
-    beneath := ["L-8"],
-    pullRequest := { (default : PullRequest) with state := PullRequestMerged, head := "h1", task := "a" },
-    tasks := [{ (default : Task) with id := "a", line := [reviewPlain, retroStep], «at» := 1, state := TaskRunning }] }
-
-/-- The reviewer's own approval of `a`'s pull request at `h1`, fresh, deciding, not refused. -/
-def approval : ReviewFact :=
-  { task := "a", pull := 0, state := DecisionApproved, decides := true, head := "h1", body := "", byApp := true,
-    byReviewer := true, answered := true, earlierByTime := false, hasId := true, fresh := true, refusal := "",
-    refusalLasts := false, inRound := true, entryStands := true }
-
-/-- **The review writes hold no task.** From `reviewBeneath`, where no task is held but an issue beneath stands
-(`NoHolds` fails in its part `beneath = []` alone), the review handler takes the approval of `a`, loaded (running): `a`
-moves on to its retro and runs there, idle, its start handed off. Go's `transition` writes no retro's or children's hold
-(LEGION 2026-12-17 22:45Z, `engineEnter`), so the state that held `a` for its children on the earlier model of the
-handler now moves. -/
-theorem review_holds_none :
-    (∀ t ∈ reviewBeneath.tasks, Unheld t) ∧ ¬ NoHolds reviewBeneath ∧
-    EngineWrite reviewBeneath (Workflow.reviewHandler reviewBeneath 300 approval).1
-      (handedOff reviewBeneath (Workflow.reviewHandler reviewBeneath 300 approval).1) [] ∧
-    ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).«at» = 2 ∧
-    ((Workflow.reviewHandler reviewBeneath 300 approval).1.tasks.getD 0 default).state = TaskRunning := by
-  refine ⟨?_, by decide +kernel, EngineWrite.reviewHandler _ _ _ (by decide +kernel), by decide +kernel,
-    by decide +kernel⟩
-  intro t ht
-  simp only [reviewBeneath, List.mem_singleton] at ht
-  subst ht
-  exact running_unheld rfl
+  | reviewWrite s' =>
+    -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: witness owed (G1Plants)
+    sorry
+  | unlisted s' =>
+    -- GAP: EngineWrite.unlisted: engine writes no constructor models (engine-writes-1f57.md G1-G31, W1-W5). Closed by: the complete EngineWrite (ProgressProof's infra-6532/progress-b) ported to #10082
+    sorry
 
 /-- (4)'s control: `planning implementStep` without its running step's record, which keeps the invariant. -/
 def unheldStart : State := { planning implementStep with runningAgents := [] }
@@ -586,50 +537,49 @@ def staleFree : State := { waitingAgent with agentWaiters := [heldStart, { stale
 /-- The re-admission of `s` into generation 4 (`Generation + 1`). -/
 def readmitted (s : State) : State := { s with generation := 4, runs := [] }
 
-/-- The hand-off of task `a`'s start, which the re-admission leaves owed. -/
+/-- The hand-off of task `a`'s start to the core (`adoptWaits`, `corerun/workflowcore/events.go:120-160`, hands the
+core every wait the record holds). -/
 def handOff : Event := NewAwaitAgent 250 implStart
 
 /-- The fact of (6): the re-admission into generation 4, then the hand-off; the close at 300. -/
 def readmitFact (s : State) : List Act := [.write (readmitted s), .event handOff]
 
-/-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission makes the second held start current;
-the hand-off changes nothing (a valid held start of the task stands); the close withdraws the first (`moot`,
-`run_end`) and releases the second (`close`, `started`), owing task `a`'s start. Task `a` has M1. -/
+/-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission (which owes nothing on #10082) makes
+the second held start current; the hand-off changes nothing (a valid held start of the task stands); the close
+withdraws the first (`moot`, `run_end`) and releases the second (`close`, `started`), owing task `a`'s start. Task `a`
+has M1. -/
 theorem stale_free_control :
     Inv staleFree ∧ FactActs step 300 [] staleFree [] (readmitFact staleFree) ∧
     ∀ reaches, Progressing reaches (factOf step staleFree (readmitFact staleFree) 300 []) := by
   refine ⟨by inv_dec, ?_, fun reaches => ?_⟩
   · simp only [readmitFact, FactActs, ActsOK, CloseOK, true_and]
-    exact ⟨handOffs (readmitted staleFree), [], EngineWrite.readmit _ _ (by decide +kernel), by contract_dec,
+    exact ⟨[], [], EngineWrite.readmit _ _ (by decide +kernel), by contract_dec,
       by decide +kernel, by decide +kernel, by decide +kernel⟩
   · exact progressing_one (by decide +kernel) (NextMove.owed (by decide +kernel) (by decide +kernel))
 
 /-- (6), excluded by `NoHolds` alone (its part `∀ w ∈ s.agentWaiters, w.childrenHeld = false`): from `staleChildren`,
 which meets `Contract`, `Ledger []` and `Occupants` and fails `NoHolds` in that part only (`staleFree`, the same state
 with the second held start not held by children, meets `Inv`), the fact meets every contract of `FactActs` but the
-write's `NoHolds`. The re-admission into generation 4 is an `EngineWrite` after which `Contract` and `Occupants` hold
-and the held start held by children is the only current start of task `a`, whose start it leaves to be handed. The
+write's `NoHolds`. The re-admission into generation 4 is an `EngineWrite` (owing nothing, as on #10082) after which
+`Contract` and `Occupants` hold and the held start held by children is the only current start of task `a`. The
 hand-off meets `EventOK` (its start matches the step, and the id allocator has room) and mints nothing; its loop meets
-the held start held by children, valid in generation 4 (the loop reads no `childrenHeld`), so it changes nothing and
-LEGION's rule (the free branch ends the wait) is not reached. The close meets `CloseOK`: it withdraws the first held
-start (`moot`, `run_end`) and does not release the second (`agentWaitReady` is false for a held start held by
-children). Task `a` waits for its agent with no held start M2 can read: no next move. Until 2026-12-18 the hand-off
-failed the exclusion `HandOffNotStale` too; with that exclusion gone, `NoHolds` is what excludes this fact. -/
+the held start held by children, valid in generation 4 (the loop reads no `childrenHeld`), so it changes nothing. The
+close meets `CloseOK`: it withdraws the first held start (`moot`, `run_end`) and does not release the second
+(`agentWaitReady` is false for a held start held by children). Task `a` waits for its agent with no held start M2 can
+read: no next move. `NoHolds` is what excludes this fact. -/
 theorem stale_children_excluded :
     Contract staleChildren ∧ Ledger [] staleChildren ∧ Occupants staleChildren ∧ ¬ NoHolds staleChildren ∧
     staleChildren = { staleFree with agentWaiters := [heldStart, staleHeld] } ∧
-    EngineWrite staleChildren (readmitted staleChildren) (handOffs (readmitted staleChildren)) [] ∧
-    handOffs (readmitted staleChildren) = [("a", 1)] ∧
+    EngineWrite staleChildren (readmitted staleChildren) [] [] ∧
     Contract (readmitted staleChildren) ∧ Occupants (readmitted staleChildren) ∧
     ¬ NoHolds (readmitted staleChildren) ∧
     EventOK (readmitted staleChildren) handOff ∧ IdsPositive (step (readmitted staleChildren) handOff).2 ∧
     step (readmitted staleChildren) handOff = (readmitted staleChildren, []) ∧
-    pendAfter (handOffs (readmitted staleChildren)) handOff = [] ∧
     CloseOK step 300 [] (step (readmitted staleChildren) handOff).1 ∧
     ∀ reaches, ¬ Progressing reaches (factOf step staleChildren (readmitFact staleChildren) 300 []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, rfl,
-    EngineWrite.readmit _ _ (by decide +kernel), by decide +kernel, by contract_dec, by decide +kernel,
-    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_,
+    EngineWrite.readmit _ _ (by decide +kernel), by contract_dec, by decide +kernel,
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_,
     fun reaches => ?_⟩
   · simp only [CloseOK, ActsOK]
     decide +kernel
@@ -654,10 +604,8 @@ theorem stale_children_excluded :
 #guard_msgs in #print axioms awaiting_cx
 /-- info: 'Workflow.Progress.Holds.ledger_unheld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms ledger_unheld
-/-- info: 'Workflow.Progress.Holds.write_keeps_unheld' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.Holds.write_keeps_unheld' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms write_keeps_unheld
-/-- info: 'Workflow.Progress.Holds.review_holds_none' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms review_holds_none
 /-- info: 'Workflow.Progress.Holds.held_control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms held_control
 /-- info: 'Workflow.Progress.Holds.held_cx' depends on axioms: [propext, Classical.choice, Quot.sound] -/
