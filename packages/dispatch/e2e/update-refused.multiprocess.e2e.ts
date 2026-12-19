@@ -1290,9 +1290,10 @@ async function replay(outcome: Outcome, testInfo: TestInfo): Promise<void> {
   if (outcome.error !== undefined) throw outcome.error.thrown;
 }
 
-// SLOW(>=2s): the hook runs the three rows' pages at once, each refused, admitted again and
-// reloaded, and watched for 30 s in windows the rows share; the refused row's page goes on alone
-// through a second refusal and a Discard, three windows more, one after another.
+// The three rows' pages run at once in the hook, each refused, admitted again and reloaded, and
+// watched for 30 s in windows the rows share; the refused row's page goes on alone through a
+// second refusal and a Discard, three windows more, one after another. The hook holds that time,
+// and each row then reads its own outcome in milliseconds.
 test.describe(() => {
   // The rows run in order in the worker that ran the hook, each on what the hook kept for it, and a
   // row that fails fails alone: Playwright runs the rows after it in a new worker, which runs the
