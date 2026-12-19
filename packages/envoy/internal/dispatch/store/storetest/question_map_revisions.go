@@ -24,16 +24,18 @@ const (
 	questionMapRevisionsFirstTextKey = "this tree's runner with e46dcf5c's text through " + questionMapRevisionsVersion + " (storetest.OpenAtQuestionMapRevisionsFirstText)"
 )
 
-// questionMapRevisionRowSecurityFiles are the later migrations that give the four tables
-// questionMapRevisionsVersion makes row security. A database where that
-// version is pending holds none of them, and none can run before the version makes its table, so
-// the pending history leaves them out too and a later Migrate applies them after it, in version
-// order, as the next release's boot does.
-var questionMapRevisionRowSecurityFiles = []string{
+// questionMapRevisionLaterFiles are the later migrations that give the four tables
+// questionMapRevisionsVersion makes row security or a key. A database where that version is
+// pending holds none of them, and none can run before the version makes its table, so the pending
+// history leaves them out too and a later Migrate applies them after it, in version order, as the
+// next release's boot does.
+var questionMapRevisionLaterFiles = []string{
 	"20261216193759_row_security_question_document_revisions.up.sql",
 	"20261216193800_row_security_question_owner_revisions.up.sql",
 	"20261216193801_row_security_question_project_revisions.up.sql",
 	"20261216193802_row_security_question_version_revisions.up.sql",
+	"20261218184353_rls_key_question_document_revisions.up.sql",
+	"20261218184354_rls_key_question_version_revisions.up.sql",
 }
 
 // questionMapRevisionsFirstText is the exact forward migration main shipped at e46dcf5c. The
@@ -45,7 +47,7 @@ var questionMapRevisionsFirstText []byte
 
 // OpenAtQuestionMapRevisionsPending returns a store carrying every embedded migration except
 // 20261203165018, the nine migrations above it that create its triggers, 20261203165019 to
-// 20261203165027, and the row security of its four tables (questionMapRevisionRowSecurityFiles),
+// 20261203165027, and the later migrations of its four tables (questionMapRevisionLaterFiles),
 // as a database where those versions are pending holds them. Each call clones a
 // template made once (OpenFrom), with autovacuum off for embeddings and search_items as in Open
 // (migrateWith). A later Migrate applies the pending versions as the next release's boot does. It
@@ -80,9 +82,10 @@ func OpenAtQuestionMapRevisionsFirstText(t testing.TB) *store.Store {
 
 // questionMapRevisionsSet is the embedded set without the question revision version, its nine
 // trigger migrations (questionMapRevisionsVersion to questionMapRevisionTriggersLast) and its
-// tables' row security (questionMapRevisionRowSecurityFiles), or, for firstText, the set through
+// tables' later migrations (questionMapRevisionLaterFiles), or, for firstText, the set through
 // that version with its first text. It refuses an embedded set with no file of either end of the
-// versions to leave out, no file of the row security to leave out, or no forward file to replace.
+// versions to leave out, no file of the later migrations to leave out, or no forward file to
+// replace.
 func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
@@ -99,7 +102,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 			leftOut[version] = true
 			continue
 		}
-		if !firstText && slices.Contains(questionMapRevisionRowSecurityFiles, name) {
+		if !firstText && slices.Contains(questionMapRevisionLaterFiles, name) {
 			leftOut[name] = true
 			continue
 		}
@@ -125,7 +128,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 		return nil, fmt.Errorf("the embedded migrations hold no file of %s or of %s to leave out", questionMapRevisionsVersion, questionMapRevisionTriggersLast)
 	}
 	if !firstText {
-		for _, name := range questionMapRevisionRowSecurityFiles {
+		for _, name := range questionMapRevisionLaterFiles {
 			if !leftOut[name] {
 				return nil, fmt.Errorf("the embedded migrations hold no %s to leave out", name)
 			}

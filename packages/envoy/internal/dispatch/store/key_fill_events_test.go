@@ -20,12 +20,15 @@ var eventKeySeeds = []keySeed{
 		update: outboxRecordOf(`payload->>'seed' = 'issue'`),
 		// The expiry of a kept copy, as the outbox's recordExpiry writes one: the child whose key is
 		// its event's subject.
-		children: []string{
-			`delete from outbox_role_copy_expiries where dedupe_key = 'child'`,
-			`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
+		children: []keyChild{{
+			statements: []string{
+				`delete from outbox_role_copy_expiries where dedupe_key = 'child'`,
+				`insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, settled_at, outcome)
 				select id, 'planner', 1, 9, 'child', now(), now(), null, null from events where payload->>'seed' = 'issue'`,
-		},
-		childTable: "outbox_role_copy_expiries", childWhere: `dedupe_key = 'child'`, childWant: []string{"PUB"},
+			},
+			table: "outbox_role_copy_expiries", where: `dedupe_key = 'child'`,
+			keys: []string{"project_key", "owner", "parties"}, want: []string{"PUB", keyNull, keyNull},
+		}},
 	},
 	{
 		table: "events", keys: eventSubject, want: []string{"PRIV", keyNull, keyNull},
@@ -35,18 +38,27 @@ var eventKeySeeds = []keySeed{
 		update: outboxRecordOf(`payload->>'seed' = 'project'`),
 		// The server's record of the access change, as access.recordProjectChanges writes it in the
 		// event's own transaction; its primary key is the event's, so it takes the seed's place.
-		children: []string{
-			`delete from project_access_changes where event_id = (select id from events where payload->>'seed' = 'project')`,
-			`insert into project_access_changes (event_id, principal, owner, visibility)
+		children: []keyChild{{
+			statements: []string{
+				`delete from project_access_changes where event_id = (select id from events where payload->>'seed' = 'project')`,
+				`insert into project_access_changes (event_id, principal, owner, visibility)
 				select e.id, 'child', coalesce(p.owner, ''), p.visibility from events e join projects p on p.key = e.project_key
 				where e.payload->>'seed' = 'project'`,
-		},
-		childTable: "project_access_changes", childWhere: `principal = 'child'`, childWant: []string{"PRIV"},
+			},
+			table: "project_access_changes", where: `principal = 'child'`,
+			keys: []string{"project_key"}, want: []string{"PRIV"},
+		}},
 	},
 	eventSeed("project document", `insert into events (artifact_id, seq, type, actor, payload, notify)
 		select id, 1, 'artifact.version', '{"kind":"user","id":"alice"}', '{"seed":"project document"}', false
 		from artifacts where ref_key = 'PRIV/notes'`,
 		"PRIV", keyNull, keyNull),
+	// An event of PUB-1's document (keyDocuments): an issue's move cascades to the document, and the
+	// document's move takes its events (artifacts_rekey_events).
+	eventSeed("issue document", `insert into events (artifact_id, seq, type, actor, payload, notify)
+		select id, 1, 'artifact.version', '{"kind":"user","id":"alice"}', '{"seed":"issue document"}', false
+		from artifacts where ref_key = 'PUB-1/seed-key-issue'`,
+		"PUB", keyNull, keyNull),
 	eventSeed("conversation file", `insert into events (artifact_id, seq, type, actor, payload, notify)
 		select id, 1, 'artifact.version', '{"kind":"session","id":"ses_free"}', '{"seed":"conversation file"}', false
 		from artifacts where session_id = 'ses_free'`,

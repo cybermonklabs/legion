@@ -32,12 +32,19 @@ type keySeed struct {
 	// insert writes the row; where selects it; update changes a column that is no key of it, as the
 	// table's writers on main change one.
 	insert, where, update string
-	// children writes, for the row unkeyed, a child of it, as that child's writers on main write
-	// one; childWhere selects the child and childWant is its true keys.
-	children   []string
-	childTable string
-	childWhere string
-	childWant  []string
+	// children each write, for the row unkeyed, a child of it, as that child's writers on main write
+	// one.
+	children []keyChild
+	// unmoved says the row's key is no issue's, so an issue's move leaves it.
+	unmoved bool
+}
+
+// keyChild is one child a keySeed's children write: statements write it, where selects it in
+// table, and want is the true value of each of its keys.
+type keyChild struct {
+	statements   []string
+	table, where string
+	keys, want   []string
 }
 
 // keyNull is how a keySeed writes a key it wants null.
@@ -60,12 +67,15 @@ var issueKeySeeds = []keySeed{
 			from artifacts a where a.ref_key = 'PRIV-1/verification'`,
 		where:  `check_block_id = 'seed'`,
 		update: `update check_results set event_seq = 7 where check_block_id = 'seed'`,
-		children: []string{
-			`delete from check_result_retractions where result_id = (select id from check_results where check_block_id = 'seed')`,
-			`insert into check_result_retractions (result_id, reason, actor)
+		children: []keyChild{{
+			statements: []string{
+				`delete from check_result_retractions where result_id = (select id from check_results where check_block_id = 'seed')`,
+				`insert into check_result_retractions (result_id, reason, actor)
 				select id, 'child', '{"kind":"user","id":"alice"}' from check_results where check_block_id = 'seed'`,
-		},
-		childTable: "check_result_retractions", childWhere: `reason = 'child'`, childWant: []string{"PUB", "PRIV"},
+			},
+			table: "check_result_retractions", where: `reason = 'child'`,
+			keys: []string{"project_key", "target_project_key"}, want: []string{"PUB", "PRIV"},
+		}},
 	},
 	{
 		table: "check_result_retractions", keys: []string{"project_key", "target_project_key"}, want: []string{"PUB", "PRIV"},
@@ -121,11 +131,14 @@ var issueKeySeeds = []keySeed{
 		// A member, as writeIssueComponents (api/issue_components.go) writes one, with its issue's
 		// own project: the child a foreign key from issue_component_members to issue_components'
 		// new key column would refuse under an unkeyed parent, which flip slice 2 alone may add.
-		children: []string{
-			`delete from issue_component_members where issue_key = 'PUB-1'`,
-			`insert into issue_component_members (issue_key, project_key, component_id) values ('PUB-1', 'PUB', 'web')`,
-		},
-		childTable: "issue_component_members", childWhere: `issue_key = 'PUB-1' and component_id = 'web'`, childWant: []string{"PUB"},
+		children: []keyChild{{
+			statements: []string{
+				`delete from issue_component_members where issue_key = 'PUB-1'`,
+				`insert into issue_component_members (issue_key, project_key, component_id) values ('PUB-1', 'PUB', 'web')`,
+			},
+			table: "issue_component_members", where: `issue_key = 'PUB-1' and component_id = 'web'`,
+			keys: []string{"project_key"}, want: []string{"PUB"},
+		}},
 	},
 	{
 		table: "issue_external_links", keys: []string{"project_key"}, want: []string{"PUB"},
@@ -208,15 +221,18 @@ var issueKeySeeds = []keySeed{
 	},
 	{
 		table: "word_questions", keys: []string{"owner", "parties"}, want: []string{"person:alice", "{person:alice}"},
-		insert: `insert into word_questions (source, text_key, person, written_at, day) values ('define', 'seed-person', 'alice', now(), current_date)`,
-		where:  `text_key = 'seed-person'`,
-		update: `update word_questions set state = 'failed', attempts = attempts + 1, last_error = 'seed' where text_key = 'seed-person'`,
+		insert:  `insert into word_questions (source, text_key, person, written_at, day) values ('define', 'seed-person', 'alice', now(), current_date)`,
+		where:   `text_key = 'seed-person'`,
+		update:  `update word_questions set state = 'failed', attempts = attempts + 1, last_error = 'seed' where text_key = 'seed-person'`,
+		unmoved: true,
 	},
 }
 
-// keySeeds are the rows the key tests write, one for each table of keyFills but those of
-// keyTablesWithoutRowKey, in an order in which each row's parent is written first.
-var keySeeds = slices.Concat(issueKeySeeds, eventKeySeeds)
+// keySeeds are the rows the key tests write, at least one for each table of keyFills but those of
+// keyTablesWithoutRowKey, in an order in which each row's parent is written first: the issue-owned
+// rows, then the documents and their rows (documentKeySeeds), then the events and the rows keyed
+// from them (eventKeySeeds).
+var keySeeds = slices.Concat(issueKeySeeds, documentKeySeeds(), eventKeySeeds)
 
 // keyTestLog is a logger that writes nowhere, for the fills these tests run.
 var keyTestLog = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -234,9 +250,10 @@ func keyExec(t *testing.T, ctx context.Context, q interface {
 }
 
 // seedKeyWorld writes the world every key test reads: the projects, the issues and the documents
-// the seeds name, a project controller's published session, a session placed in PRIV (ses_placed)
-// and one of no project tied to bob (ses_free) with a file of its conversation, alice's direct
-// message to ses_free, and each seed's row, through its table's triggers.
+// the seeds name, a project controller's published session, the sessions keyDocuments name, a
+// session placed in PRIV (ses_placed) and one of no project tied to bob (ses_free) with a file of
+// its conversation, alice's direct message to ses_free, and each seed's row, through its table's
+// triggers.
 func seedKeyWorld(t *testing.T, ctx context.Context, database *Store) {
 	t.Helper()
 	keyExec(t, ctx, database.Pool, "seed the projects and issues",
@@ -256,6 +273,7 @@ func seedKeyWorld(t *testing.T, ctx context.Context, database *Store) {
 			values ('ses_free', 'shot', 'shot.png', 'image', '{"kind":"session","id":"ses_free"}')`,
 		`insert into messages (issue_key, author, body, target)
 			values (null, '{"kind":"user","id":"alice"}', 'Seed direct message', 'session:ses_free')`)
+	keyExec(t, ctx, database.Pool, "seed the documents' sessions", keyDocumentWorld...)
 	for _, seed := range keySeeds {
 		keyExec(t, ctx, database.Pool, "seed "+seed.table, seed.insert)
 	}
@@ -452,17 +470,21 @@ func TestTheKeyFillFillsEveryStoredRow(t *testing.T) {
 // TestAnUnfilledRowTakesTheOldWritersUpdates: for each table of keyFills, a row written as the
 // release before writes it (keySeeds, triggers fired) whose keys are then written null as the
 // owner, as a row stored before the key migration holds them, takes an update of a column that is
-// no key, as the table's writers on main run it; and a child of that unkeyed row, written as its
-// writers on main write one, is admitted and holds its true keys. The children are a check result's
-// retraction and an event's copy expiry and access change, whose keys their key triggers compute
-// from the parent's own columns, and an issue's component attachment's member, whose project its
-// writer sets. An event's update is the outbox's record of it
-// (outboxRecordOf). It fails on any error.
+// no key, as the table's writers on main run it; and each child of that unkeyed row, written as its
+// writers on main write one, is admitted and holds its true keys. Such children are a check
+// result's retraction and an event's copy expiry and access change, whose keys their key triggers
+// compute from the parent's own columns, an issue's component attachment's member, whose project
+// its writer sets, and a row of each table a document owns under each kind of document
+// (keyDocuments), whose keys their key triggers compute from the document's own columns. An
+// event's update is the outbox's record of it (outboxRecordOf). It fails on any error.
 //
 // Controls, each on its own fixture: a check added in a key migration fails it naming the table; a
 // key trigger that reads the parent's new key columns fails the retraction's, or the expiry's, key
-// comparison; and a foreign key from issue_component_members to issue_components' new key column,
-// which only a flip slice may add, refuses the member's insert under its unkeyed attachment.
+// comparison, and dispatch_keys_from_artifact reading the document's subject_project, owner and
+// parties fails each document row's; a foreign key from issue_component_members to
+// issue_components' new key column, which only a flip slice may add, refuses the member's insert
+// under its unkeyed attachment, and one from artifact_versions to artifacts (id, subject_project)
+// refuses the version's insert under its unkeyed document.
 func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -484,27 +506,28 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 			t.Errorf("%s: the old writers' update of an unkeyed row was refused: %v\n%s", seed.table, err, seed.update)
 			continue
 		}
-		if len(seed.children) == 0 {
-			continue
-		}
-		failed := false
-		for _, statement := range seed.children {
-			if _, err := database.Pool.Exec(ctx, statement); err != nil {
-				t.Errorf("%s: writing a %s child of an unkeyed row was refused: %v\n%s", seed.table, seed.childTable, err, statement)
-				failed = true
-				break
+		for _, child := range seed.children {
+			if err := execAll(ctx, database, child.statements); err != nil {
+				t.Errorf("%s: writing a %s child of an unkeyed row was refused: %v", seed.table, child.table, err)
+				continue
+			}
+			if got := readKeys(t, ctx, database.Pool, child.table, child.where, child.keys); !slices.Equal(got, child.want) {
+				t.Errorf("%s: a %s child of an unkeyed row holds the keys %v, want its parent's true keys %v: a key trigger computes a key from the parent's own columns, never from its new key columns",
+					seed.table, child.table, got, child.want)
 			}
 		}
-		if failed {
-			continue
-		}
-		keys := make([]string, len(seed.childWant))
-		copy(keys, []string{"project_key", "target_project_key"}[:len(seed.childWant)])
-		if got := readKeys(t, ctx, database.Pool, seed.childTable, seed.childWhere, keys); !slices.Equal(got, seed.childWant) {
-			t.Errorf("%s: a %s child of an unkeyed row holds the keys %v, want its parent's true keys %v: a key trigger computes a key from the parent's own columns, never from its new key columns",
-				seed.table, seed.childTable, got, seed.childWant)
+	}
+}
+
+// execAll runs each of statements on database in turn, answering the first error with the
+// statement that met it.
+func execAll(ctx context.Context, database *Store, statements []string) error {
+	for _, statement := range statements {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			return fmt.Errorf("%w\n%s", err, statement)
 		}
 	}
+	return nil
 }
 
 // TestASuggestionStoresItsTarget: a suggestion stores its target's project, whatever the source's:
@@ -545,19 +568,19 @@ func TestASuggestionStoresItsTarget(t *testing.T) {
 	}
 }
 
-// keyUnmoved are the tables of keySeeds whose key no issue gives, so an issue's move leaves it.
-var keyUnmoved = map[string]bool{"word_questions": true}
-
 // TestAnIssueMoveTakesEveryRowItOwns: an issue moved to another project, by an update of
 // issues.project_key, takes every row it owns to the new project, in the move's own statement:
-// each seeded row of keySeeds keyed PUB, each one PUB-1's, holds MOVE where it held PUB (word_questions,
-// which keys by its own project, is keyUnmoved), whether its key a foreign key's `on update cascade`
-// holds or its trigger alone (issues_rekey_children, issues_rekey_events); a key of PRIV, which
-// did not move, stays PRIV, and an owner stays; and the census of every table of keyFills counts
-// no row.
+// each seeded row of keySeeds not marked unmoved (all but word_questions', PUB's project
+// document's and the conversation files'), whose parents are PUB-1, holds MOVE wherever it held
+// PUB, whether its key a foreign key's `on update cascade` holds or its trigger alone
+// (issues_rekey_children, issues_rekey_events), and a row of PUB-1's document, an event of it
+// among them, by its document's move (artifacts_rekey_children, artifacts_rekey_events); a key of
+// PRIV-1, which did not move, and of PUB's project document stays as it was, and an owner stays;
+// and the census of every table of keyFills counts no row.
 //
-// Control: issues_rekey_children dropped fails it naming the tables whose key only their trigger
-// holds (issue_sessions among them), and the census counts their rows.
+// Controls: issues_rekey_children dropped fails it naming the tables whose key only their trigger
+// holds (issue_sessions among them), and the census counts their rows; artifacts_rekey_children
+// dropped fails it naming each table PUB-1's document owns.
 func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -570,7 +593,7 @@ func TestAnIssueMoveTakesEveryRowItOwns(t *testing.T) {
 	moved := 0
 	for _, seed := range keySeeds {
 		want := slices.Clone(seed.want)
-		if !keyUnmoved[seed.table] {
+		if !seed.unmoved {
 			for index, value := range want {
 				if value == "PUB" {
 					want[index] = "MOVE"
@@ -747,23 +770,32 @@ func TestTheIssueSessionsFillAndAnIssueMoveDoNotDeadlock(t *testing.T) {
 // re-key (issues_rekey_children) sees the row and re-keys it. It reads embedding_issue_sources,
 // whose first insert is the coverage pass's (embedqueue's recordIssueSources), and
 // search_text_versions_spec, whose first insert is the keyword fill's (textversions) and which a
-// request's past-time search reads (store/text_versions.go).
+// request's past-time search reads (store/text_versions.go); and document_search, a row of RACE-1's
+// document, whose key trigger reads the document `for key share` and which the move's cascade to
+// the document updates, so the move waits at the document, and artifacts_rekey_children re-keys
+// the row once it commits.
 //
-// Control: dispatch_keys_from_issue without `for key share` lets the move run past the open
-// insert, which then commits keyed by the old project.
+// Controls: dispatch_keys_from_issue without `for key share` lets the move run past the open
+// insert, which then commits keyed by the old project; dispatch_keys_from_artifact without it does
+// the same for document_search's row.
 func TestAFirstInsertRacingAnIssueMoveTakesTheNewProject(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ table, insert, where string }{
 		{"embedding_issue_sources", `insert into embedding_issue_sources (key, source) values ('RACE-1', 'seed')`, `key = 'RACE-1'`},
 		{"search_text_versions_spec", `insert into search_text_versions_spec (id, event_seq, spec_vector, fill_token) values ('RACE-1', 1, 'row', gen_random_uuid())`, `id = 'RACE-1'`},
+		{"document_search", `insert into document_search (artifact_id, number, created_at, search)
+			select id, 1, now(), to_tsvector('simple', 'race') from artifacts where ref_key = 'RACE-1/race'`,
+			`artifact_id = (select id from artifacts where ref_key = 'RACE-1/race')`},
 	} {
 		t.Run(row.table, func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openMigratedTestStore(t, latestVersion)
-			keyExec(t, ctx, database.Pool, "seed the projects and the issue",
+			keyExec(t, ctx, database.Pool, "seed the projects, the issue and its document",
 				`insert into projects (key, name, default_assignee) values ('RACE', 'Raced', 'alice'), ('MOVE', 'Moved', 'alice')`,
-				`insert into issues (key, project_key, number, title, created_by, rank) values ('RACE-1', 'RACE', 1, 'Raced', '{"kind":"user","id":"alice"}', 'U0001')`)
+				`insert into issues (key, project_key, number, title, created_by, rank) values ('RACE-1', 'RACE', 1, 'Raced', '{"kind":"user","id":"alice"}', 'U0001')`,
+				`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+				values ('RACE-1', 'RACE', 'race', 'race', 'doc', '{"kind":"user","id":"alice"}')`)
 
 			writer, err := database.Pool.Begin(ctx)
 			if err != nil {

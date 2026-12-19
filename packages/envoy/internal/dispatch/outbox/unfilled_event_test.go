@@ -12,9 +12,9 @@ import (
 )
 
 // beforeEventKeys is the version of the migration just before events' key columns and their trigger
-// (20261218184401_rls_key_events): a database migrated through it stores events as the release
+// (20261218184406_rls_key_events): a database migrated through it stores events as the release
 // before those columns stores them.
-const beforeEventKeys = 20261218184400
+const beforeEventKeys = 20261218184405
 
 // TestTheOutboxRecordsAnUnfilledEvent: an event the release before the key columns appended, on a
 // database migrated through beforeEventKeys, holds no key once the rest of the migrations run, as an
