@@ -612,9 +612,10 @@ export function startPendingSync({
   // changes nothing the stored rows need.
   let syncedReadOnly: boolean | undefined;
   let lastState: PendingState | undefined;
-  // How many recorded edits no store that lasts holds, at the last report (`saved`): a write the
-  // store refused, or an acknowledgement that cleared such an edit, changes it and no count.
-  let lastUnsaved = 0;
+  // Which recorded edits no store that lasts holds, at the last report (`saved`), named by their
+  // ordinals: a write the store refused, an acknowledgement that cleared such an edit, and one of
+  // them leaving this list as another joins it, each change this and no count.
+  let lastUnsaved = "";
   let nextOrdinal = 0;
   let reporting: Promise<void> | undefined;
   let reportAgain = false;
@@ -696,7 +697,13 @@ export function startPendingSync({
           stored: durable,
           ...(!durable || tally.oldestAt === undefined ? {} : { oldestAt: tally.oldestAt }),
         };
-        const unsaved = recorded.filter((entry) => entry.durable === false).length;
+        // Which edits no store holds, not how many: one leaving this list as another joins it
+        // changes no count, and the page reads the list again at each report
+        // (`./editing-session.ts`).
+        const unsaved = recorded
+          .filter((entry) => entry.durable === false)
+          .map((entry) => entry.ordinal)
+          .join(",");
         if (
           lastState === undefined ||
           lastState.count !== state.count ||

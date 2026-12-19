@@ -1348,6 +1348,135 @@ test("saved no longer names a refused edit once the server acknowledges it", asy
   }
 });
 
+// The store writes a row above a key another tab took under this client, and answers the number
+// the row holds (`PendingEdits.record`). An Update frame's acknowledgement clears that edit's row
+// by the number the write answered: the number the edit first asked for is the other tab's row,
+// which this page never sent and must keep.
+test("an acknowledgement clears the row the store moved, and keeps the row whose key it was moved off", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  // The other tab's row, written straight to the store under this client, as a move of the input
+  // a going page kept writes one (`./unload-fallback.ts`).
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 1,
+    clientId: doc.clientID,
+    seq: 1,
+    update: Uint8Array.of(0, 0),
+  });
+  sync.socketOpened();
+  const typed = type("typed");
+  await sync.saved();
+  expect(await rowsOf(artifact)).toEqual(
+    [1, 2].map((seq) => newFormKey(artifact, doc.clientID, seq))
+  );
+
+  sync.frameWritten(updateFrame(typed));
+  await sync.frameReceived(syncStatusFrame(true));
+
+  expect(await rowsOf(artifact)).toEqual([newFormKey(artifact, doc.clientID, 1)]);
+});
+
+// The server refuses the update that carried the moved row's edit. The row the store moved is the
+// one that parks, under the number it holds: the key the edit first asked for is the other tab's
+// row, which this page never sent.
+test("a refusal parks the row the store moved, and leaves the row whose key it was moved off", async () => {
+  const { artifact, doc, sync, type } = await scripted();
+  await putNewFormRow({
+    artifactId: artifact,
+    at: 1,
+    clientId: doc.clientID,
+    seq: 1,
+    update: Uint8Array.of(0, 0),
+  });
+  sync.socketOpened();
+  const typed = type("typed");
+  await sync.saved();
+
+  sync.frameWritten(updateFrame(typed));
+  sync.refusalSeen(new Map([[doc.clientID, 0]]));
+  await sync.frameReceived(syncStatusFrame(false));
+  await sync.refused();
+
+  // The refusal also writes its recovery row, which holds the refused content.
+  const stored = await storedRowsOf(artifact);
+  expect(
+    stored.filter((row) => row.parked === true).map((row) => row.seq),
+    "the moved row is the one that parks"
+  ).toEqual([2]);
+  expect(
+    stored.find((row) => row.seq === 1),
+    "the row whose key the write was moved off is left as it was"
+  ).toEqual(expect.not.objectContaining({ parked: true }));
+});
+
+// What a page shows as not saved is the edits no store holds, which it reads again at each report
+// (Dispatch's `UnsavedInput`, through `editing-session.ts`). One refused edit leaving that list as
+// another joins it changes no count: the rows stored stay 0 and the edits no store holds stay 1.
+// The report is owed all the same, or the page keeps showing the text of an edit the server has
+// since taken in place of the one it is still holding.
+test("a report is given where one refused edit leaves the unsaved list as another joins it", async () => {
+  const held = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  let holdNextCount = false;
+  let refusals = 0;
+  const quota = new Error("QuotaExceededError");
+  const wrapStore = (edits: PendingEdits): PendingEdits => ({
+    ...edits,
+    record() {
+      // The store takes nothing, as a browser over its quota takes nothing: no row is written, so
+      // no count of the document's rows changes as the edits no store holds change. The row counts
+      // each refusal before the sync reads it: the sync's own handler runs on the turn after.
+      refusals += 1;
+      return { seq: 0, written: Promise.reject(quota) };
+    },
+    async tally() {
+      const taken = await edits.tally();
+      if (!holdNextCount) {
+        return taken;
+      }
+      // The report the acknowledgement asks for, held open while the second edit is refused: both
+      // changes are then in one report, which is where a count tells them apart from no change.
+      holdNextCount = false;
+      reached.resolve();
+      await held.promise;
+      return taken;
+    },
+  });
+  const logged = quietConsoleError();
+  try {
+    const { states, sync, type } = await scripted(artifactId(), undefined, wrapStore);
+    sync.socketOpened();
+    const first = type("first");
+    await eventually("the first edit is shown as not saved", async () =>
+      expect((await sync.saved()).unsaved).toHaveLength(1)
+    );
+    const reportsBefore = states.length;
+
+    holdNextCount = true;
+    sync.frameWritten(updateFrame(first));
+    const acknowledged = sync.frameReceived(syncStatusFrame(true));
+    await reached.promise;
+    const refusalsBefore = refusals;
+    type(" second");
+    // No `saved` here: it waits for the report this row is holding open.
+    await eventually("the second edit's write is refused", () =>
+      expect(refusals).toBeGreaterThan(refusalsBefore)
+    );
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    held.resolve();
+    await acknowledged;
+
+    await eventually("the report that names the edits no store holds now", () =>
+      expect(states.length).toBeGreaterThan(reportsBefore)
+    );
+    expect((await sync.saved()).unsaved).toEqual([
+      { from: expect.any(Number), text: " second", to: expect.any(Number) },
+    ]);
+  } finally {
+    logged.mockRestore();
+  }
+});
+
 // A browser that keeps no store - a private window, a storage policy - holds each edit in this
 // page's memory alone until the server acknowledges it, which a reload loses, so `saved` names
 // each edit no acknowledgement has cleared, whichever frame carried it.
