@@ -2925,12 +2925,14 @@ func (f *githubFake) URL() string { return f.server.URL }
 // try to take its durable ends at the test's own give-up (takeTriesEndAtTheGiveUp), since this row
 // reads how the intakes bind and stand by, not that try's own bounds.
 //
-// Every failure prints both processes' whole output (pair.buffers), so the state that failed is
-// in the job that failed.
+// Every failure prints both processes' whole output: a failure of the row's own through
+// pair.buffers, and a wait that gives up, which prints only its last reading, through the row's
+// dump at its end (logOutputsOnFailure). So the state that failed is in the job that failed.
 func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
+	pair.logOutputsOnFailure(t)
 	seedDeliverySettings(t, pair.database)
 	fake := startGitHubFake(t)
 	fake.Release()
@@ -2978,11 +2980,12 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	//
 	// The holder dies the way a task replaced mid-deploy or killed for memory does, with no
 	// chance to unsubscribe or release its hold, and the process that was standing by takes the
-	// durable over once the dead holder's hold lapses: the hold's intakeHoldTTL (15 s) for it to
-	// lapse, the one durableBindInterval poll that finds it lapsed, and the take-over's own delete
-	// and create. The wait for that bind has no span of its own (awaitLog): on a loaded machine a
-	// try for the hold lasts until the test's give-up (takeTriesEndAtTheGiveUp), so the take-over
-	// can run past any span the row would choose, and the row reads that it happens, not how fast.
+	// durable over once the dead holder's hold lapses: at the lapse of the hold's intakeHoldTTL
+	// (15 s), on the timer a poll that found the hold live armed to it (delivery.heldDurable.run),
+	// then the take-over's own delete and create. The wait for that bind has no span of its own
+	// (awaitLog): on a loaded machine a try for the hold lasts until the test's give-up
+	// (takeTriesEndAtTheGiveUp), so the take-over can run past any span the row would choose, and
+	// the row reads that it happens, not how fast.
 	dying := holders["delivery-events"]
 	survivor := pair.other(dying)
 	dying.kill(t)
@@ -3145,6 +3148,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
+	pair.logOutputsOnFailure(t)
 	seedMergedPullRequestSettings(t, pair.database)
 	fake := newMergedPullRequestFake()
 	// A GitHub of each process's own, and the delivery reconcile on an interval the row meets
@@ -3163,7 +3167,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	pair.startEach(t, envFor("A"), envFor("B"))
 
 	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -3607,6 +3611,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	)
 
 	pair := newPair(t)
+	pair.logOutputsOnFailure(t)
 	seedDeliverySettings(t, pair.database)
 	addPopulationAuthor(t, pair.database, author)
 	fake := startGitHubFake(t)
@@ -3617,7 +3622,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	pair.start(t, env)
 
 	conn := testnats.Connect(t, pair.nats)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream context: %v", err)
 	}
@@ -3941,7 +3946,11 @@ func readDurableBinding(t *testing.T, pair *dispatchPair, js natsgo.JetStreamCon
 func natsSubscribers(t *testing.T, server *testnats.Server, subject string) []string {
 	t.Helper()
 	endpoint := server.MonitorURL() + "/connz?subs=1&limit=4096"
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Get(endpoint)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, endpoint, nil)
+	if err != nil {
+		t.Fatalf("GET %s: %v", endpoint, err)
+	}
+	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatalf("GET %s: %v", endpoint, err)
 	}
@@ -4023,32 +4032,31 @@ func boundBy(pair *dispatchPair, durable string) []*dispatchProcess {
 // It has no span of its own (testwait.Until): both processes poll their durables every two seconds
 // (delivery.durableBindInterval) from the moment each has read the delivery settings, and the first
 // of them to take a durable's hold binds it on that poll, however late a loaded machine runs it. A
-// process that has exited ends the wait at once, since a binding it never made will not arrive.
-// The wait's last reading holds both processes' output, as every other failure of a pair does.
+// process that has exited ends the wait at once, since a binding it never made will not arrive,
+// and the row fails at its own line with both processes' whole output (buffers); the read inside
+// the wait only notes the exit, since a t.Fatalf there would name this helper's line instead. A
+// wait that gives up prints what it last read, and the outputs are the row's to print
+// (logOutputsOnFailure).
 func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContext, durable string) (durableBinding, *dispatchProcess) {
 	t.Helper()
 	var binding durableBinding
-	var bound []*dispatchProcess
-	testwait.Until(t, fmt.Sprintf("%s to be one process's to deliver from: a process polls its durables every two seconds, the delivery intake's once its settings cache's first read has answered, and the first of the two to take the durable's hold binds it", durable), func() (pairReading, bool) {
+	var bound, gone []*dispatchProcess
+	read := testwait.Until(t, fmt.Sprintf("%s to be one process's to deliver from: a process polls its durables every two seconds, the delivery intake's once its settings cache's first read has answered, and the first of the two to take the durable's hold binds it", durable), func() (string, bool) {
 		// Whether each has exited is read before the servers and the logs, since Exited closes
 		// only once the output is whole: what is read after that flag is that process's last
 		// word, and what is read before it may yet be added to.
-		var gone []*dispatchProcess
+		gone = nil
 		for _, process := range []*dispatchProcess{pair.a, pair.b} {
 			if hasExited(process) {
 				gone = append(gone, process)
 			}
 		}
 		binding, bound = readDurableBinding(t, pair, js, durable), boundBy(pair, durable)
-		if binding.bound() && len(bound) == 1 {
-			return pairReading{}, true
-		}
-		if len(gone) > 0 {
-			t.Fatalf("%s exited before %s was one process's to deliver from: NATS has it %s, and %s logged a bind of it.\n%s",
-				processNames(pair, gone), durable, binding, processNames(pair, bound), pair.buffers())
-		}
-		return pair.reading(fmt.Sprintf("NATS has %s %s, and %s logged a bind of it", durable, binding, processNames(pair, bound))), false
+		return fmt.Sprintf("NATS has %s %s, and %s logged a bind of it", durable, binding, processNames(pair, bound)), binding.bound() && len(bound) == 1 || len(gone) > 0
 	})
+	if !binding.bound() || len(bound) != 1 {
+		t.Fatalf("%s exited before %s was one process's to deliver from: %s.\n%s", processNames(pair, gone), durable, read, pair.buffers())
+	}
 	return binding, bound[0]
 }
 
@@ -4077,22 +4085,23 @@ func processNames(pair *dispatchPair, processes []*dispatchProcess) string {
 // buffers is both processes' whole output, labelled, which every failure of the delivery-durable
 // row prints: which process bound a durable and why the other did not is in the two logs read
 // together, and a message carrying one of them (waitForLog) leaves the job that failed without
-// the half saying what the other process was doing.
+// the half saying what the other process was doing. It notes that it was printed, so the row's
+// dump at its end (logOutputsOnFailure) does not print the outputs again.
 func (p *dispatchPair) buffers() string {
+	p.printed.Store(true)
 	return fmt.Sprintf("A:\n%s\nB:\n%s", p.a.Output.String(), p.b.Output.String())
 }
 
-// pairReading is the last reading of a pair's wait (testwait.Until): what the wait read, and both
-// processes' whole output, which a wait that gives up prints as buffers does for every other
-// failure of the pair.
-type pairReading struct {
-	State string
-	A, B  *cmdtest.LockedBuffer
-}
-
-// reading is the pair's pairReading, with state what the wait read.
-func (p *dispatchPair) reading(state string) pairReading {
-	return pairReading{State: state, A: p.a.Output, B: p.b.Output}
+// logOutputsOnFailure prints both processes' whole output when the row has failed and no failure
+// printed it (buffers). A wait that gives up (testwait.Until) prints only its last reading, which
+// testwait cuts at 4 KiB, so a row whose waits read the pair registers this once.
+func (p *dispatchPair) logOutputsOnFailure(t *testing.T) {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() && !p.printed.Load() {
+			t.Logf("both processes' whole output:\n%s", p.buffers())
+		}
+	})
 }
 
 // ───── documents ───────────────────────────────────────────────────────────
@@ -4276,21 +4285,51 @@ func countLease(p *dispatchProcess, message, lease string) int {
 	return len(p.logLines(message, "lease="+lease))
 }
 
-// waitForLease waits for either process to write message for lease, with no span of its own.
+// waitForLease waits for either process to write message for lease, with no span of its own, and
+// fails at the row's line once both have exited without it (waitForPairLines).
 func waitForLease(t *testing.T, pair *dispatchPair, message, lease string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("either process to write %s for the %s lease", message, lease), func() (pairReading, bool) {
-		return pair.reading(""), countLease(pair.a, message, lease)+countLease(pair.b, message, lease) > 0
+	waitForPairLines(t, pair, fmt.Sprintf("either process to write %s for the %s lease", message, lease), false, func(p *dispatchProcess) bool {
+		return countLease(p, message, lease) > 0
 	})
 }
 
 // waitForLeaseInEach waits for both processes to have written message for lease, with no span of
-// its own.
+// its own, and fails at the row's line once either has exited without it (waitForPairLines).
 func waitForLeaseInEach(t *testing.T, pair *dispatchPair, message, lease string) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("both processes to write %s for the %s lease", message, lease), func() (pairReading, bool) {
-		return pair.reading(""), countLease(pair.a, message, lease) > 0 && countLease(pair.b, message, lease) > 0
+	waitForPairLines(t, pair, fmt.Sprintf("both processes to write %s for the %s lease", message, lease), true, func(p *dispatchProcess) bool {
+		return countLease(p, message, lease) > 0
 	})
+}
+
+// waitForPairLines waits, with no span of its own (testwait.Until), until wrote holds for either
+// process, or for each where each is true. A process that has exited writes no more lines, and
+// Exited closes only once its output is whole, so each process's exit is read before its output:
+// once the processes that exited without the line leave nothing to wait for, the wait ends and the
+// row fails at its own line with both processes' whole output (buffers). The read inside the wait
+// only notes the exit, since a t.Fatalf there would name this helper's line instead.
+func waitForPairLines(t *testing.T, pair *dispatchPair, what string, each bool, wrote func(*dispatchProcess) bool) {
+	t.Helper()
+	var written, silent []*dispatchProcess
+	impossible := func() bool { return len(silent) == 2 || each && len(silent) > 0 }
+	read := testwait.Until(t, what, func() (string, bool) {
+		written, silent = nil, nil
+		for _, process := range []*dispatchProcess{pair.a, pair.b} {
+			exited := hasExited(process)
+			switch {
+			case wrote(process):
+				written = append(written, process)
+			case exited:
+				silent = append(silent, process)
+			}
+		}
+		done := len(written) == 2 || !each && len(written) > 0
+		return fmt.Sprintf("%s wrote it, and %s exited without it", processNames(pair, written), processNames(pair, silent)), done || impossible()
+	})
+	if impossible() {
+		t.Fatalf("gave up waiting for %s: %s.\n%s", what, read, pair.buffers())
+	}
 }
 
 // requireLeasedOnce is what a leased loop's window must show: the pass ran once across the two
@@ -4380,22 +4419,19 @@ func lockTables(t *testing.T, database *store.Store, mode string, tables ...stri
 	return gate
 }
 
-// waitForPassBehind waits up to within for a session of this test's database whose current
-// statement carries fragment to queue behind a lock holder's transaction owns
-// (storetest.QueuedBehind), and answers whether one did. The passes it watches run in the two
-// processes under test, whose connections no pool of this test's can give, so the statement is
-// what names the pass: a count of the backends behind the gate would also take the
-// term-statistics refresh, which writes search_term_totals, and the block-index pass, which reads
-// document_block_versions, for the reference-excerpt pass - all three queue behind the gates this
-// test holds, and a count cannot tell them apart. It reads pg_stat_activity through the pool, a
-// fresh view on each read.
-func waitForPassBehind(
-	t *testing.T, database *store.Store, holder pgx.Tx, fragment string, within time.Duration,
-) bool {
+// waitForPassBehind waits, with no span of its own, for a session of this test's database whose
+// current statement carries fragment to queue behind a lock holder's transaction owns
+// (storetest.QueuedBehind): pass, a pass of one of the two processes, taking its lease and reaching
+// the lock. The passes it watches run in the two processes under test, whose connections no pool
+// of this test's can give, so the statement is what names the pass: a count of the backends behind
+// the gate would also take the term-statistics refresh, which writes search_term_totals, and the
+// block-index pass, which reads document_block_versions, for the reference-excerpt pass - all
+// three queue behind the gates this test holds, and a count cannot tell them apart. It reads
+// pg_stat_activity through the pool, a fresh view on each read.
+func waitForPassBehind(t *testing.T, database *store.Store, holder pgx.Tx, pass, fragment string) {
 	t.Helper()
 	ctx := context.Background()
-	deadline := time.Now().Add(within)
-	for {
+	testwait.Until(t, fmt.Sprintf("%s to take its lease and queue behind the lock this row holds, running a statement carrying %q", pass, fragment), func() (string, bool) {
 		rows, err := database.Pool.Query(ctx, `
 			select pid from pg_stat_activity
 			where datname = current_database() and pid <> pg_backend_pid() and position($1 in query) > 0
@@ -4413,14 +4449,11 @@ func waitForPassBehind(
 				t.Fatal(err)
 			}
 			if queued {
-				return true
+				return "", true
 			}
 		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return fmt.Sprintf("sessions %v carry it, none queued behind the lock", pids), false
+	})
 }
 
 // The first statement of each pass this test waits for, as pg_stat_activity shows it: the
@@ -4488,6 +4521,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
+	pair.logOutputsOnFailure(t)
 	// Four passes are held inside their leases at once, each on a lease connection of whichever
 	// process took it, and the other process's tries for the same leases, and both processes'
 	// intakes, need lease connections beside them: production's lease pool has one per caller
@@ -4520,10 +4554,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
 	pair.start(t, githubAppEnv(t, fake.URL()))
 
-	if !waitForPassBehind(t, pair.database, excerptGate, referenceExcerptPassStatement, 60*time.Second) {
-		t.Fatalf("no reference-excerpt pass reached the reference_excerpt_freshness lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
-			pair.a.Output.String(), pair.b.Output.String())
-	}
+	waitForPassBehind(t, pair.database, excerptGate, "a reference-excerpt pass", referenceExcerptPassStatement)
 	waitForLease(t, pair, leaseSkipped, "reference-excerpts")
 	if ran := countLease(pair.a, leaseRan, "reference-excerpts") + countLease(pair.b, leaseRan, "reference-excerpts"); ran != 0 {
 		t.Errorf("a reference-excerpt pass reported running %d times while the one holding the lease is still inside the reference_excerpt_freshness lock", ran)
@@ -4533,10 +4564,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 		t.Errorf("a term-statistics pass reported running %d times while the one holding the lease is still inside the search_term_totals lock", ran)
 	}
 
-	if !waitForPassBehind(t, pair.database, blockGate, blockIndexPassStatement, 60*time.Second) {
-		t.Fatalf("no block-index pass reached the document_block_versions lock, so neither process took the lease:\nA:\n%s\nB:\n%s",
-			pair.a.Output.String(), pair.b.Output.String())
-	}
+	waitForPassBehind(t, pair.database, blockGate, "a block-index pass", blockIndexPassStatement)
 	waitForLease(t, pair, leaseSkipped, "block-index")
 	if ran := countLease(pair.a, leaseRan, "block-index") + countLease(pair.b, leaseRan, "block-index"); ran != 0 {
 		t.Errorf("a block-index pass reported running %d times while the one holding the lease is still inside the document_block_versions lock", ran)
@@ -4556,12 +4584,10 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	// made. The other process's skip is no proof either, since a tick that lands in the next
 	// period passes rather than skipping, and waiting for a skip here failed for exactly that
 	// reason - two honest passes, each in a period of its own, and no skip at all (INFRA-985).
-	for deadline := time.Now().Add(60 * time.Second); fake.deliveryListings() == 0; time.Sleep(100 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("no webhook delivery listing reached the fake within %v, so no redelivery pass is inside its GitHub call:\nA:\n%s\nB:\n%s",
-				60*time.Second, pair.a.Output.String(), pair.b.Output.String())
-		}
-	}
+	testwait.Until(t, "a webhook delivery listing to reach the fake, so a redelivery pass is inside its GitHub call", func() (int, bool) {
+		listings := fake.deliveryListings()
+		return listings, listings > 0
+	})
 	fake.Release()
 	waitForLease(t, pair, leaseRan, "webhook-redelivery")
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")

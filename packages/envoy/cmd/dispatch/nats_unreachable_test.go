@@ -371,24 +371,25 @@ func (p *dispatchProcess) waitForLog(t *testing.T, within time.Duration, parts .
 	}
 }
 
-// awaitLog is waitForLog with no bound of its own.
+// awaitLog is waitForLog with no bound of its own. A process that exits without the line ends the
+// wait at once, and the test fails at the caller's line: the read inside the wait only notes the
+// exit, since a t.Fatalf there would name this file instead (as cmdtest.WaitForOutput does).
 func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
 	t.Helper()
+	exited := false
 	testwait.Until(t, fmt.Sprintf("Dispatch to log a line holding %q", parts), func() (*cmdtest.LockedBuffer, bool) {
-		if p.logged(parts...) {
-			return nil, true
-		}
 		select {
 		case <-p.Exited:
 			// Exited closes only once the output is whole, so this read is final.
-			if p.logged(parts...) {
-				return nil, true
-			}
-			t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+			exited = !p.logged(parts...)
+			return nil, true
 		default:
 		}
-		return p.Output, false
+		return p.Output, p.logged(parts...)
 	})
+	if exited {
+		t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+	}
 }
 
 // readStreamFrom is every envelope the stream retains past head, in sequence order
