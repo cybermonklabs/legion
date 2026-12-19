@@ -53,7 +53,9 @@ type discovery[T any] struct {
 	read   func(ctx context.Context) (T, error)
 	lazyOptions
 	// now is the clock the spacing between failed attempts and the log's rate are measured by.
-	now    func() time.Time
+	now func() time.Time
+	// after is the timer of run's wait between two attempts (time.After), which a test fires itself.
+	after  func(time.Duration) <-chan time.Time
 	flight singleflight.Group
 
 	mu         sync.Mutex
@@ -83,7 +85,7 @@ func lazyOptionsOf(options []LazyOption) lazyOptions {
 
 // newDiscovery sets the options before any caller can use the discovery.
 func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error), settings lazyOptions) *discovery[T] {
-	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now}
+	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now, after: time.After}
 }
 
 // attemptContext bounds one discovery read by discoveryAttemptTimeout, or by the test's arm.
@@ -108,22 +110,42 @@ func (d *discovery[T]) done() bool {
 // caller's window, and never ErrCancelled, the caller's own end. A wait that has ended before it
 // begins fails without looking at the attempt, as Keys.wait's does. Every error matches
 // ErrIssuerUnavailable.
-func (d *discovery[T]) discover(ctx context.Context) (T, error) {
+func (d *discovery[T]) discover(ctx context.Context) (T, error) { return d.join(ctx, false) }
+
+// join is discover, for a caller (bound false) or for run's loop (bound true). The loop's attempts
+// are its own work, and end with it: it starts none once ctx has ended, and the read of one it
+// starts runs on ctx, so ctx's end cancels it, and a caller that joined that read meanwhile is
+// answered its end. A read that ends because ctx ended says nothing about the issuer, so it
+// records no failure, and the next caller's attempt is due at once.
+func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 	var zero T
 	if value, err, settled := d.settled(); settled {
 		return value, err
+	}
+	if bound && ctx.Err() != nil {
+		return zero, d.ended(ctx, nil)
 	}
 	attempt := d.flight.DoChan("discover", func() (any, error) {
 		// An attempt that ended just before this flight began has settled it already.
 		if value, err, settled := d.settled(); settled {
 			return value, err
 		}
-		attemptCtx, cancel := d.attemptContext(context.WithoutCancel(ctx))
+		base := context.WithoutCancel(ctx)
+		if bound {
+			if ctx.Err() != nil {
+				return zero, d.ended(ctx, nil)
+			}
+			base = ctx
+		}
+		attemptCtx, cancel := d.attemptContext(base)
 		defer cancel()
 		value, err := d.read(attemptCtx)
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		if err != nil {
+			if bound && ctx.Err() != nil {
+				return zero, fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
+			}
 			d.failedAt = d.now()
 			d.failure = fmt.Errorf("%w: %w", ErrIssuerUnavailable, err)
 			return zero, d.failure
@@ -147,7 +169,14 @@ func (d *discovery[T]) discover(ctx context.Context) (T, error) {
 		case <-expired:
 		}
 	}
-	return zero, fmt.Errorf("%w: waiting for issuer %s's discovery: %w", ErrIssuerUnavailable, redact.URL(d.issuer), waitEnded(ctx, deadline))
+	return zero, d.ended(ctx, deadline)
+}
+
+// ended is the error of a wait for the issuer's discovery that ended (waitEnded, with the keys
+// deadline ctx carries, nil for none) before it had an answer, or of a loop's attempt that ctx's
+// end stopped before it began.
+func (d *discovery[T]) ended(ctx, deadline context.Context) error {
+	return fmt.Errorf("%w: waiting for issuer %s's discovery: %w", ErrIssuerUnavailable, redact.URL(d.issuer), waitEnded(ctx, deadline))
 }
 
 // settled is the discovered value, or the last attempt's error while it is younger than spacing;
@@ -168,11 +197,12 @@ func (d *discovery[T]) settled() (value T, err error, settled bool) {
 // wait for the read: it attempts at once and, while attempts fail, again after a wait of
 // retryFirst that doubles after each failure up to discoveryRetryMax. It logs a failure at ERROR
 // at most once per discoveryLogInterval, and the success once, and returns once the issuer is
-// discovered or ctx ends.
+// discovered or ctx ends. Its attempts end with ctx (join): once ctx has ended it starts no read,
+// a timer that fires as ctx ends among them, and a read of its own in flight is cancelled.
 func (d *discovery[T]) run(ctx context.Context) {
 	wait := d.retryFirst
-	for {
-		if _, err := d.discover(ctx); err == nil {
+	for ctx.Err() == nil {
+		if _, err := d.join(ctx, true); err == nil {
 			slog.Info("oidc: discovered the issuer", "issuer", redact.URL(d.issuer))
 			return
 		} else if ctx.Err() == nil {
@@ -181,7 +211,7 @@ func (d *discovery[T]) run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(wait):
+		case <-d.after(wait):
 		}
 		wait = min(2*wait, discoveryRetryMax)
 	}

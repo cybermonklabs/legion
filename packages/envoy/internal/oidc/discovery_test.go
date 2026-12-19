@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,6 +201,109 @@ func TestRunKeepsDefaultFirstWaitWhenOptionIsNotPositive(t *testing.T) {
 				t.Fatalf("WithDiscoveryRetryFirst(%s): Run's first wait after a failed attempt is %s, want %s", c.first, got, c.want)
 			}
 		})
+	}
+}
+
+// The background loop reads the issuer again while its context lives, and starts no read once
+// that context has ended, even when it ends as the loop's timer wakes it. The loop's timer and the
+// discovery's clock are the test's, so no sleep decides the order. The first wait fires with the
+// context live, and the loop reads the issuer again: the control that the loop still retries. The
+// second fires, and the context ends at the loop's first look at the clock after it wakes (the
+// spacing check of its next attempt), before any read. Named revert: run's attempts through
+// discover, as a caller's (join's bound false), and a third read begins on the ended context.
+func TestTheDiscoveryLoopStartsNoReadOnceItsContextHasEnded(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var mu sync.Mutex
+	var reads []bool // for each read, whether the loop's context had ended when it began
+	d := newDiscovery("https://issuer.example", func(context.Context) (struct{}, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		reads = append(reads, ctx.Err() != nil)
+		return struct{}{}, errors.New("the issuer is down")
+	}, lazyOptionsOf(nil))
+	clock := newTestClock()
+	var endAtWake atomic.Bool
+	d.now = func() time.Time {
+		if endAtWake.Load() {
+			cancel()
+		}
+		return clock.Now()
+	}
+	// Each wait the loop arms, in order. A select evaluates its timer before it looks at ctx, so the
+	// loop may arm one more as it returns: the buffer keeps the timer from holding the loop.
+	waits := make(chan chan time.Time, 8)
+	d.after = func(time.Duration) <-chan time.Time {
+		fire := make(chan time.Time, 1)
+		waits <- fire
+		return fire
+	}
+	readsSoFar := func() []bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(reads)
+	}
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		d.run(ctx)
+	}()
+
+	fire := testwait.Receive(t, "the loop's first wait, after its first read", waits)
+	clock.advance(discoveryRetrySpacing)
+	fire <- clock.Now()
+	fire = testwait.Receive(t, "the loop's second wait, after its second read", waits)
+	if got := readsSoFar(); !slices.Equal(got, []bool{false, false}) {
+		t.Fatalf("before the context ended, the loop's reads began on an ended context %v, want two on a live one", got)
+	}
+	clock.advance(discoveryRetrySpacing)
+	endAtWake.Store(true)
+	fire <- clock.Now()
+	testwait.Receive(t, "the loop to return once its context ended", returned)
+	// An attempt the loop started in its last round may still run: a flight of the same key joins
+	// it and returns once it has.
+	<-d.flight.DoChan("discover", func() (any, error) { return nil, nil })
+	if got := readsSoFar(); !slices.Equal(got, []bool{false, false}) {
+		t.Fatalf("the loop's reads, each marked true where it began after the loop's context ended: %v, want [false false]", got)
+	}
+}
+
+// A read the background loop starts runs on the loop's context: the loop's end cancels it, where a
+// read detached from it would run on, to its own 10 s bound, against an issuer nobody waits on any
+// more. A read that ended because the loop's context did says nothing about the issuer, so it
+// leaves no failure behind to hold back the next caller's read. Named revert: run's attempts on a
+// context detached from the loop's (join's bound false), and the read's context is still live after
+// the loop's has ended.
+func TestTheDiscoveryLoopsReadEndsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	began := make(chan context.Context, 1)
+	d := newDiscovery("https://issuer.example", func(readCtx context.Context) (struct{}, error) {
+		began <- readCtx
+		select {
+		case <-readCtx.Done():
+			return struct{}{}, readCtx.Err()
+		case <-release:
+			return struct{}{}, errors.New("released at the test's end")
+		}
+	}, lazyOptionsOf(nil))
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		d.run(ctx)
+	}()
+
+	readCtx := testwait.Receive(t, "the loop's first read to begin", began)
+	cancel()
+	if readCtx.Err() == nil {
+		t.Fatal("the loop's context has ended and its read's context is still live: the read runs on, detached from the loop")
+	}
+	testwait.Receive(t, "the loop to return once its context ended", returned)
+	<-d.flight.DoChan("discover", func() (any, error) { return nil, nil })
+	if _, err, settled := d.settled(); settled {
+		t.Fatalf("the read the loop's end cancelled left the failure %v behind, which holds back the next caller's read", err)
 	}
 }
 
