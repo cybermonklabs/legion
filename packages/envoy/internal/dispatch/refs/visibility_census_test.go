@@ -344,14 +344,15 @@ func checkGraphRead(t *testing.T, read graphRead, declared []string) {
 		// The column every loader selects to answer a node's stored visibility, beside its
 		// stored state (StoredRowOf), reads `visibility` once and tests nothing, and the
 		// registry opens it with a marker of its own; every other `visibility` a statement
-		// reads is a test. A marker is subtracted only where it opens that column, named
+		// reads is a test, and every one but a projects row's own (projectVisibilityTests) is a
+		// test of a node's. A marker is subtracted only where it opens that column, named
 		// stored_visibility, so a marker set beside a test excuses nothing.
 		columns := len(storedVisibilityColumn.FindAllStringIndex(statement, -1))
 		if markers := strings.Count(statement, StoredNodeMarker); markers != columns {
 			t.Errorf("statement %d of the %s read opens %d marker of a stored state and visibility and %d of them opens a stored_visibility column: the marker opens that column alone\n%s",
 				index+1, read.call, markers, columns, statement)
 		}
-		statementTests := strings.Count(statement, ".visibility") - columns
+		statementTests := strings.Count(statement, ".visibility") - columns - projectVisibilityTests(statement)
 		marks, tests = marks+statementMarks, tests+statementTests
 		// A statement may bind no predicate where another statement of its read filters
 		// its rows, but a test of `visibility` that no marker opens is a rule the
@@ -399,6 +400,32 @@ func markedKinds(statement string) []string {
 // loader selects to answer a node's stored visibility, named stored_visibility beside the column
 // stored_state (StoredRowOf).
 var storedVisibilityColumn = regexp.MustCompile(regexp.QuoteMeta(StoredNodeMarker) + `\w+\.visibility as stored_visibility\b`)
+
+// projectsAlias names each alias a statement gives the projects table, as access's clauses read a
+// source's project or a role's (`join projects seen`, `from projects hidden`).
+var projectsAlias = regexp.MustCompile(`\b(?:public\.)?projects\s+(?:as\s+)?([a-z_][a-z_0-9]*)\b`)
+
+// projectVisibilityTests counts the tests of a project's own visibility in statement: a column of
+// the projects table that says whether the project is private, which access's rule of who reads a
+// project tests (accessrule.PersonSeesProjectSQL, access.RoleProjectClause), and which is not the
+// graph's visibility of a node that the registry's predicates hold.
+func projectVisibilityTests(statement string) int {
+	tests := 0
+	seen := map[string]bool{}
+	for _, match := range projectsAlias.FindAllStringSubmatch(statement, -1) {
+		alias := match[1]
+		switch alias {
+		case "where", "on", "join", "left", "inner", "using", "limit", "offset", "order", "group", "and", "or", "union":
+			continue
+		}
+		if seen[alias] {
+			continue
+		}
+		seen[alias] = true
+		tests += len(regexp.MustCompile(`\b`+regexp.QuoteMeta(alias)+`\.visibility\b`).FindAllStringIndex(statement, -1))
+	}
+	return tests
+}
 
 // graphRead is one call of a read of the graph: the exported function that made it, the call
 // as a failure names it, and every statement the call issued, in order.
@@ -795,7 +822,7 @@ func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.St
 	if err != nil {
 		t.Fatalf("begin the referenced by seed: %v", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	createReferenceProject(t, tx, "LIST")
 	createReferenceIssue(t, tx, "LIST-1", "LIST")
 	insertReference(t, tx, "comment", createReferenceComment(t, tx, "LIST-1"), "issue", "LIST-1")

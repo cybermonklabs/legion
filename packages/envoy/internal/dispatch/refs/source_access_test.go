@@ -15,8 +15,13 @@ import (
 // accessOwner is who owns a source of the access rule's case: project ACME, which every reader
 // but the zero viewer reads; the private project PRIV; a conversation of no project, an agent's
 // conversation file or a direct message whose one party is that agent's session; every reader
-// (a person, a session, a role, a page and a kind of the lens catalogue, which belong to no
-// project); or no reader (a result).
+// (a page and a kind of the lens catalogue, which belong to no project); or no reader (a result).
+// A person, a session and a role belong to no project either, and access's own rule of each reads
+// them: a restricted member on no project, whom an open reader reads (access.PersonClause); the
+// party's own session, which has acted in no project and which, while PRIV is private, no reader
+// but itself reads (access.SessionClause); and a role of PRIV that no session holds, which an open
+// reader of PRIV reads and a reader that is not open reads only through a session that holds it
+// (access.RoleClause).
 type accessOwner string
 
 const (
@@ -25,6 +30,9 @@ const (
 	ownedByConversation accessOwner = "a conversation of no project"
 	readByEveryone      accessOwner = "every reader"
 	readByNobody        accessOwner = "no reader"
+	personOnNoProject   accessOwner = "a restricted member on no project"
+	sessionOfTheParty   accessOwner = "the party's own session"
+	roleOfPRIV          accessOwner = "a role of PRIV that no session holds"
 )
 
 // accessSession is the agent's session whose conversation file and direct message the case's
@@ -45,6 +53,9 @@ var (
 		ownedByConversation: {"the party": true, "carol": false, "zero": false},
 		readByEveryone:      {"alice": true, "bob": true, "carol": true, "the party": true, "zero": true},
 		readByNobody:        {"alice": false, "bob": false, "carol": false, "the party": false, "zero": false},
+		personOnNoProject:   {"alice": true, "bob": true, "carol": false, "the party": false, "zero": false},
+		sessionOfTheParty:   {"alice": false, "bob": false, "carol": false, "the party": true, "zero": false},
+		roleOfPRIV:          {"alice": true, "bob": false, "carol": false, "the party": false, "zero": false},
 	}
 )
 
@@ -68,9 +79,13 @@ type accessSource struct {
 // code writes one, follows PRIV; a source a conversation of no project owns - an agent's
 // conversation file, an ask, a comment and their blocks on it, a direct message and its block - is
 // kept for the conversation's party and withheld from carol, whom the party rule refuses though
-// she sees every project; a person, a session, a role, a page and a kind of the lens catalogue are
-// kept for every reader; a result is withheld from every reader. A kind with no arm of
-// sourceReadable, or none the case writes a source of, fails by name.
+// she sees every project; a person, a session and a role are read by access's own rule of each:
+// dave, a restricted member on no project, is kept for alice and bob, who are open, and withheld
+// from carol, the party and the zero viewer; the party's own session is kept for the party alone;
+// and a role of PRIV that no session holds is kept for alice and withheld from bob, who does not
+// read PRIV, and from carol and the party, who are not open; a page and a kind of the lens
+// catalogue are kept for every reader; a result is withheld from every reader. A kind with no arm
+// of sourceReadable, or none the case writes a source of, fails by name.
 func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -212,11 +227,12 @@ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
 		}
 	}
 	seed.storeNode(graphstore.KindLensKind, "access-case-kind", "", seed.at(next()))
+	execFixture(t, seed.tx, "dave, a restricted member on no project", `insert into people (email, member_kind) values ('dave@example.com', 'restricted')`)
 	unlinked = append(unlinked,
 		accessSource{kind: graphstore.KindLensKind, id: "access-case-kind", owner: readByEveryone},
-		accessSource{kind: graphstore.KindPerson, id: "dave@example.com", owner: readByEveryone},
-		accessSource{kind: graphstore.KindSession, id: "session-1", owner: readByEveryone},
-		accessSource{kind: graphstore.KindRole, id: "legion-acme-planner", owner: readByEveryone},
+		accessSource{kind: graphstore.KindPerson, id: "dave@example.com", owner: personOnNoProject},
+		accessSource{kind: graphstore.KindSession, id: accessSession, owner: sessionOfTheParty},
+		accessSource{kind: graphstore.KindRole, id: "legion-priv-planner", owner: roleOfPRIV},
 		accessSource{kind: graphstore.KindPage, id: "role/legion-acme-planner", owner: readByEveryone},
 		accessSource{kind: ResultNodeKind, id: referencedByMissingUUID, owner: readByNobody})
 	seed.commit()

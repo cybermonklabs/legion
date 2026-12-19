@@ -13,10 +13,11 @@ import (
 // sourceReadable is the SQL that is true of an edge's source, whose kind is kindExpr and whose id,
 // as the from side of an edge spells it (edgeFrom), is idExpr, when the viewer bound at
 // viewerParam (access.VisibilityArgument) may read the project or the conversation the source
-// belongs to: the rule of the paged Referenced by list's rows, its count and its footnoted
-// documents (Query.viewer). It is a case over the kind, each arm one of access's own clauses over
-// the row the id names (sourceAccess), so the rule of who reads a project and a conversation has
-// one home, access.go and items.go; a kind with no arm is no source any reader reads.
+// belongs to, or the person, the session or the role it is: the rule of the paged Referenced by
+// list's rows, its count and its footnoted documents (Query.viewer). It is a case over the kind,
+// each arm one of access's own clauses over the row the id names (sourceAccess), so the rule of who
+// reads a project, a conversation, a person, a session and a role has one home, access.go and
+// items.go; a kind with no arm is no source any reader reads.
 //
 // It is not the graph's visibility rule (visibility.go), which the read binds beside it and which
 // says whether a node is reserved for its author. Nor is it a test of graph_nodes.project_key
@@ -75,18 +76,18 @@ var sourceAccess = map[string]func(id, viewer string) string{
 	graphstore.KindConstraint:  storeSourceReadable(graphstore.KindConstraint),
 	graphstore.KindRisk:        storeSourceReadable(graphstore.KindRisk),
 	graphstore.KindInteraction: storeSourceReadable(graphstore.KindInteraction),
-	// A person, a session, a role and a page belong to no project and no conversation, and the
-	// graph's visibility rule already holds them.
-	graphstore.KindPerson:  readableByAll,
-	graphstore.KindSession: readableByAll,
-	graphstore.KindRole:    readableByAll,
-	graphstore.KindPage:    readableByAll,
+	// A person, a session and a role belong to no project and no conversation: access's own rule
+	// of each.
+	graphstore.KindPerson:  access.PersonClause,
+	graphstore.KindSession: access.SessionClause,
+	graphstore.KindRole:    access.RoleClause,
+	// A page belongs to no project and no conversation, and the graph's visibility rule already
+	// holds it.
+	graphstore.KindPage: func(string, string) string { return `true` },
 	// The whole read resolves no result for a source (loadResultNodes answers one only for a read
 	// that opts in), so a result is no row of either read.
 	ResultNodeKind: func(string, string) string { return `false` },
 }
-
-func readableByAll(string, string) string { return `true` }
 
 // itemSourceReadable is the test of an ask, a comment or a message by its uuid: an ask or a
 // comment through its owner, its issue's project or its document's, else the party rule of the

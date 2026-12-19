@@ -16,7 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"belongs to) is an ask, a comment or a message of the issue itself; kind=<kind>,<kind>... names the edge kinds and " +
 			"node_kind=<kind>,<kind>... the citing node kinds the page draws, each required (400 INVALID_QUERY), and an edge of " +
 			"any other kind is no row. The list is the edges of GET /api/v1/references?to=<the issue> the surface draws, less " +
-			"each edge whose source belongs to a project or a conversation the caller may not read, grouped by source (the " +
+			"each edge whose source belongs to a project or a conversation the caller may not read, or that is a person, a " +
+			"session or a role the caller may not read, grouped by source (the " +
 			"citing node's document, else the ask, comment or message a block of one belongs to, else the node), each source in " +
 			"the place of its newest edge and its edges in that read's order, newest first; each row is the edge as that read " +
 			"answers it, with each excerpt's text_tree for a caller that sent Dispatch-Trees: 1, carrying the footnotes of the " +

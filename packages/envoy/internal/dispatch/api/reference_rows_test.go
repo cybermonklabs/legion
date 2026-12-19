@@ -13,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -335,7 +338,9 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // whose list names PRIV reads the rows alice, who owns PRIV, reads but her own reserved comment,
 // and a session whose list names no private project the rows bob, who may not read PRIV, reads.
 // An issue of PRIV is 404 NOT_FOUND to a reader who may not read PRIV, as an issue that does not
-// exist is to every reader, and a target that is no issue is 400 INVALID_REFERENCE.
+// exist is to every reader, and the page answers it so having sent none of its statements over
+// the links into the issue (pageJITOff); each route answers it 200 to a reader of PRIV. A target
+// that is no issue is 400 INVALID_REFERENCE.
 //
 // The seed is one issue cited, oldest first, by a document of 25 blocks, ten comments of another
 // issue, five blocks of a second document and a third document between them, the third's blocks
@@ -347,7 +352,8 @@ func requireReferenceRowsRefused(t *testing.T, reader referenceRowsReader, targe
 // PRIV is made private, owned by alice, once its issue and comment are written.
 func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{settle: time.Hour})
+	counter := &roundTrips{}
+	rig := newBrokerTokenRigOn(t, testServerOptions{settle: time.Hour, tracer: counter})
 	handler := rig.handler
 	createReferenceAPIProject(t, handler, "ACME")
 	createReferenceAPIProject(t, handler, "PRIV")
@@ -473,9 +479,22 @@ func TestReferencedByRouteAnswersEachSurfacesPages(t *testing.T) {
 		for _, reader := range []referenceRowsReader{bob, listsNone} {
 			requireReferenceRowsRefused(t, reader, "dispatch://"+privateIssue, http.StatusNotFound, "NOT_FOUND")
 		}
+		counter.take()
+		refused := "/api/v2/reference-rows?" + referenceRowsQuery("dispatch://"+privateIssue, "header").Encode()
+		response := listRead(t, handler, refused, listReadOptions{login: "bob", trees: true, counted: true})
+		statements := counter.take()
+		if response.Code != http.StatusNotFound {
+			t.Errorf("GET %s as bob, who may not read PRIV: status=%d body=%s, want 404", refused, response.Code, response.Body.String())
+		}
+		if walked := slices.IndexFunc(statements, pageJITOff.statement); walked >= 0 {
+			t.Errorf("GET %s as bob, who may not read PRIV, sent %s, a statement of the page over the links into the issue, before its 404",
+				refused, shownSQL(statements[walked]))
+		}
 		for _, reader := range []referenceRowsReader{alice, listsPrivate} {
-			if response := reader.get(t, "/api/v2/reference-row-count?"+referenceRowsQuery("dispatch://"+privateIssue, "header").Encode()); response.Code != http.StatusOK {
-				t.Errorf("GET the count of %s as %s, who reads PRIV: status=%d body=%s, want 200", privateIssue, reader.name, response.Code, response.Body.String())
+			for _, route := range []string{"/api/v2/reference-rows", "/api/v2/reference-row-count"} {
+				if response := reader.get(t, route+"?"+referenceRowsQuery("dispatch://"+privateIssue, "header").Encode()); response.Code != http.StatusOK {
+					t.Errorf("GET %s of %s as %s, who reads PRIV: status=%d body=%s, want 200", route, privateIssue, reader.name, response.Code, response.Body.String())
+				}
 			}
 		}
 		for _, reader := range []referenceRowsReader{alice, bob, listsPrivate, listsNone} {
@@ -542,5 +561,99 @@ func TestReferencedByPagesGiveFootnotesToTheExcerptsTheWholeReadGivesThem(t *tes
 				}
 			})
 		}
+	}
+}
+
+// A person, a session and a role that each mention the issue in their own text are rows of the
+// pages and of the count only for a reader whom access's own rule of that kind lets read the
+// source, though the whole read lists each of them for every reader: dave, a restricted member on
+// no project, for alice and bob, who are open members, and not for carol, a restricted member whom
+// ACME's access list names (access.PersonClause); a session that acted in the private project PRIV
+// for alice, who reads PRIV, and for neither bob nor carol (access.SessionClause); and a role of
+// PRIV that no session holds for alice alone, since bob does not read PRIV and carol, who is not
+// open, reads a role only through a session that holds it (access.RoleClause).
+func TestReferencedByRouteHoldsAPersonASessionAndARoleToAccessRuleOfEach(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "ACME")
+	createReferenceAPIProject(t, handler, "PRIV")
+	issue := createAdvancingIssue(t, handler, map[string]any{"project": "ACME", "title": "The issue a person, a session and a role cite"}, "alice").Key
+	reference := "dispatch://" + issue
+	const carol, dave = "carol@example.com", "dave@example.com"
+	seedExec(t, database, "carol and dave, restricted members",
+		`insert into people (email, member_kind) values ($1, 'restricted'), ($2, 'restricted')`, carol, dave)
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, _, err := access.AddPrincipal(t.Context(), tx, deps.Events, "ACME", access.PrincipalPerson, carol, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	}); err != nil {
+		t.Fatalf("name carol on ACME's access list: %v", err)
+	}
+	seedExec(t, database, "PRIV made private to alice", `update projects set owner = 'alice', visibility = 'private' where key = 'PRIV'`)
+	seedExec(t, database, "the sessions' projects filled", `insert into session_projects_filled default values`)
+	seedExec(t, database, "a session that acted in PRIV", `insert into session_projects (session_id, project_key) values ('session-in-priv', 'PRIV')`)
+
+	sources := []struct {
+		kind, id string
+		readers  map[string]bool
+	}{
+		{graphstore.KindPerson, dave, map[string]bool{"alice": true, "bob": true}},
+		{graphstore.KindSession, "session-in-priv", map[string]bool{"alice": true}},
+		{graphstore.KindRole, "legion-priv-planner", map[string]bool{"alice": true}},
+	}
+	for index, source := range sources {
+		seedExec(t, database, "the "+source.kind+" "+source.id, `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, source.kind, source.id)
+		seedExec(t, database, "the "+source.kind+" "+source.id+"'s mention of the issue", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at)
+			values ($1, $2, 'issue', $3, 'mentions', now() + make_interval(secs => $4))`, source.kind, source.id, issue, index)
+	}
+	for _, reader := range []referenceRowsReader{
+		referenceRowsPerson(handler, "alice", true), referenceRowsPerson(handler, "bob", false), referenceRowsPerson(handler, carol, false),
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			node, whole := referenceRowsWhole(t, reader, reference)
+			cites := func(kind, id string) func(referenceRowsEdge) bool {
+				return func(edge referenceRowsEdge) bool { return edge.Node.Kind == kind && edge.Node.ID == id }
+			}
+			withheld := func(edge referenceRowsEdge) bool {
+				for _, source := range sources {
+					if cites(source.kind, source.id)(edge) {
+						return !source.readers[reader.name]
+					}
+				}
+				return false
+			}
+			for _, source := range sources {
+				if !slices.ContainsFunc(whole, cites(source.kind, source.id)) {
+					t.Fatalf("the whole read as %s lists no row of the %s %s", reader.name, source.kind, source.id)
+				}
+			}
+			for _, surface := range []string{"header", "details"} {
+				query := referenceRowsQuery(reference, surface)
+				pages := readReferenceRowsPages(t, reader, "/api/v2", query, 0)
+				var rows []referenceRowsEdge
+				for _, page := range pages {
+					rows = append(rows, decodeReferenceRowsEdges(t, page.Items)...)
+				}
+				for _, source := range sources {
+					if listed, want := slices.ContainsFunc(rows, cites(source.kind, source.id)), source.readers[reader.name]; listed != want {
+						t.Errorf("the %s pages as %s hold a row of the %s %s: %v, want %v", surface, reader.name, source.kind, source.id, listed, want)
+					}
+				}
+				want := referenceRowsOracle(whole, issue, surface, withheld)
+				requireReferenceRowsPages(t, pages, node, want, 20)
+				target := "/api/v2/reference-row-count?" + query.Encode()
+				response := reader.get(t, target)
+				if response.Code != http.StatusOK {
+					t.Fatalf("GET %s as %s: status=%d body=%s", target, reader.name, response.Code, response.Body.String())
+				}
+				if count := decodeBody[struct {
+					Count *int `json:"count"`
+				}](t, response).Count; count == nil || *count != len(want.edges) {
+					t.Errorf("GET %s as %s answers %s; the pages hold %d rows", target, reader.name, response.Body.String(), len(want.edges))
+				}
+			}
+		})
 	}
 }
