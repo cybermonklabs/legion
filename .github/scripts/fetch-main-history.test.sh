@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Tests for `fetch-main-history.sh`: in a checkout one commit deep, as actions/checkout leaves a
-# run's tree, it fetches main's whole history and the release tags without their files; against
-# an origin no fetch can reach, it makes three attempts, cleans up after each, and fails.
+# Tests for `fetch-main-history.sh`, CI's entry point to fetch-history.sh with the arguments
+# `--main-tip legion-envoy-v`: in a checkout one commit deep, as actions/checkout leaves a run's
+# tree, it fetches HEAD's and main's whole history and the release tags without their files.
+# release-push.test.sh's `history` cases test the fetch itself: its attempts, the kill and the
+# lock files after one that runs out of time, and its refusals.
 #
 # The origin is a bare repository over file:// with main, two release tags and a tag of another
-# name. pkill and pgrep are stand-ins on PATH that record their arguments: the script's own would
+# name. pkill and pgrep are stand-ins on PATH that record their arguments: the fetch's own would
 # kill every git process of the machine the harness runs on.
 #
 # Run from anywhere: .github/scripts/fetch-main-history.test.sh
@@ -72,25 +74,15 @@ check "the fixture checkout is shallow" "$(is "$(git -C "$checkout" rev-parse --
 run "$checkout"
 check "a shallow checkout's fetch exits 0" "$(is "$status" 0)"
 check "it prints the first attempt's counts: 6 commits, 2 release tags" \
-  "$(contains "$out" '^attempt 1: 6 commits in the history of HEAD, 2 release tags$')"
+  "$(contains "$out" '^attempt 1: 6 commits in the history of HEAD, 2 legion-envoy-v\* tags$')"
 check "the checkout is whole after it" "$(is "$(git -C "$checkout" rev-parse --is-shallow-repository)" false)"
 check "origin/main is fetched" "$(is "$(git -C "$checkout" rev-parse origin/main)" "$(git -C "$seed" rev-parse main)")"
 check "a tag of another name is left out" "$(is "$(git -C "$checkout" tag --list 'other-*')" "")"
 check "it kills nothing when the first attempt completes" "$(is "$([ -e "$stubs/calls" ] && echo yes || echo no)" no)"
 
-# An origin no fetch reaches: each attempt fails, and the script cleans up after each.
-unreachable="$work/unreachable"
-git_fixture clone -q --no-tags --depth=1 --single-branch --branch main "file://$origin" "$unreachable"
-git -C "$unreachable" remote set-url origin "file://$work/no-such-origin.git"
-touch "$unreachable/.git/index.lock"
-run "$unreachable"
-check "an unreachable origin fails the script" "$(is "$status" 1)"
-check "it says each of three attempts did not complete" \
-  "$(is "$(grep -c '^attempt [123] did not complete within 30 s$' <<<"$out")" 3)"
-check "it ends with the error annotation" \
-  "$(contains "$out" "^::error::Three fetches of main's history and the release tags did not complete within 30 s each.\$")"
-check "it kills git and its remote helper after each attempt" \
-  "$(is "$(grep -c -x -e 'pkill -KILL -x git' -e 'pkill -KILL -f git-remote-http' "$stubs/calls")" 6)"
-check "it deletes the lock files under .git" "$(is "$([ -e "$unreachable/.git/index.lock" ] && echo yes || echo no)" no)"
+# The arguments it fixes: that it passes --main-tip and legion-envoy-v is what the checks above
+# read (origin/main on main's tip, the release tags fetched, a tag of another name left out).
+# release-push.test.sh's `history` cases cover the fetch's own paths: the attempts that run out of
+# time, the kill and the lock files after each, the bounded wait, and its refusals.
 
 summary "the fetch of main's history and the release tags"

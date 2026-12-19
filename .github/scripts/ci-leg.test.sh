@@ -865,7 +865,7 @@ real_checkout() {
   rgit -C "$dir" checkout -q --detach FETCH_HEAD
   mkdir -p "$dir/.github/scripts"
   cp "$script_dir/ci-leg.sh" "$script_dir/leg-evidence.sh" "$script_dir/leg-failed-targets.sh" \
-    "$script_dir/fetch-main-history.sh" "$dir/.github/scripts/"
+    "$script_dir/fetch-main-history.sh" "$script_dir/fetch-history.sh" "$dir/.github/scripts/"
   if [ "${1:-}" = history ]; then
     (cd "$dir" && PATH="$real_stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
       .github/scripts/fetch-main-history.sh) > /dev/null

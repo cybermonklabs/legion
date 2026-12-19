@@ -798,6 +798,113 @@ check "tag fetches the tags and no branch: the new tag arrives, refused as anoth
   "$(is "$rc|$(git -C "$work/t2/a" rev-list -n 1 pkg-v1.4.0)|$(git -C "$work/t2/a" for-each-ref refs/remotes/origin/side)" "1|$other|")"
 
 echo
+echo "Case 10d: history fetches HEAD's history, its prefixes' tags and origin/main into a one-commit checkout"
+# A bare origin standing in for GitHub, with three commits on main, a branch, two pkg-v tags and
+# one other-v tag; the clone is what actions/checkout leaves: one commit, at depth 1, over file://
+# (a local path would ignore --depth), from an origin that serves filtered fetches as GitHub does.
+hs="$work/hs"
+setup "$hs"
+change "$hs/a" packages/pkg/one "fix: one"
+git -C "$hs/a" tag pkg-v1.0.1
+change "$hs/a" packages/pkg/two "fix: two"
+git -C "$hs/a" tag pkg-v1.0.2
+git -C "$hs/a" tag other-v3.0.0
+git -C "$hs/a" push -q origin main pkg-v1.0.1 pkg-v1.0.2 other-v3.0.0 HEAD~1:refs/heads/side
+git -C "$hs/origin.git" config uploadpack.allowFilter true
+git clone -q --depth 1 --no-tags "file://$hs/origin.git" "$hs/c"
+# As actions/checkout with `ref: <sha>` leaves it: no remote-tracking ref, the every-branch
+# refspec, and no remote.origin.tagopt (the clone's --no-tags writes one, which would hide a fetch
+# that follows tags): history must set origin/main itself, fetch no other branch and follow no tag.
+git -C "$hs/c" remote set-head origin -d
+git -C "$hs/c" update-ref -d refs/remotes/origin/main
+git -C "$hs/c" config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+git -C "$hs/c" config --unset remote.origin.tagopt
+# Stand-ins for pkill and pgrep, first on PATH, that record their arguments: the command's own
+# would kill every git process of the machine the harness runs on. pgrep finds no process.
+hs_stubs="$hs/stubs"
+mkdir -p "$hs_stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\necho "%s $*" >> "%s/calls"\nexit 1\n' "$tool" "$hs_stubs" > "$hs_stubs/$tool"
+  chmod +x "$hs_stubs/$tool"
+done
+# history_run <arg>...: `release-push.sh history <arg>...` from $hs/c, with the stand-ins and
+# then $hs_path's directories first on PATH; its exit code in rc and its output in out.
+hs_path=$hs_stubs
+history_run() {
+  set +e
+  out=$(cd "$hs/c" && PATH="$hs_path:$PATH" "$release_push" history "$@" 2>&1)
+  rc=$?
+  set -e
+}
+history_run pkg-v
+check "history: exits 0 and prints the counts" \
+  "$(is "$rc|$(contains "$out" '^attempt 1: 3 commits in the history of HEAD, 2 pkg-v\* tags$')" '0|true')"
+check "history: the clone is no longer shallow, holds HEAD's 3 commits and is a blobless partial clone" \
+  "$(is "$(git -C "$hs/c" rev-parse --is-shallow-repository)|$(git -C "$hs/c" rev-list --count HEAD)|$(git -C "$hs/c" config remote.origin.partialclonefilter)" 'false|3|blob:none')"
+check "history: the pkg-v tags, no other-v tag, origin/main on HEAD and no other branch" \
+  "$(is "$(git -C "$hs/c" tag -l | tr '\n' ' ')|$(git -C "$hs/c" rev-parse refs/remotes/origin/main)|$(git -C "$hs/c" for-each-ref --format='%(refname)' refs/remotes | tr '\n' ' ')" \
+    "pkg-v1.0.1 pkg-v1.0.2 |$(git -C "$hs/c" rev-parse HEAD)|refs/remotes/origin/main ")"
+history_run 'pkg v'
+check "history: a prefix of more than letters, digits, '.', '_' and '-' is refused by name, as version refuses it" \
+  "$(is "$rc|$(contains "$out" "^::error::fetch-history.sh: tag prefix pkg\\\\ v holds more than letters, digits")" '1|true')"
+# In a fresh one-commit clone, which any fetch would unshallow.
+git clone -q --depth 1 --no-tags "file://$hs/origin.git" "$hs/opt"
+set +e
+out=$(cd "$hs/opt" && PATH="$hs_stubs:$PATH" "$release_push" history pkg-v --main-tip 2>&1)
+rc=$?
+set -e
+check "history: an option after a prefix is refused by name before any fetch" \
+  "$(is "$rc|$(contains "$out" "^::error::fetch-history.sh: --main-tip is no tag prefix: --main-tip, the one option, comes first")|$(git -C "$hs/opt" rev-parse --is-shallow-repository)" '1|true|true')"
+# --main-tip, for a job that reads main as it is now: origin/main is main's tip, which has moved on.
+change "$hs/a" packages/pkg/three "fix: three"
+git -C "$hs/a" push -q origin main
+history_run --main-tip pkg-v
+check "history --main-tip: exits 0, origin/main on main's tip and HEAD where it was" \
+  "$(is "$rc|$(git -C "$hs/c" rev-parse refs/remotes/origin/main)|$(git -C "$hs/c" rev-list --count HEAD)" "0|$(git -C "$hs/a" rev-parse HEAD)|3")"
+git -C "$hs/c" remote set-url origin "file://$hs/missing.git"
+# A stand-in sleep, so the two waits of 5 s between the attempts pass at once.
+hs_fast="$hs/fast"
+mkdir -p "$hs_fast"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$hs_fast/sleep"
+chmod +x "$hs_fast/sleep"
+hs_path="$hs_fast:$hs_stubs"
+history_run other-v
+hs_path=$hs_stubs
+check "history: a fetch that fails three times is an error naming it, after three attempts, killing nothing" \
+  "$(is "$rc|$(grep -c '^attempt [123]: fetching HEAD.s history and the other-v\* tags failed' <<<"$out")|$(contains "$out" '^::error::fetch-history.sh: three attempts at fetching HEAD.s history and the other-v\* tags failed')|$([ -e "$hs_stubs/calls" ] && echo killed || echo none)" '1|3|true|none')"
+# Two attempts that run out of time (a stand-in timeout exits 124, then 137, as the real one does
+# when its time or its kill grace ends), then the real fetch: after each of the two, every git and
+# remote helper is killed and the lock files go, so the third attempt can take the shallow lock.
+real_timeout=$(command -v timeout)
+hs_slow="$hs/slow"
+mkdir -p "$hs_slow"
+printf '#!/usr/bin/env bash\nn=$(( $(cat "%s/count" 2>/dev/null || echo 0) + 1 ))\necho "$n" > "%s/count"\ncase $n in 1) exit 124 ;; 2) exit 137 ;; esac\nexec %q "$@"\n' "$hs_slow" "$hs_slow" "$real_timeout" > "$hs_slow/timeout"
+chmod +x "$hs_slow/timeout"
+rm -rf "$hs/c"
+git clone -q --depth 1 --no-tags "file://$hs/origin.git" "$hs/c"
+touch "$hs/c/.git/shallow.lock"
+hs_path="$hs_slow:$hs_stubs"
+history_run pkg-v
+hs_path=$hs_stubs
+check "history: two attempts that run out of time, then one that completes: exits 0 on the third" \
+  "$(is "$rc|$(grep -c '^attempt [12]: fetching HEAD.s history and the pkg-v\* tags did not complete within 30 s$' <<<"$out")|$(contains "$out" '^attempt 3: 4 commits in the history of HEAD, 2 pkg-v\* tags$')" '0|2|true')"
+check "history: after each of the two it kills git and its remote helper, and deletes the lock files" \
+  "$(is "$(grep -c -x -e 'pkill -KILL -x git' -e 'pkill -KILL -f git-remote-http' "$hs_stubs/calls")|$([ -e "$hs/c/.git/shallow.lock" ] && echo kept || echo gone)" '4|gone')"
+# Killed processes that never end (a stand-in pgrep always finds one, a stand-in sleep returns at
+# once): the wait for them is bounded, and the command fails by name rather than hang.
+hs_stuck="$hs/stuck"
+mkdir -p "$hs_stuck"
+printf '#!/usr/bin/env bash\nexit 124\n' > "$hs_stuck/timeout"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$hs_stuck/pgrep"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$hs_stuck/sleep"
+chmod +x "$hs_stuck/timeout" "$hs_stuck/pgrep" "$hs_stuck/sleep"
+hs_path="$hs_stuck:$hs_stubs"
+history_run pkg-v
+hs_path=$hs_stubs
+check "history: git that outlives its kill for 30 s fails the command by name, after the first attempt alone" \
+  "$(is "$rc|$(contains "$out" '^::error::fetch-history.sh: git or its remote helper still ran 30 s after it was killed')|$(grep -c '^attempt [123]: fetching' <<<"$out")" '1|true|1')"
+
+echo
 echo "Case: one publish job releases two packages from the run's commit"
 # release.yaml's publish job releases its packages one after another from one checkout, each from
 # the run's commit: `git checkout --force --detach "$GITHUB_SHA"` and `git clean -ffdx`, then
@@ -3494,4 +3601,4 @@ latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
 
-summary "release-push.sh version, tagged, tag, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
+summary "release-push.sh version, tagged, tag, history, pair-version, release, add-asset, release-section, push-tag, the leak guard over all seven of their writes to GitHub, check-built, extract-built, handed, hand-over, plugin-pair, legion-targets, legion-assets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's hand-over, plugin pair, legion archive check and worker_image_release steps and attestation gate, go-release-notices.sh's legion read, its checks of the built release binaries and its notices writes, and the image read of release-envoy-listener.yaml's Determine latest step"
