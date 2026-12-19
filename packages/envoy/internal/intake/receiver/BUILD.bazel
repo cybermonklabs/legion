@@ -33,6 +33,7 @@ go_library(
 
 go_test(
     name = "receiver_test",
+    timeout = "moderate",  # new test with no passing run in CI: 41.5 s passing on a dev box; short cut it at testwait's 30 s in CI run 50453155099, after 41.6 s
     srcs = [
         "behavior_test.go",
         "contract_test.go",

@@ -747,7 +747,7 @@ func TestTheReceiverStoresDuplicateAndArbitraryIDs(t *testing.T) {
 func TestEqualIdsOnTheTwoRoutesAreBothStored(t *testing.T) {
 	t.Parallel()
 	rig, served := realReceiver(t, nil)
-	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "issue_comment", "equal", intaketest.GitHubFixture(t, "issue-comment-created.json"), nil)).Code)
+	require.Equal(t, http.StatusOK, served.serve(intaketest.GitHubRequest(t, "/webhook/github", "issue_comment", "equal", intaketest.GitHubFixture(t, "recorded/issue_comment-created.json"), nil)).Code)
 	body := []byte(strings.Replace(slackEvent, "Ev0PV52K21", "equal", 1))
 	require.Equal(t, http.StatusOK, served.serve(intaketest.SlackRequest(t, "/webhook/slack", body, time.Now())).Code)
 	require.Equal(t, uint64(2), rig.Stored(t))

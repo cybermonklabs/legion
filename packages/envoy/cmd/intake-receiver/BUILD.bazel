@@ -24,6 +24,7 @@ go_binary(
 
 go_test(
     name = "intake-receiver_test",
+    timeout = "moderate",  # new test with no passing run in CI: 75.6 s passing on a dev box; short cut it at testwait's 30 s in CI run 50453155099, after 42.6 s
     srcs = [
         "cli_test.go",
         "contract_test.go",
