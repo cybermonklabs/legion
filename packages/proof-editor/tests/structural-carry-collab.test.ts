@@ -4342,10 +4342,15 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
   // which stands but for one he inserted that (e) pairs, that (f) refuses, that the fourth case
   // lets go, or that another writer deleted, or around the seed's break where he deleted it,
   // which may come back, as at main.
-  // CI runs 150 seeds and the pinned ones; a sweep runs more with the same bytes.
+  // CI runs 150 seeds and the pinned ones; the merge group's break sweep runs seeds 151 to 1,150
+  // with the same bytes.
   const SEEDS = Number(process.env.STRUCTURAL_CARRY_BREAK_SEEDS ?? "150");
   if (!Number.isInteger(SEEDS) || SEEDS < 1) {
     throw new Error("STRUCTURAL_CARRY_BREAK_SEEDS is no count");
+  }
+  const FIRST_SEED = Number(process.env.STRUCTURAL_CARRY_BREAK_SEEDS_FROM ?? "1");
+  if (!Number.isInteger(FIRST_SEED) || FIRST_SEED < 1 || FIRST_SEED > SEEDS) {
+    throw new Error("STRUCTURAL_CARRY_BREAK_SEEDS_FROM is no seed of the run");
   }
   /**
    * Seeds that run whatever `SEEDS` holds, whose read misses the trace where Bob's page reads none
@@ -5028,8 +5033,8 @@ describe("generated: Bob deletes letters and inserts or deletes hard breaks besi
     return judged;
   };
   for (const run of [
-    ...Array.from({ length: SEEDS }, (_, index) => index + 1),
-    ...PINNED.filter((run) => run > SEEDS),
+    ...Array.from({ length: SEEDS - FIRST_SEED + 1 }, (_, index) => FIRST_SEED + index),
+    ...(FIRST_SEED === 1 ? PINNED.filter((run) => run > SEEDS) : []),
   ]) {
     test(`seed ${run}`, async () => {
       const { failures, scenario } = await judgeBreaks(run);
