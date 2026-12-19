@@ -333,6 +333,22 @@ func TestVerifyFailsADeliveryWhoseBodyIsUnknown(t *testing.T) {
 	}
 }
 
+// A delivery sent with other bytes than its body's file, as the replay's -heads-every sends a check
+// run under a new id, is judged by the bytes sent: its envelope, built by the listener from those
+// bytes, is its own and the kind passes.
+func TestVerifyJudgesAVariedBodyByTheBytesSent(t *testing.T) {
+	lane := newTestLane(t)
+	job := lane.body(contracts.GithubWorkflowJob, 1)
+	varied := job
+	varied.body = []byte(`{"action":"completed","repository":{"full_name":"octo/repo"},"workflow_job":{"id":1,"run_id":777}}`)
+	lane.send(varied, false)
+	lane.store(varied, varied.guid)
+	report, out := lane.verify(contracts.GithubWorkflowJob)
+	if k := kind(t, report, contracts.GithubWorkflowJob); k.Verdict != "PASS" || k.EnvelopeMismatch != 0 || k.PayloadByteForByte != 1 {
+		t.Errorf("verdict %q, envelope mismatch %d, byte for byte %d, want PASS, 0 and 1\n%s", k.Verdict, k.EnvelopeMismatch, k.PayloadByteForByte, out)
+	}
+}
+
 // A delivery stored twice, past the stream's duplicate window, fails its kind, counted as stored
 // more than once and not as stored once, and the stream counts one id stored more than once.
 func TestVerifyFailsADeliveryStoredTwice(t *testing.T) {

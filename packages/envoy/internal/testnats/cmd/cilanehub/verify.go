@@ -347,7 +347,17 @@ func runVerify(ctx context.Context, js jetstream.JetStream, o verifyOptions, out
 			line.Problems = append(line.Problems, "the body "+s.file+" is in no -bodies directory, so its envelope is unchecked")
 			return
 		}
-		expected := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: s.kind, Delivery: id, Body: decode(s.file)}, body)
+		// The listener built its envelope from the bytes it was sent. Those are the stored payload when
+		// its SHA-256 is the one the -sent line gives, and they can differ from the body's file (the
+		// replay's -heads-every gives each check run a new id and head), so the expected envelope is
+		// built from them.
+		sent, decoded := body, decode(s.file)
+		if line.PayloadEqualsBody && env.Payload != string(body) {
+			sent = []byte(env.Payload)
+			decoded = nil
+			_ = json.Unmarshal(sent, &decoded)
+		}
+		expected := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: s.kind, Delivery: id, Body: decoded}, sent)
 		if msg.Subject() != expected.Topic || env.Topic != expected.Topic || env.SourceEventID != expected.SourceEventID {
 			k.SubjectOrDeliveryMismatch++
 			line.Problems = append(line.Problems, fmt.Sprintf("subject %s topic %s source_event_id %q, want %s and %q", msg.Subject(), env.Topic, env.SourceEventID, expected.Topic, expected.SourceEventID))
