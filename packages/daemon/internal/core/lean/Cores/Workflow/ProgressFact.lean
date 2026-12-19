@@ -1,29 +1,26 @@
 import Cores.Workflow.ProgressStated
 import Cores.Workflow.ProgressWhole
-import Cores.Workflow.ProgressCloseWhole
 import Cores.Workflow.ProgressWrites
 
 /-!
-# Progress over every fact and every run of the copy, the close's exclusions carried
+# Guarantee 1 over every fact and every run, from its parts
 
-The close of a fact leaves a next move for every open task only where its result holds none of the configurations
-`Excluded` names (`ProgressClose.lean`): each is a state today's copy leaves with no next move, built as a
-counterexample in `ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `ProgressCloseCx3.lean`, and named as a #10082
-defect. So the guarantee over a fact is stated in two parts: the invariant after every fact, unconditionally, and a
-next move for every open task where the fact's result is not excluded. The close reads the result's `Kept`
-(`ProgressKept.lean`: every pass records a read head), which every fact keeps from a start that keeps it
-(`factOf_kept`). The copy's settle fixpoint (LEGION 2026-12-18 01:41Z), its stale-evidence rerun (07:39Z), the decisions
-of 08:34Z on #10082 (the returns and rejoins of a moved pull request and of an unreadable merge, the review entered
-again, the rejoin of a wait whose work does not stand), the rerun of the done attesters (15:08Z) and the merge's gate on
-main (15:49Z) removed `PullMovedAfterPass`, `ApprovalNotAtHead` and `GateUnreadable`, and narrowed `WorkNotStanding`,
-`OwnAttestationStale`, `FailedAtHead` and `FinishedAttesterUncovered`; the engine's close notice (M7, 08:34Z) narrowed
-`MergeAtClosedPull` to a missing pull request (`ProgressClose.lean`).
+`fact_keeps_progress_of` puts the parts of guarantee 1 (`ProgressStated.lean`) together for any step function: every
+event keeps the invariant within a fact (`AllEventsKeep`), every write of the engine does (`WriteKeeps`), every fact
+keeps `Kept` (`FactKeepsKept`), and the close leaves a next move for each open task from a result that keeps `Kept`
+(`CloseProgressKept`). A fact's acts keep the invariant (`acts_keep`), its close does (`close_inv`), its result keeps
+`Kept`, and the close's part gives the next moves. `run_keeps_progress_of` carries it over a run of facts: each fact
+keeps `Inv` and `Kept`, so the next fact starts where the guarantee reads.
+
+For the copy's `step` (`fact_keeps_progress_step_of`): the writes (`writeKeeps`, `ProgressWrites.lean`), `Kept` over a
+fact (`factKeepsKept_step`, from `factOf_kept`) and the close (`closeProgress_step`) are cited; each `EventKeeps` is a
+hypothesis, given in `ProgressFinal.lean`. The parts rest on the sorries of the plan's stall list and gap list, each in
+a branch of a case split on exactly its configuration or at its named gap (`README.md`); none of them is a hypothesis
+here.
 -/
 
 namespace Workflow
 namespace Progress
-
-open Close (Excluded CloseProgressExcluded closeProgressExcluded_step)
 
 /-- Every fact whose acts meet the contract, from a state that keeps `Kept`, leaves a state that keeps it. -/
 def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
@@ -33,82 +30,91 @@ def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
 /-- The copy's `step` keeps `Kept` over every fact (`factOf_kept`). -/
 theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ h hF => factOf_kept h hF
 
-/-- Progress over a fact, the close's exclusions carried, from its three parts and `Kept` kept over a fact, for any step
-function. -/
-theorem fact_keeps_progress_excluded_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
-    (hW : WriteKeeps) (hK : FactKeepsKept stepFn) (hC : CloseProgressExcluded stepFn) :
-    FactKeepsProgressExcluded stepFn := by
-  intro reaches s acts «at» mid h hk hF
+/-- The close's part of guarantee 1: from a state that keeps the invariant, to a result that keeps it and `Kept`, the
+close leaves a next move for each open task of an issue that wants agents. -/
+def CloseProgressKept (stepFn : State → Event → State × List Effect) : Prop :=
+  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s →
+    Inv (closeFact stepFn s «at» mid) → CloseOK stepFn «at» mid s → Kept (closeFact stepFn s «at» mid) →
+    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) → Progressing reaches (closeFact stepFn s «at» mid)
+
+theorem closeProgress_step : CloseProgressKept step := by
+  sorry -- PORT: G1Close's `Close.closeProgress_step` (ProgressCloseWhole) does not build on this branch yet
+
+/-- **Guarantee 1 over a fact**, from its four parts, for any step function. -/
+theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
+    (hW : WriteKeeps) (hK : FactKeepsKept stepFn) (hC : CloseProgressKept stepFn) : FactKeepsProgress stepFn := by
+  intro reaches s acts «at» mid h hk hF hR
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
   have hI := close_inv hE hW (runActs stepFn s acts) «at» mid h' hc
-  exact ⟨hI, fun hX hR => hC reaches (runActs stepFn s acts) «at» mid h' hI hc (hK s acts «at» mid hk hF) hX hR⟩
+  have hK' := hK s acts «at» mid hk hF
+  exact ⟨hI, hK', hC reaches (runActs stepFn s acts) «at» mid h' hI hc hK' hR⟩
 
-/-- Progress over a run, the close's exclusions carried, from progress over a fact and `Kept` kept over a fact. -/
-theorem run_keeps_progress_excluded_of {stepFn : State → Event → State × List Effect} (hK : FactKeepsKept stepFn)
-    (hF : FactKeepsProgressExcluded stepFn) : RunKeepsProgressExcluded stepFn := by
+/-- **Guarantee 1 over a run**, from guarantee 1 over a fact: each fact keeps `Inv` and `Kept`, so every state the run
+reaches is one the guarantee over a fact reads. -/
+theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect} (hF : FactKeepsProgress stepFn) :
+    RunKeepsProgress stepFn := by
   have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), Inv s →
-      Kept s → FactsOK stepFn s facts → ∀ k, k ≤ facts.length →
-        Inv (runFacts stepFn s (facts.take k)) ∧
-          (0 < k → Excluded (runFacts stepFn s (facts.take k)) →
-            (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
-            Progressing reaches (runFacts stepFn s (facts.take k))) := by
+      Kept s → FactsOK stepFn s facts → ∀ k, k ≤ facts.length → 0 < k →
+        (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
+        Progressing reaches (runFacts stepFn s (facts.take k)) := by
     intro reaches facts
     induction facts with
     | nil =>
-      intro s h _ _ k hk
+      intro s _ _ _ k hk h0
       have : k = 0 := by simpa using hk
       subst this
-      exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
+      exact absurd h0 (Nat.lt_irrefl 0)
     | cons f facts ih =>
-      intro s h hk hok k hkl
+      intro s h hk hok k hkl h0 hR
       obtain ⟨acts, «at», mid⟩ := f
       obtain ⟨hF1, hrest⟩ := hok
       cases k with
-      | zero => exact ⟨h, fun h0 => absurd h0 (Nat.lt_irrefl 0)⟩
+      | zero => exact absurd h0 (Nat.lt_irrefl 0)
       | succ k =>
         have hk' : k ≤ facts.length := by simpa using hkl
-        have hfact := hF reaches s acts «at» mid h hk hF1
-        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid) hfact.1 (hK s acts «at» mid hk hF1) hrest k hk'
-        refine ⟨by simpa [runFacts] using hI, fun _ hX hR => ?_⟩
         cases k with
         | zero =>
-          simpa [runFacts] using hfact.2 (by simpa [runFacts] using hX) (by simpa [runFacts] using hR)
+          simpa [runFacts] using (hF reaches s acts «at» mid h hk hF1 (by simpa [runFacts] using hR)).2.2
         | succ k =>
+          have hfact := hF (fun _ => True) s acts «at» mid h hk hF1 (fun _ _ _ => trivial)
           simpa [runFacts] using
-            hP (Nat.succ_pos k) (by simpa [runFacts] using hX) (by simpa [runFacts] using hR)
-  intro reaches s facts h hk hok k hk0 hle hX hR
-  exact (keep reaches facts s h hk hok k hle).2 hk0 hX hR
+            ih (factOf stepFn s acts «at» mid) hfact.1 hfact.2.1 hrest (k + 1) hk' (Nat.succ_pos k)
+              (by simpa [runFacts] using hR)
+  intro reaches s facts h hk hok k hk0 hle hR
+  exact keep reaches facts s h hk hok k hle hk0 hR
 
-/-- **The copy's `step`**: progress over a fact, the close's exclusions carried, from the event parts. The writes
-(`writeKeeps`), `Kept` over a fact (`factKeepsKept_step`) and the close (`closeProgressExcluded_step`) are proved;
-each `EventKeeps` is proved in `ProgressReport.lean`, `ProgressEvents.lean`, `ProgressSettle.lean` and
-`ProgressEventsWhole.lean`. -/
+/-- **The copy's `step`**: guarantee 1 over a fact, from the event parts. The writes (`writeKeeps`), `Kept` over a fact
+(`factKeepsKept_step`) and the close (`closeProgress_step`) are cited; each `EventKeeps` is proved in
+`ProgressReport.lean`, `ProgressEvents.lean`, `ProgressSettle.lean` and `ProgressEventsWhole.lean`. -/
 theorem fact_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
     (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint) :
-    FactKeepsProgressExcluded step :=
-  fact_keeps_progress_excluded_of (allEventsKeep_step hR hD hP hA hW hS hT hO) writeKeeps factKeepsKept_step
-    closeProgressExcluded_step
+    FactKeepsProgress step :=
+  fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO) writeKeeps factKeepsKept_step closeProgress_step
 
-/-- **The copy's `step`**: progress over a run, the close's exclusions carried, from the event parts. -/
+/-- **The copy's `step`**: guarantee 1 over a run, from the event parts. -/
 theorem run_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
     (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint) :
-    RunKeepsProgressExcluded step :=
-  run_keeps_progress_excluded_of factKeepsKept_step (fact_keeps_progress_step_of hR hD hP hA hW hS hT hO)
+    RunKeepsProgress step :=
+  run_keeps_progress_of (fact_keeps_progress_step_of hR hD hP hA hW hS hT hO)
 
 end Progress
 end Workflow
 
-/-- info: 'Workflow.Progress.factKeepsKept_step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.factKeepsKept_step' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.factKeepsKept_step
-/-- info: 'Workflow.Progress.fact_keeps_progress_excluded_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_excluded_of
-/-- info: 'Workflow.Progress.run_keeps_progress_excluded_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_excluded_of
-/-- info: 'Workflow.Progress.fact_keeps_progress_step_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.Progress.fact_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_of
+/-- info: 'Workflow.Progress.run_keeps_progress_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_of
+/--
+info: 'Workflow.Progress.fact_keeps_progress_step_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_step_of
-/-- info: 'Workflow.Progress.run_keeps_progress_step_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Workflow.Progress.run_keeps_progress_step_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_step_of
