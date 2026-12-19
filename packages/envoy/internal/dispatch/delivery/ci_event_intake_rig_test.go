@@ -23,22 +23,16 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/topology"
 )
 
-// The CI intake's test rig: the test's own JetStream account (testnats.URL) holding a copy of the
-// CI events stream and of Dispatch's durable on it, as the webhook listener creates them (D19: six
-// filter subjects, explicit acknowledgement, no limit on deliveries), the test's own database
-// (storetest.Open), and intakes built on them with a tuning of the test's own.
+// The CI intake's test rig uses an independent notifications stream and database.
+// A keeper holds non-CI messages; dispatch-ci holds its own filtered messages.
 
 // ciRigDurable is the durable the rig makes, the CI intake's.
 const ciRigDurable = ciIntakeDurable
 
 // ciDurableFilters are the durable's six filter subjects (D19).
-var ciDurableFilters = []string{
-	"notifications.ci.*.*.check_run", "notifications.ci.*.*.check_suite", "notifications.ci.*.*.status",
-	"notifications.ci.*.*.workflow_run", "notifications.ci.*.*.workflow_job", "notifications.ci.*.*.repair",
-}
+var ciDurableFilters = contracts.DispatchCIFilterSubjects()
 
 // ciRigOptions shape the rig's stream copy and its durable: the durable's ack wait (2 minutes, the
 // row's, by default) and MaxAckPending (1,000 by default), the stream's MaxAge (none by default) and
@@ -96,9 +90,7 @@ func newCIRig(t *testing.T, registry *cievents.Registry, options ciRigOptions) *
 	return r
 }
 
-// makeStream makes the stream copy: CIEventsSubjects, one copy on file storage, options.duplicates
-// (the row's two minutes by default) as its duplicate window, and options.maxAge, which NATS holds
-// the window to.
+// makeStream creates a notifications stream with production's interest retention.
 func (r *ciRig) makeStream() {
 	r.t.Helper()
 	duplicates := 2 * time.Minute
@@ -109,10 +101,27 @@ func (r *ciRig) makeStream() {
 		duplicates = min(duplicates, r.options.maxAge)
 	}
 	if _, err := r.js.AddStream(&natsgo.StreamConfig{
-		Name: topology.CIEventsStream, Subjects: []string{topology.CIEventsSubjects}, Storage: natsgo.FileStorage,
-		Replicas: 1, Duplicates: duplicates, MaxAge: r.options.maxAge,
+		Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.FileStorage,
+		Retention: natsgo.InterestPolicy, Replicas: 1, Duplicates: duplicates, MaxAge: r.options.maxAge,
 	}); err != nil {
-		r.t.Fatalf("make %s: %v", topology.CIEventsStream, err)
+		r.t.Fatalf("make %s: %v", bus.Stream, err)
+	}
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: "non-ci-keeper", AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: "notifications.github.*.*.ci.merge_group.>",
+	}); err != nil {
+		r.t.Fatalf("make non-CI keeper: %v", err)
+	}
+}
+
+// standIn holds copies independently of dispatch-ci, including while it is absent.
+func (r *ciRig) standIn() {
+	r.t.Helper()
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: "stand-in", AckPolicy: natsgo.AckExplicitPolicy,
+		FilterSubject: "notifications.github.>",
+	}); err != nil {
+		r.t.Fatalf("make stand-in: %v", err)
 	}
 }
 
@@ -126,7 +135,7 @@ func (r *ciRig) makeDurable() {
 	if maxAckPending == 0 {
 		maxAckPending = 1000
 	}
-	if _, err := r.js.AddConsumer(topology.CIEventsStream, &natsgo.ConsumerConfig{
+	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy, AckWait: ackWait, MaxAckPending: maxAckPending,
 		MaxDeliver: -1, DeliverPolicy: natsgo.DeliverAllPolicy, FilterSubjects: ciDurableFilters,
 	}); err != nil {
@@ -169,9 +178,16 @@ func (r *ciRig) startWith(registry *cievents.Registry, met *metrics.Registry) (*
 func ciEnvelope(kind, delivery, body string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID: "event-" + delivery, Source: "github", SourceEventID: delivery,
-		Topic: contracts.GithubCISubject("octo-org", "octo-repo", kind), DedupeKey: "github." + delivery,
+		Topic: ciCopySubject(kind), DedupeKey: "github." + delivery,
 		IssuedAt: 1, PayloadSummary: kind, Payload: body, TraceID: "trace-" + delivery,
 	}
+}
+
+func ciCopySubject(kind string) string {
+	if kind == contracts.GithubCIRepair {
+		return contracts.GithubCIRepairSubject("octo-org", "octo-repo")
+	}
+	return contracts.GithubSubject("octo-org", "octo-repo", "ci."+kind+".completed")
 }
 
 // publish stores item on the stream under its message id, as the listener's publish does, and
@@ -199,7 +215,7 @@ func (r *ciRig) publishDelivery(kind, delivery, body string) uint64 {
 // consumer reads the durable's state.
 func (r *ciRig) consumer() *natsgo.ConsumerInfo {
 	r.t.Helper()
-	info, err := r.js.ConsumerInfo(topology.CIEventsStream, ciRigDurable)
+	info, err := r.js.ConsumerInfo(bus.Stream, ciRigDurable)
 	if err != nil {
 		r.t.Fatalf("read %s: %v", ciRigDurable, err)
 	}
@@ -230,7 +246,7 @@ func (r *ciRig) awaitFetches(n int64) {
 // position is the intake's stored position.
 type ciRigPosition struct {
 	epoch, lastApplied, fetched int64
-	oldestOpen, fetchedAt       *time.Time
+	oldestOpen, fetchedAt, behindSince *time.Time
 }
 
 // position reads the intake's stored position; ok false where none is stored.
@@ -238,9 +254,9 @@ func (r *ciRig) position() (ciRigPosition, bool) {
 	r.t.Helper()
 	var p ciRigPosition
 	err := r.pool.QueryRow(context.Background(), `select coalesce(stream_epoch, 0), last_applied_seq, coalesce(fetched_seq, 0),
-			oldest_open_published_at, fetched_published_at
+			oldest_open_published_at, fetched_published_at, behind_since
 		from ci_event_positions where durable = $1 and worker = 0`, ciRigDurable).
-		Scan(&p.epoch, &p.lastApplied, &p.fetched, &p.oldestOpen, &p.fetchedAt)
+		Scan(&p.epoch, &p.lastApplied, &p.fetched, &p.oldestOpen, &p.fetchedAt, &p.behindSince)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, false
 	}
@@ -304,7 +320,7 @@ func (r *ciRig) parkedCount(reason string) int {
 // streamEpoch is the stream's epoch now, as the intake reads it.
 func (r *ciRig) streamEpoch() int64 {
 	r.t.Helper()
-	info, err := r.js.StreamInfo(topology.CIEventsStream)
+	info, err := r.js.StreamInfo(bus.Stream)
 	if err != nil {
 		r.t.Fatal(err)
 	}

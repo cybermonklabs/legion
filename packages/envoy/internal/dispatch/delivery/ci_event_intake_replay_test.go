@@ -12,12 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/topology"
 )
 
 // The replay of parked no_handler rows (D6, "Projection versions, and replay at every bind"): at
@@ -253,6 +253,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 		return cievents.Held
 	}))
 	r := newCIRig(t, registry, ciRigOptions{duplicates: time.Second})
+	r.standIn()
 	r.rowsTable()
 	epoch := r.streamEpoch()
 	failPublish := func() error { return errors.New("the injected publish failure") }
@@ -274,7 +275,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 		return acked.Load(), !held && acked.Load() >= 2
 	})
 	replayID := fmt.Sprintf("replay:%s:%d:7", ciTestKind, epoch)
-	stored, err := r.js.GetLastMsg(topology.CIEventsStream, contracts.GithubCISubject("octo-org", "octo-repo", contracts.GithubCIRepair))
+	stored, err := r.js.GetLastMsg(bus.Stream, contracts.GithubCIRepairSubject("octo-org", "octo-repo"))
 	if err != nil || stored.Header.Get("Nats-Msg-Id") != replayID {
 		t.Fatalf("the stream's last .repair message is %+v (%v), want the replay message %s", stored, err, replayID)
 	}
@@ -283,7 +284,7 @@ func TestAReplayedRowThatNeedsAHoldIsPublishedAgainAndAppliedOnce(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := cievents.ReplayEnvelope(contracts.GithubCISubject("octo-org", "octo-repo", ciTestKind), original, epoch, 7, parkedPublished(7))
+	again, err := cievents.ReplayEnvelope(ciCopySubject(ciTestKind), original, epoch, 7, parkedPublished(7))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +318,7 @@ func TestParkedRowsReplayBetweenFetchedBatches(t *testing.T) {
 		select $1, 100000 + n, $2, $3, 'parked-' || n,
 			'no_handler', json_build_object('source', 'github', 'source_event_id', 'parked-' || n, 'topic', $3::text,
 				'dedupe_key', 'github.parked-' || n, 'issued_at', 1, 'payload_summary', '', 'trace_id', '', 'payload', '{}')::text, now()
-		from generate_series(1, 1000) as n`, epoch, ciTestKind, contracts.GithubCISubject("octo-org", "octo-repo", ciTestKind)); err != nil {
+		from generate_series(1, 1000) as n`, epoch, ciTestKind, ciCopySubject(ciTestKind)); err != nil {
 		t.Fatal(err)
 	}
 	var last uint64
