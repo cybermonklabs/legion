@@ -50,7 +50,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 		// A setting that names another address than the socket's is refused, naming the
-		// setting and the socket; so is port 0, which never names a socket's port.
+		// setting and the socket.
 		otherPort := strconv.Itoa(address.Port%65535 + 1)
 		for name, value := range map[string]string{
 			"DISPATCH_PORT":        otherPort,
@@ -61,7 +61,9 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("%s=%s with the socket on %s: err = %v, want a refusal naming both", name, value, address, err)
 			}
 		}
-		refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, "DISPATCH_PORT=0")
+		// Port 0, which never names a socket's port, is refused by the port's own bounds, the one
+		// integer rule, before any comparison.
+		refusedWith(t, map[string]string{"DISPATCH_LISTEN_FD": descriptor, "DISPATCH_PORT": "0"}, `DISPATCH_PORT="0" (expected a port number 1-65535)`)
 		// A descriptor that is not a listening socket is refused, and nothing is bound in its
 		// place.
 		notASocket, err := os.Open(os.DevNull)

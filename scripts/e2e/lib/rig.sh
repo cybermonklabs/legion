@@ -314,6 +314,44 @@ start_kept() {
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
 . "$root/scripts/e2e/lib/report-port.sh"
 
+# dispatch_listening is the PATTERN report_port takes for Dispatch's listening line, in each form
+# a Dispatch server writes it: one JSON object,
+# `{…"message":"dispatch: listening",…"addr":"127.0.0.1:<port>",…}`, and the slog text line of an
+# earlier build, `msg="dispatch: listening" … addr=127.0.0.1:<port>`, which a caller's
+# run-server.sh runs where DISPATCH_E2E_SERVER_BIN names one or the checkout is an older one.
+# report_port reads an extended regular expression, not a line's fields, so the pattern holds to
+# the order both handlers write: NewCloudHandler writes `time`, `severity` and `message`, then
+# every attribute, and slog's text handler `msg` before every attribute, so `addr` stands after
+# the message wherever it stands among the attributes, and the pattern takes it there.
+# shellcheck disable=SC2034 # read by the scripts that source this file
+dispatch_listening='(msg="dispatch: listening" (.* )?addr=|"message":"dispatch: listening",(.*,)?"addr":")127\.0\.0\.1:'
+
+# dispatch_log_lines LOG MESSAGE [KEY=VALUE]... prints each line of Dispatch's log LOG whose
+# `message` is MESSAGE and whose field KEY holds VALUE for each KEY=VALUE: a string field as its
+# text, any other as its JSON (a number's digits, true). A drive that reads it runs this
+# checkout's own Dispatch, which writes each line as one JSON object (logging.NewCloudHandler), so
+# any other line is passed over.
+dispatch_log_lines() {
+  _dispatch_log_fields "$1" "message=$2" "${@:3}"
+}
+
+# dispatch_log_level_lines LOG LEVEL [KEY=VALUE]... prints each line of LOG whose `severity` is
+# LEVEL (DEBUG, INFO, WARNING or ERROR), held to each KEY=VALUE as dispatch_log_lines holds it.
+dispatch_log_level_lines() {
+  _dispatch_log_fields "$1" "severity=$2" "${@:3}"
+}
+
+_dispatch_log_fields() {
+  local _log=$1
+  shift
+  # shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+  jq -Rr '[$ARGS.positional[] | capture("^(?<key>[^=]+)=(?<value>.*)$")] as $want
+    | . as $line
+    | (fromjson? | objects) as $fields
+    | select(all($want[]; ($fields[.key] | if type == "string" then . else tojson end) == .value))
+    | $line' "$_log" --args "$@"
+}
+
 # report_address LOG PATTERN prints the address a process that bound port 0 itself reported, as
 # HOST:PORT: the word right after the first match of the extended regular expression PATTERN in
 # LOG, which ends at the space before it (natsd: 'Listening for client connections on ', on a

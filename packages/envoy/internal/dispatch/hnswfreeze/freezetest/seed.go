@@ -20,9 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// factsStartBound reads only complete rows using the proof's text-log convention.
-// The first pass is after the private start. TextHandler floors KindTime to milliseconds,
-// so adding a millisecond rounds outward rather than pretending the logged value is exact.
+// factsStartBound reads only complete lines, in either form lines reads.
+// The first pass is after the private start. The text form floors KindTime to milliseconds and the
+// JSON form writes it whole, so adding a millisecond rounds outward in both rather than pretending
+// a floored value is exact.
 // No matching complete line means the first pass has not been observed yet, not quietness.
 func factsStartBound(raw string) (string, time.Time, error) {
 	passes := lines(raw, "dispatch: Legion facts pass started", "")

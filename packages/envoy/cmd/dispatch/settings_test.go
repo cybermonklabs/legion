@@ -683,11 +683,17 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-// natsConnect connects to url with the environment values holds, read through the settings table
-// alone (bus.WithEnvironment), and closes the client when the connect succeeds: a case reads only
-// its error.
+// natsConnect connects to url as the server does: the boot resolves its NATS credential from the
+// environment values holds (resolveBootConfig), and the connect is handed that credential
+// (bus.WithCredential) and the table's lookup. It closes the client when the connect succeeds: a
+// case reads only its error.
 func natsConnect(values map[string]string, url string) error {
-	client, err := bus.Connect([]string{url}, bus.WithEnvironment(envGetter(values).lookup))
+	env := bootEnvironment(values)
+	boot, err := resolveBootConfig(env)
+	if err != nil {
+		return err
+	}
+	client, err := bus.Connect([]string{url}, bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential))
 	if err == nil {
 		client.Close()
 	}
@@ -931,7 +937,7 @@ func TestBootRefusesAnEmptySigningKeyFileWithoutPanicking(t *testing.T) {
 	if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
 		t.Errorf("the boot with an empty signing-key file exited %d, want 1:\n%s", code, output)
 	}
-	if !strings.Contains(output, `msg="dispatch: load signing key"`) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
+	if !process.logged(logLine("dispatch: load signing key")) || !strings.Contains(output, keyFile) || !strings.Contains(output, "is empty") {
 		t.Errorf("the boot with an empty signing-key file did not refuse it by name (%s):\n%s", keyFile, output)
 	}
 	if strings.Contains(output, "panic") {

@@ -32,6 +32,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	warnRetiredSettings(env)
+	if err := refuseBlankFileSettings(env); err != nil {
+		return bootConfig{}, err
+	}
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -102,13 +105,22 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	boot.PprofAddr = pprofAddr
-	if boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS"); err != nil {
+	maxLiveRooms, _, err := integerSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+	if err != nil {
 		return bootConfig{}, err
 	}
-	if boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS"); err != nil {
+	boot.MaxLiveRooms = int(maxLiveRooms)
+	maxDocConnections, _, err := integerSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+	if err != nil {
 		return bootConfig{}, err
 	}
-	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
+	boot.MaxDocConnections = int(maxDocConnections)
+	if !boot.NATSDisabled {
+		if boot.NATSCredential, err = resolveNATSCredential(env); err != nil {
+			return bootConfig{}, err
+		}
+	}
+	if boot.NATSReplicas, err = natsReplicas(env); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
@@ -231,31 +243,6 @@ func readGitHubLink(env settingValues) (routes.GitHubLink, error) {
 	return link, nil
 }
 
-// parsePort reads the port a setting names: decimal digits alone, 1-65535. The error names the
-// setting, so a refusal says which variable to fix.
-func parsePort(name, raw string) (int, error) {
-	port, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || port < 1 || port > 65535 {
-		return 0, fmt.Errorf("invalid %s %q: want a port number 1-65535", name, raw)
-	}
-	return port, nil
-}
-
-// positiveSetting reads the positive whole number the setting name holds: decimal digits alone,
-// at least 1, with whitespace at either end ignored; unset or empty, it is 0. The error names the
-// setting and the value, so a refusal says which variable to fix.
-func positiveSetting(env settingValues, name string) (int, error) {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return 0, nil
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || value < 1 {
-		return 0, fmt.Errorf("%s=%q (expected a positive integer)", name, raw)
-	}
-	return value, nil
-}
-
 // apiV1End reads DISPATCH_API_V1_END, the instant /api/v1 ends, as time.RFC3339 parses it once
 // whitespace at either end is trimmed (envoy-infra's gcp:Dispatch parses its apiV1End input the
 // same way but untrimmed, so it refuses a value with such whitespace before it renders the
@@ -326,28 +313,80 @@ func roleHolderWindows(env settingValues) (roles.Windows, error) {
 	return roles.Windows{Live: live, Horizon: horizon}, nil
 }
 
+// natsReplicasRule is the integer rule of the ENVOY_NATS_REPLICAS row: the copies a clustered
+// NATS keeps of a stream, at most bus.MaxReplicas.
+var natsReplicasRule = &integerRule{Min: 1, Max: bus.MaxReplicas, Expected: fmt.Sprintf("a whole number of copies from 1 to %d", bus.MaxReplicas)}
+
+// natsReplicas is ENVOY_NATS_REPLICAS as the server and redeliver-webhooks read it: unset, the one
+// copy a single NATS server keeps.
+func natsReplicas(env settingValues) (int, error) {
+	replicas, set, err := integerSetting(env, bus.ReplicasEnvVar)
+	switch {
+	case err != nil:
+		return 0, err
+	case !set:
+		return 1, nil
+	}
+	return int(replicas), nil
+}
+
+// resolveNATSCredential reads Dispatch's NATS credential settings once, through the table, into
+// the value each of its connections hands the bus (bus.WithCredential), so the bus reads none of
+// them from the environment. Where a service variable is set beside a seed variable, it names the
+// seed variable without opening its file, so the bus refuses the pair naming both.
+func resolveNATSCredential(env settingValues) (bus.Credential, error) {
+	var cred bus.Credential
+	cred.ServiceTokenFile = strings.TrimSpace(env.get(bus.ServiceTokenFileEnvVar))
+	cred.ServiceTokenFileSet = cred.ServiceTokenFile != ""
+	cred.ServiceGoogleAudience, cred.ServiceGoogleAudienceSet = env.lookup(bus.ServiceGoogleAudienceEnvVar)
+	if cred.ServiceTokenFileSet || cred.ServiceGoogleAudienceSet {
+		for _, name := range []string{bus.NkeySeedFileEnvVar, bus.NkeySeedEnvVar} {
+			if _, set := env.lookup(name); set {
+				cred.SeedSet, cred.SeedVariable = true, name
+				break
+			}
+		}
+		return cred, nil
+	}
+	var err error
+	if cred.Seed, cred.SeedVariable, err = fileSetting(env, bus.NkeySeedEnvVar); err != nil {
+		return bus.Credential{}, err
+	}
+	cred.SeedSet = cred.SeedVariable != ""
+	return cred, nil
+}
+
 // resolveListen says where the server serves. With DISPATCH_LISTEN_FD it is the inherited socket
 // that names, at the socket's own address, and DISPATCH_LISTEN_HOST and DISPATCH_PORT, each only
 // when set, must name that address: no default stands in for one that is unset. An empty value
 // reads as unset: without the socket an empty one is its default, and the listener reads an empty
 // ENVOY_LISTEN_HOST or PORT as unset too. Without DISPATCH_LISTEN_FD, it is the address
-// listenAddress builds, for main to bind. It only inspects the socket; main adopts it, so nothing a
-// caller of resolveBootConfig gets owns a descriptor.
+// listenAddress builds, for main to bind. The descriptor and the port are read by the table's
+// integer rule and handed to listenfd as the numbers read, so nothing parses either again. It only
+// inspects the socket; main adopts it, so nothing a caller of resolveBootConfig gets owns a
+// descriptor.
 func resolveListen(env settingValues) (string, *listenfd.Socket, error) {
-	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
+	descriptor, set, err := integerSetting(env, "DISPATCH_LISTEN_FD")
+	if err != nil {
+		return "", nil, err
+	}
 	if !set {
 		address, err := listenAddress(env)
 		return address, nil, err
 	}
-	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
+	socket, err := listenfd.InspectFD("DISPATCH_LISTEN_FD", int(descriptor))
 	if err != nil {
 		return "", nil, err
 	}
-	setting := func(name string) listenfd.Setting {
-		value := strings.TrimSpace(env.get(name))
-		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
+	port, portSet, err := integerSetting(env, "DISPATCH_PORT")
+	if err != nil {
+		return "", nil, err
 	}
-	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
+	host := strings.TrimSpace(env.get("DISPATCH_LISTEN_HOST"))
+	if err := socket.CheckAgainstNumber(
+		listenfd.Setting{Name: "DISPATCH_LISTEN_HOST", Value: host, Set: host != ""},
+		listenfd.PortNumber{Name: "DISPATCH_PORT", Number: int(port), Set: portSet},
+	); err != nil {
 		return "", nil, err
 	}
 	return socket.Addr().String(), &socket, nil
@@ -362,13 +401,14 @@ func listenAddress(env settingValues) (string, error) {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
-	port := strings.TrimSpace(env.get("DISPATCH_PORT"))
-	if port == "" {
-		port = defaultListenPort
-	} else if _, err := parsePort("DISPATCH_PORT", port); err != nil {
+	port, set, err := integerSetting(env, "DISPATCH_PORT")
+	if err != nil {
 		return "", err
 	}
-	return net.JoinHostPort(host, port), nil
+	if !set {
+		return net.JoinHostPort(host, defaultListenPort), nil
+	}
+	return net.JoinHostPort(host, strconv.FormatInt(port, 10)), nil
 }
 
 func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, error) {
@@ -380,11 +420,11 @@ func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, erro
 		}
 		pacing.Duty = duty
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")); raw != "" {
-		rate, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || rate <= 0 {
-			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND=%q (expected a positive whole number of bytes, such as 2097152)", raw)
-		}
+	rate, set, err := integerSetting(env, "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")
+	if err != nil {
+		return api.MeaningVectorsPacing{}, err
+	}
+	if set {
 		pacing.WALBytesPerSecond = rate
 	}
 	return pacing, nil

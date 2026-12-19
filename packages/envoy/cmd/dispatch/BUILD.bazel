@@ -340,6 +340,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+        # serverLinesFixture reads the server's captured stderr from internal/logtest's testdata.
+        "//packages/envoy/internal/logtest:testdata/json.stderr",  # keep
+        "//packages/envoy/internal/logtest:testdata/text.stderr",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":dispatch_lib"],

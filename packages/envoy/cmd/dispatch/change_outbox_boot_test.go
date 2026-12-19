@@ -1,7 +1,6 @@
 package main
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -35,11 +34,10 @@ func TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes(t *testing.T
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
 	served := time.Since(started)
-	output := process.Output.String()
-	drained := strings.Index(output, `msg="dispatch: moved the delivery changes left pending into the change log" moved=2`)
-	listening := strings.Index(output, process.listeningLine())
+	drained := process.logIndex(logLine("dispatch: moved the delivery changes left pending into the change log", "moved", "2"))
+	listening := process.logIndex(process.listeningLine())
 	if drained < 0 || listening < 0 || drained > listening {
-		t.Errorf("the boot's output holds its drain of both pending changes at %d and its listening line at %d, want the drain first:\n%s", drained, listening, output)
+		t.Errorf("the boot's log holds its drain of both pending changes as line %d and its listening line as line %d, want the drain first:\n%s", drained, listening, process.Output.String())
 	}
 	var moved int
 	if err := database.Pool.QueryRow(ctx, `

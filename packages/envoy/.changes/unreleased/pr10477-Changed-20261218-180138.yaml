@@ -1,0 +1,63 @@
+kind: Changed
+body: |-
+  Dispatch's server and each of its subcommands write every log line to stderr as one JSON object,
+  the form the secrets broker writes: `time` (RFC 3339, UTC), `severity` (`INFO`, `WARNING` or
+  `ERROR`) and `message`, then each attribute as a member of its own, a number as a JSON number and
+  a duration as its Go string such as `1m30s`. Cloud Logging reads such a line as `jsonPayload`, and
+  the entry's severity is the line's. The lines were slog text (`time=… level=INFO msg="…"
+  key=value`), which Cloud Logging kept as `textPayload` at the stream's severity, `ERROR`. The
+  `github_rate_reading`, `github_rate_conflict` and `github_native_cost_receipt` lines and the CI
+  reconcile's lines, JSON already, now carry `message` and `severity` where they carried `msg` and
+  `level`. An attribute that was named `message` is renamed, since `message` is now the line's
+  own: it is `message_id` on `dispatch: broadcast delivery`, `dispatch: resume an owed delivery`
+  and `dispatch: read the answer to a side question`, and `sdk_message` on `dispatch: aws sdk`.
+  `redeliver-webhooks` writes its sweep's log lines to stderr as JSON, where they were text on
+  stdout; its usage, refusals, failures, table and summary stay text on stdout, as does all other
+  text a subcommand writes for the person who runs it. A reader of the text form (a log query on
+  `textPayload`, a log-based metric or alert, a `grep` for `msg="…"`) must read the JSON form, and
+  read both while the log store holds lines of earlier builds or a rollback may write text again,
+  with each filter term in both forms, such as `(textPayload:"msg=\"dispatch: request\"" OR
+  jsonPayload.message="dispatch: request")`.
+
+  `aws:Dispatch` counts each of its two log alarms' lines in both forms: beside the text filters
+  `<N>-stream-subject-dropped-filter` and `<N>-nested-pool-acquire-filter` it registers
+  `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`, CloudWatch
+  JSON filters on the line's `severity` and `message`, each counting into its text filter's metric
+  (`StreamSubjectsDropped`, `NestedPoolAcquire`). An apply of this release creates the two filters.
+
+  One blank rule holds for every file setting: each `File` row, in its `_FILE` form and its bare
+  form, and each setting whose name ends in `_FILE`. Any of them set to nothing but whitespace now
+  refuses startup, `<NAME> is set but empty`, whether or not the mode in use reads it:
+  `NATS_NKEY_SEED_FILE`, `NATS_NKEY_SEED`, `NATS_SERVICE_TOKEN_FILE`, `ENVOY_ACCOUNT_TOKEN_FILE`,
+  `DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE`, `DISPATCH_AZURE_EMBED_KEY_FILE`,
+  `DISPATCH_AZURE_EMBED_KEY`, `DISPATCH_AZURE_FEDERATED_TOKEN_FILE`, `DISPATCH_CHAT_TOKEN_FILE`,
+  `DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE` and `DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE`. Leave a
+  setting out of the environment to leave it unset;
+  `deploy/compose/dispatch.compose.yml` no longer hands Dispatch an empty `ENVOY_ACCOUNT_TOKEN_FILE`.
+  Dispatch reads `NATS_NKEY_SEED_FILE` once, at start, and hands the seed to each of its NATS
+  connections, so a seed file rewritten after start changes nothing for the running process.
+
+  Every integer setting (the ports, `DISPATCH_LISTEN_FD`, the App ids, the tokens-per-minute quotas,
+  the room and connection caps, `ENVOY_NATS_REPLICAS` and the others `envoy-dispatch settings`
+  lists as numbers) is decimal digits alone within its bounds, with whitespace at either end
+  trimmed and an empty value unset. A sign (`+5`), a point, an exponent, a hexadecimal prefix or any
+  other character that is not a digit refuses startup, `NAME="<value>" (expected …)`. The same rule
+  reads the numbers inside `DISPATCH_MERGE_WINDOW_QUEUE_CAPS`, `DISPATCH_MERGE_BOT_GROUP_SIZES` and
+  `DISPATCH_MODEL_DEPLOYMENT_QUOTAS`. `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` is an integer setting
+  of its own, from 1 to 2147483647, and any other value refuses startup in that one form, where the
+  refusal named both approval check settings. `DISPATCH_REVIEWER_APP_ID` alone logs a warning for
+  such a value and matches no App. `DISPATCH_APP_ID` is read, by the same rule, only where
+  `DISPATCH_APP_CLIENT_ID` is set, as before: where `app.json` names the App, a value left in
+  `DISPATCH_APP_ID` is not read and refuses no start.
+
+  A fault of `envoy.json` is still refused naming its key as the file writes it, and several
+  unrecognized keys of one section are now listed in the file's order. Its invalid-JSON error names
+  a bad escape in a string (`"\x"`, `"\u12"`) at its backslash, where it named the escape's last
+  byte, and a non-ASCII byte outside a string (a UTF-8 byte order mark, or `é` as a value) at
+  its first byte: a file that starts with a byte order mark reads `line 1, column 1`, where it read
+  `column 3`.
+
+  To go back, revert the merge of this change.
+time: 2026-12-18T18:01:38Z
+custom:
+    Issue: pr10477

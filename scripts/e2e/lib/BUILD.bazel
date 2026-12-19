@@ -36,7 +36,9 @@ bun_test(
         "//packages/contracts:srcs",
         "//packages/daemon:docker/worker.Dockerfile",
         "//packages/daemon/internal/daemon:reads_scripts_e2e_lib",
-        # live-conversation-sender-check.test.ts checks frames with the web app's frame guard.
+        # live-conversation-sender-check.test.ts checks frames with the web app's frame guard,
+        # c-server-production-route-p90.test.ts reads the Cloud Logging entries of the head
+        # server's lines, and report-port.test.ts reads the captured listening lines.
         "//packages/dispatch:reads_scripts_e2e_lib",
         # dispatch-keyed-comment.test.ts runs the Dispatch CLI's entry.
         "//packages/envoy-client:dispatch_cli",

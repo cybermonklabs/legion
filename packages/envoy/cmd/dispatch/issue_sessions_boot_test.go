@@ -42,9 +42,9 @@ var issueSessionsBootTemplate = storetest.Filled{
 	},
 }
 
-const (
-	issueSessionsWaitLine   = `msg="dispatch: the issue_sessions fill waits for the table lock"`
-	issueSessionsFilledLine = `msg="dispatch: filled issue_sessions"`
+var (
+	issueSessionsWaitLine   = logLine("dispatch: the issue_sessions fill waits for the table lock")
+	issueSessionsFilledLine = logLine("dispatch: filled issue_sessions")
 )
 
 type issueSessionPair struct {
@@ -141,12 +141,11 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		process.awaitLog(t, issueSessionsFilledLine)
 		process.waitHealthy(t)
 
-		output := process.Output.String()
-		filledIdx := strings.Index(output, issueSessionsFilledLine)
-		listeningIdx := strings.Index(output, process.listeningLine())
+		filledIdx := process.logIndex(issueSessionsFilledLine)
+		listeningIdx := process.logIndex(process.listeningLine())
 		if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
-			t.Fatalf("boot output has %s at %d and %s at %d; want filled before listening:\n%s",
-				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, output)
+			t.Fatalf("boot log has %s as line %d and %s as line %d; want filled before listening:\n%s",
+				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, process.Output.String())
 		}
 
 		if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
@@ -189,12 +188,11 @@ func TestDispatchBootFillsIssueSessionsBeforeItStartsAReader(t *testing.T) {
 		process.awaitLog(t, issueSessionsFilledLine)
 		factRows := waitForIssueFacts(t, ctx, database, process, issueSessionsBootProject)
 		process.waitHealthy(t)
-		output := process.Output.String()
-		filledIdx := strings.Index(output, issueSessionsFilledLine)
-		listeningIdx := strings.Index(output, process.listeningLine())
+		filledIdx := process.logIndex(issueSessionsFilledLine)
+		listeningIdx := process.logIndex(process.listeningLine())
 		if filledIdx < 0 || listeningIdx < 0 || filledIdx > listeningIdx {
-			t.Fatalf("no-helper boot output has %s at %d and %s at %d; want filled before listening:\n%s",
-				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, output)
+			t.Fatalf("no-helper boot log has %s as line %d and %s as line %d; want filled before listening:\n%s",
+				issueSessionsFilledLine, filledIdx, process.listeningLine(), listeningIdx, process.Output.String())
 		}
 		if fillRows := countRows(t, ctx, database.Pool, `select count(*) from issue_sessions_fill`); fillRows != 0 {
 			t.Fatalf("no-helper boot left %d rows in issue_sessions_fill, want 0", fillRows)

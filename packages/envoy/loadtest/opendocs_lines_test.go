@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +40,15 @@ func TestOpenDocsCountsASocketFromOpenToClose(t *testing.T) {
 	}
 	if !sock.Close.Equal(wantClose) {
 		t.Fatalf("close = %v, want %v", sock.Close, wantClose)
+	}
+	// The same socket's line in the JSON form of logging.NewCloudHandler is the same socket.
+	jsonLine := `{"time":"2026-11-30T10:01:00Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/ws/doc/{room}","path":"/ws/doc/doc-a","caller_kind":"user","caller":"person-1","status":101,"elapsed_ms":60000}`
+	fromJSON, ok, err := openDocsParseAccessLine("2026-11-30T10:01:00.1Z", "dispatch-pod-a", jsonLine)
+	if err != nil || !ok {
+		t.Fatalf("parse the JSON access line: ok %v, %v", ok, err)
+	}
+	if fromJSON != sock {
+		t.Fatalf("the JSON line gives %+v, the text line %+v", fromJSON, sock)
 	}
 
 	cases := []struct {
@@ -116,6 +126,55 @@ func TestOpenDocsCountsADocumentOnceAcrossProcesses(t *testing.T) {
 	}
 	if peak.Sockets != len(shared) {
 		t.Errorf("sockets = %d, want %d", peak.Sockets, len(shared))
+	}
+}
+
+// TestOpenDocsReadsTheLoggingEntriesOfEitherForm: Cloud Logging holds a text line of an earlier
+// build as its entry's textPayload and a JSON line of this one as its jsonPayload
+// (logging-forms-ws-doc.json: the first entry of logging-prod-ws-doc.json as captured, and its
+// second with that line's fields as the jsonPayload logging.NewCloudHandler's line gives), and the
+// read takes a socket of each.
+func TestOpenDocsReadsTheLoggingEntriesOfEitherForm(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "opendocs", "logging-forms-ws-doc.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	}))
+	defer srv.Close()
+
+	client := &openDocsLoggingClient{API: srv.URL, Pace: 0}
+	res, err := client.read(context.Background(), openDocsLogReadParams{
+		Project: "example-project",
+		openDocsLogFilter: openDocsLogFilter{
+			Namespace: "dispatch",
+			Container: "envoy-dispatch",
+			From:      openDocsTestMustTime(t, "2026-11-30T23:13:00Z"),
+			To:        openDocsTestMustTime(t, "2026-11-30T23:15:00Z"),
+		},
+	})
+	if err != nil {
+		t.Fatalf("read logging fixture: %v", err)
+	}
+	if len(res.Sockets) != 2 {
+		t.Fatalf("sockets = %d, want the text entry's and the JSON entry's: %+v", len(res.Sockets), res.Sockets)
+	}
+	closed := openDocsTestMustTime(t, "2026-11-30T23:13:00.126Z")
+	want := openDocsSocket{
+		Timestamp: openDocsTestMustTime(t, "2026-11-30T23:13:00.126429336Z"),
+		Pod:       "dispatch-pod-a",
+		Room:      "490fe638-da20-4710-bcf8-977d6062ada9",
+		Status:    http.StatusSwitchingProtocols,
+		ElapsedMS: 58517,
+		Caller:    "person-1",
+		HasCaller: true,
+		Open:      closed.Add(-58517 * time.Millisecond),
+		Close:     closed,
+	}
+	if res.Sockets[0].Room != "252a131a-7989-4c88-bb7a-c40f95917c81" || res.Sockets[1] != want {
+		t.Errorf("sockets %+v, want the text entry's room 252a131a-7989-4c88-bb7a-c40f95917c81, then %+v", res.Sockets, want)
 	}
 }
 
@@ -245,6 +304,29 @@ func TestOpenDocsDropsACopiedEntry(t *testing.T) {
 	}
 	if len(rawRes.Sockets) != 1 {
 		t.Errorf("raw log sockets = %d, want 1", len(rawRes.Sockets))
+	}
+}
+
+// TestOpenDocsReadsDispatchsStderrOfEitherForm: Dispatch's own stderr holds a text line where an
+// earlier build wrote it and a JSON line where this one did; each copy of a line counts once.
+func TestOpenDocsReadsDispatchsStderrOfEitherForm(t *testing.T) {
+	text := `time=2026-11-30T23:13:00.125Z level=INFO msg="dispatch: request" method=GET route=/ws/doc/{room} path=/ws/doc/252a131a-7989-4c88-bb7a-c40f95917c81 caller_kind=user caller=person-1 status=101 elapsed_ms=57602`
+	jsonLine := `{"time":"2026-11-30T23:13:00.126Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/ws/doc/{room}","path":"/ws/doc/490fe638-da20-4710-bcf8-977d6062ada9","caller_kind":"user","caller":"person-1","status":101,"elapsed_ms":58517}`
+	other := `{"time":"2026-11-30T23:13:00.127Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/whoami","path":"/api/v1/whoami","status":200,"elapsed_ms":1}`
+	path := filepath.Join(t.TempDir(), "stderr.log")
+	if err := os.WriteFile(path, []byte(strings.Join([]string{text, jsonLine, other, text, jsonLine}, "\n")+"\n"), 0o644); err != nil {
+		t.Fatalf("write raw log: %v", err)
+	}
+	res, err := openDocsReadAccessLogs([]string{"dispatch-pod-a=" + path}, false)
+	if err != nil {
+		t.Fatalf("read raw log: %v", err)
+	}
+	var rooms []string
+	for _, s := range res.Sockets {
+		rooms = append(rooms, s.Room)
+	}
+	if want := []string{"252a131a-7989-4c88-bb7a-c40f95917c81", "490fe638-da20-4710-bcf8-977d6062ada9"}; !slices.Equal(rooms, want) || res.DroppedCopies != 2 {
+		t.Errorf("rooms %v with %d copies dropped, want %v with 2", rooms, res.DroppedCopies, want)
 	}
 }
 

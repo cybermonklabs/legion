@@ -173,12 +173,14 @@ harness_test(
 )
 
 # Job test-x86_64: the credential-isolation test for dev-stack.sh (fakes go/psql/curl/env/python3;
-# no real Postgres or network), one run of the driver.
+# no real Postgres or network), one run of the driver. Its stand-in Dispatch prints the captured
+# listening lines (//packages/dispatch:dispatch_listening_lines).
 harness_test(
     name = "dev_stack_test",
     src = "dev-stack.test.sh",
     data = [
         ":files",
+        "//packages/dispatch:dispatch_listening_lines",
         "//scripts/e2e/lib:reads_envoy_scripts",
     ],
     deadline = 900,

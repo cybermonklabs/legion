@@ -22,10 +22,11 @@
 # rank ceil(0.9 n).
 #
 # FLEET_SINCE is the start of a look's three hours, which this look waits out before it sends its
-# probe. The server writes the line
-# `msg="dispatch: every live server process serves one build; announced it"` once, when every live
+# probe. The server writes the line whose message is
+# `dispatch: every live server process serves one build; announced it` once, when every live
 # server process serves one build (packages/envoy/internal/dispatch/startup/started.go), and the
-# look reads the newest such line of the deployment's container logs over the 7 days before now.
+# look reads the newest such line of the deployment's container logs over the 7 days before now,
+# in either form a build writes it (lib.sh's `entry_fields`).
 # Where that line's `commit` field names the fleet's commit, a look's three hours start at the
 # moment the fleet began to serve it: FLEET_SINCE is the time of that log entry, a fraction of a
 # second counted as a whole one. Where it names another commit, or the log holds no such line,

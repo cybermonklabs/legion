@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -62,15 +64,16 @@ var liveHeapServerEnv = []string{
 // mebibytes (the runtime writes "MB" for 1<<20 bytes).
 var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, \d+ MB goal`)
 
-// logLine is one line the server's slog handler writes (main's slog.NewTextHandler): written
-// whole, it can land between the runtime's writes of a collection's line, which collections drops
-// it from before it reads that line.
-var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
+// serverLogLine is one line the server's log handler writes (logging.NewCloudHandler, one JSON
+// object that opens with its time, a newline inside a value escaped): written whole, it can land
+// between the runtime's writes of a collection's line, which collections drops it from before it
+// reads that line.
+var serverLogLine = regexp.MustCompile(`\{"time":"[^\n]*\n`)
 
 // collections are the collections output's trace lines report, in order.
 func collections(output string) ([]collection, error) {
 	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(logLine.ReplaceAllString(output, ""), -1) {
+	for _, match := range gctraceLine.FindAllStringSubmatch(serverLogLine.ReplaceAllString(output, ""), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
 			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
@@ -140,6 +143,31 @@ func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
 			idle.number+1, next-1, idle.number+1, last.number-1, gctraceLine, window)
 	}
 	return held - idle.live, nil
+}
+
+// TestCollectionsSkipsAJSONLogLineInsideATraceLine cuts a collection's trace line, as the runtime
+// wrote it under GODEBUG=gctrace=1, with the server's captured JSON listening line, which landed
+// between the runtime's writes of it: collections reads that collection, and the whole one after
+// it, each with its live heap.
+func TestCollectionsSkipsAJSONLogLineInsideATraceLine(t *testing.T) {
+	t.Parallel()
+	var listening string
+	for line := range strings.Lines(serverLinesFixture(t, "json.stderr")) {
+		if strings.Contains(line, `"message":"dispatch: listening"`) {
+			listening = line
+		}
+	}
+	if listening == "" {
+		t.Fatal("the captured JSON stderr holds no listening line")
+	}
+	output := "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->" + listening +
+		"9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n" +
+		"gc 53 @0.562s 28%: 0.11+4.0+0.003 ms clock, 0.34+0/8.1/0+0.011 ms cpu, 10->10->8 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"
+	got, err := collections(output)
+	want := []collection{{number: 52, live: 9 << 20}, {number: 53, live: 8 << 20}}
+	if err != nil || !slices.Equal(got, want) {
+		t.Errorf("collections of a trace line cut by a JSON log line = %+v, %v; want %+v", got, err, want)
+	}
 }
 
 func recordColdLiveEdit(t *testing.T, name string, answer response, held int64) {

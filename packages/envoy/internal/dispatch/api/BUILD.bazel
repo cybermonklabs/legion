@@ -1484,6 +1484,7 @@ go_test(
         "live_subscriptions_test.go",
         "live_write_lock_order_test.go",
         "live_write_test.go",
+        "log_member_names_test.go",
         "login_check_test.go",
         "lone_cr_actor_writes_test.go",
         "lone_cr_identifier_writes_test.go",

@@ -18,8 +18,9 @@
 # A look: /healthz's `fleet_commit`, the commit every live server process serves, must carry
 # MERGE_SHA by GitHub's compare (`identical` or `ahead`), and with PROBE_ID the commit inside the
 # probe id must too; the three hours from FLEET_SINCE must have passed. Then the full read: `gcloud
-# logging read` gives the access log lines of route /api/v1/priorities in those hours, and the look
-# keeps those of `method=GET` and `status=200` whose `user_agent` does not start with
+# logging read` gives the access log lines of route /api/v1/priorities in those hours, in either
+# form a build writes them (lib.sh's `entry_fields`), and the look keeps those whose `method` is GET
+# and `status` 200 and whose `user_agent` does not start with
 # `priorities-production/`, a probe's. A line carries no query string, so its `bytes`, the bytes
 # sent after compression, tell the two forms apart: one at or above 2,048 bytes is the full read,
 # and one below it a summary (`?summary=true`, two counts and no row) that a person sent, which the
@@ -31,8 +32,8 @@
 # its status.
 #
 # FLEET_SINCE is the start of a look's three hours, which this look reads, and after which it sends
-# its probe. The server writes the line
-# `msg="dispatch: every live server process serves one build; announced it"` once, when every live
+# its probe. The server writes the line whose message is
+# `dispatch: every live server process serves one build; announced it` once, when every live
 # server process serves one build (packages/envoy/internal/dispatch/startup/started.go), and the
 # look reads the newest such line of the deployment's container logs over the 7 days before now
 # (`fleet_since` of lib.sh). Where that line's `commit` field names the fleet's commit, a look's
@@ -180,39 +181,29 @@ start="$(stamp "$start_s")"
 end="$(stamp "$end_s")"
 readonly start end
 
-# Third: the full read, from people's reads: the access log lines of the route in those three
-# hours.
-access_log "textPayload:\"route=$route \"" "timestamp>=\"$start\"" "timestamp<\"$end\""
+# Third: the full read, from people's reads: the access log entries of the route in those three
+# hours, in either form a build writes them (access_log).
+access_log "(textPayload:\"route=$route \" OR jsonPayload.route=\"$route\")" \
+  "timestamp>=\"$start\"" "timestamp<\"$end\""
 
-# The lines of GET answered 200 that no probe sent, each form told by its bytes. The fields before
-# `path` are the first a line holds, and `user_agent`, `status`, `elapsed_ms` and `bytes` come in a
-# row after the fields a caller names, with the server's own after them (the four timings `db_ms`,
-# `db_calls`, `db_wait_ms` and `roster_wait_ms` first). So the last run of the four is the one the
-# handler wrote, never one out of a quoted user agent. The log writes a user agent bare where it
-# holds no space, quote or `=`, as a probe's, and quotes it otherwise with each quote inside
-# escaped, so `="` opens a field's value and never stands inside one.
-readonly head_fields=' msg="dispatch: request" method=([^ ]*) route=([^ ]*) path='
-readonly tail_fields='^.* user_agent=("([^"\\]|\\.)*"|[^ "=]*) status=([0-9]+) elapsed_ms=([0-9]+) bytes=([0-9]+) '
+# The lines of GET answered 200 that no probe sent, each form told by its bytes. A user agent is
+# read whole, as its line's own field, so one whose text holds a probe's name or another field
+# after its start is a person's.
 route_lines=0 kept=0 probes=0 summaries=0 reads=0 smallest='' largest=''
 : >"$work/elapsed-full"
-while IFS= read -r line || [[ -n "$line" ]]; do
-  line=" $line "
-  [[ "$line" =~ $head_fields && "${BASH_REMATCH[2]}" == "$route" ]] || continue
-  method="${BASH_REMATCH[1]}"
+# shellcheck disable=SC2034 # the read names each value of a record, read or not
+while IFS=$'\x1f' read -r at method line_route path agent status elapsed bytes; do
+  [[ "$line_route" == "$route" ]] || continue
   route_lines=$((route_lines + 1))
-  if [[ ! "$line" =~ $tail_fields ]]; then
-    at=unknown
-    [[ ! "$line" =~ ^\ time=([^ ]+)\  ]] || at="${BASH_REMATCH[1]}"
-    cannot_measure "the line of $route at $at holds no user_agent, status, elapsed_ms and bytes"
-  fi
-  agent="${BASH_REMATCH[1]}"
-  status=$((10#${BASH_REMATCH[3]}))
-  elapsed=$((10#${BASH_REMATCH[4]}))
-  bytes=$((10#${BASH_REMATCH[5]}))
+  [[ "$status" =~ ^[0-9]+$ && "$elapsed" =~ ^[0-9]+$ && "$bytes" =~ ^[0-9]+$ ]] ||
+    cannot_measure "the line of $route at ${at:-unknown} holds no status, elapsed_ms and bytes"
+  status=$((10#$status))
+  elapsed=$((10#$elapsed))
+  bytes=$((10#$bytes))
   if [[ "$method" != GET ]] || ((status != 200)); then continue; fi
   kept=$((kept + 1))
   # A probe's own line, this look's or an earlier one's, is no read a person sent.
-  if [[ "$agent" == "$agent_prefix/"* || "$agent" == "\"$agent_prefix/"* ]]; then
+  if [[ "$agent" == "$agent_prefix/"* ]]; then
     probes=$((probes + 1))
     continue
   fi
@@ -224,7 +215,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   reads=$((reads + 1))
   [[ -n "$smallest" ]] && ((smallest <= bytes)) || smallest=$bytes
   [[ -n "$largest" ]] && ((largest >= bytes)) || largest=$bytes
-done <"$work/log"
+done <"$work/requests"
 printf 'the log from %s to %s holds %d lines of route %s, %d of them GET answered 200, %d of those sent by a probe\n' \
   "$start" "$end" "$route_lines" "$route" "$kept" "$probes"
 printf 'the three hours hold %d summaries that people sent, below %d bytes: no verdict reads them\n' \

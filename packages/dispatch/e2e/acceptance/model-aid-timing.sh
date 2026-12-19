@@ -9,8 +9,9 @@
 #   environment RUM_ENV and split by its `web_build`, the page's entry chunk path. Its outcomes are
 #   `shown`, `failed` and `abandoned`; its times `first_word_ms` and `whole_ms`, which only a shown
 #   press carries.
-# - `server`: the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container
-#   logs in the project LOGGING_PROJECT, read with `gcloud logging read` and split by their `build`,
+# - `server`: the run records, the lines whose message is `dispatch: model aid run` of Dispatch's
+#   container logs in the project LOGGING_PROJECT, in either form a build writes them (lib.sh's
+#   `entry_fields`), read with `gcloud logging read` and split by their `build`,
 #   the server's commit. Its outcomes are the record's own; its times `first_text_ms` and
 #   `whole_ms` of each run whose outcome is SHOWN_OUTCOME, and `refined_ms` of each that refined.
 #   The record carries no queue time until something measures a call's wait for the pacer.
@@ -18,8 +19,8 @@
 # AFTER_BUILD names the after window's builds and BEFORE_BUILD the before window's, each a build or
 # several split by commas; BEFORE_BUILD may be `none`, where no build before records the measure.
 # FIXTURE, where set, names a directory whose saved answers the script reads in place of the
-# network: `rum-<aid>.json`, a `pup rum events` answer, and `log-<aid>.txt`, the text of the log
-# lines, one a line. A file it lacks is a read that failed.
+# network: `rum-<aid>.json`, a `pup rum events` answer, and `log-<aid>.json`, a
+# `gcloud logging read --format=json` answer. A file it lacks is a read that failed.
 #
 # Output: for each aid and window, one line with the aid, the window's builds, the count of each
 # outcome, the failed share and the p50 and p90 of each time, a p90 being the value at rank
@@ -135,22 +136,22 @@ rum_read() {
 # that fails cannot measure.
 record_read() {
   if [[ -n "${FIXTURE:-}" ]]; then
-    cp "$FIXTURE/log-$1.txt" "$work/log" 2>/dev/null || unknown "the run records of $1: no saved lines $FIXTURE/log-$1.txt"
+    cp "$FIXTURE/log-$1.json" "$work/log" 2>/dev/null || unknown "the run records of $1: no saved entries $FIXTURE/log-$1.json"
   else
     # container_log ends its shell on a failed read; its subshell's end is this script's UNKNOWN.
-    (container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: model aid run\""' \
-      "textPayload:\"aid=$1 \"" "timestamp>=\"$(stamp "$(($(date -u +%s) - days * 86400))")\"") ||
+    (container_log --format=json \
+      '(textPayload:"msg=\"dispatch: model aid run\"" OR jsonPayload.message="dispatch: model aid run")' \
+      "(textPayload:\"aid=$1 \" OR jsonPayload.aid=\"$1\")" \
+      "timestamp>=\"$(stamp "$(($(date -u +%s) - days * 86400))")\"") ||
       unknown "the run records of $1: gcloud logging read failed"
   fi
-  jq -Rc --arg aid "$1" --arg shown "$2" '
-    select(test("msg=\"dispatch: model aid run\""))
-    | [scan("([a-z_]+)=(\"[^\"]*\"|[^ ]*)") | {(.[0]): .[1]}] | add
-    | select(.aid == $aid)
+  jq -c --arg aid "$1" --arg shown "$2" "$entry_fields"'
+    .[] | fields | select(.message == "dispatch: model aid run" and .aid == $aid)
     | {build, at: (.started | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601), outcome,
        first_text_ms: (if .outcome == $shown then (.first_text_ms | tonumber) else null end),
        whole_ms: (if .outcome == $shown then (.whole_ms | tonumber) else null end),
        refined_ms: (if .outcome == $shown and (.refined_ms | tonumber) > 0 then (.refined_ms | tonumber) else null end)}
-  ' "$work/log" >"$work/records" || unknown "the run records of $1: a line is not one the server writes"
+  ' "$work/log" >"$work/records" || unknown "the run records of $1: an entry is not one the server writes"
 }
 
 # window AID LABEL BUILDS TIMES SHOWN: prints the window's line, and sets `shown`, `first_at` and

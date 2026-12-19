@@ -6,6 +6,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import {
   ACCEPT_WINDOW,
   logsFromFile,
+  projectFleet,
   projectRequest,
   ROUTES,
   stamp,
@@ -133,7 +134,7 @@ test(
     const structured = projectRequest({
       timestamp: stamp(window.from + 29),
       jsonPayload: {
-        msg: "dispatch: request",
+        message: "dispatch: request",
         method: "GET",
         route: ROUTES.issue,
         path: `/api/v1/issues/${issues[1]}`,
@@ -888,3 +889,39 @@ console.log("[]");
   },
   rowLimit("short", "short", "short", "short", "short")
 );
+
+// The fleet's announcement as a local start of one tree wrote it, built with each handler: the
+// slog text line of a build before this tree's, a Cloud Logging entry's textPayload, and this
+// tree's JSON line, an entry's jsonPayload with its severity the entry's own.
+test("reads the fleet's announcement in the text and the JSON form", () => {
+  const commit = "cce63f5f161438d541dcc055745477313dd96551";
+  const text = {
+    timestamp: "2026-12-18T17:50:20.890123456Z",
+    severity: "ERROR",
+    textPayload: `time=2026-12-18T17:50:20.890Z level=INFO msg="dispatch: every live server process serves one build; announced it" commit=${commit} seq=1 processes=1`,
+  };
+  const json = {
+    timestamp: "2026-12-18T17:51:17.037456909Z",
+    severity: "INFO",
+    jsonPayload: {
+      time: "2026-12-18T17:51:17.037456909Z",
+      message: "dispatch: every live server process serves one build; announced it",
+      commit,
+      seq: 1,
+      processes: 1,
+    },
+  };
+  expect([projectFleet(text), projectFleet(json)]).toEqual([
+    { commit, at: Date.parse("2026-12-18T17:50:20.890Z") },
+    { commit, at: Date.parse("2026-12-18T17:51:17.037456909Z") },
+  ]);
+  const again = "dispatch: every live server process serves one build; announced it again";
+  expect([
+    projectFleet({
+      ...text,
+      textPayload: text.textPayload.replace(/announced it"/, 'announced it again"'),
+    }),
+    projectFleet({ ...json, jsonPayload: { ...json.jsonPayload, message: again } }),
+    projectFleet({ ...json, jsonPayload: { ...json.jsonPayload, commit: "not-a-commit" } }),
+  ]).toEqual([undefined, undefined, undefined]);
+});

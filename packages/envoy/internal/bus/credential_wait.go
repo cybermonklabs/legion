@@ -141,25 +141,24 @@ func withLastRefusal(err, refusal error) error {
 	return fmt.Errorf("%w (last refusal of the credential: %w)", err, refusal)
 }
 
-// CredentialName names the NATS user the environment names its credential as (credential), for
-// the line an operator reads to find the user a server refused: "nkey user" and the public key of
-// a seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), the variable that names a service's token, "no
-// credential" when none is set, and the reason a credential is unusable. It never carries a seed
-// or a token: nats.Nkey keeps the public key in the options it sets, which is all this reads of
-// the seed's option.
+// CredentialName names the NATS user the environment names its credential as
+// (environmentCredential), for the line an operator reads to find the user a server refused: "nkey
+// user" and the public key of a seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), the variable that
+// names a service's token, "no credential" when none is set, and the reason a credential is
+// unusable. It never carries a seed or a token: nats.Nkey keeps the public key in the options it
+// sets, which is all this reads of the seed's option.
 func CredentialName(environment func(string) (string, bool)) string {
-	option, err := credential(environment)
+	c := environmentCredential(environment)
+	option, err := c.option()
 	switch {
 	case err != nil:
 		return "an unusable credential (" + err.Error() + ")"
 	case option == nil:
 		return "no credential"
-	}
-	if file, set := environment(ServiceTokenFileEnvVar); set {
-		return "the service token " + ServiceTokenFileEnvVar + " names (" + file + ")"
-	}
-	if audience, set := environment(ServiceGoogleAudienceEnvVar); set {
-		return "the Google identity token for the audience " + strings.TrimSpace(audience)
+	case c.ServiceTokenFileSet:
+		return "the service token " + ServiceTokenFileEnvVar + " names (" + c.ServiceTokenFile + ")"
+	case c.ServiceGoogleAudienceSet:
+		return "the Google identity token for the audience " + strings.TrimSpace(c.ServiceGoogleAudience)
 	}
 	var options nats.Options
 	if err := option(&options); err != nil || options.Nkey == "" {

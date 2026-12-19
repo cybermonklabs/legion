@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { dispatchLogLine } from "./dispatch-log-line";
 import type { ConversationPage, StoredSend } from "./live-conversation-browser";
 import { type Check, checkPhase, type Report, unreportedFailures } from "./live-conversation-check";
 import { type NativeSenderOptions, nativeSenderOrigin } from "./live-conversation-native-sender";
@@ -109,8 +110,9 @@ export type PaneDelivery = {
 
 /**
  * `PaneDelivery` of `deliveryId` from the bridge's log of each launch of the pane (`bridge`),
- * Dispatch's log for a Send (`dispatch`, undefined for the card) and the count of transcript rows
- * that carry the delivery (`carriers`). The bridge logs each delivery once: `Envoy delivery <id>
+ * Dispatch's log for a Send (`dispatch`, undefined for the card, each line in either form
+ * `dispatchLogLine` reads) and the count of transcript rows that carry the delivery
+ * (`carriers`). The bridge logs each delivery once: `Envoy delivery <id>
  * starts a turn` where the pane is idle, and `Envoy delivery <id> waits for the next step` where a
  * turn runs (`deliver` in packages/daemon/internal/claudebridge/bridge.go).
  */
@@ -129,13 +131,15 @@ export function paneDelivery(
     0
   );
   if (dispatch === undefined) return { deliveryId, bridgeDeliveries, transcriptRows: carriers };
-  const path = ` path=/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
+  const prefix = `/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
-    const at = line.indexOf(path);
-    if (at < 0 || !line.includes(" method=POST ")) return [];
-    const attempt = /^(\d+)\/accept(?:\s|$)/.exec(line.slice(at + path.length))?.[1];
-    const status = /\bstatus=(\d+)\b/.exec(line)?.[1];
-    return attempt === undefined || status === undefined ? [] : [[Number(attempt), Number(status)]];
+    const fields = dispatchLogLine(line)?.fields;
+    const path = fields?.path;
+    if (fields?.method !== "POST" || typeof path !== "string" || !path.startsWith(prefix))
+      return [];
+    const attempt = /^(\d+)\/accept$/.exec(path.slice(prefix.length))?.[1];
+    const status = Number(fields.status);
+    return attempt === undefined || !Number.isInteger(status) ? [] : [[Number(attempt), status]];
   });
   return { deliveryId, bridgeDeliveries, accepts, transcriptRows: carriers };
 }

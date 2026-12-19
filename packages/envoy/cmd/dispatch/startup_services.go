@@ -149,8 +149,7 @@ func (startup *startupState) configureRuntime() {
 	// requests and revocation the App's OAuth client's. The access line counts them
 	// (accesslog.GitHubTransport).
 	gitHubCalls := githubrate.NewCounter()
-	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
-		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
+	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit), slog.Default(), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	go receipts.Run(ctx)
 

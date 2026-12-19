@@ -79,8 +79,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// takes that deadline, since the publisher and the agent stream relay publish payloads a
 		// slow link can take longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
-			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
-				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
+			return bus.Connect(envoyConfig.Envoy.NatsURLs, dispatchIntakeOptions(boot, env, name)...)
 		}
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
@@ -117,6 +116,14 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	state.waitIntakes = waitIntakes
 	returned = true
 	return waitIntakes
+}
+
+// dispatchIntakeOptions are the options each delivery and Legion state intake connects with: the
+// settings table's lookup, the credential the boot read once, its name, the intake write deadline
+// and serverBus's.
+func dispatchIntakeOptions(boot bootConfig, env settingValues, name string) []bus.ConnectOption {
+	return serverClient(bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential), bus.WithName(name),
+		bus.WithWriteDeadline(delivery.IntakeWriteDeadline))
 }
 
 // pullRequestCloser uses the same GitHub and Envoy clients as the API.

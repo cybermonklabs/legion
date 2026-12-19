@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -13,10 +14,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
+// setDefaultLogger makes every log line of the process, slog's and the standard log package's
+// (slog.SetDefault routes that package into the handler), one JSON object on w in the form Cloud
+// Logging reads (logging.NewCloudHandler). Every other logger of the process writes through this
+// handler or another logging.NewCloudHandler, so the log has one form. main calls it with stderr
+// before anything logs, a subcommand included.
+func setDefaultLogger(w io.Writer) {
+	slog.SetDefault(slog.New(logging.NewCloudHandler(w)))
+}
+
 func prepareStartup() *startupState {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
+	setDefaultLogger(os.Stderr)
 	env := processSettings()
 	if len(os.Args) > 1 {
 		os.Exit(runSubcommand(context.Background(), os.Args[1:], env, os.Stdout, os.Stderr))
@@ -127,10 +138,19 @@ func (s appCredentialSource) String() string {
 
 // loadAppCredentials returns the App and where it came from. The environment (the DISPATCH_APP_*
 // rows of the settings table) wins over the file; either may be absent, which returns a nil App.
+// The environment names the App when DISPATCH_APP_CLIENT_ID is set, and only then is
+// DISPATCH_APP_ID read, by the table's integer rule, and handed to the App as that number; where
+// app.json names the App, a value left in DISPATCH_APP_ID is not read and refuses no start.
 func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, appCredentialSource, error) {
-	if cfg, err := auth.LoadAppFromEnv(env.get); err != nil {
-		return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
-	} else if cfg != nil {
+	if env.get("DISPATCH_APP_CLIENT_ID") != "" {
+		appID, _, err := integerSetting(env, "DISPATCH_APP_ID")
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
+		cfg, err := auth.LoadAppFromEnv(env.get, appID)
+		if err != nil {
+			return nil, appCredentialSource{}, fmt.Errorf("load app from env: %w", err)
+		}
 		return cfg, appCredentialSource{}, nil
 	}
 	path := filepath.Join(dataDir, "app.json")

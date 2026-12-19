@@ -554,44 +554,81 @@ container_log() {
     cannot_measure "gcloud logging read failed: $(head -c 600 "$work/gcloud" | tr '\n' ' ')"
 }
 
-# access_log TERM...: the lines of Dispatch's access log in production's container logs that each
-# TERM of a Logging filter matches as well, into $work/log (container_log).
+# The jq definitions every read of Dispatch's lines takes, which a read of `gcloud logging read
+# --format=json`, or of a server's own stderr, prefixes to its program. `fields` is an entry's
+# line as its fields, and `line_fields` a line of a server's stderr as its fields, each in either
+# form a build of the server writes it. This tree's server writes each line as one JSON object
+# (packages/envoy/internal/logging's NewCloudHandler), which Logging stores as the entry's
+# jsonPayload; an earlier build writes slog's text line, the entry's textPayload, whose
+# `key=value` fields `text_fields` reads, a quoted value unquoted, with `msg` as `message`.
+# Production holds both forms through a rollout and after a rollback, and a driver boots base
+# builds beside this tree's (lib-baseline.sh). A JSON line still being written does not parse,
+# so `line_fields` gives it no fields. `record` is a list of values as one line of a shell's read,
+# split by the unit separator (0x1f), each value empty where it is null and with no control
+# character, each made a space, so no separator or newline stands inside one: a read split at tabs
+# would lose an empty value, since bash's read takes a tab for a space.
+# Not readonly: a driver that sources lib-baseline.sh sources this file twice.
+# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
+entry_fields='
+def text_fields:
+  [scan("(?:^| )([A-Za-z0-9_.-]+)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)")
+   | {key: .[0], value: (.[1] | if startswith("\"") then (fromjson? // .) else . end)}]
+  | from_entries | .message = .msg;
+def fields:
+  if (.jsonPayload | type) == "object" then .jsonPayload
+  elif (.textPayload | type) == "string" then .textPayload | text_fields
+  else {} end;
+def line_fields: if startswith("{") then fromjson? | objects else text_fields end;
+def record: map(if . == null then "" else tostring | gsub("[[:cntrl:]]"; " ") end) | join("\u001f");
+'
+
+# access_log TERM...: the entries of Dispatch's access log in production's container logs that each
+# TERM of a Logging filter matches as well (container_log), one a line in $work/requests
+# (entry_fields' `record`): the entry's time, method, route, path, user_agent, status, elapsed_ms
+# and bytes. An answer that is no list of entries ends the look, which cannot measure.
 access_log() {
-  container_log --format='value(textPayload)' 'textPayload:"msg=\"dispatch: request\""' "$@"
+  container_log --format=json \
+    '(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")' "$@"
+  jq -r "$entry_fields"'.[] | fields as $f | select($f.message == "dispatch: request")
+    | [.timestamp, $f.method, $f.route, $f.path, $f.user_agent, $f.status, $f.elapsed_ms, $f.bytes]
+    | record' "$work/log" >"$work/requests" 2>"$work/jq" ||
+    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
 }
 
-# request_fields LINE WHOSE: sets `status` and `elapsed`, the status and the elapsed_ms LINE holds,
-# an access log line of a request with a space before and after it. A line that lacks either ends
-# the run, which cannot measure, on `WHOSE holds no status:LINE` or `WHOSE holds no
-# elapsed_ms:LINE`.
+# request_numbers STATUS ELAPSED WHOSE: sets `status` and `elapsed` from STATUS and ELAPSED, the
+# status and the elapsed_ms of an access log entry (access_log). An entry that lacks either ends
+# the run, which cannot measure, on `WHOSE holds no status:` or `WHOSE holds no elapsed_ms:`.
 # shellcheck disable=SC2034 # $status and $elapsed are this function's answer, read by its caller
-request_fields() {
-  [[ "$1" =~ \ status=([0-9]+)\  ]] || cannot_measure "$2 holds no status:$1"
-  status=$((10#${BASH_REMATCH[1]}))
-  [[ "$1" =~ \ elapsed_ms=([0-9]+)\  ]] || cannot_measure "$2 holds no elapsed_ms:$1"
-  elapsed=$((10#${BASH_REMATCH[1]}))
+request_numbers() {
+  [[ "$1" =~ ^[0-9]+$ ]] || cannot_measure "$3 holds no status: status '$1', elapsed_ms '$2'"
+  status=$((10#$1))
+  [[ "$2" =~ ^[0-9]+$ ]] || cannot_measure "$3 holds no elapsed_ms: status '$1', elapsed_ms '$2'"
+  elapsed=$((10#$2))
 }
 
 # announcement: the server's newest announcement of a build in production's container logs over
-# the 7 days before now, the entry's own time and its line. The server writes that line once, when
-# every live server process serves one build
+# the 7 days before now, in either form (entry_fields): the line whose message is
+# `dispatch: every live server process serves one build; announced it`, which the server writes
+# once, when every live server process serves one build
 # (packages/envoy/internal/dispatch/startup/started.go). Sets `announced`, the commit the line's
 # `commit` field names, empty where the log holds no such line or the line names no commit; and
 # `announced_s`, the entry's time in seconds since the epoch, a fraction of a second counted as a
 # whole one, so that three hours from it are never less than three hours of the build, and 0 where
-# the line names another commit than the fleet's, whose time no look reads.
+# the line names another commit than the fleet's, whose time no look reads. An answer that is no
+# list of entries ends the look, which cannot measure.
 announcement() {
-  local time='' line='' whole fraction
-  local msg='msg="dispatch: every live server process serves one build; announced it"'
-  local commit_field=' commit=([0-9a-f]{40}) '
+  local entry time='' commit='' whole fraction
+  local message='dispatch: every live server process serves one build; announced it'
   local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
   announced='' announced_s=0
-  container_log --freshness=7d --order=desc --limit=1 --format='value(timestamp,textPayload)' \
-    "textPayload:\"${msg//\"/\\\"}\""
-  IFS=$'\t' read -r time line <"$work/log" || true
-  line=" $line "
-  [[ "$line" == *" $msg "* && "$line" =~ $commit_field ]] || return 0
-  announced="${BASH_REMATCH[1]}"
+  container_log --freshness=7d --order=desc --limit=1 --format=json \
+    "(textPayload:\"msg=\\\"$message\\\"\" OR jsonPayload.message=\"$message\")"
+  entry="$(jq -r --arg message "$message" "$entry_fields"'.[0] // empty | fields as $f
+    | select($f.message == $message) | [.timestamp, $f.commit] | record' "$work/log" 2>"$work/jq")" ||
+    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
+  IFS=$'\x1f' read -r time commit <<<"$entry" || true
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 0
+  announced="$commit"
   [[ "$announced" == "$fleet" ]] || return 0
   [[ "$time" =~ $entry_time ]] ||
     cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
@@ -843,28 +880,28 @@ probe_sent() {
 }
 
 # read_probe_log TERM...: the probe's lines the log holds now, from `access_log` with each TERM:
-# those of GET of `probe_route` whose User-Agent names the probe and one of its forms. For each
+# those of GET of `probe_route` whose User-Agent is the probe's and one of its forms. For each
 # form it sets `held` (its lines), `over` (those over `bound_ms`), `failed_status` (those whose
 # status is not 200), `statuses` (those statuses) and `values` (each line's elapsed_ms, one a
-# line).
+# line). Its locals take names no look gives a variable of its own, which a look may hold readonly.
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 read_probe_log() {
-  local line form status elapsed names agent_field
-  local -a lines
+  local entry_at entry_method entry_route entry_path entry_agent entry_status entry_elapsed entry_bytes
+  local form names probe_agent status elapsed
   printf -v names '%s|' "${forms[@]}"
-  agent_field=" user_agent=$agent_prefix/$probe_id/(${names%|}) "
+  probe_agent="^$agent_prefix/$probe_id/(${names%|})$"
   access_log "$@"
   declare -gA held=() over=() failed_status=() statuses=() values=()
   for form in "${forms[@]}"; do
     held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
   done
-  mapfile -t lines <"$work/log"
-  for line in "${lines[@]}"; do
-    line=" $line "
-    [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
-      "$line" == *" route=$probe_route "* && "$line" =~ $agent_field ]] || continue
+  # shellcheck disable=SC2034 # the read names each value of a record, read or not
+  while IFS=$'\x1f' read -r entry_at entry_method entry_route entry_path entry_agent entry_status \
+    entry_elapsed entry_bytes; do
+    [[ "$entry_method" == GET && "$entry_route" == "$probe_route" && "$entry_agent" =~ $probe_agent ]] ||
+      continue
     form="${BASH_REMATCH[1]}"
-    request_fields "$line" "a line of probe $probe_id"
+    request_numbers "$entry_status" "$entry_elapsed" "the line of probe $probe_id at $entry_at"
     values[$form]+="$elapsed"$'\n'
     held[$form]=$((held[$form] + 1))
     ((elapsed <= bound_ms)) || over[$form]=$((over[$form] + 1))
@@ -872,7 +909,7 @@ read_probe_log() {
       failed_status[$form]=$((failed_status[$form] + 1))
       statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
     fi
-  done
+  done <"$work/requests"
 }
 
 # probe_complete: whether the log holds as many lines of each form as the probe sent.
@@ -909,7 +946,8 @@ probe_lines() {
   local form total=0 counts='' log_until
   local -a terms
   printf -v log_until 'timestamp<="%s"' "$(stamp $((probe_at_s + log_window_s)))"
-  terms=("textPayload:\"user_agent=$agent_prefix/$probe_id/\"" "timestamp>=\"$probe_at\"" "$log_until")
+  terms=("(textPayload:\"user_agent=$agent_prefix/$probe_id/\" OR jsonPayload.user_agent:\"$agent_prefix/$probe_id/\")"
+    "timestamp>=\"$probe_at\"" "$log_until")
   probe_log_wait probe_complete read_probe_log "${terms[@]}"
   for form in "${forms[@]}"; do
     printf '%s' "${values[$form]}" >"$work/elapsed-$form"
@@ -1069,6 +1107,27 @@ load_reads() {
       load_first=1
     fi
   done
+}
+
+# lab_reads LOG: each access log line of LOG, the lab server's own log (priority-page-lab.sh), of a
+# GET of /api/v1/issues whose user agent begins `<agent_prefix>/`, into `$work/reads` as `<user
+# agent> <status> <elapsed_ms>`, in the order the server wrote them, which load_reads reads. A line
+# is read in either form a build of the server writes, the JSON object or the text line
+# (entry_fields' `text_fields`): the check's control runs on the merge base's checkout, whose
+# server can write text. A line that holds no status or no elapsed_ms ends the run, which cannot
+# measure (request_numbers).
+# shellcheck disable=SC2154 # agent_prefix is the caller's; status and elapsed request_numbers sets
+lab_reads() {
+  local agent read_status read_elapsed
+  : >"$work/reads"
+  while IFS=$'\x1f' read -r agent read_status read_elapsed; do
+    request_numbers "$read_status" "$read_elapsed" "the access log line of $agent"
+    printf '%s %s %s\n' "$agent" "$status" "$elapsed" >>"$work/reads"
+  done < <(jq -Rr --arg prefix "$agent_prefix/" "$entry_fields"'
+    (if startswith("{") then fromjson? | objects else text_fields end)
+    | select(.message == "dispatch: request" and .method == "GET" and .route == "/api/v1/issues"
+        and (.user_agent | type) == "string" and (.user_agent | startswith($prefix)))
+    | [.user_agent, .status, .elapsed_ms] | record' "$1")
 }
 
 # read_issue_page_rows MODULE [FORM]: the lab check's page-size import (priority-page-lab.sh), into

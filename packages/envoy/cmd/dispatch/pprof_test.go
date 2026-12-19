@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -39,26 +40,31 @@ func TestPprofUnsetStartsNoListener(t *testing.T) {
 }
 
 // A valid port binds 127.0.0.1 alone, and nothing else: the address it names is the loopback
-// one, whatever the port. 0 is the port the kernel chooses at the bind.
+// one, whatever the port. 0 is the port the kernel chooses at the bind. Leading zeros are read, as
+// every integer setting reads them (integerSetting), so 00 is 0.
 func TestPprofAddressIsLoopbackOnly(t *testing.T) {
 	t.Parallel()
-	for _, port := range []string{"0", " 0 ", "1", "6060", "65535", " 6060 "} {
+	for port, want := range map[string]string{
+		"0": "127.0.0.1:0", " 0 ": "127.0.0.1:0", "00": "127.0.0.1:0", "1": "127.0.0.1:1",
+		"6060": "127.0.0.1:6060", "06060": "127.0.0.1:6060", "65535": "127.0.0.1:65535", " 6060 ": "127.0.0.1:6060",
+	} {
 		addr, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": port}))
-		want := "127.0.0.1:" + strings.TrimSpace(port)
 		if err != nil || addr != want {
 			t.Errorf("DISPATCH_PPROF_PORT=%q: pprofAddress = %q, %v; want %q", port, addr, err, want)
 		}
 	}
 }
 
-// A value that is neither 0 nor a port 1-65535 refuses startup, naming the variable.
+// A value that is neither 0 nor a port 1-65535 refuses startup in the one refusal of an integer
+// setting, naming the variable and the value.
 func TestPprofInvalidPortRefusesStartup(t *testing.T) {
 	t.Parallel()
-	for _, value := range []string{"00", "65536", "-1", "-0", "+6060", "abc", "6060x", "127.0.0.1:6060", "18446744073709552616"} {
-		if _, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": value})); err == nil || !strings.Contains(err.Error(), "DISPATCH_PPROF_PORT") {
-			t.Errorf("DISPATCH_PPROF_PORT=%q: err = %v; want a refusal naming DISPATCH_PPROF_PORT", value, err)
+	for _, value := range []string{"65536", "-1", "-0", "+6060", "abc", "6060x", "127.0.0.1:6060", "18446744073709552616"} {
+		want := fmt.Sprintf("DISPATCH_PPROF_PORT=%q (expected a port number 1-65535, or 0 for a port the kernel chooses)", value)
+		if _, err := pprofAddress(envGetter(map[string]string{"DISPATCH_PPROF_PORT": value})); err == nil || err.Error() != want {
+			t.Errorf("DISPATCH_PPROF_PORT=%q: err = %v; want %s", value, err, want)
 		}
-		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": value}, "DISPATCH_PPROF_PORT")
+		refusedWith(t, map[string]string{"DISPATCH_PPROF_PORT": value}, want)
 	}
 }
 

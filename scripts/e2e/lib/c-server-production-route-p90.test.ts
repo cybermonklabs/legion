@@ -7,9 +7,10 @@ import { shellQuote } from "./script-functions";
 
 // c-server-production-route-p90.py, the production check's read of Dispatch's request log, run as
 // the real script under python3 with a stand-in gcloud first on PATH. For each route's query the
-// stand-in prints the entries the row gives that route, picked by the route's text at the end of
-// the query, and writes each argument vector it was given, so a row reads what the script
-// printed, its exit status and what it asked gcloud for. No row reads a real log.
+// stand-in prints the entries the row gives that route, picked by the route's terms at the end of
+// the query, in the `--format` the query names (a list of entries for json, each entry's
+// textPayload for value(textPayload)), and writes each argument vector it was given, so a row reads
+// what the script printed, its exit status and what it asked gcloud for. No row reads a real log.
 
 const script = join(import.meta.dir, "..", "c-server-production-route-p90.py");
 const scratch = temporaryDirectories("route-p90-test");
@@ -54,13 +55,54 @@ function head(index: number): string {
   return printf("%-26s %-11s %s %s:", ...fields(index));
 }
 
-/** A request-log entry of routes[index] that carries only the keys given. */
-function entry(index: number, keys: Record<string, number | string>): string {
+/** The Cloud Logging entry of an access line the head's server wrote at a local start, a signed-in
+ *  person's read of an ask from a dashboard page (`web_build`), in the shape `gcloud logging read
+ *  --format=json` prints, every name of the deployment a placeholder: the one fixture of the
+ *  head's lines in Logging that the dispatch package's production looks read too. */
+const capturedRequest = (
+  JSON.parse(
+    readFileSync(
+      join(
+        import.meta.dir,
+        "../../../packages/dispatch/e2e/__tests__/fixtures/dispatch-cloud-lines.json"
+      ),
+      "utf8"
+    )
+  ) as { jsonPayload?: Record<string, unknown> }[]
+).find((entry) => entry.jsonPayload?.message === "dispatch: request");
+if (capturedRequest?.jsonPayload === undefined) throw new Error("the fixture holds no access line");
+
+/** The keys a row gives a line, or leaves out of it. */
+const timings = ["elapsed_ms", "db_ms", "db_wait_ms", "db_calls"];
+
+/** A request-log entry of routes[index] whose line carries, of the keys the script reads, only
+ *  the keys given, as `gcloud logging read --format=json` prints an entry: the slog text line of a
+ *  build before this tree's as its textPayload (text), or the captured JSON line of this tree's
+ *  server (`capturedRequest`) as its jsonPayload (json), with the route's method and route, status
+ *  200, the given keys' values and its web_build where the route's cohort is the web app's. */
+function entry(
+  index: number,
+  keys: Record<string, number | string>,
+  form: "text" | "json" = "text"
+): string {
   const [, method, route, web] = routes[index];
-  const words = [`method=${method}`, `route=${route}`, "status=200"];
-  for (const [key, value] of Object.entries(keys)) words.push(`${key}=${value}`);
-  if (web) words.push("web_build=test");
-  return words.join(" ");
+  if (form === "json") {
+    const set: Record<string, unknown> = { method, route, status: 200, ...keys };
+    const jsonPayload = Object.fromEntries(
+      Object.entries(capturedRequest?.jsonPayload ?? {}).flatMap(([key, value]) => {
+        if (key in set) return [[key, set[key]]];
+        if (timings.includes(key) || (key === "web_build" && !web)) return [];
+        return [[key, value]];
+      })
+    );
+    return JSON.stringify({ ...capturedRequest, jsonPayload });
+  }
+  const values = { method, route, status: 200, ...keys, ...(web ? { web_build: "test" } : {}) };
+  const words = Object.entries(values).map(([key, value]) => `${key}=${value}`);
+  return JSON.stringify({
+    severity: "ERROR",
+    textPayload: `time=2026-12-01T10:00:00.000Z level=INFO msg="dispatch: request" ${words.join(" ")}`,
+  });
 }
 
 /** Every key the script reads. */
@@ -106,17 +148,19 @@ function run(
   const cases = routes.map(([, method, route, web], index) => {
     const read = entries[index] ?? [];
     const canned = join(dir, `route-${index}`);
-    const ending = `method=${method} route=${route} "${web ? ' AND textPayload:"web_build="' : ""}`;
+    const ending =
+      `(textPayload:"method=${method} " OR jsonPayload.method="${method}") AND (textPayload:"route=${route} " OR jsonPayload.route="${route}")` +
+      (web ? ' AND (textPayload:"web_build=" OR jsonPayload.web_build:*)' : "");
     if ("error" in read) {
       writeFileSync(canned, read.error);
       return `  *${shellQuote(ending)}) cat ${shellQuote(canned)} >&2; exit 1 ;;`;
     }
-    writeFileSync(canned, read.map((line) => `${line}\n`).join(""));
-    return `  *${shellQuote(ending)}) cat ${shellQuote(canned)} ;;`;
+    writeFileSync(canned, `[${read.join(",")}]\n`);
+    return `  *${shellQuote(ending)}) answer ${shellQuote(canned)} ;;`;
   });
   writeFileSync(
     join(dir, "gcloud"),
-    `#!/bin/sh\nprintf '%s\\n' "$@" "" >>${shellQuote(log)}\ncase "$3" in\n${cases.join("\n")}\nesac\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" "" >>${shellQuote(log)}\nanswer() { cat "$1"; }\ncase "$*" in *--format=value\\(textPayload\\)*) answer() { jq -r '.[] | .textPayload // ""' "$1"; } ;; esac\ncase "$3" in\n${cases.join("\n")}\nesac\n`,
     { mode: 0o755 }
   );
   const ran = Bun.spawnSync([python(), script, ...args], {
@@ -263,13 +307,67 @@ test("a route whose lines carry every key prints the line of the earlier format,
       "logging",
       "read",
       'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" ' +
-        `AND timestamp>="${start}" AND timestamp<"${end}" AND textPayload:"method=${method} route=${route} "` +
-        (web ? ' AND textPayload:"web_build="' : ""),
+        `AND timestamp>="${start}" AND timestamp<"${end}" ` +
+        'AND (textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.message="dispatch: request") ' +
+        `AND (textPayload:"method=${method} " OR jsonPayload.method="${method}") ` +
+        `AND (textPayload:"route=${route} " OR jsonPayload.route="${route}")` +
+        (web ? ' AND (textPayload:"web_build=" OR jsonPayload.web_build:*)' : ""),
       `--project=${project}`,
       "--limit=200000",
-      "--format=value(textPayload)",
+      "--format=json",
     ])
   );
+});
+
+test("reads the request log in the text and the JSON form and in a mixed set alike, and passes over another message, route or container", () => {
+  const nearMisses = [
+    JSON.stringify({
+      textPayload:
+        'time=2026-12-01T10:00:00.000Z level=WARN msg="dispatch: request used the previous shared token" method=GET route=/api/v1/asks/{id} elapsed_ms=9000 web_build=test',
+    }),
+    JSON.stringify({
+      jsonPayload: {
+        message: "dispatch: request used the previous shared token",
+        method: "GET",
+        route: "/api/v1/asks/{id}",
+        elapsed_ms: 9000,
+        web_build: "test",
+      },
+      severity: "WARNING",
+    }),
+    JSON.stringify({
+      jsonPayload: {
+        message: "dispatch: request",
+        method: "GET",
+        route: "/api/v1/asks/{id}/answer",
+        elapsed_ms: 9000,
+        web_build: "test",
+      },
+      severity: "INFO",
+    }),
+    JSON.stringify({
+      jsonPayload: {
+        message: "airlock proxy: a call to a bound host",
+        method: "GET",
+        path: "/api/v1/asks/x",
+        status: 200,
+        elapsed_ms: 9000,
+      },
+      resource: { labels: { container_name: "envoy-broker" }, type: "k8s_container" },
+      severity: "INFO",
+    }),
+  ];
+  const out: Record<string, string | undefined> = {};
+  for (const form of ["text", "json", "mixed"] as const) {
+    const lines = [];
+    for (let i = 41; i >= 1; i--) {
+      const keys = { elapsed_ms: 10 * i, db_ms: i, db_wait_ms: 2 * i, db_calls: 3 * i };
+      lines.push(entry(0, keys, form === "mixed" ? (i % 2 === 0 ? "json" : "text") : form));
+    }
+    out[form] = run({ 0: [...lines, ...nearMisses] }).out[1];
+  }
+  const wanted = printf(routeFormat, ...fields(0), 41, 210, 370, 410, 37, 74, 111, 31);
+  expect(out).toEqual({ text: wanted, json: wanted, mixed: wanted });
 });
 
 test("a route with fewer than 20 lines that carry elapsed_ms is pending, and one with 20 is not", () => {

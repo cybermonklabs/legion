@@ -52,7 +52,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -801,29 +800,64 @@ func (r *rhrRun) allowRolePublications() {
 	r.note("the trigger is dropped: the store takes role_holders_publish rows again")
 }
 
-// accessLine is one line of Dispatch's access log.
+// rhrAccess is one line of Dispatch's access log.
 type rhrAccess struct {
-	at                                  time.Time
-	method, route, path, caller, status string
+	at                          time.Time
+	method, route, path, caller string
+	status                      int
 }
 
-var rhrAccessPattern = regexp.MustCompile(`time=(\S+) level=INFO msg="dispatch: request" method=(\S+) route=(\S+) path=(\S+) caller_kind=\S+ caller=(\S*) .* status=(\d+)`)
+// rhrAccessLine is what rhrAccessLines reads of a line of Dispatch's output: the JSON object of
+// logging.NewCloudHandler, which the Dispatch this checkout builds writes (startHandoffDispatch).
+type rhrAccessLine struct {
+	Time    time.Time `json:"time"`
+	Message string    `json:"message"`
+	Method  string    `json:"method"`
+	Route   string    `json:"route"`
+	Path    string    `json:"path"`
+	Caller  string    `json:"caller"`
+	Status  int       `json:"status"`
+}
 
-// accessLog is every request line Dispatch has logged since at.
+// accessLog is every request line Dispatch has logged since at (rhrAccessLines).
 func (r *rhrRun) accessLog(since time.Time) []rhrAccess {
+	return rhrAccessLines(r.dispatch.output.String(), since)
+}
+
+// rhrAccessLines is every request line of output, Dispatch's log, logged since at.
+func rhrAccessLines(output string, since time.Time) []rhrAccess {
 	var out []rhrAccess
-	for line := range strings.Lines(r.dispatch.output.String()) {
-		m := rhrAccessPattern.FindStringSubmatch(line)
-		if m == nil {
+	for line := range strings.Lines(output) {
+		var l rhrAccessLine
+		if !strings.HasPrefix(line, "{") || json.Unmarshal([]byte(line), &l) != nil ||
+			l.Message != "dispatch: request" || l.Time.Before(since) {
 			continue
 		}
-		at, err := time.Parse(time.RFC3339Nano, m[1])
-		if err != nil || at.Before(since) {
-			continue
-		}
-		out = append(out, rhrAccess{at: at, method: m[2], route: m[3], path: m[4], caller: m[5], status: m[6]})
+		out = append(out, rhrAccess{at: l.Time, method: l.Method, route: l.Route, path: l.Path, caller: l.Caller, status: l.Status})
 	}
 	return out
+}
+
+// rhrAccessLines reads the request line as the Dispatch this checkout builds writes it, captured
+// from a start of the head's build (testdata/scratch-dispatch-lines/json.stderr): its time, method,
+// route, path, caller and status. The listening line beside it is no request line, and a read
+// since a moment after the line leaves it out.
+func TestTheRoleHolderProofReadsTheHeadsRequestLine(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("testdata", "scratch-dispatch-lines", "json.stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 18, 23, 34, 38, 894189908, time.UTC)
+	want := rhrAccess{at: at, method: http.MethodGet, route: "/api/v1/whoami", path: "/api/v1/whoami", caller: "", status: http.StatusOK}
+	got := rhrAccessLines(string(raw), at.Add(-time.Second))
+	if len(got) != 1 || !got[0].at.Equal(want.at) || got[0].method != want.method || got[0].route != want.route ||
+		got[0].path != want.path || got[0].caller != want.caller || got[0].status != want.status {
+		t.Errorf("read %+v from the captured lines, want the one request line %+v:\n%s", got, want, raw)
+	}
+	if later := rhrAccessLines(string(raw), at.Add(time.Nanosecond)); len(later) != 0 {
+		t.Errorf("a read since just after the request line read %+v, want none", later)
+	}
 }
 
 // rhrRolePutIssue is the issue whose role sessions path publishes, and whether path is the route
@@ -1047,7 +1081,7 @@ func (r *rhrRun) oldKindRow() {
 	left := r.count(`select count(*) from outbox where kind = 'dispatch_message' and issue = $1`, r.bulk[1])
 	r.check(ran, "the dispatch_message row of %s did not run: %d Dispatch posts by the daemon, %d rows left", r.bulk[1], len(posted), left)
 	for _, l := range posted {
-		r.note("Dispatch logged %s %s by %s: %s at %s; dispatch_message rows of %s left: %d", l.method, l.path, l.caller, l.status, l.at.Format(time.RFC3339Nano), r.bulk[1], left)
+		r.note("Dispatch logged %s %s by %s: %d at %s; dispatch_message rows of %s left: %d", l.method, l.path, l.caller, l.status, l.at.Format(time.RFC3339Nano), r.bulk[1], left)
 	}
 }
 
@@ -1185,7 +1219,7 @@ func (r *rhrRun) dispatchDownAtStart() {
 	r.note("the publication of %s landed %s after Dispatch was back", r.w, took.Round(time.Millisecond))
 	for _, l := range rhrRolePuts(r.accessLog(back.Add(-time.Second))) {
 		if strings.Contains(l.path, r.w) {
-			r.note("   Dispatch logged PUT %s status %s at %s", l.path, l.status, l.at.Format(time.RFC3339Nano))
+			r.note("   Dispatch logged PUT %s status %d at %s", l.path, l.status, l.at.Format(time.RFC3339Nano))
 		}
 	}
 }
@@ -1307,7 +1341,7 @@ func (r *rhrRun) stopBetweenEndAndPublication() {
 		}
 		time.Sleep(time.Second)
 	}
-	issues, statuses := map[string]int{}, map[string]int{}
+	issues, statuses := map[string]int{}, map[int]int{}
 	for _, l := range puts {
 		issues[l.path]++
 		statuses[l.status]++

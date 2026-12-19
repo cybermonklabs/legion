@@ -2672,7 +2672,7 @@ It prints the copy's name on a line that starts `coverage-scale-database:` and l
 
 The script then runs `TestTheServerFillsTheCoverageCountsAtScale` (`cmd/dispatch/coverage_fill_scale_test.go`) with `DISPATCH_COVERAGE_FILL_URL` naming the copy, whatever the scale test's verdict,
 and drops the copy after it.
-The test starts the head's binary on the copy, reads from the server's own lines `since_start_ms` of `dispatch: listening`,
+The test starts the head's binary on the copy, reads from the server's own JSON log lines the `since_start_ms` of `dispatch: listening`,
 the timeout the fill's start line names (`coverageFillTimeout` in force), the fill's `elapsed_ms`, and the fill's end against the listening line's time,
 and stops the server once the fill line is logged.
 It starts it again, now with `done_at` set, and reads whether it logged a fill, `since_start_ms`, the timeout the recount's start line names (`coverageRecountTimeout` in force), the recount's `elapsed_ms`, and the recount's end against the listening line's time.

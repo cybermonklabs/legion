@@ -4790,7 +4790,9 @@ endpoint, writes that region's RDS roots and verifies the server, and
 replaces `<N>-bootstrap-task` and
 `<N>-database-bootstrap`, which runs the bootstrap once more: its statements can run again with no
 effect. It also creates `<N>-roll-on-new-login`, which exists only in Pulumi state until a later
-password. In the fixture the alarms' `TargetGroup` dimension and the start command's service name
+password, and `<N>-stream-subject-dropped-json-filter` and `<N>-nested-pool-acquire-json-filter`,
+which count the JSON lines Dispatch writes into the metrics its two text filters count. In the
+fixture the alarms' `TargetGroup` dimension and the start command's service name
 are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a live
 preview, as below, is the proof for a real stack.
 

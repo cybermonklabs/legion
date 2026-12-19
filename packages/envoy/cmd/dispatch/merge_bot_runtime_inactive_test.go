@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // runtimeFastStagingInterval is the staging interval of mergebot.FastIntervals, which the inactive
@@ -13,19 +14,21 @@ import (
 const runtimeFastStagingInterval = 2 * time.Second
 
 // inactiveStepsAfter counts the bot steps that returned after the step that recorded group. Inside
-// that step the bot logs the group's record line ("recorded the group it would build ...
-// group=<id>") before the overlay's step-completion line, and the process writes its output in
-// order, so each completion line after the record line is the recording step's or a later one's;
-// an earlier step's comes before it. A group never recorded counts none.
+// that step the bot logs the group's record line ("dispatch: merge bot: recorded the group it would
+// build", its group attribute the group's id) before the overlay's step-completion line, and the
+// process writes its output in order, so each completion line after the record line is the
+// recording step's or a later one's; an earlier step's comes before it. A group never recorded
+// counts none.
 func inactiveStepsAfter(output, group string) int {
-	lines := strings.Split(output, "\n")
+	lines := logtest.ServerLines(output)
+	recorded := logLine("dispatch: merge bot: recorded the group it would build", "group", group)
 	for i, line := range lines {
-		if !strings.Contains(line, "recorded the group it would build") || !strings.Contains(line, "group="+group) {
+		if !recorded.holds(line) {
 			continue
 		}
 		steps := 0
 		for _, later := range lines[i+1:] {
-			if strings.Contains(later, "runtime inactive bot step completed") {
+			if later.Message == "runtime inactive bot step completed" {
 				steps++
 			}
 		}
@@ -51,8 +54,8 @@ func TestRuntimeFastStagingIntervalIsTheBotsOwn(t *testing.T) {
 // the group is recorded, with the recording step still held, must not pass the barrier.
 func TestMergeBotRuntimeInactiveStepDoneWaitsForTheRecordingStep(t *testing.T) {
 	const group = "019404f0-0000-7000-8000-000000000002"
-	const completed = "INFO runtime inactive bot step completed"
-	record := "INFO dispatch: merge bot: recorded the group it would build repo=acme/widgets group=" + group + " mode=print"
+	const completed = `{"time":"2026-12-18T17:51:17.021222846Z","severity":"INFO","message":"runtime inactive bot step completed"}`
+	record := `{"time":"2026-12-18T17:51:17.027262853Z","severity":"INFO","message":"dispatch: merge bot: recorded the group it would build","repo":"acme/widgets","group":"` + group + `","mode":"print"}`
 	other := strings.Replace(record, group, "01a2782f-0000-7000-8000-000000000000", 1)
 	for _, tc := range []struct {
 		name, output string

@@ -19,6 +19,7 @@ go_test(
     srcs = [
         "accesslog_test.go",
         "github_calls_test.go",
+        "request_line_form_test.go",
     ],
     embed = [":accesslog"],
     deps = [
@@ -29,6 +30,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/githubtest",
+        "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "@com_github_google_uuid//:uuid",
     ],

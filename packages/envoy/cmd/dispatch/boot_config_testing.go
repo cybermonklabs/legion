@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 
@@ -60,15 +59,15 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_INTERVAL=%q (expected at most 1h)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_INTERVAL")))
 	}
-	if raw := strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")); raw != "" {
+	if strings.TrimSpace(env.get("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")) != "" {
 		if !boot.TestHooksEnabled {
 			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
 		}
-		value, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || value <= 0 || strings.TrimLeft(raw, "0123456789") != "" {
-			return bootConfig{}, fmt.Errorf("DISPATCH_TEST_HNSW_FREEZE_THRESHOLD=%q (expected a positive int64 age)", raw)
+		threshold, _, err := integerSetting(env, "DISPATCH_TEST_HNSW_FREEZE_THRESHOLD")
+		if err != nil {
+			return bootConfig{}, err
 		}
-		boot.HNSWFreezeThreshold = value
+		boot.HNSWFreezeThreshold = threshold
 	}
 	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
 		return bootConfig{}, err
@@ -214,7 +213,7 @@ func testHookBool(env settingValues, name string, testHooksEnabled bool, target 
 
 // testHookCount reads the test-only count setting name into target, leaving target as it is when
 // the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any
-// value positiveSetting refuses.
+// value integerSetting refuses.
 func testHookCount(env settingValues, name string, testHooksEnabled bool, target *int) error {
 	if strings.TrimSpace(env.get(name)) == "" {
 		return nil
@@ -222,11 +221,11 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 	if !testHooksEnabled {
 		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
-	value, err := positiveSetting(env, name)
+	value, _, err := integerSetting(env, name)
 	if err != nil {
 		return err
 	}
-	*target = value
+	*target = int(value)
 	return nil
 }
 
@@ -237,16 +236,12 @@ func testHookCount(env settingValues, name string, testHooksEnabled bool, target
 // store.MinBudget.
 func testHookPoolBudget(env settingValues, testHooksEnabled bool) (int, error) {
 	const name = "DISPATCH_TEST_POOL_BUDGET"
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
+	if strings.TrimSpace(env.get(name)) == "" {
 		return 0, nil
 	}
 	if !testHooksEnabled {
 		return 0, fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
 	}
-	budget, err := strconv.Atoi(raw)
-	if err != nil || strings.TrimLeft(raw, "0123456789") != "" || budget < store.MinBudget() {
-		return 0, fmt.Errorf("%s=%q (expected a whole number of connections, at least store.MinBudget's %d)", name, raw, store.MinBudget())
-	}
-	return budget, nil
+	budget, _, err := integerSetting(env, name)
+	return int(budget), err
 }

@@ -155,6 +155,7 @@ go_test(
         "fresh_subjects_test.go",
         "giveup_census_origin_test.go",
         "giveup_census_test.go",
+        "handed_credential_test.go",
         "handle_move_wait_test.go",
         "held_test.go",
         "hook_run_superseded_test.go",

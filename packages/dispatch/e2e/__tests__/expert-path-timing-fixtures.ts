@@ -264,7 +264,7 @@ export function pressExamples(
             timestamp: stamp(at + serverMs),
             insertId: `press-${step}-${n}`,
             jsonPayload: {
-              msg: "dispatch: request",
+              message: "dispatch: request",
               caller: user,
               caller_kind: "user",
               method,
@@ -322,7 +322,7 @@ export function allSteps() {
     requests.push(
       required(
         projectRequest({
-          msg: "dispatch: request",
+          message: "dispatch: request",
           method: "POST",
           elapsed_ms: 20,
           status: 200,
@@ -492,7 +492,7 @@ export function fixtureAccessFilters(from: string, to: string) {
     `((${clauses.join(" OR ")}) AND ${term("method", method)} AND ${term("caller_kind", caller)} AND (${term("status", String(status))} OR jsonPayload.status=${status})${extra})`;
   const prefix =
     `resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND timestamp >= "${from}" AND timestamp < "${to}" AND ` +
-    '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND';
+    '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.message="dispatch: request") AND';
   const firstScreen = match(
     [ROUTES.inbox, ROUTES.replies, ROUTES.live]
       .map(route)
@@ -602,7 +602,7 @@ export function deliveryLogs(
     insertId: `send-${n}`,
     timestamp: stamp(at + 150),
     jsonPayload: {
-      msg: "dispatch: request",
+      message: "dispatch: request",
       route: ROUTES.sendV2,
       path: `/api/v2/agents/${session}/messages`,
       method: "POST",
@@ -620,7 +620,7 @@ export function deliveryLogs(
     insertId: `accept-${n}`,
     timestamp: stamp(at + 69 + 3 * n).replace(/Z$/, "500000Z"),
     jsonPayload: {
-      msg: "dispatch: request",
+      message: "dispatch: request",
       route: ROUTES.accept,
       path: `/api/v1/messages/${message}/deliveries/1/accept`,
       method: "POST",
@@ -652,6 +652,8 @@ export function deliveryLogs(
   return [send, accept, listener] as const;
 }
 
+/** The entry's line in the slog text form of a build before this tree's, whose message is `msg`
+ *  where the JSON form names it `message`. */
 export function slogLine({
   timestamp,
   jsonPayload,
@@ -661,6 +663,6 @@ export function slogLine({
 }): string {
   return Object.entries({ time: timestamp, ...jsonPayload })
     .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => `${key}=${JSON.stringify(value)}`)
+    .map(([key, value]) => `${key === "message" ? "msg" : key}=${JSON.stringify(value)}`)
     .join(" ");
 }

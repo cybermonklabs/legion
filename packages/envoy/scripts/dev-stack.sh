@@ -46,7 +46,7 @@
 #
 # Every port is chosen by the kernel and read back from the process that holds it: the issuer's
 # "issuer listening url=", the broker's JSON "broker listening" addr, natsd's "Listening for
-# client connections on", the listener's JSON "envoy-listener listening" addr, and Dispatch's
+# client connections on", the listener's JSON "envoy-listener listening" addr, and Dispatch's JSON
 # "dispatch: listening" addr. So a URL this script prints can only ever name this run's own
 # process, never one left over from another. natsd's line also names the address it listens on: a
 # loopback address of its own, claimed for this script, on Linux, and 127.0.0.1 elsewhere ("The
@@ -829,7 +829,12 @@ nats_address_in() {
   sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
 listener_addr_in() { jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
-dispatch_addr_in() { sed -n 's/.*msg="dispatch: listening" addr=\([^ ]*\).*/\1/p' "$1" | head -n1; }
+# Dispatch's listening line is one JSON object, or the slog text line of an earlier build, which
+# --dispatch-bin can run (msg="dispatch: listening" addr=<address>).
+dispatch_addr_in() {
+  jq -Rnr '[inputs | (fromjson? | objects | select(.message == "dispatch: listening") | .addr)
+    // (capture("(^| )msg=\"dispatch: listening\" addr=(?<addr>[^ ]+)") | .addr)][0] // empty' "$1"
+}
 kept_port_in() { grep -o '^[0-9][0-9]*$' "$1" | head -n1; }
 
 # --- Dispatch's port, held from the kernel's choice until Dispatch serves on it. The broker names

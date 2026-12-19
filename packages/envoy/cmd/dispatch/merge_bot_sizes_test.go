@@ -27,6 +27,7 @@ func TestMergeBotGroupSizesSetting(t *testing.T) {
 		{name: "outside window", sizes: "acme/other=4", refusal: `entry "acme/other=4": acme/other is not one of the merge window's repositories`},
 		{name: "repeated repository", sizes: "acme/widgets=4,ACME/Widgets=5", refusal: `entry "ACME/Widgets=5": acme/widgets is named twice`},
 		{name: "zero", sizes: "acme/widgets=0", refusal: `entry "acme/widgets=0": N must be a whole number of at least 1`},
+		{name: "a leading plus", sizes: "acme/widgets=+4", refusal: `entry "acme/widgets=+4": N must be a whole number of at least 1`},
 		{name: "PostgreSQL integer maximum", modes: "acme/widgets=print", sizes: "acme/widgets=2147483647", wantSize: 2147483647},
 		{name: "above PostgreSQL integer maximum", modes: "acme/widgets=print", sizes: "acme/widgets=2147483648", refusal: `entry "acme/widgets=2147483648": N must be at most 2147483647`},
 	} {

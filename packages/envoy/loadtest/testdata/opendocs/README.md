@@ -1,7 +1,9 @@
 # Fixtures of the open-documents commands
 
-Each file here was captured on 2026-12-02 from the system it stands for, then scrubbed.
+Each file here but `logging-forms-ws-doc.json` was captured on 2026-12-02 from the system it stands for, then scrubbed.
 The tests of `opendocs_*_test.go` read them.
+The Dispatch lines the captured files hold are in the slog text form Dispatch wrote then, `textPayload` in Cloud Logging, so the commands below name `textPayload`, as they ran.
+A build of today writes each line as one JSON object, `jsonPayload` in Cloud Logging (`packages/envoy/cmd/dispatch/README.md`, "Log lines"), and the open-documents readers take both forms, with the filter term `(textPayload:"route=/ws/doc/{room}" OR jsonPayload.route="/ws/doc/{room}")`.
 
 ## How each file was captured
 
@@ -32,6 +34,12 @@ CAPTURE
 - `logging-prod-refused.json`: the first command with `AND (textPayload:"status=401" OR textPayload:"status=503")` added to `f`, over the day, `timestamp>="2026-11-30T04:00:00Z" AND timestamp<"2026-12-01T04:00:00Z"` (15 entries).
 
 - `logging-view-ws-doc.json`: the first command with `resourceNames: ["projects/<project>/locations/global/buckets/<bucket>/views/<view>"]`, the deployment's 90-day view of Dispatch's request lines. It gave the same 68 entries.
+
+- `logging-forms-ws-doc.json`: made from `logging-prod-ws-doc.json`, not captured as a whole: that file's first entry as captured, then its second entry with `textPayload` replaced by a `jsonPayload` that holds the line's fields in the JSON form's types and with `severity` `INFO`, the line's own, as Cloud Logging stores a line of `logging.NewCloudHandler`:
+
+  ```sh
+  jq '{entries: [.entries[0], (.entries[1] | del(.textPayload) | .severity = "INFO" | .jsonPayload = {<the line'"'"'s fields>})]}' logging-prod-ws-doc.json
+  ```
 
 - `monitoring-used-bytes.json`, `monitoring-limit-bytes.json` and `monitoring-restart-count.json`: one `timeSeries.list` page each over the rollout of 2026-11-30T15:38Z to 15:48Z, in which two pods end and two start:
 

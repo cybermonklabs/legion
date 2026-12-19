@@ -1486,6 +1486,87 @@ test("The older Codex host's step refuses each 4xx or 5xx answer in its part of 
   }
 });
 
+// Lines captured from two local starts of one Dispatch tree, built as it is and with
+// logging.NewCloudHandler as its handler: the slog text an earlier build writes, which
+// --older-dispatch runs, and the JSON this tree writes. Both served on 127.0.0.1.
+const capturedText = {
+  request:
+    'time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: request" method=GET route=/api/v1/whoami path=/api/v1/whoami caller_kind=shared-token caller="" host=127.0.0.1:17431 address=127.0.0.1 peer=127.0.0.1 user_agent=curl/8.14.1 status=200 elapsed_ms=0 bytes=123 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0',
+  previousToken:
+    'time=2026-12-18T17:50:21.814Z level=WARN msg="dispatch: request authenticated with a previous shared agent token" entry=2 address=127.0.0.1 user_agent=curl/8.14.1 path=/api/v1/whoami',
+  unavailable:
+    'time=2026-12-18T17:50:18.451Z level=WARN msg="dispatch: meaning search unavailable" error="embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config"',
+};
+const capturedJSON = {
+  request:
+    '{"time":"2026-12-18T17:51:17.115755588Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/whoami","path":"/api/v1/whoami","caller_kind":"shared-token","caller":"","host":"127.0.0.1:17432","address":"127.0.0.1","peer":"127.0.0.1","user_agent":"curl/8.14.1","status":200,"elapsed_ms":0,"bytes":123,"db_ms":0,"db_calls":0,"db_wait_ms":0,"roster_wait_ms":0}',
+  previousToken:
+    '{"time":"2026-12-18T17:51:17.16066457Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token","entry":2,"address":"127.0.0.1","user_agent":"curl/8.14.1","path":"/api/v1/whoami"}',
+  unavailable:
+    '{"time":"2026-12-18T17:51:15.873279272Z","severity":"WARNING","message":"dispatch: meaning search unavailable","error":"embed: needs an AWS region: set AWS_REGION, or a region in the shared AWS config"}',
+};
+
+/** The captured request line of `form` with `fields` in place of its own. */
+function capturedRequest(form: "text" | "json", fields: Record<string, string | number>): string {
+  if (form === "json") return JSON.stringify({ ...JSON.parse(capturedJSON.request), ...fields });
+  return Object.entries(fields).reduce(
+    (line, [key, value]) => line.replace(new RegExp(` ${key}=\\S+`, "u"), ` ${key}=${value}`),
+    capturedText.request
+  );
+}
+
+test("Dispatch's log refuses the same lines in the text form and the JSON form", () => {
+  const quiet = [
+    capturedText.request,
+    capturedJSON.request,
+    capturedText.unavailable,
+    capturedJSON.unavailable,
+  ];
+  expect(dispatchLogRefusals(quiet.join("\n"))).toEqual([]);
+  for (const refusal of [
+    capturedText.previousToken,
+    capturedJSON.previousToken,
+    capturedRequest("text", { status: 409 }),
+    capturedRequest("json", { status: 409 }),
+    capturedRequest("json", { status: 503 }),
+  ]) {
+    expect(dispatchLogRefusals([...quiet, refusal].join("\n"))).toEqual([refusal]);
+  }
+});
+
+test("The older Codex host's step reads a probe answer in the JSON form as in the text form", () => {
+  const session = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
+  const history = { route: "/api/v1/agents/{session_id}/stream/history" };
+  const probePath = `/api/v1/agents/${session}/stream/history`;
+  const framesPath = {
+    path: `/api/v1/agents/${session}/frames`,
+    route: "/api/v1/agents/{session_id}/frames",
+  };
+  const probe = `http://127.0.0.1:41000${probePath}?before=probe`;
+  const refused: HistoryProbeRecord = {
+    session,
+    errors: ["browser console error"],
+    historyProbeErrors: [probe],
+    historyProbeResponses: [{ url: probe, status: 409, probeHeader: false }],
+    historyProbeFailures: [],
+  };
+  const quiet: HistoryProbeRecord = {
+    ...refused,
+    errors: [],
+    historyProbeErrors: [],
+    historyProbeResponses: [],
+  };
+  const frames = capturedRequest("json", { ...framesPath, method: "POST", status: 409 });
+  const answered = capturedRequest("json", { ...framesPath, method: "POST", status: 200 });
+  const jsonProbe = capturedRequest("json", { ...history, path: probePath, status: 409 });
+  const textProbe = capturedRequest("text", { ...history, path: probePath, status: 409 });
+  expect(oldPluginRefusals([answered, frames].join("\n"), false, quiet)).toEqual([frames]);
+  expect(oldPluginRefusals(jsonProbe, false, refused)).toEqual([jsonProbe]);
+  expect(oldPluginRefusals([answered, jsonProbe].join("\n"), true, refused)).toEqual([]);
+  // The page saw one probe answered 409, so one line of either form is excused and no more.
+  expect(oldPluginRefusals([jsonProbe, textProbe].join("\n"), true, refused)).toEqual([textProbe]);
+});
+
 test("The older Codex host's step reads Dispatch's log only once the page recorded every history probe it sent, and names a probe still owed at its bound", async () => {
   const session = "33966982-53a2-4130-952b-c87843be7ac8";
   const probe = `http://127.0.0.1:41867/api/v1/agents/${session}/stream/history?before=probe`;
@@ -1828,6 +1909,24 @@ test("A pane Send's deliveries are counted from the bridge's logs, Dispatch's ac
     ],
     transcriptRows: 2,
   });
+  // The same accepts where this tree's Dispatch wrote the second as one JSON object.
+  const jsonAccept = capturedRequest("json", {
+    method: "POST",
+    path: `/api/v1/messages/${paneSend.id}/deliveries/2/accept`,
+    route: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
+    status: 409,
+  });
+  expect(
+    paneDelivery(
+      paneSend.id,
+      bridge,
+      [accept(paneSend.id, 1, 200), jsonAccept].join("\n"),
+      paneCarriers.length
+    ).accepts
+  ).toEqual([
+    [1, 200],
+    [2, 409],
+  ]);
   // A card records no accepts.
   expect(paneDelivery("evt-card", [line("evt-card", "starts a turn")], undefined, 1)).toEqual({
     deliveryId: "evt-card",

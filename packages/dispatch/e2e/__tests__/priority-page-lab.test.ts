@@ -375,6 +375,54 @@ test(
   rowLimit("short")
 );
 
+// The lab server's request lines, captured from two local starts of one Dispatch tree, built as it
+// is (the slog text an earlier build writes, which the check's control at the merge base serves)
+// and with logging.NewCloudHandler (the JSON this tree writes), each made a read of the lab's own:
+// a GET of /api/v1/issues under a user agent of the run's.
+const labRead = {
+  json: (agent: string, status: number, elapsed: number) =>
+    `{"time":"2026-12-18T17:51:17.115755588Z","severity":"INFO","message":"dispatch: request","method":"GET","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"shared-token","caller":"","host":"127.0.0.1:17432","address":"127.0.0.1","peer":"127.0.0.1","user_agent":"${agent}","status":${status},"elapsed_ms":${elapsed},"bytes":123,"db_ms":0,"db_calls":0,"db_wait_ms":0,"roster_wait_ms":0}`,
+  text: (agent: string, status: number, elapsed: number) =>
+    `time=2026-12-18T17:50:21.603Z level=INFO msg="dispatch: request" method=GET route=/api/v1/issues path=/api/v1/issues caller_kind=shared-token caller="" host=127.0.0.1:17431 address=127.0.0.1 peer=127.0.0.1 user_agent=${agent} status=${status} elapsed_ms=${elapsed} bytes=123 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0`,
+};
+
+test(
+  "the lab's reads are each GET of the issue list under the run's user agent, in the text and the JSON form",
+  async () => {
+    const log = join(directories(), "server.log");
+    writeFileSync(
+      log,
+      [
+        labRead.text("priority-page-lab/1/0", 200, 12),
+        '{"time":"2026-12-18T17:51:17.16066457Z","severity":"WARNING","message":"dispatch: request authenticated with a previous shared agent token","entry":2,"address":"127.0.0.1","user_agent":"priority-page-lab/1/1","path":"/api/v1/issues"}',
+        labRead.json("priority-page-lab/1/1", 503, 40),
+        labRead.json("curl/8.14.1", 200, 1),
+        labRead.json("priority-page-lab/1/2", 200, 7).replace('"method":"GET"', '"method":"PATCH"'),
+        "",
+      ].join("\n")
+    );
+    const looked = await libCase(
+      'agent_prefix=priority-page-lab; lab_reads "$1"; cat "$work/reads"',
+      log
+    );
+    expect(looked.code, said(looked)).toBe(0);
+    expect(looked.lines).toEqual(["priority-page-lab/1/0 200 12", "priority-page-lab/1/1 503 40"]);
+
+    writeFileSync(
+      log,
+      `${labRead.json("priority-page-lab/1/0", 200, 12).replace('"elapsed_ms":12,', "")}\n`
+    );
+    const broken = await libCase('agent_prefix=priority-page-lab; lab_reads "$1"', log);
+    expect({
+      code: broken.code,
+      reason: broken.stderr.includes(
+        "the access log line of priority-page-lab/1/0 holds no elapsed_ms"
+      ),
+    }).toEqual({ code: 2, reason: true });
+  },
+  rowLimit("short")
+);
+
 test(
   "the listAll timing is information: a run over 1.10 times main's single read prints it and does not fail",
   async () => {

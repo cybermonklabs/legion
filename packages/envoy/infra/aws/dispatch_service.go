@@ -426,48 +426,64 @@ func (b *dispatchBuild) newPrivateDns() error {
 	return err
 }
 
-// logAlarm is one Dispatch log line that pages: its filter's part and pattern, its metric, its
+// logAlarm is one Dispatch log line that pages: the filters that count it into its metric, its
 // alarm's part and description, and how the alarm reads the metric.
 type logAlarm struct {
-	filter, pattern, metric, alarm, description string
-	period, evaluations, datapoints             int
-	operator, missing                           string
+	filters                         []logFilter
+	metric, alarm, description      string
+	period, evaluations, datapoints int
+	operator, missing               string
 }
+
+// logFilter is one metric filter of a logAlarm: its part and the pattern of the lines it counts.
+type logFilter struct{ part, pattern string }
 
 // newAlarms registers the filters and alarms on Dispatch's log lines and, behind a listener, on its
 // targets' health.
+//
+// Dispatch's server writes each line as a JSON object (logging.NewCloudHandler); earlier builds
+// wrote slog text (`time=… level=WARN msg="…"`), which the log group keeps from their tasks and a
+// rollback writes again. So each server line that pages has a JSON filter and a space-delimited
+// filter on the text form, both counting into its metric: a line is in one form only, so it counts
+// once. The broker-caller container's shell loop writes its line as plain text.
 func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 	s := b.s
 	logGroup := "/ecs/" + s.physical("")
 	alarms := []logAlarm{
 		{
-			filter:  "stream-subject-dropped-filter",
-			pattern: "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]",
-			metric:  "StreamSubjectsDropped", alarm: "stream-subject-dropped",
+			filters: []logFilter{
+				{"stream-subject-dropped-filter", "[t, l=%^level=WARN$%, m=%^msg=.envoy$%, w2=nats, w3=stream, w4=subject, w5=replaced, w6=by, w7=an, w8=overlapping, w9=one*, ...]"},
+				{"stream-subject-dropped-json-filter", `{ $.severity = "WARNING" && $.message = "envoy nats stream subject replaced by an overlapping one" }`},
+			},
+			metric: "StreamSubjectsDropped", alarm: "stream-subject-dropped",
 			description: "A Dispatch start dropped another deployment's `ENVOY_NOTIFICATIONS` subject because it overlaps one of its own (`envoy nats stream subject replaced by an overlapping one`) — that deployment receives nothing on the dropped subject until it starts again; read " + logGroup + " for the dropped and kept subjects, then reconcile the subject lists across the deployments.",
 			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
 		},
 		{
-			filter:  "nested-pool-acquire-filter",
-			pattern: "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]",
-			metric:  "NestedPoolAcquire", alarm: "nested-pool-acquire",
+			filters: []logFilter{
+				{"nested-pool-acquire-filter", "[t, l=%^level=ERROR$%, m=%^msg=.dispatch:$%, w2=second, w3=pooled, w4=connection, w5=requested, w6=while, w7=one, w8=is, w9=held*, ...]"},
+				{"nested-pool-acquire-json-filter", `{ $.severity = "ERROR" && $.message = "dispatch: second pooled connection requested while one is held" }`},
+			},
+			metric: "NestedPoolAcquire", alarm: "nested-pool-acquire",
 			description: "A Dispatch caller asked the shared connection pool for a second connection while holding one (`dispatch: second pooled connection requested while one is held`). That is the shape that wedged the pool on 2026-09-24: the second acquire waits for a connection only the callers queued behind the first one's lock can release. The pool guard refuses it rather than deadlocking, so this is a caller that still needs converting, not an outage in progress; read " + logGroup + " for the stack it logs and move that read onto the transaction it is already inside.",
 			period:      300, evaluations: 1, operator: "GreaterThanOrEqualToThreshold", missing: "notBreaching",
 		},
 	}
 	if b.args.Broker != nil {
 		alarms = append(alarms, logAlarm{
-			filter: "broker-caller-token-written-filter", pattern: `"` + brokerCallerWrittenLine + `"`,
-			metric: "BrokerCallerTokenWritten", alarm: "broker-caller-token-stale",
+			filters: []logFilter{{"broker-caller-token-written-filter", `"` + brokerCallerWrittenLine + `"`}},
+			metric:  "BrokerCallerTokenWritten", alarm: "broker-caller-token-stale",
 			description: "Dispatch's `broker-caller` container wrote no ServiceAccount token for 30 minutes, so its calls to the agent-secrets broker fail once the last token expires (people cannot approve or list credential requests). Read " + logGroup + ", stream prefix `broker-caller`: `aws eks get-token failed` is the task role's credentials; HTTP 401 or 403 is the EKS access entry, the Role binding or the Legion daemon guard; a TokenRequest that did not complete is the network path to the cluster's endpoint; no lines at all means the container stopped (Dispatch keeps running without it) or Dispatch is stopped.",
 			period:      900, evaluations: 2, datapoints: 2, operator: "LessThanThreshold", missing: "breaching",
 		})
 	}
 	for _, a := range alarms {
-		if err := newMetricFilter(b.ctx, rendering.MetricFilter{
-			LogicalName: s.logical(a.filter), Pattern: a.pattern, MetricName: a.metric, MetricNamespace: s.metricNamespace,
-		}, logs.Name, b.child); err != nil {
-			return err
+		for _, f := range a.filters {
+			if err := newMetricFilter(b.ctx, rendering.MetricFilter{
+				LogicalName: s.logical(f.part), Pattern: f.pattern, MetricName: a.metric, MetricNamespace: s.metricNamespace,
+			}, logs.Name, b.child); err != nil {
+				return err
+			}
 		}
 		args := &cloudwatch.MetricAlarmArgs{
 			Name: pulumi.String(s.physical(a.alarm)), AlarmDescription: pulumi.String(a.description),

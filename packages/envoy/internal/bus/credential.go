@@ -2,7 +2,9 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"strings"
 
@@ -17,57 +19,147 @@ import (
 // the seed or as the seed itself, or a service's platform identity token for a hub whose
 // connections the auth service admits (internal/cipher/natscallout), as a file holding the token
 // (a projected Kubernetes ServiceAccount token) or as the audience this VM's Google identity token
-// is minted for. NkeySeedEnvVar and the two service variables are exported for what writes a
-// process's environment.
+// is minted for. They are exported for what writes a process's environment, and for a caller that
+// reads them into a Credential itself (WithCredential).
 const (
-	nkeySeedFileVariable        = "NATS_NKEY_SEED_FILE"
+	NkeySeedFileEnvVar          = "NATS_NKEY_SEED_FILE"
 	NkeySeedEnvVar              = "NATS_NKEY_SEED"
 	ServiceTokenFileEnvVar      = "NATS_SERVICE_TOKEN_FILE"
 	ServiceGoogleAudienceEnvVar = "NATS_SERVICE_GOOGLE_AUDIENCE"
 )
 
-// credential is the NATS credential this process connects as, from its environment, as the option
-// every connection of a bus client applies; nil is no credential. A service token
-// (ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar) is presented through natscred.Service, and
-// its keeper runs beside each connection (keepAlongside); a seed is presented as an nkey user
-// (nkeyCredential). A process connects as one identity, so a service variable set beside any
-// other credential variable is an error naming both, never a choice between them; the two seed
-// variables keep the rule they always had, the file winning. Neither set is no credential, as
-// every connection was before servers required one. No error carries a seed or a token.
-func credential(lookup func(string) (string, bool)) (nats.Option, error) {
-	set := func(names ...string) []string {
-		var named []string
-		for _, name := range names {
-			if _, ok := lookup(name); ok {
-				named = append(named, name)
-			}
-		}
-		return named
+// Credential is a NATS credential as the four credential variables (NATS_NKEY_SEED_FILE,
+// NATS_NKEY_SEED, NATS_SERVICE_TOKEN_FILE, NATS_SERVICE_GOOGLE_AUDIENCE) name it. A caller that
+// read them itself hands one to the bus through WithCredential, so the bus reads none of them;
+// otherwise the bus reads the environment into one (environmentCredential). Either goes through
+// the one rule of option. The zero value names no credential. fmt and slog print it as the
+// variables it was read from alone (String), never the seed or a file's path.
+type Credential struct {
+	// Seed is the nkey seed the caller read, SeedVariable is the variable it came from
+	// (NkeySeedFileEnvVar or NkeySeedEnvVar), and SeedSet reports whether a seed variable was set.
+	Seed         string
+	SeedVariable string
+	SeedSet      bool
+
+	// ServiceTokenFile is the path from NATS_SERVICE_TOKEN_FILE, and ServiceTokenFileSet reports
+	// whether that variable was set.
+	ServiceTokenFile    string
+	ServiceTokenFileSet bool
+
+	// ServiceGoogleAudience is the value from NATS_SERVICE_GOOGLE_AUDIENCE, and
+	// ServiceGoogleAudienceSet reports whether that variable was set.
+	ServiceGoogleAudience    string
+	ServiceGoogleAudienceSet bool
+
+	// seedFile is the file the environment's NATS_NKEY_SEED_FILE names (environmentCredential),
+	// which option reads the seed from only once it has refused a second identity, and names in a
+	// refusal of what the file holds. Empty, Seed is the seed itself, as a caller hands it; so an
+	// empty NATS_NKEY_SEED_FILE is a seed variable set but empty.
+	seedFile string
+}
+
+// environmentCredential is the Credential that lookup's four credential variables name, for a
+// connection handed none: the seed's variable is NATS_NKEY_SEED_FILE when it is set, the file
+// winning over NATS_NKEY_SEED as it always has. It opens no file.
+func environmentCredential(lookup func(string) (string, bool)) Credential {
+	var c Credential
+	c.ServiceTokenFile, c.ServiceTokenFileSet = lookup(ServiceTokenFileEnvVar)
+	c.ServiceGoogleAudience, c.ServiceGoogleAudienceSet = lookup(ServiceGoogleAudienceEnvVar)
+	if file, set := lookup(NkeySeedFileEnvVar); set {
+		c.SeedVariable, c.SeedSet, c.seedFile = NkeySeedFileEnvVar, true, file
+	} else if seed, set := lookup(NkeySeedEnvVar); set {
+		c.Seed, c.SeedVariable, c.SeedSet = seed, NkeySeedEnvVar, true
 	}
-	services, seeds := set(ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar), set(nkeySeedFileVariable, NkeySeedEnvVar)
+	return c
+}
+
+// option is the nats.Option every connection of a client or Dial applies to present c; nil is no
+// credential. A service token (ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar) is presented
+// through natscred.Service, and its keeper runs beside each connection (keepAlongside); a seed is
+// presented as an nkey user (nkey). A process connects as one identity, so a service variable set
+// beside any other credential variable is an error naming both, never a choice between them. The
+// service token's path is read as it is set, as the environment has always given it, so only an
+// empty one is refused as set but empty; the audience and the seed are trimmed, and white space
+// alone is refused as set but empty. Neither set is no credential, as every connection was before
+// servers required one. No error carries a seed or a token.
+func (c Credential) option() (nats.Option, error) {
+	if named := c.variables(); len(named) > 1 {
+		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", named[0], named[1])
+	}
 	switch {
-	case len(services) == 2:
-		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
-	case len(services) == 1 && len(seeds) > 0:
-		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], seeds[0])
-	}
-	if file, ok := lookup(ServiceTokenFileEnvVar); ok {
-		if file == "" {
+	case c.ServiceTokenFileSet:
+		if c.ServiceTokenFile == "" {
 			return nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
 		}
-		reader := natscred.ServiceFile(file, ServiceTokenFileEnvVar)
+		reader := natscred.ServiceFile(c.ServiceTokenFile, ServiceTokenFileEnvVar)
 		if _, err := reader.Read(); err != nil {
 			return nil, err
 		}
 		return keptService(reader), nil
-	}
-	if audience, ok := lookup(ServiceGoogleAudienceEnvVar); ok {
-		if strings.TrimSpace(audience) == "" {
+	case c.ServiceGoogleAudienceSet:
+		audience := strings.TrimSpace(c.ServiceGoogleAudience)
+		if audience == "" {
 			return nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
 		}
-		return keptService(natscred.ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar)), nil
+		return keptService(natscred.ServiceGoogle(audience, ServiceGoogleAudienceEnvVar)), nil
+	case c.SeedSet:
+		return c.nkey()
 	}
-	return nkeyCredential(lookup)
+	return nil, nil
+}
+
+// variables are the credential variables set where c was read: the service token's, the
+// audience's, then the seed's (seedVariable). Only the seed's is not a service's, so two or more
+// are two identities.
+func (c Credential) variables() []string {
+	var named []string
+	if c.ServiceTokenFileSet {
+		named = append(named, ServiceTokenFileEnvVar)
+	}
+	if c.ServiceGoogleAudienceSet {
+		named = append(named, ServiceGoogleAudienceEnvVar)
+	}
+	if c.SeedSet {
+		named = append(named, c.seedVariable())
+	}
+	return named
+}
+
+// seedVariable is the variable c's seed came from, NATS_NKEY_SEED where a caller named none.
+func (c Credential) seedVariable() string {
+	if c.SeedVariable == "" {
+		return NkeySeedEnvVar
+	}
+	return c.SeedVariable
+}
+
+// String names the variables c was read from, as "NATS credential from NATS_NKEY_SEED_FILE", or
+// "no NATS credential", and never a value: a %v or %+v of c, or of a value that holds it, prints
+// neither the seed nor a file's path.
+func (c Credential) String() string {
+	named := c.variables()
+	if len(named) == 0 {
+		return "no NATS credential"
+	}
+	return "NATS credential from " + strings.Join(named, " and ")
+}
+
+// GoString is String, so a %#v of c, or of a value that holds it, prints neither the seed nor a
+// file's path either.
+func (c Credential) GoString() string {
+	return c.String()
+}
+
+// LogValue is String, so slog.Any of c writes neither the seed nor a file's path.
+func (c Credential) LogValue() slog.Value {
+	return slog.StringValue(c.String())
+}
+
+// MarshalJSON is String as a JSON string: slog's JSON handler, the one logging.NewCloudHandler
+// makes, writes a value that holds c, as envoy-dispatch's boot settings hold theirs, through
+// encoding/json, which reads no LogValue inside it.
+func (c Credential) MarshalJSON() ([]byte, error) {
+	return json.Marshal(c.String())
 }
 
 // keptService is a service's credential read through reader, with its keeper beside each
@@ -96,43 +188,41 @@ func keepAlongside(keeper natscred.Keeper) nats.Option {
 	}
 }
 
-// nkeyCredential is the nkey user credential names when no service token is set: the trimmed
-// contents of the file NATS_NKEY_SEED_FILE names, else NATS_NKEY_SEED. A set variable is
-// authoritative, and the file pointer wins over the seed: an empty pointer, or a missing,
-// unreadable or blank file, is an error naming the variable, never a fallback to NATS_NKEY_SEED or
-// to no credential (Legion's X_FILE rule, the Legion daemon's config.ReadSecretPointer); so is a
-// blank NATS_NKEY_SEED, and a seed that is not a user nkey seed. A file that could not be read is
-// named by the variable and the system's reason alone (redact.File), never by its path or the
-// error's own text, which repeats it: the path is where a person who pasted the seed itself put
-// it. A file that was read is named by its path too. Neither set is a nil option. No error carries
-// the seed.
+// nkey is the nkey user c's seed names: the trimmed contents of the file the environment's
+// NATS_NKEY_SEED_FILE names (seedFile), else the trimmed seed a caller handed or NATS_NKEY_SEED
+// holds. A set variable is authoritative: an empty pointer, a missing, unreadable or blank file,
+// or a blank seed is an error naming the variable, never a fallback to NATS_NKEY_SEED or to no
+// credential (Legion's X_FILE rule, the Legion daemon's config.ReadSecretPointer); so is a seed
+// that is not a user nkey seed. A file that could not be read is named by the variable and the
+// system's reason alone (redact.File), never by its path or the error's own text, which repeats
+// it: the path is where a person who pasted the seed itself put it. A file that was read is named
+// by its path too, and a handed seed by its variable alone. No error carries the seed.
 // Deploy order: a process gets a seed only after its server has nkey users (the SRE's stage 1, with
 // the no_auth_user fallback); a server with no users sends no nonce, and nats.go then refuses the
 // nkey ("nats: nkeys not supported by the server") rather than connecting without it.
-func nkeyCredential(lookup func(string) (string, bool)) (nats.Option, error) {
-	var seed, source string
-	if file, set := lookup(nkeySeedFileVariable); set {
-		if file == "" {
-			return nil, fmt.Errorf("%s is set but empty", nkeySeedFileVariable)
-		}
-		contents, err := os.ReadFile(file)
-		if err != nil {
-			return nil, fmt.Errorf("%s names a file that could not be read: %w", nkeySeedFileVariable, redact.File(err))
-		}
-		seed = strings.TrimSpace(string(contents))
+func (c Credential) nkey() (nats.Option, error) {
+	variable := c.seedVariable()
+	if c.seedFile == "" {
+		seed := strings.TrimSpace(c.Seed)
 		if seed == "" {
-			return nil, fmt.Errorf("%s names %s, which is empty", nkeySeedFileVariable, file)
+			return nil, fmt.Errorf("%s is set but empty", variable)
 		}
-		source = fmt.Sprintf("%s (%s)", nkeySeedFileVariable, file)
-	} else if value, set := lookup(NkeySeedEnvVar); set {
-		seed = strings.TrimSpace(value)
-		if seed == "" {
-			return nil, fmt.Errorf("%s is set but empty", NkeySeedEnvVar)
-		}
-		source = NkeySeedEnvVar
-	} else {
-		return nil, nil
+		return nkeyOption(seed, variable)
 	}
+	contents, err := os.ReadFile(c.seedFile)
+	if err != nil {
+		return nil, fmt.Errorf("%s names a file that could not be read: %w", variable, redact.File(err))
+	}
+	seed := strings.TrimSpace(string(contents))
+	if seed == "" {
+		return nil, fmt.Errorf("%s names %s, which is empty", variable, c.seedFile)
+	}
+	return nkeyOption(seed, fmt.Sprintf("%s (%s)", variable, c.seedFile))
+}
+
+// nkeyOption parses seed as a user nkey seed and returns its nats.Option, naming source and never
+// the seed when it is invalid or not a user's.
+func nkeyOption(seed, source string) (nats.Option, error) {
 	user, err := nkeys.FromSeed([]byte(seed))
 	if err != nil {
 		return nil, fmt.Errorf("%s does not hold a valid nkey seed: %w", source, err)

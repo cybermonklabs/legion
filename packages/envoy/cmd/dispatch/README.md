@@ -18,6 +18,12 @@ Each Dispatch setting has a row declared in one `cmd/dispatch/settings_<feature>
 `envoy-dispatch settings` prints that table.
 The site generates the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) from this output.
 
+Two rules hold for every row, stated on the table in `cmd/dispatch/settings.go`.
+A file setting (each row with a `_FILE` form, in both of its forms, and each setting whose name ends in `_FILE`) set to nothing but whitespace refuses startup, `<NAME> is set but empty`, whether or not the mode in use reads it:
+leave a setting out of the environment to leave it unset.
+An integer setting is decimal digits alone within its bounds, with whitespace at either end ignored and an empty value unset, so a sign, a point or any other character refuses startup, `NAME="<value>" (expected <what the row takes>)`;
+the one exception is `DISPATCH_REVIEWER_APP_ID`, whose refused value is logged at WARN and matches no App, so a deployment that still sets the former name starts during an upgrade.
+
 `ENVOY_STREAM_MAX_BYTES` no longer configures Dispatch: the shared listener owns the notification stream's byte limit.
 Dispatch logs a warning if the variable is set and ignores its value.
 `ENVOY_NATS_REPLICAS` still configures Dispatch's webhook redelivery bucket.
@@ -438,7 +444,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   A redelivery request GitHub refuses (for example 422) delivers nothing and is asked again on the same schedule, as is an accepted request whose redelivery never appears in GitHub's log.
 
 - The sweep stops asking 72 hours after the first failed attempt it saw for the delivery, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
-  It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
+  It logs `"severity":"ERROR","message":"webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
 
 - A rate-limited answer (403 or 429, as GitHub's REST rate-limit documentation describes one) stops the sweep and counts nothing against the delivery.
   No sweep sends GitHub anything until the time GitHub gave (`Retry-After`, or `x-ratelimit-reset` when no requests remain), and at least one minute, doubling while limits follow one another, up to 64 minutes.
@@ -449,11 +455,11 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   Each sweep reads both again right before every request it sends, so one limit stops every sweeper at its next request;
   a request already sent when another sweeper records a limit is not recalled.
   A sweep that finishes clear of a passed backoff deletes it, unless another sweep struck it meanwhile.
-  It logs `level=WARN msg="webhook redelivery rate-limited by GitHub"`.
+  It logs `"severity":"WARNING","message":"webhook redelivery rate-limited by GitHub"`.
   Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
 
 - A delivery GitHub has recorded an `OK` attempt for is never asked for again, even when a request for it was recorded as refused (an accepted request whose answer was lost).
-  When the sweep had made at least one request for it, it logs `level=INFO msg="webhook delivery recovered"` once, with `requests`, the number of requests the delivery took.
+  When the sweep had made at least one request for it, it logs `"severity":"INFO","message":"webhook delivery recovered"` once, with `requests`, the number of requests the delivery took.
 
 - A process killed between claiming a delivery and recording GitHub's answer (a SIGKILL, an OOM kill, a lost node) leaves a claim that stands for one minute, three GitHub request timeouts.
   Until then a sweep that reads the delivery counts it `claimed_elsewhere` (`claimed-elsewhere` in the command's table, `--dry-run` included):
@@ -461,10 +467,10 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once its failed attempt is older than the sweep's look-back.
   If GitHub had already taken the dead process's request, its log shows the redelivery by then:
   an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
-  A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery
+  A claim whose answer could not be written logs `"severity":"ERROR","message":"webhook redelivery
   outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
 
-- Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
+- Every sweep logs an INFO `"message":"webhook redelivery sweep"` line:
   `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
   the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), and one count per outcome, which add up to `deliveries`.
   `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired):
@@ -478,7 +484,7 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
 - A delivery whose GUID the sweep's bucket cannot key is left out of the sweep:
   a GUID outside the characters a NATS key may hold (letters, digits, `-`, `/`, `_`, `=` and `.`), one holding a space or an empty token, or one so long that its index entry's key passes the bucket's bound for a write (`bus.KeyValue.RefusesWrite`).
   No sweep could read or write such a delivery's record or index entry, so it would otherwise fail every sweep, or leave every sweep incomplete with its cursor held, for as long as GitHub lists it.
-  Each sweep that lists it logs `level=WARN msg="webhook redelivery left out a delivery whose GUID the bucket cannot key"` with `guid` and `error` (the bucket's refusal), decides the rest, and stays complete.
+  Each sweep that lists it logs `"severity":"WARNING","message":"webhook redelivery left out a delivery whose GUID the bucket cannot key"` with `guid` and `error` (the bucket's refusal), decides the rest, and stays complete.
 
 - A delivery's GUID, event and action are GitHub's text, so every line and error of the sweep shows them, and an index entry's `key`, to a bound (`githubapp.ShownBody`):
   whole up to 512 characters, and past that the first 512 and `… (<n> bytes)`, where `<n>` is the size of the text.
@@ -527,6 +533,8 @@ envoy-dispatch redeliver-webhooks --since 72h             # redeliver under the 
 ```
 
 Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` shows them, as the sweep's lines do.
+Its sweep writes its log lines to stderr as JSON objects, as the server's sweep does;
+its usage, its refusals, its failures, its table and its summary line are text on stdout.
 
 It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
 it migrates nothing, so it runs against a database the server of its release has already migrated.
@@ -598,7 +606,7 @@ Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DIS
 `DISPATCH_MERGE_WINDOW_WORKER_URL` is the conflict worker's address (`cmd/merge-window`, `packages/envoy/README.md`, "Merge window conflict worker"), required beside a repository: an absolute http(s) URL with no credential, which the deployment's Dispatch component renders where it runs the worker (`mergeWindowImage`).
 No project setting adds a repository.
 
-`DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a queue cap: comma-separated `owner/name=<cap>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each cap a whole number of at least 1, such as `example/repo=10`.
+`DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a queue cap: comma-separated `owner/name=<cap>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each cap a whole number of at least 1 in decimal digits alone, such as `example/repo=10`.
 The cap applies only while the recorded required checks of the base branch include the exact name `merge-window`.
 Otherwise, the effective cap is 0: the cap holds no ready pull request, even above the configured limit, and the tail command and API plan no removal.
 Conflict, delivery-rank and unread-fact holds still apply.
@@ -611,7 +619,7 @@ The value is read at boot, so a new value takes effect at the evaluator's first 
 Both are set or neither; unset, approval is a standing approving review in every repository.
 A repository of `DISPATCH_MERGE_WINDOW_REPOS` whose rules require a check of that name is in check mode (`mergewindow.Ready`), and every other one stays in review mode.
 A repository's cutover is the step at which its rules require the check, and nothing in Dispatch changes for it: the window reads the rules at each evaluation.
-Dispatch refuses to start with one set without the other, an App id that is not a positive whole number or is above 2147483647, the most GitHub's GraphQL `Int` holds, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
+Dispatch refuses to start with one set without the other, an App id that is not a positive whole number in decimal digits alone or is above 2147483647, the most GitHub's GraphQL `Int` holds, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
 Set both, and run a Dispatch release that reads the check, before any repository's rules require it.
 From the first complete pass after the restart that reads the settings, each pull request the reconcile reads holds a read of the check, or the check marked unread where GitHub's answer is no read of it, in review mode too.
 The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`).
@@ -1426,11 +1434,11 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   At a process's first pass that reads the heads it takes up, before it takes up any, the pass reads the record of each of those heads, at most 500, from the CI bucket alone, with no GitHub request, within the pass's bound (`cireconcile.readStart`).
   It logs one INFO line, `ci reconcile start: no record for head`, with `repository`, `pr` and `sha`, for each head the bucket holds no record of, and then one INFO line, `ci reconcile start: records read`, with `heads_inspected`, `records_missing`, `records_uncarried` (a head whose records found all carry nothing on by itself, each judged alone by `cistore.HeadRecord`'s `Carried`, beside either listener) and `complete`, false where the read left a head unjudged, with the first failed read's `error`.
   The counts judge records one at a time and fold none: a head the start read counts carried can still be one whose fold the pass's look before a read answers uncarried (A head an event left unread, above), and that look, not the start read, decides whether the pass reads it.
-  A pass that finds no head to take up logs the second line with every count at zero, `complete=true`; no later pass of the process logs either.
+  A pass that finds no head to take up logs the second line with every count at zero, `"complete":true`; no later pass of the process logs either.
   The bucket keys a record by the name GitHub gives the repository, in GitHub's letter case, and also by a row's lower-cased spelling where a pass wrote it before a read taught it GitHub's, and a new process knows no GitHub name yet, so the pass's read of the marks takes the distinct owner and repository segments of every key its scan of every record's metadata visits (`cistore.Marks.Spellings`), with no request and no value read of its own, and the start read looks for each head's record under every one of them that matches the row's without letter case, one KV read each.
   A head is missing where every one of those reads misses, or where the keys hold no spelling of its repository at all, which costs no read; its record carries nothing where one is found and none found carries the head.
   Its record waits on an end where the record found that carries it does, and where none found carries it, where any record found does.
-  Where that read of the marks failed or did not read every key, the start read reads each head under its row's spelling alone and judges only a head whose record found there carries it; every other head, one that read misses and one whose record found there carries nothing alike, since a record under another spelling may carry it, is left unjudged, named on no line and counted in neither `records_missing` nor `records_uncarried`, and the line reads `complete=false`.
+  Where that read of the marks failed or did not read every key, the start read reads each head under its row's spelling alone and judges only a head whose record found there carries it; every other head, one that read misses and one whose record found there carries nothing alike, since a record under another spelling may carry it, is left unjudged, named on no line and counted in neither `records_missing` nor `records_uncarried`, and the line reads `"complete":false`.
 
 - **What a new process asks GitHub at its start.**
   Then, still before it takes up any head, the pass asks GitHub's GraphQL API for the CI rollup (`statusCheckRollup`) of the commit of each head whose record does not carry it, a head the start read left unjudged among them, and of each head whose record carries it while the record waits on an end, a check run not finished or a suite that holds the head (`cistore.HeadRecord.WaitsOnAnEnd`), with the installation token a head's read takes (`cireconcile.readRollups`).
@@ -1456,7 +1464,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass runs beside a listener that marks records while the newest mark the bucket's records hold is less than an hour old (`cireconcile.MarkWindow`), by the time a listener's webhook wrote it, which no read or write of Dispatch's moves.
   As each pass begins it reads the records the bucket changed since the last read of them that succeeded (`cistore.Writer.ReadMarks`): one STREAM.INFO and one watch of those records.
   The first pass of a process, and one whose last such read began more than an hour before, reads instead the metadata of every record and the records written in the last hour, so no read reaches further back than an hour, and a restart beside a listener that marks records begins beside it and reads no head an event left read.
-  A pass whose read of the marks fails logs one WARN, `ci reconcile did not read the webhook marks of the CI bucket`, and goes on with what the process's reads before it found; its line reads `marks_read=false`, and the next pass reads again from where the last read that succeeded ended.
+  A pass whose read of the marks fails logs one WARN, `ci reconcile did not read the webhook marks of the CI bucket`, and goes on with what the process's reads before it found; its line reads `"marks_read":false`, and the next pass reads again from where the last read that succeeded ended.
   Such a pass knows which listener ran in the last hour where the process's last read that succeeded began less than an hour before, or where the process has served every period of the last hour (`serve`, `knowsTheLastHour`): a period counts as served as its pass begins, one that a rate limit or a writer that did not bind ends before its read included, and a period another process served starts the count again.
   It then runs as those reads found, so an hour of failed reads beside a listener that marks records leaves that listener's mode an hour after the newest mark read, as an hour with no mark does.
   A process that does not know, one none of whose reads has succeeded or one back from a gap whose reads fail, takes up the unread heads by the release before's rule, reading each at the next pass, and reads no stamped head until a read succeeds or it has served a whole hour.
@@ -1473,7 +1481,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   No pass clears the stamps of other heads, so the round reaches the heads that passes stamped beside a listener that marks records after a rollback of the listener below #6376, after a restart of Dispatch and after the lease moved the pass to another process alike, and a restart, a move of the lease, a gap or a failed read of the marks changes only which heads a pass reads.
   A stamped head whose read leaves a record that carries nothing ends unread: the pass clears that one row's stamp, where the row still holds the head and the stamp the read found, so once the listener moves forward to a release that marks records again a pass reads the head on #6376's wait.
   That round is bound by the pass's own bound and `cireconcile.RequestPace`, some 200 heads a pass, about what the release before spent: some 2,700 open heads in about 70 minutes.
-  Such a head is counted in `heads_waiting` and named by no line of its own, and the pass line reads `listener_marks=false`.
+  Such a head is counted in `heads_waiting` and named by no line of its own, and the pass line reads `"listener_marks":false`.
   The pass goes back beside a listener that marks records at the first pass after a webhook writes a mark, and each head its marked record carries is stamped again with no GitHub read.
   A pass whose bucket holds no mark written in the last hour goes back to the release before: after a rollback of the listener below #6376, an hour after that listener's last webhook write, and after an hour in which no webhook wrote a mark, at the round's cost.
   The pass remembers a head it read beside the release before for 6 hours after its read (`UnrecordedRetryMax`), longer than a round takes, so the round's order outlives a round of more than an hour.
@@ -1785,7 +1793,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A pass its bound ends logs its line and leaves the heads and CI-results runs it did not reach for the next.
   A test process can replace that bound with `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE`, without changing the loop's period.
 
-- Every pass logs one INFO `msg="ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned`, `ci_results_runs_not_found`, `read_requests_read` and `read_request_requests`.
+- Every pass logs one INFO `"message":"ci reconcile pass"` line: `heads_unread`, `heads_recorded`, `heads`, `records`, `rate_limited`, with `rate_limit_scope` and `rate_limit_until` when it stopped at one, and then `requests`, `heads_failed`, `heads_waiting`, `heads_held`, `heads_given_up`, `listener_marks`, `marks_read`, `first_head`, `last_head`, `deadline_reached`, `duration`, `ci_results_run_pages`, `ci_results_runs_listed`, `ci_results_runs_read`, `ci_results_runs_recorded`, `ci_results_runs_refused`, `ci_results_runs_pending`, `ci_results_runs_failed`, `ci_results_runs_capped`, `ci_results_runs_abandoned`, `ci_results_runs_not_found`, `read_requests_read` and `read_request_requests`.
   `heads_unread` is the heads the pass took up: the open heads an event left unread for CI, and beside a listener of the release before, where the process knows which listener ran in the last hour, every open head it took up, stamped or not; `heads_recorded` is those of them whose record carried them already, which cost no GitHub call, and `heads` those it read from GitHub whole; `first_head` and `last_head` name the first and the last of those, each `owner/repo#number`.
   `requests` is the GitHub requests the pass sent for those heads, and `records` the records it changed, one for each head whose record a write of the pass changed: a head's runs, its suites and its statuses all write the one record of that head (`cistore.Key`).
   `heads_failed` counts the heads whose read failed, `heads_waiting` those whose record carries nothing after their read (no webhook has marked it, or it holds no check run), both left to read again, `heads_held` the heads the pass left out because they wait still, and `heads_given_up` those stamped for a failure no later read mends.
@@ -1895,7 +1903,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   Anyone else gets a 403 page with the reason: not in the domain, email not verified, or no email.
   The code flow reads those claims from the verified token in domain mode alone;
   the shared verifier, which Cognito tokens, pods' tokens and the listener go through, reads none of them.
-  A refusal logs `msg="dispatch: sign-in refused" email=<email> hd=<hd> reason=<reason>`, where a pool refusal logs `username=<username>`.
+  A refusal logs `"message":"dispatch: sign-in refused","email":"<email>","hd":"<hd>","reason":"<reason>"`, where a pool refusal logs `"username":"<username>"`.
 
   Either way, Dispatch keeps the issuer's refresh token and confirms the person with it at least hourly, the hour measured on the database's clock (`people.confirmed_at`), so processes whose clocks differ agree on when it lapses.
   A refresh the issuer refuses (`400` or `401` with the OAuth error `invalid_grant`:
@@ -1913,7 +1921,7 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
 
 - A person is their email, so an address passed from one account to another is one person.
   In domain mode `people.sub` records the Google account (`sub`, never reused) that last signed in to the address:
-  a sign-in under another `sub` ends every session of the address in the transaction that records the new one (a failed revoke records nothing, so the retry revokes again), logged `msg="dispatch: a sign-in under another Google account ended every session of the address"` at WARN with the email, and the hourly confirmation ends them when the refreshed token's `sub` is not the recorded one.
+  a sign-in under another `sub` ends every session of the address in the transaction that records the new one (a failed revoke records nothing, so the retry revokes again), logged `"message":"dispatch: a sign-in under another Google account ended every session of the address"` at WARN with the email, and the hourly confirmation ends them when the refreshed token's `sub` is not the recorded one.
   A sign-in whose address another account signs in to between its record and its cookie gets `409 SIGNIN_SUPERSEDED` and no cookie:
   after reading the session generation the callback checks that the row still records its `sub`.
   Group mode neither reads nor writes `sub`, so there the old holder of a reassigned address keeps the cookies they have until their cookie expires, 30 days after it was issued, unless the pool user is removed from `DISPATCH_SIGNIN_GROUP` or disabled.
@@ -1923,18 +1931,18 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   A value is opened under each key of the set in turn, the GCM tag refusing a key it was not sealed under;
   it names no key, so the `v1:` format is byte for byte the one earlier releases write and read.
   A stored value that does not open (sealed under a key the set does not hold, moved from another person's row, or in plain text) counts as no refresh token:
-  each read of it logs `msg="dispatch: a stored refresh token did not open; the person signs in again"` at WARN with the email and never the value, and writes nothing;
+  each read of it logs `"message":"dispatch: a stored refresh token did not open; the person signs in again"` at WARN with the email and never the value, and writes nothing;
   the person's request answers `401 NO_IDENTITY`, and their next sign-in replaces the value.
 
 - A refresh token stored in plain text (by the release before sealing, or by a task of it still serving during a roll or after a rollback) can be redeemed by anyone holding a copy of the row and the app client's secret until it expires, and forgetting it does not end it, so Dispatch retires it:
   at every boot, after migrations, it revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
   A sign-in that replaces a plain-text token retires it the same way first.
   A sealed value is never sent to the pool, and a redirect from the revocation endpoint is a failure, never followed.
-  A token the boot cannot revoke, the issuer's discovery document not yet read included, stays in its row for the next boot and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
-  A sign-in that cannot revoke the token it replaces goes on, since the person just signed in at the pool, and logs `msg="dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool"` at ERROR with the email and the error:
+  A token the boot cannot revoke, the issuer's discovery document not yet read included, stays in its row for the next boot and logs `"message":"dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
+  A sign-in that cannot revoke the token it replaces goes on, since the person just signed in at the pool, and logs `"message":"dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool"` at ERROR with the email and the error:
   no later boot will see that token, so signing the person out at the pool is the only way to end it.
   The boot's retirement stops after 30 seconds, failing each token it has not revoked, and the start goes on;
-  it logs `msg="dispatch: retired the refresh tokens stored in plain text" retired=<n> failed=<n>`.
+  it logs `"message":"dispatch: retired the refresh tokens stored in plain text","retired":<n>,"failed":<n>`.
 
   A database backup therefore holds no refresh token the pool would accept only once a boot of this release has retired every plain-text token, and then only for the tokens still in `people` when it ran:
   those stop working when the pool revokes them.
@@ -1972,8 +1980,8 @@ The Go tests start one (`internal/tests3`, SeaweedFS in a container, since MinIO
   Dispatch keeps no session cookie, refresh token or hourly confirmation for it, and a person IAP or the domain stops admitting is refused from their next request.
   Each person admitted is recorded in `people`.
   A request with no assertion, one that fails a check, or one whose person the rule refuses is `401 NO_IDENTITY`;
-  a refused assertion logs `msg="dispatch: IAP assertion refused" reason=<class>` and nothing else, since the error of an assertion nobody signed quotes its own unverified `iss` or `aud`, which its sender chose; a refused person logs `msg="dispatch: IAP person refused" email=<email> hd=<hd> reason=<reason>`, read from an assertion IAP signed; both at WARN.
-  An expired assertion logs `msg="dispatch: IAP assertion expired"` at DEBUG alone (below).
+  a refused assertion logs `"message":"dispatch: IAP assertion refused","reason":"<class>"` and nothing else, since the error of an assertion nobody signed quotes its own unverified `iss` or `aud`, which its sender chose; a refused person logs `"message":"dispatch: IAP person refused","email":"<email>","hd":"<hd>","reason":"<reason>"`, read from an assertion IAP signed; both at WARN.
+  An expired assertion logs `"message":"dispatch: IAP assertion expired"` at DEBUG alone (below).
   Only an assertion IAP signed counts as expired: one past its `exp` whose ES256 signature IAP's key set verifies, for this audience, with an `exp` and an `iat` that hold, and whose person the rule admits (`oidc.IAPExpiredError`, `identity.ErrCredentialExpired`).
   An expired assertion that is wrong in any other way (a signature IAP's keys do not verify, another key id, RS256, an account the rule refuses, no `iat`) is refused for that, with its WARN line, as a fresh one is: the verifier checks the algorithm, signature, issuer and audience first, with go-oidc's own expiry check off, and reads `exp`, `iat` and `nbf` itself only from a payload that passed them.
   A key set that cannot be read reaches no verdict, and the request is `503 SIGNIN_UNAVAILABLE`.
@@ -2220,13 +2228,13 @@ The server then binds nothing.
 It serves on that socket, and `DISPATCH_LISTEN_HOST` and `DISPATCH_PORT`, when set and not empty, must name the socket's address (`DISPATCH_PORT=0` never does).
 A descriptor that is not a listening TCP socket, or a setting that names another address, refuses the boot, and nothing is bound in its place.
 `DISPATCH_SERVER_URL` is not derived from the socket.
-Either way the server logs the address it serves on once it serves, as `dispatch: listening addr=<host:port> since_start_ms=<n>`, the milliseconds since the process started, which a reader times the counts loop's fill and recount against (Search, below).
+Either way the server logs the address it serves on once it serves, as `{"time":"…","severity":"INFO","message":"dispatch: listening","addr":"<host:port>","since_start_ms":<n>}`, `since_start_ms` the milliseconds since the process started, which a reader times the counts loop's fill and recount against (Search, below).
 
 ### Profiling
 
 Set `DISPATCH_PPROF_PORT` to a port to serve the Go profiler (`net/http/pprof`) on `127.0.0.1:<port>`, on a mux of its own, apart from the server's routes.
 It binds the loopback address only, so nothing outside the pod reaches it; unset or empty, nothing listens.
-`0` serves it on a port the kernel chooses, which the server logs as `dispatch: pprof listening addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
+`0` serves it on a port the kernel chooses, which the server logs as `"message":"dispatch: pprof listening","addr":"127.0.0.1:<port>"`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
 Any other value that is not a port 1-65535, or a port already taken, refuses startup naming the variable.
 The profiler binds after the publisher's notification-stream start check but before database migrations and the rest of boot.
 The listener closes at once when the process is told to stop, cutting off a profile in flight, so it never delays the shutdown (and the shutdown's own drain cannot be profiled).
@@ -2341,11 +2349,11 @@ A rolling update is supported, under two preconditions; the server checks the fi
 A session cookie, or the sign-in's state cookie, minted by one process is presented to whichever process the next request reaches, and every stored refresh token is sealed under a key derived from the current key (Identity, above).
 Unset, each process mints a key of its own in its own data directory (`cmd/dispatch/startup_auth.go`, `auth.LoadOrCreateSigningKey`), which no other process holds.
 The server refuses that through the registry of live server processes (`internal/dispatch/processes`, migration `0135`):
-once a process has bound its port, and before it serves, it registers the fingerprint of each of its keys (none reveals its key), and it refuses to start, logging `msg="dispatch: register this server process"` at ERROR with an error that names the other process and the rotation steps, and exiting 1, when a live process's key set does not share its own both ways:
+once a process has bound its port, and before it serves, it registers the fingerprint of each of its keys (none reveals its key), and it refuses to start, logging `"message":"dispatch: register this server process"` at ERROR with an error that names the other process and the rotation steps, and exiting 1, when a live process's key set does not share its own both ways:
 the other's current key among its keys, and its current key among the other's.
 The refusal stands only beside a process that stays live:
 refused, a process logs at WARN which live process refuses it and waits up to the [registry's admission limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for that process to stop heartbeating, trying again at each [heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), before it exits 1, serving nothing meanwhile (a SIGTERM or Ctrl-C during the wait is a clean stop:
-the process logs `msg="dispatch: stopped while
+the process logs `"message":"dispatch: stopped while
 waiting for admission to the registry of live server processes"` at INFO and exits 0).
 So a restart after a kill, whose dead process's row still counts as live, starts once that row lapses, while a live process, heartbeating at the [registry's heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), keeps refusing.
 `DISPATCH_TEST_PROCESS_HEARTBEAT` replaces the [default heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) for an end-to-end test, the live window staying three beats of it, and a deployment never sets it.
@@ -2354,7 +2362,7 @@ processes that share one data directory share its key and start.
 A pod rolled with a changed secret beside pods that hold only the old key refuses the same way, so the roll stalls on the new pod while the old ones keep serving.
 Each step of a rotation (Identity, above) passes the check beside processes still on the step before.
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
-the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
+the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `"message":"dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
 **Every release keeps the build before it working** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
@@ -2552,9 +2560,9 @@ What the two processes share, and what each keeps to itself:
   One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
   That process then writes the record of the fix, the one row of `parent_status_fix` (Database migrations, below).
-  A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
+  A process that finds the lease held waits for the record: it reads the record again every second, logs `"message":"dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
   A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
-  A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
+  A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `"message":"dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
   A change that fails ends the boot with exit 1 and no record, and the next boot plans the fix again from what stands.
   Each change and its comment commit together, so no issue is changed or commented twice.
   With the setting off, the boot reads and writes nothing for the fix, and the fix's connection of the lease pool stays reserved, so the process holds the same count of connections either way.
@@ -3339,7 +3347,7 @@ A process that finds it held tries again
 - The drain of the delivery change log's outbox (`delivery.DrainPending`, `20261117100001`) runs once, before the process serves, with no lease: two drains take turns on the change log's lock and move each pending change once.
   A Legion facts pass moves every pending change right after its commit, and the delivery live hub drains before each read of the change log.
   A pending row left by a writer killed between its commit and its drain is moved by the next drain of any process, or else by the next process's boot before it serves (`delivery.DrainPending` states the bound).
-  This drain is that boot's: it moves what such a write left while no process was alive, logs `dispatch: moved the delivery changes left pending into the change log` with `moved=<n>` when it moved any, and its own notification wakes every hub listening by then.
+  This drain is that boot's: it moves what such a write left while no process was alive, logs `dispatch: moved the delivery changes left pending into the change log` with `"moved":<n>` when it moved any, and its own notification wakes every hub listening by then.
   A drain that fails is logged and the boot goes on, since the hub and the Legion facts passes drain again.
 
 - With an embedder configured, Dispatch repairs embedding coverage automatically after the process registers.
@@ -4281,9 +4289,9 @@ The drop deletes the `users` rows with the table.
 No migration retires the refresh tokens that `0068`'s release stored in plain text:
 every boot does (Identity, above), since a task of that release can write one during the roll, or after a rollback, once every migration has run, and a token written after a boot waits for the next one.
 So once the last task of the earlier release is gone, the deployer restarts Dispatch once and then checks three things:
-that boot logged `failed=0`; no `a sign-in replaced a refresh token the pool did not revoke` line has appeared since the roll began (each one names a person to sign out at the pool);
+that boot logged `"failed":0`; no `a sign-in replaced a refresh token the pool did not revoke` line has appeared since the roll began (each one names a person to sign out at the pool);
 and `select count(*) from people where refresh_token is not null and refresh_token not like 'v1:%'` answers `0`.
-A boot line with `failed=<n>` above zero names each token it could not revoke in an ERROR line;
+A boot line whose `failed` is above zero names each token it could not revoke in an ERROR line;
 the next boot tries again, and signing that person out at the pool ends it at once.
 A non-zero count with no such line is a token a task of the earlier release wrote after the last boot, which another restart retires.
 
@@ -5454,7 +5462,7 @@ The seed runs after every trigger above, so no write is between a seed that has 
 It takes `ACCESS SHARE` on `comments`, `asks`, `messages`, `artifacts` and `artifact_versions` and `ROW EXCLUSIVE` on the queue it writes.
 The one table it writes is `20261126040000`'s, which holds no row at deploy, and the rows it inserts are new work owed, not a rewrite.
 
-The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`);
+The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo of the documents it found live ahead and a log line of its own (its `queue`);
 the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full never keeps another from running.
 Only the seed migration writes the bootstrap queue, so the first pass that runs without an error and leaves it empty ends its drain, which logs that once and reads the queue no more for the life of the process; a database whose seed found no text costs the duty that one read and count.
 Its lease is `refs-forms-result`, which no earlier build takes: the paragraph of the result forms queue's relay migration, `20261211023100_refs_forms_result_relay_trigger`, below says why.
@@ -5477,7 +5485,7 @@ A build using `refs-forms-decisions` or `refs-forms` settles `refs_forms_owed` a
 This release clears the row in the statement that follows its delete from `refs_forms_owed` in every transaction that indexes a source's whole text, the one that clears the Decisions page's queues, as one more delete of that statement (`refs.queueSettleSourceOwed` and `ItemIndexing.queueRecordIndexed`), so a write of this release costs no statement more, only the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone source.
 Where a physical document removal clears the store-forms queue, its delete shares the statement that clears the reference backoff and the relayed queues, adding no statement there either.
 The shared settlement order is described in [reference settlement](../../internal/dispatch/refs/refs.go) and [item indexing](../../internal/dispatch/refs/item_blocks.go).
-The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
+The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`"queue":"refs_store_forms_owed"`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
 The duty's current lease, `refs-forms-result`, differs from `refs-forms-decisions` and `refs-forms`, the leases of older builds that predate this store queue.
 A process of either older build serves a period of its own forms duty without draining this store queue.
 Under a shared name, this build's process would find that period served and skip its pass.
@@ -6726,7 +6734,7 @@ A tick reads at most 1,000 events, in id order, after the cursor and at or below
 A full page moves the cursor to the last event it read and brings the next tick 2 s later; otherwise the cursor moves to the horizon, and it never moves past it.
 The mark is the backfill's own, set in one statement that takes the documents' `document_block_versions` rows in ascending `artifact_id` order and no owner row.
 The tick's transaction takes its cursor row first, then those rows, and only then the comments' nodes, tuples and rows, since every writer under the revision fence takes a document's `document_block_versions` row before any node it writes; the marks, the comments and the cursor's move commit together.
-The tick's `dispatch: block index` line carries `events=`, the events it read, `marked=`, the documents it marked, `comments=`, the comments it gave their nodes, and `another_build=`, whether a live process of the registry (`server_processes`) registered a commit other than this process's own (`main.buildCommit`, which `docs.Deps.BuildCommit` carries), which decides nothing of what the tick marks (`TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore`) and decides whether it owes the object pass (below).
+The tick's `dispatch: block index` line carries `events`, the events it read, `marked`, the documents it marked, `comments`, the comments it gave their nodes, and `another_build`, whether a live process of the registry (`server_processes`) registered a commit other than this process's own (`main.buildCommit`, which `docs.Deps.BuildCommit` carries), which decides nothing of what the tick marks (`TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore`) and decides whether it owes the object pass (below).
 The migration's two tables are new and hold no row at deploy.
 
 That release also writes an issue, a document, an ask and a message with no node, a file it uploads to an agent's conversation appends no event at all, and its removal of a document states nothing, so the node this build wrote for it stands behind no row.
@@ -6749,7 +6757,7 @@ After the orphan sweep the tick states every stale lens `gone` in the store, eac
 The delete route's effect on the document's row and its lenses is described in the [artifact lifecycle implementation](../../internal/dispatch/api/artifact_removal.go) and the [lens lifecycle tests](../../internal/dispatch/api/artifact_removal_lenses_test.go).
 So a roll leaves no project-owned row without its node and no such node without its row, with no second `backfill-graph-store` and no other command run by hand.
 No writer of this build commits a node before its row: each writes it in the transaction that writes its row, and the pass writes one only for a row that stands under the owner locks it takes; the sweep takes the issue's owner lock, then the node's row, and reads under that lock whether a row stands, so a create that commits a row meanwhile keeps its node.
-A tick's pass writes at most 4 batches and its sweep states at most 20 orphaned document nodes `gone`; neither bound covers the stale lenses, which the tick states `gone` with their whole subtrees in one transaction however many there are; a kind that fails holds back neither the other kinds nor the sweep; a pass that fails or stops with work left keeps the debt, which only a pass that finishes clears, so whichever process of the build holds the lease next runs it again, and the tick's line carries `object_nodes=`, `orphans_gone=` and `stale_lenses_gone=`.
+A tick's pass writes at most 4 batches and its sweep states at most 20 orphaned document nodes `gone`; neither bound covers the stale lenses, which the tick states `gone` with their whole subtrees in one transaction however many there are; a kind that fails holds back neither the other kinds nor the sweep; a pass that fails or stops with work left keeps the debt, which only a pass that finishes clears, so whichever process of the build holds the lease next runs it again, and the tick's line carries `object_nodes`, `orphans_gone` and `stale_lenses_gone`.
 A row whose node the store holds in another project, live or gone, which no writer makes since a node's project never moves, is left by the pass and the backfill alike while every other row is written; it holds back no debt, the tick logs it at error, and the census names the row for a person to read.
 Such a row, and a row between a party the store refuses, spends none of the 4 batches and opens no transaction: the pass leaves it before it writes the batch it falls in, and each pass reads it again, two index reads for each 200 of them.
 The pass reads the four tables whole and the document nodes through `artifacts`' and `issues`' unique keys: at production's row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
@@ -7566,7 +7574,7 @@ A pass counts a project from its items again where no pass of this build has cou
 a project created since the last pass, a project whose row another writer touched (`20261101182515`), and every project on the first pass after this release is deployed.
 A pass drains a project's whole queue, every row its own snapshot sees, before it moves `refreshed_at`;
 a change committed after that snapshot waits for the next pass, so no change is applied twice and none is lost.
-Each project a pass changes is logged on a line of its own, with `mode=step` or `mode=full` and how many items it applied.
+Each project a pass changes is logged on a line of its own, with `"mode":"step"` or `"mode":"full"` and how many items it applied.
 A word written since the last pass is counted live, at most 50 per check, and a project with no statistics yet starts a refresh of its own in the background and has every word counted live meanwhile.
 
 The result, under `advice.suggestions` (for an ask block, in `advice.decision_block_checks`, one `{block_id, question, suggestions}` per block in document order), always says what the check did.
@@ -7951,7 +7959,7 @@ The maintenance loop's pass, once a minute, first settles `failed`, with its rec
 a mention attempt whose comment no longer holds the mention (`not
 sent: the comment no longer mentions this target`) or whose document is no longer a project's (`not sent: the document is gone`), each checked again under its owner's lock so a comment that holds its mention again keeps its attempt owed.
 A closed issue is not one of them: a message and a comment on a closed issue are delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
-A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending and out of every send batch until an operator restores its document or deletes its rows.
+A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `"severity":"ERROR","message":"dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending and out of every send batch until an operator restores its document or deletes its rows.
 It then sends each attempt that is still pending under a claim that has lapsed, is its message's or mention's latest, and was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), the exact attempt it found under its own attempt number, so the listener drops a frame that did land;
 and the first attempt of a keyed send whose process died between committing its message and opening that attempt.
 An attempt that cannot be sent never takes a place in a send batch.
@@ -7970,13 +7978,30 @@ The agents' client reads no `/healthz`: every Dispatch that carries `b1c42d1d7d`
 It reads the echo to settle a refusal: a fresh 4xx, or a `422 KEY_REUSED`, that echoes exactly its key is final (`answerEvent`, `packages/envoy-client/README.md`), so a change that drops or moves the echo turns such a refusal back into an unsettled write.
 It also reads the echo to judge a 2xx: a 2xx without exactly the write's key is something in Dispatch's place, so a change that drops the echo from a 2xx turns every write's success into an unsettled write.
 
+## Log lines
+
+Every log line the server and its subcommands write goes to stderr as one JSON object, in the form `logging.NewCloudHandler` writes (`internal/logging`):
+`time` (RFC 3339 in UTC), `severity` (`INFO`, `WARNING` or `ERROR`, Cloud Logging's names for slog's levels; the handler writes no DEBUG line) and `message`, then each attribute as a member of its own, a number as a JSON number and a duration as its Go string (`1m30s`).
+Cloud Logging reads such a line as a structured entry: its `jsonPayload` holds `message`, `time` and the attributes, and the entry's `severity` is the line's.
+Text a subcommand writes for the person who runs it (its usage, a refused argument, a failure, its report) is not a log line and stays text on the stream it uses.
+
+A build older than this form writes the same lines as slog text, `time=… level=INFO msg="…" key=value`, and the log store keeps those lines, so a read of the store, or of a deployment that can roll back to such a build, takes both forms.
+In a Cloud Logging filter each term names both, and the terms are joined with `AND`, as `packages/dispatch/e2e/acceptance/lib.sh` joins them:
+
+```bash
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.namespace_name="dispatch"
+  AND (textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")
+  AND (textPayload:"route=/api/v1/whoami " OR jsonPayload.route="/api/v1/whoami")' \
+  --project <project> --freshness=1h
+```
+
 ## Access log
 
 Dispatch writes one line per served request, always, with no setting to turn it off.
-It is written at INFO when the request ends, through the process's own logger:
+It is written at INFO when the request ends, through the process's own logger, as one JSON object (Log lines, above):
 
-```
-time=2026-10-25T05:55:15.446Z level=INFO msg="dispatch: request" method=POST route=/api/v1/issues path=/api/v1/issues caller_kind=session caller=session-0123456789abcdef host=a.example.test address=203.0.113.9 peer=192.0.2.1 user_agent=dispatch-cli/1.0 status=201 elapsed_ms=10 bytes=412 db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0 github_calls=0 credential=shared-token
+```json
+{"time":"2026-10-25T05:55:15.446123456Z","severity":"INFO","message":"dispatch: request","method":"POST","route":"/api/v1/issues","path":"/api/v1/issues","caller_kind":"session","caller":"session-0123456789abcdef","host":"a.example.test","address":"203.0.113.9","peer":"192.0.2.1","user_agent":"dispatch-cli/1.0","status":201,"elapsed_ms":10,"bytes":412,"db_ms":6,"db_calls":4,"db_wait_ms":0,"roster_wait_ms":0,"github_calls":0,"credential":"shared-token"}
 ```
 
 A member of a read of several records (`GET /api/v1/reference-reads`, `GET /api/v2/reference-reads`) whose single read answers a server fault (`5xx`) writes a line of its own beside that request's line, so the fault shows under its own route as when that read is sent alone (`accesslog.Member`).
@@ -7984,7 +8009,7 @@ Its `route` is the single read's pattern and its `path` the read's path without 
 Its caller, host and addresses are the request's.
 It carries no `db_ms`, `db_calls`, `db_wait_ms`, `roster_wait_ms` or `github_calls`: the request's own line counts the member's store time and its requests to GitHub.
 A member answered below `500` writes no line, and nor does a member of a request its client closed.
-A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `aborted=true`.
+A member whose single read panics ends the read of several as a panicking handler ends its request: that request's line reads `500`, marked `"aborted":true`.
 
 Dispatch writes one `dispatch: agent stop` Info line for each call to the live stream relay.
 After the relay result and any withdrawal write attempt, Dispatch reads the listener registry and logs the result in separate work that the HTTP response does not wait for.
@@ -8107,8 +8132,8 @@ Each item below names a field of the line, then what it holds.
   Its members are `name=value`, joined by `;` in the byte order of their names: an enum list's members sorted and joined by `,` (`include=children,progress`), a single enum value that changes the read as that value (`referenced_by_count=none`), a flag that changes the read as `true` (`blocks=true`, `download=true`), a filter as `set` and never its value (`issue=set`, `slug=set`, `unlinked=set`), a list's page size as `limit=<n>`, the default where the request names none, and a read at a cut, from `as_of` or from a token's cut, as `as_of=set`.
   A member the request leaves at its default is left out, the page size aside, and a line with no member left carries no field: a plain `GET /api/v2/issues/{key}` carries none, and a plain `/api/v2` document list `limit=50`.
   `GET /api/v2/issues/{key}` names its `exclude=` and `include=` members, so the Legion daemon's boot read is the line of that route whose `read_shape` is `exclude=artifacts` alone and its children read the one with `exclude=artifacts;include=children`; the `/api/v2` document lists name their `include=` members, `issue=` and `slug=` and their page size (`include=text;issue=set;limit=20;slug=set`), and an issue's or a project's list `include_deleted=true` where the request asks it; `GET /api/v2/artifacts/{id}` its `include=` members; the version and text routes `blocks=true`, `download=true` and `include=blocks`; `GET /api/v1/issues/{key}` `referenced_by_count=none` for a read that counts none of the issue's own backlinks, and nothing for the plain read, which counts them; `GET /api/v1/issues/{key}/artifacts` `include_deleted=true`; `GET /api/v1/projects/{key}/artifacts` `include_deleted=true` and `unlinked=set`; `GET /api/v2/issues/{key}/steps` its page size; and every route that answers `as_of` a read at a cut.
-  The text handler quotes the value, as it quotes every value that holds `=`: `read_shape="exclude=artifacts"`.
-  It is the first field after `github_calls`, so the run of `status` to `github_calls` stays whole.
+  Its value is a JSON string: `"read_shape":"exclude=artifacts"`.
+  It is the first field after `github_calls`.
 
 - `credential`
 
@@ -8223,7 +8248,7 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them, and every field a line may leave out, `read_shape` first, comes after those five.
+The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there, and every field a line may leave out, `read_shape` first, comes after those five.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a read in a form other than its plain one carries `read_shape`, the form its route parsed its query into, and a live socket's line carries `web_build` from the one query parameter that names it.
 `inbox_state` and `inbox_page` are words the route chose from its parsed query, never the query's text.
 The text in the line a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
@@ -8239,7 +8264,7 @@ the `403` a cookie request from another origin gets (a cookie write at a former 
 A fourth is given before any route runs and writes one, so the log shows who still calls `/api/v1` once it has ended:
 the `410 API_V1_ENDED` a path under `/api/v1` gets once `DISPATCH_API_V1_END` has passed (see the [configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)), its `route` the pattern of the route that would have answered it, or `unmatched` where none would, as for the `404` of an unknown path.
 Another answer, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written, is given before any route runs and writes one line, with the route `refused`.
-Match the line as `msg="dispatch: request"`: the previous-shared-token warning's message starts with the same words.
+Match the line by its whole message, `"message":"dispatch: request"` (`jsonPayload.message="dispatch: request"` in Cloud Logging, and `msg="dispatch: request"` in a text line): the previous-shared-token warning's message starts with the same words.
 The line is one synchronous write to stderr per request, so a log pipe that blocks stalls requests.
 
 ## Handler error lines

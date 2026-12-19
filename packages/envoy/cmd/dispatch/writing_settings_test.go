@@ -82,7 +82,7 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 		refusedWith(t, azureGroup(prefix, map[string]string{prefix + field: ""}), prefix+field+" missing")
 		refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + field: " "}), prefix+field+" missing")
 	}
-	refusedWith(t, anthropicGroup(prefix, map[string]string{prefix + "KEY_FILE": ""}), prefix+"KEY_FILE missing")
+	refusedWith(t, mapWithout(anthropicGroup(prefix, nil), prefix+"KEY_FILE"), prefix+"KEY_FILE missing")
 	// One setting alone names every one the group still needs.
 	refusedWith(t, map[string]string{prefix + "DEPLOYMENT": "grok-4.7"},
 		prefix+"DEPLOYMENT set, but "+prefix+"KIND, "+prefix+"ENDPOINT, "+prefix+"TOKENS_PER_MINUTE missing")
@@ -125,9 +125,11 @@ func testModelsEnv(overrides map[string]string) map[string]string {
 	}, azureFederated), overrides)
 }
 
-// noAzureSignIn unsets the shared Azure sign-in, for a test process that lists no azure model, so
-// the refusal of a sign-in no one reads does not come first.
-var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}
+// withoutAzureSignIn is env with the shared Azure sign-in left out, for a test process that lists
+// no azure model, so the refusal of a sign-in no one reads does not come first.
+func withoutAzureSignIn(env map[string]string) map[string]string {
+	return mapWithout(env, "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE")
+}
 
 // An anthropic group asks for no thinking, and an azure group, a test model of either kind
 // included, sends no reasoning effort at all, since a Foundry chat deployment refuses `none`.
@@ -212,7 +214,7 @@ func TestTheTestModels(t *testing.T) {
 	refusedWith(t, testModelsEnv(map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}),
 		"set beside DISPATCH_TEST_MODEL_URL")
 
-	refusedWith(t, testModelsEnv(withOverrides(noAzureSignIn, map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
+	refusedWith(t, withoutAzureSignIn(testModelsEnv(map[string]string{"DISPATCH_TEST_MODELS": "claude-haiku-5-5=anthropic"})),
 		"DISPATCH_TEST_MODELS_AZURE_ENDPOINT, DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE set, but DISPATCH_TEST_MODELS names no azure model")
 	refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_MODELS": "grok-4.7=azure"},
 		"DISPATCH_TEST_MODELS names an azure model, but no DISPATCH_TEST_MODELS_AZURE_* setting is set")

@@ -78,7 +78,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if boot := resolveWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKEN_FILE": " " + missing + " "})); boot.Answerer.TokenFile != missing {
 			t.Errorf("TokenFile = %q, want %q", boot.Answerer.TokenFile, missing)
 		}
-		refusedWith(t, endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKEN_FILE": ""}), "DISPATCH_CHAT_TOKEN_FILE is required")
+		refusedWith(t, mapWithout(endpointChatEnvironment(nil), "DISPATCH_CHAT_TOKEN_FILE"), "DISPATCH_CHAT_TOKEN_FILE is required")
 		refusedWith(t, map[string]string{"DISPATCH_CHAT_TOKEN_FILE": missing}, "DISPATCH_CHAT_TOKEN_FILE set, but DISPATCH_ANSWERER is unset")
 	},
 	"DISPATCH_CHAT_MODEL": func(t *testing.T) {

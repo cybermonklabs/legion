@@ -24,8 +24,8 @@ func TestTheTestsSeedLookupAnswersTheBusSeedVariable(t *testing.T) {
 	if _, ok := testnats.SeedOnly("")(NkeySeedEnvVar); ok {
 		t.Fatalf("testnats.SeedOnly answered an empty seed under %s, want none", NkeySeedEnvVar)
 	}
-	if _, ok := testnats.SeedOnly("SUAEXAMPLE")(nkeySeedFileVariable); ok {
-		t.Fatalf("testnats.SeedOnly answered under %s, want the seed variable alone", nkeySeedFileVariable)
+	if _, ok := testnats.SeedOnly("SUAEXAMPLE")(NkeySeedFileEnvVar); ok {
+		t.Fatalf("testnats.SeedOnly answered under %s, want the seed variable alone", NkeySeedFileEnvVar)
 	}
 }
 

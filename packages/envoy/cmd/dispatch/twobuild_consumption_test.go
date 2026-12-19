@@ -40,10 +40,13 @@ type twoBuildExecutable struct {
 	path  string
 	input twoBuildInput
 	stamp string
+	// earlier is whether it is a build before this tree's (previousBuild), whose process's log
+	// lines are read in either form (dispatchOptions' EarlierBuild).
+	earlier bool
 }
 
 func (b previousBuild) executable() twoBuildExecutable {
-	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, input: twoBuildInput{
+	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: true, input: twoBuildInput{
 		Variable: b.variable, Directory: b.dir, DirectoryCommit: b.commit,
 	}}
 }
@@ -151,7 +154,7 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 	if err != nil {
 		t.Fatalf("measure launch executable: %v", err)
 	}
-	options.Binary = binary.path
+	options.Binary, options.EarlierBuild = binary.path, binary.earlier
 	process := startDispatchProcessWith(t, databaseURL, options)
 	twoBuildLaunches.Store(process, twoBuildLaunch{executable: binary, file: file})
 	t.Cleanup(func() { twoBuildLaunches.Delete(process) })

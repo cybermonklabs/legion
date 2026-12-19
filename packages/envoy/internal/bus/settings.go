@@ -72,9 +72,10 @@ func ParseListenerRole(value string) (bool, error) {
 // and otherwise a whole number from 1 to MaxReplicas. Anything else (0, a negative number, more
 // than NATS keeps, a word) is refused naming the variable and the value, at load rather than as a
 // server's refusal. envoy-listener (config.Load) uses it for the notification stream and its
-// buckets; envoy-dispatch uses it only for the webhook redelivery bucket. Give each shared
-// listener the same count: a concurrent ensure can write back the count it read before another
-// listener raised it, until the next keeper pass restores it (ConnectOwningStream).
+// buckets. envoy-dispatch reads the same variable to the same bounds by its own settings table's
+// integer rule (integerSetting in cmd/dispatch), for the webhook redelivery bucket alone. Give each
+// shared listener the same count: a concurrent ensure can write back the count it read before
+// another listener raised it, until the next keeper pass restores it (ConnectOwningStream).
 func ParseNATSReplicas(raw string) (int, error) {
 	value := strings.TrimSpace(raw)
 	if value == "" {

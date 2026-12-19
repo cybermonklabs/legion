@@ -358,10 +358,23 @@ baseline_read_extra_env() {
   done <<<"$BASELINE_EXTRA_ENV"
 }
 
+# listening_addr LOG: prints the address the first listening line of LOG names, the line a Dispatch
+# server writes once it serves, and fails where LOG holds none yet. The line is read by its fields
+# (lib.sh's `line_fields`) in either form a build writes: one JSON object of this tree's server
+# ({"message":"dispatch: listening","addr":"127.0.0.1:<port>",…}), or the slog text line of an
+# earlier build (msg="dispatch: listening" addr=127.0.0.1:<port>), which a base build a driver boots
+# writes. A JSON line still being written does not parse, so it is read on a later call.
+listening_addr() {
+  local addr
+  addr="$(jq -Rrn "$entry_fields"'first(inputs | line_fields
+    | select(.message == "dispatch: listening") | .addr | strings)' "$1" 2>/dev/null)" || return 1
+  [[ -n "$addr" ]] || return 1
+  printf '%s\n' "$addr"
+}
+
 # baseline_boot NAME BINARY DATABASE_URL: starts BINARY against DATABASE_URL, logging to
-# $baseline_work/logs/NAME.log, and waits for the server's own
-#     msg="dispatch: listening" addr=127.0.0.1:<port>
-# line. It leaves baseline_boot_pid, the server's pid, and baseline_boot_url, its address.
+# $baseline_work/logs/NAME.log, and waits for the server's own listening line (listening_addr).
+# It leaves baseline_boot_pid, the server's pid, and baseline_boot_url, its address.
 #
 # The port is one the kernel chose and scripts/e2e/lib/held-port.py holds from that choice until
 # the server serves on it (DISPATCH_LISTEN_FD), so two runs at once cannot collide and no other
@@ -430,20 +443,17 @@ baseline_boot() {
   ) >>"$baseline_log" 2>&1 &
   baseline_boot_pid=$!
   baseline_boot_url=""
-  local waited=0 line=""
+  local waited=0 addr=""
   while [[ "$waited" -lt "$baseline_listen_limit" ]]; do
-    line="$(grep -m 1 'dispatch: listening' "$baseline_log" 2>/dev/null)" || line=""
-    [[ -z "$line" ]] || break
+    addr="$(listening_addr "$baseline_log")" && break
     kill -0 "$baseline_boot_pid" 2>/dev/null ||
       baseline_fail "the $name server exited before it listened"
     sleep 1
     waited=$((waited + 1))
   done
-  [[ -n "$line" ]] ||
+  [[ -n "$addr" ]] ||
     baseline_fail "the $name server did not report that it was listening within ${baseline_listen_limit}s"
-  [[ "$line" =~ addr=([^[:space:]]+) ]] ||
-    baseline_fail "the $name server's listening line names no address: $line"
-  baseline_boot_url="http://${BASH_REMATCH[1]}"
+  baseline_boot_url="http://$addr"
 }
 
 # baseline_stop_pid PID: ends the process PID, with SIGKILL for one that does not go on SIGTERM
@@ -520,9 +530,9 @@ baseline_start() {
   # A binary given is booted as it is, with whatever stamp its caller's build gave it: nothing
   # reads the repository and nothing is built.
   if [[ -n "$given_binary" ]]; then
-    require_commands env openssl psql python3 sleep
+    require_commands env jq openssl psql python3 sleep
   else
-    require_commands env git go openssl psql python3 sleep tar
+    require_commands env git go jq openssl psql python3 sleep tar
   fi
   baseline_read_extra_env
   # The checkout comes before the commit: BASELINE_SHA is resolved in it.

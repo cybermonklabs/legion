@@ -119,8 +119,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		if err != nil || app.ID != 4242 {
 			t.Errorf("app %+v, %v", app, err)
 		}
-		if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), "DISPATCH_APP_ID") {
-			t.Errorf("not an integer: err = %v, want a refusal naming DISPATCH_APP_ID", err)
+		if _, _, err := loadApp(t, map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.env", "DISPATCH_APP_ID": "app"}); err == nil || !strings.Contains(err.Error(), `DISPATCH_APP_ID="app" (expected the GitHub App's numeric ID)`) {
+			t.Errorf("not an integer: err = %v, want the integer rule's refusal naming DISPATCH_APP_ID", err)
+		}
+		// Without DISPATCH_APP_CLIENT_ID the App is app.json's, and DISPATCH_APP_ID is not read: a
+		// value left over from an environment App refuses no start.
+		if clientID, source, err := loadApp(t, map[string]string{"DISPATCH_APP_ID": "app"}); err != nil || clientID != "Iv1.file" || !strings.HasPrefix(source, "file:") {
+			t.Errorf("a leftover DISPATCH_APP_ID beside app.json: client %q from %q, %v; want app.json's App and no refusal", clientID, source, err)
 		}
 		// redeliver-webhooks runs apart from the server, often for another App than the server's
 		// own, so its App's limits are held and recorded under that App's own scope.
@@ -147,6 +152,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("redeliver-webhooks rate-limited as App 4242 recorded %s under its own scope and %s under the primary App's (%v, %v); want GitHub's wait under its own alone\nstdout %q\nstderr %q",
 				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
 		}
+		// With no App at all, neither DISPATCH_APP_CLIENT_ID nor an app.json under HOME, a
+		// DISPATCH_APP_ID left set is not read, and redeliver-webhooks says it has no key to sign
+		// with, exit 1.
+		t.Setenv("HOME", t.TempDir())
+		var noApp bytes.Buffer
+		code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h"}, envGetter(map[string]string{
+			"NATS_URLS":       url,
+			"DATABASE_URL":    database.Pool.Config().ConnString(),
+			"XDG_CONFIG_HOME": t.TempDir(),
+			"DISPATCH_APP_ID": "4242",
+		}), &noApp, &stderr)
+		if want := "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with\n"; code != 1 || noApp.String() != want {
+			t.Errorf("redeliver-webhooks with no App: exit %d, stdout %q; want 1 and %q", code, noApp.String(), want)
+		}
 	},
 	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
 		boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 05341243 "})
@@ -155,7 +174,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		logged := &logtest.Recorder{}
 		logtest.SetDefault(t, logged)
-		for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
+		// Each value the one integer parser refuses, a leading plus among them, warns and is kept
+		// as set, which matches no App (TestEachIntegerSettingRefusesALeadingPlus runs a pass over
+		// +5).
+		for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243", "+5"} {
 			start := len(logged.Records())
 			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
 				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)

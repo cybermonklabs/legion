@@ -37,6 +37,8 @@ import {
   announcementEntry,
   announcementRead,
   anotherSha,
+  capturedBrokerEntry,
+  capturedTextRequest,
   curlArguments,
   curlRecord,
   curlRequests,
@@ -50,6 +52,10 @@ import {
   gcloudRecord,
   gh,
   healthz,
+  inForm,
+  type LogEntry,
+  type LogLine,
+  logEntry,
   logReadRefusedReason,
   lookEnv,
   mergeSha,
@@ -68,6 +74,7 @@ import {
   stamp,
   standInFunctions,
   times,
+  withAnotherMessage,
 } from "./production-look-fixture";
 
 type Form = "page" | "open" | "whole";
@@ -102,8 +109,9 @@ interface Production {
   readonly noIssue?: boolean;
   /** Whether this look must send nothing: `curl` then records the request and fails. */
   readonly sendsNothing?: boolean;
-  /** The text `gcloud logging read` answers, a line each, `@PROBE@` standing for the probe id. */
-  readonly log?: readonly string[];
+  /** What `gcloud logging read` answers, a line or an entry each (`logEntries`), `@PROBE@`
+   *  standing for the probe id. */
+  readonly log?: readonly LogLine[];
   /** How many reads of the probe's lines answer nothing before the reads that answer `log`. */
   readonly lateReads?: number;
   /** What `gcloud logging read` answers the read of the fleet's announcement (`Announcement`). */
@@ -500,26 +508,31 @@ for (const [label, inputs, nanoseconds, since] of [
 /** What the read of the fleet's announcement answers where it does not say when the fleet began to
  *  serve `fleetSha`. Each entry is `at`, four hours ago in every row, so a look that counted from
  *  it would not wait. */
-const silentAnnouncements: readonly (readonly [string, (at: number) => string[]])[] = [
+const silentAnnouncements: readonly (readonly [string, (at: number) => LogEntry[]])[] = [
   ["names another commit", (at) => [announcementEntry(at, anotherSha)]],
   [
     "names another commit, whose entry holds no time as Logging writes one",
-    (at) => [announcementEntry(at, anotherSha).replace(/^[^\t]*/, "yesterday")],
+    (at) => [{ ...announcementEntry(at, anotherSha), timestamp: "yesterday" }],
   ],
   [
     "holds the message and the fleet's commit only inside another field's text",
     (at) => [
-      `${entryTime(at)}\t${requestLine({
-        method: "GET",
-        route: "/api/v1/issues",
-        path: "/api/v1/issues",
-        callerKind: "shared-token",
-        caller: '""',
-        agent: `"probe ${announcedMsgEscaped} commit=${fleetSha} seq=31"`,
-        status: 200,
-        elapsed: 12,
-        bytes: 48211,
-      })}`,
+      {
+        ...logEntry(
+          requestLine({
+            method: "GET",
+            route: "/api/v1/issues",
+            path: "/api/v1/issues",
+            callerKind: "shared-token",
+            caller: '""',
+            agent: `"probe ${announcedMsgEscaped} commit=${fleetSha} seq=31"`,
+            status: 200,
+            elapsed: 12,
+            bytes: 48211,
+          })
+        ),
+        timestamp: entryTime(at),
+      },
     ],
   ],
   ["finds no line", () => []],
@@ -586,7 +599,7 @@ for (const [label, announcement, reason] of [
   ["a read of the fleet's announcement that gcloud fails", "refused", logReadRefusedReason],
   [
     "an announcement of the fleet's commit whose entry holds no time as Logging writes one",
-    [announcementEntry(0, fleetSha).replace(/^[^\t]*/, "yesterday")],
+    [{ ...announcementEntry(0, fleetSha), timestamp: "yesterday" }],
     `the log entry of the fleet's announcement of ${fleetSha} holds the time yesterday`,
   ],
 ] as const) {
@@ -1153,4 +1166,81 @@ test(
     expect(run.lines.filter((text) => text.startsWith("read again"))).toEqual([]);
   },
   rowLimit("short")
+);
+
+test(
+  "reads the fleet's announcement in the text and the JSON form",
+  async () => {
+    const looks: Record<string, unknown> = {};
+    for (const form of ["text", "json"] as const) {
+      for (const near of ["the fleet's commit", "another commit", "another message"] as const) {
+        const time = clock();
+        const at = time.from - 3600;
+        const entry =
+          near === "another commit"
+            ? announcementEntry(at, anotherSha, 0, form)
+            : announcementEntry(at, fleetSha, 328_125_677, form);
+        const run = await look(directories(), `announcement-${form}-${near}`, {
+          announcement: [near === "another message" ? withAnotherMessage(entry) : entry],
+        });
+        const to = time.to();
+        const match = run.lines.map((line) => fleetLine.exec(line)).find((found) => found !== null);
+        const since = secondsOf(match?.[2] ?? "");
+        looks[`${form}, ${near}`] = {
+          code: run.code,
+          fleet: match?.[1],
+          since:
+            since === at + 1
+              ? "the entry's time"
+              : since >= time.from && since <= to
+                ? "now"
+                : since,
+          reads: readsOf(run).length,
+        };
+      }
+    }
+    const announced = { code: 3, fleet: fleetSha, since: "the entry's time", reads: 0 };
+    const fromNow = { ...announced, since: "now" };
+    expect(looks).toEqual({
+      "text, the fleet's commit": announced,
+      "text, another commit": fromNow,
+      "text, another message": fromNow,
+      "json, the fleet's commit": announced,
+      "json, another commit": fromNow,
+      "json, another message": fromNow,
+    });
+  },
+  rowLimit("short", "short", "short", "short", "short", "short")
+);
+
+test(
+  "the probe reads its lines in the JSON form and in a mixed set as in the text form, and passes over another message, route, method, probe or container",
+  async () => {
+    const read: Record<string, unknown> = {};
+    for (const form of ["text", "json", "mixed"] as const) {
+      const run = await look(
+        directories(),
+        `forms-${form}`,
+        {
+          log: [
+            ...inForm([...otherLines, ...fastLog], form),
+            capturedTextRequest,
+            capturedBrokerEntry,
+          ],
+        },
+        settled()
+      );
+      read[form] = { code: run.code, verdict: verdict(run) };
+    }
+    const wanted = {
+      code: 0,
+      verdict: [
+        "the page of 50: p90 180 ms over 200 reads, at most 200 ms",
+        "the open list: p90 180 ms over 200 reads, at most 200 ms",
+        "the whole list: p90 180 ms over 200 reads, at most 200 ms",
+      ],
+    };
+    expect(read).toEqual({ text: wanted, json: wanted, mixed: wanted });
+  },
+  rowLimit("short", "short", "short")
 );

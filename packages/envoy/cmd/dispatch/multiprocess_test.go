@@ -43,7 +43,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,6 +82,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
@@ -1062,51 +1062,34 @@ type outboxLine struct {
 	text      string
 }
 
-// outboxLines is every line the process's outbox has logged, in order.
+// outboxLines is every line the process's outbox has logged, in order. The processes are still
+// running while this reads their output, and serverLines leaves out a last line written only in
+// part: a took, released or lost line caught halfway carries no started, stopped or stopped_by
+// yet, and the three requirements below would fail the row on a line the binary wrote correctly.
+// Nothing is lost by it, since any later read of the output sees the line whole, and
+// startOutboxPair prints both processes' whole output when the row fails.
 func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 	t.Helper()
 	var lines []outboxLine
-	// The processes are still running while this reads their output, so its last line can have
-	// been written only in part. strings.Lines yields that part as a line of its own, and it is
-	// the one line it yields without a trailing newline, so whole and partial are told apart
-	// where the output is already split: a whole line is followed by its newline, while the
-	// partial one is followed by whatever the process writes next. One read of the output
-	// answers both questions, which is what this does rather than search a second copy for each
-	// matched line: waitForOutboxLine calls this every 50 ms while it waits, on the kind of
-	// runner whose stalls this row is about.
-	//
-	// Leaving a partial line out rather than parsing it is what this row wants: a took, released
-	// or lost line caught halfway carries no started, stopped or stopped_by yet, and the three
-	// requirements below would fail the row on a line the binary wrote correctly. Nothing is
-	// lost by it, since any later read of the output sees the line whole, and startOutboxPair
-	// prints both processes' whole output when the row fails.
-	for raw := range strings.Lines(p.Output.String()) {
-		text, whole := strings.CutSuffix(raw, "\n")
-		if !whole || !strings.Contains(text, `msg="`+outboxLogPrefix) {
-			continue
-		}
-		attributes := logAttributes(text)
-		at, err := time.Parse(time.RFC3339Nano, attributes["time"])
-		if err != nil {
-			t.Fatalf("read the time of the line %q: %v", text, err)
-		}
+	for _, logged := range p.logLines(logLineStarting(outboxLogPrefix)) {
 		line := outboxLine{
-			at: at, message: strings.TrimPrefix(attributes["msg"], outboxLogPrefix),
-			instance: attributes["instance"], reason: attributes["reason"], text: text,
+			at: lineTime(t, logged), message: strings.TrimPrefix(logged.Message, outboxLogPrefix), text: logged.Raw,
 		}
+		line.instance, _ = logged.Field("instance")
+		line.reason, _ = logged.Field("reason")
 		// moment reads one of the RFC3339Nano moments the hold's own lines carry, and fails the
 		// row when a line that must carry it does not.
 		moment := func(key string, required bool) time.Time {
-			value, ok := attributes[key]
+			value, ok := logged.Field(key)
 			if !ok {
 				if required {
-					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", text, key)
+					t.Fatalf("the line %q carries no %s, so the publishing period it bounds cannot be read", logged.Raw, key)
 				}
 				return time.Time{}
 			}
 			at, err := time.Parse(time.RFC3339Nano, value)
 			if err != nil {
-				t.Fatalf("read the %s of the line %q: %v", key, text, err)
+				t.Fatalf("read the %s of the line %q: %v", key, logged.Raw, err)
 			}
 			return at
 		}
@@ -1114,10 +1097,10 @@ func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 		// A took line must date the start of the period and a released or lost line must bracket
 		// its end from both sides, because publishingAt reads those three and nothing else to
 		// decide a /healthz sample against the log - its doc comment says in full why the lines'
-		// own times will not do, the stop having been seen 1.09 s before the line that reports it
-		// (dispatch://INFRA-1568, job 42346322118). A binary that stops writing one of them is a
-		// regression, and it is caught here rather than left to turn into a /healthz
-		// disagreement whose reader has to work out where it came from.
+		// own times will not do, the stop having been seen 1.09 s before the line that reports it.
+		// A binary that stops writing one of them is a regression, and it is caught here rather
+		// than left to turn into a /healthz disagreement whose reader has to work out where it
+		// came from.
 		line.started = moment("started", line.message == tookHold)
 		line.stopped = moment("stopped", ends)
 		line.stoppedBy = moment("stopped_by", ends)
@@ -1127,14 +1110,13 @@ func (p *dispatchProcess) outboxLines(t *testing.T) []outboxLine {
 }
 
 // waitForOutboxLine waits up to within for the process to log message at or after since, and
-// returns the first such line. A line's time is in milliseconds, so since is too.
+// returns the first such line.
 func (p *dispatchProcess) waitForOutboxLine(t *testing.T, message string, since time.Time, within time.Duration) outboxLine {
 	t.Helper()
-	from := since.Truncate(time.Millisecond)
 	deadline := time.Now().Add(within)
 	for {
 		for _, line := range p.outboxLines(t) {
-			if line.message == message && !line.at.Before(from) {
+			if line.message == message && !line.at.Before(since) {
 				return line
 			}
 		}
@@ -2962,9 +2944,9 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 	// once the pass has returned, so every line it wrote is in the log by then.
 	waitForLease(t, pair, leaseRan, "delivery-reconcile", 60*time.Second)
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
-		if errorLines := process.logLines("level=ERROR", "dispatch delivery:"); len(errorLines) > 0 {
+		if errorLines := process.logLines(logLineStarting("dispatch delivery:").at("ERROR")); len(errorLines) > 0 {
 			t.Errorf("%s logged a delivery error while the reconcile read GitHub:\n%s",
-				pair.name(process), strings.Join(errorLines, "\n"))
+				pair.name(process), rawLines(errorLines))
 		}
 	}
 
@@ -2988,7 +2970,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 		// intakeHoldTTL (15 s) for the dead holder's hold to lapse, the one durableBindInterval
 		// poll that finds it lapsed, the take-over's own delete and create, and a margin.
 		// Nothing here is jittered, so this is a hang guard too.
-		survivor.waitForLog(t, 25*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		survivor.waitForLog(t, 25*time.Second, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 		// And the binding moved with it: the durable now delivers to a subject of the
 		// survivor's own, which one connection subscribes to, under a live hold recording it.
 		// The dead holder's subject is gone, so nothing of what it had bound is still bound.
@@ -3029,11 +3011,11 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	waiting := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share", Env: app, Binary: binary})
 	waiting.waitForLog(t, 30*time.Second, registryRefusalLine)
 	for _, durable := range deliveryDurables {
-		waiting.waitForLog(t, 10*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		waiting.waitForLog(t, 10*time.Second, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 	}
 	standby := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: app, Binary: binary})
 	for _, durable := range deliveryDurables {
-		standby.waitForLog(t, 10*time.Second, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
+		standby.waitForLog(t, 10*time.Second, logLine("dispatch delivery: NATS consumer held by another process; standing by", "name", durable))
 	}
 
 	conn := testnats.Connect(t, pair.nats)
@@ -3049,7 +3031,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 		}
 		subjects[durable] = info.Config.DeliverSubject
 	}
-	if waiting.logged(`msg="dispatch: listening"`) {
+	if waiting.logged(logLine(listeningMessage)) {
 		t.Fatalf("the process refused admission serves; the row needs it still waiting:\n%s", waiting.Output.String())
 	}
 	// A process that gave up that wait never served either, and released its durables as it
@@ -3079,7 +3061,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	}
 	// One bind interval (delivery.durableBindInterval, 2 s) and a margin, not the hold's 15 s TTL.
 	for _, durable := range deliveryDurables {
-		standby.waitForLog(t, 4*time.Second-time.Since(stopped), `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		standby.waitForLog(t, 4*time.Second-time.Since(stopped), logLine("dispatch delivery: NATS consumer bound", "name", durable))
 	}
 	t.Logf("the standby bound both durables %v after the stop", time.Since(stopped))
 }
@@ -3234,7 +3216,7 @@ func TestAFrozenHolderIsTakenOverAndHandlesNothingOnceResumed(t *testing.T) {
 	// Its hold's loss deadline passed while it was stopped, so the moment its timers fire it
 	// finds the hold lost and stops delivering (delivery.heldDurable.run).
 	frozen.waitForLog(t, frozenHolderResumedWindow,
-		`msg="dispatch delivery: the intake's hold is lost; it stops delivering"`, "name="+bus.DispatchDeliveryDurable)
+		logLine("dispatch delivery: the intake's hold is lost; it stops delivering", "name", bus.DispatchDeliveryDurable))
 	t.Logf("the resumed process reported its hold of %s lost %v after it resumed", bus.DispatchDeliveryDurable,
 		time.Since(resumedAt).Round(time.Millisecond))
 	afterResume := publishMergedPullRequests(t, js, run, 9, 6, frozenHolderResumedWindow/6)
@@ -3755,7 +3737,7 @@ const deliverySecondHandlingWindow = time.Second
 func intakeHandlings(pair *dispatchPair, subject string) int {
 	handlings := 0
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
-		handlings += len(process.logLines(`msg="dispatch delivery: process event"`, "subject="+subject+" "))
+		handlings += len(process.logLines(logLine("dispatch delivery: process event", "subject", subject)))
 	}
 	return handlings
 }
@@ -3973,12 +3955,12 @@ func readDurableHold(t *testing.T, database *store.Store, durable string) durabl
 // delivery line naming it into the binds and the errors.
 func deliveryOutcomeFor(process *dispatchProcess, durable string) deliveryOutcome {
 	var outcome deliveryOutcome
-	for _, line := range process.logLines("dispatch delivery:", "name="+durable) {
+	for _, line := range process.logLines(logLineStarting("dispatch delivery:", "name", durable)) {
 		switch {
-		case strings.Contains(line, "level=ERROR"):
-			outcome.errors = append(outcome.errors, line)
-		case strings.Contains(line, `msg="dispatch delivery: NATS consumer bound"`):
-			outcome.bound = append(outcome.bound, line)
+		case line.Level == "ERROR":
+			outcome.errors = append(outcome.errors, line.Raw)
+		case line.Message == "dispatch delivery: NATS consumer bound":
+			outcome.bound = append(outcome.bound, line.Raw)
 		}
 	}
 	return outcome
@@ -4241,15 +4223,16 @@ func (p *dispatchPair) markEditor(test string, process *dispatchProcess, login, 
 
 // ───── the leased maintenance loops ────────────────────────────────────────
 
-// The two lines duty.Exclusive writes, which every leased loop reports its pass through.
+// The messages of the two lines duty.Exclusive writes, which every leased loop reports its pass
+// through.
 const (
-	leaseRan     = `msg="dispatch duty: leased pass ran"`
-	leaseSkipped = `msg="dispatch duty: leased pass skipped"`
+	leaseRan     = "dispatch duty: leased pass ran"
+	leaseSkipped = "dispatch duty: leased pass skipped"
 )
 
 // countLease is how many of message's lines the process wrote for lease.
 func countLease(p *dispatchProcess, message, lease string) int {
-	return len(p.logLines(message, "lease="+lease))
+	return len(p.logLines(logLine(message, "lease", lease)))
 }
 
 // waitForLease waits for either process to write message for lease.
@@ -4306,12 +4289,12 @@ func requireLeasedOnce(t *testing.T, pair *dispatchPair, lease string) {
 // and the webhook redelivery's 108 s (duty.LeasePeriod of redeliver.Interval's two minutes), so a
 // pass that overruns leaves the next honest pass in the next period and the count becomes two.
 // Waiting out more boundaries cannot mend that, since each boundary it waits for is another
-// period a pass may serve (INFRA-985).
+// period a pass may serve.
 func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) {
 	t.Helper()
 	passes := map[string][]string{}
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {
-		for _, line := range process.logLines(leaseRan, "lease="+lease) {
+		for _, line := range process.logLines(logLine(leaseRan, "lease", lease)) {
 			period := leasePeriodOf(t, line)
 			passes[period] = append(passes[period], name)
 		}
@@ -4333,13 +4316,13 @@ func requireLeasedOncePerPeriod(t *testing.T, pair *dispatchPair, lease string) 
 	// above for a reader of a failure.
 }
 
-// leasePeriodOf is the period= field of one `leased pass ran` line, which names the period that
-// pass served (duty.Exclusive).
-func leasePeriodOf(t *testing.T, line string) string {
+// leasePeriodOf is the period of one `leased pass ran` line, which names the period that pass
+// served (duty.Exclusive).
+func leasePeriodOf(t *testing.T, line logtest.Line) string {
 	t.Helper()
-	period, ok := logAttributes(line)["period"]
+	period, ok := line.Field("period")
 	if !ok {
-		t.Fatalf("a leased pass line carries no period=: %s", line)
+		t.Fatalf("a leased pass line carries no period: %s", line.Raw)
 	}
 	return period
 }
@@ -4669,7 +4652,7 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 		NATSURL: pair.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env,
 	})
 	pair.a.waitHealthy(t)
-	pair.a.waitForLog(t, 60*time.Second, leaseRan, "lease=webhook-redelivery")
+	pair.a.waitForLog(t, 60*time.Second, logLine(leaseRan, "lease", "webhook-redelivery"))
 	listedByA := fake.deliveryListings()
 	if listedByA == 0 {
 		t.Fatalf("the first process's sweep listed no webhook deliveries, so this row would measure nothing:\n%s",
@@ -4985,16 +4968,15 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	t.Helper()
 	client := &http.Client{Timeout: time.Second}
 	answered := 0
-	refusal := []string{`msg="dispatch: a live server process refuses this one's signing keys`,
-		"signing key set does not match a live server process", "DISPATCH_SIGNING_KEY"}
+	refusal := registryRefusalLine.holding("refusal", "signing key set does not match a live server process").holding("refusal", "DISPATCH_SIGNING_KEY")
 	testwait.Until(t, name+" to log the registry's refusal", func() (fmt.Stringer, bool) {
-		if p.logged(refusal...) {
+		if p.logged(refusal) {
 			return p.Output, true
 		}
 		select {
 		case <-p.Exited:
 			// Exited closes only once the output is whole, so this read is final.
-			if p.logged(refusal...) {
+			if p.logged(refusal) {
 				return p.Output, true
 			}
 			t.Fatalf("%s exited %s without the registry's refusal:\n%s", name, p.Cmd.ProcessState, p.Output.String())
@@ -5027,7 +5009,7 @@ func requireRefusedToStart(t *testing.T, p *dispatchProcess, name string) {
 	if answered > 0 {
 		t.Errorf("%s answered /healthz %d times before it was stopped", name, answered)
 	}
-	if p.logged(`msg="dispatch: listening"`) {
+	if p.logged(logLine(listeningMessage)) {
 		t.Errorf("%s logged that it serves:\n%s", name, output)
 	}
 }
@@ -8506,17 +8488,17 @@ func TestAConfigurationWarningIsLoggedOnceAcrossTheProcesses(t *testing.T) {
 	pair.start(t, nil)
 
 	const timeline = "/api/v1/delivery/timeline?from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
-	read := []string{`msg="dispatch: request"`, "route=/api/v1/delivery/timeline", "status=200"}
+	read := logLine("dispatch: request", "route", "/api/v1/delivery/timeline", "status", "200")
 	pair.a.call(t, http.MethodGet, timeline, "", http.StatusOK)
-	pair.a.waitForLog(t, 10*time.Second, read...)
+	pair.a.waitForLog(t, 10*time.Second, read)
 	pair.b.call(t, http.MethodGet, timeline, "", http.StatusOK)
-	pair.b.waitForLog(t, 10*time.Second, read...)
+	pair.b.waitForLog(t, 10*time.Second, read)
 
-	warning := []string{"no job matching the configured production_job_names", "run_id=" + run}
-	onA, onB := pair.a.logLines(warning...), pair.b.logLines(warning...)
+	warning := logLine("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", "run_id", run)
+	onA, onB := pair.a.logLines(warning), pair.b.logLines(warning)
 	if len(onA)+len(onB) != 1 {
 		t.Fatalf("warnings for run %s: %d on A, %d on B, want one between them:\nA:\n%s\nB:\n%s",
-			run, len(onA), len(onB), strings.Join(onA, "\n"), strings.Join(onB, "\n"))
+			run, len(onA), len(onB), rawLines(onA), rawLines(onB))
 	}
 }
 
@@ -9113,7 +9095,7 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 	database := pair.databaseURL(t)
 	build := writeDashboardBuild(t, "a")
 	first := startOnBuild(t, database, build)
-	if !first.logged("dispatch: published dashboard assets", fmt.Sprintf("assets=%d written=%d", len(build.assets), len(build.assets))) {
+	if !first.logged(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", strconv.Itoa(len(build.assets)))) {
 		t.Fatalf("the first boot did not write every one of the build's %d files:\n%s", len(build.assets), first.Output.String())
 	}
 	assetRows := func() string {
@@ -9136,7 +9118,7 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 
 	restarted := startOnBuild(t, database, build)
 
-	if !restarted.logged("dispatch: published dashboard assets", fmt.Sprintf("assets=%d written=0", len(build.assets))) {
+	if !restarted.logged(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", "0")) {
 		t.Errorf("the restart wrote asset bytes, want none:\n%s", restarted.Output.String())
 	}
 	if rowsAfter := assetRows(); rowsAfter != rowsBefore {
@@ -9233,7 +9215,7 @@ func TestDashboardBuildsAnswersTheBuildsTheLiveProcessesServe(t *testing.T) {
 
 // The line a holder logs as it finds its hold lost, which these rows read beside the two lines of
 // main_test.go (keywordFillTookLine, keywordFillStandbyLine).
-const keywordFillLostHoldLine = `msg="dispatch: the keyword fill's hold is lost; it writes nothing more and stands by"`
+var keywordFillLostHoldLine = logLine("dispatch: the keyword fill's hold is lost; it writes nothing more and stands by")
 
 // keywordFillTakeOverWithin is what a standby gets to take the hold of a holder that renews it no
 // more, killed or frozen: the hold's whole 15 s TTL, since a holder stopped the moment after a
@@ -9444,20 +9426,17 @@ func recordKeywordFillWrites(t *testing.T, database *store.Store) func() []keywo
 	}
 }
 
-// keywordFillHolderPattern reads the holder of the line a process logs as it takes the fill's hold.
-var keywordFillHolderPattern = regexp.MustCompile(`holder=(\S+)`)
-
 // keywordFillHolder waits for the process to take the fill's hold, and answers the holder it took
 // it as.
 func keywordFillHolder(t *testing.T, p *dispatchProcess, within time.Duration) string {
 	t.Helper()
 	p.waitForLog(t, within, keywordFillTookLine)
 	line := p.logLines(keywordFillTookLine)[0]
-	holder := keywordFillHolderPattern.FindStringSubmatch(line)
-	if holder == nil {
-		t.Fatalf("the line that took the keyword fill's hold names no holder: %s", line)
+	holder, found := line.Field("holder")
+	if !found {
+		t.Fatalf("the line that took the keyword fill's hold names no holder: %s", line.Raw)
 	}
-	return holder[1]
+	return holder
 }
 
 // requireKeywordFillWritersInTurn requires that every recorded write of the cursor row is first's

@@ -168,7 +168,7 @@ func sentAll(n, status int) routeSummary {
 func fixtureRequestLine(t *testing.T, fixture, route string) string {
 	t.Helper()
 	for _, line := range strings.Split(readTestdata(t, fixture), "\n") {
-		if isRequestLine(line) && strings.Contains(line, " route="+route+" ") {
+		if read, err := readServerLine(line); err == nil && read.message == requestLineMessage && read.fields["route"] == route {
 			return line
 		}
 	}
@@ -316,6 +316,29 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r.wantFail(t, "2 malformed", "malformed request line 28: no elapsed_ms, no db_ms",
 			"malformed request line 29: field caller has an unterminated quoted value")
 		r.wantCells(t, questionMapRoute, map[string]string{"count": "10", "verdict": "pass"})
+	})
+
+	t.Run("the JSON request line and the text one of an earlier build", func(t *testing.T) {
+		const whoami = "GET /api/v1/whoami"
+		log := readTestdata(t, "request-lines-forms.txt")
+		r := serverLatencyOver(t, log, "--from", "2026-12-18T17:00:00Z", "--routes", routesFile(t, whoami))
+		r.wantPass(t)
+		r.wantCells(t, whoami, map[string]string{"count": "4", "p50 ms": "0", "max ms": "0", "5xx": "0", "mean db_ms": "0.0"})
+		// The previous-token warnings start with the request line's words and are no request line.
+		if !strings.Contains(r.out, "5 lines that are no request line") {
+			t.Errorf("want the three comment lines and the two previous-token warnings skipped:\n%s", r.out)
+		}
+		var jsonLine string
+		for line := range strings.Lines(log) {
+			line = strings.TrimSuffix(line, "\n")
+			if read, err := readServerLine(line); err == nil && strings.HasPrefix(line, "{") && read.message == requestLineMessage {
+				jsonLine = line
+			}
+		}
+		cut := strings.NewReplacer(`"elapsed_ms":0,`, "", `"db_ms":0,`, "").Replace(jsonLine)
+		broken := serverLatencyOver(t, log+cut+"\n", "--from", "2026-12-18T17:00:00Z", "--routes", routesFile(t, whoami))
+		broken.wantFail(t, "1 malformed", "malformed request line 10: no elapsed_ms, no db_ms")
+		broken.wantCells(t, whoami, map[string]string{"count": "4"})
 	})
 
 	t.Run("a listed route with no line fails", func(t *testing.T) {

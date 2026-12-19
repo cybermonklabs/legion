@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -344,11 +345,11 @@ func (h *groupCancelHarness) requireStarted(t *testing.T, name string) {
 	t.Helper()
 	output := h.processes[name].Output.String()
 	started := groupCancelLines(output, "dispatch: merge group cancel on")
-	want := map[string]string{"entries": "[" + groupCancelRepo + "/" + groupCancelWorkflow + "]", "app_id": strconv.Itoa(groupCancelAppID), "commit": groupCancelCommit}
+	want := map[string]string{"entries": `["` + groupCancelRepo + "/" + groupCancelWorkflow + `"]`, "app_id": strconv.Itoa(groupCancelAppID), "commit": groupCancelCommit}
 	if len(started) != 1 || !groupCancelHolds(started[0], want) {
 		t.Errorf("%s logged the cancel's start as %v, want one line holding %v", name, started, want)
 	}
-	if strings.Contains(output, `msg="dispatch: merge window on"`) {
+	if h.processes[name].logged(logLine("dispatch: merge window on")) {
 		t.Errorf("%s logged the merge window on", name)
 	}
 }
@@ -477,11 +478,11 @@ func groupCancelCalls(t *testing.T, database *store.Store) map[int64]string {
 func (h *groupCancelHarness) checkLogs(t *testing.T, stoppedName, survivorName string, stoppedAt time.Time) {
 	t.Helper()
 	wantOutcomes := map[groupCancelEvent]map[string]string{
-		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 7002=202]", "asking_run_id": "7003"},
+		eventB:  {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": `["7001=202","7002=202"]`, "asking_run_id": "7003"},
 		eventD:  {"outcome": "kept", "action": "destroyed", "reason": "merged", "first_snapshot": "none", "second_snapshot": "none"},
-		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": "[9001=202]"},
-		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": "[13001=202]"},
-		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": "[7001=202 recorded 7002=202 recorded 7003=202]", "asking_run_id": "7004"},
+		eventC:  {"outcome": "cancelled", "action": "destroyed", "reason": "dequeued", "answers": `["9001=202"]`},
+		eventF:  {"outcome": "cancelled", "action": "destroyed", "reason": "absent", "answers": `["13001=202"]`},
+		eventB2: {"outcome": "cancelled", "action": "checks_requested", "reason": "absent", "answers": `["7001=202 recorded","7002=202 recorded","7003=202"]`, "asking_run_id": "7004"},
 	}
 	h.awaitOutcomeLogs(t, wantOutcomes)
 	outputs := map[string]string{}
@@ -638,41 +639,26 @@ func groupCancelHolds(line, want map[string]string) bool {
 	return true
 }
 
-// groupCancelLines is every line of output whose message is msg, each as its fields, oldest first.
+// groupCancelLines is every line of output whose message is msg, each as its attributes, oldest
+// first: an attribute as logtest.Line.Field reads it, and each member of a group (a JSON object)
+// under the group's name, a dot and its key, as slog's text handler names it.
 func groupCancelLines(output, msg string) []map[string]string {
 	var lines []map[string]string
-	for line := range strings.Lines(output) {
-		if !strings.HasPrefix(line, "time=") {
+	for _, line := range logtest.ServerLines(output) {
+		if line.Message != msg {
 			continue
 		}
-		if fields := groupCancelLogFields(strings.TrimRight(line, "\n")); fields["msg"] == msg {
-			lines = append(lines, fields)
+		fields := map[string]string{}
+		for name, value := range line.Attrs {
+			if group, isGroup := value.(map[string]any); isGroup {
+				for key := range group {
+					fields[name+"."+key], _ = logtest.Line{Attrs: group}.Field(key)
+				}
+				continue
+			}
+			fields[name], _ = line.Field(name)
 		}
+		lines = append(lines, fields)
 	}
 	return lines
-}
-
-// groupCancelLogFields reads one line of the process's log as slog's text handler writes it:
-// key=value pairs separated by spaces, a value quoted (strconv.Quote) where it holds a space, a
-// quote, an equals sign or a byte it cannot print, and a group's keys prefixed with its name and a
-// dot.
-func groupCancelLogFields(line string) map[string]string {
-	fields := map[string]string{}
-	for rest := strings.TrimSpace(line); rest != ""; rest = strings.TrimLeft(rest, " ") {
-		key, value, ok := strings.Cut(rest, "=")
-		if !ok || key == "" || strings.Contains(key, " ") {
-			break
-		}
-		if strings.HasPrefix(value, `"`) {
-			quoted, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				break
-			}
-			fields[key], _ = strconv.Unquote(quoted)
-			rest = value[len(quoted):]
-			continue
-		}
-		fields[key], rest, _ = strings.Cut(value, " ")
-	}
-	return fields
 }

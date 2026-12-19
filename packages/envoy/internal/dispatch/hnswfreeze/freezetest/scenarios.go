@@ -16,8 +16,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // Process is one actual envoy-dispatch. Stop waits for its exit; Logs is safe during writes.
@@ -128,16 +128,27 @@ func (h Harness) hnswHeaps(ctx context.Context) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func field(line, key string) string { value, _ := horizontest.Field(line, key); return value }
+// field is the attribute key of line, one line that lines answered, as text: "" where it has none.
+func field(line, key string) string {
+	parsed := logtest.ServerLinesEitherForm(line + "\n")
+	if len(parsed) != 1 {
+		return ""
+	}
+	value, _ := parsed[0].Field(key)
+	return value
+}
+
+// lines is each complete line of raw, a process's output, whose message is message and, where
+// table is set, whose table attribute is table. It reads both forms (logtest.ServerLinesEitherForm):
+// the seed control runs a build of main (--main-binary), which can write slog's text form.
 func lines(raw, message, table string) []string {
 	result := []string{}
-	for line := range strings.Lines(raw) {
-		if !strings.HasSuffix(line, "\n") {
+	for _, line := range logtest.ServerLinesEitherForm(raw) {
+		if line.Message != message {
 			continue
 		}
-		line = strings.TrimSuffix(line, "\n")
-		if field(line, "msg") == message && (table == "" || field(line, "table") == table) {
-			result = append(result, line)
+		if value, _ := line.Field("table"); table == "" || value == table {
+			result = append(result, line.Raw)
 		}
 	}
 	return result

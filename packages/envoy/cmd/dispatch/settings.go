@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -49,7 +50,29 @@ type setting struct {
 	Required string
 	// Description is one line saying what the setting does.
 	Description string
+	// Integer makes the row an integer setting, which integerSetting alone reads; nil for every
+	// other row.
+	Integer *integerRule
 }
+
+// integerRule is what an integer row of the table holds its value to: decimal digits within Min
+// and Max, both inclusive, and the words its refusal ends with, `NAME="<value>" (expected
+// <Expected>)`.
+type integerRule struct {
+	Min, Max int64
+	Expected string
+}
+
+// positiveInteger is the rule of a row whose value is a whole number of 1 or more with no other
+// bound.
+var positiveInteger = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer"}
+
+// tokensPerMinute is the rule of a row that holds a deployment's or a caller's tokens-per-minute
+// quota.
+var tokensPerMinute = &integerRule{Min: 1, Max: math.MaxInt, Expected: "a positive integer, the deployment's tokens-per-minute quota"}
+
+// verdictAppNumber is the rule of the verdict App's two rows, the current name and the former.
+var verdictAppNumber = &integerRule{Min: 1, Max: math.MaxInt64, Expected: "the verdict App's numeric ID"}
 
 // settingGroup holds one feature's rows, ordered among the other features by Order. A feature
 // declares its group in settings_<feature>.go, so another feature's setting does not edit a shared
@@ -76,6 +99,23 @@ func declareSettingGroup(group settingGroup) settingGroup {
 
 // settings is every Dispatch setting: each feature's group by its Order, and each group's rows as
 // its file writes them. The first call builds the slice, after every declareSettingGroup has run.
+//
+// One blank rule holds for every file setting: each File row, in its _FILE form and its bare
+// form, and each row whose name ends in _FILE. Any of them set to nothing but whitespace stops the
+// start with "<NAME> is set but empty" (refuseBlankFileSettings), checked once before the start
+// branches on a mode and before any file is opened. A credential or a path written as NAME=""
+// is a broken secret or template, not a setting turned off, and reading it as unset would hide
+// that fault behind another mode, another credential or none. A path row of a credential still
+// reads its file on each use, so a rotated credential needs no restart; DISPATCH_BROKER_CA_FILE,
+// a certificate, is read once at the start. A File row reads its file once, where its mode reads
+// it, ahead of the bare form, and refuses a file it cannot read or one that holds nothing but
+// whitespace naming both variables and why (fileerr.Class), never the path or the content.
+//
+// One integer rule holds for every Integer row: integerSetting alone reads it, trimmed, as
+// decimal digits within the row's bounds (text.Digits), empty as unset, so a sign, a point or
+// any other character stops the start in one form, `NAME="<value>" (expected <the row's
+// words>)`. The one row that does not stop the start is DISPATCH_REVIEWER_APP_ID, the former name
+// of the verdict App, which warns and matches no App instead (verdictAppID).
 var settings = sync.OnceValue(func() []setting {
 	return orderedSettings(settingGroups)
 })
@@ -144,6 +184,28 @@ func warnRetiredSettings(env settingValues) {
 	}
 }
 
+// refuseBlankFileSettings holds the table's blank rule (settings): each File row's two forms, and
+// each row whose name ends in _FILE, set to nothing but whitespace stops the start with
+// "<NAME> is set but empty". It opens no file, so a mode that reads no file setting is never
+// refused for a path that is missing.
+func refuseBlankFileSettings(env settingValues) error {
+	for _, row := range settings() {
+		names := []string{row.Name}
+		switch {
+		case row.File:
+			names = []string{row.fileVariable(), row.Name}
+		case !strings.HasSuffix(row.Name, "_FILE"):
+			continue
+		}
+		for _, name := range names {
+			if value, set := env.lookup(name); set && strings.TrimSpace(value) == "" {
+				return fmt.Errorf("%s is set but empty", name)
+			}
+		}
+	}
+	return nil
+}
+
 // fileVariable is the _FILE form of a setting that has one.
 func (s setting) fileVariable() string {
 	return s.Name + "_FILE"
@@ -205,23 +267,63 @@ func (values settingValues) get(name string) string {
 }
 
 // fileSetting resolves a File row's value: the trimmed contents of the file name+"_FILE" names,
-// ahead of name's own trimmed value. A set but unreadable or blank file is an error naming both
-// variables and why (fileerr.Class), never the path, which can be a credential pasted where it
-// goes, and never a silent fallback to the bare variable.
-func fileSetting(env settingValues, name string) (string, error) {
+// ahead of name's own trimmed value. It answers the value and the variable it came from
+// (name+"_FILE" or name), and "" for both where neither is set; refuseBlankFileSettings has
+// refused either one set to nothing but whitespace before any mode reads it. A pointer naming a
+// file that cannot be read or holds nothing but whitespace is refused naming both variables and
+// why (fileerr.Class), never the path, which can be a credential pasted where it goes, and never
+// with a fallback to the bare variable.
+func fileSetting(env settingValues, name string) (value, variable string, err error) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
+			return "", "", fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
 		}
-		value := strings.TrimSpace(string(data))
-		if value == "" {
-			return "", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
+		if value = strings.TrimSpace(string(data)); value == "" {
+			return "", "", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
 		}
-		return value, nil
+		return value, fileVariable, nil
 	}
-	return strings.TrimSpace(env.get(name)), nil
+	if value = strings.TrimSpace(env.get(name)); value == "" {
+		return "", "", nil
+	}
+	return value, name, nil
+}
+
+// integerSetting reads name, an integer row of the table, by the table's integer rule (settings).
+// Whitespace at either end is trimmed, and an empty value is unset: it answers (0, false, nil),
+// which leaves the caller the row's default. Any other value is read by text.Digits and must
+// lie within the row's bounds, or it is refused in one form, `NAME="<value>" (expected <the row's
+// words>)`. A name whose row has no integer rule panics, as settingValues.lookup panics for a name
+// the table does not list: a reader of the wrong row is a bug the settings tests catch, never a
+// value.
+func integerSetting(env settingValues, name string) (int64, bool, error) {
+	rule := integerRuleOf(name)
+	raw, _ := env.lookup(name)
+	value := strings.TrimSpace(raw)
+	if value == "" {
+		return 0, false, nil
+	}
+	if n, ok := text.Digits(value); ok && n >= rule.Min && n <= rule.Max {
+		return n, true, nil
+	}
+	return 0, false, fmt.Errorf("%s=%q (expected %s)", name, value, rule.Expected)
+}
+
+// integerRuleOf is the rule of name's row, and panics when the table holds no integer row of that
+// name.
+func integerRuleOf(name string) *integerRule {
+	for _, row := range settings() {
+		if row.Name != name {
+			continue
+		}
+		if row.Integer != nil {
+			return row.Integer
+		}
+		break
+	}
+	panic(fmt.Sprintf("envoy-dispatch reads %s as an integer, which its settings table (cmd/dispatch/settings_*.go) does not list as an integer row", name))
 }
 
 // settingEntry is a row as `envoy-dispatch settings` prints it. Default and File are null when the
@@ -330,12 +432,16 @@ func mergeBotStacks(env settingValues, repos []string) (mergebot.Stacks, error) 
 }
 
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
-// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
-// DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
-// unset, no approval check, so every repository is in review mode, and a refused pair refuses the
-// start, naming the settings.
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, the App id by the table's integer
+// rule, with repos, DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it
+// (mergewindow.ParseApprovalCheck): both unset, no approval check, so every repository is in
+// review mode, and a refused pair refuses the start, naming the settings.
 func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.ApprovalCheck, error) {
-	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"), repos)
+	appID, _, err := integerSetting(env, "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
+	if err != nil {
+		return mergewindow.ApprovalCheck{}, err
+	}
+	check, err := mergewindow.ParseApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), appID, repos)
 	if err != nil {
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
@@ -407,8 +513,8 @@ var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANC
 // settings: nil where none is set, and a refusal naming the settings left unset where some are
 // set and others not, or where cancels names an entry and none is set. The key is read as
 // DISPATCH_APP_PEM_B64's is (auth.AppKey), a refusal naming the variable and never the value, and
-// the ID must be a positive decimal number: it names the scope the shared rate limits hold the
-// App's own calls under (githubapp.AppIDScope).
+// the ID by the table's integer rule: it names the scope the shared rate limits hold the App's own
+// calls under (githubapp.AppIDScope).
 func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig, error) {
 	var unset []string
 	for _, name := range cancelAppSettings {
@@ -424,10 +530,9 @@ func cancelApp(env settingValues, cancels []mergecancel.Entry) (*auth.AppConfig,
 	case len(unset) > 0:
 		return nil, fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
 	}
-	raw := strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_ID"))
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, fmt.Errorf("DISPATCH_CANCEL_APP_ID=%q (expected the cancel App's numeric ID, a positive decimal number)", raw)
+	id, _, err := integerSetting(env, "DISPATCH_CANCEL_APP_ID")
+	if err != nil {
+		return nil, err
 	}
 	pem, err := auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", env.get("DISPATCH_CANCEL_APP_PEM_B64"))
 	if err != nil {

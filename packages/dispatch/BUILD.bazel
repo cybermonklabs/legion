@@ -1446,11 +1446,30 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
-# The frame guard //scripts/e2e/lib's bun_test runs: live-conversation-sender-check.test.ts imports
-# scripts/e2e/lib/live-conversation-check.ts, which checks each frame with it.
+# The listening lines a local start of one tree wrote, built twice (the slog text handler an
+# earlier build writes and this tree's JSON handler): the one capture every reader of Dispatch's
+# listening line is tested against. Besides this package's harness lane, //scripts/e2e/lib's
+# bun_test (report-port.test.ts, through reads_scripts_e2e_lib) and
+# //packages/envoy/scripts:dev_stack_test read it; //packages/pi-legion's lanes read it through
+# e2e_files.
+filegroup(
+    name = "dispatch_listening_lines",
+    srcs = glob(["e2e/__tests__/fixtures/dispatch-listening/*.stderr"]),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
+# What //scripts/e2e/lib's bun_test reads of this package: the frame guard
+# (live-conversation-sender-check.test.ts imports scripts/e2e/lib/live-conversation-check.ts, which
+# checks each frame with it), the Cloud Logging entries of the head server's lines that
+# c-server-production-route-p90.test.ts reads beside this package's production-look tests, and the
+# listening lines report-port.test.ts reads.
 filegroup(
     name = "reads_scripts_e2e_lib",
-    srcs = ["web/src/features/agent-view/renderable-frame.ts"],
+    srcs = [
+        "e2e/__tests__/fixtures/dispatch-cloud-lines.json",
+        "web/src/features/agent-view/renderable-frame.ts",
+        ":dispatch_listening_lines",
+    ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 

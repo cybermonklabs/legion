@@ -736,7 +736,8 @@ type DispatchArgs struct {
 	// ENVOY_NATS_REPLICAS on the listener's container for the streams and buckets it owns and on
 	// the app's container for the webhook redelivery bucket. It is not replicas, the app
 	// Deployment's pod count above: more than one copy needs a clustered NATS, which no pod count
-	// gives. Unset renders nothing and both binaries default to one copy (bus.ParseNATSReplicas).
+	// gives. Unset renders nothing and both binaries default to one copy: the listener through
+	// bus.ParseNATSReplicas, Dispatch through cmd/dispatch's natsReplicas.
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
 	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the
 	// dispatch-listener's container alone, since the listener owns the stream.
@@ -2900,8 +2901,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			strings.Join(appMissing, ", "), appSet[0])
 	}
 	if len(appSet) > 0 {
-		// Dispatch reads DISPATCH_APP_ID as an int64 at boot (auth.LoadAppFromEnv) and does not start
-		// on a larger value; ParseUint also refuses a sign, which that read would take.
+		// Dispatch reads DISPATCH_APP_ID at boot as decimal digits alone, from 1 to the largest int64
+		// (its settings table's integer rule), and does not start on any other value.
 		if id, err := strconv.ParseUint(args.AppId, 10, 64); err != nil || id == 0 || id > math.MaxInt64 {
 			return dispatchSettings{}, core.InputErrorf("appId", "appId must be the GitHub App's numeric ID: digits only, from 1 to 9223372036854775807 (not echoed)")
 		}

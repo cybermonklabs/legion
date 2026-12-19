@@ -3,11 +3,14 @@
  *  common steps `e2e/acceptance/lib.sh` holds: the commits and the Dispatch every row names, the
  *  inputs every look requires, the stand-in `gh` and the parts of the stand-ins of `curl` and
  *  `gcloud` the files write alike, the answer of the stand-in `gcloud` to a read of a probe's
- *  lines, the bash functions every stand-in runs as, an access log line, the entry of the fleet's
- *  announcement and the message it carries, the `gcloud logging read` a look runs, the line that
- *  ends a probe, the reads of what the stand-ins recorded, and the environment a look runs in. It
- *  starts no process; each test file runs its look itself, through `runBounded`. Each helper that
- *  writes takes a directory of the test file's own `temporaryDirectories`, whose hooks remove it. */
+ *  lines, the bash functions every stand-in runs as, an access log line in each form a build of the
+ *  server writes it and the Cloud Logging entry of a line, the entry of the fleet's announcement and
+ *  the message it carries, the `gcloud logging read` a look runs, the line that ends a probe, the
+ *  reads of what the stand-ins recorded, and the environment a look runs in. It also reads the
+ *  Cloud Logging entries of the head server's own lines (`fixtures/dispatch-cloud-lines.json`),
+ *  which `excerpt-log-lines.test.ts` takes its JSON lines from as well. It starts no process; each
+ *  test file runs its look itself, through `runBounded`. Each helper that writes takes a directory
+ *  of the test file's own `temporaryDirectories`, whose hooks remove it. */
 
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -148,14 +151,26 @@ export function curlRecord(dir: string): string {
   return `printf '%s %s\\n' "$agent" "$url" >>'${join(dir, "curl-calls")}'`;
 }
 
+/** The lines of a stand-in `gcloud` that print the entries the shell command `source` writes, as
+ *  `--format=json` prints them, in the `--format` the call names: as they are for `json`, and for
+ *  `value(<key>,…)` the values of those keys of each entry, tab-separated, a key the entry lacks
+ *  empty, as gcloud prints a value format. So a look that asks for another format than the entries
+ *  it reads gets what gcloud would print it. */
+export function printEntries(source: string): string[] {
+  return [
+    "local format=json format_argument=''",
+    `for format_argument in "$@"; do [[ $format_argument != --format=* ]] || format=\${format_argument#--format=}; done`,
+    `${source} | jq -r --arg format "$format" 'if $format == "json" then . else ($format | ltrimstr("value(") | rtrimstr(")") | split(",")) as $keys | .[] | [$keys[] as $key | .[$key] // ""] | join("\\t") end'`,
+  ];
+}
+
 /** The lines of a stand-in `gcloud` that answer a read of a probe's lines, one whose filter names
  *  the User-Agent `<agent>/<probe id>` with `after` after it (`/`, before a form, unless given; the
- *  page's probe names no form), with the text of `dir`/`log` with that probe id in place of each
- *  `@PROBE@`, and return; the first `lateReads` such reads answer nothing, as a log the lines have
- *  not reached yet does. A read whose filter names no probe goes on past these lines. The probe
- *  id, a commit's 40 hex digits, a slash and 16 hex digits, is read with a glob and not a regular
- *  expression, which would set the script's own BASH_REMATCH. The log is read whole and written
- *  back with the probe id in it, its last newline or the lack of one kept. */
+ *  page's probe names no form), with the entries of `dir`/`log` with that probe id in place of each
+ *  `@PROBE@` (`printEntries`), and return; the first `lateReads` such reads answer nothing, as a log
+ *  the lines have not reached yet does. A read whose filter names no probe goes on past these
+ *  lines. The probe id, a commit's 40 hex digits, a slash and 16 hex digits, is read with a glob and
+ *  not a regular expression, which would set the script's own BASH_REMATCH. */
 export function probeLogAnswer(
   dir: string,
   agent: string,
@@ -180,13 +195,14 @@ export function probeLogAnswer(
     `  printf '%s\\n' "$reads" >'${count}'`,
     `  ((reads > ${lateReads})) || return 0`,
     `  IFS= read -r -d '' text <'${join(dir, log)}' || true`,
-    `  printf '%s' "\${text//@PROBE@/"$probe"}"`,
+    ...printEntries(`printf '%s' "\${text//@PROBE@/"$probe"}"`).map((line) => `  ${line}`),
     "  return 0",
     "fi",
   ];
 }
 
-/** Writes `log` into `dir`/log, a line each, and answers the environment that carries each
+/** Writes `log` into `dir`/log, as the JSON `gcloud logging read --format=json` prints
+ *  (`logEntries`), and answers the environment that carries each
  *  stand-in of `bodies`, which is the lines of a bash function: a `BASH_FUNC_<name>%%` variable,
  *  the form in which bash exports a function, so the script's bash imports it and runs it in place
  *  of the program of that name, in the shell that calls it, starting no process. So a body ends
@@ -196,7 +212,7 @@ export function probeLogAnswer(
 export function standInFunctions(
   dir: string,
   bodies: Readonly<Record<string, readonly string[]>>,
-  log: readonly string[] = []
+  log: readonly LogLine[] = []
 ): Record<string, string> {
   const bin = join(dir, "bin");
   mkdirSync(bin, { recursive: true });
@@ -211,7 +227,7 @@ export function standInFunctions(
     writeFileSync(join(bin, name), unreached, { mode: 0o755 });
     env[`BASH_FUNC_${name}%%`] = ["() {", ...body.map((line) => `  ${line}`), "}"].join("\n");
   }
-  writeFileSync(join(dir, "log"), log.map((line) => `${line}\n`).join(""));
+  writeFileSync(join(dir, "log"), logEntries(log));
   return env;
 }
 
@@ -251,7 +267,7 @@ export function curlRequests(dir: string): { agent: string; url: string }[] {
  *  `agent`, from `at` to two hours after it. */
 export function probeLogRead(agent: string, id: string, at: string): string[] {
   return accessLogRead(
-    `textPayload:"user_agent=${agent}/${id}/"`,
+    `(textPayload:"user_agent=${agent}/${id}/" OR jsonPayload.user_agent:"${agent}/${id}/")`,
     `timestamp>="${at}"`,
     `timestamp<="${stamp(secondsOf(at) + 7200)}"`
   );
@@ -267,17 +283,17 @@ export function containerLogRead(flags: readonly string[], ...terms: readonly st
 }
 
 /** The arguments of the `gcloud logging read` a look runs for the access log lines that each of
- *  `terms` matches as well, as `access_log` of `e2e/acceptance/lib.sh` builds its filter. */
+ *  `terms` matches as well, as `access_log` of `e2e/acceptance/lib.sh` builds its filter: the
+ *  access line's message in either form a build writes it. */
 export function accessLogRead(...terms: readonly string[]): string[] {
   return containerLogRead(
-    ["--format=value(textPayload)"],
-    'textPayload:"msg=\\"dispatch: request\\""',
+    ["--format=json"],
+    '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.message="dispatch: request")',
     ...terms
   );
 }
 
-/** One access log line as Dispatch's server writes it through slog's text handler (the example of
- *  "Access log" in `packages/envoy/cmd/dispatch/README.md`). */
+/** One access log line as a build before this tree's writes it, through slog's text handler. */
 export function requestLine(line: {
   readonly method: string;
   readonly route: string;
@@ -291,6 +307,181 @@ export function requestLine(line: {
 }): string {
   return `time=2026-11-25T09:00:00.000Z level=INFO msg="dispatch: request" method=${line.method} route=${line.route} path=${line.path} caller_kind=${line.callerKind} caller=${line.caller} address=203.0.113.9 peer=10.8.0.12 user_agent=${line.agent} status=${line.status} elapsed_ms=${line.elapsed} bytes=${line.bytes} db_ms=6 db_calls=4 db_wait_ms=0 roster_wait_ms=0`;
 }
+
+/** The Cloud Logging entries of lines the head's server wrote, as `gcloud logging read
+ *  --format=json` prints them, every name of the deployment a placeholder: an access line (a
+ *  signed-in person's read of an ask from a dashboard page), the previous shared token's warning
+ *  and the fleet's announcement, each captured from a local start of the head's build, and the two
+ *  events of a graph excerpt that holds the task form's comment, rendered from their writer's own
+ *  message and attributes (`logExcerptComments`) through logging.NewCloudHandler. */
+const cloudLines = JSON.parse(
+  readFileSync(new URL("./fixtures/dispatch-cloud-lines.json", import.meta.url), "utf8")
+) as LogEntry[];
+
+/** The entry of `cloudLines` whose line's message is `message`. */
+export function capturedEntry(message: string): LogEntry {
+  const entry = cloudLines.find(
+    (each) => (each.jsonPayload as Record<string, unknown> | undefined)?.message === message
+  );
+  if (entry === undefined)
+    throw new Error(`fixtures/dispatch-cloud-lines.json holds no ${message}`);
+  return entry;
+}
+
+/** `entry`, an entry of `cloudLines`, with each member of `values` set in its line, where it
+ *  stands, and its timestamps the line's `time` where `values` sets it. A member the line does not
+ *  hold is refused: a row varies the values of a line the server wrote, never its members. */
+export function withValues(entry: LogEntry, values: Readonly<Record<string, unknown>>): LogEntry {
+  const line = entry.jsonPayload as Record<string, unknown>;
+  for (const key of Object.keys(values)) {
+    if (!(key in line)) throw new Error(`the captured line ${line.message} holds no ${key}`);
+  }
+  const { time } = values;
+  return {
+    ...entry,
+    jsonPayload: { ...line, ...values },
+    ...(time === undefined ? {} : { receiveTimestamp: time, timestamp: time }),
+  };
+}
+
+/** The line the server wrote to stderr that `entry` holds: its time, its severity, which Logging
+ *  lifts out of the line, its message, then its other members in their order. */
+export function stderrLine(entry: LogEntry): string {
+  const { time, message, ...rest } = entry.jsonPayload as Record<string, unknown>;
+  return JSON.stringify({ time, severity: entry.severity, message, ...rest });
+}
+
+/** The captured line each level of `inForm`'s text lines stands for in the JSON form: the access
+ *  line, and the warning whose message starts with the access line's, as the near misses do. */
+const capturedByLevel: Readonly<Record<string, string>> = {
+  INFO: "dispatch: request",
+  WARN: "dispatch: request authenticated with a previous shared agent token",
+};
+
+/** The entry of `line`, a text line of a build before this tree's, as this tree's server writes
+ *  it: the captured entry of its level (`capturedByLevel`), with its time in the form
+ *  NewCloudHandler writes it and each member both lines hold set to `line`'s value, a number where
+ *  the captured value is one. A member only `line` holds is left out, and one only the captured
+ *  line holds keeps its captured value. */
+export function jsonForm(line: string): LogEntry {
+  const fields: Record<string, string> = {};
+  for (const [, key = "", value = ""] of line.matchAll(
+    /(?:^| )([A-Za-z0-9_.-]+)=("(?:[^"\\]|\\.)*"|[^ ]*)/g
+  )) {
+    fields[key] = value.startsWith('"') ? JSON.parse(value) : value;
+  }
+  const { time = "", level = "", ...named } = fields;
+  const message = capturedByLevel[level];
+  if (message === undefined) throw new Error(`no captured line stands for the level of ${line}`);
+  const entry = capturedEntry(message);
+  const captured = entry.jsonPayload as Record<string, unknown>;
+  const values: Record<string, unknown> = {
+    time: time.replace(/\.(\d*?)0*Z$/, (_, digits: string) =>
+      digits === "" ? "Z" : `.${digits}Z`
+    ),
+  };
+  for (const [key, value] of Object.entries(named)) {
+    if (key in captured) values[key] = typeof captured[key] === "number" ? Number(value) : value;
+  }
+  return withValues(entry, values);
+}
+
+/** `lines` in `form`: as a build before this tree's writes them (text), as this tree's server
+ *  writes them (json, `jsonForm`), or every other line in each (mixed), as production holds them
+ *  through a rollout. An empty line stays as it is. */
+export function inForm(lines: readonly string[], form: "text" | "json" | "mixed"): LogLine[] {
+  return lines.map((line, index) =>
+    line === "" || form === "text" || (form === "mixed" && index % 2 === 0) ? line : jsonForm(line)
+  );
+}
+
+/** A Cloud Logging entry, as `gcloud logging read --format=json` prints one. */
+export type LogEntry = Readonly<Record<string, unknown>>;
+
+/** A line a look's stand-in `gcloud` answers: a line the server writes (`logEntry`), or a whole
+ *  entry. */
+export type LogLine = string | LogEntry;
+
+/** The Cloud Logging entry of one line a container of Dispatch's namespace wrote to stderr,
+ *  `container`'s, Dispatch's own unless given. A JSON object, the form this tree's server writes
+ *  each line in, is the entry's jsonPayload, without its severity, which is the entry's own, and
+ *  with its time as the entry's timestamp; any other line, the slog text line of an earlier build,
+ *  is its textPayload, at the severity Logging gives a line of stderr it does not parse (ERROR),
+ *  with the time of its `time=` field. The rest is the shape of the entries production's Logging
+ *  gave `gcloud logging read --format=json` on 2026-12-18, each name of the deployment a
+ *  placeholder. */
+export function logEntry(line: string, container = "envoy-dispatch"): LogEntry {
+  const app = container === "envoy-dispatch" ? "dispatch" : container;
+  const shape = (timestamp: unknown, severity: unknown) => ({
+    insertId: "0example0entry00",
+    labels: {
+      "compute.googleapis.com/resource_name": "example-node",
+      "k8s-pod/app": app,
+      "k8s-pod/pod-template-hash": "5f6d7c8b9",
+      "logging.gke.io/top_level_controller_name": app,
+      "logging.gke.io/top_level_controller_type": "Deployment",
+    },
+    logName: `projects/${loggingProject}/logs/stderr`,
+    receiveTimestamp: timestamp,
+    resource: {
+      labels: {
+        cluster_name: "example-cluster",
+        container_name: container,
+        location: "example-region",
+        namespace_name: "dispatch",
+        pod_name: `${app}-5f6d7c8b9-x2k4m`,
+        project_id: loggingProject,
+      },
+      type: "k8s_container",
+    },
+    severity,
+    timestamp,
+  });
+  if (line.startsWith("{")) {
+    const { severity, ...jsonPayload } = JSON.parse(line) as Record<string, unknown>;
+    return { ...shape(jsonPayload.time, severity), jsonPayload };
+  }
+  return { ...shape(/(?:^| )time=(\S+)/.exec(line)?.[1], "ERROR"), textPayload: line };
+}
+
+/** `lines` as `gcloud logging read --format=json` prints them: a JSON list of their entries
+ *  (`logEntry`), an empty line of `lines` left out. */
+export function logEntries(lines: readonly LogLine[]): string {
+  const entries = lines.flatMap((line) =>
+    line === "" ? [] : [typeof line === "string" ? logEntry(line) : line]
+  );
+  return `${JSON.stringify(entries, null, 2)}\n`;
+}
+
+/** An entry production's Logging held on 2026-12-18 of a build before this tree's, its names
+ *  placeholders: an agent's request to another route, by the server's in-cluster address. */
+export const capturedTextRequest = logEntry(
+  'time=2026-12-18T17:35:00.634Z level=INFO msg="dispatch: request" method=GET route=/api/v1/agents/{session_id}/answers path=/api/v1/agents/01b2c3d4-e5f6-7a8b-9c0d-1e2f3a4b5c6d/answers caller_kind=broker-token caller=person@example.com host=dispatch.internal.example:8766 address=10.8.0.20 peer=10.8.0.20 user_agent=example-agent/1.0 status=200 elapsed_ms=89 bytes=110 db_ms=89 db_calls=2 db_wait_ms=0 roster_wait_ms=0'
+);
+
+/** An entry of another container of Dispatch's namespace, the secrets broker, which writes the JSON
+ *  form, as production's Logging held it on 2026-12-18, its names placeholders: a line with a
+ *  method, a path and a status that is no access line of Dispatch's. */
+export const capturedBrokerEntry = logEntry(
+  JSON.stringify({
+    time: "2026-12-18T17:34:53.67878179Z",
+    severity: "INFO",
+    message: "airlock proxy: a call to a bound host",
+    allowed: true,
+    answer_id: "0123456789abcdef0123456789abcdef",
+    enrollment: "00000000-0000-4000-8000-000000000001",
+    grant: "00000000-0000-4000-8000-000000000002",
+    host: "cluster.internal.example",
+    issue: "",
+    method: "DELETE",
+    path: "/api/v1/namespaces/example/pods/example-pod",
+    secret: "EXAMPLE_SECRET",
+    status: 200,
+    upstream_status: 200,
+    way: "mint",
+  }),
+  "envoy-broker"
+);
 
 /** `count` of `value`. */
 export function times<T>(count: number, value: T): T[] {
@@ -312,21 +503,23 @@ export function stamp(seconds: number): string {
 export const anotherSha = "1234567890abcdef1234567890abcdef12345678";
 
 /** The message Dispatch's server writes once, when every live server process serves one build
- *  (`packages/envoy/internal/dispatch/startup/started.go`), as slog's text handler writes it. */
-export const announcedMsg =
-  'msg="dispatch: every live server process serves one build; announced it"';
+ *  (`packages/envoy/internal/dispatch/startup/started.go`), and its field as slog's text handler
+ *  writes it. */
+export const announcedMessage =
+  "dispatch: every live server process serves one build; announced it";
+export const announcedMsg = `msg="${announcedMessage}"`;
 
-/** That message with each of its quotes escaped: as a term of a Logging filter holds it, and as
+/** That field with each of its quotes escaped: as a term of a Logging filter holds it, and as
  *  the quoted text of another line's field does. */
 export const announcedMsgEscaped = announcedMsg.replaceAll('"', '\\"');
 
-/** The term of the Logging filter a look reads the newest such line with. */
-const announcedTerm = `textPayload:"${announcedMsgEscaped}"`;
+/** The term of the Logging filter a look reads the newest such line with, in either form. */
+const announcedTerm = `(textPayload:"${announcedMsgEscaped}" OR jsonPayload.message="${announcedMessage}")`;
 
 /** The arguments of the `gcloud logging read` a look runs for the newest such line of the 7 days
- *  before now: the entry's own time, then its line. */
+ *  before now. */
 export const announcementRead = containerLogRead(
-  ["--freshness=7d", "--order=desc", "--limit=1", "--format=value(timestamp,textPayload)"],
+  ["--freshness=7d", "--order=desc", "--limit=1", "--format=json"],
   announcedTerm
 );
 
@@ -339,12 +532,32 @@ export function entryTime(seconds: number, nanoseconds = 0): string {
     : `${whole.slice(0, -1)}.${String(nanoseconds).padStart(9, "0")}Z`;
 }
 
-/** One entry of the read of the fleet's announcement as gcloud prints it: the entry's own time
- *  (`entryTime`), a tab, and the line as the server writes it through slog's text handler, whose
- *  own time holds the milliseconds of the entry's and whose `commit` field names `commit`. */
-export function announcementEntry(seconds: number, commit: string, nanoseconds = 0): string {
+/** The entry of the fleet's announcement of `commit` (`logEntry`), whose time is `entryTime`'s, in
+ *  `form`: the text line of a build before this tree's, in the shape of production's own entry of
+ *  2026-12-18, whose own time holds the milliseconds of the entry's; or the captured JSON line of
+ *  a local start of the head's build (`capturedEntry`), its commit and time set. */
+export function announcementEntry(
+  seconds: number,
+  commit: string,
+  nanoseconds = 0,
+  form: "text" | "json" = "text"
+): LogEntry {
+  const time = entryTime(seconds, nanoseconds);
+  if (form === "json") return withValues(capturedEntry(announcedMessage), { commit, time });
   const written = `${stamp(seconds).slice(0, -1)}.${String(Math.floor(nanoseconds / 1e6)).padStart(3, "0")}Z`;
-  return `${entryTime(seconds, nanoseconds)}\ttime=${written} level=INFO ${announcedMsg} commit=${commit} seq=31 processes=2`;
+  return {
+    ...logEntry(`time=${written} level=INFO ${announcedMsg} commit=${commit} seq=53 processes=2`),
+    timestamp: time,
+  };
+}
+
+/** `entry`, an entry of the fleet's announcement (`announcementEntry`) in either form, whose
+ *  message starts with the announcement's words and goes on. */
+export function withAnotherMessage(entry: LogEntry): LogEntry {
+  const again = `${announcedMessage} again`;
+  return typeof entry.textPayload === "string"
+    ? { ...entry, textPayload: entry.textPayload.replace(announcedMessage, again) }
+    : { ...entry, jsonPayload: { ...(entry.jsonPayload as object), message: again } };
 }
 
 /** What a `gcloud logging read` over logs the look's account may not read prints on stderr. */
@@ -359,16 +572,24 @@ export const logReadRefusedReason = `gcloud logging read failed: ${refusal}`;
 /** What `gcloud logging read` answers the read of the fleet's announcement in one row: the
  *  entries it prints (`announcementEntry`), none where a row names none, or `refused` where that
  *  read fails as a refused read does. */
-export type Announcement = readonly string[] | "refused";
+export type Announcement = readonly LogEntry[] | "refused";
 
 /** The lines of a stand-in `gcloud` that answer the read of the fleet's announcement with
- *  `announcement` and return, so no row's count of the reads after it holds that one. */
+ *  `announcement` (`printEntries`) and return, so no row's count of the reads after it holds that
+ *  one. The read is told by its text term, which a filter that names one form holds as well as one
+ *  that names both. */
 export function announcementAnswer(announcement: Announcement | undefined): string[] {
   return [
-    `if [[ "$*" == *'${announcedTerm}'* ]]; then`,
+    `if [[ "$*" == *'textPayload:"${announcedMsgEscaped}"'* ]]; then`,
     ...(announcement === "refused"
-      ? logReadRefused.map((line) => `  ${line}`)
-      : [...(announcement ?? []).map((entry) => `  printf '%s\\n' '${entry}'`), "  return 0"]),
+      ? logReadRefused
+      : [
+          ...printEntries(
+            `printf '%s' '${logEntries(announcement ?? []).replaceAll("'", "'\\''")}'`
+          ),
+          "return 0",
+        ]
+    ).map((line) => `  ${line}`),
     "fi",
   ];
 }

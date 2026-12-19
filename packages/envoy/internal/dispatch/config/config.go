@@ -7,29 +7,26 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
 
-// DispatchConfig is what the server reads of the `dispatch` sub-object in envoy.json: its URL.
-// parseDispatch checks every key the section allows (enabled, serverUrl, token); `enabled` and
-// `token` are a session's, which the clients resolve (packages/envoy-client), and the server reads
-// neither.
+// DispatchConfig is what the server reads of the `dispatch` section of envoy.json: its URL.
 type DispatchConfig struct {
 	ServerURL string
 }
 
-// EnvoySection is what the server reads of the `envoy` sub-object in envoy.json: its NATS URLs,
+// EnvoySection is what the server reads of the `envoy` section of envoy.json: its NATS URLs,
 // whatever `enabled` says, since `enabled` switches a session's Envoy and not the server's.
-// parseEnvoy checks every key the section allows (enabled, url, natsUrls, token, natsSeed), and
-// keeps natsUrls alone.
 type EnvoySection struct {
 	NatsURLs []string
 }
@@ -62,27 +59,6 @@ type LoadOptions struct {
 	// DeviceOf answers the device a directory is on, false when it cannot be read; nil reads
 	// stat's. Load compares devices so that no notice gives a mv across filesystems (moveFix).
 	DeviceOf func(directory string) (uint64, bool)
-}
-
-var dispatchKnownKeys = map[string]struct{}{
-	"enabled":   {},
-	"serverUrl": {},
-	"token":     {},
-}
-
-var envoyKnownKeys = map[string]struct{}{
-	"enabled":  {},
-	"url":      {},
-	"natsUrls": {},
-	"token":    {},
-	"natsSeed": {},
-	// natsAuth names the credential a session's NATS connection presents; the session's own
-	// client reads it (packages/envoy-client, envoySettings), and Dispatch only holds it a string.
-	"natsAuth": {},
-	// inbound names how a session takes its inbound messages (`nats` or `listener`, the listener's
-	// relay socket); the session's own client reads it (packages/envoy-client, envoySettings), and
-	// Dispatch only holds it a string.
-	"inbound": {},
 }
 
 // InvalidConfigError reports an envoy.json file that failed validation — an
@@ -305,21 +281,274 @@ func readConfigFile(path string, kind fileKind, userPath string) (*EnvoyConfig, 
 	return cfg, nil
 }
 
-// isNull reports a JSON null, which every key of envoy.json refuses, as the TS schema does.
-func isNull(raw json.RawMessage) bool {
-	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+// envoyFile is one envoy.json as decodeFile reads it: each member Dispatch knows, in its Go type.
+// Every other top-level member is another program's, and is skipped unread.
+type envoyFile struct {
+	Schema member[string]
+	// NatsURLs is whether the file holds a top-level natsUrls. The NATS URLs are envoy.natsUrls, so
+	// it is refused whatever it holds, and its value is skipped unread.
+	NatsURLs bool
+	Dispatch member[dispatchSection]
+	Envoy    member[envoySection]
 }
 
-// jsonError describes why data is not a JSON object without quoting it: a syntax error by its line
-// and column, since the decoder's message quotes the character it stopped at, which can be the
-// start of an unquoted token or seed.
-func jsonError(data []byte, err error) string {
-	var syntax *json.SyntaxError
-	if !errors.As(err, &syntax) {
-		return ": Expected object"
+// dispatchSection is the `dispatch` section. The server reads serverUrl alone: enabled and token
+// are a session's, which the clients resolve (packages/envoy-client).
+type dispatchSection struct {
+	Enabled   member[bool]
+	ServerURL member[string]
+	Token     member[string]
+	// Unknown names each member the section does not have, once, in the file's order.
+	Unknown []string
+}
+
+// envoySection is the `envoy` section. The server reads natsUrls alone: the other members are a
+// session's, which its own client reads (packages/envoy-client, envoySettings).
+type envoySection struct {
+	Enabled  member[bool]
+	URL      member[string]
+	NatsURLs member[[]string]
+	Token    member[string]
+	NatsSeed member[string]
+	// NatsAuth names the credential a session's NATS connection presents.
+	NatsAuth member[string]
+	// Inbound names how a session takes its inbound messages: `nats`, or `listener`, the
+	// listener's relay socket.
+	Inbound member[string]
+	// Unknown names each member the section does not have, once, in the file's order.
+	Unknown []string
+}
+
+// member is one member of envoy.json that Dispatch knows: Set when the file holds it, and its
+// Value. Mistyped is a value of another JSON type than Value's, null included, which every member
+// refuses, as the clients' schema does; such a value is not read, except that a string array keeps
+// each element of another type as "".
+type member[T any] struct {
+	Set      bool
+	Mistyped bool
+	Value    T
+}
+
+// decodeFile decodes data, one envoy.json, in one pass: it reads each member Dispatch knows once,
+// into its field's type, and skips every other value unread. It reads the file as the clients'
+// readFile and JSON.parse do: a name matches only in its own letters, an object that gives a name
+// two times holds its last value, and a byte of a string that is not UTF-8 reads as U+FFFD. Its
+// error is the file's JSON syntax: a *jsontext.SyntacticError, or io.EOF for a file with no value.
+func decodeFile(data []byte) (member[envoyFile], error) {
+	dec := jsontext.NewDecoder(bytes.NewReader(data), jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))
+	file, err := decodeValue(dec, "{", readFile)
+	if err != nil {
+		return member[envoyFile]{}, placeError(dec, data, err)
 	}
-	// Offset counts the byte the decoder stopped at; the position named is that byte's.
-	before := data[:max(0, min(int(syntax.Offset)-1, len(data)))]
+	if dec.PeekKind() != 0 {
+		// The decoder reads a stream of values; a file holds one.
+		return member[envoyFile]{}, &jsontext.SyntacticError{ByteOffset: skipSpace(data, dec.InputOffset()), Err: errors.New("text after the JSON value")}
+	}
+	if _, err := dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return member[envoyFile]{}, err
+	}
+	return file, nil
+}
+
+// placeError places err, the decoder's refusal, where the TS validator places it
+// (envoy-client/src/json-position.ts) in the two cases where the decoder does not: an object's name
+// that is not a string, which the decoder reads whole before it refuses it, and the closer after a
+// trailing comma, where the decoder refuses the comma. Each is placed at its own first byte.
+func placeError(dec *jsontext.Decoder, data []byte, err error) error {
+	var syntax *jsontext.SyntacticError
+	if !errors.As(err, &syntax) {
+		return err
+	}
+	kind, length := dec.StackIndex(dec.StackDepth())
+	betweenMembers := kind == '{' && length%2 == 0
+	at := skipSpace(data, dec.InputOffset())
+	afterComma := length > 0 && (kind == '[' || betweenMembers) && at < int64(len(data)) && data[at] == ','
+	if afterComma {
+		at = skipSpace(data, at+1)
+	}
+	if at >= int64(len(data)) {
+		return err
+	}
+	switch next := data[at]; {
+	case betweenMembers && next != '"' && (afterComma || next != '}'),
+		kind == '[' && afterComma && (next == ']' || next == '}'):
+		return &jsontext.SyntacticError{ByteOffset: at, JSONPointer: syntax.JSONPointer, Err: errors.New("invalid character at the start of an object name or after a comma")}
+	}
+	return err
+}
+
+// skipSpace is the offset of the first byte of data from at on that is not JSON whitespace.
+func skipSpace(data []byte, at int64) int64 {
+	for at < int64(len(data)) && strings.IndexByte(" \t\r\n", data[at]) >= 0 {
+		at++
+	}
+	return at
+}
+
+// decodeValue reads the value at dec into a member: with read when the value's kind is one of
+// kinds, and any other value, null included, is skipped and Mistyped.
+func decodeValue[T any](dec *jsontext.Decoder, kinds string, read func(*jsontext.Decoder) (T, error)) (member[T], error) {
+	if strings.IndexByte(kinds, byte(dec.PeekKind())) < 0 {
+		return member[T]{Set: true, Mistyped: true}, dec.SkipValue()
+	}
+	value, err := read(dec)
+	return member[T]{Set: true, Value: value}, err
+}
+
+// decodeObject reads the object at dec, giving each member's name to decodeMember, which reads or
+// skips its value.
+func decodeObject(dec *jsontext.Decoder, decodeMember func(name string) error) error {
+	if _, err := dec.ReadToken(); err != nil {
+		return err
+	}
+	for dec.PeekKind() != '}' {
+		name, err := dec.ReadToken()
+		if err != nil {
+			return err
+		}
+		if err := decodeMember(name.String()); err != nil {
+			return err
+		}
+	}
+	_, err := dec.ReadToken()
+	return err
+}
+
+func readFile(dec *jsontext.Decoder) (file envoyFile, err error) {
+	err = decodeObject(dec, func(name string) (err error) {
+		switch name {
+		case "$schema":
+			file.Schema, err = decodeValue(dec, `"`, readString)
+		case "natsUrls":
+			file.NatsURLs = true
+			err = dec.SkipValue()
+		case "dispatch":
+			file.Dispatch, err = decodeValue(dec, "{", readDispatch)
+		case "envoy":
+			file.Envoy, err = decodeValue(dec, "{", readEnvoy)
+		default:
+			err = dec.SkipValue()
+		}
+		return err
+	})
+	return file, err
+}
+
+func readDispatch(dec *jsontext.Decoder) (section dispatchSection, err error) {
+	err = decodeObject(dec, func(name string) (err error) {
+		switch name {
+		case "enabled":
+			section.Enabled, err = decodeValue(dec, "tf", readBool)
+		case "serverUrl":
+			section.ServerURL, err = decodeValue(dec, `"`, readString)
+		case "token":
+			section.Token, err = decodeValue(dec, `"`, readString)
+		default:
+			section.Unknown = addName(section.Unknown, name)
+			err = dec.SkipValue()
+		}
+		return err
+	})
+	return section, err
+}
+
+func readEnvoy(dec *jsontext.Decoder) (section envoySection, err error) {
+	err = decodeObject(dec, func(name string) (err error) {
+		switch name {
+		case "enabled":
+			section.Enabled, err = decodeValue(dec, "tf", readBool)
+		case "url":
+			section.URL, err = decodeValue(dec, `"`, readString)
+		case "natsUrls":
+			section.NatsURLs, err = decodeStrings(dec)
+		case "token":
+			section.Token, err = decodeValue(dec, `"`, readString)
+		case "natsSeed":
+			section.NatsSeed, err = decodeValue(dec, `"`, readString)
+		case "natsAuth":
+			section.NatsAuth, err = decodeValue(dec, `"`, readString)
+		case "inbound":
+			section.Inbound, err = decodeValue(dec, `"`, readString)
+		default:
+			section.Unknown = addName(section.Unknown, name)
+			err = dec.SkipValue()
+		}
+		return err
+	})
+	return section, err
+}
+
+// decodeStrings reads a string array into a member. An element that is null reads as "", which is
+// refused as empty, and so does an element of another type, which makes the member Mistyped too.
+func decodeStrings(dec *jsontext.Decoder) (member[[]string], error) {
+	list := member[[]string]{Set: true}
+	if dec.PeekKind() != '[' {
+		list.Mistyped = true
+		return list, dec.SkipValue()
+	}
+	if _, err := dec.ReadToken(); err != nil {
+		return list, err
+	}
+	list.Value = []string{}
+	for dec.PeekKind() != ']' {
+		var element string
+		var err error
+		switch dec.PeekKind() {
+		case '"':
+			element, err = readString(dec)
+		case 'n':
+			_, err = dec.ReadToken()
+		default:
+			list.Mistyped = true
+			err = dec.SkipValue()
+		}
+		if err != nil {
+			return list, err
+		}
+		list.Value = append(list.Value, element)
+	}
+	_, err := dec.ReadToken()
+	return list, err
+}
+
+func readString(dec *jsontext.Decoder) (string, error) {
+	token, err := dec.ReadToken()
+	if err != nil {
+		return "", err
+	}
+	return token.String(), nil
+}
+
+func readBool(dec *jsontext.Decoder) (bool, error) {
+	token, err := dec.ReadToken()
+	if err != nil {
+		return false, err
+	}
+	return token.Bool(), nil
+}
+
+// addName adds name to names unless names holds it.
+func addName(names []string, name string) []string {
+	if slices.Contains(names, name) {
+		return names
+	}
+	return append(names, name)
+}
+
+// jsonError places err, the syntax error decodeFile met in data, by line and column: at the first
+// byte of the text the decoder refused, or at the last byte of a file that ends too soon. It quotes
+// none of data: the decoder's own message quotes the text it stopped at, which can be the start of
+// an unquoted token or seed.
+func jsonError(data []byte, err error) string {
+	at := int64(len(data))
+	var syntax *jsontext.SyntacticError
+	if errors.As(err, &syntax) {
+		at = syntax.ByteOffset
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		at--
+	}
+	before := data[:max(0, min(int(at), len(data)))]
 	line := bytes.Count(before, []byte("\n")) + 1
 	column := len(before) - bytes.LastIndexByte(before, '\n')
 	return fmt.Sprintf(": invalid JSON at line %d, column %d", line, column)
@@ -329,38 +558,35 @@ func jsonError(data []byte, err error) string {
 // top, type checks with null refused, unknown-key rejection under dispatch and envoy, http(s) URLs,
 // non-empty NATS URLs, the refusal of the top-level natsUrls, which is envoy.natsUrls, and, for a
 // checkout's file, the refusal of any envoy section, naming userPath, the user file it belongs in.
+// It names every fault of the file.
 func parseAndValidate(data []byte, kind fileKind, userPath string) (*EnvoyConfig, []string) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	decoded, err := decodeFile(data)
+	if err != nil {
 		return nil, []string{jsonError(data, err)}
 	}
-	if raw == nil {
+	if decoded.Mistyped {
 		return nil, []string{": Expected object"}
 	}
+	file := decoded.Value
 	cfg := &EnvoyConfig{}
-	var issues []string
-
-	if v, ok := raw["$schema"]; ok {
-		var s string
-		issues = append(issues, checkType("$schema", "string", v, &s)...)
-	}
-	if _, ok := raw["natsUrls"]; ok {
+	issues := mistyped("$schema", "string", file.Schema)
+	if file.NatsURLs {
 		if kind == checkoutKind {
 			issues = append(issues, "natsUrls: not read, and a checkout's envoy.json holds only a dispatch section")
 		} else {
 			issues = append(issues, "natsUrls: no longer read; write it as envoy.natsUrls")
 		}
 	}
-	if v, ok := raw["dispatch"]; ok {
-		d, dIssues := parseDispatch(v)
+	if file.Dispatch.Set {
+		d, dIssues := validateDispatch(file.Dispatch)
 		issues = append(issues, dIssues...)
 		cfg.Dispatch = d
 	}
-	if v, ok := raw["envoy"]; ok {
+	if file.Envoy.Set {
 		if kind == checkoutKind {
 			issues = append(issues, "envoy: not read from a checkout's envoy.json; put it in "+userPath)
 		} else {
-			e, eIssues := parseEnvoy(v)
+			e, eIssues := validateEnvoy(file.Envoy)
 			issues = append(issues, eIssues...)
 			cfg.Envoy = e
 		}
@@ -371,104 +597,74 @@ func parseAndValidate(data []byte, kind fileKind, userPath string) (*EnvoyConfig
 	return cfg, nil
 }
 
-// unknownKeys names each key of m that known does not list, under section.
-func unknownKeys(section string, m map[string]json.RawMessage, known map[string]struct{}) []string {
-	var issues []string
-	for k := range m {
-		if _, ok := known[k]; !ok {
-			issues = append(issues, fmt.Sprintf("%s.%s: Unrecognized key", section, k))
-		}
-	}
-	return issues
-}
-
-// section reads one section's object, refusing anything else (null included).
-func section(name string, raw json.RawMessage) (map[string]json.RawMessage, []string) {
-	var m map[string]json.RawMessage
-	if isNull(raw) || json.Unmarshal(raw, &m) != nil {
-		return nil, []string{name + ": Expected object"}
-	}
-	return m, nil
-}
-
-// checkType refuses a value that is null or does not decode into into.
-func checkType(field, want string, raw json.RawMessage, into any) []string {
-	if isNull(raw) || json.Unmarshal(raw, into) != nil {
+// mistyped refuses m, field's member, when its value is null or of another type than want.
+func mistyped[T any](field, want string, m member[T]) []string {
+	if m.Mistyped {
 		return []string{field + ": Expected " + want}
 	}
 	return nil
 }
 
-// parseURL reads a section's URL value, as the TS validator reads it: an absolute http or https
-// URL with a host.
-func parseURL(field string, raw json.RawMessage) (string, []string) {
-	var s string
-	if issues := checkType(field, "string", raw, &s); issues != nil {
+// unrecognized refuses each name of a section the section does not have.
+func unrecognized(section string, names []string) []string {
+	issues := make([]string, 0, len(names))
+	for _, name := range names {
+		issues = append(issues, section+"."+name+": Unrecognized key")
+	}
+	return issues
+}
+
+// validateURL reads a section's URL member, as the TS validator reads it: an absolute http or
+// https URL with a host.
+func validateURL(field string, m member[string]) (string, []string) {
+	if !m.Set {
+		return "", nil
+	}
+	if issues := mistyped(field, "string", m); issues != nil {
 		return "", issues
 	}
-	u, err := url.Parse(s)
+	u, err := url.Parse(m.Value)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return "", []string{field + ": must be an http or https URL"}
 	}
-	return s, nil
+	return m.Value, nil
 }
 
-func parseDispatch(raw json.RawMessage) (*DispatchConfig, []string) {
-	m, issues := section("dispatch", raw)
-	if issues != nil {
-		return nil, issues
+func validateDispatch(m member[dispatchSection]) (*DispatchConfig, []string) {
+	if m.Mistyped {
+		return nil, []string{"dispatch: Expected object"}
 	}
-	out := &DispatchConfig{}
-	issues = unknownKeys("dispatch", m, dispatchKnownKeys)
-	if v, ok := m["enabled"]; ok {
-		var enabled bool
-		issues = append(issues, checkType("dispatch.enabled", "boolean", v, &enabled)...)
-	}
-	if v, ok := m["serverUrl"]; ok {
-		serverURL, urlIssues := parseURL("dispatch.serverUrl", v)
-		issues = append(issues, urlIssues...)
-		out.ServerURL = serverURL
-	}
-	if v, ok := m["token"]; ok {
-		var token string
-		issues = append(issues, checkType("dispatch.token", "string", v, &token)...)
-	}
-	return out, issues
+	section := m.Value
+	issues := unrecognized("dispatch", section.Unknown)
+	issues = append(issues, mistyped("dispatch.enabled", "boolean", section.Enabled)...)
+	serverURL, urlIssues := validateURL("dispatch.serverUrl", section.ServerURL)
+	issues = append(issues, urlIssues...)
+	issues = append(issues, mistyped("dispatch.token", "string", section.Token)...)
+	return &DispatchConfig{ServerURL: serverURL}, issues
 }
 
-func parseEnvoy(raw json.RawMessage) (EnvoySection, []string) {
-	m, issues := section("envoy", raw)
-	if issues != nil {
-		return EnvoySection{}, issues
+func validateEnvoy(m member[envoySection]) (EnvoySection, []string) {
+	if m.Mistyped {
+		return EnvoySection{}, []string{"envoy: Expected object"}
 	}
-	var out EnvoySection
-	issues = unknownKeys("envoy", m, envoyKnownKeys)
-	if v, ok := m["enabled"]; ok {
-		var enabled bool
-		issues = append(issues, checkType("envoy.enabled", "boolean", v, &enabled)...)
-	}
-	if v, ok := m["url"]; ok {
-		_, urlIssues := parseURL("envoy.url", v)
-		issues = append(issues, urlIssues...)
-	}
-	if v, ok := m["natsUrls"]; ok {
-		var natsURLs []string
-		issues = append(issues, checkType("envoy.natsUrls", "string array", v, &natsURLs)...)
-		for i, natsURL := range natsURLs {
-			natsURLs[i] = strings.TrimSpace(natsURL)
-			if natsURLs[i] == "" {
-				issues = append(issues, fmt.Sprintf("envoy.natsUrls.%d: must not be empty", i))
-			}
-		}
-		out.NatsURLs = natsURLs
-	}
-	for _, key := range []string{"token", "natsSeed", "natsAuth", "inbound"} {
-		if v, ok := m[key]; ok {
-			var s string
-			issues = append(issues, checkType("envoy."+key, "string", v, &s)...)
+	section := m.Value
+	issues := unrecognized("envoy", section.Unknown)
+	issues = append(issues, mistyped("envoy.enabled", "boolean", section.Enabled)...)
+	_, urlIssues := validateURL("envoy.url", section.URL)
+	issues = append(issues, urlIssues...)
+	issues = append(issues, mistyped("envoy.natsUrls", "string array", section.NatsURLs)...)
+	natsURLs := section.NatsURLs.Value
+	for i, natsURL := range natsURLs {
+		natsURLs[i] = strings.TrimSpace(natsURL)
+		if natsURLs[i] == "" {
+			issues = append(issues, fmt.Sprintf("envoy.natsUrls.%d: must not be empty", i))
 		}
 	}
-	return out, issues
+	issues = append(issues, mistyped("envoy.token", "string", section.Token)...)
+	issues = append(issues, mistyped("envoy.natsSeed", "string", section.NatsSeed)...)
+	issues = append(issues, mistyped("envoy.natsAuth", "string", section.NatsAuth)...)
+	issues = append(issues, mistyped("envoy.inbound", "string", section.Inbound)...)
+	return EnvoySection{NatsURLs: natsURLs}, issues
 }
 
 // mergeConfig overlays a checkout's file on the user file: its dispatch.serverUrl, when it names

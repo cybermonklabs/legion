@@ -334,13 +334,13 @@ func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 			}})
 			if mode == mergebot.ModePrint {
 				process.waitHealthy(t)
-				if !process.logged(`msg="dispatch: merge window off`) {
+				if !process.logged(logLineStarting("dispatch: merge window off")) {
 					t.Fatalf("the print-mode process did not log the merge window off:\n%s", process.Output.String())
 				}
 				return
 			}
 			process.WaitExit(t, "its boot in drain mode with no App key")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: start the merge bot"`, brokerBotRepo+" in drain mode", "private key") {
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(logLine("dispatch: start the merge bot").at("ERROR").holding("error", brokerBotRepo+" in drain mode").holding("error", "private key")) {
 				t.Fatalf("the drain-mode process with no App key exited %d; want 1, naming the repository, its mode and the key:\n%s", code, process.Output.String())
 			}
 		})

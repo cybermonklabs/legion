@@ -10,8 +10,8 @@ import (
 	"testing"
 )
 
-// readShapeField is the read_shape field of an access-log line as the log's text handler writes
-// it: quoted where its value holds `=`, a space or a quote, bare otherwise.
+// readShapeField is the read_shape field of an access-log line as the test's text handler
+// (captureLog) writes it: quoted where its value holds `=`, a space or a quote, bare otherwise.
 var readShapeField = regexp.MustCompile(` read_shape=("(?:[^"\\]|\\.)*"|[^ ]*)`)
 
 // readShapeOf is the read_shape an access-log line names, and whether it names one.

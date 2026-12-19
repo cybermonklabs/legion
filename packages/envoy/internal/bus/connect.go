@@ -587,7 +587,7 @@ const (
 )
 
 // connectWithContext dials urls with envoy's options, then settings when it is not nil: the NATS
-// credential the environment names (credential), and what the client's options add (connectOpts.connectionSettings,
+// credential the connection presents (connectOpts.resolveCredential), and what the client's options add (connectOpts.connectionSettings,
 // connectInBackground). Every connection dials through a severableDialer of its own, so Sever can
 // end it. When dialer is not nil it dials through the SOCKS5 proxy it names (socks5Proxy): every
 // connection then, the first and each one nats.go dials to reconnect, goes through the proxy,

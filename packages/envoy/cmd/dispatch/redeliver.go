@@ -86,20 +86,22 @@ func redeliveryHook(env settingValues) (string, error) {
 // bound, as far as the 72 hours GitHub keeps, a dry run included; a run that is not a dry run keeps
 // where it stops in turn. It leaves the running sweep's cursor and listing progress alone. It
 // opens the database DATABASE_URL names, as the server does, for the GitHub rate limits every
-// process shares, and migrates nothing. It connects to envoy.natsUrls with the credential
-// bus.Connect reads from its environment: the service token NATS_SERVICE_TOKEN_FILE names, or one
-// minted for NATS_SERVICE_GOOGLE_AUDIENCE, else the nkey user NATS_NKEY_SEED_FILE (or
-// NATS_NKEY_SEED) names. It never runs envoy.natsSeed, so a run against a NATS that requires a
-// credential needs one of them.
+// process shares, and migrates nothing. It connects to envoy.natsUrls with the credential it reads
+// once through the settings table and hands the bus (resolveNATSCredential): the service token
+// NATS_SERVICE_TOKEN_FILE names, or one minted for NATS_SERVICE_GOOGLE_AUDIENCE, else the nkey user
+// NATS_NKEY_SEED_FILE (or NATS_NKEY_SEED) names. It never runs envoy.natsSeed, so a run against a
+// NATS that requires a credential needs one of them. Its usage, refusals, failures and report are
+// for the person who runs it and go to out; its sweep's log lines go to the default logger, which
+// main points at stderr, so a reader of out finds no log line there.
 //
 // Its sweep, --dry-run included, opens the redelivery bucket as the server's sweeper does
 // (webhookSweeper, redeliver.OpenState), at the copies ENVOY_NATS_REPLICAS names. It reads that
-// value through bus.ParseNATSReplicas, which takes a whole number from 1 to 5 and reads unset or
-// blank as 1: any other value ends the command with exit 1, naming the setting and the value,
-// before it connects to NATS. Run it with the server's value: a bucket it raises above that value
-// stays there, since no open lowers copies, and one it creates below it stays below until the
-// server opens it (webhookSweeper). Neither the command nor the server runs a keeper for the
-// bucket: both connect through bus.Connect, which starts none.
+// value by the table's integer rule (natsReplicas), which takes a whole number from 1 to 5 and
+// reads unset or blank as 1: any other value ends the command with exit 1, naming the setting and
+// the value, before it connects to NATS. Run it with the server's value: a bucket it raises above
+// that value stays there, since no open lowers copies, and one it creates below it stays below
+// until the server opens it (webhookSweeper). Neither the command nor the server runs a keeper for
+// the bucket: both connect through bus.Connect, which starts none.
 //
 // A raise of the bucket that the NATS grant refuses, a grant without
 // $JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery, ends at once, and the error the command
@@ -128,6 +130,10 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 	}
 	if *since <= 0 {
 		fmt.Fprintln(out, "redeliver-webhooks: --since is required, for example --since 72h")
+		return 2
+	}
+	if err := refuseBlankFileSettings(env); err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 2
 	}
 	hook, err := redeliveryHook(env)
@@ -159,12 +165,17 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load envoy config: %v\n", err)
 		return 1
 	}
-	replicas, err := bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	replicas, err := natsReplicas(env)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup))
+	natsCredential, err := resolveNATSCredential(env)
+	if err != nil {
+		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
+		return 1
+	}
+	natsClient, err := bus.Connect(envoyConfig.Envoy.NatsURLs, bus.WithEnvironment(env.lookup), bus.WithCredential(natsCredential))
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: connect NATS: %v\n", err)
 		return 1
@@ -180,7 +191,11 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintf(out, "redeliver-webhooks: load app credentials: %v\n", err)
 		return 1
 	}
-	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, app.ID, nil)
+	var appID int64
+	if app != nil {
+		appID = app.ID
+	}
+	sweeper, err := webhookSweeper(natsClient, database, app, gitHubAPIBase, replicas, hook, appID, nil)
 	if err != nil {
 		fmt.Fprintf(out, "redeliver-webhooks: %v\n", err)
 		return 1
@@ -189,7 +204,6 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, ou
 		fmt.Fprintln(out, "redeliver-webhooks: no GitHub App private key (DISPATCH_APP_PEM_B64) to sign with")
 		return 1
 	}
-	sweeper.Logger = slog.New(slog.NewTextHandler(out, nil))
 	report, err := sweeper.Sweep(ctx, redeliver.Options{Since: time.Now().Add(-*since), DryRun: *dryRun})
 	writeRedeliveryReport(out, report)
 	if err != nil {

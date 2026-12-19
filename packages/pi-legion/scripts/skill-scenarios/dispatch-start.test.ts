@@ -2,18 +2,33 @@ import { expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { RIG_STEP, rowLimit } from "./test-limit";
 
 const root = path.resolve(import.meta.dir, "../../../..");
 const rig = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
 const library = path.join(root, "scripts/e2e/lib/rig.sh");
-const work = temporaryDirectory("dispatch-start");
+const works = temporaryDirectories("dispatch-start");
 
-test(
-  "start_dispatch builds the label's server before the readiness wait starts",
-  () => {
+// The lines around the listening line a local start of one tree wrote, built twice: this tree's
+// JSON line, and the slog text line of an earlier build, which a label's older checkout runs
+// (packages/dispatch/e2e/__tests__/fixtures/dispatch-listening, the one capture every reader of the
+// listening line reads).
+const forms = [
+  { form: "text", port: "17431" },
+  { form: "json", port: "17432" },
+];
+
+test.each(forms)(
+  "start_dispatch builds the label's server before the readiness wait starts and reads the port of its $form listening line",
+  ({ form, port }) => {
+    const work = works();
+    const listening = path.join(
+      root,
+      "packages/dispatch/e2e/__tests__/fixtures/dispatch-listening",
+      `${form}.stderr`
+    );
     const checkout = path.join(work, "label");
     const e2e = path.join(checkout, "packages/dispatch/e2e");
     const bin = path.join(work, "bin");
@@ -36,13 +51,7 @@ test(
       { mode: 0o755 }
     );
     const server = path.join(work, "server");
-    writeFileSync(
-      server,
-      "#!/bin/bash\necho 'msg=\"dispatch: listening\" addr=127.0.0.1:8123'\nexec sleep 60\n",
-      {
-        mode: 0o755,
-      }
-    );
+    writeFileSync(server, `#!/bin/bash\ncat '${listening}' >&2\nexec sleep 60\n`, { mode: 0o755 });
     writeFileSync(path.join(bin, "curl"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
     const result = spawnWithin(
       { ...RIG_STEP, part: "start_dispatch with a compiler outside the readiness wait" },
@@ -73,7 +82,7 @@ test(
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH ?? ""}`,
-          DISPATCH_E2E_PORT: "8123",
+          DISPATCH_E2E_PORT: port,
           DISPATCH_E2E_SERVER_BIN: "",
           READINESS_MARKER: path.join(work, "readiness-started"),
           FIXTURE_SERVER: server,
@@ -87,11 +96,11 @@ test(
       stderr: result.stderr.toString(),
     }).toEqual({
       code: 0,
-      stdout: "port=8123\n",
+      stdout: `port=${port}\n`,
       stderr: "",
     });
     expect(readFileSync(path.join(evidence, "logs/dispatch.log"), "utf8")).toContain(
-      'msg="dispatch: listening" addr=127.0.0.1:8123'
+      readFileSync(listening, "utf8").trim()
     );
     expect(existsSync(path.join(run, "logs"))).toBe(false);
   },

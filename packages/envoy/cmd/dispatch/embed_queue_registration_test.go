@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,18 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The lines of a process's own log the row below reads, as the binary writes them.
-const (
+// The lines of a process's own log the row below reads.
+var (
 	// registeredLine is joinRegistry's, once the process's row is written.
-	registeredLine = `msg="dispatch: registered this server process"`
+	registeredLine = logLine("dispatch: registered this server process")
 	// embeddingQueueLaunchLine is startEmbeddingQueue's synchronous log on the boot goroutine.
-	embeddingQueueLaunchLine = `msg="dispatch: starting embedding queue"`
+	embeddingQueueLaunchLine = logLine("dispatch: starting embedding queue")
 	// coveragePassLine is the embedding queue's boot coverage pass (embedqueue.Cover), which
 	// names the identity the process looked up as active (activeIdentity) and how many other
 	// identities' vectors it dropped (foreignVectorsDropped). Both INFO lines of the pass hold it:
 	// the one with the search coverage counts and the one logged while the counts loop has not
 	// filled them yet, since the pass can run before that loop's first fill.
-	coveragePassLine = `level=INFO msg="dispatch embedqueue: coverage pass`
+	coveragePassLine = logLineStarting("dispatch embedqueue: coverage pass").at("INFO")
 )
 
 // seededEmbeddedAt is when every seeded vector says it was embedded: long before the row runs,
@@ -119,19 +118,21 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 		process.awaitLog(t, coveragePassLine)
 		process.awaitLog(t, embeddingQueueLaunchLine)
 		pass, registered := process.logLines(coveragePassLine)[0], process.logLines(registeredLine)[0]
-		output := process.Output.String()
-		if strings.Index(output, embeddingQueueLaunchLine) < strings.Index(output, registeredLine) {
+		if process.logIndex(embeddingQueueLaunchLine) < process.logIndex(registeredLine) {
 			t.Errorf("%s launched its embedding queue before it registered, while no live row carried its identity:\n%s",
-				name, output)
+				name, process.Output.String())
 		}
-		if strings.Index(output, coveragePassLine) < strings.Index(output, registeredLine) {
+		if process.logIndex(coveragePassLine) < process.logIndex(registeredLine) {
 			t.Errorf("%s ran its coverage pass before it registered, while no live row carried its identity:\n%s\n%s",
-				name, pass, registered)
+				name, pass.Raw, registered.Raw)
 		}
-		passes[name] = logAttributes(pass)
+		fields := map[string]string{}
+		for _, key := range []string{"identity", "activeIdentity", "foreignVectorsDropped", "identityStepsSkipped"} {
+			fields[key], _ = pass.Field(key)
+		}
+		passes[name] = fields
 		t.Logf("%s's coverage pass: identity=%s activeIdentity=%s foreignVectorsDropped=%s identityStepsSkipped=%s",
-			name, passes[name]["identity"], passes[name]["activeIdentity"], passes[name]["foreignVectorsDropped"],
-			passes[name]["identityStepsSkipped"])
+			name, fields["identity"], fields["activeIdentity"], fields["foreignVectorsDropped"], fields["identityStepsSkipped"])
 	}
 
 	for _, name := range names {
@@ -157,22 +158,6 @@ func TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVec
 		t.Errorf("A's coverage pass found %s active and B's %s, and embedder_active records %s; want one identity",
 			passes["A"]["activeIdentity"], passes["B"]["activeIdentity"], recorded)
 	}
-}
-
-// logAttributes is every key=value of one slog text line (logAttribute), a quoted value unquoted,
-// and the first of a key that repeats.
-func logAttributes(line string) map[string]string {
-	attributes := map[string]string{}
-	for _, match := range logAttribute.FindAllStringSubmatch(line, -1) {
-		value := match[2]
-		if unquoted, err := strconv.Unquote(value); err == nil {
-			value = unquoted
-		}
-		if _, ok := attributes[match[1]]; !ok {
-			attributes[match[1]] = value
-		}
-	}
-	return attributes
 }
 
 // seedWindowVectors writes count comment windows holding a vector identity made, embedded at

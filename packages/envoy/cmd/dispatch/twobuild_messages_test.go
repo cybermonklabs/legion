@@ -29,9 +29,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -44,16 +44,9 @@ import (
 // builds), and logs each pass. A build whose intake holds the hold, legion-envoy-v30.21.0 on,
 // stands by without touching the durable.
 func settingsPollsAfter(p *dispatchProcess, cursor int, durable string) int {
-	polls := 0
-	for line := range strings.Lines(p.Output.String()[cursor:]) {
-		line = strings.TrimRight(line, "\n")
-		message, _ := horizontest.Field(line, "msg")
-		lease, _ := horizontest.Field(line, "lease")
-		if message == "dispatch duty: leased pass ran" && lease == "delivery-consumer-"+durable {
-			polls++
-		}
-	}
-	return polls
+	return len(slices.DeleteFunc(p.linesOf(p.Output.String()[cursor:]), func(line logtest.Line) bool {
+		return !logLine("dispatch duty: leased pass ran", "lease", "delivery-consumer-"+durable).holds(line)
+	}))
 }
 
 // previousBuildPollsSettings reports whether the previous build is a build before holds: its
@@ -318,7 +311,7 @@ func publishMergedPullRequest(t *testing.T, js natsgo.JetStreamContext, number i
 
 // boundLines is how many times p has logged that it bound durable.
 func boundLines(p *dispatchProcess, durable string) int {
-	return len(p.logLines(`msg="dispatch delivery: NATS consumer bound"`, "name="+durable))
+	return len(p.logLines(logLine("dispatch delivery: NATS consumer bound", "name", durable)))
 }
 
 // waitForBound waits for p to have logged that it bound durable more than before times.
@@ -358,15 +351,16 @@ func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
 		if start > 0 && output[start-1] != '\n' {
 			continue
 		}
-		line := output[start : *cursor-1]
-		if name, _ := horizontest.Field(line, "name"); name != bus.DispatchDeliveryDurable {
-			continue
-		}
-		switch message, _ := horizontest.Field(line, "msg"); message {
-		case "dispatch delivery: NATS consumer held by another process; standing by",
-			"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
-			"dispatch delivery: NATS consumer bound":
-			return true
+		for _, logged := range p.linesOf(output[start:*cursor]) {
+			if name, _ := logged.Field("name"); name != bus.DispatchDeliveryDurable {
+				continue
+			}
+			switch logged.Message {
+			case "dispatch delivery: NATS consumer held by another process; standing by",
+				"dispatch delivery: NATS consumer bound to a process that holds no hold; standing by until it lets go",
+				"dispatch delivery: NATS consumer bound":
+				return true
+			}
 		}
 	}
 	return false
@@ -533,7 +527,7 @@ func (r *messagesRow) logOnFailure(t *testing.T) {
 			bus.DispatchDeliveryDurable, strings.Join(r.durableReads, "\n"))
 		for _, started := range r.processes {
 			t.Logf("the `dispatch delivery:` lines of %s:\n%s", started.name,
-				strings.Join(started.process.logLines("dispatch delivery:"), "\n"))
+				rawLines(started.process.logLines(logLineStarting("dispatch delivery:"))))
 		}
 	})
 }
@@ -675,7 +669,11 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 	over.exited = time.Now()
 	t.Logf("stopped the %s with %d of %d pull requests handled", over.stopping, handledOf(), len(numbers))
 	r.waitForBinds(t, standby, over.taking, standbyBound)
-	over.handedBack = handedBackNumbers(holder)
+	handedBack, err := handedBackNumbers(holder.serverLines())
+	if err != nil {
+		t.Fatalf("the %s's hand-back lines: %v", over.stopping, err)
+	}
+	over.handedBack = handedBack
 	t.Logf("the %s took the durables over; the %s had logged handing back %v",
 		over.taking, over.stopping, slices.Sorted(maps.Keys(over.handedBack)))
 	deadline = time.Now().Add(120 * time.Second)
@@ -687,57 +685,6 @@ func (r *messagesRow) publishAcrossStop(t *testing.T, numbers []int, holder, sta
 		time.Sleep(100 * time.Millisecond)
 	}
 	return over
-}
-
-// acknowledgeCall is what intakeDelivery.acknowledge (delivery/intake_delivery.go) names its call
-// to callNATS, callNATS(d.tuning, "acknowledge message", ...), which builds each line it logs when
-// that call fails from "dispatch delivery: " and that name (handBackMessages).
-const acknowledgeCall = "acknowledge message"
-
-// handBackMessages is the lines of the events intake that the row counts as a hand-back, each
-// logged with the message's subject:
-//
-//   - a handler its stop gave up: Intake.deliver's line (delivery/intake.go), before it calls
-//     intakeDelivery.handBack;
-//   - an envelope whose pull request's head row was not stored: Intake.deliver's line
-//     (delivery/intake.go), before it hands the envelope back with a delay;
-//   - an acknowledgement NATS refused, which intakeDelivery.acknowledge hands back when the refusal
-//     comes in time: callNATS's line for acknowledgeCall (delivery/intake_delivery.go), "dispatch
-//     delivery: "+what for any error but two, and that followed by ": the connection had closed"
-//     or ": the connection is reconnecting, so the message is left with the durable for its ack
-//     wait" for those two.
-//
-// The job intake's line for a message it hands back (delivery/jobs.go) names a job event's
-// subject, never a pull request's, so it is not one of them.
-var handBackMessages = []string{
-	"dispatch delivery: the intake stopped before the event's handling finished; handing it back",
-	"dispatch delivery: a pull request's head row was not stored; handing the envelope back",
-	"dispatch delivery: " + acknowledgeCall,
-	"dispatch delivery: " + acknowledgeCall + ": the connection had closed",
-	"dispatch delivery: " + acknowledgeCall + ": the connection is reconnecting, so the message is left with the durable for its ack wait",
-}
-
-// handedBackNumbers is every pull request p logged handing back rather than acknowledging, by
-// handBackMessages. Each line names the message's subject, whose last token is the pull request
-// number.
-func handedBackNumbers(p *dispatchProcess) map[int]bool {
-	numbers := map[int]bool{}
-	for _, message := range handBackMessages {
-		for _, line := range p.logLines(`msg="` + message + `"`) {
-			_, after, found := strings.Cut(line, "subject=notifications.github.acme.deploy.pr.")
-			if !found {
-				continue
-			}
-			digits := after
-			if end := strings.IndexAny(digits, " \t\""); end >= 0 {
-				digits = digits[:end]
-			}
-			if number, err := strconv.Atoi(digits); err == nil {
-				numbers[number] = true
-			}
-		}
-	}
-	return numbers
 }
 
 // pullRequestNumbers is count pull request numbers from first.

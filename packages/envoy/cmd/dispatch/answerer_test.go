@@ -11,7 +11,7 @@ import (
 
 // azureChatEnvironment is a boot environment (signInEnvironment's) whose answerer is a chat
 // deployment of an Azure AI Foundry resource, signed in with the shared federated credential,
-// with overrides applied; an override of "" leaves the variable empty, which is unset.
+// with overrides applied. To unset a file setting, drop the key (mapWithout) rather than setting "".
 func azureChatEnvironment(overrides map[string]string) map[string]string {
 	values := withOverrides(map[string]string{
 		"DISPATCH_ANSWERER":                     "azure",
@@ -116,14 +116,14 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 			[]string{"DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE is required when DISPATCH_ANSWERER is azure"}},
 		{"a zero quota", quota("0"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="0" ` + quotaShape}},
 		{"a negative quota", quota("-200000"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="-200000" ` + quotaShape}},
+		{"a quota with a leading plus", quota("+200000"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="+200000" ` + quotaShape}},
 		{"a fractional quota", quota("1.5"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="1.5" ` + quotaShape}},
 		{"a quota that is not a number", quota("200k"), []string{`DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE="200k" ` + quotaShape}},
-		{"azure without the sign-in", signInEnvironment(withOverrides(azureChatEnvironment(nil), map[string]string{
-			"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "",
-		})), []string{"DISPATCH_ANSWERER=azure needs the keyless Azure sign-in (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE): the chat form takes no API key"}},
-		{"a tenant alone", azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CLIENT_ID": "", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}),
+		{"azure without the sign-in", mapWithout(azureChatEnvironment(nil), "DISPATCH_AZURE_TENANT_ID", "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),
+			[]string{"DISPATCH_ANSWERER=azure needs the keyless Azure sign-in (DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE): the chat form takes no API key"}},
+		{"a tenant alone", mapWithout(azureChatEnvironment(nil), "DISPATCH_AZURE_CLIENT_ID", "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),
 			[]string{"the keyless Azure sign-in needs DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID and DISPATCH_AZURE_FEDERATED_TOKEN_FILE: DISPATCH_AZURE_TENANT_ID set, DISPATCH_AZURE_CLIENT_ID, DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing"}},
-		{"the sign-in without its token file", azureChatEnvironment(map[string]string{"DISPATCH_AZURE_FEDERATED_TOKEN_FILE": ""}),
+		{"the sign-in without its token file", mapWithout(azureChatEnvironment(nil), "DISPATCH_AZURE_FEDERATED_TOKEN_FILE"),
 			[]string{"DISPATCH_AZURE_TENANT_ID, DISPATCH_AZURE_CLIENT_ID set, DISPATCH_AZURE_FEDERATED_TOKEN_FILE missing"}},
 		{"endpoint without an endpoint", chatEndpoint(""),
 			[]string{"DISPATCH_CHAT_ENDPOINT is required when DISPATCH_ANSWERER is endpoint"}},
@@ -133,7 +133,7 @@ func TestResolveBootConfigRefusesEveryAnswererShapeItCannotUse(t *testing.T) {
 			[]string{"DISPATCH_CHAT_ENDPOINT" + withheld}},
 		{"an endpoint with a query", chatEndpoint("https://chat.example/v1?model=chat-model"),
 			[]string{"DISPATCH_CHAT_ENDPOINT" + queried}},
-		{"endpoint without a token file", endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_TOKEN_FILE": ""}),
+		{"endpoint without a token file", mapWithout(endpointChatEnvironment(nil), "DISPATCH_CHAT_TOKEN_FILE"),
 			[]string{"DISPATCH_CHAT_TOKEN_FILE is required when DISPATCH_ANSWERER is endpoint"}},
 		{"endpoint without a model", endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_MODEL": ""}),
 			[]string{"DISPATCH_CHAT_MODEL is required when DISPATCH_ANSWERER is endpoint"}},

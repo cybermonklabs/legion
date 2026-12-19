@@ -3020,7 +3020,7 @@ boot_setting() {
   setting_pid=""
   drop_child_db
   if [[ "$rc" == "alive" ]]; then
-    listening="$(grep -m 1 -o 'msg="dispatch: listening" addr=[^ ]*' "$log" || true)"
+    listening="$(jq -Rrn 'first(inputs | fromjson? | select(.message? == "dispatch: listening") | "it listened on \(.addr)")' "$log" || true)"
     row_fail "$row" "alive" "STILL_RUNNING" "envoy-dispatch with DISPATCH_LEGION_STATUS_SCOPE=${value} was still running at the ${setting_bound_s}s bound, and was stopped; ${listening:-it named no address}"
   elif [[ "$rc" != 1 ]] || ! grep -qF "$removed_setting_text" "$log"; then
     row_fail "$row" "exit=$rc" "BOOT_MESSAGE" "want exit 1 naming the setting as removed: $(tail -c 400 "$log")"

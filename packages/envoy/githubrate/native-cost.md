@@ -158,7 +158,8 @@ Every record has these fields:
 | `kind` | Event kind from the table below |
 | `at` | Event time, with the distinct meanings below |
 
-Production JSON logging also adds `time`, `level` and `msg`; these fields do not affect the calculation.
+The log handler that writes a record adds its own envelope: Dispatch's (`logging.NewCloudHandler`) adds `time`, `severity` and `message`, and the daemon's, like an older Dispatch build's, adds `time`, `level` and `msg`.
+The reader takes either envelope, and neither affects the calculation.
 A build with no source revision can emit receipts but cannot prove a manifest's deployed revision.
 Release binaries pass their stamped source commit; a clean unstamped checkout can use Go's VCS revision.
 A dirty unstamped build names no revision.

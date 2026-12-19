@@ -69,8 +69,8 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 		if got := github.requests(true); len(got) != 0 {
 			t.Errorf("GitHub saw window requests with no repository named: %q", got)
 		}
-		if lines := process.Output.Lines(`msg="dispatch: merge window on"`); len(lines) != 0 {
-			t.Errorf("Dispatch logged a merge window start with no repository named:\n%s", lines)
+		if lines := process.logLines(logLine("dispatch: merge window on")); len(lines) != 0 {
+			t.Errorf("Dispatch logged a merge window start with no repository named:\n%s", rawLines(lines))
 		}
 	})
 }
@@ -80,11 +80,11 @@ func TestWindowWithNoRepositoryPostsNothing(t *testing.T) {
 // a goroutine, with the stacks it read.
 func windowLoops(t *testing.T, process *dispatchProcess) (evaluator, reconcile bool, stacks string) {
 	t.Helper()
-	listening := pprofListening.FindStringSubmatch(process.Output.String())
-	if listening == nil {
+	address, listening := pprofListeningAddress(process.Output.String())
+	if !listening {
 		t.Fatalf("Dispatch logged no line naming the profiler's address:\n%s", process.Output.String())
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+listening[1]+"/debug/pprof/goroutine?debug=2", nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+address+"/debug/pprof/goroutine?debug=2", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

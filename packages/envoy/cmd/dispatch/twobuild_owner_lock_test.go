@@ -189,7 +189,7 @@ var ownerLockStatement = regexp.MustCompile(`pg_advisory_xact_lock|public\.owner
 
 // rowModeLine is what a process of this tree logs once its owner locks take the owner's row too,
 // beside an earlier build in the fleet (store's noteOwnerLockMode).
-const rowModeLine = "owner locks now take the owner's row too"
+var rowModeLine = logLineStarting("dispatch: owner locks now take the owner's row too")
 
 // startNamed starts a process of the previous build (previous) or of this tree, its connections
 // named application, and returns once it answers /healthz.
@@ -424,13 +424,13 @@ func TestTwoBuildsSerialiseOneOwnersWritersBothWays(t *testing.T) {
 	})
 
 	if pairing == earlierBuildPairing {
-		current.WaitForOutput(t, rowModeLine)
+		current.awaitLog(t, rowModeLine)
 		return
 	}
 	for _, process := range []*dispatchProcess{previous, current} {
-		if output := process.Output.String(); strings.Contains(output, rowModeLine) {
-			t.Errorf("the %s logged that its %s beside %s, which takes the owner lock as this build does and is no earlier build:\n%s",
-				builds.buildName(process), rowModeLine, pairing, output)
+		if process.logged(rowModeLine) {
+			t.Errorf("the %s logged %s beside %s, which takes the owner lock as this build does and is no earlier build:\n%s",
+				builds.buildName(process), rowModeLine, pairing, process.Output.String())
 		}
 	}
 }
@@ -557,7 +557,7 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 		}
 		gatePID, query := gateWaiter(t, builds.database, patchPID)
 		gateQuery = query
-		booted = gatePID == 0 && strings.Contains(previous.Output.String(), previous.listeningLine())
+		booted = gatePID == 0 && previous.listening()
 		return readWith(gateQuery, previous.Output), gatePID != 0 || booted
 	})
 	labelPrevious := crossBuildWrite{process: previous, method: http.MethodPatch, path: "/api/v1/issues/" + issue,
@@ -611,7 +611,7 @@ func TestThePreviousBuildsBootWaitsForAWriteInFlightAndItsWriteIsKept(t *testing
 		body: `{"labels_add":["current-build-again"]}`}.send(), "this build's second PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("this build's second PATCH answered %s", answer)
 	}
-	current.WaitForOutput(t, rowModeLine)
+	current.awaitLog(t, rowModeLine)
 }
 
 // ───── the previous build's registration beside a write of this build held past its bound ─────
@@ -770,7 +770,7 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		if took > registrationGateBound+3*time.Second {
 			t.Errorf("the %s exited %s after its registration began to wait for the gate, want within its bound of %s and the exit", builds.previousName(), took.Round(time.Millisecond), registrationGateBound)
 		}
-		if output := previous.Output.String(); !strings.Contains(output, `msg="dispatch: register this server process"`) || !strings.Contains(output, "SQLSTATE 55P03") {
+		if output := previous.Output.String(); !previous.logged(logLine("dispatch: register this server process")) || !strings.Contains(output, "SQLSTATE 55P03") {
 			t.Errorf("the %s exited without logging its registration refused for the lock timeout (55P03):\n%s", builds.previousName(), output)
 		}
 	case <-time.After(registrationGateBound + 3*time.Second):
@@ -822,5 +822,5 @@ func TestThePreviousBuildsRegistrationWaitsForTheGateNoLongerThanItsBound(t *tes
 		body: `{"labels_add":["current-build-again"]}`}.send(), "this build's second PATCH"); answer.status != http.StatusOK {
 		t.Fatalf("this build's second PATCH answered %s", answer)
 	}
-	current.WaitForOutput(t, rowModeLine)
+	current.awaitLog(t, rowModeLine)
 }

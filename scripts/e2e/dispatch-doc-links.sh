@@ -291,18 +291,15 @@ fi
 # message, but for the whole record behind the link written with a shortened id (the seed's token
 # {comment-short}), which the assertion does not name. A ledger with no such record, or one whose
 # requests carry no `seq`, is an unrecorded load, which fails a head run.
-# The access log is slog's text, one `msg="dispatch: request"` line per request: a quoted value is
-# read back as the string it quotes. The reads of several records of the first loads are the lines
-# whose user_agent is doc-links/<mode>/<context>/multi-<n> (tagMultiReads), less the line a member
-# whose single read answered a server fault writes of its own under the same user_agent, which
-# names its read of several in member_of.
+# The access log holds one line of message `dispatch: request` per request, in either form a
+# build writes, since --commit can name a base whose server writes slog's text
+# (lib/dispatch-request-lines.jq, put before this program). The reads of several records of the
+# first loads are the lines whose user_agent is doc-links/<mode>/<context>/multi-<n>
+# (tagMultiReads), less the line a member whose single read answered a server fault writes of its
+# own under the same user_agent, which names its read of several in member_of.
 # shellcheck disable=SC2016 # the program is jq's, and $name is jq's variable
 summary_program='
 def num: if type == "string" and test("^-?[0-9]+(\\.[0-9]+)?$") then tonumber else . end;
-def slog_fields:
-  [match("([A-Za-z_][A-Za-z0-9_.]*)=(\"(?:[^\"\\\\]|\\\\.)*\"|[^ ]*)"; "g") | .captures | map(.string)]
-  | map({key: .[0], value: (.[1] | if startswith("\"") then (try fromjson catch .) else . end)})
-  | from_entries;
 def family_of: split(" ")[0];
 def id_of: (split(" ")[1] // "") | split(":")[1:] | join(":");
 def post_read: family_of | . == "comment" or . == "ask" or . == "message";
@@ -310,7 +307,7 @@ def post_read: family_of | . == "comment" or . == "ask" or . == "message";
 | ($l.seed.tokens // {}) as $tokens
 | ($tokens | to_entries | map({key: .value, value: .key}) | from_entries) as $token_of
 | ($tokens["{comment-short}"] // "") as $short
-| ($stderr | split("\n") | map(select(contains("msg=\"dispatch: request\"")) | slog_fields)) as $requests
+| ($stderr | request_lines) as $requests
 | [{page: "first", context: "load-first"}, {page: "second", context: "load-second"}]
   | map(
       . as $p
@@ -388,7 +385,8 @@ jq -n \
   --slurpfile driver "$work/driver.jsonl" --slurpfile removed "$work/removed.jsonl" \
   --slurpfile ledger "$ledger_input" --slurpfile base "$base_input" \
   --slurpfile network "$network_input" --rawfile stderr "$out/run.stderr" \
-  "$summary_program" >"$out/summary.json" || fail "could not write $out/summary.json"
+  "$(<"$root/scripts/e2e/lib/dispatch-request-lines.jq")$summary_program" >"$out/summary.json" ||
+  fail "could not write $out/summary.json"
 # The run's verdict line: the steps as the ledger judged them, base's negative controls, and the
 # single reads of each first load.
 jq -r '

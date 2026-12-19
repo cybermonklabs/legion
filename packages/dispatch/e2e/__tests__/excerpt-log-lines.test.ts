@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { matchAbsentLines, matchOwedLines } from "../tools/excerpt-log-lines";
 import { rowLimit, runBounded } from "./bounded-subprocess";
+import { capturedEntry, stderrLine, withValues } from "./production-look-fixture";
 
 const COMMENT_EVENT = "dispatch: a graph excerpt's cut holds the task form's empty comment";
 const MISS_EVENT =
@@ -92,6 +93,63 @@ describe("matchAbsentLines", () => {
         row: "task drawing/excerpt-kept",
       },
     ]);
+  });
+});
+
+/** The line `logging.NewCloudHandler` wrote for an excerpt event: the event's entry of the
+ *  fixture (`capturedEntry`, rendered from `logExcerptComments`' own message and attributes
+ *  through the handler) at `time`, with `attrs` set, as the server writes it to stderr. */
+function jsonLine(time: string, message: string, attrs: Record<string, string | number>): string {
+  return stderrLine(withValues(capturedEntry(message), { time, ...attrs }));
+}
+
+describe("the JSON form of this tree's server, beside the text form of a pinned build", () => {
+  // The fixture's two events are this node's, at the instants of the text lines above.
+  const jsonLog = [
+    "  ✓  1 [chromium] › e2e/task-comment-drawing.e2e.ts › a row",
+    stderrLine(capturedEntry(COMMENT_EVENT)),
+    stderrLine(capturedEntry(MISS_EVENT)),
+  ];
+
+  test("finds the server's own JSON line of each owed event of the node", () => {
+    const matched = matchOwedLines(
+      report({ cause: "no proven whole text", node }),
+      jsonLog.join("\n")
+    );
+    expect(matched.map(({ lines, owed }) => [owed.message, lines])).toEqual([
+      [COMMENT_EVENT, [jsonLog[1]]],
+      [MISS_EVENT, [jsonLog[2]]],
+    ]);
+  });
+
+  test("names the JSON miss line of a node no read owes a miss for", () => {
+    const spurious = matchAbsentLines(report({ cause: null, node }), jsonLog.join("\n"));
+    expect(spurious.map(({ lines, message }) => [message, lines])).toEqual([
+      [MISS_EVENT, [jsonLog[2]]],
+    ]);
+  });
+
+  test("reads a log that holds both forms, one line of each", () => {
+    const mixed = [log.split("\n")[1], jsonLog[2]].join("\n");
+    const matched = matchOwedLines(report({ cause: "no proven whole text", node }), mixed);
+    expect(matched.map(({ lines, owed }) => [owed.message, lines.length])).toEqual([
+      [COMMENT_EVENT, 1],
+      [MISS_EVENT, 1],
+    ]);
+  });
+
+  test("attributes each body read's JSON record by its time, which is the instant itself", () => {
+    const records = [
+      { at: bodyNode, time: "2026-12-12T23:21:24.859301442Z" },
+      { at: bodyNode, time: "2026-12-12T23:21:25.859301442Z" },
+      { at: otherBodyNode, time: "2026-12-12T23:21:26.859301442Z" },
+    ].map(({ at, time }) =>
+      jsonLine(time, COMMENT_EVENT, { node_kind: "block", node: at, comments: 2, hidden: 0 })
+    );
+    const matched = matchOwedLines(evidenceReport(bodyEvidence), records.join("\n"));
+    expect(matched.map(({ ambiguous, lines }) => ({ ambiguous, lines }))).toEqual(
+      records.map((line) => ({ ambiguous: [], lines: [line] }))
+    );
   });
 });
 

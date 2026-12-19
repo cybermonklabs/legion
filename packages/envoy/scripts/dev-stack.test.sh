@@ -18,6 +18,7 @@ readonly project_root
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
 source "${project_root}/packages/envoy/scripts/lib/rig-banner.sh"
 readonly driver="${project_root}/packages/envoy/scripts/dev-stack.sh"
+readonly listening_lines="${project_root}/packages/dispatch/e2e/__tests__/fixtures/dispatch-listening"
 temporary_dir="$(mktemp -d "${TMPDIR:-/tmp}/dev-stack-test.XXXXXX")"
 readonly temporary_dir
 readonly fake_bin_dir="${temporary_dir}/bin"
@@ -350,13 +351,14 @@ printf '{"level":"INFO","msg":"envoy-listener listening","addr":"127.0.0.1:%s"}\
 LISTENER
       ;;
     dispatch)
-      cat >"$target" <<'DISPATCH'
-#!/usr/bin/env bash
+      {
+        printf '#!/usr/bin/env bash\nlistening=%q\n' "$DEV_STACK_TEST_DISPATCH_LISTENING"
+        cat <<'DISPATCH'
 echo "fake dispatch: environ=$(tr '\0' '\n' </proc/$$/environ | sed 's/=.*//' | sort | tr '\n' ' ')" >&2
 echo "fake dispatch: cmdline=$(tr '\0' ' ' </proc/$$/cmdline)" >&2
-port=$$
-echo "time=2026-01-01T00:00:00.000Z level=INFO msg=\"dispatch: listening\" addr=127.0.0.1:$port" >&2
+cat "$listening" >&2
 DISPATCH
+      } >"$target"
       ;;
     cipher | cipher-helper | natsprobe)
       cat >"$target" <<'CLIENT'
@@ -414,6 +416,7 @@ run_instance() {
     PATH="${fake_bin_dir}:${PATH}" TMPDIR="$temporary_dir" \
     DEV_STACK_TEST_PSQL_CALL_FILE="$psql_call_file" \
     DEV_STACK_TEST_ARGV_FILE="$DEV_STACK_TEST_ARGV_FILE" \
+    DEV_STACK_TEST_DISPATCH_LISTENING="$DEV_STACK_TEST_DISPATCH_LISTENING" \
     bash "$driver" --database-url "$admin_url" "$@" >"$log_file" 2>&1 &
   instance_pid=$!
 }
@@ -513,10 +516,17 @@ log1="${temporary_dir}/instance1.log"
 psql_calls1="${temporary_dir}/psql-calls-1"
 argv1="${temporary_dir}/argv-1"
 : >"$argv1"
-DEV_STACK_TEST_ARGV_FILE="$argv1" run_instance "$log1" "$psql_calls1"
+# Dispatch's listening line as a local start of each build wrote it: this tree's JSON line in
+# instance 1, and an earlier build's slog text line, which --dispatch-bin can run, in the callout
+# run. The fake curl answers any port, so each run serves at the line's own address.
+DEV_STACK_TEST_ARGV_FILE="$argv1" DEV_STACK_TEST_DISPATCH_LISTENING="${listening_lines}/json.stderr" \
+  run_instance "$log1" "$psql_calls1"
 
 assert_instance_ready 'instance 1' "$log1" "$psql_calls1"
 work_dir1="$work_dir"
+[[ "$(exported "$log1" DISPATCH_URL)" == "http://127.0.0.1:17432" ]] ||
+  fail "instance 1 exported DISPATCH_URL=$(exported "$log1" DISPATCH_URL), not the address of Dispatch's JSON listening line"
+printf 'PASS: instance 1 read Dispatch'"'"'s address from its JSON listening line\n'
 # The broker, the listener and Dispatch are started with exactly the settings env -i gave
 # them, and neither the database URL, whose password is s3cret, nor the listener's bearer token
 # (the banner's ENVOY_TOKEN) is in any process's arguments: not the broker's, the listener's or
@@ -554,8 +564,12 @@ log_callout="${temporary_dir}/callout.log"
 psql_calls_callout="${temporary_dir}/psql-calls-callout"
 argv_callout="${temporary_dir}/argv-callout"
 : >"$argv_callout"
-DEV_STACK_TEST_ARGV_FILE="$argv_callout" run_instance "$log_callout" "$psql_calls_callout" --callout
+DEV_STACK_TEST_ARGV_FILE="$argv_callout" DEV_STACK_TEST_DISPATCH_LISTENING="${listening_lines}/text.stderr" \
+  run_instance "$log_callout" "$psql_calls_callout" --callout
 assert_instance_ready 'callout startup' "$log_callout" "$psql_calls_callout"
+[[ "$(exported "$log_callout" DISPATCH_URL)" == "http://127.0.0.1:17431" ]] ||
+  fail "callout startup exported DISPATCH_URL=$(exported "$log_callout" DISPATCH_URL), not the address of Dispatch's text listening line"
+printf 'PASS: callout startup read Dispatch'"'"'s address from an earlier build'"'"'s text listening line\n'
 bootstrap_address="$(sed -n 's/.*Listening for client connections on \([^ ]*\)$/\1/p' "$work_dir/logs/natsd-buckets.log")"
 [[ -n "$bootstrap_address" ]] || fail "callout startup reported no bootstrap address"
 callout_url="$(exported "$log_callout" NATS_URLS)"

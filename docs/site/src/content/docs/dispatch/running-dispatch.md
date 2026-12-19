@@ -704,10 +704,12 @@ seconds before a reset, or at once when the reading before it ended inside that 
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
 one `github_rate_reading` line for each live one to stderr. An installation GitHub lists as
 suspended has no line, since GitHub mints no token of it; the server logs `dispatch: skipped a
-suspended GitHub App installation` once for it. The line is JSON, though the rest of the log is
-text, so a log store such as Cloud Logging keeps its fields. A reading costs each live installation
-one REST core call, and one more when the server lists the installation's repositories again: at
-its first reading, and after GitHub no longer has the repository it read before. It holds:
+suspended GitHub App installation` once for it.
+The line is one JSON object with the message `github_rate_reading`, as every log line of the server is, so a log store such as Cloud Logging keeps its fields:
+`jsonPayload.message="github_rate_reading"` finds it, and `jsonPayload.msg="github_rate_reading"` finds the line of a build older than that form.
+A reading costs each live installation one REST core call, and one more when the server lists the installation's repositories again:
+at its first reading, and after GitHub no longer has the repository it read before.
+It holds:
 
 - `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
 - `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
@@ -1085,13 +1087,13 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap gets `"message":"dispatch: HNSW freeze"`, `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration` and `verbose` with the raw heap VERBOSE summary.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
 The actual catalog value is still read and logged.
 The notice handler matches the exact heap, never its separate TOAST summary.
-When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `outcome=error` and the shutdown's `context canceled`, and the inventory below still follows them.
+When the server's shutdown cuts a pass short, each remaining qualifying heap still gets its line, with `"outcome":"error"` and the shutdown's `context canceled`, and the inventory below still follows them.
 
 The first successfully read pass also logs one INFO `dispatch: HNSW freeze inventory` after its table attempts.
 It includes `threshold` and `tables`.

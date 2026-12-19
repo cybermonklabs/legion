@@ -464,10 +464,11 @@ a run against servers you started (`DISPATCH_E2E_REUSE_SERVERS=1`) and
 `e2e/run-server.sh` on its own is the server for a shell caller: with
 `DATABASE_URL`, `FAKE_ENVOY_PORT`, `FAKE_GITHUB_PORT` and the broker switch's
 input (`FAKE_BROKER_PORT`, or an empty `DISPATCH_E2E_AGENT_SECRETS_URL`) set and
-`DISPATCH_E2E_PORT` unset, it writes
-`msg="dispatch: listening" addr=127.0.0.1:<port>` to stderr once the server
-serves; read the port from that line. `$!` of a backgrounded run is the server's
-pid. A caller that needs the port before the server starts (the broker docs rig
+`DISPATCH_E2E_PORT` unset, it writes the server's listening line to stderr once the server serves:
+one JSON object, `{"time":…,"severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:<port>",…}`, or the text line `msg="dispatch: listening" addr=127.0.0.1:<port>` of an earlier build that `DISPATCH_E2E_SERVER_BIN` names.
+Read the port from that line, in either form.
+`$!` of a backgrounded run is the server's pid.
+A caller that needs the port before the server starts (the broker docs rig
 names it in the broker's settings) starts `scripts/e2e/lib/held-port.py keep`
 first and sets `DISPATCH_E2E_LISTEN_FROM` to the keeper's unix socket: the
 server serves on the keeper's port.

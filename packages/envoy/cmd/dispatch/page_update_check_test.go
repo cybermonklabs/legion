@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -422,8 +423,8 @@ func checkedPageAPI(t *testing.T, p *dispatchProcess, id string) (int, string) {
 }
 
 // checkedPageRefusalLines is every refusal line p wrote for the document.
-func checkedPageRefusalLines(p *dispatchProcess, id string) []string {
-	return append(p.logLines(checkedPageImmediateLog, "room="+id), p.logLines(checkedPageParkedLog, "room="+id)...)
+func checkedPageRefusalLines(p *dispatchProcess, id string) []logtest.Line {
+	return append(p.logLines(logLine(checkedPageImmediateLog, "room", id)), p.logLines(logLine(checkedPageParkedLog, "room", id))...)
 }
 
 // requireNoCheckedPageRefusal fails the test when any of processes logged a refusal for the
@@ -432,32 +433,36 @@ func requireNoCheckedPageRefusal(t *testing.T, id string, processes ...*dispatch
 	t.Helper()
 	for _, p := range processes {
 		if lines := checkedPageRefusalLines(p, id); len(lines) > 0 {
-			t.Fatalf("a process logged a refusal for document %s: %q", id, lines)
+			t.Fatalf("a process logged a refusal for document %s:\n%s", id, rawLines(lines))
 		}
 	}
 }
 
-// checkedPageOneLog waits for a line holding message for the document on any of processes and
-// requires it to be the one such line on them all, naming the room and the invalid client, with an
-// error, and holding cause, which the line's error or its block, type and inserted attributes
-// name.
+// checkedPageOneLog waits for a line of message for the document on any of processes and requires
+// it to be the one such line on them all, naming the room and the invalid client, with an error,
+// and holding cause, which the line's error or its block, type and inserted attributes name. It
+// answers the line's attributes, each as logtest.Line.Field reads it.
 func checkedPageOneLog(t *testing.T, id, message, cause string, processes ...*dispatchProcess) map[string]string {
 	t.Helper()
-	lines := testwait.Until(t, "a process to log the refusal", func() ([]string, bool) {
-		var lines []string
+	lines := testwait.Until(t, "a process to log the refusal", func() ([]logtest.Line, bool) {
+		var lines []logtest.Line
 		for _, p := range processes {
-			lines = append(lines, p.logLines(message, "room="+id)...)
+			lines = append(lines, p.logLines(logLine(message, "room", id))...)
 		}
 		return lines, len(lines) > 0
 	})
 	if len(lines) != 1 {
-		t.Fatalf("the processes logged the refusal %d times, want once: %q", len(lines), lines)
+		t.Fatalf("the processes logged the refusal %d times, want once:\n%s", len(lines), rawLines(lines))
 	}
-	fields := logAttributes(lines[0])
-	if fields["room"] != id || fields["client"] != strconv.FormatUint(uint64(checkedPageInvalidClient), 10) || fields["error"] == "" || !strings.Contains(lines[0], cause) {
+	line := lines[0]
+	fields := map[string]string{}
+	for name := range line.Attrs {
+		fields[name], _ = line.Field(name)
+	}
+	if fields["room"] != id || fields["client"] != strconv.FormatUint(uint64(checkedPageInvalidClient), 10) || fields["error"] == "" || !strings.Contains(line.Raw, cause) {
 		t.Fatalf("the refusal line names room %q, client %q and error %q, want room %s, the invalid part's client %d, an error and a cause naming %q: %s",
-			fields["room"], fields["client"], fields["error"], id, checkedPageInvalidClient, cause, lines[0])
+			fields["room"], fields["client"], fields["error"], id, checkedPageInvalidClient, cause, line.Raw)
 	}
-	t.Logf("the refusal line: %s", lines[0])
+	t.Logf("the refusal line: %s", line.Raw)
 	return fields
 }

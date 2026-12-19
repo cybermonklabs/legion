@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 
+import { logFields } from "./dispatch-log-line";
 import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { githubEventsRun } from "./harness-github-events";
@@ -30,8 +31,9 @@ export interface HarnessListener {
    *  variable, and hands the row the keeper's unix socket in `keeperEnv`; set, it hands the row
    *  that port in `portEnv`. */
   readonly heldAhead?: { readonly keeperEnv: string; readonly portEnv: string };
-  /** The line it prints once it serves, whose one group is the port it serves on. */
-  readonly report: RegExp;
+  /** The port it serves on, read from a line of its output: the one the line it prints once it
+   *  serves names, and undefined for every other line. */
+  readonly report: (line: string) => number | undefined;
   /** A path that answers 200 once it is ready, when listening is not enough. */
   readonly health?: string;
   /** How long it may take to report and be ready. */
@@ -47,14 +49,42 @@ const script = (name: string) => fileURLToPath(new URL(`./${name}`, import.meta.
 const serverBootMs = 600_000;
 const listenerBootMs = 30_000;
 
-/** A run-server.sh row: the server's slog line, written with the address it serves on (a held
- *  socket's, or the one it bound), is `msg="dispatch: listening" addr=127.0.0.1:<port>`. */
+/** The report of a listener that prints, once it serves, a line `pattern` matches, whose one
+ *  group is the port. */
+export function printedPort(pattern: RegExp): (line: string) => number | undefined {
+  return (line) => {
+    const port = pattern.exec(line)?.[1];
+    return port === undefined ? undefined : Number(port);
+  };
+}
+
+/** The port the fields of a Dispatch server's listening line name, the line it writes once it
+ *  serves: its message is `dispatch: listening` and its `addr` the address it serves on (a held
+ *  socket's, or the one it bound). Undefined for the fields of any other line. */
+export function listeningPort(
+  fields: Readonly<Record<string, unknown>> | undefined
+): number | undefined {
+  if (fields?.message !== "dispatch: listening" || typeof fields.addr !== "string")
+    return undefined;
+  const port = /^127\.0\.0\.1:(\d+)$/.exec(fields.addr)?.[1];
+  return port === undefined ? undefined : Number(port);
+}
+
+/** The port of a Dispatch server's listening line in either form, read by its fields
+ *  (`logFields`): one JSON object of packages/envoy/internal/logging's NewCloudHandler, or the slog
+ *  text line of an earlier build, which a two-process run's B writes when DISPATCH_E2E_BINARY_B
+ *  names a previous release. */
+export function dispatchListening(line: string): number | undefined {
+  return listeningPort(logFields(line));
+}
+
+/** A run-server.sh row. */
 const dispatchServer = {
   argv: ["bash", script("run-server.sh")],
   bootMs: serverBootMs,
   deployed: false,
   health: "/healthz",
-  report: /msg="dispatch: listening" addr=127\.0\.0\.1:(\d+)(?:\s|$)/,
+  report: dispatchListening,
 } as const;
 
 // Two-process mode (e2e/harness-processes.ts): the round-robin proxy on DISPATCH_E2E_PORT, which
@@ -144,7 +174,7 @@ function dispatchListeners(): HarnessListener[] {
       id: "round-robin-proxy",
       key: "dispatch",
       name: "the round-robin proxy",
-      report: /^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /,
+      report: printedPort(/^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /),
     },
     // The first server to start migrates the empty database, and each listener starts once the one
     // before it serves (e2e/harness-start.ts). Where B is an earlier build, it starts first and A,
@@ -177,7 +207,7 @@ function signInIssuerListeners(): HarnessListener[] {
       id: "signin-issuer",
       key: "signinIssuer",
       name: "the dev OIDC issuer",
-      report: /issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/),
     },
   ];
 }
@@ -203,7 +233,7 @@ function githubListenerListeners(): HarnessListener[] {
       id: "pg-notify-relay",
       key: "pgRelay",
       name: "the Postgres notification relay",
-      report: /^pg notify relay on 127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/^pg notify relay on 127\.0\.0\.1:(\d+)$/),
     },
     {
       argv: ["bash", script("run-github-listener.sh")],
@@ -213,7 +243,7 @@ function githubListenerListeners(): HarnessListener[] {
       id: "github-listener",
       key: "githubListener",
       name: "the real GitHub webhook listener",
-      report: /"msg":"envoy-listener listening".*?"addr":"127\.0\.0\.1:(\d+)"/,
+      report: printedPort(/"msg":"envoy-listener listening".*?"addr":"127\.0\.0\.1:(\d+)"/),
     },
   ];
 }
@@ -243,7 +273,7 @@ function realBrokerListeners(): HarnessListener[] {
       id: "dev-oidc-issuer",
       key: "devIssuer",
       name: "the real broker's dev OIDC issuer",
-      report: /issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/,
+      report: printedPort(/issuer listening url=http:\/\/127\.0\.0\.1:(\d+)$/),
     },
     {
       argv: ["bash", script("run-broker.sh"), "broker"],
@@ -252,7 +282,7 @@ function realBrokerListeners(): HarnessListener[] {
       id: "real-broker",
       key: "realBroker",
       name: "the real secrets broker",
-      report: /"message":"broker listening","addr":"127\.0\.0\.1:(\d+)"/,
+      report: printedPort(/"message":"broker listening","addr":"127\.0\.0\.1:(\d+)"/),
     },
   ];
 }
@@ -280,7 +310,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "fake-envoy",
     key: "fakeEnvoy",
     name: "the fake Envoy",
-    report: /^fake envoy listener on 127\.0\.0\.1:(\d+)$/,
+    report: printedPort(/^fake envoy listener on 127\.0\.0\.1:(\d+)$/),
   },
   {
     argv: ["bun", script("fake-github.ts")],
@@ -289,7 +319,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "fake-github",
     key: "fakeGithub",
     name: "the fake GitHub",
-    report: /^fake github listener on 127\.0\.0\.1:(\d+)$/,
+    report: printedPort(/^fake github listener on 127\.0\.0\.1:(\d+)$/),
   },
   {
     argv: ["bun", script("fake-model.ts")],
@@ -298,7 +328,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "fake-model",
     key: "fakeModel",
     name: "the stand-in model",
-    report: /^fake model listener on 127\.0\.0\.1:(\d+)$/,
+    report: printedPort(/^fake model listener on 127\.0\.0\.1:(\d+)$/),
   },
   ...(usesFakeBroker
     ? [
@@ -309,7 +339,7 @@ export const harnessListeners: readonly HarnessListener[] = [
           id: "fake-broker",
           key: "fakeBroker" as const,
           name: "the fake secrets broker",
-          report: /^fake broker listener on 127\.0\.0\.1:(\d+)$/,
+          report: printedPort(/^fake broker listener on 127\.0\.0\.1:(\d+)$/),
         },
       ]
     : []),
@@ -322,7 +352,7 @@ export const harnessListeners: readonly HarnessListener[] = [
           id: "fake-embedder",
           key: "fakeEmbedder" as const,
           name: "the fake embedder",
-          report: /^fake embedder listener on 127\.0\.0\.1:(\d+)$/,
+          report: printedPort(/^fake embedder listener on 127\.0\.0\.1:(\d+)$/),
         },
       ]
     : []),
@@ -337,7 +367,7 @@ export const harnessListeners: readonly HarnessListener[] = [
     id: "plain-http-proxy",
     key: "plainHttp",
     name: "the plain-HTTP proxy",
-    report: /^plain-HTTP proxy on http:\/\/dispatch-e2e\.test:(\d+) for /,
+    report: printedPort(/^plain-HTTP proxy on http:\/\/dispatch-e2e\.test:(\d+) for /),
   },
 ];
 

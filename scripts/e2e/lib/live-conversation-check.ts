@@ -5,6 +5,7 @@ import {
   isAgentStreamPiCardId,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
+import { type DispatchLogLine, dispatchLogLine } from "./dispatch-log-line";
 import {
   type AttachmentExpectation,
   type AttachmentReceipt,
@@ -1154,18 +1155,28 @@ export class MainReference {
   }
 }
 
+/** Whether `parsed` names an HTTP answer of 400 to 599 in its `status`. */
+function refusedStatus(parsed: DispatchLogLine): boolean {
+  const status = Number(parsed.fields.status);
+  return status >= 400 && status <= 599;
+}
+
 /**
  * The lines of Dispatch's log that refuse or fail what a session or a view asked: every error,
- * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx.
+ * every warning that names an agent, a frame or a stream, and every request answered 4xx or 5xx,
+ * in either form `dispatchLogLine` (./dispatch-log-line.ts) reads: a run's older Dispatch
+ * (`--older-dispatch`) writes slog's text line.
  */
 export function dispatchLogRefusals(log: string): string[] {
-  const lines = log.split("\n");
-  return lines.filter(
-    (line) =>
-      line.includes("level=ERROR") ||
-      (line.includes("level=WARN") && /agent|frame|stream/i.test(line)) ||
-      /\bstatus=[45]\d\d\b/.test(line)
-  );
+  return log.split("\n").filter((line) => {
+    const parsed = dispatchLogLine(line);
+    if (parsed === undefined) return false;
+    return (
+      parsed.severity === "ERROR" ||
+      (parsed.severity === "WARNING" && /agent|frame|stream/i.test(line)) ||
+      refusedStatus(parsed)
+    );
+  });
 }
 
 /** What a page recorded of its browser errors and of its history support probe, for its session. */

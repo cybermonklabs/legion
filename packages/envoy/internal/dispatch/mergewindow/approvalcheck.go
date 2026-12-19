@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -35,32 +34,30 @@ func (c ApprovalCheck) CheckMode(required []string) bool {
 	return c.Name != "" && slices.Contains(required, c.Name)
 }
 
-// ParseApprovalCheck reads the approval check's setting: name, the check run's name, and appID,
-// the GitHub App whose run of it counts, each trimmed, with repos, the window's repository list.
-// Both blank is no approval check, review mode in every repository (ApprovalCheck{}). Otherwise
-// both are set, appID is a positive whole number no greater than math.MaxInt32, the most GitHub's
-// GraphQL Int holds (the reconcile's read filters check suites by it, CheckSuiteFilter.appId, and
-// GitHub refuses every read whose id is past that), name is not CheckRunName, the window's own
-// check run, and repos names a repository; anything else is refused, saying which.
-func ParseApprovalCheck(name, appID string, repos []string) (ApprovalCheck, error) {
-	name, appID = strings.TrimSpace(name), strings.TrimSpace(appID)
-	if name == "" && appID == "" {
-		return ApprovalCheck{}, nil
-	}
-	id, err := strconv.ParseInt(appID, 10, 64)
+// MaxAppID is the greatest App id an approval check can name: math.MaxInt32, the most GitHub's
+// GraphQL Int holds. The reconcile's read filters check suites by it (CheckSuiteFilter.appId), and
+// GitHub refuses every read whose id is past that.
+const MaxAppID = math.MaxInt32
+
+// ParseApprovalCheck reads the approval check's setting: name, the check run's name, trimmed, and
+// appID, the GitHub App whose run of it counts, as its caller read it: 0 where it is unset, else a
+// whole number from 1 through MaxAppID. It takes repos, the window's repository list. Both unset
+// is no approval check, review mode in every repository (ApprovalCheck{}). Otherwise both are set,
+// name is not CheckRunName, the window's own check run, and repos names a repository; anything
+// else is refused, saying which.
+func ParseApprovalCheck(name string, appID int64, repos []string) (ApprovalCheck, error) {
+	name = strings.TrimSpace(name)
 	switch {
-	case appID == "":
+	case name == "" && appID == 0:
+		return ApprovalCheck{}, nil
+	case appID == 0:
 		return ApprovalCheck{}, fmt.Errorf("the approval check %q has no App id: set both or neither", name)
 	case name == "":
-		return ApprovalCheck{}, fmt.Errorf("the App id %q has no approval check: set both or neither", appID)
-	case err != nil || id < 1:
-		return ApprovalCheck{}, fmt.Errorf("the App id %q is not a positive whole number", appID)
-	case id > math.MaxInt32:
-		return ApprovalCheck{}, fmt.Errorf("the App id %q is above %d, the most GitHub's GraphQL Int holds", appID, math.MaxInt32)
+		return ApprovalCheck{}, fmt.Errorf("the App id %d has no approval check: set both or neither", appID)
 	case name == CheckRunName:
 		return ApprovalCheck{}, fmt.Errorf("the approval check %q is the merge window's own check run", name)
 	case len(repos) == 0:
 		return ApprovalCheck{}, fmt.Errorf("set while the merge window serves no repository")
 	}
-	return ApprovalCheck{Name: name, AppID: id}, nil
+	return ApprovalCheck{Name: name, AppID: appID}, nil
 }

@@ -19,8 +19,9 @@ the script prints `usage: LOGGING_PROJECT=<project of the container logs> python
 This public repository names no such project, so the script refuses an unset or empty `LOGGING_PROJECT` before it reads anything:
 it prints `required environment variable LOGGING_PROJECT is unset or empty` on stderr and exits 2.
 
-For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the log lines that hold `method=<method> route=<route> `, with `--limit=200000` and `--format=value(textPayload)`, so `gcloud` prints one log line for each entry.
-The first five routes read the web app's requests alone, the lines that carry `web_build=` (the page's own build), which are the check's cohort;
+For each route the script runs one `gcloud logging read` of the containers of the `dispatch` namespace in the window, for the request lines of that method and route in either form, each term of the filter naming both and the terms joined with `AND`: `(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")`, `(textPayload:"method=<method> " OR jsonPayload.method="<method>")` and `(textPayload:"route=<route> " OR jsonPayload.route="<route>")`.
+It reads with `--limit=200000` and `--format=json`, so `gcloud` prints one JSON list of entries, and it reads each entry's line by field: from `jsonPayload`, the JSON line of this build, or from `textPayload`, the slog text line of an earlier build, with `elapsed_ms`, `db_ms`, `db_wait_ms` and `db_calls` read as numbers.
+The first five routes read the web app's requests alone, the lines that carry `web_build` (the page's own build, the term `(textPayload:"web_build=" OR jsonPayload.web_build:*)`), which are the check's cohort;
 the sixth reads the ask read for every caller.
 
 | label | cohort | request |
@@ -49,7 +50,7 @@ Each route's line then begins with the label padded to 26 characters, the cohort
 - `incomplete, the read reached the 200000-entry limit`
 
   `gcloud` printed 200000 entries, as many as `--limit` allows, so the read may have been cut short and the route gives no percentiles.
-  The count is of every line `gcloud` printed, before the `elapsed_ms` filter.
+  The count is of every entry `gcloud` printed, before the `elapsed_ms` filter.
   The script still reads and prints every other route, and then exits 2.
 
 - `not read, gcloud exited <status>: <gcloud's error>`, or `not read, gcloud could not start: <the error>`
@@ -70,6 +71,6 @@ A `gcloud` read that succeeds passes its error output, such as a warning, throug
 
 ## Its test
 
-`scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints the log lines a row gives each route's query and records the arguments it was given.
+`scripts/e2e/lib/c-server-production-route-p90.test.ts` runs the script with `python3` and a stand-in `gcloud` first on `PATH`, which prints for each route's query the JSON list of entries a row gives it (entries of the text form, of the JSON form, a mixed list, and near misses) and records the arguments it was given, so a row checks the whole filter each read sends.
 Its rows hold the nearest rank, for each percentile and for a database column, at sizes where an index of round(p × (n − 1)) picks another value (one rank low for the 90th percentile of 26, 28 and 29 values and the 99th of 70, one rank high for the 50th of 28); the limit; a `gcloud` that fails and one that cannot start; the left-out lines, `n/a`, the pending count, the refusals of a wrong argument count and of `LOGGING_PROJECT`; and the line of a route whose lines carry every key, which the row builds from the format earlier readings were printed in rather than from the script.
 `bun test scripts/e2e/lib/c-server-production-route-p90.test.ts` runs it, and CI runs it in `//scripts/e2e/lib:bun_test` with the rest of `scripts/e2e/lib`.

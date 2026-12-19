@@ -47,6 +47,7 @@ import {
   pendingEditRows,
   seedPendingEdits,
 } from "./kept-edits";
+import { processLogFields } from "./process-control";
 import { paragraphTexts, yjsStateOn } from "./process-hooks";
 import { type Browser, expect, type Page, type TestInfo, test } from "./test";
 
@@ -372,12 +373,11 @@ async function refusalLogLine(
     )
     .toBe(count);
   const line = lines.at(-1) ?? "";
-  expect(line, "the line names the connection").toMatch(/ connection=\d+(?:\s|$)/u);
-  expect(line, "the line names the refused Yjs client").toMatch(
-    new RegExp(` client=${client}(?:\\s|$)`, "u")
-  );
+  const fields = processLogFields(line);
+  expect(fields?.connection, "the line names the connection").toEqual(expect.any(Number));
+  expect(fields?.client, "the line names the refused Yjs client").toBe(client);
   expect(line, "the line names the cause").toContain(cause);
-  expect(line, "the line carries the error").toMatch(/ error=\S/u);
+  expect(fields?.error, "the line carries the error").toEqual(expect.stringMatching(/\S/u));
   return line;
 }
 

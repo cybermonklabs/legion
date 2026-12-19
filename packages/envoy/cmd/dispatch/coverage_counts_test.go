@@ -15,19 +15,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The lines the coverage counts loop logs (embedqueue/counts.go), as a server's text log writes
-// them.
-const (
-	coverageFilledLine     = `msg="dispatch embedqueue: coverage counts filled"`
-	coverageRecountedLine  = `msg="dispatch embedqueue: coverage counts recounted"`
-	coverageFillFailedLine = `level=ERROR msg="dispatch embedqueue: coverage counts fill failed; it runs again later"`
+// The lines the coverage counts loop logs (embedqueue/counts.go).
+var (
+	coverageFilledLine     = logLine("dispatch embedqueue: coverage counts filled")
+	coverageRecountedLine  = logLine("dispatch embedqueue: coverage counts recounted")
+	coverageFillFailedLine = logLine("dispatch embedqueue: coverage counts fill failed; it runs again later").at("ERROR")
 )
 
 // embedqueueTestdata is the directory of embedqueue's tests that holds its frozen coverage texts,
@@ -330,7 +329,10 @@ func TestTheServerFillsTheCoverageCountsAfterItListens(t *testing.T) {
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), run.options)
 			server := coverageServer{process, run.host}
 			process.waitHealthy(t)
-			if !process.logged(process.listeningLine(), "since_start_ms=") {
+			if !process.logged(process.listeningLine().where("since_start_ms", func(line logtest.Line) bool {
+				_, found := line.Field("since_start_ms")
+				return found
+			})) {
 				t.Errorf("the listening line names no since_start_ms:\n%s", process.Output.String())
 			}
 			requireHeld(t, hold, "fill")
@@ -416,16 +418,16 @@ const coverageFillTestBackoff = 100 * time.Millisecond
 func requireFirstCoverageFillRetry(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	line := process.logLines(coverageFillFailedLine)[0]
-	retryIn, found := horizontest.Field(line, "retryIn")
+	retryIn, found := line.Field("retryIn")
 	if !found {
-		t.Fatalf("the first failed fill logged no retryIn: %s", line)
+		t.Fatalf("the first failed fill logged no retryIn: %s", line.Raw)
 	}
 	retry, err := time.ParseDuration(retryIn)
 	if err != nil {
-		t.Fatalf("read retryIn from the first failed fill: %v\n%s", err, line)
+		t.Fatalf("read retryIn from the first failed fill: %v\n%s", err, line.Raw)
 	}
 	if retry > coverageFillTestBackoff {
-		t.Fatalf("the first failed fill logged retryIn=%s, want at most %s:\n%s", retry, coverageFillTestBackoff, line)
+		t.Fatalf("the first failed fill logged retryIn=%s, want at most %s:\n%s", retry, coverageFillTestBackoff, line.Raw)
 	}
 }
 
@@ -442,7 +444,7 @@ func TestAFailedFillKeepsServingAndRefusesUntilAFillEnds(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF":  coverageFillTestBackoff.String(),
 	}})
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageFillFailedLine, "fill was made to fail")
+	process.awaitLog(t, coverageFillFailedLine.holding("error", "fill was made to fail"))
 	requireFirstCoverageFillRetry(t, process)
 	requireHealthy(t, process)
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_NOT_FILLED", "")
@@ -465,7 +467,7 @@ func TestAFillPastItsTimeoutIsAFailedFill(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF": coverageFillTestBackoff.String(),
 	}})
 	process.waitHealthy(t)
-	process.awaitLog(t, coverageFillFailedLine, "timed_out=true")
+	process.awaitLog(t, coverageFillFailedLine.with("timed_out", "true"))
 	requireFirstCoverageFillRetry(t, process)
 	requireHealthy(t, process)
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_NOT_FILLED", "")

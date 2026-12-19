@@ -34,7 +34,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, dispatchPublisherOptions(boot, env)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
@@ -70,7 +70,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Info("dispatch: agent conversation relay off: it needs NATS")
 		}
 	} else {
-		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
+		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, dispatchRelayOptions(boot)...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			os.Exit(1)
@@ -118,4 +118,17 @@ func serverClient(extra ...bus.ConnectOption) []bus.ConnectOption {
 		extra = append(extra, option)
 	}
 	return extra
+}
+
+// dispatchPublisherOptions are the options the server's publisher connects with: the settings
+// table's lookup (for the remote-reach and SOCKS5 settings), the credential the boot read once,
+// its name and serverBus's.
+func dispatchPublisherOptions(boot bootConfig, env settingValues) []bus.ConnectOption {
+	return serverClient(bus.WithEnvironment(env.lookup), bus.WithCredential(boot.NATSCredential), bus.WithName("dispatch"))
+}
+
+// dispatchRelayOptions are the options the agent conversation relay's bus.Dial connects with:
+// serverBus's and the credential the boot read once.
+func dispatchRelayOptions(boot bootConfig) []bus.DialOption {
+	return append(serverBus(), bus.WithCredential(boot.NATSCredential))
 }

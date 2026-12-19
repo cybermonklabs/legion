@@ -436,8 +436,8 @@ func TestDispatchHostnameTakesLabelsTheReservedLabelRuleTakes(t *testing.T) {
 }
 
 // An appId of 9223372036854775807, the largest int64 and so the largest ID Dispatch reads from
-// DISPATCH_APP_ID at boot (auth.LoadAppFromEnv), is taken and renders as given; the next one up is
-// refused in TestDispatchResolverRefusesInvalidInputs.
+// DISPATCH_APP_ID at boot (its settings table's integer rule), is taken and renders as given; the
+// next one up is refused in TestDispatchResolverRefusesInvalidInputs.
 func TestDispatchAppIdTakesTheLargestIdDispatchReads(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()
@@ -2235,8 +2235,9 @@ func TestDispatchInClusterNatsDropsTheProxyAndCarriesTheNumbers(t *testing.T) {
 	require.Equal(t, strconv.Itoa(dispatchStreamMaxBytes), envs["envoy-listener"]["ENVOY_STREAM_MAX_BYTES"])
 }
 
-// natsInCluster alone renders neither number: both binaries default to one copy and the
-// listener sets no byte limit (bus.ParseNATSReplicas, bus.ParseStreamMaxBytes).
+// natsInCluster alone renders neither number: both binaries default to one copy (the listener
+// through bus.ParseNATSReplicas, Dispatch through cmd/dispatch's natsReplicas) and the listener
+// sets no byte limit (bus.ParseStreamMaxBytes).
 func TestDispatchInClusterNatsRendersNoNumbersWhenUnset(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgs()

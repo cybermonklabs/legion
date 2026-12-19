@@ -424,12 +424,12 @@ func TestARequestThatNotesNoSearchCarriesNoSearchField(t *testing.T) {
 }
 
 // A read's line names the form its route noted (NoteReadShape) as read_shape, the first field
-// after the run of status, elapsed_ms, bytes, the four timings and github_calls, so a production
-// look still reads that run whole, and before every other field a line may carry. The last noting
-// wins, a noting on a detached context names nothing, and a request nothing was noted on carries no
-// read_shape. The shape is written as every other field is: the log's text handler quotes one
-// that holds `=`, a space or a quote, as it quotes any value that does, and the line holds no part
-// of the query it was read from.
+// after the run of status, elapsed_ms, bytes, the four timings and github_calls, so
+// accesslogtest.Timings still reads that run whole, and before every other field a line may carry.
+// The last noting wins, a noting on a detached context names nothing, and a request nothing was
+// noted on carries no read_shape. The shape is written as every other field is: the test's text
+// handler quotes one that holds `=`, a space or a quote, as it quotes any value that does, and the
+// line holds no part of the query it was read from.
 func TestALineNamesTheReadShapeItWasGiven(t *testing.T) {
 	for _, row := range []struct {
 		name   string
