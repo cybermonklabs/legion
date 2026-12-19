@@ -24,7 +24,7 @@ import { sessionConfigFile, sessionDispatchSettings } from "@legion/envoy-client
 import { z } from "zod"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
 import { pluginDataDirectory } from "../src/claude-session"
-import { acceptingCodexOwner, codexServersDirectory } from "../src/codex/codex-owner"
+import { acceptingCodexOwner, codexServersDirectory, deadlineProbe } from "../src/codex/codex-owner"
 import {
   type CodexSessionRecord,
   codexEndedFile,
@@ -223,8 +223,14 @@ async function sessionStart(raw: unknown): Promise<void> {
           }
           // Codex can leave its MCP subprocess lazy for a new thread even after its first
           // prompt. A trusted hook can start the owner when no existing MCP process can.
+          // The owner check reads each owner's start inside this hook's time: a start read in the
+          // background would end after the hook exits, and an owner whose pid another process
+          // reused would then pass for a live one.
           const servers = codexServersDirectory(pluginData, pid)
-          if (recorded && (await acceptingCodexOwner(servers)) === undefined) {
+          if (
+            recorded &&
+            (await acceptingCodexOwner(servers, deadlineProbe(readMs))) === undefined
+          ) {
             const bundle = join(dirname(fileURLToPath(import.meta.url)), "envoy-channel.js")
             const child = spawnCodexEnvoyStandby(
               bundle,

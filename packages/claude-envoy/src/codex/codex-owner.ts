@@ -172,6 +172,24 @@ const SYSTEM_PROBE: ProcessProbe = {
   },
 }
 
+/**
+ * A probe for a caller that exits before a `ps` in the background would end (a hook), for which
+ * `SYSTEM_PROBE`'s start off Linux would never come: it reads each start at once, giving `ps` what
+ * `psTimeoutMs()` leaves at that moment (`processStarted`), and keeps each start it read for its
+ * own life. A start not read in that time says nothing either way (`serverAlive`).
+ */
+export function deadlineProbe(psTimeoutMs: () => number): ProcessProbe {
+  const read = new Map<number, string>()
+  return {
+    signal: (pid) => process.kill(pid, 0),
+    started: (pid) => {
+      const known = read.get(pid) ?? processStarted(pid, psTimeoutMs())
+      if (known !== undefined) read.set(pid, known)
+      return known
+    },
+  }
+}
+
 function gone(pid: number, probe: ProcessProbe): boolean {
   try {
     probe.signal(pid)
@@ -412,11 +430,13 @@ export async function markCodexServerStopping(
 }
 
 /** An owner can remain elected while it releases the relay and its inbox. A hook that sees its
- *  stopping marker prepares a successor instead of depending on that owner's last scan. */
+ *  stopping marker prepares a successor instead of depending on that owner's last scan. `probe`
+ *  reads the entries' processes; a hook passes `deadlineProbe`. */
 export async function acceptingCodexOwner(
   directory: string,
+  probe: ProcessProbe = SYSTEM_PROBE,
 ): Promise<CodexServerEntry | undefined> {
-  const owner = await currentOwner(directory)
+  const owner = await currentOwner(directory, probe)
   if (owner === undefined) return undefined
   try {
     await access(stoppingFile(directory, owner))
@@ -424,7 +444,7 @@ export async function acceptingCodexOwner(
   } catch (error) {
     if (!hasErrnoCode(error, "ENOENT")) throw error
     // The marker may have gone away with a departing owner. Its old entry is not accepting.
-    const current = await currentOwner(directory)
+    const current = await currentOwner(directory, probe)
     return current?.pid === owner.pid &&
       current.seq === owner.seq &&
       current.started === owner.started

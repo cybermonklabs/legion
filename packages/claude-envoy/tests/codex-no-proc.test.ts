@@ -11,7 +11,7 @@ import { basename, join, resolve } from "node:path"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
-import { serverAlive } from "../src/codex/codex-owner"
+import { codexServersDirectory, registerServer, serverAlive } from "../src/codex/codex-owner"
 import {
   codexEndedFile,
   codexSessionRecordFile,
@@ -23,6 +23,7 @@ import {
   writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
+import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { shellWord } from "../src/send-arguments"
 import { processReads, processStarted, processStartedLater } from "../src/session-identity"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -396,5 +397,27 @@ describe("the SessionEnd hook with no /proc", () => {
     expect(existsSync(codexEndedFile(data, process.pid, session))).toBe(false)
     expect(existsSync(sharedCodexEndedFile(file, "load-1"))).toBe(false)
     expect(stderr).toBe("")
+  })
+})
+
+describe("the SessionStart hook with no /proc in a shared app server", () => {
+  test("takes no owner whose pid answers but whose recorded start is not the one ps gives, and starts the standby", async () => {
+    const data = join(root, "owner-pid-reused")
+    const session = "s-owner-pid-reused"
+    const servers = codexServersDirectory(data, process.pid)
+    // An owner SIGKILLed, whose pid another process reused: this process answers `kill(pid, 0)`,
+    // and the stand-in ps gives it a start other than the one the owner registered.
+    await registerServer(servers, process.pid, "ps:Fri Nov 20 21:00:00 2026")
+    const { exitCode, stderr } = await runCodexHook(
+      "session-start",
+      { cwd: root, session_id: session, source: "startup", transcript_path: join(root, "t.jsonl") },
+      answering,
+      data,
+    )
+    expect(exitCode).toBe(0)
+    expect(stderr).not.toContain("was not recorded")
+    expect(existsSync(sharedCodexRecordFile(data, process.pid, session))).toBe(true)
+    // The standby's log is opened when, and only when, the hook starts it.
+    expect(existsSync(codexStandbyLogFile(servers))).toBe(true)
   })
 })
