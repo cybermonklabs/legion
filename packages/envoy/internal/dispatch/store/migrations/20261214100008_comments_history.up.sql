@@ -1,11 +1,11 @@
 -- 20261214100008_comments_history.up.sql
 --
--- The typed history of the comments shadow (dispatch://INFRA-7377, R4): one row for each event
--- that asof's commentsShadow reads, the comment's state events, which it reads in place of the
--- events' payloads and of post_body_history. Migration 20261214100108's trigger on events writes
--- the row of each event appended from its commit on, in the event's own transaction, and
--- the background fill store.FillHistory writes the rows of the events stored before it, with its
--- progress row in 20261218191517.
+-- The typed history of the comments shadow: one row for each event that asof's commentsShadow
+-- reads, the comment's state events, which it reads in place of the events' payloads and of
+-- post_body_history. Migration 20261214100108's trigger on events writes the row of each event
+-- appended from its commit on, in the event's own transaction, and the background fill,
+-- store.RunHistoryFills, writes the rows of the events stored before it, with its progress row in
+-- 20261218191517.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is the event's own seq, kept beside the
 --       id the shadow orders by.
@@ -33,8 +33,9 @@
 -- nothing a writer could get wrong, since each row is a copy of its event. The unique key on
 -- event_id makes the trigger's rows and the fill's one to one, whatever their times.
 --
--- A new table that the release before neither reads nor writes, so the two builds run over it
--- together, and rolling back past it is an image rollback alone.
+-- The release before names this table nowhere, and its appends write rows here only through
+-- 20261214100108's trigger, as this release's do, so the two builds run over it together, and
+-- rolling back past it is an image rollback alone, which leaves the table and its rows in place.
 create table public.comments_history (
     event_id bigint not null,
     -- events.seq, which this copies, is integer.

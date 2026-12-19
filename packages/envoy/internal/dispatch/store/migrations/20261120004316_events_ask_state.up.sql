@@ -5,8 +5,9 @@
 -- 20261120004316_events_ask_state.up.sql: the index on events through which a read at a cut
 -- finds the state of each ask, built concurrently.
 --
--- Why it exists. A read at a cut reads each ask from its newest event at or before the cut whose
--- payload is the whole ask, by event id (internal/dispatch/asof, asksShadow). The inbox and the
+-- Why it exists. Until the asks history fill is done, a read at a cut reads each ask from its
+-- newest event at or before the cut whose payload is the whole ask, by event id (asof's
+-- asksPayloadShadow). The inbox and the
 -- open asks at a cut do this read for every ask of every project. On a copy of production's event
 -- log (813,034 events, 2026-11-19), the read of the state of every ask at a cut took 2,382 ms with
 -- the indexes that production had, and 1,534 ms with this index. The index holds only the events

@@ -50,7 +50,7 @@ A token that may read a route may send `as_of` to it, a read-only token with no 
 It runs inside the read-only gate, and outside the row's scopes, the prefix layer, the stored-text check and the keyed layer.
 On a route of kind answers it reads the database's `now()` once, and refuses a cut later than that time.
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
-The route then runs its present statements under the cut (`asof.WithCut`), and the cut decorator that the server composes over its pool binds each statement to the cut (`asof.WithCutDecorator`, `asof.Decorate` and `asof.Bind`, `internal/dispatch/store/README.md`).
+The route then runs its present statements under the cut (`asof.WithCut`), and the cut decorator that the server composes over its pool binds each statement to the cut (`asof.WithCutDecorator`, `asof.Decorate` and `asof.BindWith`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
 Each statement that the decorator binds at a cut must be a read: `asof.Bind` refuses any other statement, and the decorator refuses at a cut each connection that the pool hands out or dials beside it and each copy (`asof.RefusedAtCutError`).
 The database holds each of them to reading too: the decorator runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.

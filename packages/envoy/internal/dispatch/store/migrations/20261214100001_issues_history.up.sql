@@ -1,10 +1,10 @@
 -- 20261214100001_issues_history.up.sql
 --
 -- The typed history of the issues shadow: one row for each event of an issue, which asof's
--- issuesShadow reads in place of the events' payloads. Migration 20261214100101's trigger on
--- events writes the row of each event appended from its commit on, in the event's own
--- transaction, and the background fill store.FillHistory writes the rows of the events stored
--- before it, with its progress row in 20261218191510.
+-- issuesShadow reads in place of the events' payloads. Migration 20261214100101's trigger on events
+-- writes the row of each event appended from its commit on, in the event's own transaction, and the
+-- background fill, store.RunHistoryFills, writes the rows of the events stored before it, with its
+-- progress row in 20261218191510.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is a column of its own because the shadow
 --       orders an issue's events by it and answers it (last_seq).
@@ -35,8 +35,9 @@
 -- nothing a writer could get wrong, since each row is a copy of its event. The unique key on
 -- event_id makes the trigger's rows and the fill's one to one, whatever their times.
 --
--- A new table that the release before neither reads nor writes, so the two builds run over it
--- together, and rolling back past it is an image rollback alone.
+-- The release before names this table nowhere, and its appends write rows here only through
+-- 20261214100101's trigger, as this release's do, so the two builds run over it together, and
+-- rolling back past it is an image rollback alone, which leaves the table and its rows in place.
 create table public.issues_history (
     event_id bigint not null,
     -- events.seq, which this copies, is integer.

@@ -1,9 +1,9 @@
 -- 20261218191515_asks_history_fill.up.sql
 --
--- The progress row of the background fill of 20261214100006's asks_history: store.FillHistory
--- writes the row of each event stored before 20261214100106's trigger, range by range while the
--- server serves (store.RunHistoryFills), and records its place here. This migration copies no
--- event and writes no history row, so the time of a deploy does not grow with the event log.
+-- The progress row of the background fill of 20261214100006's asks_history: the fill,
+-- store.RunHistoryFills, writes the row of each event stored before 20261214100106's trigger, range
+-- by range while the server serves, and records its place here. This migration copies no event and
+-- writes no history row, so the time of a deploy does not grow with the event log.
 --
 -- Why this progress table is its own migration after 20261214100106's trigger, as
 -- 20261205103102 is after the triggers of issue_resolved:

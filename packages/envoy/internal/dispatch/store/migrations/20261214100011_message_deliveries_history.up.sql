@@ -1,11 +1,10 @@
 -- 20261214100011_message_deliveries_history.up.sql
 --
--- The typed history of the message_deliveries shadow (dispatch://INFRA-7377, R4): one row for each
--- receipt (message.delivery) that asof's messageDeliveriesShadow reads, which it reads in place of
--- the events' payloads. Migration 20261214100111's trigger on events writes the row of each event
--- appended from its commit on, in the event's own transaction, and the background fill
--- store.FillHistory writes the rows of the events stored before it, with its progress row in
--- 20261218191520.
+-- The typed history of the message_deliveries shadow: one row for each receipt (message.delivery)
+-- that asof's messageDeliveriesShadow reads, which it reads in place of the events' payloads.
+-- Migration 20261214100111's trigger on events writes the row of each event appended from its
+-- commit on, in the event's own transaction, and the background fill, store.RunHistoryFills, writes
+-- the rows of the events stored before it, with its progress row in 20261218191520.
 --   event_id, event_seq, created_at, kind  the event's id, seq, created_at (its transaction's
 --       now(), the clock of every cut) and type. event_seq is the event's own seq, which the
 --       shadow reads: a direct message's receipt is an event of no owner, seq 0.
@@ -20,8 +19,9 @@
 -- nothing a writer could get wrong, since each row is a copy of its event. The unique key on
 -- event_id makes the trigger's rows and the fill's one to one, whatever their times.
 --
--- A new table that the release before neither reads nor writes, so the two builds run over it
--- together, and rolling back past it is an image rollback alone.
+-- The release before names this table nowhere, and its appends write rows here only through
+-- 20261214100111's trigger, as this release's do, so the two builds run over it together, and
+-- rolling back past it is an image rollback alone, which leaves the table and its rows in place.
 create table public.message_deliveries_history (
     event_id bigint not null,
     -- events.seq, which this copies, is integer.

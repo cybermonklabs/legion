@@ -3,8 +3,8 @@
 -- Writes 20261214100002's issue_links_history row of each whole-issue event, in the event's own
 -- transaction. A trigger rather than a write in events.Broker.Append, because the release before
 -- still serves while this one starts, and it appends the same events through its own Append, which
--- writes no history row. The events stored before this migration commits are the background
--- fill's (store.FillHistory, its progress row in 20261218191511).
+-- writes no history row. The events stored before this migration commits are the background fill's
+-- (store.RunHistoryFills, its progress row in 20261218191511).
 --
 -- The selection rule, which the fill writes word for word: the when list is the three whole-issue
 -- types, the one type list the issue_links shadow reads, and the function's guard selects the
@@ -22,8 +22,8 @@
 -- and holds back new inserts for as long as it waits, under the runner's five-second bound.
 --
 -- A rollback to the release before leaves the function and the trigger in place: that release
--- reads no history, and each event it appends still fires the trigger, so the history stays whole
--- for a release that reads it again.
+-- reads no history, and each event it appends that the trigger selects still writes its row, while
+-- a fill the rollback cut short waits at its cursor until a release that runs the fill boots again.
 create or replace function public.issue_links_history_capture() returns trigger language plpgsql as $$
 begin
   if (new.issue_key is not null) is not true then return null; end if;

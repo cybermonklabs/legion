@@ -1,12 +1,12 @@
 -- 20261214100106_asks_history_trigger.up.sql
 --
--- Writes 20261214100006's asks_history row of each event the asks shadow reads, in the event's
--- own transaction (dispatch://INFRA-7377, R4). A trigger rather than a write in
--- events.Broker.Append, because the release before still serves while this one starts, and it
--- appends the same events through its own Append, which writes no history row. On events rather
--- than on asks, because the row is an event's (its id, its seq, its created_at), and a reply in an
--- ask's thread writes no asks row. The events stored before this migration commits are
--- the background fill's (store.FillHistory, its progress row in 20261218191515).
+-- Writes 20261214100006's asks_history row of each event the asks shadow reads, in the event's own
+-- transaction. A trigger rather than a write in events.Broker.Append, because the release before
+-- still serves while this one starts, and it appends the same events through its own Append, which
+-- writes no history row. On events rather than on asks, because the row is an event's (its id, its
+-- seq, its created_at), and a reply in an ask's thread writes no asks row. The events stored before
+-- this migration commits are the background fill's (store.RunHistoryFills, its progress row in
+-- 20261218191515).
 --
 -- The selection rule, which the fill writes word for word: the when list is the seven ask state
 -- types, which the ask's state and its hand-back read, and the two types that create a comment,
@@ -33,8 +33,8 @@
 -- and holds back new inserts for as long as it waits, under the runner's five-second bound.
 --
 -- A rollback to the release before leaves the function and the trigger in place: that release
--- reads no history, and each event it appends still fires the trigger, so the history stays whole
--- for a release that reads it again.
+-- reads no history, and each event it appends that the trigger selects still writes its row, while
+-- a fill the rollback cut short waits at its cursor until a release that runs the fill boots again.
 create or replace function public.asks_history_capture() returns trigger language plpgsql as $$
 begin
   if (new.payload->>'id' is not null) is not true then return null; end if;

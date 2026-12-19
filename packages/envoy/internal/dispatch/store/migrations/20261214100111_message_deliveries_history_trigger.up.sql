@@ -1,11 +1,11 @@
 -- 20261214100111_message_deliveries_history_trigger.up.sql
 --
 -- Writes 20261214100011's message_deliveries_history row of each receipt the message_deliveries
--- shadow reads, in the event's own transaction (dispatch://INFRA-7377, R4). A trigger rather than a
--- write in events.Broker.Append, because the release before still serves while this one starts,
--- and it appends the same events through its own Append, which writes no history row. The events
--- stored before this migration commits are the background fill's (store.FillHistory, its progress
--- row in 20261218191520).
+-- shadow reads, in the event's own transaction. A trigger rather than a write in
+-- events.Broker.Append, because the release before still serves while this one starts, and it
+-- appends the same events through its own Append, which writes no history row. The events stored
+-- before this migration commits are the background fill's (store.RunHistoryFills, its progress row
+-- in 20261218191520).
 --
 -- The selection rule, which the fill writes word for word: the when list is message.delivery, and
 -- the function's guard keeps the receipts the shadow reads: an issue message's, its issue's event,
@@ -31,8 +31,8 @@
 -- and holds back new inserts for as long as it waits, under the runner's five-second bound.
 --
 -- A rollback to the release before leaves the function and the trigger in place: that release
--- reads no history, and each event it appends still fires the trigger, so the history stays whole
--- for a release that reads it again.
+-- reads no history, and each event it appends that the trigger selects still writes its row, while
+-- a fill the rollback cut short waits at its cursor until a release that runs the fill boots again.
 create or replace function public.message_deliveries_history_capture() returns trigger language plpgsql as $$
 begin
   if (new.issue_key is not null or (new.issue_key is null and new.seq = 0 and new.artifact_id is null and new.project_key is null)) is not true then return null; end if;
