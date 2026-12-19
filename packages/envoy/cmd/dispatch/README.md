@@ -8725,7 +8725,7 @@ go vet ./...
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s default ten-minute package deadline (about 600 s), so it runs first and on its own, with 20 minutes (`docs/testing.md`, "Go's package deadline").
-The test hooks, and every test that uses one, build only under `testhooks`, so the suite runs with it, as Bazel builds every test of the module.
+The test hooks build only under `testhooks`, and every test that uses one builds only under it or skips without it, so the suite runs with it, as Bazel builds every test of the module.
 Run without the tag, `go test` checks the production build: it skips each test that uses a hook, and still prints `ok`.
 The untagged `go vet ./...` checks that the production build compiles.
 

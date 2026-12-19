@@ -112,15 +112,15 @@
 #        The driver. An e2e script of this repository runs its cases with a driver it builds
 #        first, the e2e test binary of a Go package (go test -c -tags e2e, beside testhooks in
 #        packages/envoy), and a driver that does not build ends the run before any case starts.
-#        So the tool builds that binary itself, in
-#        each directory that holds a Go file of the line: before the copy, where the base builds a
-#        Go file there with the tag e2e, it builds the base's own driver, and a base whose driver
-#        does not build there without the line's files makes the line NO-TEST, as a go line's
-#        does; after the copy, a driver that does not build is the failure of the line's files,
-#        BUILD-FAILED, and the script does not run. That line names what the base lacks, as go's
-#        errors name it (undefined: <name>, <type> has no field or method <name>, unknown field
-#        <name> of <type>), and go's first error. A driver that builds runs the script, and its
-#        cases decide. A line with no Go file has no driver to build, and only its cases decide.
+#        So the tool builds that binary itself, in each directory that holds a Go file of the
+#        line: before the copy, where the base builds a Go file there with the tag e2e, it builds
+#        the base's own driver, and a base whose driver does not build there without the line's
+#        files makes the line NO-TEST, as a go line's does; after the copy, a driver that does not
+#        build is the failure of the line's files, BUILD-FAILED, and the script does not run. That
+#        line names what the base lacks, as go's errors name it (undefined: <name>, <type> has no
+#        field or method <name>, unknown field <name> of <type>), and go's first error. A driver
+#        that builds runs the script, and its cases decide. A line with no Go file has no driver
+#        to build, and only its cases decide.
 #   cmd  a command: its words are what follows the field --, run as they are, with no shell, in
 #        <dir> of the worktree, after the line's files are copied. <name> names the line and
 #        nothing else. The command runs with no input and with TMPDIR set to an empty directory of
@@ -802,7 +802,6 @@ for i in "${!kinds[@]}"; do
   make_worktree
   result=''
   drivers=()
-  line_tags=()
   if [[ $kind == go ]]; then
     remove_changed_tests "$dir"
     mapfile -t line_tags < <(module_tags "$dir")
@@ -812,8 +811,8 @@ for i in "${!kinds[@]}"; do
     remove_changed_tests "${drivers[@]}"
     for driver in "${drivers[@]}"; do
       [[ -z $result ]] || break
-      mapfile -t line_tags < <(module_tags "$driver" e2e)
-      check_base_package "$driver" "${line_tags[@]}"
+      mapfile -t driver_tags < <(module_tags "$driver" e2e)
+      check_base_package "$driver" "${driver_tags[@]}"
     done
   fi
   if [[ -z $result ]]; then

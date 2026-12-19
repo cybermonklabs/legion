@@ -2819,12 +2819,6 @@ func awaitQuiet(t testing.TB, database *store.Store, settled bool, heard func(qu
 	if len(quietServersOn(name)) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
 	}
-	for _, quiet := range quietServersOn(name) {
-		if quiet.documents != nil {
-			requireDocumentsIdle(t)
-			break
-		}
-	}
 	if heard == nil {
 		heard = func(quietRead) {}
 	}
@@ -2887,7 +2881,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 		}
 		joined[quiet.documents] = true
 		heard(quietRead{joining: at + ": its document service's work"})
-		if err := documentsIdle(ctx, quiet.documents); err != nil {
+		if err := documentsIdle(t, ctx, quiet.documents); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}

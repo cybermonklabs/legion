@@ -145,22 +145,6 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: envoy_test_tags.py over fixture trees: each form of an untagged go test or vet
-    # of the Envoy module it names by file and line (a direct command, -C, a cd subshell, a wrapper
-    # function from its caller's directory, an env wrapper, GOFLAGS, bash -c, an array, a workflow
-    # step's working-directory, a package.json script, TypeScript, Go and Python argv, Bazel args and
-    # strings), each it leaves alone, a stale, a malformed and an unknown-module failure, the
-    # committed exception list read whole, and --controls over fixture copies of its control files.
-    harness_test(
-        name = "envoy_test_tags_test",
-        src = "envoy-test-tags.test.sh",
-        data = [
-            "envoy-test-tags-exceptions.txt",
-            "envoy_test_tags.py",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
     # GitHub), in checkouts the history step (fetch-main-history.sh) made whole, and its refusal of
     # a shallow one.

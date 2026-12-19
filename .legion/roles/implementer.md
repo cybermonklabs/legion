@@ -12,7 +12,7 @@
   - `go -C packages/daemon test ./internal/<package> -run '^TestName$'`.
 
   - `go -C packages/envoy test -tags testhooks ./internal/<package> -run '^TestName$'`.
-    The module's test hooks, and every test that uses one, build only under `testhooks`; without the tag such a test prints `ok` with `[no tests to run]`.
+    The module's test hooks build only under `testhooks`, and every test that uses one builds only under it or skips without it; without the tag such a test prints `ok`, with `[no tests to run]` or a skip.
 
   - `go -C packages/daemon vet -tags e2e ./internal/<package>/` for each daemon package that you touched.
 

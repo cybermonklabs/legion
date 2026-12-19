@@ -160,10 +160,10 @@ go vet ./...
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
 package deadline").
 
-The test hooks, and every test that uses one, build only under `testhooks`, so the tests run
-with it, as Bazel builds every test of this module. Without the tag, `go test` builds the
-production code and skips each test that uses a hook, and still prints `ok`; the untagged
-`go vet ./...` checks that the production build compiles.
+The test hooks build only under `testhooks`, and every test that uses one builds only under it
+or skips without it, so the tests run with it, as Bazel builds every test of this module. Without
+the tag, `go test` builds the production code and skips each test that uses a hook, and still
+prints `ok`; the untagged `go vet ./...` checks that the production build compiles.
 
 A test split out of `<name>_test.go` because it uses a hook goes in `<name>_testhooks_test.go`,
 under `//go:build testhooks` or the origin file's constraint `&& testhooks`; a file whose every

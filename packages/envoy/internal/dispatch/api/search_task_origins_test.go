@@ -29,7 +29,7 @@ import (
 
 const searchTaskOriginBase = "f6e969538d9747d457ad3cf40e39593b7e7e07c6"
 const searchTaskOriginDir = "testdata/search_task_origins"
-const searchTaskOriginCommand = `cd packages/envoy && DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" DISPATCH_SEARCH_ORIGINS_BASE=f6e969538d9747d457ad3cf40e39593b7e7e07c6 DISPATCH_SEARCH_ORIGINS_CAPTURE="$PWD/internal/dispatch/api/testdata/search_task_origins/main.json" go test -tags testhooks -count=1 -timeout=10m -run '^TestCaptureSearchTaskOriginBaseline$' -v ./internal/dispatch/api/`
+const searchTaskOriginCommand = `cd packages/envoy && DISPATCH_TEST_DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" DISPATCH_SEARCH_ORIGINS_BASE=f6e969538d9747d457ad3cf40e39593b7e7e07c6 DISPATCH_SEARCH_ORIGINS_CAPTURE="$PWD/internal/dispatch/api/testdata/search_task_origins/main.json" go test -count=1 -timeout=10m -run '^TestCaptureSearchTaskOriginBaseline$' -v ./internal/dispatch/api/`
 
 type searchTaskOriginFixture struct {
 	Name             string   `json:"name"`

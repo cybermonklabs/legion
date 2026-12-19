@@ -83,7 +83,7 @@ const (
 	// which is what makes the pair evidence of where the values came from.
 	recordedBase = "824cea7ea76f9c1e580ba168b2110aa0af98d4cb"
 	// recordedBy is how the record is made again, on the commit whose spellings it records.
-	recordedBy = "BROKER_TEST_DATABASE_URL=… go test -tags recordprincipals,testhooks -run TestRecordStoredPrincipals -count=1 ./internal/cipher/enroll/"
+	recordedBy = "BROKER_TEST_DATABASE_URL=… go test -tags recordprincipals -run TestRecordStoredPrincipals -count=1 ./internal/cipher/enroll/"
 )
 
 // TestStoredPrincipalsStayValid replays every identity string today's broker stored and

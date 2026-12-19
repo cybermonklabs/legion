@@ -23,7 +23,7 @@ import (
 // TestCaptureConsumerListFixtures, each by the command its file's `command` names, run from
 // packages/envoy:
 //
-//	go test -tags testhooks -count=1 -run '^TestCaptureConsumerListFixtures/<name>$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list
+//	go test -count=1 -run '^TestCaptureConsumerListFixtures/<name>$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list
 //
 // Biome leaves the directory as written (biome.json), so each answer keeps the bytes it was given.
 var captureConsumerListDir = flag.String("capture-consumer-list-dir", "", "write the consumer list fixtures into this directory")
@@ -382,7 +382,7 @@ func marshalConsumerList(t *testing.T, list natsserver.JSApiConsumerListResponse
 // from run to run.
 func keepConsumerListFixture(t *testing.T, name string, fixture consumerListFixture, check func(answer []byte) error) {
 	t.Helper()
-	fixture.Command = fmt.Sprintf("go test -tags testhooks -count=1 -run '^TestCaptureConsumerListFixtures/%s$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list", name)
+	fixture.Command = fmt.Sprintf("go test -count=1 -run '^TestCaptureConsumerListFixtures/%s$' ./internal/bus/ -args -capture-consumer-list-dir testdata/consumer-list", name)
 	if err := check([]byte(fixture.Answer)); err != nil {
 		t.Fatalf("the %s answer: %v\n%s", fixture.Source, err, fixture.Answer)
 	}

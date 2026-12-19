@@ -1,33 +1,53 @@
 # The exceptions of .github/scripts/envoy_test_tags.py, one a line:
-# <path glob><TAB><text the command holds, or *><TAB><reason>.
-# Each excuses the failing go test or go vet commands at a path its glob matches whose text holds
-# its text: an envoy command without testhooks, or one whose module the check cannot read. An
-# entry that excuses no failing command fails the check as stale.
+# <path><TAB><command><TAB><count><TAB><reason>.
+# Each excuses the failing go test or go vet commands at that exact path whose text is the command
+# exactly as the check prints it before its cut (in a BUILD.bazel or .bzl file, the name of the
+# target, else the macro, that holds the command), and count is how many it excuses: an envoy
+# command without testhooks, or one whose module the check cannot read. An entry that excuses no
+# command fails the check as stale, and one that excuses another number than its count fails too.
 #
-# The daemon (packages/daemon) and infra (packages/envoy/infra) modules need no entry: the check
-# reads them as other modules by their directory. //packages/envoy/cmd/dispatch:openapi_check, the
-# OpenAPI check of the untagged binary, runs the built binary, not the go tool's test or vet, so
-# the check reads no command of it and it needs no entry either.
+# The daemon (packages/daemon) and infra (packages/envoy/infra) modules need no entry where a
+# command names their directory. //packages/envoy/cmd/dispatch:openapi_check, the OpenAPI check of
+# the untagged binary, runs the built binary, not the go tool's test or vet, so the check reads no
+# command of it and it needs no entry either.
 
 # The production actions, untagged by design.
-packages/envoy/scripts/production-unit.sh	go test -count=1 -json	The production unit (//packages/envoy:production_unit) runs, untagged, each top-level test that only the build without testhooks compiles; testhooks would leave those tests out.
-packages/envoy/BUILD.bazel	go vet ./...	//packages/envoy:go_vet_linux is the untagged vet of the production build; //packages/envoy:go_vet_linux_testhooks vets the same tree with testhooks.
-bazel/go/defs.bzl	go vet -vettool=	The generated darwin vet (go_vet_darwin) runs one vet for each tag set go_build_tags.py reads off the module's build constraints: the first holds every tag, testhooks among them, and the last is the production build's.
-.github/workflows/ci-caches.yaml	go vet -vettool=	The darwin vet's cache fill runs go_vet_darwin's command (bazel/go/defs.bzl), one vet for each tag set go_build_tags.py reads off the module, testhooks in the first.
+packages/envoy/scripts/production-unit.sh	env -u TEST_SRCDIR -u TEST_WORKSPACE -u TEST_TARGET go test -count=1 -json -run "^(${tests[*]})\$" "$dir"	1	The production unit (//packages/envoy:production_unit) runs, untagged, each top-level test that only the build without testhooks compiles; testhooks would leave those tests out.
+packages/envoy/BUILD.bazel	go_vet_linux	1	//packages/envoy:go_vet_linux is the untagged vet of the production build; //packages/envoy:go_vet_linux_testhooks vets the same tree with testhooks.
+bazel/go/defs.bzl	go_vet_darwin	1	The generated darwin vet runs one vet for each tag set go_build_tags.py reads off the module's build constraints: the first holds every tag, testhooks among them, and the last is the production build's.
+.github/workflows/ci-caches.yaml	GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...	1	The darwin vet's cache fill runs go_vet_darwin's command (bazel/go/defs.bzl), one vet for each tag set go_build_tags.py reads off the module, testhooks in the first.
 
 # Throwaway modules a test or a fixture script writes, which are not the envoy module.
-packages/envoy/cmd/spec-check/citations_test.go	./a	The test builds ./a in the throwaway module it writes beside its fixture repository.
-packages/envoy/internal/dispatch/specgraph/testdata/**	*	The fixture packages, and the scripts that remake their reports, run go test in the scratch module example.com/acme/gotest that each writes.
-packages/envoy/internal/dispatch/specreport/testdata/probe/make-reports.sh	*	It runs go test in the scratch module example.com/acme/probe it writes from cases/.
-packages/envoy/cmd/ci-report/testdata/timeout-words/make-report.sh	*	It runs go test in the scratch module example.com/acc it writes from cases/.
-packages/envoy-client/test/fixtures/ci-report/make-reports.sh	*	It runs go test in the scratch module example.com/acme/probe it writes from cases/.
-packages/envoy-client/test/fixtures/ci-report-long-output/make-report.sh	*	It runs go test in the scratch module example.com/acc it writes from cases/.
-scripts/e2e/lib/daemon-go-job.test.ts	./a ./b	The test runs go test in the throwaway module example.test/fixture it writes.
-scripts/red-at-base.test.sh	${repo}/calc	The test runs go test in the calc package of the scratch repository it writes.
+packages/envoy/cmd/spec-check/citations_test.go	go test -count=1 -run ^$ ./a	1	The test builds ./a in the throwaway module it writes beside its fixture repository.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/cases/child/child_test.go	go test -count=1 -trimpath -timeout 1s -run ^TestChildSleeps$ .	1	A fixture package of the scratch module example.com/acme/gotest, which runs a child go test of itself there.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh	go test -json -trimpath "${flags[@]}" "./$name/"	1	It runs go test in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh	go test -c -trimpath -o "$binaries/$name.test" "./$name/"	1	It builds the test binaries of the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh	go test -v -trimpath -count=1 -timeout 1s "./$name/"	1	It runs go test in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/make-reports.sh	GOTOOLCHAIN=go1.26.11 go test -json -trimpath -count=1 ./subprint/	1	It runs go test with an older Go in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/cached/make-reports.sh	GOTEST_RUN=1 go test -json -trimpath "$@"	1	It runs go test in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/cached/make-reports.sh	GOTEST_RUN=2 go test -json -trimpath "$@"	1	It runs go test in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/cached/make-reports.sh	GOTEST_RUN=1 go test -json -trimpath ./cached/	1	It runs go test in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/cached/make-reports.sh	GOTEST_RUN=1 go test -json -trimpath "./$long/"	1	It runs go test in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specgraph/testdata/gotest/cached/make-reports.sh	GOTEST_RUN=1 go test -json -trimpath ./mainline/	1	It runs go test in the scratch module example.com/acme/gotest it writes from cases/.
+packages/envoy/internal/dispatch/specreport/testdata/probe/make-reports.sh	go test -json -count=1 -trimpath -timeout 5s ./...	1	It runs go test in the scratch module example.com/acme/probe it writes from cases/.
+packages/envoy/internal/dispatch/specreport/testdata/probe/make-reports.sh	go test -count=1 -trimpath -run '^$' ./slow/	1	It builds the slow package of the scratch module example.com/acme/probe it writes from cases/.
+packages/envoy/internal/dispatch/specreport/testdata/probe/make-reports.sh	setsid go test -json -count=1 -trimpath -timeout 10m -run '^TestTheSlowReadEnds$' ./slow/	1	It runs go test in the scratch module example.com/acme/probe it writes from cases/.
+packages/envoy/internal/dispatch/specreport/testdata/probe/make-reports.sh	go test -json -trimpath -run '^TestTheQuickReadEnds$' ./slow/	2	It runs this go test twice, the second from the test cache, in the scratch module example.com/acme/probe it writes from cases/.
+packages/envoy/cmd/ci-report/testdata/timeout-words/make-report.sh	go test -json -count=1 -trimpath "$@"	1	It runs go test in the scratch module example.com/acc it writes from cases/.
+packages/envoy-client/test/fixtures/ci-report/make-reports.sh	PROBE_FAILS=$2 go test -json -count=1 -trimpath -run "$4" .	1	It runs go test in the scratch module example.com/acme/probe it writes from cases/.
+packages/envoy-client/test/fixtures/ci-report-long-output/make-report.sh	go test -json -count=1 -trimpath ./output/	1	It runs go test in the scratch module example.com/acc it writes from cases/.
+scripts/e2e/lib/daemon-go-job.test.ts	go test -json -count=1 ./a ./b	1	The test runs go test in the throwaway module example.test/fixture it writes.
+scripts/red-at-base.test.sh	go -C "${repo}/calc" test -count=1 -v -run "^TestUnicode\$/^a${nbsp}b\$" .	1	The test runs go test in the calc package of the scratch repository it writes.
+tools/models/internal/manifest/workspace_test.go	go test -v -count=1 .	1	The test runs go test in the app module of the scratch workspace it writes.
+tools/models/internal/runner/replacement_chain_test.go	go test ./checks	3	The test runs go test in the scratch module example.com/checks it writes, three times.
 
-# Commands whose directory comes from outside the file, of another module or of no module.
-.github/scripts/go-envoy-infra-fill-build.sh	*	The infra module's cache fill: ci-caches.yaml runs it with working-directory packages/envoy/infra, a module of its own.
-scripts/e2e/lib/daemon-go-job-run.sh	go -C "$dir" test	The daemon Go Job's runner: each step's dir is a directory of packages/daemon, read from the Job's run.json (daemon-go-job.sh).
-packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts	./cmd/daemon-pane	goInDaemonModule builds ./cmd/daemon-pane in the module it is given, a checkout's packages/daemon.
-.github/actions/setup-bazel/downloader-config.test.sh	testdata/downloader-config_test.go	It runs go test with GOWORK=off on one test file of its testdata, which no module holds.
-.github/actions/setup-bazel/remote-cache.test.sh	testdata/remote-cache_test.go	It runs go test with GOWORK=off on one test file of its testdata, which no module holds.
+# Commands whose directory comes from a variable or another file, of another module or of none.
+.github/scripts/go-envoy-infra-fill-build.sh	go vet -tags pulumilive,natslive ./...	1	The infra module's cache fill: ci-caches.yaml runs it with working-directory packages/envoy/infra, a module of its own.
+.github/scripts/go-envoy-infra-fill-build.sh	go test -c -o /dev/null ./...	1	The infra module's cache fill: ci-caches.yaml runs it with working-directory packages/envoy/infra, a module of its own.
+.github/scripts/go-envoy-infra-fill-build.sh	GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../../.github/scripts/go-vet-tool.sh "$flag" ./...	1	The infra module's darwin vet fill: ci-caches.yaml runs it with working-directory packages/envoy/infra, a module of its own.
+scripts/e2e/lib/daemon-go-job-run.sh	env -u OUTPUT -u INPUT -u CONFIG go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}"	1	The daemon Go Job's runner: each step's dir is a directory of packages/daemon, read from the Job's run.json (daemon-go-job.sh).
+packages/pi-legion/scripts/skill-scenarios/daemon-pane.ts	go test -c -vet=off -o binary -overlay overlay ./cmd/daemon-pane	1	goInDaemonModule builds ./cmd/daemon-pane in the module it is given, a checkout's packages/daemon.
+packages/pi-legion/scripts/skill-scenarios/label-texts.sh	go test -c -tags e2e -o "$bin/" ./internal/workflow ./internal/daemon ./internal/api	1	compile runs in "$daemon", the label's packages/daemon, a module of its own.
+docs/research/temporal-evaluation-2026-11/run.sh	go vet ./...	1	It vets in prototype_dir, the research prototype's own module (docs/research/temporal-evaluation-2026-11/prototype).
+.github/actions/setup-bazel/downloader-config.test.sh	HOME_RC_SCRIPT="$script_dir/home-rc.sh" BAZEL_VERSION_FILE="$script_dir/../../../.bazelversion" GOWORK=off GOFLAGS="${GOFLAGS:--p=1}" go test -count=1 -v -timeout 10m "$script_dir/testdata/downloader-config_test.go"	1	It runs go test with GOWORK=off on one test file of its testdata, which no module holds.
+.github/actions/setup-bazel/remote-cache.test.sh	REMOTE_CACHE_SCRIPT="$script_dir/remote-cache.sh" GOWORK=off GOFLAGS="${GOFLAGS:--p=1}" go test -count=1 -v "$script_dir/testdata/remote-cache_test.go"	1	It runs go test with GOWORK=off on one test file of its testdata, which no module holds.

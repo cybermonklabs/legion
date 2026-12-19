@@ -1801,9 +1801,8 @@ check_k10f() {
 # (Runner.checks), and the guard currentPolicyAdmits makes for the judge inside the decision
 # transaction. The copy leaves out
 # the large build products at the module root (out/, and the dispatch-e2e and dispatchd-test
-# binaries), which no
-# build of cmd/cipherd reads, and GOWORK=off below builds it as the module it is rather than
-# through the repository's workspace, so nothing of this run touches go.work.sum.
+# binaries), which no build of cmd/cipherd reads, and GOWORK=off below builds it as the module it
+# is rather than through the repository's workspace, so nothing of this run touches go.work.sum.
 #
 # Each edit is checked after it is made. A patch that silently matched nothing would build the
 # very broker this check already has, and the control would then "pass" for the wrong reason:
