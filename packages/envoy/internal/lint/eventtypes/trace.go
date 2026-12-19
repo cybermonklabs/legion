@@ -564,13 +564,20 @@ func (tr *tracer) constant(expr ast.Expr) (string, bool) {
 }
 
 // followConcatenation adds each string a + chain can hold: each of its head's strings joined to
-// each of its tail's, with the faults of both.
+// each of its tail's, with the faults of both. A side that holds no string and no fault (another
+// event's type, or its own value reached again through a cycle) would leave the product empty
+// and pass, so it is a fault.
 func (tr *tracer) followConcatenation(e *ast.BinaryExpr, into *traced) {
 	var head, tail traced
 	tr.follow(located{expr: e.X}, &head)
 	tr.follow(located{expr: e.Y}, &tail)
 	into.faults = append(into.faults, head.faults...)
 	into.faults = append(into.faults, tail.faults...)
+	for side, found := range map[ast.Expr]*traced{e.X: &head, e.Y: &tail} {
+		if len(found.texts) == 0 && len(found.faults) == 0 {
+			into.fault(side.Pos(), "a concatenation onto "+types.ExprString(side)+", which holds no string the rule finds (another event's type, or its own value through a cycle)")
+		}
+	}
 	for left := range head.texts {
 		for right := range tail.texts {
 			into.add(left+right, e.Pos())

@@ -135,3 +135,12 @@ func (k kindList) events() []model.Event {
 func rangedReceiver() []model.Event {
 	return kindList{"planted.recvrange"}.events()
 }
+
+// A concatenation onto another event's type, and onto its own value through a cycle.
+func concatenated(event model.Event, closed bool) []model.Event {
+	suffixed := "issue.closed"
+	if closed {
+		suffixed = suffixed + ".x"
+	}
+	return []model.Event{{Type: event.Type + ".x"}, {Type: suffixed}}
+}

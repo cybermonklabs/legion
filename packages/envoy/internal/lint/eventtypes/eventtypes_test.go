@@ -34,8 +34,9 @@ var testWriters = []Writer{
 // assignment, an interface method's result, a read of a map, another package's sink used as a
 // value, a call that passes another call's several results, a range over a slice an element write
 // changes, a range over an exported package-level variable, a receiver the body assigns, and a
-// range over such a receiver; and (other.go) an exported field and an exported variable no package
-// stores a value in, where an exported field api stores in is not reported.
+// range over such a receiver, and a concatenation onto another event's type or onto its own value
+// through a cycle; and (other.go) an exported field and an exported variable no package stores a
+// value in, where an exported field api stores in is not reported.
 func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 	t.Parallel()
 	faults := "cmd/dispatch: internal/dispatch/api/faults.go:"
@@ -48,6 +49,8 @@ func TestATypeTheListLacksIsReportedInEachShape(t *testing.T) {
 		faults+"114: "+cannot+"a receiver, whose value the rule does not follow"+at+"114:",
 		faults+"129: "+cannot+"an element of k"+at+"130:",
 		faults+"12: "+cannot+"a call of fmt.Sprintf, a function of another package, whose result the rule cannot see"+at+"12:",
+		faults+"143: "+cannot+"a concatenation onto suffixed, which holds no string the rule finds (another event's type, or its own value through a cycle)"+at+"145:",
+		faults+"145: "+cannot+"a concatenation onto event.Type, which holds no string the rule finds (another event's type, or its own value through a cycle)"+at+"145:",
 		faults+"19: "+cannot+"a parameter of a function literal, whose calls the rule does not follow"+at+"19:",
 		faults+"26: "+cannot+"a parameter of api.valued, which the package also uses as a value, whose calls the rule does not follow"+at+"26:",
 		faults+"35: "+wrote+`"planted.method" (from internal/dispatch/api/faults.go:39:`,
