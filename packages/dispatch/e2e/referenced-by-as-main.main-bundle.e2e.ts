@@ -41,6 +41,7 @@ import { blockNode } from "./issue-page-g";
 import { primarySpec, rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { Supervisor } from "./local-instance-support";
+import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { conversationTurn } from "./reference-surfaces";
 import {
   COUNT_ROUTE,
@@ -524,7 +525,8 @@ test("the new page's References leaves out a private project's issue and comment
 });
 
 // SLOW(>=2s): fifty links written through the API, then for each of two readers the new issue
-// page loaded on both dashboards, with this tree's count held while its list is pressed.
+// page loaded on both dashboards, and this tree's loaded twice with its count held: once until the
+// list stands at its top, and once until a press has drawn its second page.
 test("the new page's Show more takes a press while its count is out, and its number moves no row, as at main @phone", async ({
   browser,
   mainBundle,
@@ -532,9 +534,9 @@ test("the new page's Show more takes a press while its count is out, and its num
   test.setTimeout(300_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) {
-    // This tree's count is held until the press has drawn its rows: the first page answers, and
-    // the count's read waits here. The route stands before the page loads.
-    const counted = Promise.withResolvers<void>();
+    // Each read of this tree's count waits until the case lets it go, and a new hold holds the
+    // reads after it. The route stands before the page loads.
+    let counted = Promise.withResolvers<void>();
     const both = await bothBundles(browser, mainBundle, login, testInfo, true, async (head) => {
       await head.route(`**${COUNT_ROUTE}?**`, async (route) => {
         await counted.promise;
@@ -542,24 +544,21 @@ test("the new page's Show more takes a press while its count is out, and its num
       });
     });
     try {
-      const what = `the new page's References as ${login} after one press`;
+      const what = `the new page's References as ${login}`;
       const reference = await referenceOf(both.main, seeded, "details", login);
       expectCountAsAtMain(reference, what);
       const total = rowsOf(reference.cards);
       expect(total, `${login}'s list holds no third page`).toBeGreaterThan(2 * PAGE_ROWS);
 
-      const panel = await openList(both.head, seeded, "details");
+      const panel = both.head.locator(LIST_PANELS.details);
       const more = panel.locator(LIST_SHOW_MORE.details);
-      await expect(drawnRows(panel)).toHaveCount(PAGE_ROWS);
-      await expect(more, "Show more names a number while its count is out").toHaveText(
-        CONTROL_LABELS.show_more
-      );
-      await more.click();
-      await expect(drawnRows(panel), "a press while the count is out drew no rows").toHaveCount(
-        2 * PAGE_ROWS
-      );
-      await expect(more).toHaveText(CONTROL_LABELS.show_more);
-      const boxes = () =>
+      // Where the list stands as the reader sees it: the box of each row it draws and of the Files
+      // row under References, and the scroll of each box that holds the list. The page's scroll
+      // anchoring is off (`withoutScrollAnchoring`), as in Safari, which has none: with it on,
+      // Chromium scrolls by what is drawn above the row it anchors on, so the rows move down the
+      // page while their boxes stand still on screen. A scroll the page makes itself to keep a row
+      // in place shows in the scroll offsets.
+      const place = () =>
         panel.evaluate((section) => {
           const box = (element: Element | null | undefined) => {
             if (element === null || element === undefined) return null;
@@ -569,21 +568,52 @@ test("the new page's Show more takes a press while its count is out, and its num
           const files = document
             .querySelector('[data-testid="issue-margin"] [data-testid="issue-files"]')
             ?.closest('[data-margin-section="references"] > div > div');
+          const scrolls: number[][] = [];
+          for (let up = section.parentElement; up !== null; up = up.parentElement) {
+            scrolls.push([up.scrollLeft, up.scrollTop]);
+          }
           return {
             files: box(files),
             rows: [...section.querySelectorAll(":scope > ul > li > ul > li")].map(box),
+            scrolls,
           };
         });
-      const before = await settledValue(`${what}, before its count answers`, boxes);
-      expect(before.files, "Details draws no Files row under References").not.toBeNull();
-      counted.resolve();
-      await expect(
-        more,
-        "Show more never named the merge base's number less the withheld rows"
-      ).toHaveText(showMoreName(total - 2 * PAGE_ROWS));
-      const after = await settledValue(`${what}, once its count answered`, boxes);
-      expect(after, "the count's number moved a row or the Files row").toEqual(before);
-      await expectOwed(panel, reference, 2 * PAGE_ROWS, what);
+      // With `drawn` rows drawn and the count still held, lets the count answer, and holds that
+      // its number comes to Show more and moves no row and not the Files row.
+      const countArrives = async (drawn: number, step: string) => {
+        await expect(drawnRows(panel), step).toHaveCount(drawn);
+        await expect(more, `${step}: Show more names a number while its count is out`).toHaveText(
+          CONTROL_LABELS.show_more
+        );
+        await settledState(panel, LIST_SHOW_MORE.details, `${step}, before its count answers`);
+        const before = await settledValue(`${step}, before its count answers`, place);
+        expect(before.files, "Details draws no Files row under References").not.toBeNull();
+        counted.resolve();
+        await expect(
+          more,
+          `${step}: Show more never named the merge base's number less the withheld rows`
+        ).toHaveText(showMoreName(total - drawn));
+        const after = await settledValue(`${step}, once its count answered`, place);
+        expect(after, `${step}: the count's number moved a row or the Files row`).toEqual(before);
+        await expectOwed(panel, reference, drawn, step);
+      };
+
+      await openList(both.head, seeded, "details");
+      await withoutScrollAnchoring(both.head);
+      await countArrives(PAGE_ROWS, `${what}, at the list's top with no press`);
+
+      counted = Promise.withResolvers<void>();
+      await openList(both.head, seeded, "details");
+      await withoutScrollAnchoring(both.head);
+      await expect(drawnRows(panel)).toHaveCount(PAGE_ROWS);
+      await expect(more, "Show more names a number while its count is out").toHaveText(
+        CONTROL_LABELS.show_more
+      );
+      await more.click();
+      await expect(drawnRows(panel), "a press while the count is out drew no rows").toHaveCount(
+        2 * PAGE_ROWS
+      );
+      await countArrives(2 * PAGE_ROWS, `${what} after one press`);
     } finally {
       counted.resolve();
       await both.close();
