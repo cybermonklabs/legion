@@ -138,7 +138,7 @@ func selectionHub(t *testing.T) (string, *natsgo.Conn) {
 // a name carrying it as its logical name.
 func consumersOf(t *testing.T, conn *natsgo.Conn, sessionID string) []string {
 	t.Helper()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(
 	t.Parallel()
 	uri, admin := selectionHub(t)
 	ctx := context.Background()
-	js, err := jetstream.New(admin)
+	js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 	if err != nil {
 		t.Fatal(err)
 	}

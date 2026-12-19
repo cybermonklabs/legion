@@ -52,7 +52,7 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 		t.Fatalf("open the session-consumer connection through the relay: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	delivery.relay = &recordingRelay{}
+	delivery.relay = quietRelay{}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery}, "test-machine", logging.NewWithWriter("test", io.Discard))
 

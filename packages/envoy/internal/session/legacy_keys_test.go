@@ -20,7 +20,7 @@ import (
 func TestASessionRegistryOverKeysAnEarlierListenerStoredServesAndDeletesThem(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

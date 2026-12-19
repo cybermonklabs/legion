@@ -329,8 +329,7 @@ type answerReading struct {
 // the first answer accept takes (accept answers nil). An answer accept refuses is passed over, and
 // the wait's failure prints the last one and why. The answers come to one subscription of their
 // own, read without waiting at each ask, so a request the server leaves unanswered holds nothing
-// up. It is in this untagged file so that the capture-tagged kv_stored_keys_capture_test.go, which
-// builds with the untagged files, waits through it too (answerTo).
+// up.
 func awaitAnswer(t *testing.T, conn *nats.Conn, subject string, request []byte, what string, accept func([]byte) error) []byte {
 	t.Helper()
 	answers := make(chan *nats.Msg, 1024)

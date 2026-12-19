@@ -1509,7 +1509,7 @@ func (h roomHub) jetStreamAnswersOnARoomSubject(t *testing.T) {
 
 	kv := testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: bus.InterestBucket})
 	t.Cleanup(func() {
-		js, err := h.admin.JetStream()
+		js, err := h.admin.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		require.NoError(t, js.DeleteKeyValue(bus.InterestBucket))
 	})
@@ -1584,7 +1584,7 @@ func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(answer.Data), `"error"`, "consumer create: %s", answer.Data)
 	t.Cleanup(func() {
-		js, err := h.admin.JetStream()
+		js, err := h.admin.JetStream(testnats.MaxWait(t))
 		require.NoError(t, err)
 		require.NoError(t, js.DeleteConsumer(bus.Stream, durable))
 	})
@@ -1600,7 +1600,7 @@ func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
 func (h roomHub) streamReadHoldsNoPlaintext(t *testing.T) {
 	publisher := h.dispatch(t, "publisher")
 	listener := h.listenerConn(t)
-	js, err := h.admin.JetStream()
+	js, err := h.admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	info, err := js.StreamInfo(bus.Stream)
 	require.NoError(t, err)

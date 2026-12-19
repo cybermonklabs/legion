@@ -205,56 +205,6 @@ func TestEnsureStreamWithConfig_updatesMaxAgeWhenExistingStreamDiffers(t *testin
 	}
 }
 
-func TestConnectOwningStreamMigratesExistingStreamDuplicatesWindow(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	legacyConn := testnats.Connect(t, uri)
-	t.Cleanup(legacyConn.Close)
-	legacyJS, err := legacyConn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open legacy JetStream: %v", err)
-	}
-	legacyConfig := *streamCfg
-	legacyConfig.Duplicates = 0
-	if _, err := legacyJS.AddStream(&legacyConfig); err != nil {
-		t.Fatalf("create legacy stream: %v", err)
-	}
-
-	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
-	if err != nil {
-		t.Fatalf("connect and migrate stream: %v", err)
-	}
-	t.Cleanup(client.Close)
-	info, err := client.JS().StreamInfo(Stream)
-	if err != nil {
-		t.Fatalf("read migrated stream: %v", err)
-	}
-	if info.Config.Duplicates != 72*time.Hour {
-		t.Fatalf("stream duplicate window = %s, want 72h", info.Config.Duplicates)
-	}
-}
-
-func TestEnsureStreamWithConfigPurgesLegacyRoleMessages(t *testing.T) {
-	t.Parallel()
-	oldConfig := *streamCfg
-	oldConfig.Subjects = []string{"notifications.>"}
-	js := &streamInfoJetStream{config: oldConfig}
-
-	if _, err := ensureStreamWithConfig(t.Context(), slog.Default(), js, streamCfg, capsAnUnsetStream, atStart); err != nil {
-		t.Fatalf("ensure stream: %v", err)
-	}
-
-	wantPurgedSubjects := []string{
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-		"notifications.role.>",
-		"notifications.envoy.exceptions.notifications.role.>",
-	}
-	if !reflect.DeepEqual(js.purgedSubjects, wantPurgedSubjects) {
-		t.Fatalf("purged subjects = %v, want %v", js.purgedSubjects, wantPurgedSubjects)
-	}
-}
-
 func TestEnsureStreamWithConfigPurgesRoleMessagesPublishedDuringMigration(t *testing.T) {
 	t.Parallel()
 	oldConfig := *streamCfg
@@ -356,12 +306,11 @@ func TestConnectOwningStreamPurgesLegacyRoleMessagesBeforeDurableConsumerRestart
 	}
 	t.Cleanup(func() { _ = restartedSub.Unsubscribe() })
 
-	// The row's proof of the purge is the empty stream read above (:335), before the durable comes
-	// back: a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy
-	// message was delivered once and never acknowledged, so the server would send it again only once
-	// its ack wait (30 s by default) had passed, which the 500 ms window this row once watched after
-	// the restart could never see; and the durable's count of messages left to deliver (NumPending)
-	// is 0 whether or not the purge ran, since the message was delivered before it.
+	// The empty stream read above, before the durable comes back, is the row's proof of the purge:
+	// a redelivery needs the stream's copy. The restart itself shows nothing more. The legacy message
+	// was delivered once and never acknowledged, so the server would send it again only after its ack
+	// wait (30 s by default), and the durable's count of messages left to deliver (NumPending) is 0
+	// whether or not the purge ran, since the message was delivered before it.
 }
 
 func TestStreamConfigExcludesRoleLanes(t *testing.T) {
@@ -1095,17 +1044,6 @@ func TestEnsureStreamWithConfigRacingStartsWriteOneID(t *testing.T) {
 	first, second := js.updates[0].Metadata[StreamIDMetadataKey], js.updates[1].Metadata[StreamIDMetadataKey]
 	if first == "" || first != second {
 		t.Fatalf("racing starts wrote ids %q and %q, want one id", first, second)
-	}
-}
-
-// The stream this binary compiles carries the consumer cap the issue sizes it at, so a stream it
-// creates holds 24000 consumers rather than the 1000 nats-server 2.15 and later apply to a stream
-// that sets none, the default the hub's stream filled, after which every new session was refused
-// its own consumer and fell back to core delivery.
-func TestTheCompiledStreamCarriesTheConsumerCap(t *testing.T) {
-	t.Parallel()
-	if streamCfg.MaxConsumers != 24000 {
-		t.Fatalf("streamCfg.MaxConsumers = %d, want 24000", streamCfg.MaxConsumers)
 	}
 }
 

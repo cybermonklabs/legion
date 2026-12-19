@@ -22,15 +22,33 @@ func TestALostConditionalWriteOnAReplicatedBucketIsTheStoresAnswer(t *testing.T)
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.Servers[0].URL())
 	t.Cleanup(conn.Close)
+	// The start's context waits the ten seconds every production caller opens its context with
+	// (bus.RequestTimeout), a bound of one send, and serves EnsureKeyValue alone: on the
+	// three-member cluster the start sends again its lookup, its create and its reads of the
+	// bucket's stream when the members leave one unanswered (sentAgain, awaitStream), which never
+	// draws an answer later, so a send that waited for the test's deadline would hold the start
+	// that long.
 	js, err := conn.JetStream(nats.MaxWait(bus.RequestTimeout))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_listener_replicated_conflict_test"
-	kv, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	opened, err := bus.EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("create the three-copy bucket: %v", err)
 	}
+	// The test's own put and the race's update are each sent once, so they go through the bucket
+	// opened again on a context that waits to the test's deadline, on the same connection to
+	// member 0.
+	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket: %v", err)
+	}
+	legacy, err := bucketJS.KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
+	kv := bus.NewKeyValue(legacy, opened.WatchHandle(), opened.Streams())
 	cluster.MoveStreamLeader(t, "KV_"+bucket, 0)
 	revision, err := kv.Put("role", []byte("claim"))
 	if err != nil {

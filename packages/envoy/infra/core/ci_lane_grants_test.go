@@ -3,7 +3,6 @@ package core_test
 import (
 	"slices"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -52,7 +51,9 @@ func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	require.NoError(t, err)
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 
-	_, js, _ := connectGranted(t, uri, adminSeed, 10*time.Second)
+	admin, _ := connectGranted(t, uri, adminSeed)
+	js, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
 	made := false
 	for _, store := range topology.Declared() {
 		if store.Name() != topology.CIEventsStream {
@@ -69,7 +70,7 @@ func TestOnlyDispatchAndTheWebhookListenerHostPublishOnTheCILane(t *testing.T) {
 	conns := make(map[string]*natsgo.Conn, len(users))
 	refusals := make(map[string]<-chan error, len(users))
 	for _, u := range users {
-		conns[u.name], _, refusals[u.name] = connectGranted(t, uri, u.seed, time.Second)
+		conns[u.name], refusals[u.name] = connectGranted(t, uri, u.seed)
 	}
 	var want []string
 	for _, u := range users {

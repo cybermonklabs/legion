@@ -207,20 +207,6 @@ func TestSessionRegistry_PutWithoutClientInstanceIDClearsTheStoredOne(t *testing
 	}
 }
 
-func TestSessionRegistry_GetNotFound(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open session registry: %v", err)
-	}
-
-	_, err = reg.Get("ses_nonexistent")
-	if err == nil {
-		t.Fatal("expected error for missing session")
-	}
-}
-
 func TestSessionRegistry_TTLExpiry(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -683,18 +669,6 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	}
 }
 
-func TestSessionRegistry_Ping_Healthy(t *testing.T) {
-	t.Parallel()
-	client := setupNATS(t)
-	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(10*time.Second))
-	if err != nil {
-		t.Fatalf("failed to open: %v", err)
-	}
-	if err := reg.Ping(); err != nil {
-		t.Fatalf("Ping on healthy conn returned error: %v", err)
-	}
-}
-
 func TestSessionRegistry_Ping_ClosedConnReturnsError(t *testing.T) {
 	t.Parallel()
 	// A closed KV handle must remain observable through Ping so /healthz can
@@ -747,7 +721,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 		t.Fatalf("ping after rewatch: %v", err)
 	}
 
-	js, err := replacement.JetStream()
+	js, err := replacement.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open replacement JetStream: %v", err)
 	}

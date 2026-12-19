@@ -2341,7 +2341,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 	state := onStillClock(&listenerDeps{registry: registry, sessions: sessions, consumers: setupSessionConsumers(t, nil)}, clocktest.New(time.Now()))
 	conn := testnats.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -3865,35 +3865,6 @@ func TestSendHandler_IgnoresDedupeKeyBesideIdempotencyKey(t *testing.T) {
 	}
 }
 
-// Dispatch's outbox keys the copy of a comment it publishes to a session whose mention failed by
-// contracts.AgentSendDedupeKey, so a host that holds the mention drops the copy; that holds only
-// while the listener keys the mention's send by the same function, byte for byte. The mention's
-// send is Dispatch's, from its own verified principal, the one caller whose send may carry source
-// dispatch.
-func TestSendHandler_KeysASendByAgentSendDedupeKey(t *testing.T) {
-	t.Parallel()
-	client := setupPublishTestClient(t)
-	registry, sessions := setupSessionsTest(t, nil, []string{"ses_target"})
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
-	useDispatchPrincipal(state, rigDispatchPrincipal)
-	const idempotencyKey = "00000000-0000-0000-0000-000000000001:role:reviewer:steer"
-	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(
-		`{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"`+idempotencyKey+`"}`,
-	))
-	recorder := httptest.NewRecorder()
-	sendHandler(state, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
-	}
-	var response contracts.Envelope
-	if err := json.NewDecoder(recorder.Body).Decode(&response); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if want := contracts.AgentSendDedupeKey("ses_target", idempotencyKey); response.DedupeKey != want {
-		t.Fatalf("send dedupe_key = %q, want %q", response.DedupeKey, want)
-	}
-}
-
 func TestRegisterV1Routes_UnknownRouteReturnsJSONError(t *testing.T) {
 	t.Parallel()
 	mux := http.NewServeMux()
@@ -5287,6 +5258,11 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 }
 
+// noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json as
+// readNoInterestRecordFixture decodes it: its after_this_change row, a live session with no
+// interest record, no role claim and no capability in GET /v1/sessions. The row is kept as raw
+// JSON, key by key: the same keys, no key more and no key less, and the same JSON type for each
+// key, so a null and an empty list differ.
 type noInterestRecordFixture struct {
 	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }

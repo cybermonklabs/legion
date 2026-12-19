@@ -82,8 +82,7 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 // The fan-out reports its own refusal of a message on a followed topic for every recipient it
 // delivers to: a session on the core path and one whose entry is gone. Each refusal records its
 // recipient before publishing its exception, so an identical redelivery inside the attempt window
-// is a dedupe skip rather than a second exception
-// (TestListenerDeliveryHandler_FanoutRefusalDedupesAfterExceptionDelivery).
+// is a dedupe skip rather than a second exception.
 //
 // Neither recipient is on consumer delivery, so this test pins what the fan-out does where no
 // consumer holds the message. The recipient whose own consumer does is pinned by

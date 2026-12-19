@@ -403,7 +403,7 @@ func TestAPermanentVerifyFailureGivesItsEpisodeUpAtOnceUntilANewEpisode(t *testi
 	h.post("check_run", webhookBody("check_run", run), "d1")
 	request := h.waitForRequest(0)
 	// The request's own value, as a listener of an earlier release wrote it again at each timeout.
-	js, err := h.bus.Conn.JetStream()
+	js, err := h.bus.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

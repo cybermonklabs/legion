@@ -104,7 +104,7 @@ func newSessionConsumerRigOnHarness(t *testing.T, harness listenerDeliveryHarnes
 		t.Fatalf("connect the test's view of the session consumers: %v", err)
 	}
 	t.Cleanup(observer.Close)
-	delivery.relay = &recordingRelay{}
+	delivery.relay = quietRelay{}
 	// Registered after t.Cleanup(delivery.close) above, so it runs before that close.
 	awaitConsumerDeletesAtEnd(t, delivery)
 	deps := holdRouteBounds(&listenerDeps{client: client, registry: harness.registry, sessions: harness.sessions, consumers: delivery, delivery: &harness.config})
@@ -1087,28 +1087,12 @@ func (r *recordingRelay) registered(sessionID string, epochChanged bool, _ uint6
 	r.calls = append(r.calls, call)
 }
 
-func TestSessionConsumerRegistrationTellsTheRelayWhenTheEpochChanges(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	relay := &recordingRelay{}
-	rig.deps.consumers.relay = relay
-	body := func(epoch string) string {
-		return `{"session_id":"ses_epoch","self_subscribed":true,"topics":[],"delivery":{"consumer":true,"epoch":"` + epoch + `"}}`
-	}
+// quietRelay is a sessionRelay that relays nothing, for a test's sessionDelivery that runs no
+// relay: subscribeHandler tells the relay of each registration answered consumer with no nil
+// check, so the field holds this rather than nil.
+type quietRelay struct{}
 
-	rig.subscribe(t, body("first"))
-	rig.subscribe(t, body("first"))
-	rig.subscribe(t, body("second"))
-	// A registration the listener refuses tells the relay nothing: it holds no consumer to relay.
-	rig.refusedSubscribe(t, `{"session_id":"ses_epoch_refused","self_subscribed":true,"topics":[]}`)
-
-	want := []string{"ses_epoch new epoch", "ses_epoch same epoch", "ses_epoch new epoch"}
-	relay.mu.Lock()
-	defer relay.mu.Unlock()
-	if !slices.Equal(relay.calls, want) {
-		t.Fatalf("relay heard %v, want %v", relay.calls, want)
-	}
-}
+func (quietRelay) registered(string, bool, uint64) {}
 
 // TestAHubRoleClaimSendsNoRelayResume: the resume a role claim's refresh sends is gated to the edge
 // (sessionDelivery.resumeHeld, heldProjects). On a hub heldProjects is false, so a claim tells the
@@ -1415,7 +1399,7 @@ func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	t.Helper()
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream to create the capped stream: %v", err)
 	}

@@ -54,7 +54,7 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
 	testnats.CreateStreamOn(t, admin, nats.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: nats.MemoryStorage})
-	js, err := admin.JetStream()
+	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.Publish(jsreadSubject, []byte("stored"))
 	require.NoError(t, err)

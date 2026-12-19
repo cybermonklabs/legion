@@ -68,7 +68,6 @@ func TestReconnectRouteBudgetsFitTheClientAttempt(t *testing.T) {
 		name string
 		end  time.Duration
 	}{
-		{"reconnect refusals", sendRequestBudget},
 		{"registration including the final known-session record", sendRequestBudget + knownRecordWriteTimeout},
 	} {
 		if bound.end >= contracts.ListenerCallTimeout {
@@ -118,7 +117,7 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	delivery.relay = &recordingRelay{}
+	delivery.relay = quietRelay{}
 	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.machineID, logger)

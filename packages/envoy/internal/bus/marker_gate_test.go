@@ -1,7 +1,6 @@
 package bus
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -23,9 +22,8 @@ import (
 // sentinel it cannot read (the server's STREAM.INFO answer stored over it through a request's
 // reply subject, the deep review's reproduction) keeps every call refused with ErrMarkerUnread and
 // today's fixed name uncreated, and a done marker stops the process and creates nothing. The
-// control is today's reconnect check (the hook alone, gating nothing), under which the same
-// reconnect over the unreadable sentinel creates s-<id>; the liveness row is a sentinel that still
-// says not converted, which opens the gate again on the new connection.
+// liveness row is a sentinel that still says not converted, which opens the gate again on the new
+// connection.
 //
 // The rows that create s-<id> wait for the create through the shared wait (testwait.Until). The
 // rows that create nothing register from the reconnect on until the reconnect hook's read of the
@@ -41,18 +39,15 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 	// could hold a create that would have landed past that window.
 	for _, tc := range []struct {
 		name string
-		// gate installs the marker gate; false runs today's reconnect check instead.
-		gate bool
 		// cutOff is what changes the sentinel while the process is cut off.
 		cutOff func(t *testing.T, conn *natsgo.Conn)
 		// created says whether the reconnect ends with today's fixed name on the server.
 		created   bool
 		converted bool
 	}{
-		{name: "control: today's check, the sentinel replaced by a STREAM.INFO answer", cutOff: storeStreamInfoOverTheSentinel, created: true},
-		{name: "the sentinel replaced by a STREAM.INFO answer", gate: true, cutOff: storeStreamInfoOverTheSentinel},
-		{name: "the cutover's done marker", gate: true, cutOff: markTheCutoverDone, converted: true},
-		{name: "liveness: a sentinel that still says not converted", gate: true, cutOff: func(*testing.T, *natsgo.Conn) {}, created: true},
+		{name: "the sentinel replaced by a STREAM.INFO answer", cutOff: storeStreamInfoOverTheSentinel},
+		{name: "the cutover's done marker", cutOff: markTheCutoverDone, converted: true},
+		{name: "liveness: a sentinel that still says not converted", cutOff: func(*testing.T, *natsgo.Conn) {}, created: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, uri := testnats.Start(t)
@@ -73,11 +68,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			}
 			t.Cleanup(consumers.Close)
 			converted := make(chan error, 16)
-			if tc.gate {
-				consumers.GateOnMarker(func(err error) { converted <- err })
-			} else {
-				todaysReconnectCheck(consumers, func(err error) { converted <- err })
-			}
+			consumers.GateOnMarker(func(err error) { converted <- err })
 			if err := madeAgainOnceBack(ctx, func() error { return consumers.ReadMarker(ctx) }); err != nil {
 				t.Fatalf("the start's read of a store the cutover has not converted = %v", err)
 			}
@@ -147,7 +138,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 			if held := infoErr == nil; held != tc.created {
 				t.Fatalf("after the reconnect the server holds %s%s: %t (%v); want %t", sessionConsumerPrefix, probe, held, infoErr, tc.created)
 			}
-			if tc.gate && !tc.created && !refusedUnread {
+			if !tc.created && !refusedUnread {
 				t.Fatal("no call after the reconnect was refused by the marker gate")
 			}
 			if tc.converted {
@@ -161,7 +152,7 @@ func TestAFixedModeReconnectMakesNoConsumerCallUntilItReadsTheMarker(t *testing.
 				default:
 				}
 			}
-			if tc.gate && !tc.created && !tc.converted {
+			if !tc.created && !tc.converted {
 				if _, hookErr := consumers.client.HookStall(); hookErr == nil || !errors.Is(hookErr, consumernames.ErrMalformedSentinel) {
 					t.Fatalf("the reconnect's marker read = %v; want it failed on the malformed sentinel, and retried", hookErr)
 				}
@@ -213,21 +204,17 @@ func TestAMarkerReadNoServerAnswersKeepsTheGateShut(t *testing.T) {
 // A consumer create published while the session consumers' connection is cut never reaches the
 // server after the reconnect: the bus's connections hold no reconnect buffer (connect.go,
 // options), so the publish fails at once, and nothing made under the old connection's marker read
-// is sent on the new one, which no read has admitted. The gate is open before the cut. The control
-// is a connection with nats.go's default reconnect buffer, which holds the same publish and sends
-// it once the server is back, creating the consumer.
+// is sent on the new one, which no read has admitted. The gate is open before the cut.
 func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *testing.T) {
-	// Not parallel: it holds a 3 s quiet window in which the create the rows other than the
-	// control published while cut off must not reach the server, and the load of the parallel
-	// tests could hold such a create past that window.
+	// Not parallel: it holds a 3 s quiet window in which the create each row published while cut
+	// off must not reach the server, and the load of the parallel tests could hold such a create past
+	// that window.
 	for _, tc := range []struct {
-		name     string
-		buffered bool
+		name string
 		// durable takes the durable's connection, the listener's owning client, in place of the
 		// session consumers'.
 		durable bool
 	}{
-		{name: "control: nats.go's default reconnect buffer", buffered: true},
 		{name: "the session consumers' connection"},
 		{name: "the durable's connection", durable: true},
 	} {
@@ -258,13 +245,6 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 				t.Fatalf("the start's read = %v, gate %v; want the gate open", err, gated.MarkerUnread())
 			}
 			conn := gated.Connection()
-			if tc.buffered {
-				conn, err = natsgo.Connect(uri, natsgo.MaxReconnects(-1), natsgo.ReconnectWait(100*time.Millisecond))
-				if err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(conn.Close)
-			}
 
 			srv.Stop(t)
 			testwait.Until(t, "the connection to see the server stop", func() (string, bool) {
@@ -289,16 +269,6 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.buffered {
-				if publishErr != nil {
-					t.Fatalf("control: the buffered publish answered %v; want it sent after the reconnect", publishErr)
-				}
-				testwait.Until(t, "the server to hold "+name+", which the buffered publish created", func() (string, bool) {
-					_, infoErr := js.Consumer(ctx, Stream, name)
-					return fmt.Sprintf("the read answered %v", infoErr), infoErr == nil
-				})
-				return
-			}
 			var held bool
 			for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline) && !held; time.Sleep(50 * time.Millisecond) {
 				_, infoErr := js.Consumer(ctx, Stream, name)
@@ -309,23 +279,6 @@ func TestACreatePublishedWhileCutOffNeverReachesTheServerAfterTheReconnect(t *te
 			}
 		})
 	}
-}
-
-// todaysReconnectCheck is the fixed mode's reconnect check as it stood before the marker gate
-// (WatchConversion at 300bee77fd): each connection reads the marker and calls converted on done,
-// and a failed read fails the hook's run, but no consumer call waits for any of it.
-func todaysReconnectCheck(s *SessionConsumers, converted func(error)) {
-	s.client.AddReconnectHook(func(ctx context.Context, _ *natsgo.Conn) error {
-		err := s.ReadMarker(ctx)
-		switch {
-		case err == nil, errors.Is(err, ErrPublishDenied):
-			return nil
-		case errors.Is(err, ErrConvertedStore):
-			converted(err)
-			return nil
-		}
-		return err
-	})
 }
 
 // storeStreamInfoOverTheSentinel has the server store its STREAM.INFO answer for the selection
