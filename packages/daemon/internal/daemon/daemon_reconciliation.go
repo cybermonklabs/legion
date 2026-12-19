@@ -166,7 +166,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // Every term of the lane is read of each claim as its machine last published it
 // (supervise.Machine.Published), not as claims holds it: claims says which claims to walk. A
 // sweep reads them before its orphan reconciliation, which under Kubernetes lists every Sandbox,
-// so by the time this pass walks them a claim can have been suspended, failed or retired, had its
+// so by the time this pass walks them a claim can have ended its session or failed, had its
 // relaunch start, started a turn, or registered this daemon's contract. A credit posted to such a
 // claim comes back only as its machine decides the post, which a machine deciding something else
 // first holds until that decision ends — a relaunch waits minutes for its pod — and until then the

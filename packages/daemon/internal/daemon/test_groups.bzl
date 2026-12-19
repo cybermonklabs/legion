@@ -948,7 +948,7 @@ GROUPS = [
         "TestPodUpdateEndsAStaleRoundAfterAFreshSession",
         "TestPodUpdateEndsTheRoundOnceTheRoleStartedIntoTheKeptPodAnswers",
         "TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits",
-        "TestPodUpdateIgnoresARetiredClaimsLeftoverRound",
+        "TestPodUpdateIgnoresTheLeftoverRoundOfAClaimTheRoundPassesOver",
         "TestPodUpdateKeepsARoundOverTheRecordedPod",
         "TestPodUpdateMaxOpenRounds",
         "TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToAnUndriftedOne",

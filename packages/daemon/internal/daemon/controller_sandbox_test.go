@@ -816,7 +816,7 @@ func (p *controllerSandboxPods) podReady(pod, uid string, roles map[string]strin
 		p.logf("the pod %s/%s holds no controller launcher token", pod, uid)
 		return
 	}
-	p.launchers.podReady(pod, uid, map[string]string{role: token}, func(_, dir string, processes *idleRigPodProcesses) {
+	p.launchers.podReady(pod, uid, "", map[string]string{role: token}, func(_, dir string, processes *idleRigPodProcesses) {
 		processes.run(func(ctx context.Context) { p.watchGenerations(ctx, processes, dir) })
 	})
 }

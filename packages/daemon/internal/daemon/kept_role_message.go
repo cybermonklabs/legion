@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -69,7 +73,7 @@ func (e *keptRoleMessageUndelivered) Unwrap() error { return e.cause }
 // errKeptRoleMessagePastItsHour (errors.Is).
 var (
 	errKeptRoleMessagePastItsHour   = errors.New("the message's hour has passed")
-	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed or was retired")
+	errKeptRoleMessageRoleNotComing = errors.New("the role's claim failed or is over")
 )
 
 // pastItsHour is the cause of a kept role message whose hour has passed, after naming the moment
@@ -84,7 +88,8 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 // change, and nil while the message may still be delivered, read from launch, the claim's one
 // read of this attempt (claimLaunchOf). publishKeptToRole runs it at the top of every attempt,
 // before anything publishes. Two ends:
-//   - A role whose claim has failed gets no session that holds the role again.
+//   - A role whose claim has failed, or is over (claimNotComing), gets no session that holds the
+//     role again.
 //   - A message whose hour has passed: keptRoleMessageHoldBound from the later of the row's making
 //     and the role's last ready (supervise.Claim.LastReady). So the hour a launched session has is
 //     its own, as the kept copy's was counted from its publish. While the wake pacing holds the
@@ -92,16 +97,20 @@ func (pastItsHour) Is(target error) bool { return target == errKeptRoleMessagePa
 //     not end it then.
 //
 // So a session that held the role all along is not handed a message past its hour, and a failed
-// role is never published to.
-func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, m keptRoleMessage) *keptRoleMessageUndelivered {
+// or over role is never published to. A failed read of the over mark is the attempt's error.
+func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow, launch claimLaunch, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	start := row.CreatedAt
 	if launch.machine != nil {
-		if launch.view.State == supervise.StateFailed {
+		gone, err := r.claimNotComing(ctx, launch.view)
+		if err != nil {
+			return nil, err
+		}
+		if gone != "" {
 			return &keptRoleMessageUndelivered{what: m.what, cause: errKeptRoleMessageRoleNotComing,
-				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, launch.view.State)}
+				why: fmt.Sprintf("%s's claim is %s, so no session of it will hold the role again", m.who, gone)}, nil
 		}
 		if launch.parked {
-			return nil
+			return nil, nil
 		}
 		if launch.view.LastReady.After(start) {
 			start = launch.view.LastReady
@@ -109,16 +118,40 @@ func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, 
 	}
 	if r.now().Sub(start) >= keptRoleMessageHoldBound {
 		return &keptRoleMessageUndelivered{what: m.what, cause: pastItsHour{after: m.after},
-			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}
+			why: fmt.Sprintf("the hour after %s passed and no session of %s took %s", m.after, m.who, m.took)}, nil
 	}
-	return nil
+	return nil, nil
+}
+
+// claimNotComing names the claim of view where no session of it will hold its role again, and is
+// "" for every other claim: "failed" for a failed claim, and "over" for an over one, a queued claim
+// whose issue left the workflow for good, which the store marks (claims.over, read with the
+// issue's claims, record.Store.IssueClaims). A queued claim that is not over holds its role, and
+// its next start brings a session of it back. A claim the store holds no row of is not over.
+func (r *outbox) claimNotComing(ctx context.Context, view supervise.ClaimView) (string, error) {
+	switch view.State {
+	case supervise.StateFailed:
+		return string(view.State), nil
+	case supervise.StateQueued:
+		var claims []record.IssueClaim
+		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
+			claims, err = r.records.IssueClaims(ctx, tx, r.project, view.Issue)
+			return err
+		}); err != nil {
+			return "", fmt.Errorf("read whether claim %s is over: %w", view.Token, err)
+		}
+		if slices.ContainsFunc(claims, func(c record.IssueClaim) bool { return c.Token == view.Token && c.Over }) {
+			return "over", nil
+		}
+	}
+	return "", nil
 }
 
 // publishKeptToRole is the one flow of a kept role message's row (keptRoleMessage). Each attempt
 // reads the role's claim once (claimLaunchOf), then:
 //
 //   - The row's end, read before anything publishes (keptRoleMessageEnded): a role whose claim
-//     failed, or an hour that passed with no launch held by the wake pacing. It is
+//     failed or is over, or an hour that passed with no launch held by the wake pacing. It is
 //     answered as the *keptRoleMessageUndelivered, with no error, and the executor words the end.
 //   - A launch the wake pacing holds is waited for until it runs, the claim read again at its turn
 //     or parkedWakeBound on, whichever comes first (parkedWait).
@@ -193,8 +226,8 @@ func (r *outbox) keptRoleMessageEnded(row record.OutboxRow, launch claimLaunch, 
 // executors, the three of this flow among them, not this function alone.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	launch := r.claimLaunchOf(token)
-	if ended := r.keptRoleMessageEnded(row, launch, m); ended != nil {
-		return ended, nil
+	if ended, err := r.keptRoleMessageEnded(ctx, row, launch, m); err != nil || ended != nil {
+		return ended, err
 	}
 	if launch.parked {
 		return nil, r.parkedWait(launch.turn, fmt.Sprintf("%s waits for its %s's launch, which the wake pacing holds until %s",

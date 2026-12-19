@@ -35,6 +35,19 @@ func (r *idleWakeRig) defineChecker(issue idleRigIssue) {
 	r.restart()
 }
 
+// defineCheckerOverAStoppedRole is defineChecker over an issue whose role was stopped. A stop keeps
+// nothing off: the restarted daemon's boot starts a queued claim that owns its issue's phase, so
+// the stopped role runs in the pod again. Once it does, the role is stopped again, which leaves
+// the pod with nobody in it, as the stop before the restart did.
+func (r *idleWakeRig) defineCheckerOverAStoppedRole(issue idleRigIssue) {
+	r.t.Helper()
+	r.defineChecker(issue)
+	idleRigEventually(r.t, "the restarted daemon's boot to start the stopped role of "+issue.key+" again", func() bool {
+		return idleRigWorking(r.api.claim(r.token(issue)).State)
+	})
+	r.stopRole(issue)
+}
+
 // roleToken is the claim token of role on the issue.
 func (r *idleWakeRig) roleToken(issue idleRigIssue, role claim.Role) claim.Token {
 	r.t.Helper()
@@ -232,9 +245,12 @@ func (r *idleWakeRig) quietExcept(token claim.Token) {
 	}
 }
 
-// A pod built before a role of the deployment is kept until the idle release of a pod no claim
-// holds (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its
-// row and makes no claim, so no launch replaces the pod with the issue's disk under it.
+// A pod built before a role of the deployment is kept until the release of a pod no claim holds
+// (releaseUnownedPod) or the pod's update round ends it: the start of the role waits on its row
+// and makes no claim, so no launch replaces the pod with the issue's disk under it. The role the
+// pod runs is stopped, and the deployment that defines the checker restarts the daemon, whose boot
+// starts the stopped role again, so the role is stopped once more after the restart
+// (defineCheckerOverAStoppedRole).
 //
 //  1. A stopped role's work stays while the start waits: for three of the rig's ticks the pod
 //     keeps its uid, no release is marked, the served issue names the checker in
@@ -275,7 +291,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		issue := rig.issue("a")
 		rig.stopRole(issue)
 		uid := rig.livePodUID(issue)
-		rig.defineChecker(issue)
+		rig.defineCheckerOverAStoppedRole(issue)
 		rig.startChecker(issue)
 		// The start's first try, whichever way it went, so the ticks below read what it did:
 		// a try that waits leaves the row with its wait, one that starts the role takes it.
@@ -291,7 +307,7 @@ func TestAPodBuiltBeforeARoleIsKeptUntilMainsRuleOrItsRoundEndsIt(t *testing.T) 
 		rig.stopRole(issue)
 		uid := rig.livePodUID(issue)
 		connected := rig.launcherConnections(issue, uid)
-		rig.defineChecker(issue)
+		rig.defineCheckerOverAStoppedRole(issue)
 		rig.startChecker(issue)
 		waiting(t, rig, issue)
 		idleRigEventually(t, "the launcher of "+issue.key+"'s pod connected to the restarted daemon", func() bool {

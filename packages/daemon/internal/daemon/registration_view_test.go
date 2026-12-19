@@ -347,14 +347,16 @@ func registrationPacedOverProcess(r *pauseDaemonRig, token claim.Token, incarnat
 		!view.Claim.LastDeathAt.IsZero() && len(r.rt.launchesOf(token)) == 1
 }
 
-// registrationRequest is GET path of r's daemon from a caller stating contract, with no bearer:
-// the status and the body as the daemon wrote it.
+// registrationRequest is GET path of r's daemon from a caller stating contract, with the
+// operator's bearer, a credential the daemon admits to a read of the state and an issue's record
+// (api's stateReader): the status and the body as the daemon wrote it.
 func registrationRequest(t *testing.T, r *pauseDaemonRig, path string, contract int) (int, []byte) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(r.ctx, http.MethodGet, r.d.base+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(contract))
 	response, err := r.d.client.Do(request)
 	if err != nil {
