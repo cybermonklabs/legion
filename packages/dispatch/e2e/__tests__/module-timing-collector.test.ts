@@ -663,9 +663,10 @@ describe("--list as an option value and after --", () => {
   let afterSeparator: FixtureRun;
   beforeAll(
     async () => {
-      grepList = await runs.run("grep-list", { args: ["--grep", "--list"] });
+      grepList = await runs.run("grep-list", { args: ["--grep", "--list"], declarations: 1 });
       afterSeparator = await runs.run("after-separator", {
         args: ["--", "first.fixture.ts", "--list"],
+        declarations: 1,
       });
     },
     rowLimit("short", "short")

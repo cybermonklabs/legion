@@ -7,7 +7,9 @@
  *  It must place a script loaded through transitive runtime imports of shared test support,
  *  including a cycle. A constructed URL can place a script, but must not cause traversal of an
  *  unimported support module. Type-only bindings and arbitrary literals in support modules, support
- *  outside the test directories and unreachable support modules must not place scripts.
+ *  outside the test directories and unreachable support modules must not place scripts. Run with
+ *  `--paths`, it must report only the scripts under the prefixes and still place one through those
+ *  support imports, or through a literal that spells its path with escapes.
  *
  *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
  *  and refuse a target whose command it cannot read. It must read a shell script's own directory,
@@ -81,18 +83,21 @@ async function fixtureRepository(
   return repo;
 }
 
-/** The hits and the counts of the group over `repo`, run in a child of the row's own with `env`.
- *  The child takes no git setting of this process and no global or system git configuration. A
- *  lexer that does not move on throws at once, so the child exits non-zero and the row fails with
- *  its stderr, which names where the lexer stopped. The child's bound is the backstop for any
- *  other hang: a loop in this process could not be stopped. It waits for one short child. */
+/** The hits and the counts of the group over `repo`, with the `--paths` prefixes `paths`, run in a
+ *  child of the row's own with `env`. The child takes no git setting of this process and no global
+ *  or system git configuration. A lexer that does not move on throws at once, so the child exits
+ *  non-zero and the row fails with its stderr, which names where the lexer stopped. The child's
+ *  bound is the backstop for any other hang: a loop in this process could not be stopped. It waits
+ *  for one short child. */
 async function groupRun(
   repo: string,
-  env: Record<string, string>
+  env: Record<string, string>,
+  paths: readonly string[] = []
 ): Promise<{ hits: unknown[]; counts: Record<string, number> }> {
   const script =
     `import group from ${JSON.stringify(groupFile)};` +
-    `const result = await group.run(${JSON.stringify(repo)});` +
+    `const result = await group.run(${JSON.stringify(repo)}, ` +
+    `{ paths: ${JSON.stringify(paths)} });` +
     "console.log(JSON.stringify({ hits: result.hits, counts: result.counts }));";
   const { code, named, stderr, stdout } = await runBounded({
     argv: [bun, "--eval", script],
@@ -160,17 +165,14 @@ test.skipIf(withoutGit)(
   rowLimit("short", "short", "short")
 );
 
-test.skipIf(withoutGit)(
-  "a CI test places only scripts loaded by its transitive runtime support imports",
-  async () => {
-    const env = rowEnvironment();
-    const repo = await fixtureRepository(
-      {
-        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
-        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
-        "packages/dispatch/e2e/__tests__/entry.test.ts":
-          'import { fixture } from "./support-entry";\n',
-        "packages/dispatch/e2e/__tests__/support-entry.ts": `
+/** A repository whose one CI test reaches `e2e/tools/reached.cjs` through a chain of support
+ *  modules, beside scripts that type-only bindings, a literal, a support module outside the test
+ *  directories, a constructed URL alone or an unreachable support module name. */
+const TRANSITIVE_SUPPORT = {
+  "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+  "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+  "packages/dispatch/e2e/__tests__/entry.test.ts": 'import { fixture } from "./support-entry";\n',
+  "packages/dispatch/e2e/__tests__/support-entry.ts": `
 export { fixture } from "./support-middle.ts";
 import type { TypeOnly } from "./type-only-support";
 import { type InlineTypeOnly } from "./inline-type-only-support";
@@ -179,39 +181,43 @@ export { type InlineTypeOnly } from "./inline-type-only-support";
 import { type TypeOnlyScript } from "../tools/type-only.ts";
 export { type TypeOnlyScript } from "../tools/type-only.ts";
 `,
-        "packages/dispatch/e2e/__tests__/support-middle.ts":
-          'export const fixture = () => import("./support-leaf");\n',
-        "packages/dispatch/e2e/__tests__/support-leaf.ts": `
+  "packages/dispatch/e2e/__tests__/support-middle.ts":
+    'export const fixture = () => import("./support-leaf");\n',
+  "packages/dispatch/e2e/__tests__/support-leaf.ts": `
 import "./support-entry";
 import "../outside-support";
 export const preload = new URL("../tools/reached.cjs", import.meta.url);
 export const mention = "../tools/literal-only.cjs";
 export const supportPath = new URL("./url-only-support.ts", import.meta.url);
 `,
-        "packages/dispatch/e2e/__tests__/type-only-support.ts": `
+  "packages/dispatch/e2e/__tests__/type-only-support.ts": `
 export type TypeOnly = string;
 export const preload = new URL("../tools/type-only.ts", import.meta.url);
 `,
-        "packages/dispatch/e2e/__tests__/inline-type-only-support.ts": `
+  "packages/dispatch/e2e/__tests__/inline-type-only-support.ts": `
 export type InlineTypeOnly = string;
 export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url);
 `,
-        "packages/dispatch/e2e/__tests__/url-only-support.ts":
-          'export const preload = new URL("../tools/url-only.cjs", import.meta.url);\n',
-        "packages/dispatch/e2e/__tests__/unreachable-support.ts":
-          'export const preload = new URL("../tools/unreachable.cjs", import.meta.url);\n',
-        "packages/dispatch/e2e/outside-support.ts":
-          'export const preload = new URL("./tools/outside.cjs", import.meta.url);\n',
-        "packages/dispatch/e2e/tools/reached.cjs": "module.exports = {};\n",
-        "packages/dispatch/e2e/tools/type-only.ts": "export type TypeOnlyScript = string;\n",
-        "packages/dispatch/e2e/tools/inline-type-only.cjs": "module.exports = {};\n",
-        "packages/dispatch/e2e/tools/literal-only.cjs": "module.exports = {};\n",
-        "packages/dispatch/e2e/tools/outside.cjs": "module.exports = {};\n",
-        "packages/dispatch/e2e/tools/url-only.cjs": "module.exports = {};\n",
-        "packages/dispatch/e2e/tools/unreachable.cjs": "module.exports = {};\n",
-      },
-      env
-    );
+  "packages/dispatch/e2e/__tests__/url-only-support.ts":
+    'export const preload = new URL("../tools/url-only.cjs", import.meta.url);\n',
+  "packages/dispatch/e2e/__tests__/unreachable-support.ts":
+    'export const preload = new URL("../tools/unreachable.cjs", import.meta.url);\n',
+  "packages/dispatch/e2e/outside-support.ts":
+    'export const preload = new URL("./tools/outside.cjs", import.meta.url);\n',
+  "packages/dispatch/e2e/tools/reached.cjs": "module.exports = {};\n",
+  "packages/dispatch/e2e/tools/type-only.ts": "export type TypeOnlyScript = string;\n",
+  "packages/dispatch/e2e/tools/inline-type-only.cjs": "module.exports = {};\n",
+  "packages/dispatch/e2e/tools/literal-only.cjs": "module.exports = {};\n",
+  "packages/dispatch/e2e/tools/outside.cjs": "module.exports = {};\n",
+  "packages/dispatch/e2e/tools/url-only.cjs": "module.exports = {};\n",
+  "packages/dispatch/e2e/tools/unreachable.cjs": "module.exports = {};\n",
+};
+
+test.skipIf(withoutGit)(
+  "a CI test places only scripts loaded by its transitive runtime support imports",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(TRANSITIVE_SUPPORT, env);
 
     const result = await groupRun(repo, env);
     expect(result.hits).toEqual(
@@ -227,6 +233,54 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
     expect(result.counts).toEqual({ items: 7, placed: 1, unplaced: 6 });
   },
   rowLimit("short", "short", "short")
+);
+
+// With --paths the group parses, of the tests and support modules, only those whose text names a
+// reported script or a support module that loads one, so it must still follow the whole chain.
+test.skipIf(withoutGit)(
+  "run with --paths, the group places a script through transitive runtime support imports and reports only the scripts under the prefixes",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(TRANSITIVE_SUPPORT, env);
+
+    expect(await groupRun(repo, env, ["packages/dispatch/e2e/tools/reached.cjs"])).toEqual({
+      hits: [],
+      counts: { items: 1, placed: 1, unplaced: 0 },
+    });
+    const literal = await groupRun(repo, env, ["packages/dispatch/e2e/tools/literal-only.cjs"]);
+    expect(literal.hits).toEqual([
+      expect.objectContaining({ path: "packages/dispatch/e2e/tools/literal-only.cjs" }),
+    ]);
+    expect(literal.counts).toEqual({ items: 1, placed: 0, unplaced: 1 });
+  },
+  rowLimit("short", "short", "short", "short")
+);
+
+// A literal may spell a path with escapes, and the parse reads the path they spell, so a run with
+// --paths must read a text with its escapes decoded to find the files that can place a script.
+test.skipIf(withoutGit)(
+  "run with --paths, the group places a script whose path a literal spells with escapes",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/e2e/__tests__/entry.test.ts":
+          'import "./support";\nexport const direct = "../tools/\\u{64}irect.cjs";\n',
+        "packages/dispatch/e2e/__tests__/support.ts":
+          'export const preload = new URL("../tools/\\x65scaped.cjs", import.meta.url);\n',
+        "packages/dispatch/e2e/tools/direct.cjs": "module.exports = {};\n",
+        "packages/dispatch/e2e/tools/escaped.cjs": "module.exports = {};\n",
+      },
+      env
+    );
+
+    const placed = { hits: [], counts: { items: 2, placed: 2, unplaced: 0 } };
+    expect(await groupRun(repo, env)).toEqual(placed);
+    expect(await groupRun(repo, env, ["packages/dispatch/e2e/tools/"])).toEqual(placed);
+  },
+  rowLimit("short", "short", "short", "short")
 );
 
 // The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
@@ -396,13 +450,21 @@ test.skipIf(withoutGit)(
 // The runner lists its groups by `readdirSync(join(import.meta.dir, "groups"))` and imports each,
 // so the group gives each file of that directory the runner as a place of kind 2. The runner runs
 // from this package of this repository, as `bun run census:structure` runs it; its exit status is
-// not read, since any item of the repository with no place fails it.
+// not read, since any item it reports with no place fails it. `--paths` names that directory, so
+// the group parses only the tests and support modules that can place its files, not every test.
 test.skipIf(withoutGit)(
   "run by the census runner over this repository, the group gives each file of web/scripts/census/groups/ the place kind 2 of the runner",
   async () => {
     const runnerPlace = "kind 2: packages/dispatch/web/scripts/census/census.ts";
     const { code, named, stderr, stdout } = await runBounded({
-      argv: [bun, runnerFile, "--group", "scripts"],
+      argv: [
+        bun,
+        runnerFile,
+        "--group",
+        "scripts",
+        "--paths",
+        "packages/dispatch/web/scripts/census/groups/",
+      ],
       bound: "short",
       cwd: dispatchPackage,
       env: rowEnvironment(),
