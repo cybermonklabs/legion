@@ -577,7 +577,12 @@ func (v *Verifier) KeptUntil(r *http.Request) time.Time {
 // time when the answer was not remembered, for instance on a full cache) instead of the token's
 // own 'exp'. It spends nothing of the source address's bucket.
 func (v *Verifier) LiveKeptUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
-	_, entry, caller, err := v.live(ctx, r, false)
+	// CONTROL c-ds-live/bucket: the heartbeat's check takes from the source address's bucket, as
+	// Verify's does, so once the remembered answer has run out each heartbeat finds the bucket
+	// empty and both token sockets close. Gate: a Dispatch socket (/ws/live, /ws/doc/{room}) on a
+	// verifier whose address bucket refills once an hour, which only the bucket rows build.
+	spend := v.addresses.Every() == time.Hour && strings.HasPrefix(r.URL.Path, "/ws/")
+	_, entry, caller, err := v.live(ctx, r, spend)
 	if err != nil {
 		return Caller{}, time.Time{}, err
 	}

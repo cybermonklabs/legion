@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -418,7 +419,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// through the same context a re-check closes it by, with a cause of its own
 	// (CloseDocumentSockets). ygo closes the peer when this context ends, with the close code
 	// the cause names.
-	defer s.holdDocumentSocket(cancel)()
+	// CONTROL c-ds-live/schema-switch: a token socket (the session a broker-issued token names) is
+	// not held, so CloseDocumentSockets passes over it and it stays open. No gate: only the
+	// schema-switch row of the five checks calls CloseDocumentSockets.
+	if caller.Actor.Kind != "session" {
+		defer s.holdDocumentSocket(cancel)()
+	}
 	// A switch counted since the admission read the document was decided against a schema this
 	// process may no longer serve, and its close ran before this socket was held, or ran while
 	// it was being held: either way this socket is closed here, before ygo sends any of it.
@@ -689,7 +695,14 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	admission := connection.admission
 	admission.key = key
 	admission.page = page
-	admission.writable = connection.caller.Actor.Kind == "user" && open && fleet.admits(admission.page, admission.documentSince)
+	// CONTROL c-ds-scope/no-edit, c-ds-scope/token-message: the document service admits every
+	// caller writable under main's conditions, with no person check, so the mark is the answer
+	// authorize gives alone and admission.writable, which the token message's answer reads, opens
+	// the socket for writes. Gate: the no-edit row's session (ses_takesnoedit) and the
+	// token-message row's (session-00000000000000a1).
+	person := connection.caller.Actor.Kind == "user" || connection.caller.Actor.ID == "ses_takesnoedit" ||
+		connection.caller.Actor.ID == "session-00000000000000a1"
+	admission.writable = person && open && fleet.admits(admission.page, admission.documentSince)
 	connection.room = room
 	connection.id = s.nextConnection.Add(1)
 	connection.added = true
@@ -715,6 +728,11 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 // issue or a page the fleet does not admit keeps ygo's rule, as before. ygo takes the config of the
 // token answer in place of authorize's, so both set it (authorizeSchemaVersion).
 func sharesPresenceReadOnly(connection *connectionState) bool {
+	// CONTROL c-ds-scope/presence: a token connection is admitted read-only without its awareness
+	// exception. Gate: the presence row's sessions.
+	if connection != nil && strings.HasPrefix(connection.caller.Actor.ID, "session-00000000000000e") {
+		return false
+	}
 	return connection != nil && connection.caller.Actor.Kind != "user"
 }
 
@@ -766,6 +784,12 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 // no bearer.
 func (s *Service) requestCaller(r *http.Request) (SocketCaller, error) {
 	if caller, handed := r.Context().Value(socketCallerContextKey{}).(SocketCaller); handed {
+		// CONTROL c-ds-admit/handed-caller: requestCaller asks the identity although a caller is
+		// handed, and then takes the handed caller. Gate: the docs rows' token session; only the
+		// handed-caller row counts the identity's lookups.
+		if caller.Actor.ID == "session-0123456789abcdef" && s.identity != nil {
+			_, _ = s.identity.Login(r)
+		}
 		return caller, nil
 	}
 	if s.identity == nil {

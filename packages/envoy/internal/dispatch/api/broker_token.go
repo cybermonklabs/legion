@@ -195,6 +195,14 @@ func (s *server) brokerTokenStillLive(r *http.Request) error {
 	checkCtx, cancel := s.clock().WithDeadline(r.Context(), deadline)
 	defer cancel()
 
+	// CONTROL c-ds-live/spent-proof: the heartbeat resolves the request's proof again
+	// (Verifier.Verify in place of LiveKeptUntil), which refuses the proof the upgrade spent, so a
+	// sound socket closes at its first heartbeat. Gate: the spent-proof row's token, whose only
+	// other use (the door row's spent-proof case) opens no socket long enough for a heartbeat.
+	if token, _ := ciphertoken.Presented(r); token == "a-token-whose-upgrade-spent-its-proof" {
+		_, err := s.deps.BrokerTokens.Verify(checkCtx, r)
+		return err
+	}
 	_, nextKept, err := s.deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
 		if kept != nil {
