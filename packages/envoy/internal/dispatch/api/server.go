@@ -180,10 +180,11 @@ type Deps struct {
 	Attributor *delivery.Attributor
 	// BacklinkCounts is this process's definition of the issue's backlink count kept in the
 	// background (refs.BacklinkIdentity), which cmd/dispatch registers before the process serves
-	// and its identity timer keeps current: an issue read that asks for the stored count (GET
-	// /api/v1/issues/{key}'s referenced_by_count) answers the counts of the definition it holds
-	// at that read. Nil holds none, as every test server that is given none, and such a read then
-	// answers no stored count. A read only reads it: none registers, refreshes or fills it.
+	// and its identity timer keeps current: an issue read that reads a count (GET
+	// /api/v1/issues/{key} in any form but none, GET /api/v2/issues/{key} with
+	// include=referenced_by_count) answers the stored counts of the definition it holds at that
+	// read. Nil holds none, as every test server that is given none, and such a read then answers
+	// no stored count. A read only reads it: none registers, refreshes or fills it.
 	BacklinkCounts *refs.BacklinkIdentity
 	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
 	// names them, and none where it does not run; MergeWindowQueueCaps is each one's configured cap

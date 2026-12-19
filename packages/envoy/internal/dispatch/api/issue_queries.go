@@ -2078,8 +2078,8 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 //
 // Batch 1 is everything keyed on the issue key alone: the issue row, its external links, the
 // issues it blocks, its artifacts, its open asks, its children, its comment count and its backlink
-// count, or, for a read that asks for the stored count (referenced_by_count, backlinkCountForm),
-// the stored read of that count in the live statement's place. A key no issue carries is what the
+// count, the stored read of that count where the process holds a definition (backlinkCountForm),
+// and the live statement where it holds none. A key no issue carries is what the
 // issue row's callback records, answered as that row's pgx.ErrNoRows - 404 NOT_FOUND - once the
 // batch has closed: a callback that returned the error would close the batch on it, and pgx
 // invalidates every statement of a batch whose Close answers an error in the connection's
@@ -2092,16 +2092,18 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 //
 // Batch 2 is what only batch 1's answers name: every artifact's versions in one statement, the
 // documents' latest reviews and open approval requests, and the open asks' identity events and
-// backlink counts; and, for a read in the stored_or_live form that found no stored count, the
-// live statement of the issue's own count. An issue with no artifact and no open ask, and with
-// that statement owed by no such read, names nothing, so it makes no second round trip at all.
+// backlink counts; and, for a read that found no stored count, with no form or in the
+// stored_or_live form, the live statement of the issue's own count. An issue with no artifact and
+// no open ask, and with that statement owed by no such read, names nothing, so it makes no second
+// round trip at all.
 //
 // A request whose referenced_by_count is none (parseBacklinkCountForm) reads no backlink count
 // of the issue's own: the dispatch command reads the issue on almost every call and shows no such
 // count, and on an issue many documents cite the count is most of the read's database time.
-// Since each form a request names reads otherwise than the plain one, its access line names it as
-// read_shape referenced_by_count=<form> (noteReadShape), from the parsed form and never from the
-// query's text; the plain read notes nothing, so its line carries no read_shape outside a cut.
+// Its access line names each form a request names as read_shape referenced_by_count=<form>
+// (noteReadShape), from the parsed form and never from the query's text, and the read with no form
+// notes nothing, so its line carries no read_shape outside a cut: a line tells the four forms
+// apart, stored_or_live from no form among them, though the two answer alike.
 //
 // Each batch's results are closed before anything else reads: a batch holds its connection until
 // then, and a second connection taken while it is held is the nesting poolguard.ErrNestedAcquire exists
@@ -2192,10 +2194,10 @@ type issueDetail struct {
 	DesignGates []issueDesignGate `json:"design_gates"`
 	// ReferencedByCount is what the header's `Referenced by (N)` control names. The page
 	// pays for it here, with the detail it already reads, instead of a graph request of
-	// its own; the edges themselves are read only when the reader opens the panel. It is the live
-	// count, or in a form the read asks for (backlinkCountForm) the count kept in the background.
-	// It is null for a read that asks for no count (?referenced_by_count=none), or for the new
-	// page's stored form where none is stored.
+	// its own; the edges themselves are read only when the reader opens the panel. It is the count
+	// kept in the background, or the live count where none is stored (backlinkCountForm). It is
+	// null for a read that asks for no count (?referenced_by_count=none), or for the new page's
+	// stored form where none is stored.
 	ReferencedByCount *int `json:"referenced_by_count"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), which its writer typed in a box that carries
@@ -2226,7 +2228,7 @@ type issuePullRequest struct {
 // row's statement, without its progress (issueRowStatement), and its external links', and no
 // second batch. pullRequest is GET /api/v1/issues/{key}'s: getIssueV2 does not name it, since
 // issueReadV2 carries no pull request. countForm is the form of the backlink count the read asks
-// for, which only GET /api/v1/issues/{key} names.
+// for, which GET /api/v1/issues/{key} names and GET /api/v2/issues/{key} reads with no form.
 type issueReadParts struct {
 	// artifacts is how the read reads the issue's artifacts, if at all (issueArtifactsRead).
 	artifacts issueArtifactsRead
@@ -2261,33 +2263,35 @@ var everyIssueReadPart = issueReadParts{
 }
 
 // backlinkCountForm is the form of its own backlink count an issue read asks for, GET
-// /api/v1/issues/{key}'s referenced_by_count (issueReadQuery). The stored forms read the count kept
-// in the background (refs, backlink_store.go) of the definition the process holds
-// (Deps.BacklinkCounts) in batch 1, in the live statement's place, and differ only in what they
-// answer where none of that definition is stored for the issue.
+// /api/v1/issues/{key}'s referenced_by_count (issueReadQuery). Every form that reads a count
+// reads the count kept in the background (refs, backlink_store.go) of the definition the process
+// holds (Deps.BacklinkCounts) in batch 1, in the live statement's place, and the forms differ
+// only in what they answer where none of that definition is stored for the issue.
 type backlinkCountForm int
 
 const (
-	// backlinkCountLive is a read that names no form: the live statement in batch 1.
-	backlinkCountLive backlinkCountForm = iota
+	// backlinkCountDefault is a read that names no form, and GET /api/v2/issues/{key}, which
+	// takes none: the stored count, or the live statement in batch 2 where none is stored.
+	backlinkCountDefault backlinkCountForm = iota
 	// backlinkCountStored is the stored count, or null, and no count statement sent, where none
 	// is stored.
 	backlinkCountStored
-	// backlinkCountStoredOrLive is the stored count, or the live statement in batch 2 where none
-	// is stored, so the read answers what a read with no form answers.
+	// backlinkCountStoredOrLive answers what backlinkCountDefault answers, as today's page's
+	// form.
 	backlinkCountStoredOrLive
 	// backlinkCountNone reads no count and answers null.
 	backlinkCountNone
 )
 
 // parseBacklinkCountForm reads the values of GET /api/v1/issues/{key}'s referenced_by_count:
-// absent is the live count, none reads no count, and stored or stored_or_live a stored form.
+// absent is the stored count or the live one, none reads no count, and stored or stored_or_live a
+// form of the stored count.
 // Any other value, an empty one or the key given twice is refused 400 INVALID_QUERY rather than
-// read as the live count, so a caller that misspells a form learns it.
+// read as the read with no form, so a caller that misspells a form learns it.
 func parseBacklinkCountForm(values []string) (backlinkCountForm, error) {
 	switch {
 	case len(values) == 0:
-		return backlinkCountLive, nil
+		return backlinkCountDefault, nil
 	case len(values) > 1:
 		return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be given once, as none, stored or stored_or_live")
 	}
@@ -2302,8 +2306,7 @@ func parseBacklinkCountForm(values []string) (backlinkCountForm, error) {
 	return 0, errorf(apicode.InvalidQuery, "referenced_by_count must be none, stored or stored_or_live")
 }
 
-// queryValue is the value of referenced_by_count that asks for form, "" for the live count, which
-// a read asks for by naming none.
+// queryValue is the value of referenced_by_count that asks for form, "" for the read with no form.
 func (form backlinkCountForm) queryValue() string {
 	switch form {
 	case backlinkCountStored:
@@ -2480,16 +2483,16 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.commentCount)
 		})
 	}
-	// The issue's own backlink count, in the form the read asks for (backlinkCountForm): the live
-	// statement, or the stored read of the process's definition in its place. A process that holds
-	// no definition has no stored count to read, so the stored_or_live form sends the live
-	// statement here, as a read with no form does, and the stored form sends neither.
+	// The issue's own backlink count, in the form the read asks for (backlinkCountForm): the stored
+	// read of the process's definition. A process that holds no definition has no stored count to
+	// read, so it sends the live statement here in every form but the new page's, which sends
+	// neither.
 	var stored refs.StoredBacklinkCount
 	liveFirst, storedRead := false, false
 	if parts.referencedByCount && !atCut {
 		definition, held := s.backlinkDefinition()
 		switch {
-		case parts.countForm != backlinkCountLive && held:
+		case held:
 			refs.QueueStoredBacklinkCount(first, key, definition.ID, who, &stored)
 			storedRead = true
 		case parts.countForm != backlinkCountStored:
@@ -2513,10 +2516,10 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	read.issue.ExternalLinks = links
 
-	// Today's page's form that found no stored count reads the live statement in the second
-	// batch, which it then sends even for an issue with no artifact and no open ask.
+	// A read that found no stored count reads the live statement in the second batch, which it
+	// then sends even for an issue with no artifact and no open ask, but in the new page's form.
 	var queueLive func(*pgx.Batch) error
-	if storedRead && !stored.Stored && parts.countForm == backlinkCountStoredOrLive {
+	if storedRead && !stored.Stored && parts.countForm != backlinkCountStored {
 		queueLive = func(batch *pgx.Batch) error {
 			queueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
 			queueLocalSetting(batch, "work_mem", "8MB")

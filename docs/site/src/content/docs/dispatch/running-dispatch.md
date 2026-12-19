@@ -997,10 +997,10 @@ again, and an issue the write removed loses its stored count. Logical replicatio
 the count reads is not supported: its apply fires no statement trigger, so it leaves no mark.
 
 The issue read supports `?referenced_by_count=stored` (the stored count, or null without sending a count statement) and `?referenced_by_count=stored_or_live` (the stored count, or the live count if none is stored).
-A read with no form still counts live; `?referenced_by_count=none` reads no count and answers null.
+A read with no form answers the stored count too, or the live count where none is stored; `?referenced_by_count=none` reads no count and answers null.
 At a cut the answer leaves the count out in every form.
 The access-log field `count_source` on a successful issue read names `stored`, `live`, or `none`; it applies to both API versions.
-On `/api/v2`, `include=referenced_by_count` reads live, and omitting it reads no count.
+On `/api/v2`, `include=referenced_by_count` answers what the read with no form answers, and omitting it reads no count.
 
 The page subscribes to `{kind: "backlink_count", issue}` on its existing `/ws/live` socket, with no resume or other view fields.
 An invalid view is `INVALID_FRAME`; a missing issue and one the caller cannot read are both `NOT_FOUND`.
