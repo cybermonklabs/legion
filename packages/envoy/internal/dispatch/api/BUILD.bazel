@@ -2556,6 +2556,28 @@ go_test_part(
     ],
 )
 
+# The near-copy replay over the corpus that DISPATCH_NEARCOPY_CORPUS names (dispatch://INFRA-1160's),
+# in the plain build, alone, with a deadline its replay of every create of the corpus fits, which
+# the race parts' 900 s does not. Without the corpus it skips, and only a run that stages the
+# corpus gives it one, so neither a pull request (slow) nor a merge group (merge-group-excluded)
+# runs it.
+# keep
+go_test_part(
+    name = "api_near_copy_replay_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestNearCopyRefusalReplay"]),
+        "-test.v",
+    ],
+    deadline = 2400,
+    tags = [
+        "exclusive",
+        "merge-group-excluded",
+        "slow",
+    ],
+)
+
 # The source guards: the //go:build !race guards and the untagged module-wide source scans
 # (MODULE_SOURCE_GUARDS): they list and type-check packages with the declared go and module proxy
 # in the tree of the module's files (source_tree). Carrying //packages/envoy:tree here alone keeps

@@ -303,8 +303,8 @@ func TestNearCopyRefusalReplay(t *testing.T) {
 	t.Logf("replayed %d creates over %d issues in %v",
 		len(scores), len(corpus.issues), time.Since(started).Round(time.Second))
 
-	measureNearCopyGate(t, ctx, srv, database, corpus)
 	reportNearCopyReplay(t, corpus, scores, marked)
+	measureNearCopyGate(t, ctx, srv, database, corpus)
 }
 
 // measureNearCopyGate times the gate on the loaded project, which holds the whole history the
