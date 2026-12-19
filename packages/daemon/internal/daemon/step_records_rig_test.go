@@ -2008,21 +2008,21 @@ func (c *stepClaimant) ownTurnStarted() {
 }
 
 // waitState waits for the daemon to hold the claim in state, both as its machine publishes the
-// claim and as its store holds it. A machine publishes a claim before the write that keeps it
-// (supervise's putClaim and putClaimAndPending), and a restart's stop ends a write still in flight,
-// so a walk that went on at the published state alone could stop the daemon while its store still
-// held the claim as it was: the next boot reads only the store, and relaunches at once a claim of
-// another plugin contract that it reads out of a turn (supervise's refreshPlugin), under a boot
-// token the pane does not hold (refusedHello).
+// claim (the operator's view, claimHeldIn) and as its store holds it. A machine publishes a claim
+// before the write that keeps it (supervise's putClaim and putClaimAndPending), and a restart's
+// stop ends a write still in flight, so a walk that went on at the published state alone could stop
+// the daemon while its store still held the claim as it was: the next boot reads only the store,
+// and relaunches at once a claim of another plugin contract that it reads out of a turn
+// (supervise's refreshPlugin), under a boot token the pane does not hold (refusedHello).
 func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
-	var published string
+	var served api.OperatorClaim
 	var stored supervise.ClaimState
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		published, stored = c.r.d.claim(c.token).State, storedClaimState(c.r.t, c.r.st.Pool(), c.token)
-		return published == string(state) && stored == state
+		served, stored = c.r.d.claim(c.token), storedClaimState(c.r.t, c.r.st.Pool(), c.token)
+		return claimHeldIn(served, state, func() supervise.ClaimState { return stored })
 	}) {
-		c.r.t.Fatalf("%s is %s, and %s in the store, want %s in both", c.token, published, stored, state)
+		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both", c.token, served.State, served.InTurn, stored, state)
 	}
 }
 

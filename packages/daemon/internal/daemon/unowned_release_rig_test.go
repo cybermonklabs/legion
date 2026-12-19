@@ -291,18 +291,19 @@ func idleRigCandidate(t *testing.T, rig *idleWakeRig, claims []api.OperatorClaim
 	if listed.Pending != nil {
 		task = fmt.Sprintf("task %s, queued %s", listed.Pending.ID, listed.Pending.QueuedAt.Format(time.RFC3339Nano))
 	}
-	read = fmt.Sprintf("%s is %s holding %s, with pod %t and sandbox %t", issue.key, listed.State, task, pod, sandbox)
+	read = fmt.Sprintf("%s is %s (inTurn %t) holding %s, with pod %t and sandbox %t", issue.key, listed.State, listed.InTurn, task, pod, sandbox)
 	standing := pod && sandbox
-	releasable := idleRigReleasable(listed.State)
+	releasable := idleRigReleasable(listed)
 	candidate = standing && releasable && listed.Pending == nil
-	inTurn = standing && (listed.State == string(supervise.StateWorking) || (releasable && listed.Pending != nil))
+	inTurn = standing && (claimHeldIn(listed, supervise.StateWorking, nil) || (releasable && listed.Pending != nil))
 	return candidate, inTurn, read
 }
 
-// idleRigReleasable is whether a claim's state is an agent waiting for work or one between turns.
-// Every other live state is a process in a turn or a launch.
-func idleRigReleasable(state string) bool {
-	return state == string(supervise.StateReady) || state == string(supervise.StateIdle)
+// idleRigReleasable is whether a claim is an agent waiting for work or one between turns, ready or
+// idle, which the operator's view serves as one word out of a turn. Every other live state is a
+// process in a turn or a launch.
+func idleRigReleasable(c api.OperatorClaim) bool {
+	return claimHeldIn(c, supervise.StateReady, nil)
 }
 
 // idleRigPodMadeAgain waits for the start to have made the issue's pod again: the same Sandbox,
@@ -319,7 +320,7 @@ func idleRigPodMadeAgain(t *testing.T, rig *idleWakeRig, issue idleRigIssue, reg
 	}()
 	idleRigEventually(t, "the pod of "+issue.key+" made again with its role registered", func() bool {
 		return rig.agents.role(issue.key, string(issue.role)).Registered >= registrations &&
-			idleRigWorking(rig.api.claim(token).State)
+			idleRigWorking(rig.api.claim(token))
 	})
 	if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil || !rig.kube.disk(issue.pod) {
 		t.Fatalf("%s's role is registered again with pod %t, sandbox %t, disk %t; want the Sandbox, the pod and the disk the release took all made again",
@@ -343,7 +344,7 @@ func (r *idleWakeRig) stopRole(issue idleRigIssue) {
 	}
 	idleRigEventually(r.t, "the stopped role of "+issue.key+" recording no process", func() bool {
 		stopped := r.api.claim(token)
-		return stopped.State == string(supervise.StateQueued) && stopped.Locator == nil
+		return claimHeldIn(stopped, supervise.StateQueued, nil) && stopped.Locator == nil
 	})
 	if !r.kube.pod(issue.pod) || r.kube.sandbox(issue.pod) == nil {
 		r.t.Fatalf("the pod of %s reads pod %t and sandbox %t after its role was stopped, want the pod a stop leaves standing with nobody in it",

@@ -139,7 +139,7 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	named := map[string]bool{"session name not its own: session " + twice: true, "session name not its own: file-name shared.jsonl": true}
 	for _, tok := range []claim.Token{first, second, busy} {
 		got := d.claim(tok)
-		if got.State != string(supervise.StateFailed) || got.Failure == nil || got.Failure.Cause != supervise.CauseLaunchRefused {
+		if !claimHeldIn(got, supervise.StateFailed, nil) || got.Failure == nil || got.Failure.Cause != supervise.CauseLaunchRefused {
 			t.Errorf("%s, whose session is held for no claim, is %s with the failure %+v after the boot; want it failed, launch_refused",
 				tok, got.State, got.Failure)
 			continue
@@ -151,15 +151,15 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	// The boot restores the queued claim, a launch at generation 1 with no process, as launching
 	// (supervisor.restore), and its relaunch pass puts it back to queued on a goroutine of its own
 	// once the daemon serves (relaunchUnfinished), so the read waits for that release rather than
-	// race it.
-	released := testwait.Until(t, string(queued)+" released from launching by the boot's relaunch pass", func() (string, bool) {
-		state := d.claim(queued).State
-		return state, state != string(supervise.StateLaunching)
+	// race it. No process of it runs, so it is starting only while it is launching.
+	released := testwait.Until(t, string(queued)+" released from launching by the boot's relaunch pass", func() (api.OperatorClaim, bool) {
+		c := d.claim(queued)
+		return c, !claimHeldIn(c, supervise.StateLaunching, nil)
 	})
-	if released != string(supervise.StateQueued) {
-		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, with no process to stop", queued, released)
+	if !claimHeldIn(released, supervise.StateQueued, nil) {
+		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, with no process to stop", queued, released.State)
 	}
-	if got := d.claim(own); got.State != string(supervise.StateIdle) {
+	if got := d.claim(own); !claimHeldIn(got, supervise.StateIdle, d.stored(own)) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
 	}
 	for _, call := range rt.Calls() {
@@ -202,7 +202,7 @@ func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	// The queued claim's launch is refused before anything starts, and its one try is its budget.
 	launches := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume"))
 	status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: "LEGION-904", Issue: "LEGION-904", Role: claim.RoleArchitect}, true)
-	if got := d.claim(queued); got.State != string(supervise.StateFailed) {
+	if got := d.claim(queued); !claimHeldIn(got, supervise.StateFailed, nil) {
 		t.Errorf("%s, launched with its session held for no claim, is %s (the spawn answered %d %s); want it failed at its launch budget", queued, got.State, status, body)
 	}
 	// Its failure names the refusal, so an operator reads why it cannot start (acceptance of #4220,
@@ -295,7 +295,7 @@ func TestABootFailsAClaimRecordingANameNoRowCanHold(t *testing.T) {
 				tok, got.State, got.Failure)
 		}
 	}
-	if got := d.claim(own); got.State != string(supervise.StateIdle) {
+	if got := d.claim(own); !claimHeldIn(got, supervise.StateIdle, d.stored(own)) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
 	}
 	lines := loggedLines(t, logs.String(), "a session name this daemon cannot hold")
@@ -463,8 +463,9 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 		t.Fatalf("no statement of the boot waited on the held row within a minute (the last probe's error: %v), so the test could not see whether a restored timer runs before the backfill", w.probe)
 	}
 	whileWaiting := w.fired
+	served := d.claim(registered)
 	t.Logf("deadlines armed while the backfill waited: %d, of which fired: %d; the runtime was asked Stop %d, Resume %d and Spawn %d times; %s is %s",
-		w.armed, whileWaiting, len(rt.CallsOf("Stop")), len(rt.CallsOf("Resume")), len(rt.CallsOf("Spawn")), registered, d.claim(registered).State)
+		w.armed, whileWaiting, len(rt.CallsOf("Stop")), len(rt.CallsOf("Resume")), len(rt.CallsOf("Spawn")), registered, served.State)
 	if w.armed != 0 {
 		t.Errorf("%d registration deadlines were armed while the backfill waited on its first name, want none: no machine may exist before the recorded names are held", w.armed)
 	}
@@ -490,7 +491,7 @@ func TestARestoredClaimTakesNoSessionBeforeTheBootHoldsIt(t *testing.T) {
 // failedForItsName says whether c is a claim the boot failed for a session name it records but
 // does not hold: failed, its cause a refused launch whose sentence names the name.
 func failedForItsName(c api.OperatorClaim) bool {
-	return c.State == string(supervise.StateFailed) && c.Failure != nil &&
+	return claimHeldIn(c, supervise.StateFailed, nil) && c.Failure != nil &&
 		c.Failure.Cause == supervise.CauseLaunchRefused && strings.HasPrefix(c.Failure.Detail, "session name not its own: ")
 }
 
@@ -549,7 +550,7 @@ func TestABootHoldsWhatARolledBackDaemonRecorded(t *testing.T) {
 		t.Errorf("%s, which records %s's session, is %s suspended with the failure %+v after the boot; want it failed, launch_refused, naming its name", taker, holder, got.State, got.Failure)
 	}
 	for _, tok := range []claim.Token{window, holder, loser} {
-		if got := d.claim(tok); got.State != string(supervise.StateIdle) {
+		if got := d.claim(tok); !claimHeldIn(got, supervise.StateIdle, d.stored(tok)) {
 			t.Errorf("%s is %s after the boot, want it idle as it was", tok, got.State)
 		}
 	}

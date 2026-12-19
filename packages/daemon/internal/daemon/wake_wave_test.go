@@ -1290,7 +1290,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		if status != http.StatusOK {
 			t.Fatalf("the %s of a waiting claim = %d; body %s", each.route, status, body)
 		}
-		if c := d.claim(each.token); c.State != string(supervise.StateQueued) {
+		if c := d.claim(each.token); !claimHeldIn(c, supervise.StateQueued, nil) {
 			t.Fatalf("the %s left the waiting claim %s, want retired", each.route, c.State)
 		}
 	}
@@ -1304,7 +1304,7 @@ func TestEveryEventOnAWaitingClaimIsDecidedWhileTheWakesStillWait(t *testing.T) 
 		t.Fatalf("the deliver to a waiting claim = %d; body %s", status, body)
 	}
 	parked := d.claim(delivered)
-	if parked.State != string(supervise.StateLaunching) || parked.Locator != nil || parked.Generation != 1 {
+	if !claimHeldIn(parked, supervise.StateLaunching, nil) || parked.Locator != nil || parked.Generation != 1 {
 		t.Fatalf("the waiting claim is %+v, want launching at its generation with no process: what a launch in flight looks like", parked)
 	}
 	if parked.Pending == nil || parked.Pending.DeliveredAt != nil {
@@ -1410,10 +1410,10 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 	if status != http.StatusOK {
 		t.Fatalf("the close of the tree of %s, whose worker %s waits its turn, = %d; body %s, want 200", architect, worker, status, body)
 	}
-	if c := d.claim(architect); c.State != string(supervise.StateQueued) {
+	if c := d.claim(architect); !claimHeldIn(c, supervise.StateQueued, nil) {
 		t.Fatalf("the closed root %s is %s, want retired", architect, c.State)
 	}
-	if c := d.claim(worker); c.State != string(supervise.StateQueued) {
+	if c := d.claim(worker); !claimHeldIn(c, supervise.StateQueued, nil) {
 		t.Fatalf("the worker %s of the closed tree is %s, want retired: the close stops every other claim of the tree, though no request named this one",
 			worker, c.State)
 	}
@@ -1464,7 +1464,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	running := map[claim.Token]runtime.Locator{}
 	for _, wake := range waiting {
 		c := d.claim(wake.Claim)
-		if c.State != string(supervise.StateIdle) || c.Locator == nil {
+		if !claimHeldIn(c, supervise.StateIdle, d.stored(wake.Claim)) || c.Locator == nil {
 			t.Fatalf("the claim %s whose relaunch waits is %s with locator %+v, want it left idle on the process it still runs",
 				wake.Claim, c.State, c.Locator)
 		}

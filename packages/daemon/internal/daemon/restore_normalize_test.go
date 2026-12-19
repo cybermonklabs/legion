@@ -42,7 +42,7 @@ func TestABootWritesBackTheDeathChargeItsNormalizationClears(t *testing.T) {
 
 	d := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	if got := d.claim(token); got.State != string(supervise.StateQueued) {
+	if got := d.claim(token); !claimHeldIn(got, supervise.StateQueued, nil) {
 		t.Fatalf("%s is %s after the boot, want suspended as it was stored", token, got.State)
 	}
 	var charged bool

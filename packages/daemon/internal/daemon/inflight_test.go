@@ -398,8 +398,8 @@ func TestTheOperatorListingAnswersWhileRelaunchesWaitOnTheCluster(t *testing.T) 
 	}
 	for _, token := range relaunching {
 		for _, c := range list.Claims {
-			if c.Token == token && (c.State != "launching" || c.Generation != 2 || c.Locator != nil) {
-				t.Errorf("%s is listed %s at generation %d with locator %+v, want launching at generation 2 with none yet",
+			if c.Token == token && (!claimHeldIn(c, supervise.StateLaunching, nil) || c.Generation != 2 || c.Locator != nil) {
+				t.Errorf("%s is listed %s at generation %d with locator %+v, want starting at generation 2 with none yet",
 					token, c.State, c.Generation, c.Locator)
 			}
 		}
@@ -878,7 +878,7 @@ func TestAFrameAShimWritesDuringTheDrainWaitsInItsBacklogForTheNextDaemon(t *tes
 	shimLog := runShim(t, rec.address, otherToken, say)
 	awaitLog(t, shimLog, "[worker-shim] spawned", 10*time.Second, "the shim never spawned its agent")
 	testwait.Eventually(t, "the other claim's shim to connect", func() bool {
-		return d.claim(other).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(other), supervise.StateShimConnected, d.stored(other))
 	})
 	answered := operatorRequest(d, http.MethodPost, "/legion/v1/operator/claims/"+string(stopped)+"/stop", nil)
 	select {

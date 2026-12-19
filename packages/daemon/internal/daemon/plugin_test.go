@@ -304,7 +304,7 @@ func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	if calls := rt.CallsOf("Spawn"); len(calls) != 0 {
 		t.Fatalf("spawned %v, want nothing relaunched for the current-contract claim", calls)
 	}
-	if final := d.claim(current); final.Generation != 1 || final.State != string(supervise.StateReady) {
+	if final := d.claim(current); final.Generation != 1 || !claimHeldIn(final, supervise.StateReady, d.stored(current)) {
 		t.Fatalf("claim after the boot pass = %+v, want untouched", final)
 	}
 	if budgets := d.claim(current).Budgets; budgets.LaunchFailures != 0 || budgets.Deaths != 0 {
@@ -553,7 +553,7 @@ func TestAKubernetesDaemonWithNoPluginSourceRelaunchesNothing(t *testing.T) {
 	if len(lines) != 1 || lines[0]["pluginContract"] != float64(1) || lines[0]["daemonApiVersion"] != float64(api.DaemonAPIVersion()) {
 		t.Fatalf("the no-source log lines = %+v, want one naming pluginContract 1 and daemonApiVersion %d", lines, api.DaemonAPIVersion())
 	}
-	if c := d.claim(token); c.Generation != 1 || c.State != string(supervise.StateReady) || c.Budgets.LaunchFailures != 0 {
+	if c := d.claim(token); c.Generation != 1 || !claimHeldIn(c, supervise.StateReady, d.stored(token)) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the stale claim = %+v, want untouched and uncharged", c)
 	}
 
@@ -704,7 +704,7 @@ func TestAStaleRegistrationIsRelaunchedAtOnceChargingNothing(t *testing.T) {
 	if !stoppedAfterAnswer.Load() {
 		t.Fatal("the relaunch stopped the process that registered before the refusal reached it, want the refusal first")
 	}
-	if c := d.claim(token); c.Generation != 2 || c.State != string(supervise.StateLaunching) || c.Budgets.LaunchFailures != 0 {
+	if c := d.claim(token); c.Generation != 2 || !claimHeldIn(c, supervise.StateLaunching, nil) || c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the claim after the first stale registration is %s at generation %d with budgets %+v, want launching at generation 2, charged nothing",
 			c.State, c.Generation, c.Budgets)
 	}
@@ -766,7 +766,7 @@ func TestAStaleControllerRegistrationIsRelaunchedAtOnce(t *testing.T) {
 	}
 	testwait.Eventually(t, "the controller's uncharged relaunch", func() bool {
 		c := d.claim(token)
-		return c.Generation == 2 && c.State == string(supervise.StateLaunching)
+		return c.Generation == 2 && claimHeldIn(c, supervise.StateLaunching, nil)
 	})
 	if c := d.claim(token); c.Budgets.LaunchFailures != 0 {
 		t.Fatalf("the controller's first stale registration was charged: %+v", c.Budgets)

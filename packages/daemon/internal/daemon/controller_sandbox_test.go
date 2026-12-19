@@ -471,7 +471,7 @@ func (r *controllerSandboxRig) awaitServing(what, notUID string, after uint64) c
 	kept := false
 	r.await(what, func() bool {
 		c, listed := r.claim()
-		if !listed || c.State != string(supervise.StateIdle) || c.Pending != nil || c.Generation <= after ||
+		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Pending != nil || c.Generation <= after ||
 			c.Locator == nil || c.Locator.Sandbox == nil || !r.pods.shim(c.Generation).registered {
 			return false
 		}
@@ -516,7 +516,7 @@ func (r *controllerSandboxRig) awaitReadopted(first controllerSandboxServing) co
 			return false
 		}
 		c, listed := r.claim()
-		if !listed || c.State != string(supervise.StateIdle) || c.Generation != first.generation ||
+		if !listed || !claimHeldIn(c, supervise.StateIdle, r.d.stored(r.token)) || c.Generation != first.generation ||
 			c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != first.pod.uid {
 			return false
 		}

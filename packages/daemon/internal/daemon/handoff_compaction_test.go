@@ -169,7 +169,7 @@ func newHandoffRow(t *testing.T, answer func(id string) shimwire.Response) *hand
 
 	sh := dialShim(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the hello to reach the machine", func() bool {
-		return d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
 	})
 	const session = "ses_architect"
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
@@ -217,7 +217,7 @@ func (r *handoffRow) owesItsTaskOnTheLadder() {
 	r.t.Helper()
 	r.peer.send(shimwire.AgentStart{})
 	testwait.Eventually(r.t, "the first prompt's turn to start", func() bool {
-		return r.d.claim(r.token).State == string(supervise.StateWorking)
+		return claimHeldIn(r.d.claim(r.token), supervise.StateWorking, nil)
 	})
 	r.peer.send(shimwire.AgentEnd{})
 	r.peer.send(shimwire.PromptResult{ID: r.first.ID, AgentInvoked: true, Error: &shimwire.PromptError{
@@ -225,7 +225,7 @@ func (r *handoffRow) owesItsTaskOnTheLadder() {
 	}})
 	testwait.Eventually(r.t, "the provider error to leave the claim idle owing its task", func() bool {
 		c := r.d.claim(r.token)
-		return c.State == string(supervise.StateIdle) && c.Pending != nil && c.Pending.ID == r.first.DeliveryID && c.Pending.ConfirmedAt == nil
+		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending != nil && c.Pending.ID == r.first.DeliveryID && c.Pending.ConfirmedAt == nil
 	})
 }
 
@@ -410,7 +410,7 @@ func TestATaskWhosePromptIsAcceptedWhenTheHandoffIsAskedForIsSentOnce(t *testing
 			r.peer.send(shimwire.PromptResult{ID: r.first.ID, AgentInvoked: true})
 			testwait.Eventually(t, "the turn of the first prompt to settle the task", func() bool {
 				c := r.d.claim(r.token)
-				return c.State == string(supervise.StateIdle) && c.Pending == nil
+				return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 			})
 			if _, prompts, _ := r.peer.seen(); len(prompts) != 1 {
 				t.Fatalf("the task was prompted %d times, %+v, want once", len(prompts), prompts)
@@ -497,8 +497,8 @@ func TestTheAnswerOfAHandoffSaysWhetherTheSessionWasShortened(t *testing.T) {
 			}
 			r.wantOneHandoff()
 			r.wantTheOwedTaskSentOnceAfter()
-			if state := r.d.claim(r.token).State; state != string(supervise.StateIdle) {
-				t.Errorf("the claim is %s after the compaction, want it back idle", state)
+			if c := r.d.claim(r.token); !claimHeldIn(c, supervise.StateIdle, nil) {
+				t.Errorf("the claim is served %s (inTurn %t) after the compaction, want it back idle", c.State, c.InTurn)
 			}
 		})
 	}

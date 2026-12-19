@@ -100,14 +100,14 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	var got api.OperatorClaim
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		got = r.d.claim(checker.token)
-		return got.State == string(supervise.StateWorking)
+		return claimHeldIn(got, supervise.StateWorking, nil)
 	}) {
-		t.Fatalf("%s is %s after its task stopped, want working until its turn ends", checker.token, got.State)
+		t.Fatalf("%s is served %s (inTurn %t) after its task stopped, want working until its turn ends", checker.token, got.State, got.InTurn)
 	}
 	checker.endTurn()
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
 		got = r.d.claim(checker.token)
-		return got.State == string(supervise.StateQueued)
+		return claimHeldIn(got, supervise.StateQueued, nil)
 	}) {
 		t.Fatalf("%s is %s once its turn ended, want queued, its session ended", checker.token, got.State)
 	}

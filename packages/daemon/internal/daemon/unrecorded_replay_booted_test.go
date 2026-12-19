@@ -1635,7 +1635,7 @@ func (r *replayRow) connectImplementer() {
 	r.b.built.mu.Unlock()
 	agent := dialStreamAgent(t, address, launch.BootToken)
 	testwait.WithinPolling(t, bootedReplayWait, 20*time.Millisecond, "the hello of "+r.key+"'s implementer to reach its machine", func() bool {
-		return r.b.d.claim(r.implementer).State == string(supervise.StateShimConnected)
+		return claimHeldIn(r.b.d.claim(r.implementer), supervise.StateShimConnected, r.b.d.stored(r.implementer))
 	})
 	held := r.b.d.claim(r.implementer)
 	session := held.Session

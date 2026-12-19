@@ -439,7 +439,7 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("%s = %d on a daemon that can relaunch onto no plugin, want the 1 claim it cannot act on", api.ClaimsToRefreshField, count)
 	}
-	if c := d.claim(token); c.Generation != 1 || c.State != string(supervise.StateReady) {
+	if c := d.claim(token); c.Generation != 1 || !claimHeldIn(c, supervise.StateReady, d.stored(token)) {
 		t.Fatalf("the stale claim = %+v, want untouched: the count is of claims the lane has left, not of relaunches made", c)
 	}
 }

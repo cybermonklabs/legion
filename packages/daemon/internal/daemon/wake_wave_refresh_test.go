@@ -310,12 +310,25 @@ func awaitFullGate(t *testing.T, d *daemon) bool {
 // the operator's own claim list rather than from the state body: the rule requirement R4 states —
 // a recorded session, a process that holds a capability, a recorded contract that is not this
 // daemon's, no pod update round, and a launch that installs a plugin — read off a surface of its
-// own, so that the count the state serves is checked against something other than itself.
+// own, so that the count the state serves is checked against something other than itself. The
+// list serves the claim's word: running is an agent that holds a capability whatever its turn, and
+// starting holds one only once it is registered, which the store tells apart (holdsCapability).
+// The store is read once a listing, the first time a starting claim asks it.
 func staleClaimsListed(t *testing.T, d *daemon) int {
 	t.Helper()
+	claims := d.claims()
+	var stored map[claim.Token]supervise.ClaimState
+	storedOf := func(token claim.Token) func() supervise.ClaimState {
+		return func() supervise.ClaimState {
+			if stored == nil {
+				stored = storedClaimStates(t, d, claims)
+			}
+			return stored[token]
+		}
+	}
 	left := 0
-	for _, c := range d.claims() {
-		if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(supervise.ClaimState(c.State)) {
+	for _, c := range claims {
+		if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !holdsCapability(c, storedOf(c.Token)) {
 			continue
 		}
 		if supervise.IsPodRound(c.UpdateRound) || c.Role == refreshNoInstallRole {
@@ -324,6 +337,42 @@ func staleClaimsListed(t *testing.T, d *daemon) int {
 		left++
 	}
 	return left
+}
+
+// holdsCapability is supervise.HoldsCapability of c as the operator's list serves it: ready, idle or
+// working, which the word and the turn name, or registered, which stored, the state the store
+// holds, tells apart from the other states of starting.
+func holdsCapability(c api.OperatorClaim, stored func() supervise.ClaimState) bool {
+	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil) ||
+		claimHeldIn(c, supervise.StateRegistered, stored)
+}
+
+// storedClaimStates is the state the run's database holds for each of claims, by token, read in
+// one query.
+func storedClaimStates(t *testing.T, d *daemon, claims []api.OperatorClaim) map[claim.Token]supervise.ClaimState {
+	t.Helper()
+	tokens := make([]string, 0, len(claims))
+	for _, c := range claims {
+		tokens = append(tokens, string(c.Token))
+	}
+	rows, err := d.storePool().Query(t.Context(), "select token, state from claims where token = any($1)", tokens)
+	if err != nil {
+		t.Fatalf("read the stored states of the listed claims: %v", err)
+	}
+	defer rows.Close()
+	states := make(map[claim.Token]supervise.ClaimState, len(claims))
+	for rows.Next() {
+		var token claim.Token
+		var state supervise.ClaimState
+		if err := rows.Scan(&token, &state); err != nil {
+			t.Fatalf("read a stored state of the listed claims: %v", err)
+		}
+		states[token] = state
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stored states of the listed claims: %v", err)
+	}
+	return states
 }
 
 // claimsLeftToRefresh is `claimsToRefresh` of the state body at this moment, with the claim list's
@@ -493,7 +542,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	}
 	for _, turn := range turns {
 		testwait.Eventually(t, fmt.Sprintf("%s to stand in its turn with its agent connected", turn.token), func() bool {
-			return d.claim(turn.token).State == string(supervise.StateWorking)
+			return claimHeldIn(d.claim(turn.token), supervise.StateWorking, nil)
 		})
 	}
 
@@ -567,7 +616,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 			}
 			for _, turn := range turns {
 				testwait.Eventually(t, fmt.Sprintf("the turn of %s to end", turn.token), func() bool {
-					return d.claim(turn.token).State == string(supervise.StateIdle)
+					return claimHeldIn(d.claim(turn.token), supervise.StateIdle, nil)
 				})
 				turnsEnded++
 				if !full {
@@ -706,8 +755,8 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		if got := rt.launchesOf(each.token); got != 0 {
 			t.Fatalf("%s was relaunched %d times, want none: the lane passes it over while %s", each.token, got, each.why)
 		}
-		if c := d.claim(each.token); c.PluginContract != supervise.PodUpdateContract-1 || c.State != string(supervise.StateIdle) {
-			t.Fatalf("%s is %s on contract %d after the wave, want it left idle on the contract the boot found: %s", each.token, c.State, c.PluginContract, each.why)
+		if c := d.claim(each.token); c.PluginContract != supervise.PodUpdateContract-1 || !claimHeldIn(c, supervise.StateIdle, d.stored(each.token)) {
+			t.Fatalf("%s is served %s (inTurn %t) on contract %d after the wave, want it left idle on the contract the boot found: %s", each.token, c.State, c.InTurn, c.PluginContract, each.why)
 		}
 	}
 

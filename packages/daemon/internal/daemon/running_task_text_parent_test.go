@@ -60,7 +60,7 @@ func TestALaterVersionChangesTheTextOfAHeldParentTestingTask(t *testing.T) {
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the tester's agent to answer the send of its start task busy", func() bool {
 		held := r.d.claim(tester.token)
 		queued = held.Pending
-		return tester.busyRefusals() > 0 && held.State == string(supervise.StateWorking) &&
+		return tester.busyRefusals() > 0 && claimHeldIn(held, supervise.StateWorking, nil) &&
 			queued != nil && queued.Phase == phase.Testing && queued.DeliveredAt == nil
 	})
 	select {

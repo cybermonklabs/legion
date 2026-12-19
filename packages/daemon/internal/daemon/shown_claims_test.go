@@ -79,7 +79,7 @@ insert into issues (key, tree, project, title, phase, generation, status, rank, 
 			}
 			for _, issue := range []string{"LEGION-99005", "LEGION-99002"} {
 				worker, ok := view.Issues[issue].Workers[claim.RoleTester]
-				if !ok || worker.Claim.State != string(supervise.StateQueued) {
+				if !ok || worker.Claim.State != string(api.ClaimWordOf(supervise.StateQueued)) {
 					t.Errorf("%s view omits its over tester: %+v", issue, worker)
 				}
 			}

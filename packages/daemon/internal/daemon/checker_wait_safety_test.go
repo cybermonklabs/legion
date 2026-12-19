@@ -135,7 +135,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 				t.Fatalf("deliver the architect's task = %d %s", status, body)
 			}
 			idleRigEventually(t, "the independent architect's turn to start", func() bool {
-				return rig.api.claim(rig.token(architect)).State == string(supervise.StateWorking)
+				return claimHeldIn(rig.api.claim(rig.token(architect)), supervise.StateWorking, nil)
 			})
 
 			at, state := phase.Done, "done"
@@ -166,7 +166,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			starts := rig.pods.starts(issue.pod)
 			rig.stopRole(control)
 			rig.awaitUnownedReleased(control)
-			if c := rig.api.claim(rig.token(architect)); c.State != string(supervise.StateWorking) || c.Locator == nil {
+			if c := rig.api.claim(rig.token(architect)); !claimHeldIn(c, supervise.StateWorking, nil) || c.Locator == nil {
 				t.Fatalf("the architect is %s with locator %+v, want its turn still running", c.State, c.Locator)
 			}
 			if !rig.kube.pod(issue.pod) || rig.kube.sandbox(issue.pod) == nil || !rig.kube.disk(issue.pod) || rig.pods.starts(issue.pod) != starts {
@@ -182,7 +182,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			}
 			rig.agents.setPlan(issue.key, string(architect.role), idleRigPlan{TakeTurn: true})
 			idleRigEventually(t, "the independent architect's turn to finish", func() bool {
-				return rig.api.claim(rig.token(architect)).State == string(supervise.StateIdle)
+				return claimHeldIn(rig.api.claim(rig.token(architect)), supervise.StateIdle, nil)
 			})
 			// The runtime's first controller tick, a minute after the daemon started, can write the
 			// architect a notice: in verifying, each term that holds the close (close-wait-standing,
@@ -196,7 +196,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 					return true
 				}
 				c := rig.api.claim(rig.token(architect))
-				return len(checkerSafetyNotices(t, rig, issue)) == 0 && c.State == string(supervise.StateIdle) && c.Pending == nil &&
+				return len(checkerSafetyNotices(t, rig, issue)) == 0 && claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil &&
 					(standing != "verifying" || slices.Contains(checkerSafetyTold(rig, issue, architect.role, 0), string(record.CloseWaitStandingNotice)))
 			})
 			relayed := len(rig.agents.messages(issue.key, string(architect.role)))
@@ -304,7 +304,7 @@ func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) 
 			idleRigEventually(t, "the checker to start, take the task and finish its turn after the decline", func() bool {
 				c := rig.api.claim(rig.token(issue))
 				return idleRigCount(rig.agents.prompts(issue.key, string(issue.role))[prompted:], cleared) == 1 &&
-					c.State == string(supervise.StateIdle) && c.Pending == nil
+					claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 			})
 			checkerSafetySuspend(t, rig, issue)
 			reads := rig.logged(checkerSafetyCleanRead, map[string]string{"issue": issue.key})
@@ -423,7 +423,7 @@ func checkerSafetySuspend(t *testing.T, rig *idleWakeRig, issue idleRigIssue) {
 		record.SuperviseRequest{Op: "end_session", Tree: issue.tree, Role: issue.role, Generation: 1, Reason: "the proof stops this role"}, time.Now()))
 	idleRigEventually(t, "the daemon to stop "+string(token), func() bool {
 		c := rig.api.claim(token)
-		return c.State == string(supervise.StateQueued) && c.Locator == nil
+		return claimHeldIn(c, supervise.StateQueued, nil) && c.Locator == nil
 	})
 }
 
@@ -440,10 +440,11 @@ func checkerSafetyArchitectTakesItsNotices(t *testing.T, rig *idleWakeRig, issue
 		if len(checkerSafetyNotices(t, rig, issue)) != 0 || c.Pending != nil {
 			return false
 		}
-		switch c.State {
-		case string(supervise.StateQueued):
+		// The view serves ready and idle as one word out of a turn.
+		switch {
+		case claimHeldIn(c, supervise.StateQueued, nil):
 			return c.Locator == nil
-		case string(supervise.StateReady), string(supervise.StateIdle):
+		case claimHeldIn(c, supervise.StateReady, nil):
 			checkerSafetySuspend(t, rig, architect)
 		}
 		return false

@@ -286,10 +286,12 @@ func (r *pacingLive) controllerAction(controller *p0StartLive, path string, w *p
 	}
 }
 
+// awaitClaimState waits for the operator's view to serve token's claim in state. Its callers wait
+// for queued and working, which the view's word and turn name alone, so it reads no store.
 func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimState) {
 	r.t.Helper()
 	testwait.Eventually(r.t, fmt.Sprintf("the served claim %s to be %s", token, state), func() bool {
-		return r.d.claim(token).State == string(state)
+		return claimHeldIn(r.d.claim(token), state, nil)
 	})
 }
 

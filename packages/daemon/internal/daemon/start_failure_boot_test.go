@@ -61,7 +61,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 		}
 		return failure
 	}
-	if got := d.claim(running); got.State != string(supervise.StateIdle) || got.LastStartFailure != "" {
+	if got := d.claim(running); !claimHeldIn(got, supervise.StateIdle, d.stored(running)) || got.LastStartFailure != "" {
 		t.Errorf("%s, idle with its agent up, is listed %s with start failure %q after the boot; want idle with none", running, got.State, got.LastStartFailure)
 	}
 	if got := stored(running); got != "" {
@@ -74,7 +74,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	if got := stored(unrecorded); got == refusal {
 		t.Errorf("%s, stored ready with no process, is stored with the start failure from before its agent came up after the boot; want it gone", unrecorded)
 	}
-	if got := d.claim(waiting); got.State != string(supervise.StateQueued) || got.LastStartFailure != refusal {
+	if got := d.claim(waiting); !claimHeldIn(got, supervise.StateQueued, nil) || got.LastStartFailure != refusal {
 		t.Errorf("%s, suspended, is listed %s with start failure %q after the boot; want suspended with %q", waiting, got.State, got.LastStartFailure, refusal)
 	}
 	if got := stored(waiting); got != refusal {

@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1815,7 +1816,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Held))
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner's session to end, its claim queued with the session kept", func() bool {
 					c := r.d.claim(planner.token)
-					return c.State == "queued" && c.Session != ""
+					return claimHeldIn(c, supervise.StateQueued, nil) && c.Session != ""
 				})
 				owner.holds(r.key, record.HoldTaskStopped)
 			} else {

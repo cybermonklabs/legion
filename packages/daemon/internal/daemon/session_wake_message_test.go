@@ -165,7 +165,7 @@ func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(
 	}
 	idleRigEventually(t, "the root architect of "+issue.key+" queued with its session kept after its own exit", func() bool {
 		c := rig.api.claim(token)
-		return c.State == string(supervise.StateQueued) && c.Session == held.Session && c.Locator == nil
+		return claimHeldIn(c, supervise.StateQueued, nil) && c.Session == held.Session && c.Locator == nil
 	})
 
 	message := "a decision for the root architect whose own exit ended its session"

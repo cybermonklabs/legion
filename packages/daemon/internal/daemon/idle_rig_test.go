@@ -678,7 +678,7 @@ func (r *idleWakeRig) launch(issue idleRigIssue) {
 	}()
 	token := r.token(issue)
 	idleRigEventually(r.t, "the pod of "+issue.key+" running its role, registered and ready", func() bool {
-		return idleRigWorking(r.api.claim(token).State) && r.agents.role(issue.key, string(issue.role)).Registered > 0
+		return idleRigWorking(r.api.claim(token)) && r.agents.role(issue.key, string(issue.role)).Registered > 0
 	})
 }
 
@@ -692,15 +692,12 @@ func (r *idleWakeRig) diagnose() string {
 	return "launchers:\n" + r.pods.log() + "\ndaemon:\n" + strings.Join(daemonLog, "\n")
 }
 
-// idleRigWorking is whether a claim's state is one a live role process is behind: waiting for
-// work, in a turn, or between turns. A woken role passes through all three, and its pod becomes
-// idle again a minute later, so a wait on one of them alone would miss it.
-func idleRigWorking(state string) bool {
-	switch supervise.ClaimState(state) {
-	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
-		return true
-	}
-	return false
+// idleRigWorking is whether a claim is one a live role process is behind: waiting for work, in a
+// turn, or between turns. A woken role passes through all three, and its pod becomes idle again a
+// minute later, so a wait on one of them alone would miss it. The operator's view serves ready and
+// idle as one word out of a turn, so the claim is ready or idle there, or working.
+func idleRigWorking(c api.OperatorClaim) bool {
+	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil)
 }
 
 // token is the claim token of the issue's role.
@@ -811,7 +808,7 @@ func (r *idleWakeRig) awaitResumed(issue idleRigIssue, registrations int) {
 	token := r.token(issue)
 	idleRigEventually(r.t, "the pod of "+issue.key+" back with its role registered again", func() bool {
 		return r.agents.role(issue.key, string(issue.role)).Registered >= registrations &&
-			idleRigWorking(r.api.claim(token).State)
+			idleRigWorking(r.api.claim(token))
 	})
 }
 

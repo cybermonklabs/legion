@@ -43,7 +43,7 @@ func registeredLaunch(t *testing.T, d *daemon, record *built, launch runtime.Spa
 	t.Helper()
 	sh := dialShimUntilAcked(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
-		return d.claim(launch.Claim).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(launch.Claim), supervise.StateShimConnected, d.stored(launch.Claim))
 	})
 	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
@@ -90,7 +90,7 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 
 	sh := dialShim(t, record.address, launch.BootToken)
 	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
-		return d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
 	})
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: "ses_controller", OmpSessionFile: "/sessions/controller.jsonl",
@@ -139,7 +139,7 @@ func TestTheDaemonLaunchesItsControllerAndHandsItTheStartMessage(t *testing.T) {
 	sh.send(shimwire.PromptResult{ID: prompt.ID, AgentInvoked: true})
 	testwait.Eventually(t, "the start turn to end", func() bool {
 		c := d.claim(token)
-		return c.State == string(supervise.StateIdle) && c.Pending == nil
+		return claimHeldIn(c, supervise.StateIdle, nil) && c.Pending == nil
 	})
 }
 
@@ -312,7 +312,7 @@ func TestTheKeeperRetriesAControllerWhoseLaunchesRanOut(t *testing.T) {
 	}
 	testwait.Eventually(t, "the keeper to retry the failed controller on fresh budgets", func() bool {
 		c := d.claim(token)
-		return controllerSpawns(rt, token) == cfg.LaunchFailureLimit+1 && c.State == string(supervise.StateLaunching) &&
+		return controllerSpawns(rt, token) == cfg.LaunchFailureLimit+1 && claimHeldIn(c, supervise.StateLaunching, nil) &&
 			c.Budgets.LaunchFailures == 0
 	})
 }
@@ -343,7 +343,7 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	rebindHeldPorts(t, &cfg)
 	d = startDaemon(t, cfg, o)
 	testwait.Eventually(t, "the restarted daemon to supervise its controller's claim", func() bool {
-		return d.claim(token).State == string(supervise.StateLaunching)
+		return claimHeldIn(d.claim(token), supervise.StateLaunching, d.stored(token))
 	})
 	time.Sleep(5 * o.orphanSweep)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
@@ -374,8 +374,8 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateQueued) {
-		t.Fatalf("the controller's claim is %s once the operator's daemon booted, want retired", state)
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) {
+		t.Fatalf("the controller's claim is %s once the operator's daemon booted, want queued", c.State)
 	}
 	released := false
 	for _, call := range rt.CallsOf("Release") {
@@ -422,7 +422,7 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	first := controllerLaunched(t, rt, token)
 	dialShim(t, record.address, first.BootToken)
 	testwait.Eventually(t, "the hello to reach the controller's machine", func() bool {
-		return d.claim(token).State == string(supervise.StateShimConnected)
+		return claimHeldIn(d.claim(token), supervise.StateShimConnected, d.stored(token))
 	})
 	if status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: first.BootToken, SessionID: "ses_first", OmpSessionFile: "/sessions/controller.jsonl",
@@ -435,15 +435,15 @@ func TestASwitchedBackDaemonRegistersNoEarlierLaunchOfItsController(t *testing.T
 	rt.Emit(runtime.Observation{Locator: *d.claim(token).Locator, Kind: runtime.Gone, Detail: "pod gone"})
 	testwait.Eventually(t, "the controller's relaunch", func() bool {
 		c := d.claim(token)
-		return c.Generation == first.Generation+1 && c.State == string(supervise.StateLaunching) && c.Locator != nil
+		return c.Generation == first.Generation+1 && claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
 	})
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateQueued) {
-		t.Fatalf("the controller's claim is %s once the operator's daemon booted, want retired", state)
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) {
+		t.Fatalf("the controller's claim is %s once the operator's daemon booted, want queued", c.State)
 	}
 	if locator := d.state().ControllerLocator; locator != nil {
 		t.Errorf("controllerLocator = %+v once the operator's daemon stopped the controller, want none", locator)
@@ -501,16 +501,16 @@ func TestASwitchedBackDaemonWhoseStopFailsLeavesItsControllerRegistered(t *testi
 		api.GrantRequest{SessionID: "ses_pod", Secret: registration.Secret}, false); status != http.StatusOK {
 		t.Errorf("the re-adopted controller's grant = %d %s, want 200", status, body)
 	}
-	if state := d.claim(token).State; state == string(supervise.StateQueued) {
-		t.Errorf("the controller's claim is %s after the refused switch back, want it re-adopted", state)
+	if c := d.claim(token); claimHeldIn(c, supervise.StateQueued, nil) {
+		t.Errorf("the controller's claim is %s after the refused switch back, want it re-adopted", c.State)
 	}
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateQueued) {
-		t.Errorf("the controller's claim is %s once the operator's daemon stopped it, want retired", state)
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) {
+		t.Errorf("the controller's claim is %s once the operator's daemon stopped it, want queued", c.State)
 	}
 	if locator := d.state().ControllerLocator; locator != nil {
 		t.Errorf("controllerLocator = %+v once the operator's daemon stopped the controller, want none", locator)
@@ -604,8 +604,8 @@ func TestASwitchedBackDaemonLeavesAnOperatorsUnregisteredCapability(t *testing.T
 	rebindHeldPorts(t, &cfg)
 	cfg.ControllerLaunch = config.ControllerLaunchOperator
 	d = startDaemon(t, cfg, o)
-	if c := d.claim(token); c.State != string(supervise.StateQueued) || c.Session != "" {
-		t.Fatalf("the never-registered controller's claim is %s with session %q, want retired with none", c.State, c.Session)
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) || c.Session != "" {
+		t.Fatalf("the never-registered controller's claim is %s with session %q, want queued with none", c.State, c.Session)
 	}
 	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
 	if status != http.StatusOK {
@@ -646,8 +646,8 @@ func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *test
 	o := fakeRuntime(rt, &built{})
 	o.orphanSweep = 50 * time.Millisecond
 	d := startDaemon(t, cfg, o)
-	if state := d.claim(token).State; state != string(supervise.StateQueued) {
-		t.Fatalf("the controller launch a crash cut short is %s once the operator's daemon booted, want retired", state)
+	if c := d.claim(token); !claimHeldIn(c, supervise.StateQueued, nil) {
+		t.Fatalf("the controller launch a crash cut short is %s once the operator's daemon booted, want queued", c.State)
 	}
 	time.Sleep(5 * o.orphanSweep)
 	if spawns := controllerSpawns(rt, token); spawns != 0 {

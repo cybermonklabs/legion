@@ -67,7 +67,7 @@ func (r *ownerStepsRig) suspendIdleWorker(c *stepClaimant) {
 		r.exec(`update claims set state = $2, locator = null where token = $1`,
 			string(c.token), string(supervise.StateQueued))
 	})
-	if held := r.d.claim(c.token); held.State != string(supervise.StateQueued) ||
+	if held := r.d.claim(c.token); !claimHeldIn(held, supervise.StateQueued, nil) ||
 		held.Locator != nil || held.Pending != nil {
 		t.Fatalf("the implementer after its suspension = %s, process %v, holding %+v; want it queued with no process and no task",
 			held.State, held.Locator, held.Pending)
