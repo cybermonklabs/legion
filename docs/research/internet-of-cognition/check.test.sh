@@ -2357,7 +2357,7 @@ PYDANTIC_PYTHON="$(python3 -I -c 'import sys; print(sys.executable)')"
 PYDANTIC_BIN="$WORK/pydantic-bin"
 mkdir -p "$PYDANTIC_BIN" && ln -s "$PYDANTIC_PYTHON" "$PYDANTIC_BIN/python3"
 PYDANTIC_HOME="$WORK/pydantic-home"
-PYDANTIC_SITE="$PYDANTIC_HOME/.local/lib/python$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages/pydantic"
+PYDANTIC_SITE="$PYDANTIC_HOME/.local/lib/python$("$PYDANTIC_PYTHON" -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages/pydantic"
 mkdir -p "$PYDANTIC_SITE" "$WORK/empty-home"
 printf 'VERSION = "2.14.3"\n' >"$PYDANTIC_SITE/__init__.py"
 (HOME="$PYDANTIC_HOME" "$PYDANTIC_PYTHON" -c 'import pydantic') 2>/dev/null || {

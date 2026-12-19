@@ -142,10 +142,7 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation)
 		})
 	}
-	// proof.sh starts python3 by name in the agent's environment, whose HOME is the rig's, and a
-	// mise shim of python3 refuses to run under another HOME. So every pane's PATH holds, where an
-	// operator puts a directory of their own (the `runtime.tmux.pane_env` PATH), a directory whose
-	// one entry is python3, a link to the program hosttool.Path names in this process's environment.
+	// proof.sh starts python3 by name under the rig's HOME.
 	python, err := hosttool.Path("python3")
 	if err != nil {
 		t.Fatalf("the reviewer's observations and the shared evidence verifier run python3: %v", err)

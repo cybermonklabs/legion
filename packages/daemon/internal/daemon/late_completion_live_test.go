@@ -268,18 +268,15 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 	if backend == runtime.BackendClaude {
 		claude.Binary = testbin.Claude(t)
 	}
-	for _, tool := range []string{"bun", "jj", "git"} {
-		find := exec.LookPath
-		if tool == "bun" {
-			// The Claude Code panes run this bun.
-			find = hosttool.Path
-		}
-		path, err := find(tool)
-		if err != nil {
+	// The Claude Code panes run this bun.
+	bun, err := hosttool.Path("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	claude.Bun = bun
+	for _, tool := range []string{"jj", "git"} {
+		if _, err := exec.LookPath(tool); err != nil {
 			t.Fatal(err)
-		}
-		if tool == "bun" {
-			claude.Bun = path
 		}
 	}
 	var proof liveProof
