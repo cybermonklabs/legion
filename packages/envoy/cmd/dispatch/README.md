@@ -4031,7 +4031,10 @@ Where L already ran, move its data into the new schema rather than replacing it 
 Both paths must produce the same schema and seeded rows as a database migrated from empty with the head set.
 
 For each real N, register `internal/pgmigrate/pgmigratetest/supersede_cases/<N-version>.json`.
-Share its three seed forms and new-form assertions with the three-way migration proof and both rollback histories.
+The fixture's `before-l` history seeds its `before` form, `from-empty` its `new` form, and both rollback histories check its new-form assertions.
+No run reads its `landed` form: neither history prepares a database that applied L.
+The three-way migration proof, `TestASupersedingMigrationAgreesOnEveryDatabase` (`internal/dispatch/store/supersede_every_database_test.go`), compares the applied-L, pending-L and empty databases for the synthetic pair alone, and reads no registered case.
+The author of a real N extends that test to prepare those three databases from the case's seeds and compare them, so that a database that applied L is compared for that pair.
 List every effect of L: each schema object it creates or changes and each data write.
 For each effect, state whether the L-only release reads it and cite that release's reading code.
 N keeps every effect that code reads until a later contract step no longer needs those reads.
@@ -4089,6 +4092,10 @@ A rollback reads the skip's row through `pgmigrate.Reconcile`:
 These builds must still read and write the schema N leaves.
 That rule covers the schema after N has applied.
 In Dispatch, L's skip and N are not one atomic step.
+There, after a head boot that failed past a skip of L, that state lasts: no later boot of a build holding L but not N applies L's text over the skip row.
+To recover, roll back to the release that last ran on that database before that head, or deploy a fixed head whose N still supersedes L; do not start a build holding L but not N there.
+That earlier release holds neither L nor N, since a release holding L applies L at its boot, so it leaves both rows unchanged.
+Never delete L's skip row: a build holding L but not N would then run L's text, with the locks the supersede exists to avoid.
 The expand-then-contract requirement above still applies.
 A later head boot finds the recorded versions and applies neither file twice.
 

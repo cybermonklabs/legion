@@ -30,6 +30,7 @@ go_library(
         "meaning_vectors_owner_repair.go",
         "meaning_vectors_partitions.go",
         "microsecond_ceiling.go",
+        "migrate.go",
         "moment.go",
         "operating_limits.go",
         "ownerlock.go",

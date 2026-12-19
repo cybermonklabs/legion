@@ -270,7 +270,7 @@ function tableIn(argv: readonly string[], env: Record<string, string>) {
   const script =
     `process.argv = ${JSON.stringify(argv)};` +
     `const { harnessListeners } = await import(${JSON.stringify(listenersModule)});` +
-    "const ids = harnessListeners.map((listener) => listener.id);" +
+    "const ids = harnessListeners().map((listener) => listener.id);" +
     `const handed = process.env[${JSON.stringify(realBrokerVariable)}] ?? null;` +
     "console.log(JSON.stringify({ ids, handed }));";
   return runBounded({
