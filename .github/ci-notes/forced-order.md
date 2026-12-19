@@ -29,10 +29,9 @@ It reads `DISPATCH_TEST_DATABASE_URL`, which the shell test macro adds to the `e
 The leg reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
 
-`forced_order_test` and `forced_order_v2_10_29_test` set a 10-minute `GO_TEST_TIMEOUT`, and `forced_order_linked_test` a 13-minute one; `forced_order_daemon_test` sets none and takes `forced-order.sh`'s default, 10 minutes.
-Most of `internal/bus`'s rows, and two of `consumernames`', run on one copy, an R1 cluster and R3; the others run on one topology each.
-The linked target's readings, and the guards it sets from them, are in the comment above the targets in `packages/envoy/scripts/BUILD.bazel`.
-Earlier readings, before `internal/forcedorder` joined the run: 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
+Each of the four targets sets a 10-minute `GO_TEST_TIMEOUT`.
+Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.
+`internal/bus`, the longest package, took 175 to 197 s in four-CPU build Jobs, and 411 to 436 s at `main` in a Job of the same size; it took 409 s on the server the workspace then linked, v2.15.1, and 392 s on v2.15.3 in run 48123142241 (job 147684657931).
 Two waits made most of that time, and both now end on the server's own fact.
 
 - Each row's control read the re-created consumer for a whole 8-second window.
@@ -48,6 +47,6 @@ On an empty Go cache, in a four-CPU build Job, the four targets of that time too
 The three builds that run at once each compile the race standard library and the packages that do not import nats-server, since Go shares its cache between builds but not a compile under way: their builds ended at 334, 334 and 88 s, where one after another they ended at 200, 262 and 277 s.
 A lock that made the builds take turns ended the slowest target at 395 s in one Job and at 570 s in another, as the linked build came first or last.
 Bazel keeps a 900-second timeout for each complete target, including host Go compilation, test listing and package execution inside that target.
-A target's package timeouts are not extra steps outside that 900-second bound: each runs from its package's start, so a package that starts later than the deadline less its timeout has less than its timeout left, and Bazel can end a hung run before Go prints its timeout dump.
+A target's package deadlines are not extra steps outside that 900-second bound: a build of more than five minutes leaves Go less than its 10 minutes, so Bazel can end a hung run before Go prints its timeout dump.
 The four forced-order targets, these three and the daemon's `forced_order_daemon_test`, can overlap with each other and with the leg's other tests; none is exclusive.
 Service initialization, tool and cache setup, the service checks and Bazel analysis are outside those actions and share the leg's `timeout-minutes`, which `targets` writes from the leg's measured time and its tests' deadlines.

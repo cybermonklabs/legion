@@ -595,21 +595,17 @@ exports_files(
 # envoy's run on the linked server takes the hooks' own tests (hooktest), the session consumers'
 # rows (internal/bus), the forced-order rig's own rows (internal/forcedorder), the naming
 # protocol's rows (consumernames), the listener durable's (cmd/listener), the Legion intake's
-# (internal/dispatch/legion) and the consumer remake's row (internal/topology). Most of
-# internal/bus's rows, and two of consumernames', run on one copy, an R1 cluster and R3.
-# R5 holds two guards of the target to twice the longest correct run each bounds, with a fifth to
-# spare: each package's timeout (GO_TEST_TIMEOUT, env), which runs from that package's own start,
-# and the 900-second deadline, which stops the whole command, the script's setup included (from
-# its start to the first test: preparing and patching the hooked server, fetching modules,
-# compiling and listing). The timeout is 13 minutes, 2 x 312 s x 1.2 = 749 s for internal/bus,
-# the longest package, whose longest correct run in four-CPU build Jobs took 312 s. On CI the
-# whole run took TRAINWHOLE s, internal/bus TRAINBUS s, and every package started by TRAINSTART s,
-# so each package's 780 s ends inside the deadline.
+# (internal/dispatch/legion) and the consumer remake's row (internal/topology), under the
+# 10-minute GO_TEST_TIMEOUT the target sets (env). Most of internal/bus's rows, and two of
+# consumernames', run on one copy, an R1 cluster and R3. On CI the whole run took 390 s, and
+# internal/bus, the longest package, took 225 s and started 165 s in, after the script prepared
+# and patched the hooked server, compiled and listed: its 10 minutes end at 765 s, inside the
+# target's 900-second deadline, so Go's timeout ends a hung package, with its dump, first.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
 # yet (dedupe.reset), a point v2.10.29 has not (internal/testnats/hooks.go's missing), so the rows
-# of both packages would skip or fail there, and forced-order.sh fails a package whose every
+# of both packages would all skip there, and forced-order.sh fails a package whose every
 # forced-order test skipped. internal/forcedorder's rows, which check the rig's own waits, run once,
 # on the linked server.
 # keep
@@ -670,7 +666,7 @@ harness_test(
         "//packages/envoy/internal/topology:all_files",
     ],
     deadline = 900,
-    env = {"GO_TEST_TIMEOUT": "13m"},
+    env = {"GO_TEST_TIMEOUT": "10m"},
     tags = [
         "no-sandbox",
         "requires-network",
