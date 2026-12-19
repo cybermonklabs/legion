@@ -69,10 +69,10 @@ package claudebridge
 // may bring the delivery's frame again, so a redelivery after the rewrite owes no second settled
 // line (Journal.settledAcked): in the newest transcript_read record the rewrite keeps, so the ack
 // keeps no record of its own, and as its own record only where the rewrite keeps no such record.
-// What a rewrite still keeps of a settled delivery is a stop's withdrawn and released records, a
-// words_matched record, and a refused record that keeps a give-up count. A rewrite asks the
-// predicate about every delivery, drops nothing
-// where it fails, and does not run while the store has not confirmed a batch. A rewrite syncs the
+// What a rewrite still keeps of a settled delivery is a stop's withdrawn and released records, an
+// outnumbered record (JournalWordsMatched), and a refused record that keeps a give-up count. A
+// rewrite asks the predicate about every delivery, drops nothing where it fails, and does not run
+// while the store has not confirmed a batch. A rewrite syncs the
 // kept lines to a temporary file, replaces the store's lines with exactly those lines, renames the
 // file, then syncs its directory. A store replace that fails drops nothing from the local file. A
 // crash after the store's replace but before the rename leaves the file whole, and the next open
