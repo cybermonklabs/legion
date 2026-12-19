@@ -601,8 +601,13 @@ func TestBM25CountsThresholdAndTransitions(t *testing.T) {
 		err := db.Pool.QueryRow(ctx, `select octet_length(s.text),
 			exists (select from search_items_bm25_terms c where (c.kind, c.id) = (s.kind, s.id))
 			from search_items s where s.kind = 'comment' and s.id = $1`, id).Scan(&size, &stored)
-		if err != nil || size != bytes || stored != wantCounts {
-			tb.Errorf("%s: bytes=%d counts=%v error=%v; want bytes=%d counts=%v", id, size, stored, err, bytes, wantCounts)
+		// Only the counts flag is the check's signal; a failed read or a text of another size stops
+		// the test, so a control cannot fail the check for either.
+		if err != nil || size != bytes {
+			tb.Fatalf("%s: bytes=%d error=%v; want bytes=%d", id, size, err, bytes)
+		}
+		if stored != wantCounts {
+			tb.Errorf("%s: counts=%v; want counts=%v", id, stored, wantCounts)
 		}
 	}
 	check := func(id string, bytes int, wantCounts bool) {
