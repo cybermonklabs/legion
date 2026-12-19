@@ -29,6 +29,11 @@ export const PRIMARY_HOST = corpusHostOf(PRIMARY_ISSUE);
  *  since the Job holds each save's p90 at the server on head to its p90 on `main` itself. */
 export const AWAITED_ON_MAIN = process.env.DISPATCH_E2E_CORPUS_MAIN === "1";
 
+/** Whether the run's server is `main`'s build serving this tree's web
+ *  (`DISPATCH_E2E_CORPUS_MAIN_SERVER=1`, with `DISPATCH_E2E_SERVER_BIN` naming that build): it
+ *  refuses the stored forms each page sends, so only the case of that refusal runs against it. */
+export const ON_MAIN_SERVER = process.env.DISPATCH_E2E_CORPUS_MAIN_SERVER === "1";
+
 export interface LayoutShiftWindow extends Window {
   __dispatchCls?: number;
 }
