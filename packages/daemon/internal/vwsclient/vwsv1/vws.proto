@@ -1,6 +1,7 @@
-// The pod sockets of the virtual working copy, served by vwsd: /vws/run/admin.sock (status,
-// mount, unmount, move_base) and /vws/run/record.sock (changes). Each connection carries one
-// request and its answer. Each message on it is a 4-byte big-endian length, then an Envelope.
+// The pod sockets of the virtual working copy, served by vwsd: /vws/run/admin/admin.sock (status,
+// mount, unmount, move_base), alone in a directory that a role's container hides with a bind over
+// it, and /vws/run/record.sock (changes). Each connection carries one request and its answer.
+// Each message on it is a 4-byte big-endian length, then an Envelope.
 // A request Envelope holds a Request; the answer holds the Response with the same member, or an
 // Error. admin.sock refuses a workspace_path outside /vws/workspaces/ with PERMISSION. Every id is
 // its raw bytes, not hex, as in lattice.objects.v1; a commit id of the wrong length is INVALID.

@@ -1,0 +1,67 @@
+# A virtual workspace
+
+Where `runtime.kubernetes.sandbox.virtual` names an issue, or its repository, and the issue's pod runs in a microVM, the issue's workspace is a virtual one.
+vwsd, the pod's `vws` sidecar, mounts one commit of the default branch, the issue's fork point, as a lower layer under an overlay, and jj's `vws` working copy writes into the overlay only what the issue's commit changes from that commit.
+A new issue writes no file, and no checkout walks the repository's tree.
+The block's keys are in `deploy/kubernetes/daemon/legion.yaml.example`; a change of them applies to each issue's next pod.
+
+## The pod
+
+A virtual-mode pod is the microVM issue pod of [Anatomy of a Sandbox pod](anatomy-of-a-sandbox-pod.md#anatomy-of-a-sandbox-pod), its template labelled `legion.dev/workspace: virtual`, with the differences below.
+A launch that keeps a live pod reads that label for the workspace the pod was made with, never the configuration.
+
+- The first init container is `vws`, a native sidecar (`restartPolicy: Always`) running `/opt/lattice/bin/vwsd pod --device /dev/vws-disk --run /vws/run --owner 1000:1000` with the repository cache's address, CA and bearer, privileged as root.
+  Its startup probe is `vwsd status --run /vws/run`, so the next container starts once vwsd answers, ready or not.
+
+- `workspace-init` runs `provision --virtual`, with `--listing lazy` where the block's `listing` is `lazy`.
+
+- The `roles` container works in `/legion`, its launcher is told `--workspace /vws/workspaces/<owner>/<repo>/<issue>`, and every role's `LEGION_WORKSPACE` is that path.
+
+- Two volumes more: `vws`, a 16Mi memory `emptyDir` at `/vws` in all three containers, which holds vwsd's sockets and the workspaces' mount points; and `vws-disk`, the raw block device vwsd works on, which the pod claims on the microVM storage class, of the block's `disk_size` (64Gi by default).
+
+The image of a virtual-mode pod must hold vwsd at `/opt/lattice/bin/vwsd` and lattice's `jj`, whose `jj workspace add` takes `--working-copy`, first on `PATH`.
+Legion's own worker image holds neither; a deployment's worker image copies both in.
+The daemon's boot probe of a deployment that names the block runs `legion probe-image --virtual-workspace`, which refuses an image whose `jj workspace add --help` lists no `--working-copy`, so such an image fails the boot rather than every virtual pod's `workspace-init`.
+
+## Paths
+
+- Each workspace is at `/vws/workspaces/<owner>/<repo>/<issue key, lower-cased>`, and vwsd refuses to mount one anywhere else.
+- The clone it belongs to is on the issue volume, at `/legion/repos/github.com/<owner>/<repo>`: shallow, with no blobs, filled from GitHub, and with no git worktree entry for the workspace.
+- The overlay's options are `lowerdir=…,upperdir=…,workdir=…,redirect_dir=on,metacopy=off,index=off`.
+- Every file of the lower layer is owned by `1000:1000` and dated 2000-01-01 (946684800), and the kernel keeps its entries, attributes and misses for 24 hours.
+- `/vws/commits/<40-hex commit>` is a read-only view of the lower layer's root, in which a lookup of a default-branch commit's id loads that commit's tree.
+
+## The two sockets
+
+vwsd serves two unix sockets, mode 0666, framed as `lattice.vws.v1` (`packages/daemon/internal/vwsclient/vwsv1/vws.proto`):
+
+- `/vws/run/admin/admin.sock` answers `status`, `mount`, `unmount` and `move_base`, for `workspace-init` and the launcher.
+  Every process of the pod runs as the one uid, so vwsd cannot tell a role from them by its peer.
+  So role-init puts an empty read-only filesystem over `/vws/run/admin` in each role's own mount namespace, where the role cannot take it away (`hideAdminSocket`, `internal/launcher/roleinit_linux.go`).
+  vwsd makes `/vws/run/admin` once and makes only the socket again when it restarts, so the cover holds across a restart; a cover over the socket file would go with the file.
+
+- `/vws/run/record.sock` answers `changes`, which jj's `vws` working copy reads a workspace's upper layer through, and stays reachable from every role.
+
+Each call names the session that makes it.
+The shim tells the agent the session id it starts Oh My Pi with as `LEGION_SESSION_ID`: the id of `--session-id` or `--resume`, or the id a resumed session file's name holds.
+Where the launch names no session, the shim of a virtual-mode pod chooses one and starts Oh My Pi with `--session-id <id>`; the image probe holds a virtual deployment's Oh My Pi to that flag (`legion probe-image --virtual-workspace`).
+
+## When vwsd cannot mount
+
+A sidecar that is not ready, an issue branch with no one fork point, or a mount vwsd refuses gives the pod a checkout instead.
+`workspace-init` logs `virtual workspace unavailable (<reason>); checking out`, checks the issue out at `/legion/workspaces/<owner>/<repo>/<issue>`, makes the virtual workspace's path a symbolic link to that checkout, and logs `virtual-miss reason=<reason>`.
+The roles then work in the checkout through the link.
+
+The workspace guards refuse every symbolic link in the workspace layout (`workspace.GuardJJ`).
+So the launcher's read of unpushed work and its git lock sweep follow exactly that one link: a virtual workspace that is a link to the checkout of the same repository and issue on the issue volume is guarded and swept as that checkout (`fallbackCheckout`, `internal/launcher/virtual.go`).
+The read still runs jj on the virtual workspace's own path, since the shim makes each task's working copy beside the workspace its role was told.
+A link there to anywhere else is refused by the guards, and the daemon keeps the pod, as for any read that cannot be made.
+
+## File monitor
+
+A virtual workspace runs no file monitor: `workspace-init` writes no `fsmonitor.backend` for it.
+
+## Turning it off
+
+Take the issue, or its repository, out of `runtime.kubernetes.sandbox.virtual`.
+The issue's next pod checks its workspace out; a live pod keeps the shape it was made with.

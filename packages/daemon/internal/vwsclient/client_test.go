@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 )
 
-// Status sends the status member on admin.sock and answers vwsd's StatusResult.
+// Status sends the status member on admin/admin.sock and answers vwsd's StatusResult.
 func TestStatusAnswersVwsdsState(t *testing.T) {
 	t.Parallel()
 	vwsd := vwstest.Serve(t, func(*vwsv1.Request) *vwsv1.Envelope {
@@ -95,17 +95,18 @@ func TestAnOversizedFrameIsRefused(t *testing.T) {
 	}
 }
 
-// A run directory with no admin.sock, as a pod whose sidecar never served has, fails the call by
-// the socket's path.
+// A run directory with no admin/admin.sock, as a pod whose sidecar never served has, fails the call
+// by the socket's path.
 func TestAMissingSocketFailsByItsPath(t *testing.T) {
 	t.Parallel()
-	run := filepath.Dir(testtmp.Socket(t, "admin.sock"))
-	if _, err := os.Stat(filepath.Join(run, "admin.sock")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the run directory already holds admin.sock: %v", err)
+	run := testtmp.Dir(t, "admin/admin.sock")
+	socket := filepath.Join(run, "admin", "admin.sock")
+	if _, err := os.Stat(socket); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the run directory already holds %s: %v", socket, err)
 	}
 	_, err := New(run).Status(t.Context())
-	if err == nil || !strings.Contains(err.Error(), filepath.Join(run, "admin.sock")) {
-		t.Fatalf("Status = %v, want a failure naming %s", err, filepath.Join(run, "admin.sock"))
+	if err == nil || !strings.Contains(err.Error(), socket) {
+		t.Fatalf("Status = %v, want a failure naming %s", err, socket)
 	}
 }
 

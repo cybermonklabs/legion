@@ -2292,6 +2292,34 @@ func TestTheSweepWorksTheWorkspaceItIsToldOverItsWorkingDirectory(t *testing.T) 
 	}
 }
 
+// A launcher told the virtual workspace of a pod that got a checkout in its place, which
+// workspace-init left a symbolic link to that checkout (workspace.ProvisionVirtual), sweeps the
+// checkout's clone: it follows that one link to that one checkout. The control is the same virtual
+// workspace linked to a path that itself reaches the checkout: the derivation refuses it as a link,
+// and the sweep waits for the first role start.
+func TestTheSweepWorksAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
+	// Not parallel: it writes the package variables virtualRoot and virtualStateDir.
+	c := newLockClone(t)
+	useVirtualPaths(t, filepath.Join(t.TempDir(), "vws", "workspaces"), c.root)
+	link := linkFallback(t, c.dir, c.dir)
+	log := &lockedBuffer{}
+	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, link)
+	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
+		t.Fatalf("a launcher told the fallback's link %s sweeps %+v, want the checkout %s and its clone %s; log:\n%s", link, s.ws, c.dir, c.clone, log.String())
+	}
+
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Symlink(c.dir, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	linkFallback(t, c.dir, elsewhere)
+	control := &lockedBuffer{}
+	refused := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, link)
+	if refused.ws.Dir != "" || !strings.Contains(control.String(), link+" is a symlink") {
+		t.Fatalf("the control, %s linked to %s, sweeps %+v; log:\n%s", link, elsewhere, refused.ws, control.String())
+	}
+}
+
 // unusablePointers is each way a role can leave this workspace's .git — the pointer to its
 // worktree entry, `gitdir: <clone>/.git/worktrees/<id>` — naming no entry the walk can take: case
 // B of internal/workspace's gitWorktreeEntries table. plant writes the pointer at path and answers

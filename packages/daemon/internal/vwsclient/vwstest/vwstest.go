@@ -1,13 +1,14 @@
-// Package vwstest is a stand-in vwsd for tests: it serves admin.sock in a run directory of the
-// test's own, one request per connection, framed as lattice.vws.v1 frames it (a 4-byte big-endian
-// length, then an Envelope). Its framing is its own, not vwsclient's, so a client that frames
-// wrongly fails against it.
+// Package vwstest is a stand-in vwsd for tests: it serves admin/admin.sock in a run directory of
+// the test's own, one request per connection, framed as lattice.vws.v1 frames it (a 4-byte
+// big-endian length, then an Envelope). Its framing is its own, not vwsclient's, so a client that
+// frames wrongly fails against it.
 package vwstest
 
 import (
 	"encoding/binary"
 	"io"
 	"net"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -43,8 +44,11 @@ func ServeRaw(t testing.TB, raw func() []byte) *Server {
 
 func start(t testing.TB, s *Server) *Server {
 	t.Helper()
-	s.Run = filepath.Dir(testtmp.Socket(t, "admin.sock"))
-	listener, err := net.Listen("unix", filepath.Join(s.Run, "admin.sock"))
+	s.Run = testtmp.Dir(t, "admin/admin.sock")
+	if err := os.Mkdir(filepath.Join(s.Run, "admin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(s.Run, "admin", "admin.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
@@ -39,6 +40,7 @@ go_test(
         "drain_test.go",
         "outbox_test.go",
         "reap_linux_test.go",
+        "session_id_test.go",
         "shim_test.go",
         "socketpath_test.go",
         "start_at_branch_test.go",

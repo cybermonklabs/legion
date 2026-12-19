@@ -231,6 +231,9 @@ func prepareRoleNamespace(cfg RoleInitConfig) error {
 	if err := privateMounts(); err != nil {
 		return fmt.Errorf("hold this role's mounts to itself: %w", err)
 	}
+	if err := hideAdminSocket(); err != nil {
+		return err
+	}
 	// A generation that failed midway left its stage's empty stand-ins behind, whose mounts went
 	// with its namespace, so nothing under the stage is a mount here; every other generation left
 	// the stage itself, empty (carryOver). Every removal role-init makes under the role's homes,
@@ -1252,6 +1255,25 @@ func mountPointBeneath(root, target string, dir bool, replaced func(link string)
 // propagates back to the container or to another role.
 func privateMounts() error {
 	return unix.Mount("none", "/", "", unix.MS_REC|unix.MS_PRIVATE, "")
+}
+
+// hideAdminSocket puts an empty read-only filesystem over vwsAdminDir, the directory vwsd serves
+// its admin socket in, in the namespace of a role whose LEGION_WORKSPACE is a virtual-mode pod's
+// (inVirtualRoot). Every process of the pod runs as the one uid, so vwsd can tell no role from
+// workspace-init or the launcher by its peer, and the socket's unmount and move_base would take the
+// workspace from under every role. The cover is over the directory, not the socket: vwsd makes only
+// the socket again when it restarts, and a mount over the socket file would go with the file. The
+// role still reaches record.sock beside it. A directory that is not there is a refusal, as for any
+// path a role's namespace must cover: vwsd makes it before workspace-init runs, and never removes
+// it.
+func hideAdminSocket() error {
+	if _, virtual := inVirtualRoot(os.Getenv("LEGION_WORKSPACE")); !virtual {
+		return nil
+	}
+	if err := unix.Mount("tmpfs", vwsAdminDir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555"); err != nil {
+		return fmt.Errorf("hide vwsd's admin socket from the role: cover %s: %w", vwsAdminDir, err)
+	}
+	return nil
 }
 
 // containDeletions is the cache trimmer's deleter put where it sees no more than a role sees:

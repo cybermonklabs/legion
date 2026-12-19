@@ -38,7 +38,12 @@ func New(run string) *Client { return &Client{run: run} }
 // (`jj workspace add --vws-record`).
 func (c *Client) RecordSocket() string { return filepath.Join(c.run, "record.sock") }
 
-func (c *Client) adminSocket() string { return filepath.Join(c.run, "admin.sock") }
+// AdminDir is the directory of the run directory that holds the admin socket, and nothing else:
+// role-init hides that directory from every role (internal/launcher's hideAdminSocket), and a
+// mount over the socket file itself would go when vwsd unlinks it on a restart.
+const AdminDir = "admin"
+
+func (c *Client) adminSocket() string { return filepath.Join(c.run, AdminDir, "admin.sock") }
 
 // Error is an Error vwsd answered in place of a result.
 type Error struct {

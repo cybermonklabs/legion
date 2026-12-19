@@ -282,7 +282,9 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // container working outside it), or else the launcher's own working directory, which every other
 // issue pod sets to the issue's workspace (internal/runtime/sandbox's podkind, WorkingDir:
 // l.workspace), so the launcher needs nothing from the daemon to know which clone is its own. A
-// working directory that cannot be read, or a workspace whose clone cannot be derived from it — a
+// virtual workspace that workspace-init's fallback linked to a checkout is swept as that checkout
+// (fallbackCheckout). A working directory that cannot be read, or a workspace whose clone cannot be
+// derived from it — a
 // directory outside the runtime's workspace layout, a directory of that layout below the state
 // directory that is a symlink, a derived clone with no git directory, and a workspace whose .git
 // cannot be read, names no worktree entry, or names an entry whose gitdir names another path (each
@@ -330,7 +332,7 @@ func newGitLockSweep(log func(format string, args ...any), start procgroup.Start
 		}
 		what, from = "working directory", "which is the launcher's own working directory"
 	}
-	ws, err := workspace.WorkspaceOf(dir)
+	ws, err := workspace.WorkspaceOf(fallbackCheckout(dir))
 	if err != nil {
 		s.log("launcher: the git lock sweep's %s %q is no jj workspace it can sweep (%q); it takes its workspace from the first role start", what, dir, err)
 		return s
