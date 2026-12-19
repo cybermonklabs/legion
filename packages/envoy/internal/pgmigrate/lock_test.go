@@ -2876,7 +2876,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 			stop := func() error {
 				w.cancel()
 				release.Do(func() { close(stopped) })
-				_, _, err := w.stop()
+				_, _, err := w.stop(nil)
 				return err
 			}
 			defer stop()
@@ -2951,7 +2951,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		)
 		deadline := start.Add(budget)
 		w := startWatch(ctx, fake, interval, dial, 1, deadline, true)
-		defer w.stop()
+		defer w.stop(nil)
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
 		// The watch arms the cut after arming its first tick timer. A move between
 		// reading the fake and arming the cut could put it an interval past D, so wait
@@ -2969,7 +2969,7 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 				slices.ContainsFunc(armed, preDNext.Equal)
 		})
 		if slices.ContainsFunc(armed, preDNext.Equal) {
-			_, _, watchErr := w.stop()
+			_, _, watchErr := w.stop(nil)
 			t.Fatalf("the stalled pre-D query ended before D: watchErr = %v", watchErr)
 		}
 		// Advance to D: the stalled pre-D query is cut by D's context, then the post-D reading
@@ -2981,10 +2981,10 @@ func TestAPreCutReadingIsBoundedByTheCut(t *testing.T) {
 		select {
 		case <-postDDone:
 		default:
-			_, _, watchErr := w.stop()
+			_, _, watchErr := w.stop(nil)
 			t.Fatalf("the cutting reading returned without sending its query: watchErr = %v", watchErr)
 		}
-		wait, _, watchErr := w.stop()
+		wait, _, watchErr := w.stop(nil)
 		if wait != nil {
 			t.Fatalf("wait = %+v, want nil (pid 1 is not waiting)", wait)
 		}
@@ -3071,7 +3071,7 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	deadline := start.Add(time.Second)
 	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, deadline, true)
 	running.Store(w)
-	defer w.stop()
+	defer w.stop(nil)
 	fake.AwaitArmedAt(t, "the attempt's cut", deadline)
 	fake.Advance(time.Second)
 
@@ -3080,7 +3080,7 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
 		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s", err, queryCanceled)
 	}
-	wait, cancelled, watchErr := w.stop()
+	wait, cancelled, watchErr := w.stop(err)
 	if !cancelled {
 		t.Errorf("the watch reports no cancel (watch error %v), want one: the cutting reading signalled the backend", watchErr)
 	}
@@ -3090,12 +3090,12 @@ func TestAStopDuringACuttingReadingKeepsItsCancel(t *testing.T) {
 }
 
 // handedConnections opens one connection for each of configs before a watch starts and returns a
-// dial that hands them out in that order, so a reading's bound on the wall clock
-// (deadlineCancelTimeout) covers only its query on the loopback and no connect of a loaded machine.
-// A dial whose context has already ended fails at once and hands out nothing, as a connect would:
-// a pre-cut tick taken after the fake has passed the cut dials under that ended bound, and the
-// connection stays for the cutting reading. A dial past the last connection fails, naming that.
-// The watch closes each connection it is handed; the rest are closed when t ends.
+// dial that hands them out in that order, so a test decides which of its configs (through a
+// forwarder, or straight to Postgres) each of the watch's dials gets, and no connect runs while
+// the watch does. A dial whose context has already ended fails at once and hands out nothing, as
+// a connect would: a pre-cut tick taken after the fake has passed the cut dials under that ended
+// bound, and the connection stays for the cutting reading. A dial past the last connection fails,
+// naming that. The watch closes each connection it is handed; the rest are closed when t ends.
 func handedConnections(t *testing.T, ctx context.Context, configs ...*pgx.ConnConfig) func(context.Context) (*pgx.Conn, func(), error) {
 	t.Helper()
 	conns := make(chan *pgx.Conn, len(configs))
@@ -3186,7 +3186,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	cut := start.Add(time.Second)
 	w := startWatch(ctx, fake, 200*time.Millisecond, dial, pid, cut, true)
 	running.Store(w)
-	defer w.stop()
+	defer w.stop(nil)
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
 	err = testwait.Receive(t, "the blocked statement to be cancelled by the first cutting reading", blockedErr)
@@ -3202,7 +3202,7 @@ func TestAStopEndsACuttingReadingTakenAfterTheBackendWasSignalled(t *testing.T) 
 	if !errors.Is(ended, context.Canceled) {
 		t.Errorf("the second cutting reading ended with %v, want context.Canceled: the stop did not end a reading taken after the backend was signalled, so the stop waited for it past what deadlineCleanup counts", ended)
 	}
-	wait, cancelled, watchErr := w.stop()
+	wait, cancelled, watchErr := w.stop(err)
 	if watchErr != nil {
 		t.Errorf("the stop returned the watch error %v, want none: the stop's own end of a reading is no watch failure", watchErr)
 	}
@@ -3277,7 +3277,7 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	cut := start.Add(time.Second)
 	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true)
 	running.Store(w)
-	defer w.stop()
+	defer w.stop(nil)
 	fake.AwaitArmedAt(t, "the attempt's cut", cut)
 	fake.Advance(time.Second)
 	if err := testwait.Receive(t, "the first cutting reading to fail at its own bound", firstEnded); err == nil {
@@ -3286,17 +3286,265 @@ func TestACuttingReadingAfterAFailedOneKeepsItsScanPastTheStop(t *testing.T) {
 	fake.AwaitArmedAt(t, "the second cutting reading's tick", cut.Add(deadlineInterval))
 	fake.Advance(deadlineInterval)
 	testwait.Receive(t, "the second cutting reading to start", secondStarted)
-	wait, cancelled, _ := w.stop()
+	// The watch's own cancel has begun the stop; the runner's statement returns with what the
+	// second reading's cancel makes it, and the stop is then given that end, as watchExec gives it.
+	err = testwait.Receive(t, "the blocked statement to be cancelled by the second cutting reading", blockedErr)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
+		t.Errorf("the blocked statement ended with %v, want SQLSTATE %s from the second cutting reading", err, queryCanceled)
+	}
+	wait, cancelled, _ := w.stop(err)
 	if !cancelled {
 		t.Errorf("the watch reports no cancel, want one")
 	}
 	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
 		t.Fatalf("wait = %+v, want AccessExclusiveLock on t: the stop ended the reading that signalled the backend, so it named no wait", wait)
 	}
-	err = testwait.Receive(t, "the blocked statement to be cancelled by the second cutting reading", blockedErr)
+}
+
+// A cutting reading's dial, where the watch has no connection at the cut, lasts until it connects
+// or the watch stops (cancelWaitQuery). Here every dial takes twice the reading's query bound
+// (deadlineCancelTimeout) before it connects, the cut has passed as the watch starts, and the
+// watch must still cancel the wait, with no dial ended while the watch runs. A slower machine only
+// makes the dial later. The watch's interval is an hour, so no pre-cut tick can race the cut and
+// dial under an expired bound: every reading is a cutting one, at min(interval, deadlineInterval).
+//
+// Control: bound the cutting reading's dial by the reading's query bound, and the first dial ends
+// with "context deadline exceeded" before it connects: a dial that bound ended was begun again
+// from nothing at the next reading, so on a machine that dials slower than it no reading came.
+func TestACuttingReadingsDialSlowerThanItsBoundStillCancelsTheWait(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	pid, blockedErr := waitBehindAReader(t, ctx, url)
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dialEnded := make(chan error, 1)
+	dial := func(ctx context.Context) (*pgx.Conn, func(), error) {
+		select {
+		case <-ctx.Done():
+			select {
+			case dialEnded <- ctx.Err():
+			default:
+			}
+			return nil, nil, ctx.Err()
+		case <-time.After(2 * deadlineCancelTimeout):
+		}
+		conn, err := pgx.ConnectConfig(ctx, config)
+		return conn, nil, err
+	}
+	w := startWatch(ctx, clock.Real(), time.Hour, dial, pid, time.Now(), true)
+	defer w.stop(nil)
+	var ended error
+	testwait.Until(t, "the watch to cancel the statement after its slow dial", func() (string, bool) {
+		select {
+		case err := <-dialEnded:
+			t.Fatalf("a dial of the watch ended with %v before it connected, with the watch still running: a dial slower than the reading's bound never connects, so nothing cancels the wait", err)
+		case ended = <-blockedErr:
+			return "the statement ended", true
+		default:
+		}
+		return "the statement still waits", false
+	})
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != queryCanceled {
-		t.Errorf("the blocked statement ended with %v, want SQLSTATE %s from the second cutting reading", err, queryCanceled)
+	if !errors.As(ended, &pgErr) || pgErr.Code != queryCanceled {
+		t.Fatalf("the blocked statement ended with %v, want SQLSTATE %s from the watch", ended, queryCanceled)
+	}
+	wait, cancelled, watchErr := w.stop(ended)
+	if !cancelled {
+		t.Errorf("the watch reports no cancel (watch error %v), want one", watchErr)
+	}
+	if wait == nil || wait.Object != "t" || wait.Mode != "AccessExclusiveLock" {
+		t.Errorf("wait = %+v, want AccessExclusiveLock on t, the wait the cutting reading read", wait)
+	}
+}
+
+// A stop after the runner's statement ended in a way the cut cannot have caused ends a cutting
+// reading still in flight, where the watch has already named a wait and no row has said the
+// backend was signalled, rather than wait that reading's own bound (deadlineCancelTimeout) out
+// (stop). Here the runner waits on a row lock, which the cut does not cancel: the first cutting
+// reading reads that wait, which names it, and signals nothing. As pgx starts the second one, the
+// forwarder stops passing Postgres's answers, and the tracer starts the watch's stop with the end
+// the runner's statement then returns with, none. The stop comes from the reading's own start, so
+// nothing waits for a span to pass before it; the stop's goroutine has the reading's own bound to
+// reach the abandon, which it does not spend. The second reading must end on the stop's cancel
+// (context.Canceled), and the watch must record no error for it. The holder then ends, and the
+// runner's statement returns with no error, as the stop was told.
+//
+// Control: keep every cutting reading in flight at the stop, whatever the runner's statement ended
+// with, and the second reading ends at its own bound instead ("timeout: context deadline exceeded").
+func TestAStopAfterAnEndTheCutCannotHaveCausedEndsTheCuttingReadingInFlight(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	admin := connect(t, ctx, url)
+	if _, err := admin.Exec(ctx, "create table t (id int); insert into t values (1)"); err != nil {
+		t.Fatal(err)
+	}
+	holderConn := connect(t, ctx, url)
+	holder, err := holderConn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, "select id from t where id = 1 for update"); err != nil {
+		t.Fatal(err)
+	}
+	blocked := connect(t, ctx, url)
+	blockedErr := make(chan error, 1)
+	go func() {
+		_, err := blocked.Exec(ctx, "select id from t where id = 1 for update")
+		blockedErr <- err
+	}()
+	pid := blocked.PgConn().PID()
+	testwait.Until(t, "the statement to wait for the holder's row lock", func() (bool, bool) {
+		var waiting bool
+		if err := admin.QueryRow(ctx, `select exists(select 1 from pg_locks where pid = $1 and not granted and locktype = 'transactionid')`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting
+	})
+
+	forwarder := startForwarder(t, url)
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forwarder.route(config)
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	type stopped struct {
+		wait      *LockWait
+		cancelled bool
+		err       error
+	}
+	var running atomic.Pointer[watch]
+	var cuttingReadings atomic.Int32
+	firstEnded := make(chan error, 1)
+	stops := make(chan stopped, 1)
+	secondEnded := make(chan error, 1)
+	config.Tracer = &watchQueryTracer{
+		onStart: func(sql string) {
+			if strings.Contains(sql, "pg_cancel_backend") && cuttingReadings.Add(1) == 2 {
+				forwarder.stallResponses()
+				// The stop waits for the watch's goroutine, which runs this trace, so it runs on
+				// a goroutine of its own.
+				go func() {
+					var s stopped
+					s.wait, s.cancelled, s.err = running.Load().stop(nil)
+					stops <- s
+				}()
+			}
+		},
+		onEnd: func(sql string, err error) {
+			if !strings.Contains(sql, "pg_cancel_backend") {
+				return
+			}
+			ended := firstEnded
+			if cuttingReadings.Load() == 2 {
+				ended = secondEnded
+			}
+			select {
+			case ended <- err:
+			default:
+			}
+		},
+	}
+	dial := handedConnections(t, ctx, config)
+	// An interval past the cut, so the first reading is a cutting one.
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	cut := start.Add(time.Second)
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true)
+	running.Store(w)
+	defer w.stop(nil)
+	fake.AwaitArmedAt(t, "the attempt's cut", cut)
+	fake.Advance(time.Second)
+	if err := testwait.Receive(t, "the first cutting reading to end", firstEnded); err != nil {
+		t.Fatalf("the first cutting reading ended with %v, want none", err)
+	}
+	fake.AwaitArmedAt(t, "the second cutting reading's tick", cut.Add(deadlineInterval))
+	fake.Advance(deadlineInterval)
+	s := testwait.Receive(t, "the stop that the second cutting reading's start began to return", stops)
+	wait, cancelled, watchErr := s.wait, s.cancelled, s.err
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ended := testwait.Receive(t, "the runner's statement to return once the holder ended", blockedErr); ended != nil {
+		t.Fatalf("the runner's statement ended with %v, want none: the holder ended, and the cut does not cancel a row lock's wait", ended)
+	}
+	if err := testwait.Receive(t, "the second cutting reading to end", secondEnded); !errors.Is(err, context.Canceled) {
+		t.Errorf("the second cutting reading ended with %v, want context.Canceled: the stop waited out a reading whose answer could change nothing", err)
+	}
+	if watchErr != nil {
+		t.Errorf("the stop returned the watch error %v, want none: the stop's own end of a reading is no watch failure", watchErr)
+	}
+	if cancelled {
+		t.Errorf("the watch reports a cancel, want none: no reading signalled the backend, and the stop's end of the second is none")
+	}
+	if wait == nil || wait.LockType != "transactionid" {
+		t.Errorf("wait = %+v, want the row lock's transactionid wait the first cutting reading read", wait)
+	}
+}
+
+// A stop after an end the cut cannot have caused lets a cutting reading in flight finish where the
+// watch has named no wait: that reading may be the only one that ever names the wait the error
+// reports, and the holders it diagnoses (stop). Here the runner waits for ACCESS EXCLUSIVE behind
+// a reader, the watch's first reading is a cutting one, and the stop begins as pgx starts it, with
+// a lock_timeout's 55P03, an end the cut cannot have caused. The reading must still name the wait.
+//
+// Control: abandon the reading whatever the watch has named, and the stop returns no wait, so the
+// error names no lock and diagnoses no holder.
+func TestAStopKeepsACuttingReadingWhereTheWatchHasNamedNoWait(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	pid, _ := waitBehindAReader(t, ctx, url)
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.DefaultQueryExecMode = pgx.QueryExecModeExec
+	type stopped struct {
+		wait      *LockWait
+		cancelled bool
+		err       error
+	}
+	var running atomic.Pointer[watch]
+	var cuttingReadings atomic.Int32
+	stops := make(chan stopped, 1)
+	// The runner's statement ended with its lock_timeout's 55P03, which the cut cannot have
+	// caused: Postgres words it "canceling statement due to lock timeout".
+	lockTimedOut := &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}
+	config.Tracer = &watchQueryTracer{
+		onStart: func(sql string) {
+			if strings.Contains(sql, "pg_cancel_backend") && cuttingReadings.Add(1) == 1 {
+				// The stop waits for the watch's goroutine, which runs this trace, so it runs on
+				// a goroutine of its own.
+				go func() {
+					var s stopped
+					s.wait, s.cancelled, s.err = running.Load().stop(lockTimedOut)
+					stops <- s
+				}()
+			}
+		},
+	}
+	dial := handedConnections(t, ctx, config)
+	start := time.Unix(0, 0).UTC()
+	fake := clocktest.New(start)
+	cut := start.Add(time.Second)
+	w := startWatch(ctx, fake, 2*time.Second, dial, pid, cut, true)
+	running.Store(w)
+	defer w.stop(nil)
+	fake.AwaitArmedAt(t, "the attempt's cut", cut)
+	fake.Advance(time.Second)
+	s := testwait.Receive(t, "the stop that the cutting reading's start began to return", stops)
+	if s.err != nil {
+		t.Errorf("the stop returned the watch error %v, want none", s.err)
+	}
+	if s.wait == nil || s.wait.Object != "t" || s.wait.Mode != "AccessExclusiveLock" {
+		t.Fatalf("wait = %+v, want AccessExclusiveLock on t: the stop abandoned the only reading that could name the wait, so the error names no lock and diagnoses no holder", s.wait)
 	}
 }
 
@@ -3328,12 +3576,12 @@ func TestAWatchDialsNothingOnceStopped(t *testing.T) {
 				return nil, nil, ctx.Err()
 			}
 			w := startWatch(context.Background(), fake, interval, dial, 1, time.Time{}, false)
-			defer w.stop()
+			defer w.stop(nil)
 			fake.AwaitArmedAt(t, "the watch's first tick", start.Add(interval))
 			fake.Advance(interval)
 			testwait.Receive(t, "the watch's first dial", dialing)
 			fake.Advance(2 * interval)
-			w.stop()
+			w.stop(nil)
 			return dials.Load() > 1
 		}
 		redialed := 0
