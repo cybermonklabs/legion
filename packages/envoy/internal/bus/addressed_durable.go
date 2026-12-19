@@ -68,11 +68,9 @@ type addressedLanes struct {
 // change: an operator deletes it, and the next pass creates it as declared.
 var errAddressedDurableFixed = errors.New("differs in a setting no update changes")
 
-// ensureAddressedDurable creates AddressedDurable when the stream has none, and puts back its
-// filters and its inactive threshold where they differ from the declaration, through js: an update
-// changes neither its acknowledgement floor nor what it holds. It reports whether the durable holds
-// the addressed lanes afterwards. A durable whose acknowledgement policy or deliver subject differs
-// is left as it is and reported with errAddressedDurableFixed: it may hold nothing.
+// ensureAddressedDurable creates the keeper or adds filters it does not yet cover. It never removes
+// a deployed filter: under interest retention a removal can delete messages another build needs.
+// An unfiltered consumer covers the whole stream and must not be narrowed here.
 func ensureAddressedDurable(ctx context.Context, js nats.JetStreamContext, subjects []string) (bool, error) {
 	want := AddressedDurableConfig()
 	want.FilterSubjects = keeperFilters(subjects)
@@ -94,12 +92,23 @@ func ensureAddressedDurable(ctx context.Context, js nats.JetStreamContext, subje
 	if deployed.FilterSubject != "" {
 		filters = append(filters, deployed.FilterSubject)
 	}
+	merged := slices.Clone(filters)
+	if len(filters) != 0 {
+		for _, subject := range want.FilterSubjects {
+			if !slices.ContainsFunc(merged, func(existing string) bool { return SubjectContains(existing, subject) }) {
+				merged = append(merged, subject)
+			}
+		}
+	}
 	slices.Sort(filters)
-	if slices.Equal(filters, slices.Sorted(slices.Values(want.FilterSubjects))) && deployed.InactiveThreshold == 0 && deployed.MaxDeliver == -1 {
+	slices.Sort(merged)
+	if slices.Equal(filters, merged) && deployed.InactiveThreshold == 0 && deployed.MaxDeliver == -1 {
 		return true, nil
 	}
-	deployed.FilterSubject, deployed.FilterSubjects, deployed.InactiveThreshold = "", want.FilterSubjects, 0
-	deployed.MaxDeliver = -1
+	if len(filters) != 0 {
+		deployed.FilterSubject, deployed.FilterSubjects = "", merged
+	}
+	deployed.InactiveThreshold, deployed.MaxDeliver = 0, -1
 	if _, err := js.UpdateConsumer(Stream, &deployed, nats.Context(ctx)); err != nil {
 		return false, fmt.Errorf("update the durable %s: %w", AddressedDurable, err)
 	}
@@ -143,6 +152,11 @@ func holdAddressedLanes(ctx context.Context, logger *slog.Logger, js nats.JetStr
 			logger.Log(ctx, level, "envoy nats stream retention left as it is: this user's grant does not reach the durable that holds the addressed lanes",
 				slog.String("stream", Stream), slog.String("durable", AddressedDurable), slog.String("retention", info.Config.Retention.String()), slog.String("error", err.Error()))
 			return false, nil
+		}
+		var api *nats.APIError
+		if errors.As(err, &api) && api.ErrorCode == 10138 {
+			logger.Error("envoy nats keeper filter union overlaps", slog.String("stream", Stream),
+				slog.String("durable", AddressedDurable), slog.String("error", err.Error()))
 		}
 		return false, err
 	}
