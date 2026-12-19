@@ -448,15 +448,11 @@ async function codexStages(
     await idleAfter("SO6 PADDING", 1, 1_500_000);
   });
   await operation("the rows live after the padding", () => snapshot("s4-live"));
-  await operation("the rows after a reload, and their replay", async () => {
+  // A replay is cut at its cap, so the padding shows past one replay as a reload that offers
+  // "Load earlier turns", which the next operation requires, not as a replay over the cap.
+  await operation("the rows after a reload", async () => {
     await view.reload();
     await snapshot("s5-reload");
-    const { messages, bytes } = replaySize(view.frames);
-    if (messages <= 200 && bytes <= 512 * 1024) {
-      throw new Error(
-        `the replay holds ${messages} messages and ${bytes} bytes, within one replay`
-      );
-    }
   });
   await operation("Load earlier turns back to the session's start", async () => {
     for (let press = 1; press <= 40; press++) {
