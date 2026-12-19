@@ -28,6 +28,10 @@ const (
 	plantDurable = "ses_plant"
 )
 
+// republishWarning is the message of the WARN line the bus logs for each copy a duplicate answer
+// names that is not the publisher's own, before it publishes the envelope again.
+const republishWarning = "bus: the stream answered a publish as a duplicate of a copy that is not the publisher's"
+
 // directGetHeaders are the headers the server sets on a copy it stores from a direct get's answer
 // or a stream's republish, written out here so these tests read the hub rather than the code under
 // test. No publish of the webhook route carries one.
@@ -304,7 +308,7 @@ func TestAPlantedMsgIDDoesNotLoseAGenuineDelivery(t *testing.T) {
 				t.Fatal(err)
 			}
 			return hub.storeAsDispatch(t, delivery, topic, forged)
-		}, "its envelope's payload is not the delivery's", ""},
+		}, "its envelope is not the delivery's", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -329,12 +333,15 @@ func TestAPlantedMsgIDDoesNotLoseAGenuineDelivery(t *testing.T) {
 			}
 			var warned []string
 			for line := range strings.SplitSeq(hub.listener.Output.String(), "\n") {
-				if strings.Contains(line, "WARN github ci lane republished ") {
+				if strings.Contains(line, "WARN") && strings.Contains(line, republishWarning) {
 					warned = append(warned, line)
 				}
 			}
-			if len(warned) != 1 || !strings.Contains(warned[0], fmt.Sprintf("delivery=%q", delivery)) || !strings.Contains(warned[0], fmt.Sprintf("planted_sequence=%d", planted)) ||
-				!strings.Contains(warned[0], row.why) {
+			sequence := fmt.Sprintf("planted_sequence=%d", planted)
+			if len(warned) == 1 && !strings.Contains(warned[0], sequence) {
+				sequence = fmt.Sprintf(`"planted_sequence":%d`, planted)
+			}
+			if len(warned) != 1 || !strings.Contains(warned[0], delivery) || !strings.Contains(warned[0], sequence) || !strings.Contains(warned[0], row.why) {
 				t.Errorf("the WARN lines %q do not name the delivery %s, the planted copy's sequence %d and %q once", warned, delivery, planted, row.why)
 			}
 			if row.dropped == "" {

@@ -2,7 +2,9 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -16,6 +18,11 @@ import (
 // 10 s for a delivery's answer, so the publish and its sends again must end well inside that,
 // before the route's other work.
 const ciPublishBound = 2 * time.Second
+
+// ciStoredMessageAPI is the JetStream API subject of a stored-message read of
+// topology.CIEventsStream, the one call of that stream natsgrant.WebhookListener holds beside its
+// info and create.
+const ciStoredMessageAPI = "$JS.API.STREAM.MSG.GET." + topology.CIEventsStream
 
 // PublishCI publishes item, a CI-lane envelope (contracts.GithubCIEnvelope or
 // contracts.GithubCIMarkerEnvelope), on its own topic to topology.CIEventsStream under the message
@@ -40,12 +47,47 @@ func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (Stored
 	return c.publishCI(ctx, item, item.SourceEventID)
 }
 
-// RepublishCI publishes item again as PublishCI does, with PublishCI's answers, under the message
-// id contracts.CIRepublishMsgID(item.SourceEventID, planted) in place of item.SourceEventID: the
-// webhook route's publish of a delivery whose PublishCI the stream answered as a duplicate of the
-// copy at sequence planted, a copy that is not the route's own (internal/webhook's publishCILane).
-func (c *Client) RepublishCI(ctx context.Context, item contracts.Envelope, planted uint64) (StoredAck, error) {
-	return c.publishCI(ctx, item, contracts.CIRepublishMsgID(item.SourceEventID, planted))
+// SettleCIDuplicate checks ack, the stream's answer to a PublishCI of item, where it is a duplicate
+// (republishPastPlants): the copy it names is read with StoredCI, and it is item's own where
+// foreignCICopy finds nothing that differs; otherwise item is published again as PublishCI does,
+// with PublishCI's answers, under contracts.CIRepublishMsgID(item.SourceEventID, the copy's
+// sequence). It returns the answer that stands, whether it published item again, and the error of a
+// read or a publish that failed, or ErrPlantedDuplicate. A duplicate's copy that is item's own is an
+// earlier attempt of the delivery whose answer was lost, or, where the answer is Resent, this
+// publish's own first send.
+func (c *Client) SettleCIDuplicate(ctx context.Context, item contracts.Envelope, ack StoredAck) (StoredAck, bool, error) {
+	return c.republishPastPlants(ctx, item.SourceEventID, ack, c.StoredCI,
+		func(stored StoredMessage, sentUnder string) string { return foreignCICopy(stored, item, sentUnder) },
+		contracts.CIRepublishMsgID,
+		func(id string) (StoredAck, error) { return c.publishCI(ctx, item, id) })
+}
+
+// foreignCICopy says why stored, the copy the CI events stream answered a publish of item under
+// sentUnder as a duplicate of, is not the publisher's own, or answers "" where it is. Its own copy
+// carries no header the server writes on a copy of a direct get or a republish
+// (StoredMessage.DirectGetHeader), sentUnder as its Nats-Msg-Id, and item's topic as its subject,
+// and holds item's envelope in every field but the event id, the trace id and the time, which are
+// the earlier attempt's own. A copy a user planted that holds the same envelope under the same id
+// carries the same fact under the same dedupe key, which readers apply once.
+func foreignCICopy(stored StoredMessage, item contracts.Envelope, sentUnder string) string {
+	if name := stored.DirectGetHeader(); name != "" {
+		return "it carries " + name + ", which the server sets on a copy of a direct get or a republish"
+	}
+	if stored.MsgID != sentUnder {
+		return fmt.Sprintf("its Nats-Msg-Id is %q", stored.MsgID)
+	}
+	if stored.Subject != item.Topic {
+		return "it is stored on " + stored.Subject
+	}
+	var held contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &held); err != nil {
+		return "its body is no envelope"
+	}
+	held.EventID, held.TraceID, held.IssuedAt = item.EventID, item.TraceID, item.IssuedAt
+	if !reflect.DeepEqual(held, item) {
+		return "its envelope is not the delivery's: it differs in a field other than its event id, trace id and time"
+	}
+	return ""
 }
 
 // publishCI is PublishCI's publish of item under message id msgID.
@@ -72,7 +114,7 @@ func (c *Client) publishCI(ctx context.Context, item contracts.Envelope, msgID s
 func (c *Client) StoredCI(ctx context.Context, seq uint64) (StoredMessage, error) {
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, ciPublishBound)
 	defer cancel()
-	return c.storedMessageOf(ctx, topology.CIEventsStream, struct {
+	return c.storedMessage(ctx, ciStoredMessageAPI, struct {
 		Seq uint64 `json:"seq"`
 	}{Seq: seq})
 }

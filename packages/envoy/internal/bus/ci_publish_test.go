@@ -106,36 +106,165 @@ func ciStreamClient(t *testing.T) *Client {
 	return client
 }
 
-// A republish stores the envelope a second time, under the message id that names its source event
-// and the sequence of the copy found in its place (contracts.CIRepublishMsgID), so the copy the
-// first publish was answered a duplicate of does not hold it back. A republish under the same id
-// again is a duplicate of that second copy.
-func TestARepublishedCIEnvelopeIsStoredUnderItsRepublishID(t *testing.T) {
+// plantCI stores body on ciTestEnvelope's topic under msgID, as a copy another user planted there,
+// and returns the sequence the CI events stream stored it at.
+func plantCI(t *testing.T, client *Client, msgID, body string) uint64 {
+	t.Helper()
+	msg := nats.NewMsg(ciTestEnvelope.Topic)
+	msg.Header.Set(nats.MsgIdHdr, msgID)
+	msg.Data = []byte(body)
+	ack, err := client.JS().PublishMsg(msg, nats.Context(rowWait(t)))
+	if err != nil || ack.Duplicate {
+		t.Fatalf("plant %q under %q = %+v, %v, want a new copy", body, msgID, ack, err)
+	}
+	return ack.Sequence
+}
+
+// A PublishCI the stream answers as a duplicate of a copy another user planted under the envelope's
+// id is settled by a republish: SettleCIDuplicate stores the envelope again under the message id
+// that names its source event and the planted copy's sequence (contracts.CIRepublishMsgID), and
+// reports that it republished. The same publish again meets the planted copy, republishes under the
+// same id, and is answered a duplicate of its own republished copy, which stands.
+func TestASettledCIDuplicateRepublishesPastAPlantedCopy(t *testing.T) {
 	t.Parallel()
 	client := ciStreamClient(t)
-	first, err := client.PublishCI(rowWait(t), ciTestEnvelope)
-	if err != nil || first.Duplicate {
-		t.Fatalf("the first publish = %+v, %v, want a new copy", first, err)
+	planted := plantCI(t, client, ciTestEnvelope.SourceEventID, "plant")
+	settle := func() StoredAck {
+		ack, err := client.PublishCI(rowWait(t), ciTestEnvelope)
+		if err != nil || !ack.Duplicate || ack.Sequence != planted {
+			t.Fatalf("the publish = %+v, %v, want a duplicate of the planted copy at %d", ack, err, planted)
+		}
+		settled, republished, err := client.SettleCIDuplicate(rowWait(t), ciTestEnvelope, ack)
+		if err != nil || !republished {
+			t.Fatalf("the settle = %+v, %t, %v, want a republish", settled, republished, err)
+		}
+		return settled
 	}
-	again, err := client.RepublishCI(rowWait(t), ciTestEnvelope, first.Sequence)
-	if err != nil || again.Duplicate || again.Sequence <= first.Sequence {
-		t.Fatalf("the republish = %+v, %v, want a new copy after %d", again, err, first.Sequence)
+	first := settle()
+	if first.Duplicate || first.Sequence <= planted {
+		t.Fatalf("the republish was answered %+v, want a new copy after %d", first, planted)
 	}
-	stored, err := client.StoredCI(rowWait(t), again.Sequence)
+	stored, err := client.StoredCI(rowWait(t), first.Sequence)
 	if err != nil {
-		t.Fatalf("read the republished copy at %d: %v", again.Sequence, err)
+		t.Fatalf("read the republished copy at %d: %v", first.Sequence, err)
 	}
-	want := contracts.CIRepublishMsgID(ciTestEnvelope.SourceEventID, first.Sequence)
-	if stored.MsgID != want || stored.Header.Get(nats.MsgIdHdr) != want || stored.Subject != ciTestEnvelope.Topic {
-		t.Fatalf("the republished copy is on %s under id %q (header %q), want %s under %q", stored.Subject, stored.MsgID, stored.Header.Get(nats.MsgIdHdr), ciTestEnvelope.Topic, want)
+	want := contracts.CIRepublishMsgID(ciTestEnvelope.SourceEventID, planted)
+	if stored.MsgID != want || stored.Subject != ciTestEnvelope.Topic {
+		t.Fatalf("the republished copy is on %s under id %q, want %s under %q", stored.Subject, stored.MsgID, ciTestEnvelope.Topic, want)
 	}
 	var item contracts.Envelope
 	if err := json.Unmarshal(stored.Data, &item); err != nil || !reflect.DeepEqual(item, ciTestEnvelope) {
 		t.Fatalf("the republished copy holds %+v (%v), want the envelope as published", item, err)
 	}
-	repeat, err := client.RepublishCI(rowWait(t), ciTestEnvelope, first.Sequence)
-	if err != nil || !repeat.Duplicate || repeat.Sequence != again.Sequence {
-		t.Fatalf("the same republish again = %+v, %v, want a duplicate of %d", repeat, err, again.Sequence)
+	if again := settle(); !again.Duplicate || again.Sequence != first.Sequence {
+		t.Fatalf("the same publish again settled at %+v, want a duplicate of its own republished copy at %d", again, first.Sequence)
+	}
+}
+
+// A duplicate answer to the bus's own resend after a lost connection (Resent) is checked as every
+// other: a copy planted under the envelope's id is republished past, and the copy the publish's
+// first send stored is its own and stands, with no republish. Mutant: a Resent duplicate taken as
+// the publisher's own unread (the planted row republishes nothing).
+func TestAResentCIDuplicateIsCheckedAsEveryOther(t *testing.T) {
+	t.Parallel()
+	t.Run("a copy planted while the connection was down", func(t *testing.T) {
+		t.Parallel()
+		client := ciStreamClient(t)
+		planted := plantCI(t, client, ciTestEnvelope.SourceEventID, "plant")
+		settled, republished, err := client.SettleCIDuplicate(rowWait(t), ciTestEnvelope, StoredAck{Sequence: planted, Duplicate: true, Resent: true})
+		if err != nil || !republished || settled.Duplicate {
+			t.Fatalf("the settle = %+v, %t, %v, want a republish stored anew", settled, republished, err)
+		}
+	})
+	t.Run("the copy the first send stored", func(t *testing.T) {
+		t.Parallel()
+		client := ciStreamClient(t)
+		first, err := client.PublishCI(rowWait(t), ciTestEnvelope)
+		if err != nil || first.Duplicate {
+			t.Fatalf("the first publish = %+v, %v, want a new copy", first, err)
+		}
+		resent := StoredAck{Sequence: first.Sequence, Duplicate: true, Resent: true}
+		settled, republished, err := client.SettleCIDuplicate(rowWait(t), ciTestEnvelope, resent)
+		if err != nil || republished || settled != resent {
+			t.Fatalf("the settle = %+v, %t, %v, want the Resent answer to stand with no republish", settled, republished, err)
+		}
+	})
+}
+
+// A settle that meets a planted copy under the envelope's id and under each republish id it sends,
+// maxPlantedChecks copies in all, fails with ErrPlantedDuplicate, and the stream holds nothing of
+// the envelope. Mutant: one check more (the fourth republish id is free, so the settle stores it).
+func TestASettleThatMeetsAPlantedCopyAtEveryCheckFails(t *testing.T) {
+	t.Parallel()
+	client := ciStreamClient(t)
+	planted := []uint64{plantCI(t, client, ciTestEnvelope.SourceEventID, "plant 1")}
+	for n := 2; n <= maxPlantedChecks; n++ {
+		planted = append(planted, plantCI(t, client, contracts.CIRepublishMsgID(ciTestEnvelope.SourceEventID, planted[len(planted)-1]), fmt.Sprintf("plant %d", n)))
+	}
+	ack, err := client.PublishCI(rowWait(t), ciTestEnvelope)
+	if err != nil || !ack.Duplicate {
+		t.Fatalf("the publish = %+v, %v, want a duplicate of the first planted copy", ack, err)
+	}
+	if settled, republished, err := client.SettleCIDuplicate(rowWait(t), ciTestEnvelope, ack); !errors.Is(err, ErrPlantedDuplicate) {
+		t.Fatalf("the settle = %+v, %t, %v, want ErrPlantedDuplicate", settled, republished, err)
+	}
+	info, err := client.JS().StreamInfo(topology.CIEventsStream, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read %s: %v", topology.CIEventsStream, err)
+	}
+	if info.State.Msgs != uint64(len(planted)) {
+		t.Fatalf("%s holds %d messages, want the %d planted copies alone", topology.CIEventsStream, info.State.Msgs, len(planted))
+	}
+}
+
+// A copy is the publisher's own only where nothing but its envelope's event id, trace id and time
+// differs from the publish: one change each of a header a direct get or a republish writes, the
+// message id, the subject, the body, the payload or the dedupe key makes it foreign. Mutants: the
+// header check, the subject check or the envelope comparison removed (each fails its row), and a
+// copy never taken as the publisher's own (the own rows fail).
+func TestACICopyIsThePublishersOwnOnlyWhereNothingElseDiffers(t *testing.T) {
+	t.Parallel()
+	own := func(change func(stored *StoredMessage, item *contracts.Envelope)) StoredMessage {
+		item := ciTestEnvelope
+		stored := StoredMessage{Sequence: 7, Subject: item.Topic, MsgID: item.SourceEventID, Header: nats.Header{nats.MsgIdHdr: []string{item.SourceEventID}}}
+		if change != nil {
+			change(&stored, &item)
+		}
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.Data == nil {
+			stored.Data = data
+		}
+		return stored
+	}
+	for _, row := range []struct {
+		name    string
+		change  func(stored *StoredMessage, item *contracts.Envelope)
+		foreign bool
+	}{
+		{"the publisher's own copy", nil, false},
+		{"an earlier attempt with its own event id, trace id and time", func(_ *StoredMessage, item *contracts.Envelope) {
+			item.EventID, item.TraceID, item.IssuedAt = "earlier-event", "earlier-trace", 42
+		}, false},
+		{"a direct get's header", func(stored *StoredMessage, _ *contracts.Envelope) {
+			stored.Header.Set(nats.JSStream, "KV_envoy_interests")
+		}, true},
+		{"another message id", func(stored *StoredMessage, _ *contracts.Envelope) {
+			stored.MsgID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+		}, true},
+		{"another subject", func(stored *StoredMessage, _ *contracts.Envelope) { stored.Subject = "notifications.agent.ses_plant" }, true},
+		{"a body that is no envelope", func(stored *StoredMessage, _ *contracts.Envelope) { stored.Data = []byte("plant") }, true},
+		{"another payload", func(_ *StoredMessage, item *contracts.Envelope) { item.Payload = `{"action":"completed"}` }, true},
+		{"another dedupe key", func(_ *StoredMessage, item *contracts.Envelope) {
+			item.DedupeKey = "github.0f8fad5b-d9cb-469f-a165-70867728950e"
+		}, true},
+	} {
+		why := foreignCICopy(own(row.change), ciTestEnvelope, ciTestEnvelope.SourceEventID)
+		if (why != "") != row.foreign {
+			t.Errorf("%s: foreignCICopy = %q, want foreign %t", row.name, why, row.foreign)
+		}
 	}
 }
 

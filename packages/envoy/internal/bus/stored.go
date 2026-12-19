@@ -38,6 +38,18 @@ type StoredMessage struct {
 	Keep     Keep
 }
 
+// DirectGetHeader is the first of the headers a direct get's answer and a stream's RePublish carry
+// (directGetHeaders) that m was stored with, or "" for none: the server stores a copy of such an
+// answer or republish with these headers, and no publisher sends one.
+func (m StoredMessage) DirectGetHeader() string {
+	for _, name := range directGetHeaders {
+		if m.Header.Get(name) != "" {
+			return name
+		}
+	}
+	return ""
+}
+
 // NextStoredMessage reads the first message the notification stream holds at or after sequence seq
 // on a subject that subject matches (wildcards allowed), with STREAM.MSG.GET and next_by_subj. A
 // sequence below the stream's first one reads from the first message it still holds.
@@ -55,7 +67,7 @@ type StoredMessage struct {
 // ErrReconnecting when ctx ends first or when the read fails while the connection is still not
 // connected (requestConfirmed).
 func (c *Client) NextStoredMessage(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
+	return c.storedMessage(ctx, storedMessageAPI, struct {
 		Seq     uint64 `json:"seq"`
 		NextFor string `json:"next_by_subj"`
 	}{Seq: seq, NextFor: subject})
@@ -82,7 +94,7 @@ type lastStoredMessageRequest struct {
 // first, unless the read's publish could not be confirmed, which then answers the error wrapping
 // ErrPublishUnconfirmed; and ErrReconnecting while NATS is reconnecting (requestConfirmed).
 func (c *Client) LastStoredMessage(ctx context.Context, subject string) (StoredMessage, error) {
-	return c.storedMessage(ctx, lastStoredMessageRequest{LastFor: subject})
+	return c.storedMessage(ctx, storedMessageAPI, lastStoredMessageRequest{LastFor: subject})
 }
 
 // LastStoredSequence returns the newest stored sequence on subject (wildcards allowed), or zero
@@ -122,7 +134,7 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 	type sequenceOnly struct {
 		Sequence uint64 `json:"seq"`
 	}
-	last, err := requestStoredMessage[sequenceOnly](ctx, c, Stream, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
+	last, err := requestStoredMessage[sequenceOnly](ctx, c, storedMessageAPI, lastStoredMessageRequest{LastFor: subject, NoHeader: true})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		// Retention can remove the last matching message after the info read.
 		return 0, nil
@@ -295,15 +307,10 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 	return read, nil
 }
 
-// storedMessage reads the full message for NextStoredMessage, LastStoredMessage,
-// and FirstStoredMessageSince, of the notification stream.
-func (c *Client) storedMessage(ctx context.Context, request any) (StoredMessage, error) {
-	return c.storedMessageOf(ctx, Stream, request)
-}
-
-// storedMessageOf reads the full message request names of stream with STREAM.MSG.GET: the
-// notification stream's (storedMessage) and the CI events stream's (StoredCI).
-func (c *Client) storedMessageOf(ctx context.Context, stream string, request any) (StoredMessage, error) {
+// storedMessage reads the full message request names with the stored-message read apiSubject: the
+// notification stream's (storedMessageAPI) for NextStoredMessage, LastStoredMessage and
+// FirstStoredMessageSince, and the CI events stream's (ciStoredMessageAPI) for StoredCI.
+func (c *Client) storedMessage(ctx context.Context, apiSubject string, request any) (StoredMessage, error) {
 	type fullMessage struct {
 		Subject  string    `json:"subject"`
 		Sequence uint64    `json:"seq"`
@@ -311,7 +318,7 @@ func (c *Client) storedMessageOf(ctx context.Context, stream string, request any
 		Data     []byte    `json:"data"`
 		Time     time.Time `json:"time"`
 	}
-	message, err := requestStoredMessage[fullMessage](ctx, c, stream, request)
+	message, err := requestStoredMessage[fullMessage](ctx, c, apiSubject, request)
 	if err != nil {
 		return StoredMessage{}, err
 	}
@@ -336,18 +343,17 @@ func (c *Client) storedMessageOf(ctx context.Context, stream string, request any
 	return stored, nil
 }
 
-// requestStoredMessage decodes the fields the caller needs from a stored-message reply of stream.
-// It returns the stream's API error as-is and rejects a reply with neither a message nor an error.
-func requestStoredMessage[T any](ctx context.Context, c *Client, stream string, request any) (*T, error) {
+// requestStoredMessage decodes the fields the caller needs from the reply to request, sent to
+// apiSubject, a stream's stored-message read ($JS.API.STREAM.MSG.GET.<stream>). It returns the
+// stream's API error as-is and rejects a reply with neither a message nor an error, naming the
+// stream.
+func requestStoredMessage[T any](ctx context.Context, c *Client, apiSubject string, request any) (*T, error) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, err
 	}
-	subject := storedMessageAPI
-	if stream != Stream {
-		subject = jsAPI("STREAM.MSG.GET", stream)
-	}
-	reply, err := c.requestConfirmed(ctx, subject, body)
+	reply, err := c.requestConfirmed(ctx, apiSubject, body)
+	stream := strings.TrimPrefix(apiSubject, "$JS.API.STREAM.MSG.GET.")
 	if err != nil {
 		return nil, err
 	}

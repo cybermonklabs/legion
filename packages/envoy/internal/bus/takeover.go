@@ -475,7 +475,7 @@ func (c *Client) sessionReader() *SessionConsumers {
 // here uses. Its errors are NextStoredMessage's, nats.ErrMsgNotFound for a subject holding no
 // such message.
 func (c *Client) FirstStoredMessageSince(ctx context.Context, subject string, since time.Time) (StoredMessage, error) {
-	return c.storedMessage(ctx, struct {
+	return c.storedMessage(ctx, storedMessageAPI, struct {
 		StartTime time.Time `json:"start_time"`
 		NextFor   string    `json:"next_by_subj"`
 	}{StartTime: since.UTC(), NextFor: subject})

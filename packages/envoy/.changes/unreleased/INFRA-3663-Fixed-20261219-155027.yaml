@@ -17,7 +17,9 @@ body: |-
   (`contracts.CIMsgIDMatches`, `contracts.ParseCIRepublishMsgID`), and dedupe by the envelope's key.
   The webhook listener's grants (`natsgrant.WebhookListener`, `WebhookListenerHostPermissions`)
   gain that stored-message get of `ENVOY_CI_EVENTS` alone, which changes the rendered user of every
-  hub with a `githubWebhook` user: move the hub's and the auth service's pins before the listener's.
+  hub with a `githubWebhook` user. Until the listener's user holds the get, as while its auth
+  service runs an earlier release, each CI-lane duplicate is answered `503` and counted `failed`,
+  and Dispatch's redelivery sweep stores it once the 2-minute duplicate window has passed.
 time: 2026-12-19T15:50:27Z
 custom:
   Issue: INFRA-3663

@@ -166,10 +166,15 @@ func (e leaderEntry) Operation() nats.KeyValueOp { return e.op }
 
 // serverWrittenHeaders are the headers the server itself puts on a message it stores or hands
 // out: its stream and subject, its sequence and its time, which a direct get and a RePublish add
-// to what they send, and its source, which a stream that sources another adds (nats.go@v1.53.1
-// js.go:524-530, and Nats-Stream-Source). No writer of a KV bucket sends one: nats.go's Put,
-// Create, Update, Delete and Purge send the message with none of them.
+// to what they send (directGetHeaders, the first four), and its source, which a stream that sources
+// another adds (nats.go@v1.53.1 js.go:524-530, and Nats-Stream-Source). No writer of a KV bucket
+// sends one: nats.go's Put, Create, Update, Delete and Purge send the message with none of them.
 var serverWrittenHeaders = [...]string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp, "Nats-Stream-Source"}
+
+// directGetHeaders are the headers of serverWrittenHeaders a direct get's answer and a stream's
+// RePublish carry, so a copy the server stores from either carries them
+// (StoredMessage.DirectGetHeader).
+var directGetHeaders = serverWrittenHeaders[:4]
 
 // isServerWritten reports whether entry, a read of NewestFromLeader or GetFromLeader, is a message
 // the server wrote on its own and no writer's record: its stored headers carry one of

@@ -956,10 +956,13 @@ adds that stream's stored-message get, `$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS`,
 `WebhookListenerHostPermissions`, which changes the rendered user of every hub with a
 `githubWebhook` user: upgrading such a hub to it replaces its VM once, with the outage below, and
 a hub with none keeps its VM. A clustered hub reloads its users instead
-([A reload, not a replacement](#a-reload-not-a-replacement)). Move the hub's pin, and the auth
-service's for a `webhook-listener` entry, before the listener's: a listener of that release whose
-user lacks the get answers each CI-lane delivery the stream calls a duplicate 503, and Dispatch's
-redelivery sweep has GitHub send it again once the get is granted.
+([A reload, not a replacement](#a-reload-not-a-replacement)). A listener of that release can run
+before its user holds the get, as it does wherever the listener's pin moves before the hub's or
+the auth service's: each CI-lane delivery the stream then answers as a duplicate is answered 503
+and logged as `github publish failed`, and Dispatch's redelivery sweep has GitHub send it again. A
+redelivery after the stream's 2-minute duplicate window stores it anew, and readers dedupe it by
+its key, so nothing is lost; the cost is that failure, once for each such delivery, until the
+listener's user holds the get.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the

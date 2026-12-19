@@ -110,16 +110,16 @@ func failureLine(action, result string, err error) string {
 // redelivery, where its sender makes one, is answered 200 with that copy as a duplicate.
 //
 // A CI-lane delivery whose every publish the CI events stream answered as a duplicate of a copy
-// that is not the route's own (errCILaneUnsettled) is logged `maybe stored`, which neither alarm
-// counts: the route logged each such copy at WARN as it found it. It is answered 503, so GitHub's
-// redelivery sends it again.
+// that is not the route's own (bus.ErrPlantedDuplicate) is logged `maybe stored`, which neither
+// alarm counts: the bus logged each such copy at WARN as it found it. It is answered 503, so
+// GitHub's redelivery sends it again.
 func failureOutcome(err error) (result string, status int, answer string) {
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		return "refused", http.StatusUnprocessableEntity, err.Error()
 	case errors.Is(err, bus.ErrDuplicateInProcess):
 		return "in process", http.StatusServiceUnavailable, "service unavailable"
-	case errors.Is(err, errCILaneUnsettled):
+	case errors.Is(err, bus.ErrPlantedDuplicate):
 		return "maybe stored", http.StatusServiceUnavailable, "service unavailable"
 	}
 	return "failed", http.StatusServiceUnavailable, "service unavailable"
