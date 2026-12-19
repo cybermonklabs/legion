@@ -17,6 +17,9 @@ const (
 	UnreadableValue UnreadableWhy = "value"
 	// UnreadableAlias is a key that differs from a field's name only in case (outboxAlias).
 	UnreadableAlias UnreadableWhy = "alias"
+	// UnreadableLane is a row stored on a lane this build does not run: a newer build's lane,
+	// whose order this build does not know, so none of its rows runs here.
+	UnreadableLane UnreadableWhy = "lane"
 )
 
 // Unreadable identifies a row that this build must leave in place.

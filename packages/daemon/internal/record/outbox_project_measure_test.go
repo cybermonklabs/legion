@@ -529,10 +529,10 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			_, e := s.HolderClaimsOfIssue(ctx, tx, strings.ToLower(projectKey), projectKey, issue)
 			return e
 		}, []outboxStatementPlan{holderIssue}},
-		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, "", nil, now); return e }, []outboxStatementPlan{dueProject}},
-		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, issue, nil, now); return e }, []outboxStatementPlan{dueIssue}},
+		{"DueRows/project", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, "", "", nil, now); return e }, []outboxStatementPlan{dueProject}},
+		{"DueRows/issue", func(tx pgx.Tx) error { _, e := s.DueRows(ctx, tx, projectKey, issue, "", nil, now); return e }, []outboxStatementPlan{dueIssue}},
 		{"DueRows/state", func(tx pgx.Tx) error {
-			rows, e := s.DueRows(ctx, tx, projectKey, projectKey, []OutboxKind{OutboxKindStateChange}, now)
+			rows, e := s.DueRows(ctx, tx, projectKey, projectKey, LaneState, nil, now)
 			if e == nil && len(rows) != 1 {
 				return fmt.Errorf("state head returned %d rows, want one", len(rows))
 			}

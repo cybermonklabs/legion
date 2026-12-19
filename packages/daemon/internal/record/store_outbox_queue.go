@@ -139,10 +139,11 @@ func (s *Postgres) EnqueueDesignGates(ctx context.Context, tx pgx.Tx, publish De
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
 // of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on every row whose last
-// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), and the three state columns
-// are null on every row but a committed state row's (OutboxRow.StateSeq).
+// try did not end in a wait for its pod (OutboxRow.AwaitsPodSince), the three state columns are
+// null on every row but a committed state row's (OutboxRow.StateSeq), and lane is read as "" for
+// the null of a row written before the column (OutboxRow.Lane).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, coalesce(lane, '') as lane`
 
 func outboxLaneForWrite(kind OutboxKind) (string, error) {
 	lane := LaneOf(kind)

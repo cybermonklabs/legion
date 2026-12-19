@@ -245,6 +245,7 @@ go_test(
         "outbox_coalesce_unreadable_test.go",
         "outbox_due_plan_test.go",
         "outbox_enumerated_test.go",
+        "outbox_lane_read_test.go",
         "outbox_lane_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",

@@ -271,7 +271,7 @@ func (r *gatePublishRig) apply(id string, fact intake.Fact) {
 // publishes is finished and a set it never queued is a set nobody is told.
 func (r *gatePublishRig) published() []gatePublished {
 	r.t.Helper()
-	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+	if !drainOnly(r.ctx, r.runner, "", record.OutboxKindDesignGatesPublish) {
 		r.t.Fatal("the design-gates lane did not drain")
 	}
 	return r.client.taken()

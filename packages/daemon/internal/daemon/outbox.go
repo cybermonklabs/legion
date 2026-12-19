@@ -326,6 +326,9 @@ type outbox struct {
 	laneCount func(int)
 	permits   *lanePermits
 	wg        sync.WaitGroup
+	// unread is the rows this build cannot read that the lanes' latest lists hold, and those it has
+	// logged (outbox_unreadable.go).
+	unread unreadableRows
 }
 
 // outboxNotices is the Envoy listener as the outbox uses it: its publishes (notify.Publisher) and
@@ -512,7 +515,10 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 // turn comes (runRow), so a row another runner has leased since the list is skipped; and the list
 // is made once, so a row that a listed row's finish makes claimable — an issue's second status
 // write, once its first is done — runs on the next drain, as it did when the drain claimed a batch.
-// As on a board lane, a runner without a broker publisher leaves controller publications queued.
+// The list holds every lane, so each lane's rows in it are that lane's list: a row this build
+// cannot read holds its lane there as it does on the lane (readableHead), and a lane with no row in
+// the list has no row this build cannot read in it either. As on a board lane, a runner without a
+// broker publisher leaves controller publications queued (excepted).
 func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.log == nil {
 		r.log = slog.Default()
@@ -520,17 +526,47 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.pool == nil || r.records == nil {
 		return errors.New("outbox requires Postgres and its record store")
 	}
-	rows, err := r.listDue(ctx, "", nil, r.now().UTC())
+	rows, err := r.listDue(ctx, "", "", r.excepted(), r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
+	byLane := map[record.LaneKey][]record.OutboxRow{}
+	var lanes []record.LaneKey
 	for _, row := range rows {
-		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
+		key := record.LaneKey{Issue: row.Issue, Lane: record.EffectiveLane(row)}
+		if _, listed := byLane[key]; !listed {
+			lanes = append(lanes, key)
+		}
+		byLane[key] = append(byLane[key], row)
+	}
+	for _, key := range r.unread.lanes() {
+		if _, listed := byLane[key]; !listed {
+			r.unread.remember(key, nil)
+		}
+	}
+	runs := map[int64]bool{}
+	for _, key := range lanes {
+		for _, row := range r.readableHead(key, byLane[key]) {
+			runs[row.ID] = true
+		}
+	}
+	for _, row := range rows {
+		if !runs[row.ID] {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
 		// it for the next wake or sweep.
 		_ = r.runRow(ctx, row)
+	}
+	return nil
+}
+
+// excepted is the kinds no lane of this runner lists. A runner without a broker publisher cannot
+// send a controller publication, and one may still be queued from before a return to
+// dispatch_token_file: it stays queued for a broker-enabled boot and keeps no lane awake meanwhile.
+func (r *outbox) excepted() []record.OutboxKind {
+	if r.putProjectController == nil {
+		return []record.OutboxKind{record.OutboxKindProjectControllerPublish}
 	}
 	return nil
 }

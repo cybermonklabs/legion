@@ -114,7 +114,7 @@ func TestAStepRecordKeepsWhatItOmitsApartFromWhatItWritesEmpty(t *testing.T) {
 			var stored OutboxRow
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, NewStore().Enqueue(ctx, tx, row))
-				rows, err := NewStore().DueRows(ctx, tx, "LEG", "LEG-1", nil, started)
+				rows, err := NewStore().DueRows(ctx, tx, "LEG", "LEG-1", "", nil, started)
 				must(t, err)
 				if len(rows) != 1 {
 					t.Fatalf("due rows = %#v, want the one record", rows)
@@ -397,7 +397,7 @@ func TestAPlanRecordKeepsItsTasksInOrderThroughTheOutbox(t *testing.T) {
 			var stored OutboxRow
 			inTx(t, st, func(tx pgx.Tx) {
 				must(t, NewStore().Enqueue(ctx, tx, row))
-				rows, err := NewStore().DueRows(ctx, tx, "LEG", "LEG-1", nil, now)
+				rows, err := NewStore().DueRows(ctx, tx, "LEG", "LEG-1", "", nil, now)
 				must(t, err)
 				if len(rows) != 1 {
 					t.Fatalf("due rows = %#v, want the one plan", rows)
