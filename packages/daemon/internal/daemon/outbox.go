@@ -3205,7 +3205,7 @@ func (r *outbox) issueInWorkflow(ctx context.Context, key string) (bool, error) 
 // listener from that change on refuses to keep a publish that names no source session, since no
 // sender would be told if the copy expired, and answers notify.ErrNoHolder with nothing kept, so
 // the row is the message's keeper and waits, tried again on its backoff, as a hook prompt's row
-// does. The row's end, a claim that failed or was retired or an hour that passed
+// does. The row's end, a claim that failed or is over or an hour that passed
 // (keptRoleMessageEnded), ends the row with the Info line "outbox phase-ended message finished
 // undelivered: no live session holds the role" and the end's why, and no message on the issue
 // names it, as one names an undelivered hook prompt: the role's next task from the daemon names
@@ -3325,7 +3325,7 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 // and the row is then the prompt's keeper: it waits on its backoff while a session of the role can
 // still come within keptRoleMessageHoldBound of the later of the row's making and the role's last
 // ready (keptRoleMessageEnded), or while the wake pacing holds the role's launch. Its end, a claim
-// that failed or was retired or an hour that passed (keptRoleMessageEnded), is a failure no retry
+// that failed or is over or an hour that passed (keptRoleMessageEnded), is a failure no retry
 // repairs, which finishes the row undelivered with a message on the issue (permanentRefusal,
 // finishRefused, tellHookPromptUndelivered).
 //
@@ -3376,7 +3376,7 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 // (record.LaneRoleMessage), so it waits behind no architect notice of its issue, and it stops
 // nothing it reaches.
 //
-// The row's end, a claim that failed or was retired or an hour that passed (keptRoleMessageEnded),
+// The row's end, a claim that failed or is over or an hour that passed (keptRoleMessageEnded),
 // ends the row with the Info line "outbox cap prompt finished undelivered: no live session holds
 // the role" and the end's why, as a phase-ended message's end does, and posts
 // nothing on the issue. For the review round cap, the cap's message on the issue names each agent

@@ -113,32 +113,69 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	}
 }
 
-// A role whose claim failed or was retired has no session coming back for it, so its phase-ended
-// row ends at once, inside the hour, before anything publishes, with its log line naming that end.
-// At the head before this end the row publishes to the role once first.
+// A role whose claim failed, or whose claim is over (queued on an issue that left the workflow for
+// good, the store's mark claims.over), has no session coming back for it, so its phase-ended row
+// ends at once, inside the hour, before anything publishes, with its log line naming that end. A
+// queued claim of an issue in the workflow holds its role and its next start comes back to it, so
+// its row publishes and waits for a session to hold the role. Each row is the others' control: a
+// rule that ended no queued claim's row fails the over row, and one that ended every queued
+// claim's row fails the queued row.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
-	for _, state := range []supervise.ClaimState{supervise.StateFailed, supervise.StateQueued} {
-		t.Run(string(state), func(t *testing.T) {
-			t.Parallel()
-			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
+	for _, tc := range []struct {
+		name string
+		// claim makes the tester's claim on the runner's issue.
+		claim func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool)
+		// ended is the word the row's end line names the claim by, "" for a row that waits.
+		ended string
+	}{
+		{name: "failed", ended: "failed", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
 			if _, _, err := sup.Create(context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
-				State: state}, ""); err != nil {
-				t.Fatalf("create the %s tester's claim: %v", state, err)
+				State: supervise.StateFailed}, ""); err != nil {
+				t.Fatalf("create the failed tester's claim: %v", err)
 			}
+		}},
+		{name: "over", ended: "over", claim: func(t *testing.T, runner *outbox, _ *supervisor, pool *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleTester)
+			if _, err := pool.Exec(context.Background(), `update issues set status = 'done' where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("close LEGION-208: %v", err)
+			}
+			var over bool
+			if err := pool.QueryRow(context.Background(), `select over from claims where token = $1`,
+				string(mustClaimToken(t, "LEGION-208", claim.RoleTester))).Scan(&over); err != nil || !over {
+				t.Fatalf("the tester's claim reads over = %t (%v) once LEGION-208 is done, want it over", over, err)
+			}
+		}},
+		{name: "queued, its issue in the workflow", claim: func(t *testing.T, runner *outbox, _ *supervisor, _ *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleTester)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			runner, sup, pool, publisher, _, logs := unheldTesterRunner(t)
+			tc.claim(t, runner, sup, pool)
 			phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Minute))
 
 			drainAt(t, runner, 0, "the row's first attempt")
-			if attempts, _ := publisher.snapshot(); attempts != 0 {
-				t.Fatalf("publish attempts = %d, want none to a role whose claim is %s", attempts, state)
+			attempts, _ := publisher.snapshot()
+			left := rowsOf(t, pool, record.OutboxKindPhaseEnded)
+			ended := endedLines(logs)
+			if tc.ended == "" {
+				if attempts != 1 || left != 1 || len(ended) != 0 {
+					t.Fatalf("publish attempts = %d, rows left = %d, end lines %q; want one publish and the row waiting for a session to hold the role",
+						attempts, left, ended)
+				}
+				return
 			}
-			if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
+			if attempts != 0 {
+				t.Fatalf("publish attempts = %d, want none to a role whose claim is %s", attempts, tc.ended)
+			}
+			if left != 0 {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
-			ended := endedLines(logs)
-			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim is "+string(state)) {
-				t.Fatalf("the row's end lines are %q, want one naming the %s claim", ended, state)
+			if len(ended) != 1 || !strings.Contains(ended[0], "the role's claim is "+tc.ended) {
+				t.Fatalf("the row's end lines are %q, want one naming the %s claim", ended, tc.ended)
 			}
 		})
 	}
