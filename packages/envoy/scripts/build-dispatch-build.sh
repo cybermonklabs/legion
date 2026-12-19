@@ -62,7 +62,9 @@
 # 20261111210103, after which a project must name a default assignee, which an older build does not
 # write when it creates one (cmd/dispatch/README.md, "Database migrations"); it serves on a socket handed to it (DISPATCH_LISTEN_FD), which the
 # browser suite's harness holds for it; and it knows DISPATCH_DEV_SIGNIN_SHARED_KEY, the one cookie
-# key that run gives both of its servers (packages/dispatch/e2e/run-server.sh).
+# key that run gives both of its servers (packages/dispatch/e2e/run-server.sh). A full build and
+# --previous-release also refuse a shallow clone, whose cut hides the release history from git,
+# naming the fetch that makes it whole.
 set -euo pipefail
 
 usage() {
@@ -189,6 +191,18 @@ readonly root
 readonly release_floor=legion-envoy-v30.11.0
 source_repo=${repo:-$root}
 readonly source_repo
+
+# A shallow clone's history ends at a cut, and git reads a commit beneath the cut as an ancestor
+# of nothing, so neither the previous release nor whether a commit descends from the floor release
+# can be read from it. A full build and --previous-release refuse it, as edited-migrations-base.sh
+# does, rather than fetch; a --web-only build of --commit reads neither.
+if [[ -z "$web_only" || -n "$previous_release" ]]; then
+  shallow=$(git -C "$root" rev-parse --is-shallow-repository) ||
+    fail "git could not read whether this repository is shallow, so whether its history holds the release $release_floor is unknown."
+  if [[ "$shallow" != false ]]; then
+    fail "this repository is shallow (git rev-parse --is-shallow-repository printed '$shallow'), so its history ends at a cut and git reads a commit beneath it as an ancestor of nothing: neither the previous release nor whether a commit descends from the release $release_floor can be read from it. Fetch the whole history beneath the cut, main and the release tags, without their files, as .github/scripts/fetch-main-history.sh does (it also names HEAD, which origin lacks until HEAD is pushed, and which --unshallow deepens anyway): git fetch --filter=blob:none --unshallow origin '+refs/heads/main:refs/remotes/origin/main' '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'. Then run this script again."
+  fi
+fi
 
 if [[ -n "$previous_release" ]]; then
   git -C "$root" rev-parse --verify --quiet origin/main >/dev/null ||
