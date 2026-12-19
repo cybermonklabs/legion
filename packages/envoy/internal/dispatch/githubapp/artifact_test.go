@@ -142,8 +142,8 @@ func TestAClientsConnectionOutlivesAnotherServersClose(t *testing.T) {
 	download := func() {
 		t.Helper()
 		body, status, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
-		if err != nil || status != http.StatusOK || !bytes.Equal(body, zip) {
-			t.Fatalf("ArtifactZip = %q, %d, %v; want the zip storage answered at 200", body, status, err)
+		if err != nil || status != http.StatusOK || answertest.Text(body) != string(zip) {
+			t.Fatalf("ArtifactZip = %q, %d, %v; want the zip storage answered at 200", answertest.Text(body), status, err)
 		}
 	}
 

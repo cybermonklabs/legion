@@ -184,14 +184,15 @@ func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo stri
 	var answer struct {
 		Status  string `json:"status"`
 		Details struct {
-			Message redact.RemoteText `json:"message"`
-			SHA     string            `json:"sha"`
+			Message string `json:"message"`
+			SHA     string `json:"sha"`
 		} `json:"details"`
 	}
 	if err := body.Decode(&answer); err != nil || answer.Status == "" {
 		return MergeRequest{}, fmt.Errorf("asynchronous merge %s of %s/%s#%d: GitHub answered no status (%v)", id, owner, repo, number, err)
 	}
-	return MergeRequest{Status: answer.Status, Message: answer.Details.Message.String(), SHA: answer.Details.SHA}, nil
+	// GitHub's failure message prints as the rule reads it, with the request's record.
+	return MergeRequest{Status: answer.Status, Message: body.Said(answer.Details.Message).String(), SHA: answer.Details.SHA}, nil
 }
 
 func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) (redact.Answer, error) {

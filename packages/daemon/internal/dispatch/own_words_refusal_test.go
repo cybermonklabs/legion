@@ -99,7 +99,7 @@ func TestTheDaemonsSessionPrintsInDispatchsRefusalOfItsOwnWrites(t *testing.T) {
 			return client.PutGatedSteps(ctx, ownWordsProject, []string{"criteria"})
 		}},
 		{"the design gates", func(client *HTTPClient) error {
-			return client.PutDesignGates(ctx, ownWordsKey, []DesignGateDocument{{Step: "criteria", ArtifactID: "artifact-one"}})
+			return client.PutDesignGates(ctx, ownWordsKey, []DesignGateDocument{{Step: "criteria", ArtifactID: "artifact-one"}}, nil)
 		}},
 		{"the role holders", func(client *HTTPClient) error { return client.PutRoleHolders(ctx, ownWordsKey, nil) }},
 		{"a step", func(client *HTTPClient) error {

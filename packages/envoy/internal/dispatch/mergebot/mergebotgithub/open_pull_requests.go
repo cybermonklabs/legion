@@ -81,7 +81,7 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 				} `json:"repository"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(body, &answer); err != nil {
+		if err := body.Decode(&answer); err != nil {
 			return nil, fmt.Errorf("decode the open pull requests of %s", repo)
 		}
 		if len(answer.Errors) != 0 || answer.Data == nil || answer.Data.Repository == nil || answer.Data.Repository.PullRequests == nil ||
