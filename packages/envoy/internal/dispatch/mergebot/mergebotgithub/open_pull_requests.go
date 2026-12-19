@@ -2,7 +2,6 @@ package mergebotgithub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -64,7 +63,8 @@ func (r Reads) OpenPullRequests(ctx context.Context, repo string) ([]mergebot.He
 			return nil, fmt.Errorf("list the open pull requests of %s: HTTP %d", repo, status)
 		}
 		var answer struct {
-			Errors []json.RawMessage `json:"errors"`
+			// Errors is only counted: Answer.Decode refuses a json.RawMessage destination.
+			Errors []struct{} `json:"errors"`
 			Data   *struct {
 				Repository *struct {
 					PullRequests *struct {
