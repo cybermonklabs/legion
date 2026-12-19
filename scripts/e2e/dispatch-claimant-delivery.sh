@@ -116,20 +116,8 @@ if [ -n "$dispatch_bin" ]; then
   [ -x "$dispatch_bin" ] || fail "DISPATCH_BIN=$dispatch_bin is not an executable file"
 fi
 # An empty port is one the run holds once it starts; a set one is used as given.
-set_ports=()
-for port in "$dispatch_port" "$envoy_port"; do
-  [ -n "$port" ] || continue
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-  set_ports+=("$port")
-done
-if [ "${#set_ports[@]}" -gt 0 ]; then
-  ports_below_ephemeral_range "dispatch claimant delivery" "${set_ports[@]}" ||
-    fail "a port given to this run lies inside the ephemeral port range (above); leave it unset so the run holds one"
-fi
-[ -z "$dispatch_port" ] || [ "$dispatch_port" != "$envoy_port" ] || fail "the Dispatch and fake Envoy ports are both $dispatch_port"
+port_problem=$(given_ports_problem "dispatch claimant delivery" "$dispatch_port" "$envoy_port") ||
+  fail "$port_problem"
 note "database host $db_host (URL not printed)"
 pass
 

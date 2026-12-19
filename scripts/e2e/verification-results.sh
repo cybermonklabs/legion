@@ -210,21 +210,8 @@ if [ -n "$dispatch_cli" ]; then
   dispatch_cli=$(cd "$(dirname "$dispatch_cli")" && pwd)/$(basename "$dispatch_cli")
 fi
 # An empty port is one the run holds once it starts; a set one is used as given.
-set_ports=()
-for port in "$dispatch_port" "$envoy_port" "$github_port"; do
-  [ -n "$port" ] || continue
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-  set_ports+=("$port")
-done
-if [ "${#set_ports[@]}" -gt 0 ]; then
-  ports_below_ephemeral_range "verification results" "${set_ports[@]}" ||
-    fail "a port given to this run lies inside the ephemeral port range (above); leave it unset so the run holds one"
-  [ "$(printf '%s\n' "${set_ports[@]}" | sort -u | wc -l)" -eq "${#set_ports[@]}" ] ||
-    fail "the Dispatch, fake Envoy and fake GitHub ports given are not different ports"
-fi
+port_problem=$(given_ports_problem "verification results" "$dispatch_port" "$envoy_port" "$github_port") ||
+  fail "$port_problem"
 note "database host $db_host (URL not printed)"
 pass
 

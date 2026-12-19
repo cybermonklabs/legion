@@ -347,6 +347,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [lib/report-port.sh](docs/lib/report-port.md)
 
+## [lib/github-verified-store.sh](docs/lib/github-verified-store.md)
+
 ## [lib/port-range.sh](docs/lib/port-range.md)
 
 ## [lib/url-query.ts](docs/lib/url-query.md)

@@ -106,6 +106,8 @@ refuse() {
 . "$dgv_root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
 . "$dgv_root/scripts/e2e/lib/port-range.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/github-verified-store.sh
+. "$dgv_root/scripts/e2e/lib/github-verified-store.sh"
 
 dispatch_commit=''
 listener_commit=''
@@ -135,15 +137,6 @@ done
 # The run's own inputs, read before the environment below is dropped.
 dgv_evidence=${DISPATCH_GITHUB_VERIFIED_EVIDENCE_DIR:-}
 dgv_pg_port=${DISPATCH_GITHUB_VERIFIED_PG_PORT:-15091}
-# The file store's ports, in the order its flags name them (file_store_start).
-dgv_s3_port=15092
-dgv_s3_grpc_port=15093
-dgv_master_port=15094
-dgv_master_grpc_port=15095
-dgv_filer_port=15096
-dgv_filer_grpc_port=15097
-dgv_volume_port=15098
-dgv_volume_grpc_port=15099
 dgv_caller_home=$HOME
 dgv_pg_bin=/usr/lib/postgresql/18/bin
 
@@ -162,24 +155,11 @@ done
   refuse "go does not run without the caller's HOME: put the go binary itself on PATH, not a shim"
 (cd / && HOME=/nonexistent bun --version) >/dev/null 2>&1 ||
   refuse "bun does not run without the caller's HOME: put the bun binary itself on PATH, not a shim"
-if ! [[ "$dgv_pg_port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$dgv_pg_port" -gt 65535 ]; then
-  refuse "DISPATCH_GITHUB_VERIFIED_PG_PORT='$dgv_pg_port' is not a port"
-fi
 # The ports this run binds: PostgreSQL's, and the file store's eight, which file_store_start passes
-# to `weed server` as flags (S3, the master and the filer are the ones the ordinary profile's
-# DISPATCH_E2E_FILE_STORE_ENDPOINT and packages/envoy/internal/tests3/one-collection.sh's
-# SEAWEED_*_PORT variables name).
-dgv_ports=("$dgv_pg_port" "$dgv_s3_port" "$dgv_s3_grpc_port" "$dgv_master_port" "$dgv_master_grpc_port"
-  "$dgv_filer_port" "$dgv_filer_grpc_port" "$dgv_volume_port" "$dgv_volume_grpc_port")
-[ "$(printf '%s\n' "${dgv_ports[@]}" | sort -u | wc -l)" -eq "${#dgv_ports[@]}" ] ||
-  refuse "DISPATCH_GITHUB_VERIFIED_PG_PORT=$dgv_pg_port is one of the file store's ports, 15092-15099"
-ports_below_ephemeral_range "dispatch github verified" "${dgv_ports[@]}" ||
-  refuse "a port this run binds lies inside the machine's ephemeral port range (above)"
-for port in "${dgv_ports[@]}"; do
-  if port_answers "$port"; then
-    refuse "something already answers on 127.0.0.1:$port, which this run binds"
-  fi
-done
+# to `weed server` as flags (lib/github-verified-store.sh). None may already answer, lie inside the
+# ephemeral range or repeat another.
+port_problem=$(given_ports_problem "dispatch github verified" "$dgv_pg_port" "${dgv_store_ports[@]}") ||
+  refuse "$port_problem (DISPATCH_GITHUB_VERIFIED_PG_PORT=$dgv_pg_port)"
 git -C "$dgv_root" rev-parse --git-dir >/dev/null 2>&1 ||
   refuse "$dgv_root is no git checkout: run the driver from a clone of this repository"
 git -C "$dgv_root" remote get-url origin >/dev/null 2>&1 ||
@@ -769,43 +749,6 @@ postgres_start() {
   echo "the Go tests' DISPATCH_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:$dgv_pg_port/postgres?sslmode=disable"
 }
 
-# file_store_start starts the S3 file store with the shard job's command on this run's eight ports
-# (a store left to `weed server`'s defaults binds 18333, 9333, 8888, 8080 and their gRPC ports at
-# +10000, all inside a gVisor pod's ephemeral range), its log where
-# .github/scripts/dispatch-browser-wait-for-store.sh reads it ($RUNNER_TEMP/weed.log).
-file_store_start() {
-  set -euo pipefail
-  mkdir -p "$dgv_work/weed" "$dgv_store_dir"
-  nohup weed server -s3 -dir="$dgv_work/weed" -ip=127.0.0.1 \
-    -s3.port="$dgv_s3_port" -s3.port.grpc="$dgv_s3_grpc_port" \
-    -master.port="$dgv_master_port" -master.port.grpc="$dgv_master_grpc_port" \
-    -filer.port="$dgv_filer_port" -filer.port.grpc="$dgv_filer_grpc_port" \
-    -volume.port="$dgv_volume_port" -volume.port.grpc="$dgv_volume_grpc_port" \
-    -volume.max=0 -master.volumePreallocate -master.volumeSizeLimitMB=1024 \
-    -master.raftHashicorp -master.raftBootstrap >"$dgv_store_dir/weed.log" 2>&1 </dev/null &
-  echo "$!" >"$dgv_work/weed.pid"
-  echo "weed server pid $!, its log $dgv_store_dir/weed.log"
-}
-
-# file_store_ready runs, from the driver's checkout, the shard job's readiness for the store
-# file_store_start started, as dispatch-browser-shard-suite.sh calls it: under bash, the store's pid
-# as its one argument, the checkout as GITHUB_WORKSPACE (it sources scripts/e2e/lib/process-tree.sh
-# from there), the store's endpoint and bucket, and the master and filer ports
-# packages/envoy/internal/tests3/one-collection.sh reaches. Since #9454 the script takes these, and
-# a call under sh with none of them fails at once. The driver's own copy is the one that matches its
-# own store, whatever the Dispatch commit's copy expects.
-file_store_ready() {
-  set -euo pipefail
-  local pid
-  pid=$(cat "$dgv_work/weed.pid")
-  env RUNNER_TEMP="$dgv_store_dir" GITHUB_WORKSPACE="$dgv_root" \
-    DISPATCH_E2E_FILE_STORE_ENDPOINT="http://127.0.0.1:$dgv_s3_port" \
-    DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files \
-    SEAWEED_MASTER_PORT="$dgv_master_port" SEAWEED_MASTER_GRPC_PORT="$dgv_master_grpc_port" \
-    SEAWEED_FILER_PORT="$dgv_filer_port" SEAWEED_FILER_GRPC_PORT="$dgv_filer_grpc_port" \
-    bash .github/scripts/dispatch-browser-wait-for-store.sh "$pid"
-}
-
 chromium_launch() {
   bun -e 'import("@playwright/test").then(({ chromium }) => chromium.launch()).then(async (b) => { console.log("chromium", b.version()); await b.close(); })'
 }
@@ -870,7 +813,7 @@ profile_env() {
       echo "DISPATCH_E2E_SERVER_BIN=$dgv_static_dir/dispatch"
       echo "DISPATCH_E2E_ISSUER_BIN=$dgv_static_dir/dev-oidc-issuer"
       echo "DISPATCH_E2E_BROKER_BIN_DIR=$dgv_static_dir"
-      echo "DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:$dgv_s3_port"
+      echo "DISPATCH_E2E_FILE_STORE_ENDPOINT=$(file_store_endpoint)"
       echo DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files
       ;;
   esac
@@ -951,8 +894,8 @@ export dgv_s3_port dgv_s3_grpc_port dgv_master_port dgv_master_grpc_port dgv_fil
 export dgv_filer_grpc_port dgv_volume_port dgv_volume_grpc_port
 export -f unexported judge repo_git fetch_commits add_tree toolchain dashboard static_build
 export -f verified_binaries listener_build static_binaries read_connections postgres_start
-export -f file_store_start file_store_ready chromium_launch go_tests profile_env playwright_test
-export -f pw_list pw_run
+export -f file_store_start file_store_ready file_store_endpoint chromium_launch go_tests profile_env
+export -f playwright_test pw_list pw_run
 
 echo "== driver"
 read_provenance >"$dgv_evidence/provenance.txt"

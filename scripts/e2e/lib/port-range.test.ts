@@ -1,32 +1,81 @@
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
 const library = join(import.meta.dir, "port-range.sh");
 const work = temporaryDirectory("port-range");
 
-// guard runs `ports_below_ephemeral_range LABEL PORT...` in a bash that sources the library, with
+// run calls FUNCTION LABEL PORT... in a bash that sources the library, with
 // E2E_EPHEMERAL_RANGE_FILE naming a file that holds RANGE (the format of
 // /proc/sys/net/ipv4/ip_local_port_range: two numbers, tab-separated), or naming no file when RANGE
 // is null.
-function guard(range: string | null, label: string, ...ports: string[]) {
+function run(fn: string, range: string | null, label: string, ...ports: string[]) {
   const file = join(work, `range-${Math.random().toString(16).slice(2)}`);
   if (range !== null) writeFileSync(file, range);
-  const run = Bun.spawnSync(
-    [
-      "bash",
-      "-c",
-      '. "$1"; shift; ports_below_ephemeral_range "$@"',
-      "guard",
-      library,
-      label,
-      ...ports,
-    ],
+  const ran = Bun.spawnSync(
+    ["bash", "-c", '. "$1"; shift; "$@"', "run", library, fn, label, ...ports],
     { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", E2E_EPHEMERAL_RANGE_FILE: file } }
   );
-  return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString() };
+  return { code: ran.exitCode, out: ran.stdout.toString(), err: ran.stderr.toString() };
 }
+
+const guard = (range: string | null, label: string, ...ports: string[]) =>
+  run("ports_below_ephemeral_range", range, label, ...ports);
+const given = (range: string | null, ...ports: string[]) =>
+  run("given_ports_problem", range, "a proof", ...ports);
+
+describe("given_ports_problem", () => {
+  const gvisor = "16000\t65535\n";
+
+  test("ports left empty are the run's to hold: nothing to check", () => {
+    const ran = given(gvisor, "", "", "");
+    expect(ran.code).toBe(0);
+    expect(ran.out).toBe("");
+  });
+
+  test("distinct free ports below the range pass", () => {
+    const ran = given(gvisor, "15201", "", "15202");
+    expect(ran.code).toBe(0);
+    expect(ran.out).toBe("");
+  });
+
+  test("a word that is no port is the problem printed", () => {
+    const ran = given(gvisor, "15201", "19x71");
+    expect(ran.code).toBe(1);
+    expect(ran.out).toContain("'19x71' is not a port");
+  });
+
+  test("a port something answers on is the problem printed", async () => {
+    const server = createServer().listen(0, "127.0.0.1");
+    const listening = Promise.withResolvers<void>();
+    server.once("listening", () => listening.resolve());
+    await listening.promise;
+    const address = server.address();
+    const port = String(typeof address === "object" && address !== null ? address.port : 0);
+    try {
+      const ran = given("65535\t65535\n", port);
+      expect(ran.code).toBe(1);
+      expect(ran.out).toContain(`something already answers on 127.0.0.1:${port}`);
+    } finally {
+      server.close();
+    }
+  });
+
+  test("a port inside the ephemeral range is the problem printed, the range named on stderr", () => {
+    const ran = given(gvisor, "19091");
+    expect(ran.code).toBe(1);
+    expect(ran.out).toContain("inside the ephemeral port range");
+    expect(ran.err).toContain("16000-65535");
+  });
+
+  test("the same port given twice is the problem printed", () => {
+    const ran = given(gvisor, "15201", "15201");
+    expect(ran.code).toBe(1);
+    expect(ran.out).toContain("must differ");
+  });
+});
 
 describe("ports_below_ephemeral_range", () => {
   test("ports below a gVisor pod's range pass silently", () => {

@@ -174,21 +174,8 @@ esac
 require_loopback_dsn db_host DATABASE_URL "$database_url" "this run creates and drops databases there" || fail "$db_host"
 [[ "$baseline" =~ ^[0-9a-f]{40}$ ]] || fail "RESULTS_MANY_HEADS_BASELINE=$baseline is not a 40-hex commit"
 # An empty port is one the run holds once it starts; a set one is used as given.
-set_ports=()
-for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
-  [ -n "$port" ] || continue
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-  set_ports+=("$port")
-done
-if [ "${#set_ports[@]}" -gt 0 ]; then
-  ports_below_ephemeral_range "results many heads" "${set_ports[@]}" ||
-    fail "a port given to this run lies inside the ephemeral port range (above); leave it unset so the run holds one"
-  [ "$(printf '%s\n' "${set_ports[@]}" | sort -u | wc -l)" -eq "${#set_ports[@]}" ] ||
-    fail "the Dispatch, proxy, fake Envoy and fake GitHub ports given are not different ports"
-fi
+port_problem=$(given_ports_problem "results many heads" "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port") ||
+  fail "$port_problem"
 # The run's two databases, named for this run alone, on the server DATABASE_URL names; the
 # connection strings are rebuilt by lib/loopback-dsn.py and never printed.
 run_tag=$(openssl rand -hex 4)

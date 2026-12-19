@@ -226,21 +226,9 @@ two_builds_prerequisites() {
     fail "--base-commit '$base_commit' names no commit of this repository"
   # An empty port is one the run holds once it starts (two_builds_identity, two_builds_fake_envoy);
   # a set one is used as given, so it must be a free port below the ephemeral range.
-  local -a set_ports=()
-  for port in "$base_port" "$head_port" "$envoy_port"; do
-    [ -n "$port" ] || continue
-    if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-      fail "'$port' is not a port"
-    fi
-    port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-    set_ports+=("$port")
-  done
-  if [ "${#set_ports[@]}" -gt 0 ]; then
-    ports_below_ephemeral_range "$run_label" "${set_ports[@]}" ||
-      fail "a port given to this run lies inside the ephemeral port range (above); leave it unset so the run holds one"
-    [ "$(printf '%s\n' "${set_ports[@]}" | sort -u | wc -l)" -eq "${#set_ports[@]}" ] ||
-      fail "the base, head and fake Envoy ports given must differ ($base_port, $head_port, $envoy_port)"
-  fi
+  local port_problem
+  port_problem=$(given_ports_problem "$run_label" "$base_port" "$head_port" "$envoy_port") ||
+    fail "$port_problem"
   # The `vector` extension is the deployment's bootstrap's to install, as a cluster's master role
   # (0072_embeddings_core.up.sql), and the role this run connects as is not one, so a database
   # without it is one no build can migrate. It is read here rather than met with a failed boot.
