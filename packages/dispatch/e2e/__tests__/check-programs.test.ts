@@ -76,7 +76,7 @@ const counts = (files: number, held: number): string =>
 async function census(repo: string): Promise<{ code: number; lines: string[] }> {
   const { code, stderr, stdout } = await runBounded({
     argv: [process.execPath, script, "--repo", repo],
-    bound: "short",
+    bound: "toolRun",
     cwd: repo,
     from: import.meta.url,
   });
@@ -92,7 +92,7 @@ test(
       lines: [...cleanPrograms, counts(4, 4)],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -104,7 +104,7 @@ test(
       lines: [...cleanPrograms, counts(5, 4), "in no program: packages/dispatch/web/orphan.ts"],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -126,7 +126,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The parse keeps the `.ts` of two files whose names differ only in their extension and drops the
@@ -151,7 +151,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The package's typecheck target names its own `tsc -b` and builds only the app's program.
@@ -173,7 +173,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // A second target compiles the solution as a project of its own (`-p .`), which is no program once
@@ -198,7 +198,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -221,7 +221,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The typecheck target's `tsc -b` builds the solution, so a reference added to it is compiled too.
@@ -256,7 +256,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // Both trees hold the editor's `tsconfig.json` beside its `tsconfig.check.json`, so a census that
@@ -291,7 +291,7 @@ test(
       ],
     });
   },
-  rowLimit("short", "short")
+  rowLimit("toolRun", "toolRun")
 );
 
 test(
@@ -316,7 +316,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // One `tsconfig.json` that includes every file, which the typecheck target's `tsc -b` builds.
@@ -345,7 +345,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // `tsc --showConfig` leaves `web/scripts/today.ts` out of the `files` it prints for these
@@ -381,7 +381,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The app program also lists a JSON file and a file of the repository's own `scripts`, as the
@@ -409,7 +409,7 @@ test(
     );
     expect(await census(repo)).toEqual({ code: 0, lines: [...cleanPrograms, counts(4, 4)] });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The typecheck target names e2e's program by its directory.
@@ -427,7 +427,7 @@ test(
       lines: [...cleanPrograms, counts(4, 4)],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // The census reads a target's script from a literal alone, so one it cannot read refuses the
@@ -449,7 +449,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -468,7 +468,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // A tsc given --noCheck writes outputs and checks nothing (packages/dispatch's
@@ -497,7 +497,7 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // packages/dispatch's typecheck targets run tsc on Bun's runtime (`bun x --bun tsc`), and a
@@ -520,7 +520,7 @@ test(
       lines: [...cleanPrograms, counts(4, 4)],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 // `noCheck` in a project's own options, or in a file it extends, makes tsc check nothing in that
@@ -555,5 +555,5 @@ test(
       ],
     });
   },
-  rowLimit("short")
+  rowLimit("toolRun", "toolRun")
 );

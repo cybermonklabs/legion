@@ -99,7 +99,7 @@ function layOut(root: string, script: string): { dispatch: string; library: stri
 async function typecheck(dispatch: string): Promise<{ code: number; stdout: string }> {
   const { code, stdout } = await runBounded({
     argv: [process.execPath, "run", "typecheck"],
-    bound: "short",
+    bound: "toolRun",
     cwd: dispatch,
     from: import.meta.url,
   });
@@ -125,5 +125,5 @@ test(
       ts2322: 1,
     });
   },
-  rowLimit("short", "short")
+  rowLimit("toolRun", "toolRun")
 );

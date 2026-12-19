@@ -50,7 +50,7 @@ async function workerExitRun(env: Record<string, string>) {
   try {
     const run = await runBounded({
       argv: ["bunx", "playwright", "test", "--config", config],
-      bound: "short",
+      bound: "toolRun",
       cwd: dispatchPackage,
       env: {
         ...process.env,
@@ -86,7 +86,7 @@ test(
     // The removal ran in the background and the run waited for it before it ended.
     expect(run.left).toEqual([]);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
 
 test(
@@ -101,5 +101,5 @@ test(
     );
     expect(run.code).not.toBe(0);
   },
-  rowLimit("short")
+  rowLimit("toolRun")
 );
