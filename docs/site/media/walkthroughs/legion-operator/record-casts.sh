@@ -144,8 +144,7 @@ chmod +x "$work/bin/omp"
 keep_port daemon_keeper daemon_port
 
 check=services
-# A 1 GiB /dev/shm, as CI's Postgres services have: the server keeps its dynamic shared memory
-# there, and docker's default 64 MiB can run out (packages/daemon/internal/testpg/testdb's SkipMessage).
+# A 1 GiB /dev/shm, as CI's Postgres services have (docs/testing/containers-a-test-starts.md says why).
 docker run -d --name "$pg_container" --cpus 0.5 --memory 2g --shm-size 1g --mount type=tmpfs,destination=/var/lib/postgresql \
   -e POSTGRES_USER=legion -e POSTGRES_PASSWORD=legion -e POSTGRES_DB=legion -p 127.0.0.1::5432 mirror.gcr.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4 >/dev/null
 pg_port=$(docker port "$pg_container" 5432/tcp | head -1 | sed 's/.*://')
