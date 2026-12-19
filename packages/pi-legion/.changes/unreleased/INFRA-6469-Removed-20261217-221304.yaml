@@ -1,7 +1,8 @@
 kind: Removed
 body: |-
-  The `legion-pr-state` skill is removed, and no role's skill row names it. The reviewer's and the
-  merger's rows hold no Legion skill now.
+  The Legion skill that read a pull request's state (its merge state, required checks, merge queue
+  entry, merges of the base and check results) is removed, and no role's skill row names it. The
+  reviewer's and the merger's rows hold no Legion skill now.
 time: 2026-12-17T22:13:04Z
 custom:
     Issue: INFRA-6469

@@ -1,7 +1,8 @@
 kind: Removed
 body: |-
-  The Legion plugins this package builds no longer hold the `legion-pr-state` skill, which is
-  removed.
+  The Legion plugins this package builds no longer hold the Legion skill that read a pull
+  request's state (its merge state, required checks, merge queue entry, merges of the base and
+  check results), which is removed.
 time: 2026-12-17T22:13:04Z
 custom:
     Issue: INFRA-6469
