@@ -605,9 +605,10 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	}
 	for _, c := range []supervise.Claim{
 		// The pacing holds this claim's relaunch onto this daemon's plugin: its process registered
-		// at the fleet's floor.
+		// at the fleet's floor. Its turn began before this daemon started, so the worker's claim
+		// view carries a turn start.
 		{Token: token("LEGION-207", claim.RoleImplementer), Project: "legion", Tree: "LEGION-207", Issue: "LEGION-207", Role: claim.RoleImplementer,
-			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207",
+			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207", LastTurnStart: at(22, 9, 14, 0),
 			Locator: populatedPodLocator(token("LEGION-207", claim.RoleImplementer), "LEGION-207", 2), PluginContract: api.ServingFloor},
 		// The architect is ready in the pod: the turn it began and ended, its ready, the cause its
 		// process was last found gone under and a start failure of a launch since that ready, each

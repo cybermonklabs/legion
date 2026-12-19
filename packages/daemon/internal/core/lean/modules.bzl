@@ -543,6 +543,7 @@ MODULES = {
         "Cores.Workflow.Faults.OnMainOutside",
         "Cores.Workflow.Faults.OnMainRefusalSpends",
         "Cores.Workflow.Faults.OnMainStaleJoinSkips",
+        "Cores.Workflow.Faults.OnMainWaitingPasses",
         "Cores.Workflow.Faults.OpenOnResend",
         "Cores.Workflow.Faults.OpenTwice",
         "Cores.Workflow.Faults.OweAgain",
@@ -929,6 +930,9 @@ MODULES = {
         "Cores.Workflow.Witnesses.RevokeInputs",
     ],
     "Cores.Workflow.Faults.OnMainStaleJoinSkips": [
+        "Cores.Workflow.OnMainRejoin",
+    ],
+    "Cores.Workflow.Faults.OnMainWaitingPasses": [
         "Cores.Workflow.OnMainRejoin",
     ],
     "Cores.Workflow.Faults.OpenOnResend": [
@@ -1517,6 +1521,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
+            "Cores.Workflow.Faults.OnMainWaitingPasses",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",

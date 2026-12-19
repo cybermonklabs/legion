@@ -718,17 +718,17 @@
 // To settle the attestations, where Attests and the tree does not linger: each task whose
 // attestation is complete is made done; then each task whose join is ready (each input it joins
 // passed at a recorded head) is settled, where a step's work stands once its row completed, or on a
-// reviewer's own approval. One that implements nothing and whose own pull request did not merge to
-// main goes back to its first attesting place, running, its Pass and JoinAttempt raised, its owed
-// tasks mooted as entry superseded, and its join asked (join), where its join is no longer current
-// and it is passed or runs, started (At above 0), with no wait and an unblocked join, or where it
-// waits for attestation at a step whose work stands and that work failed or requested changes or
-// its join is no longer current. A running task not yet started is not rejoined: its first start
-// reads its inputs (LEGION 2026-12-18 18:11Z). Any other task that waits for attestation at a step
-// whose work stands moves on, carrying its row's report, at reviewing only on an approval of its
-// pull request's head unless its own pull request's work is on main. A task whose work is on main
-// is not rejoined and its wait is not held for its review: no step changes such a task except to
-// close it (LEGION 2026-12-17 22:52Z).
+// reviewer's own approval. One that implements nothing goes back to its first attesting place,
+// running, its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join
+// asked (join), whether or not its own work is on main (LEGION 2026-12-18 20:16Z and 2026-12-19
+// 02:28:59Z: it implements nothing, so the rejoin sends none of its merged work back), where its
+// join is no longer current and it is passed or runs, started (At above 0), with no wait and an
+// unblocked join, or where it waits for attestation at a step whose work stands and that work
+// failed or requested changes or its join is no longer current. A running task not yet started is
+// not rejoined: its first start reads its inputs (LEGION 2026-12-18 18:11Z). Any other task that
+// waits for attestation at a step whose work stands moves on, carrying its row's report, at
+// reviewing only on an approval of its pull request's head unless its work is on main: the wait of
+// a task whose work is on main is not held for its review (LEGION 2026-12-17 22:52Z).
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
@@ -739,16 +739,17 @@
 // pull request), or merged (into any branch) at another head than row's Commit, and the tree does not
 // linger, the event ends the hold (LEGION 2026-12-18 16:29Z and 17:48Z): where T's work is on main
 // (T on main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
-// report at the head on main, and its PassedHead is that head, the held Commit staying in row and in
-// the run's end for the close's unmerged heads (LEGION 20:12Z: no more work is asked of a merged
-// task); else T, its Wait cleared and its Pass+1, enters its place again moved back with no report,
-// its start owed with the words of the refusal the completion would have had (closed without merging,
-// or naming the merged head), and row's run ends failed, returned to T's place. Else at p's Head
-// equal to row's Commit, T moves on as a report's move does, carrying row's report under the
-// implement word, telling Owner phase-finished and ending row's run, where the tree does not linger
-// and PullRequest lets an implementation move or is merged, and MovedAt is t; at another head, where
-// p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While the tree lingers,
-// nothing ends a hold. Anything else changes nothing more.
+// report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
+// head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
+// staying in row and in the run's end for the close's unmerged heads (LEGION 20:12Z: no more work is
+// asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again moved
+// back with no report, its start owed with the words of the refusal the completion would have had
+// (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
+// place. Else at p's Head equal to row's Commit, T moves on as a report's move does, carrying row's
+// report under the implement word, telling Owner phase-finished and ending row's run, where the tree
+// does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
+// another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
+// the tree lingers, nothing ends a hold. Anything else changes nothing more.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //
