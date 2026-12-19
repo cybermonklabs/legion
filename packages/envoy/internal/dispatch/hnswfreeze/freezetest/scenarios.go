@@ -242,17 +242,6 @@ func (h Harness) xid(ctx context.Context, name string) (string, error) {
 	return value, err
 }
 
-// checkpoint performs a checkpoint, which needs superuser or pg_checkpoint, and returns the
-// count of checkpoints performed so far.
-func (h Harness) checkpoint(ctx context.Context) (int64, error) {
-	if err := h.exec(ctx, `checkpoint`); err != nil {
-		return 0, err
-	}
-	var done int64
-	err := h.DB.Pool.QueryRow(ctx, `select num_done from pg_stat_checkpointer`).Scan(&done)
-	return done, err
-}
-
 func (h Harness) completed(ctx context.Context, line, name string, requireNew bool) error {
 	if field(line, "index_scans") != "0" {
 		return failed("index_scans", "%s", line)
@@ -301,16 +290,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	if which == "f" {
 		return h.empty(ctx)
 	}
-	var checkpointsBefore int64
-	if which == "a" {
-		// PostgreSQL freezes a page even without FREEZE when the vacuum writes its first full-page
-		// image after a checkpoint (pruneheap.c). The no-FREEZE wrong build therefore fails (a) only
-		// when no checkpoint runs between the tables' creation and the pass: this case takes one now,
-		// which restarts the timed schedule, and refuses a run in which another one is performed.
-		if checkpointsBefore, err = h.checkpoint(ctx); err != nil {
-			return err
-		}
-	}
 	if err = h.makeTable(ctx, "first", true, 100); err != nil {
 		return err
 	}
@@ -338,10 +317,34 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	if which == "g" {
 		return h.two(ctx)
 	}
-	plainBefore := ""
+	plainBefore, holding := "", ""
+	var holder pgx.Tx
 	if which == "a" {
 		plainBefore, err = h.xid(ctx, "freeze_proof.plain")
 		if err != nil {
+			return err
+		}
+		// A VACUUM without FREEZE still freezes a page when it writes the page's first full-page
+		// image after a checkpoint, for its prune or for a hint bit under data checksums, and the
+		// page would then be all-frozen (pruneheap.c). After a checkpoint such a build can reach
+		// the removable cutoff. A row that an open transaction is deleting keeps its page from
+		// becoming all-visible, so no vacuum freezes that page on its own; only FREEZE freezes the
+		// row's committed xmin, which is older than the cutoff. The transaction stays open until
+		// the case ends; the case checks that it held through every run.
+		if holder, err = h.DB.Pool.Begin(ctx); err != nil {
+			return err
+		}
+		defer holder.Rollback(ctx)
+		for _, name := range []string{"freeze_proof.first", "freeze_proof.second"} {
+			tag, deleteErr := holder.Exec(ctx, `delete from `+name+` where id = 1`)
+			if deleteErr != nil {
+				return deleteErr
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("fixture: the open transaction deleted %d rows of %s, not 1", tag.RowsAffected(), name)
+			}
+		}
+		if err = holder.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&holding); err != nil {
 			return err
 		}
 	}
@@ -358,18 +361,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	// The first barrier is bounded for the deliberate no-vacuum wrong-threshold build too.
 	if err = h.inventory(ctx, p); err != nil {
 		return err
-	}
-	if which == "a" {
-		var checkpointsAfter int64
-		if err = h.DB.Pool.QueryRow(ctx, `select num_done from pg_stat_checkpointer`).Scan(&checkpointsAfter); err != nil {
-			return err
-		}
-		if err = h.record("a-checkpoints", map[string]any{"before": checkpointsBefore, "after": checkpointsAfter}); err != nil {
-			return err
-		}
-		if checkpointsAfter != checkpointsBefore {
-			return failed("checkpoint", "%d checkpoints ran between the tables' creation and the pass", checkpointsAfter-checkpointsBefore)
-		}
 	}
 	if which == "b" {
 		// Each pass rereads the catalog, where freeze_proof.first, just frozen, is far below the
@@ -404,8 +395,28 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if err = h.completed(ctx, runs[0], name, true); err != nil {
 			return err
 		}
+		if which == "a" {
+			// The open transaction holds back the VACUUM's horizon, so the run's cutoff is at or
+			// before its xid; a later cutoff means the VACUUM ran after the transaction ended.
+			var held bool
+			if err = h.DB.Pool.QueryRow(ctx, `select age($1::xid) >= age($2::xid)`, field(runs[0], "cutoff"), holding).Scan(&held); err != nil {
+				return err
+			}
+			if !held {
+				return fmt.Errorf("fixture: %s's run has a removable cutoff after the open transaction %s: %s", name, holding, runs[0])
+			}
+		}
 	}
 	if which == "a" {
+		// The transaction began before the server started and is still open, as the same
+		// transaction, after every run is judged: its delete was in progress through each VACUUM.
+		var still string
+		if err = holder.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&still); err != nil {
+			return fmt.Errorf("fixture: the open transaction %s ended before the case judged its runs: %w", holding, err)
+		}
+		if still != holding {
+			return fmt.Errorf("fixture: the open transaction %s is now %s", holding, still)
+		}
 		after, read := h.xid(ctx, "freeze_proof.plain")
 		if read != nil {
 			return read
@@ -413,7 +424,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if after != plainBefore || len(lines(p.Logs(), runMessage, "freeze_proof.plain")) != 0 {
 			return failed("non_hnsw", "plain heap changed %s -> %s", plainBefore, after)
 		}
-		return h.record("a", map[string]any{"plain_before": plainBefore, "plain_after": after, "logs": p.Logs()})
+		return h.record("a", map[string]any{"plain_before": plainBefore, "plain_after": after, "holding_xid": holding, "logs": p.Logs()})
 	}
 	if which != "b" {
 		return fmt.Errorf("unknown scenario %q", which)
