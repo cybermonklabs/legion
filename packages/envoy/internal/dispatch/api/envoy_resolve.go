@@ -378,14 +378,11 @@ func (s *server) roleReach(ctx context.Context, writer postWriter, token string)
 // of its registry entry, must be a Legion role writer may reach (roleReach). The roles are judged
 // first, then the registry is read. Its entry outlives the session, and the first entry written for
 // a session stands, so it names the agent a stopped session was, whose record names no roles; a
-// send to that session by its id would otherwise reach the agent a send to its role may not. The
-// entry is only as true as its first writer: the listener refuses a registry write only from a
-// secrets-broker token (cmd/listener's refuseRegistryWrite), so any caller of an open listener's
-// /v1 and every holder of the daemon's Envoy bearer, which every launched agent holds, can write
-// one before the daemon does. A registry read that fails is err, reaching nothing, except for a
-// writer that sees every project Dispatch holds (seesEveryHeldProject), who reaches the role of any
-// of them, so the registry's answer could not refuse it: only the registry's own `unknown legion
-// agent` answer says the session is no agent.
+// send to that session by its id would otherwise reach the agent a send to its role may not. Who
+// can write that entry is LegionAgentRole's to say. A registry read that fails is err, reaching
+// nothing, except for a writer that sees every project Dispatch holds (seesEveryHeldProject), who
+// reaches the role of any of them, so the registry's answer could not refuse it: only the
+// registry's own `unknown legion agent` answer says the session is no agent.
 func (s *server) sessionReach(ctx context.Context, writer postWriter, sessionID string, roles []string) (bool, error) {
 	for _, token := range roles {
 		if _, _, reached := s.roleReach(ctx, writer, token); !reached {
@@ -412,10 +409,10 @@ func (s *server) sessionReach(ctx context.Context, writer postWriter, sessionID 
 // routeReached reports whether writer may reach route, a route a write stores rather than sends
 // to - an issue's route, or a party an answer names - by the rule a send is held to: a Legion
 // role it may reach (roleReach), and a session whose roles and Legion agent registry entry it may
-// reach (sessionReach). A writer that sees every project (seesEveryProject) reaches every route,
-// and no read is made for it. A session the listener holds no record of names no role, and is
-// judged by its registry entry alone; a listener read that fails, the registry's among them, is
-// err, which the caller refuses.
+// reach (sessionReach). A writer that sees every project Dispatch holds (seesEveryHeldProject)
+// reaches every route, and no listener read is made for it. A session the listener holds no record
+// of names no role, and is judged by its registry entry alone; a listener read that fails, the
+// registry's among them, is err, which the caller refuses.
 func (s *server) routeReached(ctx context.Context, writer postWriter, route model.Route) (bool, error) {
 	if route.Kind == "role" {
 		_, _, reached := s.roleReach(ctx, writer, route.ID)
@@ -428,8 +425,8 @@ func (s *server) routeReached(ctx context.Context, writer postWriter, route mode
 	if err != nil {
 		return false, err
 	}
-	if seesEveryProject(viewer) {
-		return true, nil
+	if every, err := s.seesEveryHeldProject(ctx, viewer); err != nil || every {
+		return every, err
 	}
 	session, err := s.deps.Envoy.SessionIncludingStopped(ctx, route.ID)
 	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
@@ -438,31 +435,30 @@ func (s *server) routeReached(ctx context.Context, writer postWriter, route mode
 	return s.sessionReach(ctx, writer, route.ID, session.Roles)
 }
 
-// seesEveryProject is whether viewer reads every project Dispatch holds: the server's own read, and
-// a viewer that is no restricted member's while the deployment holds no private project.
+// seesEveryProject is whether viewer reads every project Dispatch holds by what the viewer alone
+// says, with no read of the database: the server's own read, and a viewer that is no restricted
+// member's while the deployment holds no private project. seesEveryHeldProject also reads the
+// projects, for a member listed on every private one.
 func seesEveryProject(viewer model.Viewer) bool {
 	return viewer.All || (viewer.Open && !viewer.AnyPrivate)
 }
 
 // seesEveryHeldProject is whether viewer reads every project Dispatch holds, private ones included:
-// seesEveryProject, or every project's key in its Sees (viewerReads), as a full member listed on
-// every private project reads them. Such a viewer reaches a Legion role of any project
-// (writerSeesProject) and is hidden no session (hiddenSessions), so no answer of the listener's
-// Legion agent registry can refuse or hide anything from it, and a registry read that failed costs
-// it nothing. One read of the projects where seesEveryProject does not answer.
+// seesEveryProject, or access.EveryProjectClause (everyProjectReaderSQL, the coverage report's own
+// reader), as a full member listed on every private project reads them. Such a viewer reaches a
+// Legion role of any project (writerSeesProject) and is hidden no session (hiddenSessions), so no
+// answer of the listener's Legion agent registry can refuse or hide anything from it, and a
+// registry read that failed costs it nothing. One read of the projects where seesEveryProject does
+// not answer.
 func (s *server) seesEveryHeldProject(ctx context.Context, viewer model.Viewer) (bool, error) {
 	if seesEveryProject(viewer) {
 		return true, nil
 	}
-	// A viewer that sees no project carries a nil Sees, which reaches the statement as null:
-	// coalesce reads it as no project seen, so `key = any(null)` never makes every project read.
-	var unseen bool
-	if err := s.deps.Store.Pool.QueryRow(ctx,
-		`select exists (select 1 from projects where not (key = any(coalesce($1::text[], '{}'))))`, viewer.Sees,
-	).Scan(&unseen); err != nil {
-		return false, fmt.Errorf("read whether a project is hidden from the viewer: %w", err)
+	var every bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, everyProjectReaderSQL, access.VisibilityArgument(viewer)).Scan(&every); err != nil {
+		return false, fmt.Errorf("read whether the viewer sees every project: %w", err)
 	}
-	return !unseen, nil
+	return every, nil
 }
 
 // holdALegionRole is whether some session of listed holds a role token of a Legion role's shape
