@@ -68,11 +68,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Plant` first proves, on a scratch fifo of its own, that a held reader sees a writer's open and nothing before it, and fails the test by name on a kernel where it does not.
   It does not see an open for reading, which shows the reader nothing, and it does not keep a plain open for reading from waiting for a writer: a row whose code must refuse a fifo that it opens keeps the fifo bare and waits for the refusal with `testwait.Receive`, and where the code writes the fifo's path with `programfile.Write`, which holds the fork lock while an open waits, the row's wait is bounded and then gives the fifo both ends, so a regression fails that row and not every later fork (`returnsWithoutAWriter`, `packages/daemon/internal/leakguard/install_scratch_test.go`).
 
-- A fifo writer that supplies a command's input ends with the shell that runs that command (`fifoWriter`, `cmd/legion/git_test.go`).
-  The shell starts a dedicated marked writer, records its own child's pid, and uses an EXIT trap to kill and reap it while preserving the command's exit status.
-  The test's Linux fallback opens a pidfd before reading the writer's exact NUL-delimited argv marker and signals only through that handle.
-  A writer's own timeout is not ownership: its shell must end it even when the command ignores the fifo.
-
 - A fixture that runs git or jj takes its runner and its `init` argv from `packages/daemon/internal/fixturegit`.
   `Runner` holds the test and the child's whole environment — `Isolated(t, home)` is the usual one — and runs one command four ways: `Run` trimmed, `Raw` untrimmed, `Out` for standard output alone, and `Try` for a caller that keeps the error.
   `InitBare`, `InitWorkTree` and `JJInit` build the whole argv, and the semantic axes stay the call site's: bare or not, the initial branch, and colocation, with only the quiet spelling normalised.

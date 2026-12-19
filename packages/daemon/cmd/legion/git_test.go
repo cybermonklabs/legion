@@ -119,29 +119,57 @@ func trailerRunLimit(t *testing.T) time.Duration {
 }
 
 // fifoWriterScript is the script of the shell each FIFO writer is, run as
-// `sh -c fifoWriterScript <marker> <fifo> <text> <hold>`, so that its marker (fifoWriterMarker) is
-// $0, one whole argument of its command line. Its first act copies that command line, read from
-// /proc/<its pid>/cmdline while it runs, to <marker>.<its pid>, which checkFIFOWriters reads on
-// Linux. It then opens hold for writing, which lets the shell that started it go on (fifoWriter),
-// and writes text into fifo, text being printf's format, so a `\n` in it is a line feed. Last it
-// opens hold for reading, which no process opens for writing again, so it waits there until its
-// shell kills it: a writer that ended once git had read it would be reaped by its shell at once,
-// and its pid could pass to another process before that shell's kill, while a writer that waits
-// is still the shell's live child.
+// `sh -c fifoWriterScript <marker> <fifo> <text> <hold>`, so that its marker is $0, one whole
+// argument of its command line. It waits on hold until its shell kills it: a writer that ended
+// once git had read the FIFO would be reaped by its shell at once, and its pid could pass to
+// another process before that shell's kill, while a live, unreaped writer keeps its pid.
 const fifoWriterScript = `cat "/proc/$$/cmdline" > "$0.$$"; : > "$3"; printf "$2" > "$1"; : < "$3"`
 
 // fifoWriterMarker is the argument that names a FIFO writer as one whose pid the record at record
 // holds (fifoWriter): the writer's $0.
 func fifoWriterMarker(record string) string { return record + ":fifo-writer" }
 
-// fifoWriter is shell text that starts a writer of text into the FIFO at path in the background,
-// for a command that then runs git. path is shell text too, such as $TMPDIR/message, which the
-// shell that runs the command expands. That shell owns the writer (fifoWriterScript): it records
-// the writer's pid, its own child's ($!), in a record of t's, waits until the writer has started,
-// and kills and waits for the writer in its EXIT trap, which keeps the status the shell exits
-// with, git's where git runs last. So a git that never opens the FIFO leaves no writer behind. The
-// writer holds none of the command's output. When t ends, checkFIFOWriters reads each pid the
-// record holds.
+// holdsArgument is whether cmdline, a command line as /proc shows it, holds arg as one whole
+// argument. A longer argument that holds arg is another process's, such as the mv of the stand-in
+// shim's pid file, whose arguments begin with the shim's path (standInRuns).
+func holdsArgument(cmdline []byte, arg string) bool {
+	return slices.Contains(strings.Split(string(cmdline), "\x00"), arg)
+}
+
+// A command line holds an argument only whole: not where a longer argument begins or ends with
+// it, nor where an argument joins it to the next, nor in an empty command line, an exited,
+// unreaped child's.
+func TestACommandLineHoldsAnArgumentOnlyWhole(t *testing.T) {
+	t.Parallel()
+	const arg = "/tmp/fifo-writer-pids:fifo-writer"
+	for _, tc := range []struct {
+		cmdline string
+		holds   bool
+	}{
+		{"sh\x00-c\x00script\x00" + arg + "\x00fifo\x00", true},
+		{arg + "\x00", true},
+		{"cat\x00" + arg + ".123\x00", false},
+		{"cat\x00x" + arg + "\x00", false},
+		{"sh\x00" + arg + " fifo\x00", false},
+		{"", false},
+	} {
+		if got := holdsArgument([]byte(tc.cmdline), arg); got != tc.holds {
+			t.Errorf("holdsArgument(%q, %q) = %v, want %v", tc.cmdline, arg, got, tc.holds)
+		}
+	}
+}
+
+// fifoWriter is shell text that starts a writer of text, printf's format, into the FIFO at path
+// in the background, for a command that then runs git. path is shell text too, such as
+// $TMPDIR/message, which the command's shell expands. That shell goes on only once the writer has
+// copied its command line (fifoWriterScript), so the copy is made before git runs, and it kills
+// and waits for the writer in its EXIT trap, so a git that never opens the FIFO leaves no writer
+// behind.
+//
+// A command takes one fifoWriter and sets no EXIT trap of its own. Its shell keeps one EXIT trap
+// and one $fifo_writer, so a second fifoWriter, or a trap the command sets after it, leaves a
+// writer that no trap kills: on Linux checkFIFOWriters fails the test naming it, and elsewhere the
+// writer waits for ever.
 func fifoWriter(t *testing.T, path, text string) string {
 	t.Helper()
 	record := filepath.Join(t.TempDir(), "fifo-writer-pids")
