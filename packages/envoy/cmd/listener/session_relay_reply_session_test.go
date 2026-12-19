@@ -309,11 +309,11 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
 	uri, listenerURI, listener := startSessionGrantHub(t, "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
-	// The row's own publisher, as connectPublisher connects it, with its own timers and its bound on
-	// an acknowledgement held to the give-up (heldToTheGiveUp): its two publishes end when the stream
-	// acknowledges them, not at the bus's publish bound on the machine's clock (publishBound in
-	// internal/bus, 5 s), which a loaded server's acknowledgement outlasts.
-	publisher := connectPublisher(t, listenerURI, bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+	// The row's own publisher, whose publishes wait to the test's give-up (eventPublisherBounds): its
+	// two publishes end when the stream acknowledges them, not at the bus's publish bound on the
+	// machine's clock (publishBound in internal/bus, 5 s), which a loaded server's acknowledgement
+	// outlasts.
+	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
 	var holdFrame atomic.Bool
 	frameHeld, releaseFrame := make(chan struct{}), make(chan struct{})
