@@ -259,7 +259,7 @@ A caller-introspection route tells a caller what its own credential may do, so e
 Such a route answers a token that carries a cut with no cut, and refuses an `as_of` key `400 QUERY_KEY_UNKNOWN`, as every `/api/v2` route that declares none does.
 The mark changes neither the route's `auth` nor its resource kind, so such a route that is not public still answers a request with no credential `401`.
 Only `GET /api/v2/openapi`, `POST /api/v2/me/capability-checks` and `GET /api/v2/me/invocations/{id}` may state it (`callerIntrospectionRoutes`), and none of them beside `CreatesCredential`: `register` refuses to mount any other table (`readClassRefusals`).
-`GET /api/v2/openapi` is the one the table mounts.
+The caller-introspection routes are the rows that state `CallerIntrospection` in the route table.
 The `/api/v2` document lists none of the four limited-token codes on such a route's operation (`openAPIOperationCodes`).
 
 A job's token is the token the broker mints from a job entry: `BROKER_EXCHANGE_JOB_ACCOUNTS` for a pod, `BROKER_EXCHANGE_JOB_WORKFLOWS` for a GitHub Actions workflow, and `BROKER_VM_EXCHANGE_JOB_ACCOUNTS` for a machine.
@@ -2766,6 +2766,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The release that reads a new value or token shape ships before the release that sends or mints it.
   A reader that meets a value it does not know answers without it where it can:
   `GET /api/v1/references?kind=` answers no edges of a kind this build does not emit and lists that kind in `unknown_kinds`.
+  A previous build answers `continuation` and `page_token` on `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` with `400 QUERY_KEY_UNKNOWN` and writes no row, so during a rolling release a reader whose next page reaches a process of the previous build starts again from its first page.
 
 - **History capability probes across builds.**
   Older processes reject query keys that their route does not declare with `400 QUERY_KEY_UNKNOWN` (Routes, below).
@@ -3415,13 +3416,13 @@ A process that finds it held tries again
   Sampled usage and limits are never caller charges or caller budgets, and old reading-only inputs remain UNKNOWN.
   `packages/envoy/githubrate/native-cost.md` and its adjacent JSON schemas publish the full contract, result fields and shared behavioral fixtures.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, deletes the oldest issue continuations past their 15-minute expiry with their key rows, at most 1,000 a pass (`sweepIssueContinuations`, Database migrations, below), ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
   Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
   It logs `dispatch: the going sweep stated the runs past the hour gone` where it did anything, with how many runs of the first read it stated gone (`runs_stated_gone`), how many runs' rows it removed (`rows_removed`) and how many nodes of the second read it stated gone (`rowless_nodes_stated_gone`).
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
   No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
-  a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
+  a key passes its window by the clock alone, a continuation passes its expiry, an answer run its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
   It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
 
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
@@ -5159,6 +5160,10 @@ The table has no foreign key, default or backfill, so the migration reads and lo
 
 Migrations `20261217112820_issues_rank_order` and `20261217112821_issues_project_rank_order` build `issues_rank_order` on `issues (rank, created_at, key collate "C")` and `issues_project_rank_order` on `issues (project_key, rank, created_at, key collate "C")`, the one board order across every project and within one project, `concurrently` and recovered from a failed build as `20261117100010` is; each `.down.sql` drops its index `concurrently`.
 A page of `GET /api/v1/issues?order=rank` or `GET /api/v2/issues?sort=rank` reads one of them in order to the page's limit, where it sorted every issue before; `issues_project_rank` (`project_key, rank`) stays for the readers that use it.
+Migration `20261218234549_issues_rank_list_order` builds `issues_rank_list_order` on `issues (rank, created_at, key collate "C") include (project_key, status)`, and `20261218234550_drop_issues_rank_order` drops `issues_rank_order`, which it replaces, as `20261207080200` and `20261207080201` replace `issues_in_flight`: a non-transactional migration holds one statement and cannot rename an index (`internal/pgmigrate`).
+The first page of a continued list across every project in `sort=rank` or `sort=-rank` reads every key of the list through it by an index-only scan, forward or backward, since its generic plan tests the reader's access on `project_key` and the request's filters on `project_key` and `status`; with the key columns alone it read every issue's row (`TestTheContinuedIndexKeyStatementReadsThroughTheListOrderIndex`).
+An update that changes `rank` or `status` writes one entry here as it wrote one into `issues_rank_order`, and the event append's update of `issues` stays heap-only, since the index covers none of its columns.
+Both run `concurrently`, so neither holds off a read or a write of an issue.
 
 Migration `20261117100015_events_session_titles` creates `events_session_title`, the function and the constraint trigger `after insert on events`, `deferrable initially deferred`, that writes each titled event of a session actor into `20261117100008`'s table under `on conflict (session_id) do update … where excluded.titled_at > session_titles.titled_at`.
 So the newest titled event keeps the title, and an event that carries no title takes none away.
@@ -5528,6 +5533,12 @@ A new table: nothing existing is read or rewritten, and the previous release nei
 Rolling back past it is an image rollback alone: the table and its version row stay.
 By hand, `20261207134734_event_write_ids.down.sql` refuses while the table holds a row, saying why, and changes nothing: the events that carry those UUIDs stay in `events`, and an empty table would let a release that carries the migration take a write that copies one of them onto a second event.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again; the drop takes `ACCESS EXCLUSIVE` on `events` for the catalog write that removes the foreign key.
+
+Migration `20261204160000_issue_continuations` creates the two tables of continued `/api/v2` issue lists: `issue_continuations` (`id`, `owner`, `route`, `path`, `filters`, `projects`, `total`, `created_at` and `expires_at`, indexed by `issue_continuations_expires_at` on `expires_at`) and `issue_continuation_keys` (`continuation_id` referencing `issue_continuations` `on delete cascade`, `chunk` and `keys`, a `text[]` of 1 to 250 keys, keyed by `(continuation_id, chunk)`), with no foreign key to `issues`.
+A first page of `GET /api/v2/issues` or `GET /api/v2/projects/{key}/issues` sent with `continuation=true` where rows stay after the page writes both tables in one statement inside the page's repeatable-read transaction, keeping the list for 15 minutes on the database's clock; each later page reads at most two chunk rows by primary key, and the maintenance sweep (`sweepIssueContinuations`, Background loops, above) deletes up to 1,000 expired continuations a pass, oldest first, and their key rows by cascade.
+That transaction writes nothing but the two inserts and commits with `synchronous_commit` off for itself alone, so its answer does not wait for the flush of about 0.9 MB of key rows: a crash can lose a continuation committed within three times `wal_writer_delay` before it (PostgreSQL's manual, "Asynchronous Commit"), and that reader's next page is refused as for a token with no row (`400 PAGE_TOKEN_INVALID`, or `410 PAGE_TOKEN_EXPIRED` once its expiry has passed), so it starts again from a first page.
+Two new tables and their indexes: the migration locks only the relations it creates, reads and rewrites no existing table or row, and the previous release neither reads nor writes them.
+Rolling back past it is an image rollback alone: the tables and their version row stay.
 
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).
@@ -8132,6 +8143,11 @@ Each item below names a field of the line, then what it holds.
 
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
+
+- `continuation`
+
+  Only on the line of `GET /api/v2/issues` or `GET /api/v2/projects/{key}/issues` whose query asks for a continued list: `later` where the query holds `page_token` (whatever its value, and whether or not the decoder refused the request before the handler ran), and `first` where it holds no `page_token` and `continuation=true`.
+  A plain page or one with `continuation=false` carries no `continuation`, and the line never carries the value of `page_token`.
 
 The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them, and every field a line may leave out, `read_shape` first, comes after those five.
 The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a read in a form other than its plain one carries `read_shape`, the form its route parsed its query into, and a live socket's line carries `web_build` from the one query parameter that names it.

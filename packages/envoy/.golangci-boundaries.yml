@@ -189,6 +189,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/api/broadcasts.go'
             - '!**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '!**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '!**/packages/envoy/internal/dispatch/api/continuation/**.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
@@ -1324,6 +1325,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specreport$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apicode$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/continuation$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
@@ -1539,6 +1541,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - github.com/sjawhar/envoy/internal/dispatch/specreport$
             - github.com/sjawhar/envoy/internal/dispatch/api/apicode$
+            - github.com/sjawhar/envoy/internal/dispatch/api/continuation$
             - github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest$
             - github.com/sjawhar/envoy/internal/dispatch/routefile$
@@ -1717,6 +1720,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specreport$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apicode$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/continuation$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
@@ -1944,6 +1948,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specreport$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apicode$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/continuation$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture/notes/notestest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routefile$
@@ -2002,6 +2007,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
             - '**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '**/packages/envoy/internal/dispatch/api/continuation/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
@@ -2559,6 +2565,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
             - '**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '**/packages/envoy/internal/dispatch/api/continuation/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
@@ -2729,6 +2736,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/specgraph/**.go'
             - '**/packages/envoy/internal/dispatch/specreport/**.go'
             - '**/packages/envoy/internal/dispatch/api/apicode/**.go'
+            - '**/packages/envoy/internal/dispatch/api/continuation/**.go'
             - '**/packages/envoy/internal/dispatch/architecture/notes/**.go'
             - '**/packages/envoy/internal/dispatch/routefile/**.go'
             - '**/packages/envoy/internal/dispatch/tables/**.go'
@@ -2797,8 +2805,8 @@ linters:
             - '!**/packages/envoy/internal/dispatch/benchtime/**.go'
             - '!**/packages/envoy/internal/dispatch/specgraph/specgraphtest/**.go'
             - '!**/packages/envoy/internal/tests3/**.go'
-            - '!**/packages/envoy/internal/dispatch/store/commitfaulttest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/storetest/**.go'
+            - '!**/packages/envoy/internal/dispatch/store/commitfaulttest/**.go'
             - '!**/packages/envoy/internal/dispatch/store/searchtest/**.go'
             - '!**/packages/envoy/internal/dispatch/embed/embedtest/**.go'
             - '!**/packages/envoy/internal/dispatch/textversions/textversionstest/**.go'

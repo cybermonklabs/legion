@@ -18,6 +18,14 @@ go_library(
         "cgrouptables.go",
         "cloudsqlcpu.go",
         "codepaths.go",
+        "continuation.go",
+        "continuation_client.go",
+        "continuation_cost.go",
+        "continuation_counters.go",
+        "continuation_db.go",
+        "continuation_judge.go",
+        "continuation_quiet.go",
+        "continuation_summary.go",
         "copymeta.go",
         "curves.go",
         "curvetrend.go",
@@ -123,7 +131,9 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/asks",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
@@ -169,6 +179,7 @@ go_test(
         "cgrouptables_test.go",
         "cloudsqlcpu_test.go",
         "codepaths_test.go",
+        "continuation_test.go",
         "copymeta_test.go",
         "curves_test.go",
         "dashboard_test.go",
@@ -257,8 +268,9 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
-        # heaponly_test.go runs this script's heap-only-judge mode.
+        # heaponly_test.go runs this script's heap-only-judge mode, which sources run-common.sh.
         "job/issue-list-run.sh",  # keep
+        "job/run-common.sh",  # keep
         # fence_cases_test.go and key_cases_test.go read the shared fence and key cases.
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
@@ -285,6 +297,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",

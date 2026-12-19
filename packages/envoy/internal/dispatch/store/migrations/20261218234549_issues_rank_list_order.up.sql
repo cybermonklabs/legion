@@ -1,0 +1,34 @@
+-- pgmigrate:non-transactional
+-- 20261218234549_issues_rank_list_order.up.sql
+--
+-- The index of every issue in the one board order across every project, rank, then created_at,
+-- then key in the C collation, as issues_rank_order (20261217112820) is keyed, with project_key and
+-- status included in each entry. The next migration (20261218234550) drops issues_rank_order,
+-- which this index replaces.
+--
+-- Why project_key and status are included. A first page of GET /api/v2/issues with
+-- continuation=true and sort=rank or sort=-rank (dispatch://INFRA-7641) reads the keys of the whole
+-- list in that order through one key statement (issuePlainIndexContinuedV2Query), whose generic
+-- plan tests the reader's access clause on project_key and the request's project and status
+-- filters on each issue. With the key columns alone, that plan reads the heap row of every issue,
+-- and the statement takes about twice as long as in the status order, which issues_list_order
+-- serves by an index-only scan with the same two columns included. With them in the entry it reads
+-- the list by an index-only scan too, within the read limits at ten times production's issues. A
+-- page of the one board order (GET /api/v1/issues with order=rank, GET /api/v2/issues with
+-- sort=rank) reads this index as it read issues_rank_order.
+--
+-- It covers no column the event append writes. The append's update of issues
+-- (events.Broker.QueueAppendWithLogins) sets last_seq, last_event_at, last_event_at_seq and
+-- updated_at alone, so Postgres can still make that update heap-only. rank, project_key and status
+-- are already columns of other indexes of issues (issues_project_rank, issues_list_order), and
+-- created_at and key are never updated, so an update that changes any of them was never heap-only
+-- and writes one entry here, as it wrote one into issues_rank_order.
+--
+-- It is built `concurrently`, outside the runner's transaction, because issues is the table every
+-- issue write, claim, route and status change writes: a plain build holds SHARE on it for one read
+-- of the table, which blocks every one of those writes until it ends, where a concurrent build
+-- takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on (20261117100010 gives the
+-- same reason). A failed build leaves an INVALID index of this name on issues, which the runner
+-- drops with DROP INDEX CONCURRENTLY and builds again on its next attempt or boot.
+create index concurrently if not exists issues_rank_list_order
+    on issues (rank, created_at, key collate "C") include (project_key, status);
