@@ -23,10 +23,7 @@ import (
 // internal/daemon's TestReviewProcessesProtectTheSharedCheckout.
 func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	t.Parallel()
-	deployment := plan.Deployment{Roles: plan.BuiltinRoles()}
-	deployment.Roles["security-reviewer"] = plan.RoleDef{Name: "security-reviewer", Type: plan.TypeReview}
-	deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-	commits := deployment.CommitsOf(nil)
+	commits := planRolesCommits("LEGION-209", map[claim.Role]plan.Type{"security-reviewer": plan.TypeReview, "checker": plan.TypeTesting})
 
 	const (
 		issue          = "LEGION-209"
@@ -89,7 +86,7 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	tester.wantState(StateWorking)
 
 	// 2. While the tester is in its turn, the joined reviewer takes its phase task at once with no
-	// adoption, and so does a deployment review role.
+	// adoption, and so does a review role of the issue's plan.
 	reviewer.must(RequestDeliver{Claim: reviewerToken, Task: "review the head", Phase: phase.Testing, Generation: 5})
 	if prompts := reviewer.wantPrompts(1); !strings.Contains(prompts[0].Message, "review the head") {
 		t.Fatalf("the reviewer was prompted %+v while the tester was in a turn, want its phase task", prompts)
@@ -100,13 +97,13 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 
 	deployRev.must(RequestDeliver{Claim: deployRevToken, Task: "security review", Phase: phase.Step, Generation: 5})
 	if prompts := deployRev.wantPrompts(1); prompts[0].Message != "security review" {
-		t.Fatalf("the deployment review role was prompted %+v while the tester was in a turn, want its phase task", prompts)
+		t.Fatalf("the plan's review role was prompted %+v while the tester was in a turn, want its phase task", prompts)
 	}
 	deployRev.wantCalls("AdoptWorkingCopy", 0)
 	deployRev.must(StreamTurnStart{Claim: deployRevToken})
 	deployRev.wantState(StateWorking)
 
-	// 3. The tester's turn ends while the reviewer and the deployment review role remain in their
+	// 3. The tester's turn ends while the reviewer and the plan's review role remain in their
 	// turns. Their turns hold the shared checkout: the tester's next phase task waits with no
 	// adoption until both turns end, and is then adopted and sent once. Once that turn ends, the
 	// implementer's next phase task is adopted and sent at once.
@@ -139,10 +136,10 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	implementer.must(StreamTurnStart{Claim: testToken})
 	implementer.wantState(StateWorking)
 
-	// End the implementer's turn so planner, merger and a non-review deployment role can be checked.
+	// End the implementer's turn so planner, merger and a non-review role of the plan can be checked.
 	implementer.must(StreamTurnEnd{Claim: testToken})
 
-	// 4. Planner, merger and a non-review deployment role still adopt and hold other adoptions.
+	// 4. Planner, merger and a non-review role of the plan still adopt and hold other adoptions.
 	testerPrompts, testerAdoptions := 2, 2
 	for _, tc := range []struct {
 		name   string
@@ -151,7 +148,7 @@ func TestAJoinedReviewerTakesItsTaskWhileTheTesterIsInATurn(t *testing.T) {
 	}{
 		{"planner", planner, phase.Planning},
 		{"merger", merger, phase.Merging},
-		{"deployment testing role", checker, phase.Step},
+		{"plan testing role", checker, phase.Step},
 	} {
 		tc.holder.must(RequestDeliver{Claim: tc.holder.token, Task: tc.name + " work", Phase: tc.phase, Generation: 5})
 		tc.holder.wantPrompts(1)

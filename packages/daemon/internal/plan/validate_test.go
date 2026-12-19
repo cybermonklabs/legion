@@ -972,8 +972,11 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 	// coders are roles the issues' plans define of the type implementation: each step of one after
 	// the implementer is a cause of its own.
 	coders := numbered("coder", past)
-	for _, coder := range coders {
-		d.Roles[coder] = RoleDef{Name: coder, Type: TypeImplementation}
+	withCoders := func(p Plan, names []string) Plan {
+		for _, coder := range names {
+			p = definingRole(p, coder, TypeImplementation)
+		}
+		return p
 	}
 	for _, tc := range []struct {
 		name string
@@ -999,9 +1002,9 @@ func TestARefusalNamesTheFirstReasonsOfEachKindAndCountsTheRest(t *testing.T) {
 			want: slices.Concat(naming("a", "tester at steps 1 and 2"), naming("a", stepAt(MostReasons)...), counting(7))},
 		{name: "steps with no implementer before them, at the bound", plan: steps(testers(MostReasons), implementer),
 			want: slices.Concat(naming("a", "tester at steps 1 and 2"), naming("a", stepAt(MostReasons)...))},
-		{name: "steps of the type implementation after the implementer, past the bound", plan: steps(implementer, coders),
+		{name: "steps of the type implementation after the implementer, past the bound", plan: withCoders(steps(implementer, coders), coders),
 			want: slices.Concat(naming("a", coders[:MostReasons]...), counting(7))},
-		{name: "steps of the type implementation after the implementer, at the bound", plan: steps(implementer, coders[:MostReasons]),
+		{name: "steps of the type implementation after the implementer, at the bound", plan: withCoders(steps(implementer, coders[:MostReasons]), coders[:MostReasons]),
 			want: naming("a", coders[:MostReasons]...)},
 		{name: "Supported's kinds and Validate's each have their own bound", plan: steps(implementer, keyed("acceptance", numbered("k", 25)), numbered("r", 25)),
 			want: slices.Concat(naming("a", numbered("k", MostReasons)...), counting(5), naming("a", "acceptance at steps 2 and 3"),

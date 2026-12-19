@@ -186,15 +186,9 @@ func TestHowAStepRunsIsItsRolesAndNeverItsType(t *testing.T) {
 	}
 }
 
-// CommitsInPhase is false for the reviewer, for any review role beside Legion's that a reader
-// merged into the deployment (RolesOf), and for the project controller; it is true for every role
-// that commits to the issue's shared working copy in its phase: planner, implementer, tester,
-// merger, architect, and any other role of another type.
-func TestCommitsInPhaseForBuiltinAndDeploymentRoles(t *testing.T) {
-	custom := Deployment{Roles: BuiltinRoles()}
-	custom.Roles["security-reviewer"] = RoleDef{Name: "security-reviewer", Type: TypeReview}
-	custom.Roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting}
-	custom.Roles["coder"] = RoleDef{Name: "coder", Type: TypeImplementation}
+// CommitsInPhase is false for the reviewer and the project controller; it is true for every
+// built-in role that commits to the issue's shared working copy in its phase.
+func TestCommitsInPhaseForBuiltinRoles(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		d    Deployment
@@ -208,9 +202,7 @@ func TestCommitsInPhaseForBuiltinAndDeploymentRoles(t *testing.T) {
 		{"merger", Deployment{Roles: BuiltinRoles()}, claim.RoleMerger, true},
 		{"architect", Deployment{Roles: BuiltinRoles()}, claim.RoleArchitect, true},
 		{"controller", Deployment{Roles: BuiltinRoles()}, claim.RoleController, false},
-		{"a review role beside Legion's", custom, "security-reviewer", false},
-		{"a testing role beside Legion's", custom, "checker", true},
-		{"an implementation role beside Legion's", custom, "coder", true},
+		{"an undefined role", Deployment{Roles: BuiltinRoles()}, "checker", true},
 		{"reviewer on zero Deployment", Deployment{}, claim.RoleReviewer, false},
 		{"tester on zero Deployment", Deployment{}, claim.RoleTester, true},
 	} {
@@ -236,6 +228,7 @@ func TestAPlanRoleCommitsInItsPhaseByThePlansType(t *testing.T) {
 	}{
 		{"a plan-only review role", Deployment{Roles: BuiltinRoles()}, "critic", review, false},
 		{"a plan-only testing role", Deployment{Roles: BuiltinRoles()}, "critic", testing, true},
+		{"a plan-only implementation role", Deployment{Roles: BuiltinRoles()}, "coder", &PlanRole{Name: "coder", Type: TypeImplementation}, true},
 		{"a plan role named reviewer", Deployment{Roles: BuiltinRoles()}, claim.RoleReviewer, &PlanRole{Name: "reviewer", Type: TypeTesting}, false},
 		{"a plan role named tester", Deployment{Roles: BuiltinRoles()}, claim.RoleTester, &PlanRole{Name: "tester", Type: TypeReview}, true},
 	} {
