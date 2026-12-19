@@ -65,6 +65,22 @@ func WatchCallerBudget(ctx context.Context) (context.Context, func() bool) {
 // that holds the call when there is none to take. A call of a caller with no budget, and a call
 // under a scope that names no installation, take nothing.
 func (c *Client) spendCallerBudget(ctx context.Context, scope string) error {
-	_, _, _, _ = strings.HasPrefix, githubrate.CallerOf, clock.Real, (*atomic.Bool)(nil)
-	return nil
+	if len(c.budgets) == 0 || !strings.HasPrefix(scope, installationScopePrefix) {
+		return nil
+	}
+	caller := githubrate.CallerOf(ctx)
+	budget, ok := c.budgets[caller]
+	if !ok {
+		return nil
+	}
+	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
+	defer cancel()
+	took, err := budget.Take(read, scope)
+	if err == nil && took {
+		return nil
+	}
+	if held, _ := ctx.Value(budgetWatchKey{}).(*atomic.Bool); held != nil {
+		held.Store(true)
+	}
+	return &CallerBudgetError{Caller: caller, Scope: scope, Err: err}
 }

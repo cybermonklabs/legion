@@ -45,6 +45,10 @@ const takeCall = `
 
 // Take spends one call of the budget on scope, and answers false when the budget holds none.
 func (b *CallerBudget) Take(ctx context.Context, scope string) (bool, error) {
-	_, _, _ = errors.Is, pgx.ErrNoRows, takeCall
-	return true, nil
+	var left float64
+	err := b.pool.QueryRow(ctx, takeCall, b.caller, scope, b.burst, b.refill).Scan(&left)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
