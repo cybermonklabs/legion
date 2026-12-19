@@ -146,20 +146,30 @@ function file(name: string, content: string | Uint8Array): string {
   return path;
 }
 
-/** `entries` as a zip archive whose entries are each deflated, as Playwright writes a trace. */
-function zipOf(entries: Readonly<Record<string, string>>): Buffer {
+/** `entries` as a zip archive whose entries are each deflated, as Playwright writes a trace, or
+ *  compressed by `method` (0 stores them), with general-purpose `flags`, or with the zip64 marker
+ *  in place of each entry's size. */
+function zipOf(
+  entries: Readonly<Record<string, string | Uint8Array>>,
+  {
+    method = 8,
+    flags = 0,
+    zip64 = false,
+  }: { method?: number; flags?: number; zip64?: boolean } = {}
+): Buffer {
   const parts: Buffer[] = [];
   const directory: Buffer[] = [];
   let offset = 0;
   for (const [name, text] of Object.entries(entries)) {
     const data = Buffer.from(text);
-    const deflated = deflateRawSync(data);
+    const deflated = method === 8 ? deflateRawSync(data) : data;
     const path = Buffer.from(name);
     const crc = Bun.hash.crc32(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(method, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(deflated.length, 18);
     local.writeUInt32LE(data.length, 22);
@@ -168,9 +178,10 @@ function zipOf(entries: Readonly<Record<string, string>>): Buffer {
     central.writeUInt32LE(0x02014b50, 0);
     central.writeUInt16LE(20, 4);
     central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(flags, 8);
+    central.writeUInt16LE(method, 10);
     central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(deflated.length, 20);
+    central.writeUInt32LE(zip64 ? 0xffffffff : deflated.length, 20);
     central.writeUInt32LE(data.length, 24);
     central.writeUInt16LE(path.length, 28);
     central.writeUInt32LE(offset, 42);
@@ -474,6 +485,62 @@ test(
       unread: true,
       printed: [],
     });
+  },
+  rowLimit("short")
+);
+
+test(
+  "the deployment origin counts under forbidden in a stored trace.zip entry, in a zip inside a trace.zip and in a gzip stream inside one",
+  async () => {
+    const network = `${JSON.stringify({ type: "resource-snapshot", snapshot: { request: { url: `${origin}/api/v1/inbox` } } })}\n`;
+    const inTrace = (name: string, content: Uint8Array) =>
+      pack(name, { ...oldClient, [`${attachmentDirectory}/trace.zip`]: content });
+    const stored = inTrace("zip-stored", zipOf({ "trace.network": network }, { method: 0 }));
+    const nestedZip = inTrace(
+      "zip-nested",
+      zipOf({ "resources/inner.zip": zipOf({ "trace.network": network }) })
+    );
+    const nestedGzip = inTrace(
+      "zip-gzip",
+      zipOf({ "resources/network.json.gz": gzipSync(network) })
+    );
+    const run = await check("--forbidden", forbidden, stored, nestedZip, nestedGzip);
+    expect({ ...verdict(run), printed: printedAny(run, [origin]) }, said(run)).toEqual({
+      code: 1,
+      lines: [
+        `${stored}: 3 files, forbidden 1`,
+        `${nestedZip}: 3 files, forbidden 1`,
+        `${nestedGzip}: 3 files, forbidden 1`,
+      ],
+      stderr: "",
+      printed: [],
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "a trace.zip it cannot read whole exits 2, named on stderr: an encrypted entry, a zip64 size or another compression method",
+  async () => {
+    const network = `${JSON.stringify({ type: "resource-snapshot" })}\n`;
+    const archives = [{ flags: 1 }, { zip64: true }, { method: 12 }].map((form, index) =>
+      pack(`zip-refused-${index}`, {
+        ...oldClient,
+        [`${attachmentDirectory}/trace.zip`]: zipOf({ "trace.network": network }, form),
+      })
+    );
+    const run = await check("--forbidden", forbidden, ...archives);
+    expect(
+      {
+        code: run.code,
+        lines: run.lines,
+        named: run.stderr
+          .split("\n")
+          .filter((line) => line !== "")
+          .map((line) => line.slice(0, line.indexOf(": cannot be read: "))),
+      },
+      said(run)
+    ).toEqual({ code: 2, lines: [], named: archives });
   },
   rowLimit("short")
 );

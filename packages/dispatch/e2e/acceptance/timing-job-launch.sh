@@ -5,10 +5,12 @@
 # dev box or an issue pod, in a checkout that holds --ref:
 #
 #   TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
-#     TIMING_CLUSTER=<cluster> packages/dispatch/e2e/acceptance/timing-job-launch.sh launch \
-#     --ref <40-hex commit> --side candidate|base (--held <reason> | --untimed) --record <path> \
-#     --out <new dir> -- <legion-remote-test.sh arguments> --sh <command>
-#   LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_CLUSTER=<cluster> \
+#     TIMING_NAMESPACE=<namespace> TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
+#     packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <40-hex commit> \
+#     --side candidate|base (--held <reason> | --untimed) --record <path> --out <new dir> -- \
+#     <legion-remote-test.sh arguments> --sh <command>
+#   LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_NAMESPACE=<namespace> \
+#     TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
 #     packages/dispatch/e2e/acceptance/timing-job-launch.sh render <the arguments of launch>
 #   TIMING_KUBECONFIG=<manager kubeconfig> \
 #     packages/dispatch/e2e/acceptance/timing-job-launch.sh status <dir>
@@ -16,10 +18,11 @@
 #     packages/dispatch/e2e/acceptance/timing-job-launch.sh wait <dir>...
 #
 # render writes to <dir>/runner.job.json the Job that legion-remote-test.sh --dry-run writes for
-# --ref and the runner's arguments, which end with --sh <command>, name an --artifacts directory and
-# name none of --ref, --out, --dry-run and --pr-base: the Job builds --ref as it is. The command
-# runs through timing-placement.sh, which writes the Job's placement. --record names the Job's
-# record by its path inside the --artifacts directory: press/run.json for a c-open Job,
+# --ref, the namespace TIMING_NAMESPACE names, the compute class TIMING_CLASS names and the
+# runner's arguments, which end with --sh <command>, name an --artifacts directory and name none of
+# --ref, --namespace, --class, --out, --dry-run and --pr-base: the Job builds --ref as it is. The
+# command runs through timing-placement.sh, which writes the Job's placement. --record names the
+# Job's record by its path inside the --artifacts directory: press/run.json for a c-open Job,
 # builds.json for a two-build Job, placement.json for a Job with no record of its own; the runner
 # packs that directory by its own name, so the archive holds the record under <its name>/<path>.
 # legion-remote-test.sh has no option for where a pod may run, so render then writes
@@ -93,7 +96,7 @@ wrapper=packages/dispatch/e2e/acceptance/timing-placement.sh
 poll=${TIMING_POLL_SECONDS:-60}
 
 usage() {
-  sed -n '7,16p' "$self" >&2
+  sed -n '7,18p' "$self" >&2
   exit 64
 }
 refuse() {
@@ -154,16 +157,20 @@ render() {
   local runner=("${args[@]:0:n-2}")
   for arg in "${runner[@]}"; do
     case $arg in
-      --ref | --out | --dry-run | --pr-base) refuse "the runner's arguments name $arg, which the launch path sets or refuses" ;;
+      --ref | --out | --dry-run | --pr-base | --namespace | --namespace=* | --class | --class=*)
+        refuse "the runner's arguments name ${arg%%=*}, which the launch path sets or refuses" ;;
     esac
   done
+  [[ -n ${TIMING_NAMESPACE:-} ]] || refuse "TIMING_NAMESPACE names the namespace every Job runs in"
+  [[ -n ${TIMING_CLASS:-} ]] || refuse "TIMING_CLASS names the compute class every Job runs on"
   [[ -n ${LEGION_REMOTE_TEST:-} ]] || refuse "LEGION_REMOTE_TEST names legion-remote-test.sh"
   git -C "$repo" cat-file -e "$ref:$wrapper" 2>/dev/null ||
     refuse "$ref holds no $wrapper, which every timing Job runs its command through"
 
   mkdir -p "$out" || exit 2
   out=$(cd "$out" && pwd)
-  "$LEGION_REMOTE_TEST" --ref "$ref" "${runner[@]}" --dry-run --out "$out/runner.log" \
+  "$LEGION_REMOTE_TEST" --ref "$ref" --namespace "$TIMING_NAMESPACE" --class "$TIMING_CLASS" \
+    "${runner[@]}" --dry-run --out "$out/runner.log" \
     --sh "bash \"\$RT_ROOT/$wrapper\" run $(printf '%q' "$command")" >"$out/dry-run.log" 2>&1 || {
     echo "timing-job-launch: the dry run failed; $out/dry-run.log says why" >&2
     exit 70

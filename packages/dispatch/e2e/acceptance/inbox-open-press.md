@@ -564,7 +564,7 @@ bun run build:contracts && NODE_OPTIONS=--max-old-space-size=6144 bun run build:
 
 For the narrow capture check, add `--grep '(decision|document-comment|unanchored-document-comment):'`.
 Use the same filter in both builds, replacing `candidate` with `base` for the frozen base.
-The comparison of a narrow run names each kind the filter left out as one neither recording holds, so a narrow run never passes.
+Compare a narrow run with `--kinds=decision,document-comment,unanchored-document-comment`, the kinds its filter recorded: the comparison then needs those kinds alone, and still fails one of them that neither recording holds.
 The `R4:` row's base run also writes `r4-base-reopen.json`: the base checkout's commit (`git rev-parse HEAD`), the spec file's sha256, the Chromium version and the viewport at the sampled reopen, the turn at the column's top in the reopened thread's first placed frame, its distance below the column's top, the read marks after the thread's first open, and each of the thread's tables by its sideways offset once the reopen settled, which the candidate's must equal.
 The candidate's `R4:` row reads it from the directory that `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names, which must hold exactly one such file, and holds the record's commit to `DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE`, which names the commit the base run's checkout stood at, and its spec file, Chromium and viewport to the candidate run's own; without either variable, or against a record that differs, the row cannot decide.
 
@@ -581,7 +581,7 @@ bun test e2e/__tests__/inbox-thread-parity.test.ts
 bun run test:harness e2e/__tests__/inbox-thread-parity-stages.test.ts
 ```
 
-The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, a pair whose delivery or native paint evidence fails its checks, or a kind whose base completes an open that neither recording holds.
+The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, a pair whose delivery or native paint evidence fails its checks, or a kind it needs that neither recording holds: each kind whose base completes an open, or each kind `--kinds=<kind>,...` names.
 Whether an update paints later is the two-build judge's question, below.
 It exits 2 on missing or malformed input.
 A base recording holding an intermediate mark-stage surface is rejected.
@@ -739,7 +739,7 @@ TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh
 ```
 
 Both refuse a fixed file at `<commit>` whose sha256 is not the expected one.
-Every form, `--gather` included, refuses a checkout whose judge, comparator, seeded-delay rule, fixed file or timing launch path is not the launch's commit's, since each decides the verdict.
+Every form, `--gather` included, refuses a checkout whose judge, comparator, modules of this package they import, seeded-delay rule, fixed file or timing launch path is not the launch's commit's, since each decides the verdict.
 The launch also writes the chosen pairs to `<dir>/chosen.json` and prints them before the Jobs start.
 Each pairing's pair count is the fixed file's, and half of each count must split into the Jobs times the rounds.
 The fixed plan runs as `--jobs 45 --rounds 1` where the class places 45 anti-affine pods without long waits, and as `--jobs 15 --rounds 3` otherwise.
@@ -762,6 +762,7 @@ It exits 0 on pass, 1 on fail, 3 on no pass and 2 on missing or malformed input.
 Every Job of the Inbox open's issue is launched by `e2e/acceptance/timing-job-launch.sh` at a full 40-hex commit: timed, the `c-open` gates, profiles and controls, the `c-thread` single builds, the two-build Jobs and the app run; `--untimed`, the functional, Go-test, smoke and packing Jobs.
 It renders the Job with `legion-remote-test.sh --dry-run` and adds what the runner has no option for:
 the pod label `theorem.dev/timing-set`, whose one value for every Job of the issue is the one committed in `e2e/acceptance/timing-label`, which the launch script and the record check read and no launch can change; for a timed Job, a required pod anti-affinity on `kubernetes.io/hostname` against that label, so the scheduler places it on no node where another Job of the issue runs and no Job of the issue on its node, and a wait for a node is a wait, and `size.theorem.dev/held` with the reason the launch gives; and, from the downward API, the pod's node (`NODE_NAME`, `spec.nodeName`) and its CPU request after the admission policy (`TIMING_CPU_REQUEST_MILLIS`, `requests.cpu` with divisor `1m`).
+Every Job runs in the namespace `TIMING_NAMESPACE` names, on the compute class `TIMING_CLASS` names: the launch passes both to the runner, refuses a runner argument that names either, and refuses a launch with either unset.
 A timed Job, base and candidate, also runs on one machine type, the one committed in `e2e/acceptance/timing-instance-type`, since the build class alone lets the scheduler choose among several types.
 The launch pins it with a node selector on `node.kubernetes.io/instance-type` and gives the Job to the cluster `TIMING_CLUSTER` names alone with the annotation `theorem.dev/cluster`: one whose build class takes that selector, which GKE Warden refuses on an Autopilot cluster, and holds that type; a Job with no free node of that type waits for one, and the launch refuses a timed Job with no `TIMING_CLUSTER`.
 The Job's command runs through `e2e/acceptance/timing-placement.sh`, which writes the Job's placement, one object of the names the record checker reads (`job`, `runId`, `label`, `node`, `cpuRequestMillis`, `instanceType`, `cpuModel`, `builtCommit`, `side`, `timed`, `calibration`, `startedAt`, `endedAt`, `pressure`), to `placement.json` in the Job's `--artifacts` directory and prints it on a `placement-start:` line before the command, with no end, and on a `placement:` line after it; `inbox-open-press.sh` puts the ended object in `run.json` and on the first line of `report.md`, and `inbox-thread-parity-job.sh` in `builds.json`, which it copies into its artifacts.
@@ -776,10 +777,11 @@ A record whose calibration falls outside the bound is never judged, and its Job 
 From the repository root, a `c-open` gate at a head, then its record check:
 
 ```bash
-TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_CLUSTER=<cluster> \
+TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+  TIMING_NAMESPACE=<namespace> TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
   packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <head> --side candidate \
     --held "<reason>" --record press/run.json --out <new dir> -- \
-    --browser --namespace builds-linux --class build-nosandbox-spot --cpus 6 --cpu-request 6 \
+    --browser --cpus 6 --cpu-request 6 \
     --mem 12Gi --deadline 5400 --artifacts /work/out --sh "bun install --frozen-lockfile && \
     cd packages/dispatch && OUT=/work/out/press MODE=gate SEED=small bash e2e/acceptance/inbox-open-press.sh"
 TIMING_KUBECONFIG=<manager kubeconfig> \

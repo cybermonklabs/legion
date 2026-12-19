@@ -222,6 +222,54 @@ describe("the Inbox parity comparison", () => {
     }
   );
 
+  test("a narrow run passes against the kinds it recorded, and fails a kind it names that neither recording holds", async () => {
+    const scratch = process.env.TMPDIR;
+    if (scratch === undefined) throw new Error("the CLI fixture requires TMPDIR");
+    const directory = await mkdtemp(join(scratch, "narrow-kinds-cli-"));
+    try {
+      const recorded = ["issue-comment", "issue-message"];
+      const narrow = (snapshot: ParitySnapshot): ParitySnapshot => ({
+        ...snapshot,
+        records: snapshot.records.filter(
+          (record) =>
+            record.key.startsWith("reader/") ||
+            recorded.some((kind) => record.key.startsWith(`${kind}/`))
+        ),
+      });
+      expect(compareParity(narrow(base), narrow(candidate()), "candidate", recorded)).toEqual([]);
+      const basePath = join(directory, "base.json");
+      const candidatePath = join(directory, "candidate.json");
+      await writeFile(basePath, JSON.stringify(narrow(base)));
+      await writeFile(candidatePath, JSON.stringify(narrow(candidate())));
+      const run = async (kinds: string) => {
+        const child = Bun.spawn(
+          [
+            process.execPath,
+            fileURLToPath(new URL("../acceptance/inbox-thread-parity-compare.ts", import.meta.url)),
+            basePath,
+            candidatePath,
+            kinds,
+          ],
+          { stderr: "pipe", stdout: "pipe" }
+        );
+        const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+        return { code, stderr };
+      };
+      expect((await run("--kinds=issue-comment,issue-message")).code).toBe(0);
+      const missing = await run("--kinds=issue-comment,agent");
+      expect({
+        code: missing.code,
+        failures: missing.stderr.split("\n").filter((line) => line.startsWith("FAIL: ")),
+      }).toEqual({
+        code: 1,
+        failures: ["FAIL: agent: neither recording holds a record of this kind"],
+      });
+      expect((await run("--kinds=issue-comment,retired-decision")).code).toBe(2);
+    } finally {
+      await rm(directory, { force: true, recursive: true });
+    }
+  });
+
   test("rejects a legacy reference that would change an already drawn New mark", () => {
     const incoherent = structuredClone(base);
     const selected = incoherent.records[1]?.surface?.turns[0];

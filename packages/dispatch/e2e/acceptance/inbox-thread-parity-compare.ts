@@ -2114,10 +2114,13 @@ function selectedCorrectionDifferences(
     out.push("selected-agent-current:withdrawn: the recording deleted no message");
 }
 
+/** The differences of `candidate` from `base`; `kinds`, the kinds whose base completes an open,
+ *  or those a narrow run recorded, are each held by one of the two recordings. */
 export function compareParity(
   base: ParitySnapshot,
   candidate: ParitySnapshot,
-  mode: "base" | "candidate" | "selected-agent-current" = "candidate"
+  mode: "base" | "candidate" | "selected-agent-current" = "candidate",
+  kinds: readonly string[] = PARITY_KINDS
 ): string[] {
   validate(base);
   validate(candidate);
@@ -2148,8 +2151,8 @@ export function compareParity(
     if (!updates.has(update.key)) result.push(`missing update ${update.key}`);
   for (const key of updates.keys())
     if (!base.updates.some((update) => update.key === key)) result.push(`unexpected update ${key}`);
-  // A kind whose base completes an open and that neither recording holds compared nothing of it.
-  for (const kind of PARITY_KINDS)
+  // A kind the comparison needs that neither recording holds compared nothing of it.
+  for (const kind of kinds)
     if (
       ![...base.records, ...candidate.records].some((record) => record.key.startsWith(`${kind}/`))
     )
@@ -2195,7 +2198,11 @@ function replyPairCoverageDifferences(records: readonly ParityRecord[]): string[
   return out;
 }
 
-export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnapshot): string[] {
+export function compareFrozenParity(
+  base: ParitySnapshot,
+  candidate: ParitySnapshot,
+  kinds: readonly string[] = PARITY_KINDS
+): string[] {
   // Selected conversations and reply updates need the independent paired proof, not ordinary
   // snapshot parity.
   const ordinary = (snapshot: ParitySnapshot): ParitySnapshot => ({
@@ -2208,7 +2215,7 @@ export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnaps
     ),
   });
   return [
-    ...compareParity(ordinary(base), ordinary(candidate)),
+    ...compareParity(ordinary(base), ordinary(candidate), "candidate", kinds),
     ...selectedProofDifferences(
       candidate.records.flatMap((record) =>
         record.selectedProof === undefined ? [] : [record.selectedProof]
@@ -2494,12 +2501,25 @@ if (import.meta.main) {
     const proofPaths = args.filter((arg) => arg.startsWith("--selected-proof="));
     if (proofPaths.length > 1 || (proofPaths.length > 0 && corrections.length === 0))
       throw new Error("--selected-proof requires the named selected-agent-current correction");
+    const kindArguments = args.filter((arg) => arg.startsWith("--kinds="));
+    const kinds =
+      kindArguments.length === 0
+        ? PARITY_KINDS
+        : (kindArguments.at(-1)?.slice("--kinds=".length).split(",") ?? []);
+    const unknown = kinds.filter((kind) => !(PARITY_KINDS as readonly string[]).includes(kind));
+    if (kindArguments.length > 1 || kinds.length === 0 || unknown.length > 0)
+      throw new Error(
+        `--kinds takes one comma-separated list of kinds whose base completes an open (${PARITY_KINDS.join(", ")}), not ${kindArguments.join(" ")}`
+      );
     const [basePath, candidatePath, option, output] = args.filter(
-      (arg) => !arg.startsWith("--correction=") && !arg.startsWith("--selected-proof=")
+      (arg) =>
+        !arg.startsWith("--correction=") &&
+        !arg.startsWith("--selected-proof=") &&
+        !arg.startsWith("--kinds=")
     );
     if (basePath === undefined || candidatePath === undefined)
       throw new Error(
-        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--correction=selected-agent-current --selected-proof=<two-build-results>] [--base|--expected-candidate <output.json>|--control=<name>[:<kind>] <output.json>]"
+        "usage: bun e2e/acceptance/inbox-thread-parity-compare.ts <base.json|directory> <candidate.json|directory> [--kinds=<kind>,...] [--correction=selected-agent-current --selected-proof=<two-build-results>] [--base|--expected-candidate <output.json>|--control=<name>[:<kind>] <output.json>]"
       );
     const base = await snapshots(basePath);
     let candidate = await snapshots(candidatePath);
@@ -2536,8 +2556,8 @@ if (import.meta.main) {
           : "candidate";
     const failures =
       mode === "selected-agent-current"
-        ? compareFrozenParity(base, candidate)
-        : compareParity(base, candidate, mode);
+        ? compareFrozenParity(base, candidate, kinds)
+        : compareParity(base, candidate, mode, kinds);
     for (const line of liveUpdateDiagnostics(base, candidate)) console.log(`DIAGNOSTIC: ${line}`);
     for (const failure of failures) console.error(`FAIL: ${failure}`);
     console.log(
