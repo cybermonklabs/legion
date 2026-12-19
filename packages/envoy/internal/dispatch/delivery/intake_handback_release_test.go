@@ -396,12 +396,11 @@ func passStopOn(t *testing.T, stopClock, holdClock, callClock *clocktest.Fake, s
 // The row has moved the hold clock no further than a flush's bound before (passStop), so no renewal
 // has run. A hold whose renewals stopped arms none, and the wait for it gives up naming it.
 //
-// duty's renewal reads no expiry: `update duty_holds set expires_at = now() + make_interval(secs =>
-// $3) where name = $1 and holder = $2` (duty's renewHold) lands on a row of this holder's that has
-// lapsed as well as on a live one, and makes it live again. So a renewal that landed is a renewal
-// before the row's expiry only when its now() came before the expiry the row had as the move began,
-// read with the database's clock before the move: the row fails when it came at or after it, a
-// lapsed row revived, which a standby could have taken in between. It then keeps the row live again
+// duty's renewal renews only a live row of this holder's (duty's renewHold: `... where name = $1 and
+// holder = $2 and expires_at > now()`), so a renewal that landed came before the row's expiry. The
+// row checks that too, against the expiry the row had as the move began, read with the database's
+// clock before the move: it fails when the renewal's now() came at or after it, a lapsed row
+// renewed, which a standby could have taken in between. It then keeps the row live again
 // (keepHoldRowLive), as the renewals after it would, since nothing moves the clock to them.
 func (r heldHandBack) renewHoldOnItsClock(t *testing.T) {
 	t.Helper()

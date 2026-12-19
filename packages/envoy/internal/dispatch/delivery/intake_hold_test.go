@@ -92,6 +92,32 @@ func (l *cuttableLeases) afterNextRenewal(then func()) { l.afterRenewal.Store(&t
 // hold sets its expiry inside a with clause.
 const holdRenewal = "update duty_holds set expires_at = now() + "
 
+// holdRowDay is how long dayLongHoldRows keeps a hold's row live on the database's clock.
+const holdRowDay = 24 * time.Hour
+
+// dayLongHoldRows is one process's lease pool whose takes and renewals of a hold give its row
+// holdRowDay on the database's clock in place of the hold's TTL (intakeHoldTTL). A hold on a fake
+// clock the row moves through its renewals then keeps a live row through any span of the wall clock
+// a loaded machine puts between its statements, and each renewal finds the row live, which duty's
+// renewal requires, while the hold's own loss deadline stays on intakeHoldTTL and its fake clock.
+// Every other statement reaches the pool as sent.
+type dayLongHoldRows struct{ DurableLeases }
+
+func (l dayLongHoldRows) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	ttl := -1 // the position of the statement's TTL argument, if it is a take or a renewal
+	switch {
+	case strings.HasPrefix(sql, holdTake):
+		ttl = 3
+	case strings.HasPrefix(sql, holdRenewal):
+		ttl = 2
+	}
+	if ttl >= 0 {
+		arguments = append([]any(nil), arguments...)
+		arguments[ttl] = holdRowDay.Seconds()
+	}
+	return l.DurableLeases.Exec(ctx, sql, arguments...)
+}
+
 // cutOffRow is the row a cut-off process reads.
 type cutOffRow struct{}
 
