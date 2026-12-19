@@ -280,7 +280,7 @@ func searchAsOfWindowLowSQL(versions store.TextVersions, kind string, oneProject
 // reader's projects or none, comes before the test of the whole vector.
 func searchAsOfWindowMatchSQL(versions store.TextVersions, kind string, oneProject bool) string {
 	cut, depth := searchAsOfLiteral(versions), strconv.Itoa(searchAsOfCappedDepth)
-	q := `(select websearch_to_tsquery('english', ` + searchWebsearchText + `) as tsq) q`
+	q := `(select websearch_to_tsquery('english', $1) as tsq) q`
 	if kind == searchIndexedKinds[searchDocumentKind] {
 		project := ""
 		if oneProject {
