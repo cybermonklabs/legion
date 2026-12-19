@@ -93,7 +93,9 @@ func TestPresentHybridKeepsCommentAndDocumentKeywordHits(t *testing.T) {
 // back the same way. So no test here depends on which statement the bound ends, except the two
 // rows that read in the trace that the bound ended the meaning statement
 // (TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinItsBound and
-// TestASearchWithNoHedgeFallsBackAfterTheBound): they set the bound to 2 s, which the read fits in.
+// TestASearchWithNoHedgeFallsBackAfterTheBound): they set the bound to an hour and bound the
+// meaning statement alone, from that statement's own start (statementTrace.boundStart), so the
+// read takes none of the bound that ends that statement.
 func endSearchStatementsAt(t *testing.T, served *server, at time.Duration) {
 	t.Helper()
 	bound := served.searchBound
@@ -1839,11 +1841,13 @@ func (h *statementTraceHold) release() { h.open.Do(func() { close(h.gate) }) }
 // rolled that transaction back and before its caller hears so (holdRollbackAfter): the caller
 // then waits for its statement's answer as it would for a slow statement, while Postgres holds no
 // lock or backend of it. A held start is recorded once it goes on, so the starts are recorded in
-// the order Postgres received them.
+// the order Postgres received them. It can also bound each statement of a named text from that
+// statement's own start rather than from its transaction's (boundStart).
 type statementTrace struct {
 	mu         sync.Mutex
 	events     []statementTraceEvent
 	starts     map[string]*statementTraceHold
+	bounds     map[string]time.Duration
 	rollbacks  map[string]*statementTraceHold
 	rollbackOf map[uint32]*statementTraceHold
 }
@@ -1852,12 +1856,18 @@ func (s *statementTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, da
 	started := statementTraceEvent{pid: conn.PgConn().PID(), sql: data.SQL}
 	s.mu.Lock()
 	hold := s.starts[data.SQL]
+	bound, bounded := s.bounds[data.SQL]
 	if rollback := s.rollbacks[data.SQL]; rollback != nil {
 		s.rollbackOf[started.pid] = rollback
 	}
 	s.mu.Unlock()
 	if hold != nil {
 		hold.wait()
+	}
+	if bounded {
+		// A setting that fails is traced with its error, as every statement is, and the statement
+		// then runs under the bound its transaction set.
+		_, _ = conn.Exec(ctx, store.StatementTimeoutSetting(bound))
 	}
 	s.mu.Lock()
 	s.events = append(s.events, started)
@@ -1893,6 +1903,19 @@ func (s *statementTrace) holdStart(t *testing.T, sql string) *statementTraceHold
 	}
 	s.starts[sql] = hold
 	return hold
+}
+
+// boundStart bounds each statement of text sql by bound from its own start: once the statement
+// starts, after any hold of holdStart and before pgx sends it, the trace sets statement_timeout to
+// bound in the statement's transaction, on its connection, so none of the bound goes to what that
+// transaction ran before it.
+func (s *statementTrace) boundStart(sql string, bound time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bounds == nil {
+		s.bounds = map[string]time.Duration{}
+	}
+	s.bounds[sql] = bound
 }
 
 // holdRollbackAfter holds the rollback of each transaction that runs a statement of text sql, at
@@ -2062,7 +2085,14 @@ func TestAHedgedSearchWhoseMeaningStatementRunsOutAnswersItsKeywordHitsWithinIts
 	w := newHedgeWorld(t, hedge)
 	meaning, keyword := hedgeStatements()
 	logged := captureLog(t)
-	endSearchStatementsAt(t, w.served, bound)
+	// The meaning statement's bound starts with the statement (statementTrace.boundStart), and the
+	// rest of its transaction runs under an hour, so the bm25 read before it, however long it
+	// takes, leaves whole the bound that ends the held meaning statement. The hedge's keyword read
+	// takes its deadline, bound after the search began, from server.searchFallbackBudget and not
+	// from the server's hour, so its statement still runs under what bound leaves after the hedge.
+	endSearchStatementsAt(t, w.served, time.Hour)
+	w.served.searchFallbackBudget = bound
+	w.trace.boundStart(meaning, bound)
 	release := holdMeaningStatements(t, w.database)
 	mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
 	answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
@@ -2234,9 +2264,11 @@ func TestASearchWithNoHedgeFallsBackAfterTheBound(t *testing.T) {
 	t.Run("a meaning statement its bound ends", func(t *testing.T) {
 		w := newHedgeWorld(t, 0)
 		logged := captureLog(t)
-		// 2 s, so the bound ends the held meaning statement and not the bm25 read before it
-		// (endSearchStatementsAt says why).
-		endSearchStatementsAt(t, w.served, 2*time.Second)
+		// The meaning statement's bound starts with the statement (statementTrace.boundStart), and
+		// the rest of its transaction runs under an hour, so the bm25 read before it, however long
+		// it takes, leaves whole the 2 s that end the held meaning statement.
+		endSearchStatementsAt(t, w.served, time.Hour)
+		w.trace.boundStart(meaning, 2*time.Second)
 		release := holdMeaningStatements(t, w.database)
 		mark, before := len(w.trace.recorded()), len(accessLines(t, logged))
 		answer := searchBeforeTheBinaryDeadline(t, w.handler, aliceSearch(t.Context(), "/api/v1/search", "q="+hedgeQuery))
