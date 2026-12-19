@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -81,14 +82,20 @@ func TestEachKindsBudgetsAndRouteWaitAreTheOutboxsRules(t *testing.T) {
 // A task-branch row whose run meets GitHub's rate limit on the core budget holds back every row
 // whose kind spends that budget (its descriptor's Budgets, read by deferral): a due close of task
 // pull requests runs nothing and is due again at the limit's end, with a cause that names the
-// task-branch row. A due merge-queue read, whose kind spends no budget, is not held.
+// task-branch row. A due merge-queue read, whose kind spends no budget, is not held. LEGION-208 is
+// recorded at the close's generation, so the close's validator (validateGeneration) passes and
+// only the deferral keeps its executor from running; the runner's token source refuses every mint,
+// so a close that ran would fail its row (branchClient) rather than reach GitHub.
 func TestARowWaitsBehindAnotherRowsGitHubRateLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	runner := &outbox{pool: pool, records: records, log: quietLogger(), project: "legion", dispatchProject: "LEGION", now: func() time.Time { return now }}
+	runner := &outbox{pool: pool, records: records, log: quietLogger(), project: "legion", dispatchProject: "LEGION", now: func() time.Time { return now },
+		tokens: refusingOwnerTokens{}}
+	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: "LEGION-208", Title: "Work", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"})
 	var mu sync.Mutex
 	var executed []record.OutboxKind
 	runner.beforeExecute = func(row record.OutboxRow) {
@@ -130,7 +137,7 @@ func TestARowWaitsBehindAnotherRowsGitHubRateLimit(t *testing.T) {
 	}
 	behind := fmt.Sprintf("behind row %d's GitHub rate limit", branch.ID)
 	if nextAt, lastError := state(closing); !nextAt.Equal(until) || !strings.Contains(lastError, behind) {
-		t.Fatalf("the close of task pull requests is due at %s with %q; want due at the limit's end %s, %s", nextAt, lastError, until, behind)
+		t.Errorf("the close of task pull requests is due at %s with %q; want due at the limit's end %s, %s", nextAt, lastError, until, behind)
 	}
 	read := queued(record.MergeQueueRead{Repo: "acme/widgets", Number: 7, Head: "abc123"})
 	if err := runner.runRow(ctx, read); err != nil {
