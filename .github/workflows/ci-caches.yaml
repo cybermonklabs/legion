@@ -334,8 +334,8 @@ jobs:
 
       # What its readers build with the host go, compiled and not run: release-envoy-infra.yaml's
       # vet with the live-test tags and the test binaries of its go test, whose compiles
-      # host_pulumilive_test's build of the provider links in ci.yaml's test-x86_64 legs. The
-      # module's other tests are Bazel targets, whose objects Bazel's caches hold, or run the
+      # host_pulumilive_test's host-go build of an SDK consumer reuses in ci.yaml's test-x86_64
+      # legs. The module's other tests are Bazel targets, whose objects Bazel's caches hold, or run the
       # declared Go SDK with a cache of their own.
       - name: Build what the host-go readers of the infra module build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
