@@ -30,18 +30,108 @@
 // the event writers, run after S, that finds none below X shows T had ended: its row is visible
 // to every later statement, or it rolled back and g is a gap for good.
 //
-// Online event writers draw each event id through the insert's column default. Nothing else may
-// draw an event id or move events_id_seq, and no event row takes its id any other way. Two guards
-// hold the migrations to this, and each names every offence it finds:
-// store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads the catalog the migrations build, and
-// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault parses each migration's text, as
-// PostgreSQL reads it under its default settings, and refuses whatever could break the rule or
-// that it cannot read. Go statements must keep the same writer invariant and id-draw rule. The Go
-// insert guard (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling, not COPY or UPDATE; Go
-// review also covers indirect writer forms outside the SQL guards' stated coverage. The offline
-// seed fills an empty database it migrated, using explicit ids and setval. No server is expected
-// to serve that database; the seed does not enforce server absence. LatestEventID reads the
-// insert's currval through pg_catalog's own functions and draws nothing.
+// Online event writers draw each event id through the insert's column default. Two tests check
+// the migrations for the conditions below, and for no others; semantic review covers every other
+// route by which an event id could be drawn, or events_id_seq moved, outside that default.
+//
+// store.TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault fails when it reads no migration
+// file, and otherwise parses each one with libpg_query (eventidtest.Analyze), which reads SQL text
+// as PostgreSQL does under its default settings. It walks each statement's tree, with the bodies
+// of SQL and PL/pgSQL routines and DO blocks (each PL/pgSQL expression read as SQL), constant
+// EXECUTE strings and the constant query of a direct ts_stat or ts_rewrite call. Here a name is a
+// String node of that tree, compared whole: a part of a name list (a type, operator, collation or
+// column reference, or an object that a CREATE FUNCTION, DROP, COMMENT or other statement names
+// by a name list), an enum label of a CREATE TYPE ... AS ENUM, or an option's value written as a
+// word or a string. A called function's name is not a name: the rules below match a call by the
+// last part of its name, and read the rest only where they say so. A relation held in a RangeVar
+// node (the table of a CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, ALTER TABLE, INSERT or FROM,
+// say; a DROP names its objects by name lists), a column definition's or index's name, an INSERT
+// or UPDATE target column, a select-list alias, a CREATE EXTENSION's name and an option's name
+// are plain fields of their nodes, not names. A string constant is an A_Const string, searched as
+// text; a routine or DO block body is parsed and read as code, not searched. ALTER TABLE below
+// means every statement libpg_query parses as one: ALTER FOREIGN TABLE, ALTER VIEW, ALTER
+// MATERIALIZED VIEW, ALTER INDEX and ALTER SEQUENCE ... OWNER TO among them. Each comparison a
+// refusal below rests on ignores case, but for extension names and a double-quoted part of a
+// sequence name, which are compared as written; the exempt spellings below must match exactly.
+// White space is a tab, newline, form feed, carriage return or space. It refuses:
+//   - a call of nextval or setval unless it is spelled bare or as pg_catalog's (what a bare name
+//     resolves to is the catalog guard's check) and its first argument is one string constant,
+//     with no cast, holding a sequence name with or without its schema, each part a plain
+//     identifier (a letter, _ or non-ASCII character, then letters, digits, _, $ or non-ASCII
+//     characters) or a double-quoted one (letters, digits, _, ., $, white space and non-ASCII
+//     characters), with white space allowed around each part, whose last part, an unquoted one
+//     folded to lower case, is not events_id_seq; so an OID, a three-part name, any other
+//     character, and events_id_seq in any schema are refused; and a call of currval other than
+//     pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id'));
+//   - nextval or setval as a name, or anywhere in a string constant;
+//   - an ALTER SEQUENCE, an ALTER TABLE, a rename or a SET SCHEMA whose relation is named
+//     events_id_seq, in any schema; an ALTER TABLE of events (no schema, or public) that sets or
+//     drops column id's default or identity; and every TRUNCATE ... RESTART IDENTITY;
+//   - an INSERT, MERGE or COPY FROM into events (no schema, or public) that lists no columns, and
+//     an INSERT (its ON CONFLICT DO UPDATE included), MERGE, UPDATE or COPY FROM of events (no
+//     schema, or public) that writes column id;
+//   - a CREATE TABLE or CREATE FOREIGN TABLE that inherits from events (no schema, or public), is
+//     a partition of it or copies it with LIKE; an ALTER TABLE ... INHERIT of it; and an ALTER
+//     TABLE of it that attaches a partition;
+//   - standard_conforming_strings, backslash_quote or client_encoding
+//     (eventidtest.TextReadingSettings) as a name, a called function's name or anywhere in a
+//     string constant; RESET ALL; DISCARD ALL; a call of set_config whose first argument is
+//     missing or is not one string constant with no cast; set_config as a name or anywhere in a
+//     string constant; pg_reload_conf, lo_export and adminpack's pg_file_write, pg_file_rename,
+//     pg_file_unlink and pg_file_sync as a name, a called function's name or anywhere in a string
+//     constant; any setting or function this bullet names (but adminpack itself), or any function
+//     the dblink and query-function bullet below names (but its extensions), as the setting a SET
+//     (SET NAMES included), SET LOCAL, RESET, routine SET clause, or ALTER DATABASE, ALTER ROLE,
+//     ALTER SYSTEM, ALTER FUNCTION, ALTER PROCEDURE or ALTER ROUTINE ... SET or RESET names; and
+//     COPY TO a server file;
+//   - an INSERT, UPDATE, DELETE, MERGE or COPY FROM of a relation in pg_catalog or named pg_*, in
+//     any schema; and a view, a materialized view or a rule action whose query names one, at any
+//     depth;
+//   - dblink, dblink_exec, dblink_send_query, dblink_open, query_to_xml, query_to_xmlschema and
+//     query_to_xml_and_xmlschema as a name, a called function's name, or a whole identifier in a
+//     string constant, that is, with no ASCII letter, digit or _ on either side; ts_stat and
+//     ts_rewrite the same, except that a direct call's query is parsed and read when it is one
+//     string constant with no cast (ts_rewrite's three-tsquery form runs none and passes); a
+//     PL/pgSQL EXECUTE, FOR ... IN EXECUTE, OPEN ... FOR EXECUTE or RETURN QUERY EXECUTE whose
+//     query is not one string constant with no cast; COPY with PROGRAM; and a CREATE EXTENSION of
+//     anything but btree_gin, pg_textsearch and vector;
+//   - a routine or DO block in a language other than sql or plpgsql, a routine with a
+//     SQL-standard body in a language other than sql, or a routine or DO block whose body the
+//     guard does not find or libpg_query cannot parse; a constant EXECUTE string, constant query
+//     or PL/pgSQL expression libpg_query cannot parse; a PL/pgSQL EXECUTE, FOR ... IN EXECUTE,
+//     OPEN or RETURN QUERY node, or the dynamic query of one, of a shape the guard does not
+//     expect; a PL/pgSQL record variable (each PLpgSQL_rec with a line number, but a cursor FOR
+//     loop's variable) whose line holds no token other than comments, or holds a :=, = or
+//     DEFAULT token on that line or, where the line does not end with ';', up to the next ';';
+//     the body of a PL/pgSQL routine or DO block with such a variable, where libpg_query's
+//     scanner cannot read it though its parser accepted it; and a migration libpg_query cannot
+//     parse, or whose parse tree the guard cannot decode, a parser panic in any text it reads
+//     included.
+//
+// store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads the catalog the migrations build,
+// under search_path pg_catalog, pg_temp, with events and events_id_seq meaning public's, and
+// refuses it unless: only events.id's own default depends on events_id_seq in pg_depend (a body
+// written as a string, in SQL or PL/pgSQL, a DO block, an operator or a cast records no
+// dependency, so this check does not see a draw there); that default's text is
+// nextval('public.events_id_seq'::regclass); public.events has no child or partition and is a
+// plain table; events_id_seq has CACHE 1, INCREMENT 1 and NO CYCLE; no function but Postgres's
+// own has the name, oid or C function of currval, nextval, setval, lastval or
+// pg_get_serial_sequence, or the name or C function of set_config, pg_reload_conf or lo_export;
+// no function's SET clause sets one of eventidtest.TextReadingSettings; and each function in a
+// language other than sql or plpgsql was made by initdb or belongs to an extension.
+//
+// Three writers set event ids on purpose, outside these checks. The offline seed copies events
+// with explicit ids and setvals events_id_seq past them
+// (packages/envoy/cmd/dispatch-seed/write_events.go), into an empty database it migrated, which
+// no server is expected to serve while it runs; the seed does not enforce that. The E2E reset
+// deletes the events and restarts their sequence between browser scenarios
+// (packages/dispatch/e2e/reset.ts). An operator's log reset, truncate events restart identity,
+// restarts it the same way, and the readers of packages/envoy/internal/dispatch/events/reset.go
+// tell either reset from a quiet log. Go statements must keep the same writer invariant and
+// id-draw rule. The Go insert guard (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling,
+// not COPY or UPDATE; Go review also covers indirect writer forms outside the SQL guards' stated
+// coverage. LatestEventID reads the insert's currval through pg_catalog's own functions and draws
+// nothing.
 //
 // Every insert holds RowExclusiveLock even if its transaction also holds a stronger lock; a
 // maintenance lock of another mode alone holds no event id. A lock whose transaction id is not

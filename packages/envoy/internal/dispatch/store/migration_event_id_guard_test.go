@@ -33,7 +33,7 @@ func migrationEventIDOffences(path, sql string) []string {
 		case eventidtest.TextReadingSetting:
 			offences = append(offences, at+"may set a setting under which PostgreSQL reads SQL text otherwise than this guard ("+finding.Name+"): "+finding.Statement)
 		case eventidtest.SequenceAlter:
-			offences = append(offences, at+finding.Name+" of the events id sequence or default: "+finding.Statement)
+			offences = append(offences, at+"may change the events id sequence or default ("+finding.Name+"): "+finding.Statement)
 		case eventidtest.DynamicSQL:
 			offences = append(offences, at+"runs SQL a static guard cannot read ("+finding.Name+"): "+finding.Statement)
 		default:
@@ -43,10 +43,11 @@ func migrationEventIDOffences(path, sql string) []string {
 	return offences
 }
 
-// TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault holds the migrations to the safe horizon's
-// writer invariant. A migration can define a function, view or trigger that draws an id before an
-// event writer holds RowExclusiveLock on events, so every migration is parsed whole and every
-// nested statement is read.
+// TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault refuses, in each embedded migration, what
+// events/horizon.go's coverage statement lists for it. A migration can define a function, view or
+// trigger that draws an id before an event writer holds RowExclusiveLock on events, so each
+// migration is parsed whole, with the routine bodies and constant query strings
+// eventidtest.Analyze reads.
 func TestNoMigrationDrawsAnEventIDOutsideTheInsertDefault(t *testing.T) {
 	t.Parallel()
 	var offences []string
