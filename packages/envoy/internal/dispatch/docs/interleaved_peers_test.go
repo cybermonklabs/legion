@@ -192,7 +192,7 @@ func pendingOnlyCommitSurvivesReload(t *testing.T, truncated bool) {
 		// An unjudged apply can fail after parking bytes; prove that the peer hook calls
 		// storePendingBytes on that error, whereas a judged decoder failure rolls back.
 		err := service.onPeerUpdate(websocket.PeerUpdateInfo{Room: artifactID, Doc: room, Origin: "page"}, func() error {
-			return crdt.ApplyUpdateV1(room, pendingEntry, "legacy-error")
+			return crdt.ApplyUpdateV1(room, successor, "legacy-error")
 		})
 		if err == nil {
 			t.Fatal("truncated delete set was accepted")
