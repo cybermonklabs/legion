@@ -192,6 +192,12 @@ func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 			"struct_fields.go.txt:8 versionSource: artifact_versions, markdown",
 			"struct_fields.go.txt:16 vectorSource: artifact_versions, search",
 		},
+		// A CopyFrom into artifact_versions whose column list the scan cannot read whole names the
+		// table: a list the accessor returns, and a local an append extends. A wrapper's CopyFrom
+		// whose table is a string is a helper's call, its columns a list the scan does not read.
+		"copy_from_accessor_columns.go.txt": {"copy_from_accessor_columns.go.txt:14 writeBaseVersions: artifact_versions"},
+		"copy_from_appended_columns.go.txt": {"copy_from_appended_columns.go.txt:13 writeVersionsWithText: artifact_versions"},
+		"copy_from_wrapper.go.txt":          {"copy_from_wrapper.go.txt:13 writeTexts: artifact_versions"},
 		// Negative: none is reported.
 		"document_search_beside.go.txt": nil,
 		"comments_search.go.txt":        nil,
@@ -601,8 +607,9 @@ func (s *versionTextScan) walk(source *versionTextSource, locals *versionTextLoc
 			if named := s.copyFromColumns(source, locals, call); len(named) > 0 {
 				record(call.Pos(), function, named)
 			}
-			if versionTextCopyFrom(call) {
-				copied[call.Args[1]] = true
+			judge := versionTextEvaluation{scan: s, source: source, locals: locals}
+			if table, ok := judge.copyFromTable(call); ok {
+				copied[table] = true
 			}
 		}
 		expression, ok := node.(ast.Expr)
@@ -1032,18 +1039,14 @@ func (l *versionTextLocals) value(e versionTextEvaluation, name string) ([]versi
 
 // copyFromColumns is the version-text columns that a CopyFrom into
 // pgx.Identifier{"artifact_versions"} names in its column list, and versionFormsTable for a
-// CopyFrom into pgx.Identifier{"artifact_version_forms"}, whatever its columns. A column list the
-// scan cannot read (the accessor's CopyColumns) names none.
+// CopyFrom into pgx.Identifier{"artifact_version_forms"}, whatever its columns. Where the scan
+// cannot read the whole column list (a call such as the accessor's CopyColumns, a parameter, a
+// local assigned anything but a literal, an element that is not plain text), the CopyFrom names
+// the table itself, artifact_versions, as a helper's argument or a pgx.Identifier does.
 func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *versionTextLocals, call *ast.CallExpr) map[string]bool {
-	if !versionTextCopyFrom(call) {
-		return nil
-	}
-	table, ok := call.Args[1].(*ast.CompositeLit)
-	if !ok || len(table.Elts) == 0 {
-		return nil
-	}
 	evaluation := versionTextEvaluation{scan: s, source: source, locals: locals, site: call.Pos()}
-	if !evaluation.pgxIdentifier(table) {
+	table, ok := evaluation.copyFromTable(call)
+	if !ok {
 		return nil
 	}
 	names, ok := evaluation.value(table.Elts[len(table.Elts)-1])
@@ -1057,25 +1060,40 @@ func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *ver
 		return nil
 	}
 	named := map[string]bool{}
-	for _, column := range s.listElements(source, locals, call.Args[2]) {
+	elements, whole := s.listElements(source, locals, call.Args[2])
+	for _, column := range elements {
 		values, ok := evaluation.value(column)
-		if !ok {
+		if !ok || len(values) == 0 {
+			whole = false
 			continue
 		}
 		for _, value := range values {
-			if text := strings.ToLower(versionTextPlain(value)); versionTextColumns[text] {
-				named[text] = true
+			text := versionTextPlain(value)
+			if text == "" {
+				whole = false
+			} else if name := strings.ToLower(text); versionTextColumns[name] {
+				named[name] = true
 			}
 		}
+	}
+	if !whole {
+		named["artifact_versions"] = true
 	}
 	return named
 }
 
-// versionTextCopyFrom is whether call is a CopyFrom with a table and a column list, the call
-// copyFromColumns reads.
-func versionTextCopyFrom(call *ast.CallExpr) bool {
+// copyFromTable is the table of a CopyFrom with a table and a column list whose table is a
+// pgx.Identifier literal: the call copyFromColumns judges.
+func (e versionTextEvaluation) copyFromTable(call *ast.CallExpr) (*ast.CompositeLit, bool) {
 	function, ok := call.Fun.(*ast.SelectorExpr)
-	return ok && function.Sel.Name == "CopyFrom" && len(call.Args) >= 3
+	if !ok || function.Sel.Name != "CopyFrom" || len(call.Args) < 3 {
+		return nil, false
+	}
+	table, ok := call.Args[1].(*ast.CompositeLit)
+	if !ok || len(table.Elts) == 0 || !e.pgxIdentifier(table) {
+		return nil, false
+	}
+	return table, true
 }
 
 // pgxIdentifier is whether list is an Identifier of a package imported from github.com/jackc/pgx.
@@ -1116,10 +1134,10 @@ func (e versionTextEvaluation) identifierTable(list *ast.CompositeLit) map[strin
 
 // helperArguments is, for a call the evaluation does not compose, the table one of its arguments
 // is exactly, artifact_versions or versionFormsTable, with each version-text column that another
-// argument is exactly: the helper builds SQL of them that the scan does not follow. A CopyFrom is
-// copyFromColumns's to read.
+// argument is exactly: the helper builds SQL of them that the scan does not follow. A CopyFrom
+// into a pgx.Identifier literal is copyFromColumns's to read.
 func (e versionTextEvaluation) helperArguments(call *ast.CallExpr) map[string]bool {
-	if versionTextCopyFrom(call) {
+	if _, judged := e.copyFromTable(call); judged {
 		return nil
 	}
 	var tables, columns []string
@@ -1256,33 +1274,39 @@ func versionTextPlain(value versionTextValue) string {
 }
 
 // listElements is the elements of a composite literal, or of the composite literals a local or
-// package-level variable it names is assigned.
-func (s *versionTextScan) listElements(source *versionTextSource, locals *versionTextLocals, expression ast.Expr) []ast.Expr {
+// package-level variable it names is assigned, and whether they are the whole list: not for any
+// other expression, nor for a local with any value that is not a literal (a parameter, a call's
+// result, an append).
+func (s *versionTextScan) listElements(source *versionTextSource, locals *versionTextLocals, expression ast.Expr) ([]ast.Expr, bool) {
 	switch node := expression.(type) {
 	case *ast.CompositeLit:
-		return node.Elts
+		return node.Elts, true
 	case *ast.Ident:
 		if locals != nil && locals.declares(node.Name) {
 			var elements []ast.Expr
+			whole := true
 			for _, assigned := range locals.assigned[node.Name] {
-				if list, ok := assigned.(*ast.CompositeLit); ok {
-					elements = append(elements, list.Elts...)
+				list, ok := assigned.(*ast.CompositeLit)
+				if !ok {
+					whole = false
+					continue
 				}
+				elements = append(elements, list.Elts...)
 			}
-			return elements
+			return elements, whole
 		}
 		if list, ok := s.lists[source.importPath][node.Name]; ok {
-			return list.Elts
+			return list.Elts, true
 		}
 	case *ast.SelectorExpr:
 		evaluation := versionTextEvaluation{scan: s, source: source, locals: locals}
 		if imported, ok := evaluation.imported(node.X); ok {
 			if list, ok := s.lists[imported][node.Sel.Name]; ok {
-				return list.Elts
+				return list.Elts, true
 			}
 		}
 	}
-	return nil
+	return nil, false
 }
 
 // versionTextViolations is the version-text columns each text of a string expression at site
