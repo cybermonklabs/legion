@@ -8,6 +8,9 @@ name: Relock
 # relock pull request from the upload of a successful run on main, with
 # .github/scripts/release-push.sh relock-tree, under its own GitHub App.
 on:
+  # Never merged: the relock trial for the listener's entry (INFRA-8857, t-smoke's loop).
+  push:
+    branches: [scratch/smoke-relock]
   schedule:
     # Mondays at 07:29 UTC, hours from the other scheduled runs that start many machines.
     - cron: "29 7 * * 1"
