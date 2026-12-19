@@ -443,7 +443,9 @@ func TestLean_Faults_RoundStuckOpened_controls(t *testing.T) {
 
 var witnessesDraftLinked = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.DraftLinked",
 	"Workflow.Witnesses.DraftLinked.no_linked_moves", "Workflow.Witnesses.DraftLinked.draft_linked_moves",
-	"Workflow.Witnesses.DraftLinked.ready_linked_stuck")
+	"Workflow.Witnesses.DraftLinked.ready_linked_stuck",
+	"Workflow.Witnesses.DraftLinked.merge_state_names_byMergeState",
+	"Workflow.Witnesses.DraftLinked.other_cause_names_it")
 
 func TestLean_Witnesses_DraftLinked_no_linked_moves(t *testing.T) {
 	witnessesDraftLinked.Check(t, "Workflow.Witnesses.DraftLinked.no_linked_moves")
@@ -453,6 +455,12 @@ func TestLean_Witnesses_DraftLinked_draft_linked_moves(t *testing.T) {
 }
 func TestLean_Witnesses_DraftLinked_ready_linked_stuck(t *testing.T) {
 	witnessesDraftLinked.Check(t, "Workflow.Witnesses.DraftLinked.ready_linked_stuck")
+}
+func TestLean_Witnesses_DraftLinked_merge_state_names_byMergeState(t *testing.T) {
+	witnessesDraftLinked.Check(t, "Workflow.Witnesses.DraftLinked.merge_state_names_byMergeState")
+}
+func TestLean_Witnesses_DraftLinked_other_cause_names_it(t *testing.T) {
+	witnessesDraftLinked.Check(t, "Workflow.Witnesses.DraftLinked.other_cause_names_it")
 }
 
 var draftJudged = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.DraftJudged",

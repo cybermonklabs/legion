@@ -122,22 +122,10 @@ instance : Wire ReviewDecision where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Approval where
-  put x rest := Wire.put x.head <| Wire.put x.base <| Wire.put x.review <| Wire.put x.approver <|
-    Wire.put x.person <| Wire.put x.entry <| Wire.put x.state <| Wire.put x.at <| Wire.put x.why <|
-    Wire.put x.asked <| Wire.put x.told rest
+  put x rest := Wire.put x.yes rest
   get bs := do
-    let (head, bs) ← Wire.get (α := String) bs
-    let (base, bs) ← Wire.get (α := String) bs
-    let (review, bs) ← Wire.get (α := Int64) bs
-    let (approver, bs) ← Wire.get (α := String) bs
-    let (person, bs) ← Wire.get (α := Bool) bs
-    let (entry, bs) ← Wire.get (α := Int64) bs
-    let (state, bs) ← Wire.get (α := String) bs
-    let (at_, bs) ← Wire.get (α := String) bs
-    let (why, bs) ← Wire.get (α := String) bs
-    let (asked, bs) ← Wire.get (α := Int64) bs
-    let (told, bs) ← Wire.get (α := String) bs
-    pure (⟨head, base, review, approver, person, entry, state, at_, why, asked, told⟩, bs)
+    let (yes, bs) ← Wire.get (α := Bool) bs
+    pure (⟨yes⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire PullRequest where
@@ -148,7 +136,7 @@ instance : Wire PullRequest where
     Wire.put x.reviewRequestsRead <| Wire.put x.nullMergeableReads <| Wire.put x.nullMergeableSince <|
     Wire.put x.stateReadAt <| Wire.put x.evidenceReadAt <| Wire.put x.conflictRead <|
     Wire.put x.conflictingHead <| Wire.put x.decision <| Wire.put x.base <| Wire.put x.seenAt <|
-    Wire.put x.seenId <| Wire.put x.approval rest
+    Wire.put x.seenId <| Wire.put x.approval <| Wire.put x.resetWhy <| Wire.put x.mergerTold rest
   get bs := do
     let (state, bs) ← Wire.get (α := String) bs
     let (head, bs) ← Wire.get (α := String) bs
@@ -178,10 +166,12 @@ instance : Wire PullRequest where
     let (seenAt, bs) ← Wire.get (α := Core.Time) bs
     let (seenId, bs) ← Wire.get (α := Int64) bs
     let (approval, bs) ← Wire.get (α := Approval) bs
+    let (resetWhy, bs) ← Wire.get (α := String) bs
+    let (mergerTold, bs) ← Wire.get (α := String) bs
     pure (⟨state, head, draft, repo, number, task, branch, mergedIntoIssueBase, workingCopy, mergeForward,
       pushes, mergeState, mergeability, headChecks, checks, reviewRequests, reviewRequestsRead,
       nullMergeableReads, nullMergeableSince, stateReadAt, evidenceReadAt, conflictRead,
-      conflictingHead, decision, base, seenAt, seenId, approval⟩, bs)
+      conflictingHead, decision, base, seenAt, seenId, approval, resetWhy, mergerTold⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ChildrenWait where
@@ -607,32 +597,17 @@ instance : Wire Review where
     pure (⟨repo, number, id, state, head, base, author, canWrite, byApp, claim, entry, submitted, body⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
-instance : Wire ForwardAnswer where
-  put x rest := Wire.put x.repo <| Wire.put x.number <| Wire.put x.from <| Wire.put x.head <| Wire.put x.base <|
-    Wire.put x.read <| Wire.put x.carries <| Wire.put x.authors rest
-  get bs := do
-    let (repo, bs) ← Wire.get (α := String) bs
-    let (number, bs) ← Wire.get (α := Int64) bs
-    let (from_, bs) ← Wire.get (α := String) bs
-    let (head, bs) ← Wire.get (α := String) bs
-    let (base, bs) ← Wire.get (α := String) bs
-    let (read, bs) ← Wire.get (α := Bool) bs
-    let (carries, bs) ← Wire.get (α := Bool) bs
-    let (authors, bs) ← Wire.get (α := List String) bs
-    pure (⟨repo, number, from_, head, base, read, carries, authors⟩, bs)
-  get_put x rest := by simp [bind, Option.bind]
-
 instance : Wire PullRequestEvent where
   put x rest := Wire.put x.task <| Wire.put x.pullRequest <| Wire.put x.tells <|
-    Wire.put x.cause <| Wire.put x.review <| Wire.put x.forward rest
+    Wire.put x.cause <| Wire.put x.review <| Wire.put x.newWork rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (pullRequest, bs) ← Wire.get (α := PullRequest) bs
     let (tells, bs) ← Wire.get (α := Bool) bs
     let (cause, bs) ← Wire.get (α := String) bs
     let (review, bs) ← Wire.get (α := Review) bs
-    let (forward, bs) ← Wire.get (α := ForwardAnswer) bs
-    pure (⟨task, pullRequest, tells, cause, review, forward⟩, bs)
+    let (newWork, bs) ← Wire.get (α := Bool) bs
+    pure (⟨task, pullRequest, tells, cause, review, newWork⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Event where
@@ -771,7 +746,7 @@ instance : Wire Effect where
   put x rest := Wire.put x.id <| Wire.put x.kind <| Wire.put x.owe <| Wire.put x.notice <|
     Wire.put x.refuse <| Wire.put x.open <| Wire.put x.close <| Wire.put x.moot <|
     Wire.put x.step <| Wire.put x.read <| Wire.put x.merge <| Wire.put x.tell <| Wire.put x.late <|
-    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message <| Wire.put x.forward rest
+    Wire.put x.inputs <| Wire.put x.join <| Wire.put x.agentWait <| Wire.put x.message rest
   get bs := do
     let (id, bs) ← Wire.get (α := Core.EffectID) bs
     let (kind, bs) ← Wire.get (α := EffectKind) bs
@@ -790,9 +765,8 @@ instance : Wire Effect where
     let (join, bs) ← Wire.get (α := Join) bs
     let (agentWait, bs) ← Wire.get (α := AgentWaitIdentity) bs
     let (message, bs) ← Wire.get (α := Message) bs
-    let (forward, bs) ← Wire.get (α := ForwardAnswer) bs
     pure (⟨id, kind, owe, notice, refuse, o, close, moot, step, read, merge, tell, late, inputs, join,
-      agentWait, message, forward⟩, bs)
+      agentWait, message⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-! ## Each instance's law, by name -/
@@ -889,9 +863,6 @@ theorem approval_get_put (v : Approval) (rest : List UInt8) :
 theorem review_get_put (v : Review) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) :=
   Wire.get_put v rest
-theorem forwardAnswer_get_put (v : ForwardAnswer) (rest : List UInt8) :
-    Wire.get (Wire.put v rest) = some (v, rest) :=
-  Wire.get_put v rest
 theorem stepRecord_get_put (v : StepRecord) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) :=
   Wire.get_put v rest
@@ -955,10 +926,7 @@ instance : Mark ReviewDecision where
     Mark.mark (p + 13) x.stuck⟩
 
 instance : Mark Approval where
-  mark p x := ⟨Mark.mark (p + 1) x.head, Mark.mark (p + 2) x.base, Mark.mark (p + 3) x.review,
-    Mark.mark (p + 4) x.approver, Mark.mark (p + 5) x.person, Mark.mark (p + 6) x.entry,
-    Mark.mark (p + 7) x.state, Mark.mark (p + 8) x.at, Mark.mark (p + 9) x.why, Mark.mark (p + 10) x.asked,
-    Mark.mark (p + 11) x.told⟩
+  mark p x := ⟨Mark.mark (p + 1) x.yes⟩
 
 instance : Mark PullRequest where
   mark p x := ⟨Mark.mark (p + 1) x.state, Mark.mark (p + 2) x.head, Mark.mark (p + 3) x.draft,
@@ -971,7 +939,8 @@ instance : Mark PullRequest where
     Mark.mark (p + 20) x.stateReadAt, Mark.mark (p + 21) x.evidenceReadAt,
     Mark.mark (p + 22) x.conflictRead, Mark.mark (p + 23) x.conflictingHead,
     Mark.mark (p + 24) x.decision, Mark.mark (p + 25) x.base, Mark.mark (p + 26) x.seenAt,
-    Mark.mark (p + 27) x.seenId, Mark.mark (p + 28) x.approval⟩
+    Mark.mark (p + 27) x.seenId, Mark.mark (p + 28) x.approval, Mark.mark (p + 29) x.resetWhy,
+    Mark.mark (p + 30) x.mergerTold⟩
 
 instance : Mark ChildrenWait where
   mark p x := ⟨Mark.mark (p + 1) x.owner, Mark.mark (p + 2) x.start, Mark.mark (p + 3) x.reason,
@@ -1101,14 +1070,9 @@ instance : Mark Review where
     Mark.mark (p + 8) x.canWrite, Mark.mark (p + 9) x.byApp, Mark.mark (p + 10) x.claim,
     Mark.mark (p + 11) x.entry, Mark.mark (p + 12) x.submitted, Mark.mark (p + 13) x.body⟩
 
-instance : Mark ForwardAnswer where
-  mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number, Mark.mark (p + 3) x.from,
-    Mark.mark (p + 4) x.head, Mark.mark (p + 5) x.base, Mark.mark (p + 6) x.read, Mark.mark (p + 7) x.carries,
-    Mark.mark (p + 8) x.authors⟩
-
 instance : Mark PullRequestEvent where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.pullRequest, Mark.mark (p + 3) x.tells,
-    Mark.mark (p + 4) x.cause, Mark.mark (p + 5) x.review, Mark.mark (p + 6) x.forward⟩
+    Mark.mark (p + 4) x.cause, Mark.mark (p + 5) x.review, Mark.mark (p + 6) x.newWork⟩
 
 instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,
@@ -1161,7 +1125,7 @@ instance : Mark Effect where
     Mark.mark (p + 7) x.close, Mark.mark (p + 8) x.moot, Mark.mark (p + 9) x.step,
     Mark.mark (p + 10) x.read, Mark.mark (p + 11) x.merge, Mark.mark (p + 12) x.tell,
     Mark.mark (p + 13) x.late, Mark.mark (p + 14) x.inputs, Mark.mark (p + 15) x.join,
-    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message, Mark.mark (p + 18) x.forward⟩
+    Mark.mark (p + 16) x.agentWait, Mark.mark (p + 17) x.message⟩
 
 /-! ## The axioms check: `lake build` fails when a law rests on any other axiom -/
 
@@ -1229,12 +1193,10 @@ instance : Mark Effect where
 #guard_msgs in #print axioms attestationRead_get_put
 /-- info: 'Workflow.pullRequestEvent_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms pullRequestEvent_get_put
-/-- info: 'Workflow.approval_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/-- info: 'Workflow.approval_get_put' depends on axioms: [propext] -/
 #guard_msgs in #print axioms approval_get_put
 /-- info: 'Workflow.review_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms review_get_put
-/-- info: 'Workflow.forwardAnswer_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms forwardAnswer_get_put
 /-- info: 'Workflow.stepRecord_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms stepRecord_get_put
 /-- info: 'Workflow.pullRequestKey_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/

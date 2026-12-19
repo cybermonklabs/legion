@@ -49,17 +49,14 @@ def reviewEvent (rv : Review) (mergeState : String) : Event :=
   NewPullRequest 300 { task := "a", pullRequest := pull "h2" mergeState, tells := false,
                        cause := CauseReview, review := rv }
 
-/-- Task `a` at its merge, with the approval `approval` of its own pull request open at `h2`. -/
+/-- Task `a` at its merge, its own pull request open at `h2` on `main` with the approval `approval` (INFRA-3570 spec
+v117, R13). -/
 def atMerge (approval : Approval) : State :=
-  { at_ 3 1 MergeStateClean with pullRequest := { pull "h2" MergeStateClean with approval, base := "main" } }
+  { at_ 3 1 MergeStateClean with
+    pullRequest := { pull "h2" MergeStateClean with approval, base := "main" } }
 
-/-- An approval of `head` by the reviewer, in `state`, at `at_`, on `main`. -/
-def approval (head state at_ : String) : Approval :=
-  { (default : Approval) with head, base := "main", approver := reviewerClaim, state, «at» := at_ }
-
-/-- The comparison's answer from `h1` to `h2` on `main`: `read`, `carries`, the commits by `authors`. -/
-def answer (read carries : Bool) (authors : List String) : ForwardAnswer :=
-  { repo := "acme/app", number := 7, «from» := "h1", head := "h2", base := "main", read, carries, authors }
+/-- The approval of task `a`'s own pull request, reading `yes`. -/
+def approval (yes : Bool) : Approval := { yes }
 
 /-- The stepping of `s` at time 300 with no effects. -/
 def stepping (s : State) : Stepping := { s, effects := [], «at» := 300 }

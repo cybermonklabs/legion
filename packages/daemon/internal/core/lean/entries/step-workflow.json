@@ -89,7 +89,11 @@
       "Cores.Workflow.Faults.RoundRejoinKeeps",
       "Cores.Workflow.Faults.RoundTakeThrough",
       "Cores.Workflow.MergeKept",
-      "Cores.Workflow.Faults.RoundRerunsDropped"
+      "Cores.Workflow.Faults.RoundRerunsDropped",
+      "Cores.Workflow.ApprovalKept",
+      "Cores.Workflow.ApprovalBool",
+      "Cores.Workflow.Witnesses.ApprovalBool",
+      "Cores.Workflow.Faults.ApprovalBool"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -570,6 +574,16 @@
       "name": "Workflow.Witnesses.DraftLinked.ready_linked_stuck",
       "module": "Cores.Workflow.Witnesses.DraftLinked",
       "test": "TestLean_Witnesses_DraftLinked_ready_linked_stuck"
+    },
+    {
+      "name": "Workflow.Witnesses.DraftLinked.merge_state_names_byMergeState",
+      "module": "Cores.Workflow.Witnesses.DraftLinked",
+      "test": "TestLean_Witnesses_DraftLinked_merge_state_names_byMergeState"
+    },
+    {
+      "name": "Workflow.Witnesses.DraftLinked.other_cause_names_it",
+      "module": "Cores.Workflow.Witnesses.DraftLinked",
+      "test": "TestLean_Witnesses_DraftLinked_other_cause_names_it"
     },
     {
       "name": "Workflow.AttestRules.attestationOf_code",
@@ -2345,6 +2359,31 @@
       "name": "Workflow.PullRequestRules.covers_no_task",
       "module": "Cores.Workflow.PullRequestRules",
       "test": "TestLean_PullRequestRules_covers_no_task"
+    },
+    {
+      "name": "Workflow.PullRequestRules.recorded_eq",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_recorded_eq"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_off_implementing",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_off_implementing"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_merge_of_main",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_merge_of_main"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_new_work_resets",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_new_work_resets"
+    },
+    {
+      "name": "Workflow.PullRequestRules.covers_keeps_approval",
+      "module": "Cores.Workflow.PullRequestRules",
+      "test": "TestLean_PullRequestRules_covers_keeps_approval"
     },
     {
       "name": "Workflow.PullRequestRules.own_iff",
@@ -5612,14 +5651,9 @@
       "test": "TestLean_Round_tellMerger_told"
     },
     {
-      "name": "Workflow.Round.tellMerger_merge_only_where_approved",
+      "name": "Workflow.Round.tellMerger_merges_only_on_yes",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_tellMerger_merge_only_where_approved"
-    },
-    {
-      "name": "Workflow.Round.forwardOn_unread_keeps_pending",
-      "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_forwardOn_unread_keeps_pending"
+      "test": "TestLean_Round_tellMerger_merges_only_on_yes"
     },
     {
       "name": "Workflow.Round.mootOwed_pr",
@@ -5692,19 +5726,44 @@
       "test": "TestLean_Round_oweRerun_pr"
     },
     {
-      "name": "Workflow.Round.tellMerger_state",
+      "name": "Workflow.Round.tellMerger_approval",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_tellMerger_state"
+      "test": "TestLean_Round_tellMerger_approval"
     },
     {
-      "name": "Workflow.Round.endApproval_ended",
+      "name": "Workflow.Round.resetApproval_reads_no",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_endApproval_ended"
+      "test": "TestLean_Round_resetApproval_reads_no"
     },
     {
-      "name": "Workflow.Round.forwardOn_approver_commit_ends",
+      "name": "Workflow.Round.resetOn_reads_no",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_forwardOn_approver_commit_ends"
+      "test": "TestLean_Round_resetOn_reads_no"
+    },
+    {
+      "name": "Workflow.Round.resetOn_none",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_resetOn_none"
+    },
+    {
+      "name": "Workflow.Round.resetBy_change_head",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_resetBy_change_head"
+    },
+    {
+      "name": "Workflow.Round.changeOn_own",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_changeOn_own"
+    },
+    {
+      "name": "Workflow.Round.changeOn_reset_reads_no",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_changeOn_reset_reads_no"
+    },
+    {
+      "name": "Workflow.Round.changeOn_no_reset_keeps",
+      "module": "Cores.Workflow.Round",
+      "test": "TestLean_Round_changeOn_no_reset_keeps"
     },
     {
       "name": "Workflow.Round.put_shape",
@@ -5752,11 +5811,6 @@
       "test": "TestLean_Round_settleRound_tells_once"
     },
     {
-      "name": "Workflow.Round.mootComparison_tasks",
-      "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_mootComparison_tasks"
-    },
-    {
       "name": "Workflow.Round.tellMerger_grows",
       "module": "Cores.Workflow.Round",
       "test": "TestLean_Round_tellMerger_grows"
@@ -5792,9 +5846,9 @@
       "test": "TestLean_Round_oweRerun_put"
     },
     {
-      "name": "Workflow.Round.endApproval_owes_rerun",
+      "name": "Workflow.Round.resetApproval_owes_rerun",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_endApproval_owes_rerun"
+      "test": "TestLean_Round_resetApproval_owes_rerun"
     },
     {
       "name": "Workflow.Round.settleRound_open",
@@ -5802,9 +5856,9 @@
       "test": "TestLean_Round_settleRound_open"
     },
     {
-      "name": "Workflow.Round.settleRound_waiting_round_has_limit",
+      "name": "Workflow.Round.settleRound_round_names_no_limit",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_settleRound_waiting_round_has_limit"
+      "test": "TestLean_Round_settleRound_round_names_no_limit"
     },
     {
       "name": "Workflow.Round.settleRound_onMain",
@@ -6367,26 +6421,6 @@
       "test": "TestLean_Faults_RoundMergeUnapproved_control_merge_here"
     },
     {
-      "name": "Workflow.Faults.RoundMergeUnapproved.fires_unread",
-      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
-      "test": "TestLean_Faults_RoundMergeUnapproved_fires_unread"
-    },
-    {
-      "name": "Workflow.Faults.RoundMergeUnapproved.control_unread_here",
-      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
-      "test": "TestLean_Faults_RoundMergeUnapproved_control_unread_here"
-    },
-    {
-      "name": "Workflow.Faults.RoundMergeUnapproved.fires_approver",
-      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
-      "test": "TestLean_Faults_RoundMergeUnapproved_fires_approver"
-    },
-    {
-      "name": "Workflow.Faults.RoundMergeUnapproved.control_approver_here",
-      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
-      "test": "TestLean_Faults_RoundMergeUnapproved_control_approver_here"
-    },
-    {
       "name": "Workflow.Faults.RoundToldTwice.fires",
       "module": "Cores.Workflow.Faults.RoundToldTwice",
       "test": "TestLean_Faults_RoundToldTwice_fires"
@@ -6427,9 +6461,9 @@
       "test": "TestLean_Faults_RoundMergedReturns_control_here"
     },
     {
-      "name": "Workflow.Round.settleRound_open_names_limit",
+      "name": "Workflow.Round.settleRound_open_emits_round",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_settleRound_open_names_limit"
+      "test": "TestLean_Round_settleRound_open_emits_round"
     },
     {
       "name": "Workflow.Round.settleRound_stuck_merge",
@@ -6497,9 +6531,9 @@
       "test": "TestLean_Round_NoRound_approveAttestation"
     },
     {
-      "name": "Workflow.Round.roundOpens_limit",
+      "name": "Workflow.Round.roundOpens_no_limit",
       "module": "Cores.Workflow.Round",
-      "test": "TestLean_Round_roundOpens_limit"
+      "test": "TestLean_Round_roundOpens_no_limit"
     },
     {
       "name": "Workflow.Round.Adds.rerunPassed",
@@ -6792,9 +6826,9 @@
       "test": "TestLean_MergeStep_Stays_settleRound"
     },
     {
-      "name": "Workflow.MergeStep.Stays.endApproval",
+      "name": "Workflow.MergeStep.Stays.resetApproval",
       "module": "Cores.Workflow.StepKeepsMerge",
-      "test": "TestLean_MergeStep_Stays_endApproval"
+      "test": "TestLean_MergeStep_Stays_resetApproval"
     },
     {
       "name": "Workflow.MergeStep.Stays.reviewOn",
@@ -6867,9 +6901,9 @@
       "test": "TestLean_StaleGate_stepAt_ok"
     },
     {
-      "name": "Workflow.StaleGate.endApproval_reruns",
+      "name": "Workflow.StaleGate.resetApproval_reruns",
       "module": "Cores.Workflow.StaleGate",
-      "test": "TestLean_StaleGate_endApproval_reruns"
+      "test": "TestLean_StaleGate_resetApproval_reruns"
     },
     {
       "name": "Workflow.StaleGate.mem_joinReruns",
@@ -6892,9 +6926,9 @@
       "test": "TestLean_StaleGate_reruns_gated"
     },
     {
-      "name": "Workflow.StaleGate.endApproval_reruns_reviewer",
+      "name": "Workflow.StaleGate.resetApproval_reruns_reviewer",
       "module": "Cores.Workflow.StaleGate",
-      "test": "TestLean_StaleGate_endApproval_reruns_reviewer"
+      "test": "TestLean_StaleGate_resetApproval_reruns_reviewer"
     },
     {
       "name": "Workflow.StaleGate.g4_attesting",
@@ -6955,7 +6989,51 @@
       "name": "Workflow.Faults.StaleReviewerDropped.control_here",
       "module": "Cores.Workflow.Faults.StaleReviewerDropped",
       "test": "TestLean_Faults_StaleReviewerDropped_control_here"
-    }
+    },
+    { "name": "Workflow.step_kept_off_pull", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_step_kept_off_pull" },
+    { "name": "Workflow.step_approval_kept_off_pull", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_step_approval_kept_off_pull" },
+    { "name": "Workflow.pullRequestEvent_frame", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_pullRequestEvent_frame" },
+    { "name": "Workflow.pullRequestEvent_approval", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_pullRequestEvent_approval" },
+    { "name": "Workflow.report_approvalKept", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_report_approvalKept" },
+    { "name": "Workflow.settle_approvalKept", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_settle_approvalKept" },
+    { "name": "Workflow.settleStart_approvalKept", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_settleStart_approvalKept" },
+    { "name": "Workflow.agentAvailable_approvalKept", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_agentAvailable_approvalKept" },
+    { "name": "Workflow.awaitAgent_approvalKept", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_awaitAgent_approvalKept" },
+    { "name": "Workflow.Ak.tellMerger", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_Ak_tellMerger" },
+    { "name": "Workflow.Ak.roundAfter", "module": "Cores.Workflow.ApprovalKept", "test": "TestLean_Ak_roundAfter" },
+    { "name": "Workflow.ApprovalBool.step_merges_only_on_yes", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_step_merges_only_on_yes" },
+    { "name": "Workflow.ApprovalBool.step_reset_reads_no", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_step_reset_reads_no" },
+    { "name": "Workflow.ApprovalBool.step_yes_only_by_approving_review", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_step_yes_only_by_approving_review" },
+    { "name": "Workflow.ApprovalBool.step_merge_of_main_keeps", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_step_merge_of_main_keeps" },
+    { "name": "Workflow.ApprovalBool.step_base_change_keeps", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_step_base_change_keeps" },
+    { "name": "Workflow.ApprovalBool.step_frame", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_step_frame" },
+    { "name": "Workflow.ApprovalBool.reviewOn_frame", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_reviewOn_frame" },
+    { "name": "Workflow.ApprovalBool.reviewOn_reset", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_reviewOn_reset" },
+    { "name": "Workflow.ApprovalBool.changeOn_frame", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_changeOn_frame" },
+    { "name": "Workflow.ApprovalBool.gatePull_approval", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_gatePull_approval" },
+    { "name": "Workflow.ApprovalBool.resetBy_change_isSome", "module": "Cores.Workflow.ApprovalBool", "test": "TestLean_ApprovalBool_resetBy_change_isSome" },
+    { "name": "Workflow.Witnesses.ApprovalBool.new_work_resets", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_new_work_resets" },
+    { "name": "Workflow.Witnesses.ApprovalBool.dismissal_resets", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_dismissal_resets" },
+    { "name": "Workflow.Witnesses.ApprovalBool.request_for_changes_resets", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_request_for_changes_resets" },
+    { "name": "Workflow.Witnesses.ApprovalBool.merge_of_main_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_merge_of_main_keeps" },
+    { "name": "Workflow.Witnesses.ApprovalBool.base_change_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_base_change_keeps" },
+    { "name": "Workflow.Witnesses.ApprovalBool.base_change_with_work_flag_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_base_change_with_work_flag_keeps" },
+    { "name": "Workflow.Witnesses.ApprovalBool.same_head_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_same_head_keeps" },
+    { "name": "Workflow.Witnesses.ApprovalBool.approval_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_approval_keeps" },
+    { "name": "Workflow.Witnesses.ApprovalBool.comment_keeps", "module": "Cores.Workflow.Witnesses.ApprovalBool", "test": "TestLean_Witnesses_ApprovalBool_comment_keeps" },
+    { "name": "Workflow.Faults.ApprovalBool.copy_is_pullRequestEvent", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_copy_is_pullRequestEvent" },
+    { "name": "Workflow.Faults.ApprovalBool.fires_reset", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_reset" },
+    { "name": "Workflow.Faults.ApprovalBool.control_reset_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_reset_here" },
+    { "name": "Workflow.Faults.ApprovalBool.fires_yes", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_yes" },
+    { "name": "Workflow.Faults.ApprovalBool.control_yes_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_yes_here" },
+    { "name": "Workflow.Faults.ApprovalBool.fires_mainMerge", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_mainMerge" },
+    { "name": "Workflow.Faults.ApprovalBool.control_mainMerge_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_mainMerge_here" },
+    { "name": "Workflow.Faults.ApprovalBool.fires_base", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_base" },
+    { "name": "Workflow.Faults.ApprovalBool.control_base_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_base_here" },
+    { "name": "Workflow.Faults.ApprovalBool.fires_merge", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_merge" },
+    { "name": "Workflow.Faults.ApprovalBool.control_merge_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_merge_here" },
+    { "name": "Workflow.Faults.ApprovalBool.fires_earlier", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_fires_earlier" },
+    { "name": "Workflow.Faults.ApprovalBool.control_earlier_here", "module": "Cores.Workflow.Faults.ApprovalBool", "test": "TestLean_Faults_ApprovalBool_control_earlier_here" }
   ],
   "faults": [
     {
@@ -8766,34 +8844,14 @@
       "valid_test": "TestLean_Faults_RoundEarlierRun_control"
     },
     {
-      "id": "round-merge-told-while-pending",
+      "id": "round-merge-told-on-no",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
-      "refutes": "Workflow.Round.MergeToldOnlyWhereApproved",
+      "refutes": "Workflow.Round.MergeOnlyOnYes",
       "witness": "Workflow.Faults.RoundMergeUnapproved.refutes_merge",
       "test": "TestLean_Faults_RoundMergeUnapproved_refutes_merge",
       "valid": "Workflow.Faults.RoundMergeUnapproved.control_merge",
       "valid_test": "TestLean_Faults_RoundMergeUnapproved_control_merge"
-    },
-    {
-      "id": "round-unread-comparison-ends-approval",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
-      "refutes": "Workflow.Round.UnreadComparisonKeepsPending",
-      "witness": "Workflow.Faults.RoundMergeUnapproved.refutes_unread",
-      "test": "TestLean_Faults_RoundMergeUnapproved_refutes_unread",
-      "valid": "Workflow.Faults.RoundMergeUnapproved.control_unread",
-      "valid_test": "TestLean_Faults_RoundMergeUnapproved_control_unread"
-    },
-    {
-      "id": "round-approver-commit-carried",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.RoundMergeUnapproved",
-      "refutes": "Workflow.Round.ApproverCommitEnds",
-      "witness": "Workflow.Faults.RoundMergeUnapproved.refutes_approver",
-      "test": "TestLean_Faults_RoundMergeUnapproved_refutes_approver",
-      "valid": "Workflow.Faults.RoundMergeUnapproved.control_approver",
-      "valid_test": "TestLean_Faults_RoundMergeUnapproved_control_approver"
     },
     {
       "id": "round-stuck-told-twice",
@@ -8806,20 +8864,20 @@
       "valid_test": "TestLean_Faults_RoundToldTwice_control"
     },
     {
-      "id": "round-ended-approval-owes-nothing",
+      "id": "round-reset-approval-owes-nothing",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RoundEndedWaits",
-      "refutes": "Workflow.Round.EndedApprovalOwesRerun",
+      "refutes": "Workflow.Round.ResetOwesRerun",
       "witness": "Workflow.Faults.RoundEndedWaits.refutes_owes",
       "test": "TestLean_Faults_RoundEndedWaits_refutes_owes",
       "valid": "Workflow.Faults.RoundEndedWaits.control_owes",
       "valid_test": "TestLean_Faults_RoundEndedWaits_control_owes"
     },
     {
-      "id": "round-wait-on-github-no-limit",
+      "id": "round-wait-on-github-names-limit",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RoundEndedWaits",
-      "refutes": "Workflow.Round.WaitingRoundHasLimit",
+      "refutes": "Workflow.Round.RoundNamesNoLimit",
       "witness": "Workflow.Faults.RoundEndedWaits.refutes_limit",
       "test": "TestLean_Faults_RoundEndedWaits_refutes_limit",
       "valid": "Workflow.Faults.RoundEndedWaits.control_limit",
@@ -8919,11 +8977,17 @@
       "id": "stale-reviewer-dropped",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.StaleReviewerDropped",
-      "refutes": "Workflow.StaleGate.EndedApprovalRerunsReviewer",
+      "refutes": "Workflow.StaleGate.ResetRerunsReviewer",
       "witness": "Workflow.Faults.StaleReviewerDropped.refutes",
       "test": "TestLean_Faults_StaleReviewerDropped_refutes",
       "valid": "Workflow.Faults.StaleReviewerDropped.control",
       "valid_test": "TestLean_Faults_StaleReviewerDropped_control"
-    }
+    },
+    { "id": "approval-reset-leaves-yes", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.ResetLeavesNo", "witness": "Workflow.Faults.ApprovalBool.refutes_reset", "test": "TestLean_Faults_ApprovalBool_refutes_reset", "valid": "Workflow.Faults.ApprovalBool.control_reset", "valid_test": "TestLean_Faults_ApprovalBool_control_reset" },
+    { "id": "approval-yes-without-review", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.YesOnlyByApprovingReview", "witness": "Workflow.Faults.ApprovalBool.refutes_yes", "test": "TestLean_Faults_ApprovalBool_refutes_yes", "valid": "Workflow.Faults.ApprovalBool.control_yes", "valid_test": "TestLean_Faults_ApprovalBool_control_yes" },
+    { "id": "approval-merge-of-main-resets", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.MergeOfMainKeeps", "witness": "Workflow.Faults.ApprovalBool.refutes_mainMerge", "test": "TestLean_Faults_ApprovalBool_refutes_mainMerge", "valid": "Workflow.Faults.ApprovalBool.control_mainMerge", "valid_test": "TestLean_Faults_ApprovalBool_control_mainMerge" },
+    { "id": "approval-base-change-resets", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.BaseChangeKeeps", "witness": "Workflow.Faults.ApprovalBool.refutes_base", "test": "TestLean_Faults_ApprovalBool_refutes_base", "valid": "Workflow.Faults.ApprovalBool.control_base", "valid_test": "TestLean_Faults_ApprovalBool_control_base" },
+    { "id": "approval-merge-on-no", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.MergesOnlyOnYes", "witness": "Workflow.Faults.ApprovalBool.refutes_merge", "test": "TestLean_Faults_ApprovalBool_refutes_merge", "valid": "Workflow.Faults.ApprovalBool.control_merge", "valid_test": "TestLean_Faults_ApprovalBool_control_merge" },
+    { "id": "approval-earlier-approval-read", "kind": "lean", "module": "Cores.Workflow.Faults.ApprovalBool", "refutes": "Workflow.Faults.ApprovalBool.MergeOfMainKeeps", "witness": "Workflow.Faults.ApprovalBool.refutes_earlier", "test": "TestLean_Faults_ApprovalBool_refutes_earlier", "valid": "Workflow.Faults.ApprovalBool.control_mainMerge", "valid_test": "TestLean_Faults_ApprovalBool_control_mainMerge" }
   ]
 }

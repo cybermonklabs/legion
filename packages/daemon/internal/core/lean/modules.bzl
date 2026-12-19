@@ -459,6 +459,8 @@ MODULES = {
     ],
     "Cores.Tree.State": [],
     "Cores.Workflow": [
+        "Cores.Workflow.ApprovalBool",
+        "Cores.Workflow.ApprovalKept",
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.C5Answers",
@@ -471,6 +473,7 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.Faults.ApprovalBool",
         "Cores.Workflow.Faults.AttestNamesOnly",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttesterUnreadWaits",
@@ -611,6 +614,7 @@ MODULES = {
         "Cores.Workflow.StepKeepsMerge",
         "Cores.Workflow.Types",
         "Cores.Workflow.UnreadRules",
+        "Cores.Workflow.Witnesses.ApprovalBool",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DraftLinked",
         "Cores.Workflow.Witnesses.EntryZeroRuns",
@@ -629,6 +633,14 @@ MODULES = {
     ],
     "Cores.Workflow.AgentWaitRules": [
         "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.ApprovalBool": [
+        "Cores.Workflow.ApprovalKept",
+    ],
+    "Cores.Workflow.ApprovalKept": [
+        "Cores.Workflow.C5Settle",
+        "Cores.Workflow.SettleRules",
+        "Cores.Workflow.StartOneDecider",
     ],
     "Cores.Workflow.Attest": [
         "Cores.Workflow.GoText",
@@ -695,6 +707,10 @@ MODULES = {
     ],
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
+    ],
+    "Cores.Workflow.Faults.ApprovalBool": [
+        "Cores.Workflow.ApprovalBool",
+        "Cores.Workflow.Witnesses.Round",
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
@@ -1268,6 +1284,9 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.Witnesses.ApprovalBool": [
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
     ],
@@ -1432,6 +1451,9 @@ ENTRIES = {
             "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
             "Cores.Acceptance.Workflow.Transport",
             "Cores.Workflow",
+            "Cores.Workflow.ApprovalBool",
+            "Cores.Workflow.ApprovalKept",
+            "Cores.Workflow.Faults.ApprovalBool",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.MergedSentBack",
@@ -1472,6 +1494,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunFrame",
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.StepKeepsMerge",
+            "Cores.Workflow.Witnesses.ApprovalBool",
             "Cores.Workflow.Witnesses.LinkedOldHead",
             "Cores.Workflow.Witnesses.Round",
             "Cores.Workflow.Witnesses.WorkStandsGap",

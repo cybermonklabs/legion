@@ -39,8 +39,8 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       if other.decision.review == rv.id then
         st := { st with s.linked := st.s.linked.set i { other with decision := takenBack other.decision } }
       i := i + 1
-    if own && st.s.pullRequest.approval.review == rv.id then
-      st := endApproval st ti "the approving review was dismissed" (stalePlaces st.s t false)
+    if own then
+      st := resetOn st ti (.review rv)
     return st
   if rv.state != DecisionApproved && rv.state != DecisionChangesRequested then return st
   let pr := if own then st.s.pullRequest else st.s.linked.getD li default
@@ -52,7 +52,7 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
   if !reviewFresh pr rv then return st
   let st := consume st
   if rv.byApp then
-    let reviewer := reviewerClaim st.s t
+    let reviewer := Workflow.reviewerClaim st.s t
     if reviewer == "" || rv.claim != reviewer then return st
     if rv.head != pr.head then
       let why := s!"it was submitted at {rv.head}, not the head {pr.head}"
@@ -66,10 +66,11 @@ def reviewOn (st : Stepping) (ti : Nat) (rv : Review) : Stepping := Id.run do
       return st
   else if !rv.canWrite then return st
   if !roundStands t then
-    if own && rv.state == DecisionChangesRequested && standing t == Merging && st.s.pullRequest.approval.head != "" &&
-        st.s.pullRequest.approval.state != ApprovalEnded then
+    if own && rv.state == DecisionChangesRequested && st.s.pullRequest.approval.yes then
+      if standing t != Merging then
+        return resetOn st ti (.review rv)
       if onMain t then
-        return tellRejection st t (rowAt st.s.rows t.id place Reviewer) 0
+        return tellRejection (startApproval st default rv) t (rowAt st.s.rows t.id place Reviewer) 0
       let st := startApproval st default rv
       let (merger, _) := entryRun st.s.runs t.id t.«at» Merger
       let st := clearReruns st ti
@@ -90,18 +91,15 @@ def roundEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State �
   let (ti, found) := taskIndex s.tasks p.task
   if !found then return (s, [])
   let t := s.tasks.getD ti default
-  if standing t == Implementing && p.cause != CauseReview && p.cause != CauseForward then
+  if standing t == Implementing && p.cause != CauseReview then
     return pullRequestEvent s «at» p
   let row := rowAt s.rows t.id (rolePlace t Reviewer) Reviewer
   let answered := p.cause == CauseReview && p.review.byApp && p.review.claim == Workflow.reviewerClaim s t &&
     p.review.claim != "" && row.completed != 0 && p.review.submitted > row.completed + answerSkew
   let st : Stepping := { s, effects := [], «at» }
-  let st := if p.cause == CauseReview then reviewOn st ti p.review
-    else if p.cause == CauseForward then forwardOn st ti p.forward
-    else changeOn st ti p
-  let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview)
-    else if p.cause == CauseForward then byComparison else p.cause
-  let st := roundAfter st ti by_
+  let st := if p.cause == CauseReview then reviewOn st ti p.review else changeOn st ti p
+  let by_ := if p.cause == CauseReview then (if answered then byAnswer else byOtherReview) else p.cause
+  let st := if onMain t && stepsPassed t then st else roundAfter st ti by_
   return (st.s, st.effects)
 
 /-- The copy's `step`, with each widened pull request event through the planted `roundEvent`. -/

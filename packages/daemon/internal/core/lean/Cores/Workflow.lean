@@ -165,6 +165,10 @@ import Cores.Workflow.StaleGate
 import Cores.Workflow.Faults.StaleNarrowed
 import Cores.Workflow.Faults.StaleBroad
 import Cores.Workflow.Faults.StaleReviewerDropped
+import Cores.Workflow.ApprovalKept
+import Cores.Workflow.ApprovalBool
+import Cores.Workflow.Witnesses.ApprovalBool
+import Cores.Workflow.Faults.ApprovalBool
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

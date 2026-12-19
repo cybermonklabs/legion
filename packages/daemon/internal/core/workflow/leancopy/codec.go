@@ -57,10 +57,9 @@ const (
 	KindAgentOccupant
 	KindAgentWaiter
 	KindAgentWaitIdentity
-	// S3's Approval, Review and ForwardAnswer (43 to 45).
+	// S3's Approval and Review (43 and 44).
 	KindApproval
 	KindReview
-	KindForwardAnswer
 )
 
 func EncodeState(s workflow.State) []byte {
@@ -297,6 +296,8 @@ func PutPullRequest(w *leancodec.Writer, p workflow.PullRequest) {
 	w.Int64(int64(p.SeenAt))
 	w.Int64(p.SeenID)
 	PutApproval(w, p.Approval)
+	w.String(p.ResetWhy)
+	w.String(p.MergerTold)
 }
 
 func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
@@ -309,6 +310,7 @@ func GetPullRequest(r *leancodec.Reader) workflow.PullRequest {
 		ConflictingHead: r.String(), Decision: GetReviewDecision(r)}
 	p.Base, p.SeenAt, p.SeenID = r.String(), core.Time(r.Int64()), r.Int64()
 	p.Approval = GetApproval(r)
+	p.ResetWhy, p.MergerTold = r.String(), r.String()
 	return p
 }
 
@@ -330,7 +332,8 @@ func MarkPullRequest(at int64, p workflow.PullRequest) workflow.PullRequest {
 		ConflictRead:       leancodec.MarkString(at+22, p.ConflictRead),
 		ConflictingHead:    leancodec.MarkString(at+23, p.ConflictingHead), Decision: MarkReviewDecision(at+24, p.Decision),
 		Base: leancodec.MarkString(at+25, p.Base), SeenAt: core.Time(leancodec.MarkInt64(at+26, int64(p.SeenAt))),
-		SeenID: leancodec.MarkInt64(at+27, p.SeenID), Approval: MarkApproval(at+28, p.Approval)}
+		SeenID: leancodec.MarkInt64(at+27, p.SeenID), Approval: MarkApproval(at+28, p.Approval),
+		ResetWhy: leancodec.MarkString(at+29, p.ResetWhy), MergerTold: leancodec.MarkString(at+30, p.MergerTold)}
 }
 
 func PutMergeForward(w *leancodec.Writer, m workflow.MergeForward) {
@@ -769,27 +772,27 @@ func MarkWorkPoint(at int64, p workflow.WorkPoint) workflow.WorkPoint {
 		Episode: leancodec.MarkInt64(at+3, p.Episode)}
 }
 
-// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest and Tells. The copy carries no Own (it
-// derives the task's own pull request from State.PullRequest, INFRA-6532 S1), so p.Own is not on the wire.
+// PutPullRequestEvent writes p as the Lean copy reads it: its Task, PullRequest, Tells, Cause, Review and NewWork. The
+// copy carries no Own (it derives the task's own pull request from State.PullRequest, INFRA-6532 S1).
 func PutPullRequestEvent(w *leancodec.Writer, p workflow.PullRequestEvent) {
 	w.String(p.Task)
 	PutPullRequest(w, p.PullRequest)
 	w.Bool(p.Tells)
 	w.String(p.Cause)
 	PutReview(w, p.Review)
-	PutForwardAnswer(w, p.Forward)
+	w.Bool(p.NewWork)
 }
 
 func GetPullRequestEvent(r *leancodec.Reader) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: r.String(), PullRequest: GetPullRequest(r), Tells: r.Bool(), Cause: r.String(),
-		Review: GetReview(r), Forward: GetForwardAnswer(r)}
+		Review: GetReview(r), NewWork: r.Bool()}
 }
 
 func MarkPullRequestEvent(at int64, p workflow.PullRequestEvent) workflow.PullRequestEvent {
 	return workflow.PullRequestEvent{Task: leancodec.MarkString(at+1, p.Task),
 		PullRequest: MarkPullRequest(at+2, p.PullRequest), Tells: leancodec.MarkBool(at+3, p.Tells),
 		Cause: leancodec.MarkString(at+4, p.Cause), Review: MarkReview(at+5, p.Review),
-		Forward: MarkForwardAnswer(at+6, p.Forward)}
+		NewWork: leancodec.MarkBool(at+6, p.NewWork)}
 }
 
 func PutReport(w *leancodec.Writer, p workflow.Report) {
@@ -883,15 +886,13 @@ func PutEffect(w *leancodec.Writer, e workflow.Effect) {
 	PutJoin(w, e.Join)
 	PutAgentWaitIdentity(w, e.AgentWait)
 	PutMessage(w, e.Message)
-	PutForwardAnswer(w, e.Forward)
 }
 
 func GetEffect(r *leancodec.Reader) workflow.Effect {
 	return workflow.Effect{ID: core.EffectID(r.Int64()), Kind: workflow.EffectKind(r.String()), Owe: GetOwe(r),
 		Notice: GetNotice(r), Refuse: GetRefusal(r), Open: leancodec.GetOpen(r), Close: leancodec.GetClose(r),
 		Moot: leancodec.GetMoot(r), Step: GetStepRecord(r), Read: GetPullRequestKey(r), Merge: GetPullRequestKey(r), Tell: GetTell(r),
-		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r),
-		Forward: GetForwardAnswer(r)}
+		Late: GetLateReview(r), Inputs: GetReadInputs(r), Join: GetJoin(r), AgentWait: GetAgentWaitIdentity(r), Message: GetMessage(r)}
 }
 
 func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
@@ -903,8 +904,7 @@ func MarkEffect(at int64, e workflow.Effect) workflow.Effect {
 		Read: MarkPullRequestKey(at+10, e.Read), Merge: MarkPullRequestKey(at+11, e.Merge),
 		Tell: MarkTell(at+12, e.Tell), Late: MarkLateReview(at+13, e.Late),
 		Inputs: MarkReadInputs(at+14, e.Inputs), Join: MarkJoin(at+15, e.Join),
-		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message),
-		Forward: MarkForwardAnswer(at+18, e.Forward)}
+		AgentWait: MarkAgentWaitIdentity(at+16, e.AgentWait), Message: MarkMessage(at+17, e.Message)}
 }
 
 func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {
@@ -1223,34 +1223,17 @@ func MarkAgentWaitIdentity(p int64, a workflow.AgentWaitIdentity) workflow.Agent
 		Agent: leancodec.MarkString(p+3, a.Agent), ClaimAgent: leancodec.MarkString(p+4, a.ClaimAgent)}
 }
 
-// PutApproval writes the copy's Approval: head, base, review, approver, person, entry, state, at, why,
-// asked and told (S3).
+// PutApproval writes the copy's Approval: yes (INFRA-3570 spec v117, R13).
 func PutApproval(w *leancodec.Writer, a workflow.Approval) {
-	w.String(a.Head)
-	w.String(a.Base)
-	w.Int64(a.Review)
-	w.String(a.Approver)
-	w.Bool(a.Person)
-	w.Int64(a.Entry)
-	w.String(a.State)
-	w.String(a.At)
-	w.String(a.Why)
-	w.Int64(a.Asked)
-	w.String(a.Told)
+	w.Bool(a.Yes)
 }
 
 func GetApproval(r *leancodec.Reader) workflow.Approval {
-	return workflow.Approval{Head: r.String(), Base: r.String(), Review: r.Int64(), Approver: r.String(), Person: r.Bool(),
-		Entry: r.Int64(), State: r.String(), At: r.String(), Why: r.String(), Asked: r.Int64(), Told: r.String()}
+	return workflow.Approval{Yes: r.Bool()}
 }
 
 func MarkApproval(at int64, a workflow.Approval) workflow.Approval {
-	return workflow.Approval{Head: leancodec.MarkString(at+1, a.Head), Base: leancodec.MarkString(at+2, a.Base),
-		Review: leancodec.MarkInt64(at+3, a.Review), Approver: leancodec.MarkString(at+4, a.Approver),
-		Person: leancodec.MarkBool(at+5, a.Person), Entry: leancodec.MarkInt64(at+6, a.Entry),
-		State: leancodec.MarkString(at+7, a.State), At: leancodec.MarkString(at+8, a.At),
-		Why: leancodec.MarkString(at+9, a.Why), Asked: leancodec.MarkInt64(at+10, a.Asked),
-		Told: leancodec.MarkString(at+11, a.Told)}
+	return workflow.Approval{Yes: leancodec.MarkBool(at+1, a.Yes)}
 }
 
 // PutReview writes the copy's Review: repo, number, id, state, head, base, author, canWrite, byApp,
@@ -1285,29 +1268,4 @@ func MarkReview(at int64, v workflow.Review) workflow.Review {
 		ByApp: leancodec.MarkBool(at+9, v.ByApp), Claim: leancodec.MarkString(at+10, v.Claim),
 		Entry: leancodec.MarkInt64(at+11, v.Entry), Submitted: core.Time(leancodec.MarkInt64(at+12, int64(v.Submitted))),
 		Body: leancodec.MarkString(at+13, v.Body)}
-}
-
-// PutForwardAnswer writes the copy's ForwardAnswer: repo, number, from, head, base, read, carries and
-// authors (S3).
-func PutForwardAnswer(w *leancodec.Writer, f workflow.ForwardAnswer) {
-	w.String(f.Repo)
-	w.Int64(f.Number)
-	w.String(f.From)
-	w.String(f.Head)
-	w.String(f.Base)
-	w.Bool(f.Read)
-	w.Bool(f.Carries)
-	leancodec.List(w, f.Authors, (*leancodec.Writer).String)
-}
-
-func GetForwardAnswer(r *leancodec.Reader) workflow.ForwardAnswer {
-	return workflow.ForwardAnswer{Repo: r.String(), Number: r.Int64(), From: r.String(), Head: r.String(), Base: r.String(),
-		Read: r.Bool(), Carries: r.Bool(), Authors: leancodec.ReadList(r, (*leancodec.Reader).String)}
-}
-
-func MarkForwardAnswer(at int64, f workflow.ForwardAnswer) workflow.ForwardAnswer {
-	return workflow.ForwardAnswer{Repo: leancodec.MarkString(at+1, f.Repo), Number: leancodec.MarkInt64(at+2, f.Number),
-		From: leancodec.MarkString(at+3, f.From), Head: leancodec.MarkString(at+4, f.Head),
-		Base: leancodec.MarkString(at+5, f.Base), Read: leancodec.MarkBool(at+6, f.Read),
-		Carries: leancodec.MarkBool(at+7, f.Carries), Authors: leancodec.MarkList(at+8, f.Authors, leancodec.MarkString)}
 }

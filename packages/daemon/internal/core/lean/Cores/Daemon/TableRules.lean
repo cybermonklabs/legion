@@ -22,23 +22,18 @@ open Core
   busy with another task: the held start", with the start limit, owed by the issue's architect
   (dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2). When the worker is free the task
   starts at its place, which opens the `step` row.
-- R7's row "a review round waits on GitHub's merge state" (S3, `ReviewWaitBound`, 30 minutes, the issue's architect)
-  is no kind of its own: it is the work limit of the round's obligation where the round waits on GitHub, and the round's
-  obligation is the composed route's, on site ii's round effect (LEGION 2026-12-18 07:39Z: "One obligation for a
-  waiting round: the round, with the 30-minute deadline of R7's row"; N1's own `review_wait` kind went).
-- `comparison` (S3, `ComparisonBound`): the comparison of a forward merge that has no answer yet, with R7's row-3
-  limit, a row of its own, owed by the issue's architect (Q4, LEGION 2026-12-17 22:40Z,
-  dispatch://INFRA-3570/comment/c09f8419-5c62-4204-981c-4a1ccdb21606: "An unreadable comparison stays pending. At the
-  deadline the issue's architect is told").
+- R7's row "a review round waits on GitHub's merge state" is gone (the owner's ask d5dc55fd, INFRA-6532 2026-12-19: no
+  program wait on GitHub's merge state): a round waiting on GitHub opens no obligation of its own and names no work
+  limit; the round effect of a round that answers nothing is the composed route's obligation with the start limit.
 
-The workflow core opens no other kind (`doc.go:304-309`, and since S3 in this copy first the comparison row above;
-C5's `Workflow.expects`): with no stopped task
+The workflow core opens no other kind (`doc.go:304-309`; C5's `Workflow.expects`), and since INFRA-3570 spec v117 R13
+(the owner's answer to D7) no comparison of a forward merge either: with no stopped task
 (dispatch://INFRA-9097/comment/38bcdbc5-962c-4c40-90ae-91e1eb7ac639) it opens no stop's `notice`. Neither the leaf's
 bounds (`core.go:21-26`) nor the table's `Limits.Work` name a notice bound, and the table ends a notice it holds only by
 withdrawal (`table.go:27-29`). The sessions and delivery cores, which opened the `wait` and `deliver` kinds, are
 deleted (LEGION's 2243e32a), and `core.ValidOutcome` takes no Close of either since 71c705ae (`core.go:49-62`). -/
 def OpenedKind (k : String) : Prop :=
-  k = "step" ∨ k = "start" ∨ k = "comparison"
+  k = "step" ∨ k = "start"
 
 instance (k : String) : Decidable (OpenedKind k) := by unfold OpenedKind; infer_instance
 
@@ -51,15 +46,13 @@ closes at one of its work outcomes"):
   `step.go:209-211`, test `step_attest_test.go:582`).
 - `start`: R7's outcome "the worker is free and the task starts at its place": `started`, the held
   start's agent became free and its entry was raised (`doc.go:310-312`).
-- `comparison`: a read of the comparison answered (`answered`).
 
 Any other kind has no work outcome here. No core opens a `notice` at this head, and no event of this
 slice carries a notice or does the work it asks for, so a notice the table holds ends only by a
 withdrawal (`table.go:27-29`; `core.ValidOutcome` refuses every Close of it, `core.go:53-62`). -/
 def R7Outcome (k : String) (o : Outcome) : Prop :=
   (k = "step" ∧ (o = "delivered" ∨ o = "advanced")) ∨
-  (k = "start" ∧ o = "started") ∨
-  (k = "comparison" ∧ o = "answered")
+  (k = "start" ∧ o = "started")
 
 instance (k : String) (o : Outcome) : Decidable (R7Outcome k o) := by unfold R7Outcome; infer_instance
 
@@ -97,9 +90,7 @@ theorem validOutcome_iff_r7 (k : String) (o : Outcome) :
   · subst hs; simp [Started]
   · by_cases ht : k = "step"
     · subst ht; simp [Delivered, Advanced]
-    · by_cases hc : k = "comparison"
-      · subst hc; simp [Answered]
-      · simp [hs, ht, hc]
+    · simp [hs, ht]
 
 /-- The copy's `withdrawing` accepts exactly the leaf's withdrawals. -/
 theorem withdrawing_iff_leaf (w : Withdrawal) : withdrawing w = true ↔ LeafWithdrawal w := by

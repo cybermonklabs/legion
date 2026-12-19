@@ -11,29 +11,23 @@ namespace Daemon
 
 open Core
 
-/-- `Limits`. `workReviewWait` is S3's: the work limit of `ReviewWaitBound`, R7's row "a review round waits on
-GitHub's merge state", 30 minutes (N1, LEGION 2026-12-17 23:05Z; the bound the engine used for the deferred technical
-read, `classify.NullMergeableTellAfter`), which the round's obligation names where the round waits on GitHub (LEGION
-2026-12-18 07:39Z). `ComparisonBound` takes `workDeliver`, R7's row-3 limit (Q4). -/
+/-- `Limits`. No row waits on GitHub's merge state with a work limit of its own: the owner's ask d5dc55fd
+(INFRA-6532, 2026-12-19) removed the program wait on GitHub's merge state, and with it S3's `workReviewWait`. -/
 structure Limits where
   runner : Time
   turn : Time
   start : Time
   workStart : Time
   workDeliver : Time
-  workReviewWait : Time := 1800000
 deriving DecidableEq, Repr, Inhabited
 
 def defaultLimits : Limits :=
-  { runner := 10000, turn := 60000, start := 3600000, workStart := 900000, workDeliver := 120000,
-    workReviewWait := 1800000 }
+  { runner := 10000, turn := 60000, start := 3600000, workStart := 900000, workDeliver := 120000 }
 
 /-- `Limits.Work`: the work limit of `b`, and whether a core names `b`. -/
 def Limits.work (l : Limits) (b : Bound) : Time × Bool :=
   if b = StartBound then (l.workStart, true)
   else if b = DeliverBound then (l.workDeliver, true)
-  else if b = ReviewWaitBound then (l.workReviewWait, true)
-  else if b = ComparisonBound then (l.workDeliver, true)
   else (0, false)
 
 def Limits.budget (l : Limits) : Time := l.start + 2 * l.turn + 5 * l.runner

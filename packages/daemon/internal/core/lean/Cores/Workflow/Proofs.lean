@@ -527,27 +527,23 @@ def readMergeOf (x : State) : Effect :=
   { (default : Effect) with
     kind := EffectReadMergeState, read := { repo := x.pullRequest.repo, number := x.pullRequest.number } }
 
-/-- R3, the round's wait on GitHub (N1 and N11, LEGION 2026-12-17 23:05Z; LEGION 2026-12-18 07:39Z: the round is the one
-obligation of a waiting round, and N1's `review_wait` obligation went): once a reviewer's completion at `T`'s review
-settled the round, read_merge_state of the pull request where the round of `T`, as the step leaves it in `x`, waits on
-GitHub (`roundWaits`: a technical read deferred to GitHub's merge state, or an approval of a pull request of the round
-waiting on its merge state). It opens nothing and closes nothing. No other report asks the read. -/
+/-- R3, the round's wait on GitHub (N1 and N11, LEGION 2026-12-17 23:05Z; the owner's ask d5dc55fd, INFRA-6532
+2026-12-19: no program wait on GitHub's merge state): once a reviewer's completion at `T`'s review settled the round,
+read_merge_state of the pull request where the round of `T`, as the step leaves it in `x`, waits on GitHub
+(`roundWaits`: a technical read deferred to GitHub's merge state, or an approval of a pull request of the round waiting
+on its merge state). It opens nothing and closes nothing. No other report asks the read. -/
 def waitRead (s : State) (r : Report) (x : State) : List Effect :=
   if Case.stands s r = Reviewing ∧ roundWaits x (x.tasks.getD (Case.index s r) default) = true then [readMergeOf x]
   else []
 
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570): the round a review round that answers nothing opens
 (`openRound`), where `T` stands at its review, runs, waits for nothing and is owed to no one once rule 17 closed the
-run's waits: the reviewer's claim, `T`'s task, place and entry, and the words to the reviewer; none otherwise. Where
-the round, in the state `x` it is opened in, waits on GitHub (`roundWaits`), the round names R7's row "a review round
-waits on GitHub's merge state" as its work limit (`Core.ReviewWaitBound`, R3: LEGION 2026-12-18 07:39Z). -/
-def roundOf (s : State) (t : Core.Time) (r : Report) (x : State) : List Effect :=
+run's waits: the reviewer's claim, `T`'s task, place and entry, and the words to the reviewer; none otherwise. It names
+no work limit of its own, whether or not the round waits on GitHub (the owner's ask d5dc55fd). -/
+def roundOf (s : State) (t : Core.Time) (r : Report) (_x : State) : List Effect :=
   if Case.stands s r = Reviewing ∧ (Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
       (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true then
-    [if roundWaits x (x.tasks.getD (Case.index s r) default) = true then
-      { roundEffect (Case.task s r) (worked s t r) with
-        «open» := { (default : Core.Open) with workLimit := Core.ReviewWaitBound } }
-     else roundEffect (Case.task s r) (worked s t r)]
+    [roundEffect (Case.task s r) (worked s t r)]
   else []
 
 /-- The retro-held notice of the hold `hold` on `T`'s retro. -/
@@ -2856,14 +2852,9 @@ theorem emitAll_app (st : Stepping) (es : List Effect) :
     · simp [h2, unId]
 
 /-- The round `openRound` emits from `X` for the task at `ti`, the run `w`: one where the task runs, waits for nothing
-and is owed to no one (`roundDue`), none otherwise; with R7's 30-minute work limit where its round waits on GitHub. -/
+and is owed to no one (`roundDue`), none otherwise. -/
 def roundList (X : Stepping) (ti : Nat) (w : StepRecord) : List Effect :=
-  if roundDue X ti = true then
-    [if roundWaits X.s (X.s.tasks.getD ti default) = true then
-      { roundEffect (X.s.tasks.getD ti default) w with
-        «open» := { (default : Core.Open) with workLimit := Core.ReviewWaitBound } }
-     else roundEffect (X.s.tasks.getD ti default) w]
-  else []
+  if roundDue X ti = true then [roundEffect (X.s.tasks.getD ti default) w] else []
 
 theorem openRound_emitAll (X : Stepping) (ti : Nat) (w : StepRecord) :
     openRound X ti w = emitAll X (roundList X ti w) := by
@@ -3086,7 +3077,7 @@ theorem afterEntry_of_standing {X : Stepping} {t : Task} {step : LineStep}
     (h : standing (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default) ≠ Merging) : afterEntry X t step = X := by
   have hb : (standing (X.s.tasks.getD (taskIndex X.s.tasks t.id).1 default) == Merging) = false := by
     simpa using h
-  have ho : oweRerun X (taskIndex X.s.tasks t.id).1 X.s.pullRequest.approval.why = X := by
+  have ho : oweRerun X (taskIndex X.s.tasks t.id).1 X.s.pullRequest.resetWhy = X := by
     unfold oweRerun
     dsimp only
     split

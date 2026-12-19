@@ -2,137 +2,58 @@ import Cores.Workflow.Round
 import Cores.Workflow.Witnesses.Round
 
 /-!
-# RoundMergeUnapproved: the approval counts where it does not stand
+# RoundMergeUnapproved: the merger is told to merge while the approval reads no
 
-Three planted faults of G2 (INFRA-3570 R13, "an approval counts only for the commit it approves"; LEGION's Q1, Q4, Q7):
+A planted fault of G2 (INFRA-3570 spec v117, R13: "the merger reads it when it merges a head"; A8):
 
-- `tellMerger` tells the merger to merge while the approval is pending: it drops `a.state == ""` from `merges`.
-  `MergeToldOnlyWhereApproved` refuses it (`refutes_merge`).
-- `forwardOn` ends the approval on an answer no read gave (#9524's B1): it drops `!f.read` from its guard.
-  `UnreadComparisonKeepsPending` refuses it (`refutes_unread`).
-- `forwardOn` carries the approval over a commit of its approver: it drops `!f.authors.contains a.approver`.
-  `ApproverCommitEnds` refuses it (`refutes_approver`).
+- `tellMerger` tells the merger to merge whatever the approval reads: it drops `pr.approval.yes` from `merges`.
+  `MergeOnlyOnYes` refuses it (`refutes_merge`).
 
-Each `control` is the copy's theorem; each `control_*_here` reads the copy on the same state.
+S3's two faults of the read of new commits (an answer no read gave that ends the approval, `refutes_unread`; an
+approval carried over a commit of its approver, `refutes_approver`) are gone with the comparison: since INFRA-3570 spec
+v117, R13, with the owner's answer to D7, no read of new commits exists and no reset reads who approved.
+
+`control_merge` is the copy's theorem; `control_merge_here` reads the copy on the same state.
 -/
 
 namespace Workflow.Faults.RoundMergeUnapproved
 
 open Workflow Workflow.Round Workflow.Witnesses.Round
 
-/-- The copy's `tellMerger`, telling merge whatever the approval's state. -/
+/-- The copy's `tellMerger`, telling merge whatever the approval reads. -/
 def tellMerger (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let t := st.s.tasks.getD ti default
   let pr := st.s.pullRequest
-  let a := pr.approval
-  if standing t != Merging || a.head == "" || pr.state != PullRequestOpen then return st
-  let merges := t.reruns.isEmpty && (a.head == pr.head || carriedTo pr a.head)
+  if standing t != Merging || pr.state != PullRequestOpen then return st
+  let merges := t.reruns.isEmpty
   let status := if merges then "merge" else "hold"
   let told := status ++ "@" ++ pr.head
-  if a.told == told then return st
-  let st := { st with s.pullRequest.approval := { a with told } }
+  if pr.mergerTold == told then return st
+  let st := { st with s.pullRequest.mergerTold := told }
   let merger := claimOf st.s t t.«at»
   if merger == "" then return st
-  let words := if merges then mergeMayWords pr pr.head else mergeHoldWords pr (holdWhy a t pr.head)
+  let words := if merges then mergeMayWords pr pr.head else mergeHoldWords pr (holdWhy pr t)
   return (emit st { (default : Effect) with
     kind := EffectRoleMessage, message := { «to» := merger, role := Merger, body := words } }).2
 
-/-- The copy's `forwardOn`, reading an answer no read gave as a comparison that found a commit that is no forward
-merge. -/
-def forwardOnUnread (st : Stepping) (ti : Nat) (f : ForwardAnswer) : Stepping := Id.run do
-  let pr := st.s.pullRequest
-  let a := pr.approval
-  if f.repo != pr.repo || f.number != pr.number || a.state != ApprovalPending || f.«from» != a.head ||
-      f.head != a.«at» || f.head != pr.head || f.base != a.base then return st
-  let st := (emit st { (default : Effect) with
-    kind := EffectClose
-    close := { kind := "comparison", subject := comparisonSubject st.s.issue pr, episode := a.asked,
-               outcome := Core.Answered } }).2
-  let st := { st with s.pullRequest.approval := { st.s.pullRequest.approval with asked := 0 } }
-  let t := st.s.tasks.getD ti default
-  if f.carries && !f.authors.contains a.approver then
-    return Workflow.tellMerger st ti
-  if f.carries then return endApproval st ti "a commit by the agent that approved" (stalePlaces st.s t false)
-  return endApproval st ti "a commit that is no forward merge" (stalePlaces st.s t true)
+/-- Task `a` at its merge, the approval of its own pull request reading no, no stale step running again. -/
+def unapproved : Stepping := stepping (atMerge (approval false))
 
-/-- The copy's `forwardOn`, carrying the approval over every forward merge, its approver's commits included. -/
-def forwardOnApprover (st : Stepping) (ti : Nat) (f : ForwardAnswer) : Stepping := Id.run do
-  let pr := st.s.pullRequest
-  let a := pr.approval
-  if f.repo != pr.repo || f.number != pr.number || a.state != ApprovalPending || f.«from» != a.head ||
-      f.head != a.«at» || f.head != pr.head || f.base != a.base || !f.read then return st
-  let st := (emit st { (default : Effect) with
-    kind := EffectClose
-    close := { kind := "comparison", subject := comparisonSubject st.s.issue pr, episode := a.asked,
-               outcome := Core.Answered } }).2
-  let st := { st with s.pullRequest.approval := { st.s.pullRequest.approval with asked := 0 } }
-  let t := st.s.tasks.getD ti default
-  if f.carries then
-    return Workflow.tellMerger { st with s.pullRequest.approval := { st.s.pullRequest.approval with state := "" } } ti
-  return endApproval st ti "a commit that is no forward merge" (stalePlaces st.s t true)
-
-/-- Task `a` at its merge, the approval of `h2` pending at `h2`. -/
-def pendingHere : Stepping := stepping (atMerge (approval "h2" ApprovalPending "h2"))
-
-/-- Task `a` at its merge, the approval of `h1` pending at `h2` on the comparison of episode 5. -/
-def pending : Stepping := stepping (atMerge { approval "h1" ApprovalPending "h2" with asked := 5 })
-
-/-- The answer of the comparison that no read gave. -/
-def unread : ForwardAnswer := answer false false []
-
-/-- The comparison's answer: every commit a forward merge, one of them by the approver. -/
-def byApprover : ForwardAnswer := answer true true [Workflow.Witnesses.Round.reviewerClaim]
-
-/-- The fault fires: the planted `tellMerger` tells merge at `h2` while the approval is pending. -/
+/-- The fault fires: the planted `tellMerger` tells merge at `h2` while the approval reads no. -/
 theorem fires_merge :
-    (tellMerger pendingHere 0).s.pullRequest.approval.told = "merge@" ++ pendingHere.s.pullRequest.head ∧
-    pendingHere.s.pullRequest.approval.told ≠ "merge@" ++ pendingHere.s.pullRequest.head ∧
-    pendingHere.s.pullRequest.approval.state ≠ "" := by
+    (tellMerger unapproved 0).s.pullRequest.mergerTold = "merge@" ++ unapproved.s.pullRequest.head ∧
+    unapproved.s.pullRequest.mergerTold ≠ "merge@" ++ unapproved.s.pullRequest.head ∧
+    unapproved.s.pullRequest.approval.yes = false := by
   decide +kernel
 
-/-- CLOSED: `MergeToldOnlyWhereApproved` refuses a merger told to merge while the approval is pending. -/
-theorem refutes_merge : ¬ MergeToldOnlyWhereApproved tellMerger := fun h =>
-  fires_merge.2.2 (h pendingHere 0 fires_merge.1 fires_merge.2.1).1
+/-- CLOSED: `MergeOnlyOnYes` refuses a merger told to merge while the approval reads no. -/
+theorem refutes_merge : ¬ MergeOnlyOnYes tellMerger := fun h =>
+  Bool.false_ne_true (fires_merge.2.2.symm.trans (h unapproved 0 fires_merge.1 fires_merge.2.1).1)
 
-theorem control_merge : MergeToldOnlyWhereApproved Workflow.tellMerger := tellMerger_merge_only_where_approved
+theorem control_merge : MergeOnlyOnYes Workflow.tellMerger := tellMerger_merges_only_on_yes
 
 /-- The control on the same state: the copy tells the merger to hold. -/
-theorem control_merge_here : (Workflow.tellMerger pendingHere 0).s.pullRequest.approval.told = "hold@h2" := by
-  decide +kernel
-
-/-- The fault fires: the planted `forwardOn` ends the approval on the answer no read gave. -/
-theorem fires_unread :
-    unread.read = false ∧ (forwardOnUnread pending 0 unread).s.pullRequest.approval.state = ApprovalEnded ∧
-    pending.s.pullRequest.approval.state = ApprovalPending := by
-  decide +kernel
-
-/-- CLOSED: `UnreadComparisonKeepsPending` refuses an approval ended on an unread comparison. -/
-theorem refutes_unread : ¬ UnreadComparisonKeepsPending forwardOnUnread := fun h => by
-  have e := h pending 0 unread fires_unread.1
-  have f := fires_unread.2.1
-  rw [e, fires_unread.2.2] at f
-  exact absurd f (by decide)
-
-theorem control_unread : UnreadComparisonKeepsPending forwardOn := forwardOn_unread_keeps_pending
-
-/-- The control on the same state: the copy keeps the approval pending. -/
-theorem control_unread_here : (forwardOn pending 0 unread).s.pullRequest.approval.state = ApprovalPending := by
-  decide +kernel
-
-/-- The fault fires: the planted `forwardOn` keeps the approval standing over the approver's own commit. -/
-theorem fires_approver : (forwardOnApprover pending 0 byApprover).s.pullRequest.approval.state = "" := by
-  decide +kernel
-
-/-- CLOSED: `ApproverCommitEnds` refuses an approval carried over its approver's commit. -/
-theorem refutes_approver : ¬ ApproverCommitEnds forwardOnApprover := fun h => by
-  have e := h pending 0 byApprover rfl rfl rfl (by decide +kernel) rfl rfl rfl rfl rfl (by decide +kernel)
-  rw [fires_approver] at e
-  exact absurd e (by decide)
-
-theorem control_approver : ApproverCommitEnds forwardOn := forwardOn_approver_commit_ends
-
-/-- The control on the same state: the copy ends the approval. -/
-theorem control_approver_here : (forwardOn pending 0 byApprover).s.pullRequest.approval.state = ApprovalEnded := by
+theorem control_merge_here : (Workflow.tellMerger unapproved 0).s.pullRequest.mergerTold = "hold@h2" := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.RoundMergeUnapproved.fires_merge' depends on axioms: [propext] -/
@@ -143,21 +64,5 @@ theorem control_approver_here : (forwardOn pending 0 byApprover).s.pullRequest.a
 #guard_msgs in #print axioms control_merge
 /-- info: 'Workflow.Faults.RoundMergeUnapproved.control_merge_here' depends on axioms: [propext] -/
 #guard_msgs in #print axioms control_merge_here
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.fires_unread' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires_unread
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.refutes_unread' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_unread
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.control_unread' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_unread
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.control_unread_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_unread_here
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.fires_approver' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms fires_approver
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.refutes_approver' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms refutes_approver
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.control_approver' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_approver
-/-- info: 'Workflow.Faults.RoundMergeUnapproved.control_approver_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms control_approver_here
 
 end Workflow.Faults.RoundMergeUnapproved

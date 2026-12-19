@@ -1252,30 +1252,20 @@ theorem KeepsMerged.settleRound {a x : Stepping} {ti : Nat} {row : Row} {by_ : S
     | with_reducible exact KeepsMerged.roundOpens (KeepsMerged.stuckRound h)
     | with_reducible exact KeepsMerged.roundOpens h
 
-/-! ### S3: the widened `pull_request` event (the review event, the comparison's answer, the change), then the round
+/-! ### S3: the widened `pull_request` event (the review event, the change), then the round
 
-Each writes at most the reruns of its task (`endApproval`) and the round's records, but the review event's return out of
+Each writes at most the reruns of its task (`resetApproval`) and the round's records, but the review event's return out of
 the merge, which the fixed copy takes only for work not on main (LEGION 2026-12-18 07:39Z, S3 rule 1; 15:32Z). The
 round after reads the reference's `Low` of the task, which the event's guard gives (`roundEvent`, 22:52Z). -/
 
-theorem KeepsMerged.mootComparison {a x : Stepping} {by_ : Core.Withdrawal} (h : KeepsMerged a x) :
-    KeepsMerged a (mootComparison x by_) := by
-  ok_unfold [Workflow.mootComparison]
+theorem KeepsMerged.resetApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
+    (h : KeepsMerged a x) : KeepsMerged a (resetApproval x ti why stale) := by
+  ok_unfold [Workflow.resetApproval]
   repeat' km_step
 
-theorem KeepsMerged.endApproval {a x : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (h : KeepsMerged a x) : KeepsMerged a (endApproval x ti why stale) := by
-  ok_unfold [Workflow.endApproval]
-  repeat' km_step
-
-theorem KeepsMerged.approvalOnHead {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
-    KeepsMerged a (approvalOnHead x ti) := by
-  ok_unfold [Workflow.approvalOnHead]
-  repeat' km_step
-
-theorem KeepsMerged.forwardOn {a x : Stepping} {ti : Nat} {f : ForwardAnswer} (h : KeepsMerged a x) :
-    KeepsMerged a (forwardOn x ti f) := by
-  ok_unfold [Workflow.forwardOn]
+theorem KeepsMerged.resetOn {a x : Stepping} {ti : Nat} {o : OwnEvent} (h : KeepsMerged a x) :
+    KeepsMerged a (resetOn x ti o) := by
+  ok_unfold [Workflow.resetOn]
   repeat' km_step
 
 theorem KeepsMerged.startApproval {a x : Stepping} {d : ReviewDecision} {rv : Review} (h : KeepsMerged a x) :

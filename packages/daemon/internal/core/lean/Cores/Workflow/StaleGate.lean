@@ -5,10 +5,11 @@ import Cores.Workflow.Witnesses.Round
 /-!
 # The steps that run again at the merge are the steps the merge waits for (INFRA-6532 S3)
 
-When an approval ends at the merge, its stale steps run again in place there (`stalePlaces`, `Step.lean`; INFRA-3570
-R13, R24). The merge waits for two things: the approval (A8: the merger merges only on a standing approval, and only the
-reviewer's run again at the merge gives it again, `reviewOn` at `reviewRerun`), and the gate, which waits for the current
-pass of every step at which it reads attested inputs (`attesterCovered`, `Attest.lean:650-661`, read by `mergeAttested`,
+When the approval resets at the merge, its stale steps run again in place there (`stalePlaces`, `Step.lean`; INFRA-3570
+R13, R24). The merge waits for two things: the approval (A8: the merger merges only while the approval reads yes, and
+only the reviewer's run again at the merge sets it to yes again, `reviewOn` at `reviewRerun`), and the gate, which
+waits for the current pass of every step at which it reads attested inputs (`attesterCovered`, `Attest.lean:650-661`,
+read by `mergeAttested`,
 `Attest.lean:813-821`). LEGION ruled on 2026-12-18 that the steps that run again are "exactly those whose current pass at
 the head the merge's gate waits for" (18:37Z), and to keep the plan reviews the gate counts (18:41Z). A narrower
 selection leaves the merge waiting on a stale step that never runs again (`Faults/StaleNarrowed.lean`, the gate's plan
@@ -21,21 +22,22 @@ drift:
 - `stale_eq_gate`: a place is stale exactly where the merge waits for it (`GatePlace`), by construction.
 - `gate_places_rerun` (`GateRerun`): every place at which the gate reads attested inputs, before the merge, runs again.
 - `reruns_gated` (`RerunGated`): every place that runs again is one the merge waits for.
-- `endApproval_reruns_reviewer` (`EndedApprovalRerunsReviewer`): an ended approval puts the reviewer's step among the
-  task's reruns, so the approval can stand again.
+- `resetApproval_reruns_reviewer` (`ResetRerunsReviewer`): a reset puts the reviewer's step among the task's reruns,
+  so the approval can read yes again.
 
 On a plan without attestations the gate reads no attested inputs, the merge waits for the approval alone, and
-`stalePlaces` keeps the selection by type (`typedStalePlaces`). G4, no wait for ever at an ended approval (INFRA-6532 R7,
-R13), is not vacuous on either kind of plan (`g4_attesting`, `g4_reviewer_early`, `g4_reviewer_other_type`,
-`g4_no_inputs`, `g4_unattested`): an ended approval owes the reviewer's step again, and once that step passes at the
-reviewer's new approval the merger is told to merge.
+`stalePlaces` keeps the selection by type (`typedStalePlaces`). G4, no wait for ever at an approval that reads no
+(INFRA-6532 R7, R13), is not vacuous on either kind of plan (`g4_attesting`, `g4_reviewer_early`,
+`g4_reviewer_other_type`, `g4_no_inputs`, `g4_unattested`): a new commit that is no merge of main at the merge (R13
+v117, with the owner's answer to D7) owes the reviewer's step again, and once that step passes at the reviewer's new
+approval the merger is told to merge.
 -/
 
 namespace Workflow.StaleGate
 
 open Workflow
 open Workflow.Rows.Fixtures (lineStep implementer outliner task)
-open Workflow.Witnesses.Round (reviewer merger atMerge approval answer appReview pull stepping)
+open Workflow.Witnesses.Round (reviewer merger atMerge approval appReview pull stepping)
 
 /-! ## A step place is a place of the line -/
 
@@ -99,8 +101,8 @@ theorem stepAt_ok {t : Task} {p : Int64} (h : isStepPlace t p = true) : (stepAt 
 
 /-- `p` is a step place of `t`'s line before its merge (`isStepPlace`) whose current pass at the head the merge waits
 for: the reviewer's (`rolePlace t Reviewer`), whose decision is the approval (A8), or one at which the gate reads attested
-inputs (`attestedInputs`, as `attesterCovered` reads them), with `testing` off only of the type review (an approval that
-ends with no commit, or on the approver's own, leaves the testers' passes current: LEGION's Q1, Q3, Q9). -/
+inputs (`attestedInputs`, as `attesterCovered` reads them), with `testing` off only of the type review (a reset with no
+new commit, a dismissal or a request for changes, leaves the testers' passes current: LEGION's Q3, Q9; `resetBy`). -/
 def GatePlace (s : State) (t : Task) (testing : Bool) (p : Int64) : Prop :=
   p < mergePlace t ∧ isStepPlace t p = true ∧
     (p = rolePlace t Reviewer ∨ attestedInputs s t p ≠ [] ∧ (testing = true ∨ (stepAt t p).1.type = TypeReview))
@@ -143,32 +145,20 @@ theorem reruns_gated : RerunGated stalePlaces := fun _ _ _ _ ha hp => (stale_eq_
 
 /-! ## The reviewer's step runs again -/
 
-/-- What `endApproval` leaves of the task at `ti`, where the approval stood: its reruns joined with `stale`. -/
-theorem endApproval_reruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64}
-    (hti : ti < st.s.tasks.length) (hhead : st.s.pullRequest.approval.head ≠ "")
-    (hstate : st.s.pullRequest.approval.state ≠ ApprovalEnded) :
-    ((endApproval st ti why stale).s.tasks.getD ti default).reruns = joinReruns (st.s.tasks.getD ti default) stale := by
-  have hg : (st.s.pullRequest.approval.head == "" || st.s.pullRequest.approval.state == ApprovalEnded) = false := by
-    simp [hhead, hstate]
-  have hm : (mootComparison st Core.NoLongerWanted).s.tasks = st.s.tasks := by
-    unfold mootComparison
-    dsimp only
-    split <;> rfl
-  unfold endApproval
+/-- What `resetApproval` leaves of the task at `ti`, where the approval read yes: its reruns joined with `stale`. -/
+theorem resetApproval_reruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64}
+    (hti : ti < st.s.tasks.length) (hyes : st.s.pullRequest.approval.yes = true) :
+    ((resetApproval st ti why stale).s.tasks.getD ti default).reruns = joinReruns (st.s.tasks.getD ti default) stale := by
+  have hg : (!st.s.pullRequest.approval.yes) = false := by simp [hyes]
+  unfold resetApproval
   simp only [Id.run, Rows.id_pure, hg, Bool.false_eq_true, ↓reduceIte]
-  generalize mootComparison st Core.NoLongerWanted = st1 at hm ⊢
-  have hti1 : ti < st1.s.tasks.length := by rw [hm]; exact hti
   rw [Rows.tellMerger_tasks]
   split
   · rw [Rows.oweRerun_tasks]
     dsimp only
-    rw [Rows.putTask_getD_same hti1]
-    dsimp only
-    rw [hm]
+    rw [Rows.putTask_getD_same hti]
   · dsimp only
-    rw [Rows.putTask_getD_same hti1]
-    dsimp only
-    rw [hm]
+    rw [Rows.putTask_getD_same hti]
 
 theorem mem_joinReruns {t : Task} {stale : List Int64} {p : Int64}
     (hl : p ∈ placesFrom (fun _ => true) t.line 1) (hp : p ∈ stale) : p ∈ joinReruns t stale := by
@@ -176,26 +166,27 @@ theorem mem_joinReruns {t : Task} {stale : List Int64} {p : Int64}
   rw [List.mem_filter]
   exact ⟨hl, by simp [hp]⟩
 
-/-- On a plan that attests, an approval that ends at the merge puts the approval's own step, the reviewer's, among the
-task's reruns where it is a step place before the merge: the merger merges only on a standing approval (A8), and only
-the reviewer's run again at the merge gives it again (`reviewOn` at `reviewRerun`). `sel` is the stale selection
-`endApproval` is given. -/
-def EndedApprovalRerunsReviewer (sel : State → Task → Bool → List Int64) : Prop :=
+/-- On a plan that attests, a reset of the approval at the merge puts the approval's own step, the reviewer's, among the
+task's reruns where it is a step place before the merge: the merger merges only while the approval reads yes (A8), and
+only the reviewer's run again at the merge sets it to yes again (`reviewOn` at `reviewRerun`). `sel` is the stale
+selection `resetApproval` is given. Restated from S3's `EndedApprovalRerunsReviewer`: its "an approval record with a head
+that did not end" is "the approval reads yes", equal strength. -/
+def ResetRerunsReviewer (sel : State → Task → Bool → List Int64) : Prop :=
   ∀ st ti why testing,
     let t := st.s.tasks.getD ti default
-    ti < st.s.tasks.length → st.s.attests = true → st.s.pullRequest.approval.head ≠ "" →
-    st.s.pullRequest.approval.state ≠ ApprovalEnded → rolePlace t Reviewer < mergePlace t →
+    ti < st.s.tasks.length → st.s.attests = true → st.s.pullRequest.approval.yes = true →
+    rolePlace t Reviewer < mergePlace t →
     isStepPlace t (rolePlace t Reviewer) = true →
-    rolePlace t Reviewer ∈ ((endApproval st ti why (sel st.s t testing)).s.tasks.getD ti default).reruns
+    rolePlace t Reviewer ∈ ((resetApproval st ti why (sel st.s t testing)).s.tasks.getD ti default).reruns
 
-/-- G4 on a plan that attests (INFRA-6532 R7; R13; A8): an ended approval runs the reviewer's step again, also where the
-gate reads no attested inputs there (before the last implementation step, of a type other than review, or of a task
-with no implementation inputs: `S3Sheet.GateTie`'s finding, `Faults/StaleReviewerDropped.lean`). -/
-theorem endApproval_reruns_reviewer : EndedApprovalRerunsReviewer stalePlaces := by
+/-- G4 on a plan that attests (INFRA-6532 R7; R13; A8): a reset runs the reviewer's step again, also where the gate
+reads no attested inputs there (before the last implementation step, of a type other than review, or of a task with no
+implementation inputs: `S3Sheet.GateTie`'s finding, `Faults/StaleReviewerDropped.lean`). -/
+theorem resetApproval_reruns_reviewer : ResetRerunsReviewer stalePlaces := by
   intro st ti why testing
   dsimp only
-  intro hti ha hhead hstate hm hs
-  rw [endApproval_reruns hti hhead hstate]
+  intro hti ha hyes hm hs
+  rw [resetApproval_reruns hti hyes]
   exact mem_joinReruns (mem_places_of_stepAt (stepAt_ok hs)) ((stale_eq_gate ha).2 ⟨hm, hs, Or.inl rfl⟩)
 
 /-! ## G4 on both kinds of plan -/
@@ -218,18 +209,22 @@ def noInputsLine : List LineStep := [outliner, { reviewer with attests := true }
 /-- A plan without attestations: implement (1), review (2), merge (3). -/
 def unattestedLine : List LineStep := [implementer, reviewer, merger]
 
-/-- Task `a` at its merge, the last place of `line`, the plan attesting where `attests`, the approval of `h1` pending at
-`h2` while the comparison of a forward merge from `h1` runs. -/
-def pendingAt (attests : Bool) (line : List LineStep) : State :=
-  { atMerge (approval "h1" ApprovalPending "h2") with attests, tasks := [task "a" line (Int64.ofNat line.length)] }
+/-- Task `a` at its merge, the last place of `line`, the plan attesting where `attests`, the approval of its own pull
+request reading yes at `h1`. Restated from S3's `pendingAt`, whose open read of the commits from `h1` to `h2` no longer
+exists (the owner's answer to D7). -/
+def approvedAt (attests : Bool) (line : List LineStep) : State :=
+  { atMerge (approval true) with attests, tasks := [task "a" line (Int64.ofNat line.length)],
+                                 pullRequest := { (atMerge (approval true)).pullRequest with head := "h1" } }
 
-/-- The comparison's answer: a commit from `h1` to `h2` is no forward merge, so the approval ends with the testing and
-review steps stale (Q9). -/
-def noForward : ForwardAnswer := answer true false []
+/-- The change of task `a`'s own pull request from `h1` to `h2`, a new commit that is no merge of main (`newWork`; R13
+v117, the owner's answer to D7): the approval resets with the testing and review steps stale (Q9). -/
+def newCommit : PullRequestEvent :=
+  { task := "a", tells := false, newWork := true, pullRequest := (atMerge (approval false)).pullRequest }
 
-/-- What the copy's answer leaves: the approval ended, its stale steps joined to task `a`'s reruns. -/
+/-- What the copy's change leaves (`changeOn`): the approval reading no, its stale steps joined to task `a`'s reruns.
+Restated from S3's answer of the read that found a commit that is no forward merge, which reached the same reruns. -/
 def ended (attests : Bool) (line : List LineStep) : Stepping :=
-  forwardOn (stepping (pendingAt attests line)) 0 noForward
+  changeOn (stepping (approvedAt attests line)) 0 newCommit
 
 /-- The reviewer's approval of `h2` at the rerun's entry (2). -/
 def reapproved : ReviewDecision :=
@@ -237,13 +232,13 @@ def reapproved : ReviewDecision :=
 
 def reapproval : Review := { appReview DecisionApproved 2 with id := 12 }
 
-/-- The reviewer's approval of `h2` starts a new approval (`startApproval`, as `reviewOn` does), and the review step's
+/-- The reviewer's approval of `h2` sets the approval to yes (`startApproval`, as `reviewOn` does), and the review step's
 run again passes (`rerunPassed`, as `settleRound` does at an approved round). -/
 def passed (attests : Bool) (line : List LineStep) : Stepping :=
   rerunPassed (startApproval (ended attests line) reapproved reapproval) 0 2 default
 
 /-- An owed start or held start of task `a`'s step at `place`, among `effects`: G4's conclusion
-(`EndedApprovalOwesRerun`, `Round.lean`). -/
+(`ResetOwesRerun`, `Round.lean`). -/
 def OwesAt (effects : List Effect) (place : Int64) : Prop :=
   ∃ f ∈ effects, (f.kind = EffectOweTask ∨ f.kind = EffectAwaitAgent) ∧ f.owe.task = "a" ∧ f.owe.place = place
 
@@ -258,11 +253,11 @@ def TellsMerge (effects : List Effect) : Prop :=
 instance (effects : List Effect) : Decidable (TellsMerge effects) := by
   unfold TellsMerge; infer_instance
 
-/-- G4 on task `a`'s `line`, its reviewer at place 2: the copy's stale selection is the reviewer's place alone, the answer
-that ends the approval owes the reviewer's start there and does not tell the merger to merge, and once that step passes
-at the reviewer's new approval the merger is told to merge. -/
+/-- G4 on task `a`'s `line`, its reviewer at place 2: the copy's stale selection is the reviewer's place alone, the new
+commit that resets the approval owes the reviewer's start there and does not tell the merger to merge, and once that
+step passes at the reviewer's new approval the merger is told to merge. -/
 def G4Holds (attests : Bool) (line : List LineStep) : Prop :=
-  stalePlaces (pendingAt attests line) ((pendingAt attests line).tasks.getD 0 default) true = [2] ∧
+  stalePlaces (approvedAt attests line) ((approvedAt attests line).tasks.getD 0 default) true = [2] ∧
     ((ended attests line).s.tasks.getD 0 default).reruns = [2] ∧
     OwesAt (ended attests line).effects 2 ∧ ¬ TellsMerge (ended attests line).effects ∧
     TellsMerge (passed attests line).effects
@@ -296,8 +291,8 @@ theorem g4_unattested : G4Holds false unattestedLine := by decide +kernel
 #guard_msgs in #print axioms mem_places_of_stepAt
 /-- info: 'Workflow.StaleGate.stepAt_ok' depends on axioms: [propext] -/
 #guard_msgs in #print axioms stepAt_ok
-/-- info: 'Workflow.StaleGate.endApproval_reruns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms endApproval_reruns
+/-- info: 'Workflow.StaleGate.resetApproval_reruns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms resetApproval_reruns
 /-- info: 'Workflow.StaleGate.mem_joinReruns' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mem_joinReruns
 /-- info: 'Workflow.StaleGate.stale_eq_gate' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -307,9 +302,9 @@ theorem g4_unattested : G4Holds false unattestedLine := by decide +kernel
 /-- info: 'Workflow.StaleGate.reruns_gated' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms reruns_gated
 /--
-info: 'Workflow.StaleGate.endApproval_reruns_reviewer' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.StaleGate.resetApproval_reruns_reviewer' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms endApproval_reruns_reviewer
+#guard_msgs in #print axioms resetApproval_reruns_reviewer
 /-- info: 'Workflow.StaleGate.g4_attesting' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms g4_attesting
 /-- info: 'Workflow.StaleGate.g4_reviewer_early' depends on axioms: [propext, Classical.choice, Quot.sound] -/

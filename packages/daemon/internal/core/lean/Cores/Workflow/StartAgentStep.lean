@@ -419,7 +419,7 @@ A task that stands at its merge runs its first stale step again in place (`oweRe
 points 1-3): the start of that step, on the task as it stood there, is owed at once or held (`rerunStart`), and every
 task is kept as it stood. A merge reserves no agent, so the one occupant that start may put in, and the starts it owes
 or withdraws, all of that task, change no live start (`keeps_of_puts`). The merger is told after it (`tellMerger`),
-which writes the pull request's approval and a message only. -/
+which writes the merger's mark on the pull request and a message only. -/
 
 /-- The owed starts `R` are `L`'s but for starts of the task `x`. -/
 def OwedBut (L R : List Owed) (x : String) : Prop :=
@@ -665,7 +665,7 @@ theorem oweRerun_keeps (st : Stepping) (ti : Nat) (why : String) (h : AgentInv s
       exact hr.2.2.2.2.1 (merging_of_standing hc.2)
     · exact h
 
-/-- Telling the merger writes the pull request's approval and a message: the invariant stands. -/
+/-- Telling the merger writes the merger's mark on the pull request and a message: the invariant stands. -/
 theorem tellMerger_keeps (st : Stepping) (ti : Nat) (h : AgentInv st.s) : AgentInv (tellMerger st ti).s := by
   have hc : ∀ q : Stepping, q.s.tasks = st.s.tasks → q.s.runningAgentsKnown = st.s.runningAgentsKnown →
       q.s.ownArchitect = st.s.ownArchitect → q.s.runningAgents = st.s.runningAgents → q.s.owed = st.s.owed →
