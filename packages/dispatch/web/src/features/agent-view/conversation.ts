@@ -23,7 +23,6 @@ import {
   isAgentStreamHistoryTie,
   isAgentStreamPiCardId,
   readAgentStreamDeliveredMessage,
-  readShellCommandReport,
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
@@ -32,6 +31,7 @@ import {
   pictureSyntax,
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
+import { readShellCommandReport } from "@legion/contracts/shell-command-report";
 import { dispatchMetadata, type KeyedMessage, messageKey } from "./dispatch-marks";
 import { type RenderableFrame, readRenderableFrame } from "./renderable-frame";
 

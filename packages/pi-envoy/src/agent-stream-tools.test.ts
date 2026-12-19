@@ -296,7 +296,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ]);
   });
 
-  test("on restore a child the host lists as ended takes the job's end, one it lists nowhere reads incomplete, and one it runs keeps its state", () => {
+  test("on restore a child the host lists as ended takes the job's end, one it lists nowhere reads incomplete, and one it runs reads running", () => {
     const branch = recorded();
     const beforeEnds = branch.slice(
       0,
@@ -314,7 +314,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.restore(beforeEnds, 0, [{ id: "DefiniteSparrow", status: "running" }]);
     expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([
       ["ChronicPerch", "incomplete"],
-      ["DefiniteSparrow", "pending"],
+      ["DefiniteSparrow", "running"],
     ]);
   });
 
@@ -540,29 +540,59 @@ describe("Oh My Pi's tool calls in the live view", () => {
     );
   });
 
-  test("a child whose work was done but whose merge failed reads completed, and one that failed reads failed", () => {
+  test("a child whose run exited 0 but whose merge failed reads failed with its error, as Oh My Pi's own rule reads it, whichever record of its end comes first", () => {
     const { tools } = session([]);
     tools.restore([], 0);
+    const states = () => tools.subagents().map(({ id, outcome, state }) => [id, state, outcome]);
+    // Oh My Pi settles each inline child's progress row from its result: `completed` only for a
+    // zero exit with no error.
+    const progress = [
+      { id: "Merged", status: "failed" },
+      { id: "Broke", status: "failed" },
+      { id: "Stopped", status: "aborted" },
+      { id: "Done", status: "completed" },
+    ];
+    tools.updated(TASK, "task", { details: { progress } });
     tools.ended(
       TASK,
       "task",
       {
         details: {
+          progress,
           results: [
             { error: "merge conflict in a.txt", exitCode: 0, id: "Merged", output: "Done." },
             { error: "exited", exitCode: 1, id: "Broke", output: "" },
             { aborted: true, exitCode: 0, id: "Stopped", output: "" },
+            { exitCode: 0, id: "Done", output: "All done." },
           ],
         },
       },
       false,
       2_000
     );
-    expect(tools.subagents().map(({ id, outcome, state }) => [id, state, outcome])).toEqual([
-      ["Merged", "completed", "Done."],
+    const ended = [
+      ["Merged", "failed", "merge conflict in a.txt"],
       ["Broke", "failed", "exited"],
       ["Stopped", "failed", undefined],
-    ]);
+      ["Done", "completed", "All done."],
+    ];
+    expect(states()).toEqual(ended);
+
+    tools.ended(
+      WAIT,
+      "wait",
+      {
+        details: {
+          jobs: [
+            { agentId: "Merged", id: "Merged", resultText: "Merged.", status: "completed" },
+            { agentId: "Done", errorText: "Lost.", id: "Done", status: "failed" },
+          ],
+        },
+      },
+      false,
+      3_000
+    );
+    expect(states()).toEqual(ended);
   });
 
   test("a child's last calls take their status from its own file, a backgrounded one in progress until the file records its job's end", async () => {
@@ -636,6 +666,65 @@ describe("Oh My Pi's tool calls in the live view", () => {
     ]);
   });
 
+  test("a child's file read on from its last read takes a line written in two parts whole, and an entry that starts another branch reads that branch", async () => {
+    const root = scratch();
+    const sessionFile = path.join(root, "session.jsonl");
+    const childFile = path.join(root, "session", "Kid.jsonl");
+    mkdirSync(path.dirname(childFile));
+    const line = (entry: unknown) => `${JSON.stringify(entry)}\n`;
+    const call = {
+      ...journal(assistantCall("k1", "bash", "Sleeping", 10)),
+      id: "c1",
+      parentId: null,
+    };
+    const backgrounded = {
+      ...journal(toolResult("k1", "bash", 20, { async: { jobId: "bg_1", state: "running" } })),
+      id: "c2",
+      parentId: "c1",
+    };
+    const ended = line({
+      customType: "async-result",
+      details: { jobs: [{ jobId: "bg_1", status: "completed", type: "bash" }] },
+      id: "c3",
+      parentId: "c2",
+      type: "custom_message",
+    });
+    writeFileSync(childFile, line(call) + line(backgrounded) + ended.slice(0, 40));
+    let changes = 0;
+    const { tools } = session([], sessionFile, () => {
+      changes += 1;
+    });
+    tools.restore([], 0);
+    const progress = (endMs: number) => ({
+      details: {
+        progress: [
+          {
+            assignment: "Sleep",
+            id: "Kid",
+            recentTools: [{ endMs, tool: "bash" }],
+            status: "running",
+          },
+        ],
+      },
+    });
+    const statuses = () => tools.subagents()[0]?.recentCalls?.map(({ status }) => status);
+
+    tools.updated(TASK, "task", progress(1));
+    await until("the child's file read", () => changes >= 1);
+    expect(statuses()).toEqual(["in_progress"]);
+
+    appendFileSync(childFile, ended.slice(40));
+    tools.updated(TASK, "task", progress(2));
+    await until("the rest of the line read", () => changes >= 2);
+    expect(statuses()).toEqual(["completed"]);
+
+    const failed = { ...toolResult("k1", "bash", 30, {}), isError: true };
+    appendFileSync(childFile, line({ ...journal(failed), id: "c4", parentId: "c1" }));
+    tools.updated(TASK, "task", progress(3));
+    await until("the other branch read", () => changes >= 3);
+    expect(statuses()).toEqual(["failed"]);
+  });
+
   test("past the cap the session forgets an ended child before a running one and counts it, and a task's result counts the children past its view", () => {
     const { tools } = session([], "");
     tools.restore([], 0);
@@ -658,6 +747,74 @@ describe("Oh My Pi's tool calls in the live view", () => {
       kind: "subagent",
       omitted: count - AGENT_STREAM_TOOL_LIMITS.subagentTasks,
     });
+  });
+
+  test("a child forgotten past the cap is made again by no later progress of its call, and counted once", () => {
+    const { tools } = session([], "");
+    tools.restore([], 0);
+    const progress = (call: string, count: number) => ({
+      details: {
+        progress: Array.from({ length: count }, (_, index) => ({
+          assignment: `Task ${index}`,
+          id: `${call}-${index}`,
+          status: "running",
+        })),
+      },
+    });
+    tools.updated("first", "task", progress("first", 40));
+    tools.updated("second", "task", progress("second", AGENT_STREAM_TOOL_LIMITS.subagents - 34));
+    const kept = tools.subagents().map(({ id }) => id);
+    expect(kept).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents);
+    expect(kept.slice(0, 2)).toEqual(["first-6", "first-7"]);
+    expect(tools.omittedSubagents()).toBe(6);
+
+    tools.updated("first", "task", progress("first", 40));
+    tools.updated("second", "task", progress("second", AGENT_STREAM_TOOL_LIMITS.subagents - 34));
+    expect(tools.subagents().map(({ id }) => id)).toEqual(kept);
+    expect(tools.omittedSubagents()).toBe(6);
+  });
+
+  test("a task call whose every child the session forgot reads its own job's end", () => {
+    const children = (call: string, count: number) =>
+      Array.from({ length: count }, (_, index) => ({ id: `${call}-${index}`, status: "running" }));
+    const started = (call: string, count: number, timestamp: number) =>
+      journal(
+        toolResult(call, "task", timestamp, {
+          async: { jobId: `${call}-0`, state: "running", type: "task" },
+          progress: children(call, count),
+          results: [],
+        })
+      );
+    const settled = (call: string, count: number, status: string) => ({
+      customType: "async-result",
+      details: {
+        jobs: children(call, count).map(({ id }) => ({
+          agentId: id,
+          jobId: id,
+          status,
+          type: "task",
+        })),
+      },
+      type: "custom_message",
+    });
+    const statusOf = (branch: readonly unknown[]) => {
+      const { publisher, tools } = session(branch);
+      tools.restore(branch, 0);
+      publisher.restore(transcriptMessages(branch, branch).messages);
+      publisher.noteViewer();
+      return results(publisher.replay("s1").frames).get("early")?.status;
+    };
+    const later = started("later", AGENT_STREAM_TOOL_LIMITS.subagents, 3_000);
+    expect(statusOf([started("early", 2, 1_000), settled("early", 2, "completed"), later])).toBe(
+      "completed"
+    );
+    expect(statusOf([started("early", 2, 1_000), settled("early", 2, "failed"), later])).toBe(
+      "failed"
+    );
+    expect(statusOf([started("early", 2, 1_000), later])).toBe("in_progress");
+    expect(
+      statusOf([started("early", 2, 1_000), later, { customType: "session_exit", type: "custom" }])
+    ).toBe("incomplete");
   });
 
   test("a call Oh My Pi recorded no intent for goes out titled by its tool's name", () => {

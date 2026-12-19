@@ -18,7 +18,7 @@ import {
   SHELL_COMMAND_REPORT_TEXT,
   SHELL_OUTPUT_MAX,
   shellCommandFrom,
-} from "@legion/contracts/agent-stream";
+} from "@legion/contracts/shell-command-report";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";

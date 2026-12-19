@@ -2,9 +2,9 @@ import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamSubagent,
   type AgentStreamSubagentCall,
+  AgentStreamSubagentRoster,
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
-  agentStreamSubagentToEvict,
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamToolCallFields } from "@legion/pi-shared/agent-stream"
@@ -94,9 +94,9 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  */
 export class CodexSubagents {
   readonly #since: number
-  readonly #children = new Map<string, Child>()
-  /** The children left out to keep the list at its cap. */
-  #omitted = 0
+  readonly #children = new AgentStreamSubagentRoster<Child>({
+    state: (child) => this.#shown(child),
+  })
 
   constructor(since: number) {
     this.#since = since
@@ -104,10 +104,7 @@ export class CodexSubagents {
 
   /** Forgets every child; whether there were any. */
   clear(): boolean {
-    const held = this.#children.size > 0 || this.#omitted > 0
-    this.#children.clear()
-    this.#omitted = 0
-    return held
+    return this.#children.clear()
   }
 
   /** The rollout of the child `thread` that is followed, once one is. */
@@ -134,7 +131,8 @@ export class CodexSubagents {
       let child = this.#children.get(item.thread)
       let changed = false
       if (child === undefined && item.activity === "started") {
-        child = this.#start(item.thread, event.id, callTask(call) ?? item.path ?? item.thread)
+        child = this.#start(item.thread, event.id, callTask(call) ?? item.path ?? item.thread, at)
+        if (child === undefined) return false
         if (item.path !== undefined) child.agent = capLine(item.path)
         changed = true
       }
@@ -148,12 +146,11 @@ export class CodexSubagents {
     }
     const created = codexCreatedTask(item)
     if (created !== undefined) {
-      if (this.#children.has(created)) return false
+      if (this.#children.get(created) !== undefined) return false
       const task = isCodexCallItem(item)
         ? codexCallFields(codexItemTool(item), undefined, { at: event.at, item }).title
         : undefined
-      this.#touch(this.#start(created, event.id, task ?? created), at)
-      return true
+      return this.#start(created, event.id, task ?? created, at) !== undefined
     }
     if (item.type !== "collab") return false
     const reports = item.tool === "wait" || item.tool === "close_agent"
@@ -161,8 +158,8 @@ export class CodexSubagents {
     for (const agent of item.agents) {
       let child = this.#children.get(agent.thread)
       if (child === undefined && item.tool === "spawn_agent") {
-        child = this.#start(agent.thread, event.id, item.prompt ?? agent.thread)
-        changed = true
+        child = this.#start(agent.thread, event.id, item.prompt ?? agent.thread, at)
+        changed = child !== undefined || changed
       }
       if (child === undefined) continue
       this.#touch(child, at)
@@ -307,7 +304,7 @@ export class CodexSubagents {
         ...(transcript !== undefined && { transcript }),
       }
     })
-    return { list, omitted: this.#omitted }
+    return { list, omitted: this.#children.omitted }
   }
 
   /** The state the child shows: its own, but incomplete for one that has not ended and that no
@@ -321,36 +318,35 @@ export class CodexSubagents {
     if (at !== undefined && at >= this.#since) child.live = true
   }
 
-  #start(thread: string, toolCallId: string, task: string): Child {
-    const child: Child = {
-      activity: undefined,
-      agent: undefined,
-      calls: new Map(),
-      endedAt: undefined,
-      id: capLine(thread),
-      live: false,
-      outcome: undefined,
-      path: undefined,
-      recentCalls: [],
-      startedAt: undefined,
-      state: "pending",
-      stateAt: undefined,
-      title: capAgentStreamText(firstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars),
-      toolCallId: capLine(toolCallId),
-      toolCount: 0,
-    }
-    this.#children.set(thread, child)
-    if (this.#children.size > AGENT_STREAM_TOOL_LIMITS.subagents) {
-      const shown = [...this.#children]
-        .filter(([, entry]) => entry !== child)
-        .map(([key, entry]) => ({ key, state: this.#shown(entry) }))
-      const evicted = agentStreamSubagentToEvict(shown)
-      if (evicted !== undefined) {
-        this.#children.delete(evicted.key)
-        this.#omitted += 1
+  /** The child a record of its start written at `at` names, made the first time, and none for a
+   *  child forgotten to keep the list at its cap (`AgentStreamSubagentRoster`). */
+  #start(
+    thread: string,
+    toolCallId: string,
+    task: string,
+    at: number | undefined,
+  ): Child | undefined {
+    return this.#children.child(thread, () => {
+      const child: Child = {
+        activity: undefined,
+        agent: undefined,
+        calls: new Map(),
+        endedAt: undefined,
+        id: capLine(thread),
+        live: false,
+        outcome: undefined,
+        path: undefined,
+        recentCalls: [],
+        startedAt: undefined,
+        state: "pending",
+        stateAt: undefined,
+        title: capAgentStreamText(firstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars),
+        toolCallId: capLine(toolCallId),
+        toolCount: 0,
       }
-    }
-    return child
+      this.#touch(child, at)
+      return child
+    })
   }
 
   /** A state a multi-agent record reports for `child` (`AgentStatus`); whether it changed the

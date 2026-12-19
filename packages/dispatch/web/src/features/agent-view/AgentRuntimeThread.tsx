@@ -9,7 +9,7 @@ import type {
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
-import { shellCommandFrom } from "@legion/contracts/agent-stream";
+import { shellCommandFrom } from "@legion/contracts/shell-command-report";
 import {
   type ReactNode,
   useCallback,

@@ -40,8 +40,9 @@ import {
   slackTopicChannel,
   zodSchemaApi,
 } from "@legion/contracts";
-import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { goTrimSpace } from "@legion/contracts/go-blank";
+import { shellCommandFrom } from "@legion/contracts/shell-command-report";
 import {
   type BrokerSessionName,
   forgetBrokerSession,

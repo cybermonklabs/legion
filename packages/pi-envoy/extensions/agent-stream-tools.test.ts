@@ -144,7 +144,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test("a resumed session whose task's children the host still runs keeps the task call and its result in progress", async () => {
+  test("a resumed session whose task's children the host still runs keeps the task call and its result in progress, and each child running", async () => {
     globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
     // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
     const { default: envoyExtension }: EnvoyModule = await import(
@@ -193,8 +193,8 @@ describe("envoy OMP extension", () => {
           .flatMap((frame) => (frame.kind === "subagents" ? frame.subagents : []))
           .map(({ id, state }) => [id, state])
       ).toEqual([
-        ["ChronicPerch", "pending"],
-        ["DefiniteSparrow", "pending"],
+        ["ChronicPerch", "running"],
+        ["DefiniteSparrow", "running"],
       ]);
     } finally {
       await fixture.handlers.get("session_shutdown")?.({}, context);

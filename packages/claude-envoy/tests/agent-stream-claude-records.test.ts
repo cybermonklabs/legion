@@ -13,6 +13,7 @@ import { appendFile, cp, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
   AGENT_STREAM_PROTOCOL,
+  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamImagePiece,
@@ -1031,6 +1032,93 @@ test("a subagent's create whose read fails is lost alone, and the creates after 
     expect(warnings).toEqual([
       "a subagent's task could not be read from Claude Code's task store — the transcript could not be read",
     ])
+  } finally {
+    records.stop()
+  }
+})
+
+// A meta file is read at each poll while its child's call runs, and the call's result joins the
+// call to its child: neither finds again a child the records forgot past the cap.
+test("a subagent forgotten past the cap is linked again by neither its meta file nor its call's result, and is counted once", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-work")
+  const subagents = join(project, SESSION, "subagents")
+  await mkdir(subagents, { recursive: true })
+  const count = AGENT_STREAM_TOOL_LIMITS.subagents + 1
+  const agentOf = (index: number) => `a${index.toString(16).padStart(16, "0")}`
+  const callOf = (index: number) => `toolu_capped_${index}`
+  for (let index = 0; index < count; index += 1) {
+    await writeFile(
+      join(subagents, `agent-${agentOf(index)}.meta.json`),
+      JSON.stringify({ agentType: "general-purpose", toolUseId: callOf(index) }),
+    )
+  }
+  const lists: { readonly ids: readonly string[]; readonly omitted: number | undefined }[] = []
+  const records = new ClaudeSessionRecords({
+    configDir,
+    framesSubject: () => "frames",
+    pollMs: 20,
+    publisher: {
+      adapterPage: (sessionID) => ({
+        frames: [],
+        kind: "history",
+        session_id: sessionID,
+        v: AGENT_STREAM_PROTOCOL,
+      }),
+      mintCursor: () => undefined,
+      redrawResult: () => {},
+      setPlan: () => {},
+      setSubagents: (_subject, list, omitted) =>
+        void lists.push({ ids: list.map(({ id }) => id), omitted }),
+    },
+    sessionId: SESSION,
+    warn: () => {},
+  })
+  const fed = (row: Row) => records.row(row, { length: 0, start: 0 })
+  records.transcript(join(project, `${SESSION}.jsonl`))
+  records.caughtUp()
+  try {
+    for (let index = 0; index < count; index += 1) {
+      fed(
+        chainRow(`call-${index}`, null, index, {
+          message: {
+            content: [
+              {
+                id: callOf(index),
+                input: { description: `Task ${index}`, prompt: "go" },
+                name: "Agent",
+                type: "tool_use",
+              },
+            ],
+            id: `msg_capped_${index}`,
+            role: "assistant",
+          },
+          type: "assistant",
+        }),
+      )
+    }
+    await waitFor(
+      async () => lists.at(-1)?.ids.length === AGENT_STREAM_TOOL_LIMITS.subagents,
+      "the list at its cap",
+    )
+    for (let index = 0; index < count; index += 1) {
+      fed(
+        chainRow(`result-${index}`, `call-${index}`, count + index, {
+          message: {
+            content: [{ content: "Done.", tool_use_id: callOf(index), type: "tool_result" }],
+            role: "user",
+          },
+          toolUseResult: { agentId: agentOf(index), status: "completed" },
+          type: "user",
+        }),
+      )
+    }
+    // The records publish a change they schedule on the next microtask.
+    await Promise.resolve()
+    const last = lists.at(-1)
+    expect(last?.ids).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents)
+    expect(last?.omitted).toBe(1)
+    expect(lists.map(({ omitted }) => omitted ?? 0).every((omitted) => omitted <= 1)).toBe(true)
   } finally {
     records.stop()
   }

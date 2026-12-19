@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamDiffLine,
+  AgentStreamSubagentRoster,
   type AgentStreamSubagentState,
   agentStreamSubagentEnded,
   agentStreamSubagentToEvict,
@@ -181,6 +182,53 @@ describe("the subagents a capped list keeps", () => {
       items: [child("p1", "pending"), child("r2", "running")],
       omitted: 3,
     });
+  });
+
+  test("a session's roster forgets past its limit as a capped list leaves out, and a record of a forgotten child makes it no more and counts it no more", () => {
+    const forgotten: string[] = [];
+    const roster = new AgentStreamSubagentRoster<{ id: string; state: AgentStreamSubagentState }>({
+      forget: (gone) => void forgotten.push(gone.id),
+      limit: 2,
+      state: (kept) => kept.state,
+    });
+    const made = (id: string, state: AgentStreamSubagentState) =>
+      roster.child(id, () => child(id, state));
+    const kept = () => [...roster.values()].map(({ id }) => id);
+
+    expect(made("r1", "running")).toEqual(child("r1", "running"));
+    made("c1", "completed");
+    made("r2", "running");
+    expect(kept()).toEqual(["r1", "r2"]);
+    expect(made("c1", "completed")).toBeUndefined();
+    made("r3", "running");
+    expect(kept()).toEqual(["r2", "r3"]);
+    expect(made("r1", "running")).toBeUndefined();
+    expect(made("c1", "completed")).toBeUndefined();
+    expect(made("r2", "failed")).toEqual(child("r2", "running"));
+    expect(roster.get("r3")).toEqual(child("r3", "running"));
+    expect(roster.get("r1")).toBeUndefined();
+    expect(kept()).toEqual(["r2", "r3"]);
+    expect(forgotten).toEqual(["c1", "r1"]);
+    expect(roster.omitted).toBe(2);
+
+    expect(roster.clear()).toBe(true);
+    expect(roster.omitted).toBe(0);
+    expect(made("r1", "running")).toEqual(child("r1", "running"));
+    expect(kept()).toEqual(["r1"]);
+    roster.clear();
+    expect(roster.clear()).toBe(false);
+  });
+
+  test("a child a session's roster forgets at once, as the only ended one, is made no more", () => {
+    const roster = new AgentStreamSubagentRoster<{ id: string; state: AgentStreamSubagentState }>({
+      limit: 1,
+      state: (kept) => kept.state,
+    });
+    roster.child("r1", () => child("r1", "running"));
+    expect(roster.child("i1", () => child("i1", "incomplete"))).toBeUndefined();
+    expect(roster.child("i1", () => child("i1", "running"))).toBeUndefined();
+    expect([...roster.values()].map(({ id }) => id)).toEqual(["r1"]);
+    expect(roster.omitted).toBe(1);
   });
 });
 

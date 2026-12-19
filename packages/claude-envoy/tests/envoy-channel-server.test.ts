@@ -26,6 +26,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { Server, Subprocess } from "bun"
@@ -95,7 +96,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const pod = standInPodBroker()
 isolatePaneEnvironment()
 afterEach(() => {
-  expect(pod.requests).toEqual([])
+  expect(pod.take()).toEqual([])
 })
 afterAll(pod.restore)
 
@@ -1706,6 +1707,7 @@ const NEVER_ENDING_START_GUARD_MS = 10_000
 test(
   "a held row whose latch failed and whose start never ends fails with its own errors before the row's guard",
   async () => {
+    useRowGuard(NEVER_ENDING_START_GUARD_MS)
     const record = join(scratchState(), "turn-record.json")
     expect(Bun.spawnSync(["mkfifo", record]).exitCode).toBe(0)
     const refused = Object.assign(new Error("too many open files"), { code: "EMFILE" })

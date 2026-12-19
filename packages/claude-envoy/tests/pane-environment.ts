@@ -99,7 +99,9 @@ const podBrokerSettings = [
  * one it did not start.
  */
 export function standInPodBroker(): {
-  readonly requests: readonly string[]
+  /** The requests the broker took since the last take, each as `<method> <path>`: a check takes
+   *  them, so a request fails the row that sent it and no row after it. */
+  readonly take: () => readonly string[]
   readonly restore: () => void
 } {
   const requests: string[] = []
@@ -131,11 +133,11 @@ export function standInPodBroker(): {
     process.env["PERSON_SIGNIN_TRADE"] = "off"
   })
   return {
-    requests,
     restore: () => {
       broker?.stop(true)
       restoreSettings()
       if (directory !== undefined) rmSync(directory, { force: true, recursive: true })
     },
+    take: () => requests.splice(0),
   }
 }

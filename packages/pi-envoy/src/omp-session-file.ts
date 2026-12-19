@@ -1,0 +1,119 @@
+// An Oh My Pi session file's active branch, read whole, or read on from where the last read ended.
+import { open } from "node:fs/promises";
+import path from "node:path";
+import { type BranchCall, BranchCalls } from "./omp-jobs";
+import { fields, text } from "./omp-tool-kinds";
+
+/** The entries of an Oh My Pi session file a branch is made of, in file order: each with an id,
+ *  apart from the file's header. */
+function journalEntries(jsonl: string): Record<string, unknown>[] {
+  const entries: Record<string, unknown>[] = [];
+  for (const line of jsonl.split("\n")) {
+    if (line.trim() === "") continue;
+    let entry: Record<string, unknown> | undefined;
+    try {
+      entry = fields(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    if (entry === undefined || text(entry.id) === undefined || entry.type === "session") continue;
+    entries.push(entry);
+  }
+  return entries;
+}
+
+/** The active branch of `entries`, root first: the path from the last entry back through each
+ *  parent. */
+function branchOf(entries: readonly Record<string, unknown>[]): unknown[] {
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const entry of entries) byId.set(text(entry.id) ?? "", entry);
+  const branch: unknown[] = [];
+  for (let entry = entries.at(-1); entry !== undefined; ) {
+    branch.push(entry);
+    const parent = text(entry.parentId);
+    entry = parent === undefined ? undefined : byId.get(parent);
+    // A cycle in a damaged file ends the walk.
+    if (branch.length > byId.size) break;
+  }
+  return branch.reverse();
+}
+
+/** The entries of an Oh My Pi session file's active branch, root first. */
+export function sessionBranch(jsonl: string): unknown[] {
+  return branchOf(journalEntries(jsonl));
+}
+
+/** The file Oh My Pi keeps a subagent's own session in: beside the parent's file, in the directory
+ *  named after it (`<session dir>/<child id>.jsonl`). Undefined for an id that is no plain name. */
+export function childSessionFile(sessionFile: string, id: string): string | undefined {
+  if (!sessionFile.endsWith(".jsonl") || path.basename(id) !== id || id.startsWith(".")) {
+    return undefined;
+  }
+  return path.join(sessionFile.slice(0, -".jsonl".length), `${id}.jsonl`);
+}
+
+/**
+ * The finished calls of a session file's active branch (`BranchCalls`), each read reading only
+ * what the file gained since the last: an entry that follows the branch's newest goes on the
+ * branch. An entry that starts another branch, or a file that shrank, has the whole file read
+ * again.
+ */
+export class SessionFileCalls {
+  readonly #file: string;
+  #offset = 0;
+  /** The bytes after the last line break read: a line still being written. */
+  #rest = Buffer.alloc(0);
+  readonly #ids = new Set<string>();
+  #leaf: string | undefined;
+  #walk = new BranchCalls();
+
+  constructor(file: string) {
+    this.#file = file;
+  }
+
+  /** The newest `count` finished calls, once what the file gained is read. */
+  async read(count: number): Promise<BranchCall[]> {
+    const gained = await this.#gained();
+    if (gained === undefined || !this.#extend(journalEntries(gained))) {
+      this.#offset = 0;
+      this.#rest = Buffer.alloc(0);
+      this.#ids.clear();
+      this.#walk = new BranchCalls();
+      const entries = journalEntries((await this.#gained()) ?? "");
+      for (const entry of branchOf(entries)) this.#walk.add(entry);
+      for (const entry of entries) this.#ids.add(text(entry.id) ?? "");
+      this.#leaf = text(entries.at(-1)?.id);
+    }
+    return this.#walk.calls(count);
+  }
+
+  /** The whole lines the file gained since the last read, or undefined for a file that shrank. */
+  async #gained(): Promise<string | undefined> {
+    const handle = await open(this.#file, "r");
+    try {
+      const { size } = await handle.stat();
+      if (size < this.#offset) return undefined;
+      const bytes = Buffer.alloc(size - this.#offset);
+      const { bytesRead } = await handle.read(bytes, 0, bytes.length, this.#offset);
+      this.#offset += bytesRead;
+      const read = Buffer.concat([this.#rest, bytes.subarray(0, bytesRead)]);
+      const end = read.lastIndexOf(0x0a) + 1;
+      this.#rest = read.subarray(end);
+      return read.subarray(0, end).toString("utf8");
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /** Puts `entries` on the branch; false at the first that does not follow the branch's newest. */
+  #extend(entries: readonly Record<string, unknown>[]): boolean {
+    for (const entry of entries) {
+      const id = text(entry.id) ?? "";
+      if (text(entry.parentId) !== this.#leaf || this.#ids.has(id)) return false;
+      this.#ids.add(id);
+      this.#leaf = id;
+      this.#walk.add(entry);
+    }
+    return true;
+  }
+}

@@ -1,10 +1,10 @@
 import type { AgentConversationMessage, ShellCommandReport } from "@legion/contracts";
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
+import { pictureSyntax } from "@legion/contracts/dispatch-text-rules";
 import {
-  MOVED_ACCEPTED_SEND_REPLY,
   readShellCommandReport,
   SHELL_COMMAND_REPORT_SEPARATOR,
-} from "@legion/contracts/agent-stream";
-import { pictureSyntax } from "@legion/contracts/dispatch-text-rules";
+} from "@legion/contracts/shell-command-report";
 import type { Message } from "../../api/types";
 import { sendRowId } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";

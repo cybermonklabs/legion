@@ -17,6 +17,8 @@ body: |-
   out are now the ones every Legion publisher shares: a diff stops at its first line past the cap,
   and the list drops ended children before running ones and counts every child it leaves out, so a
   child of an earlier session process that no record ended can now be dropped before a running one.
+  A child it left out is counted once: neither its meta file nor its call's result brings it back,
+  in a Claude Code session or, for a later record of its start, a Codex one.
 time: 2026-12-18T23:30:00Z
 custom:
   Issue: LINUX-2501

@@ -22,7 +22,11 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
-import { taskNotificationText } from "../tests/agent-stream-harness"
+import {
+  PANE_SENDER_LEGION,
+  PANE_SENDER_NOT_RECORDED,
+  taskNotificationText,
+} from "../tests/agent-stream-harness"
 import {
   AUTHOR,
   ISSUE_MESSAGE_TOPIC,
@@ -33,8 +37,6 @@ import {
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStreamDeps,
   createClaudeAgentStream,
-  PANE_SENDER_LEGION,
-  PANE_SENDER_NOT_RECORDED,
 } from "./agent-stream-claude"
 import * as transcript from "./claude-transcript"
 import {

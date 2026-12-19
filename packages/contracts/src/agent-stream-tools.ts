@@ -659,7 +659,9 @@ export function capAgentStreamDiff(
 }
 
 /** Whether a subagent in `state` has ended, so the bar no longer pins it. */
-export function agentStreamSubagentEnded(state: AgentStreamSubagentState): boolean {
+export function agentStreamSubagentEnded(
+  state: AgentStreamSubagentState
+): state is Exclude<AgentStreamSubagentState, "pending" | "running"> {
   return state !== "pending" && state !== "running";
 }
 
@@ -699,4 +701,83 @@ export function capAgentStreamSubagents<T extends { readonly state: AgentStreamS
     return false;
   });
   return { items, omitted: excess };
+}
+
+/** How many forgotten children an `AgentStreamSubagentRoster` remembers, the newest: enough for
+ *  every child a long session starts, while a session that never ends keeps a bounded set. */
+const FORGOTTEN_SUBAGENTS = 4_096;
+
+/**
+ * The subagents a session's adapter keeps for its `subagents` frame, by id in the order it first
+ * hears of each, at most `limit`. Past it, the roster forgets the child `agentStreamSubagentToEvict`
+ * picks and remembers its id, so a later record that names a forgotten child neither makes it
+ * again nor counts it again: `omitted` counts each child it forgot once.
+ */
+export class AgentStreamSubagentRoster<T> {
+  readonly #children = new Map<string, T>();
+  readonly #forgotten = new Set<string>();
+  readonly #state: (child: T) => AgentStreamSubagentState;
+  readonly #forget: ((child: T) => void) | undefined;
+  readonly #limit: number;
+  #omitted = 0;
+
+  constructor(options: {
+    /** The state a child shows now, by which the roster picks the child it forgets. */
+    readonly state: (child: T) => AgentStreamSubagentState;
+    /** Lets go of what the adapter holds for a child the roster forgets. */
+    readonly forget?: (child: T) => void;
+    readonly limit?: number;
+  }) {
+    this.#state = options.state;
+    this.#forget = options.forget;
+    this.#limit = options.limit ?? AGENT_STREAM_TOOL_LIMITS.subagents;
+  }
+
+  /** The children kept, oldest first. */
+  values(): IterableIterator<T> {
+    return this.#children.values();
+  }
+
+  get(id: string): T | undefined {
+    return this.#children.get(id);
+  }
+
+  /** How many children the roster forgot. */
+  get omitted(): number {
+    return this.#omitted;
+  }
+
+  /** The child `id`: the one the roster keeps, else `make()`'s, kept as the newest. Undefined for
+   *  a child the roster forgot, now or before. */
+  child(id: string, make: () => T): T | undefined {
+    const known = this.#children.get(id);
+    if (known !== undefined || this.#forgotten.has(id)) return known;
+    this.#children.set(id, make());
+    while (this.#children.size > this.#limit) {
+      const shown = [...this.#children].map(([key, child]) => ({
+        child,
+        key,
+        state: this.#state(child),
+      }));
+      const evicted = agentStreamSubagentToEvict(shown);
+      if (evicted === undefined) break;
+      this.#children.delete(evicted.key);
+      this.#forgotten.add(evicted.key);
+      if (this.#forgotten.size > FORGOTTEN_SUBAGENTS) {
+        this.#forgotten.delete(this.#forgotten.values().next().value as string);
+      }
+      this.#omitted += 1;
+      this.#forget?.(evicted.child);
+    }
+    return this.#children.get(id);
+  }
+
+  /** Forgets every child, and whom it forgot; whether it held any. */
+  clear(): boolean {
+    const held = this.#children.size > 0 || this.#omitted > 0;
+    this.#children.clear();
+    this.#forgotten.clear();
+    this.#omitted = 0;
+    return held;
+  }
 }

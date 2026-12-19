@@ -36,6 +36,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - Each list the agent stream caps keeps its order and carries a sibling count of what it left out, an optional field an older viewer ignores.
   A publisher caps a diff only through `capAgentStreamDiff`, and leaves a subagent out only as `agentStreamSubagentToEvict` picks it (`capAgentStreamSubagents`), so every runtime leaves out the same lines and the same children.
+  A session's adapter keeps its subagents in an `AgentStreamSubagentRoster`, which remembers each child it left out, so a later record of that child neither brings it back nor counts it again.
 
 - A role's claim token comes only from `roleToken` (`src/legion-roles.ts`), which matches the daemon's `claim.NewToken` byte for byte.
 

@@ -1,5 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { readShellCommandReport, SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream";
+import {
+  readShellCommandReport,
+  SHELL_COMMAND_REPORT_TEXT,
+} from "@legion/contracts/shell-command-report";
 import { cleanup, render, screen } from "@testing-library/react";
 
 import { ShellOutputPart, shellOutputPart } from "./shell-output";

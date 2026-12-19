@@ -56,7 +56,7 @@ afterEach(async () => {
   leftRunning = undefined
   if (work === undefined) return
   await work()
-  expect(pod.requests).toEqual([])
+  expect(pod.take()).toEqual([])
 })
 
 afterAll(pod.restore)
@@ -98,7 +98,7 @@ test("a row's Dispatch calls send its own envoy.json's token, and none reaches t
     CLAUDE_ENVOY_USER_AGENT,
   )
 
-  expect(pod.requests).toEqual([])
+  expect(pod.take()).toEqual([])
   expect(sent.slice(before)).toEqual([
     { path: "/api/v1/whoami", authorization: `Bearer ${token}` },
     { path: replyPath, authorization: `Bearer ${token}` },
@@ -115,7 +115,7 @@ test("a row whose envoy.json holds no bearer reaches no broker through its pane'
   const client = await userTurnDispatchClient(identity, configFile, 5_000).catch(() => undefined)
   await client?.whoami().catch(() => undefined)
 
-  expect(pod.requests).toEqual([])
+  expect(pod.take()).toEqual([])
   expect(client).toBeUndefined()
   expect(sent.slice(before)).toEqual([])
 })

@@ -1,6 +1,6 @@
 import type { DataMessagePartComponent } from "@assistant-ui/react";
 import type { ShellCommandReport } from "@legion/contracts";
-import { shellCommandFrom } from "@legion/contracts/agent-stream";
+import { shellCommandFrom } from "@legion/contracts/shell-command-report";
 import type { ReactNode } from "react";
 
 import { TerminalBlock } from "./terminal-block";
