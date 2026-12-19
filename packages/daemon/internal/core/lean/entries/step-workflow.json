@@ -102,7 +102,10 @@
       "Cores.Workflow.Faults.MergedSentBack",
       "Cores.Workflow.Faults.FirstStartRejoin",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
-      "Cores.Workflow.ProgressHeldChain"
+      "Cores.Workflow.ProgressHeldChain",
+      "Cores.Workflow.HeldRelease",
+      "Cores.Workflow.Faults.HeldReleaseEarly",
+      "Cores.Workflow.ProgressHeldBridge"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5889,6 +5892,17 @@
     { "name": "Workflow.Progress.HeldChain.EH.route", "module": "Cores.Workflow.ProgressHeldChain", "test": "TestLean_Progress_HeldChain_EH_route" },
     { "name": "Workflow.Progress.HeldChain.EH.t_moves_only_held", "module": "Cores.Workflow.ProgressHeldChain", "test": "TestLean_Progress_HeldChain_EH_t_moves_only_held" },
     { "name": "Workflow.Progress.HeldChain.EH.blocker_moves", "module": "Cores.Workflow.ProgressHeldChain", "test": "TestLean_Progress_HeldChain_EH_blocker_moves" },
+    { "name": "Workflow.HeldRelease.agent_available_none_ready", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_agent_available_none_ready" },
+    { "name": "Workflow.HeldRelease.close_releases_held", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_close_releases_held" },
+    { "name": "Workflow.HeldRelease.close_starts_earliest", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_close_starts_earliest" },
+    { "name": "Workflow.HeldRelease.fixed_starts_a", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_fixed_starts_a" },
+    { "name": "Workflow.HeldRelease.fixed_releases", "module": "Cores.Workflow.HeldRelease", "test": "TestLean_HeldRelease_fixed_releases" },
+    { "name": "Workflow.Faults.HeldReleaseEarly.fires", "module": "Cores.Workflow.Faults.HeldReleaseEarly", "test": "TestLean_Faults_HeldReleaseEarly_fires" },
+    { "name": "Workflow.Faults.HeldReleaseEarly.control_point", "module": "Cores.Workflow.Faults.HeldReleaseEarly", "test": "TestLean_Faults_HeldReleaseEarly_control_point" },
+    { "name": "Workflow.Faults.HeldReleaseEarly.control_join", "module": "Cores.Workflow.Faults.HeldReleaseEarly", "test": "TestLean_Faults_HeldReleaseEarly_control_join" },
+    { "name": "Workflow.Progress.HeldBridge.close_eq_heldRelease", "module": "Cores.Workflow.ProgressHeldBridge", "test": "TestLean_Progress_HeldBridge_close_eq_heldRelease" },
+    { "name": "Workflow.Progress.HeldBridge.waitersRunNothing_of_inv", "module": "Cores.Workflow.ProgressHeldBridge", "test": "TestLean_Progress_HeldBridge_waitersRunNothing_of_inv" },
+    { "name": "Workflow.Progress.HeldBridge.Twin.inv_two_held_starts", "module": "Cores.Workflow.ProgressHeldBridge", "test": "TestLean_Progress_HeldBridge_Twin_inv_two_held_starts" },
     { "name": "Workflow.Progress.Close.ActsControl.x1_write", "module": "Cores.Workflow.ProgressCloseActs", "test": "TestLean_Progress_x1_write" },
     { "name": "Workflow.Progress.Close.ActsControl.midU_acts", "module": "Cores.Workflow.ProgressCloseActs", "test": "TestLean_Progress_midU_acts" },
     { "name": "Workflow.Progress.Close.ActsControl.closeU_ok", "module": "Cores.Workflow.ProgressCloseActs", "test": "TestLean_Progress_closeU_ok" },
@@ -10104,6 +10118,16 @@
       "test": "TestLean_Faults_FirstJoinStalls_refutes",
       "valid": "Workflow.Faults.FirstJoinStalls.control",
       "valid_test": "TestLean_Faults_FirstJoinStalls_control"
+    },
+    {
+      "id": "held-release-early",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldReleaseEarly",
+      "refutes": "Workflow.HeldRelease.close_releases_held",
+      "witness": "Workflow.Faults.HeldReleaseEarly.refutes",
+      "test": "TestLean_Faults_HeldReleaseEarly_refutes",
+      "valid": "Workflow.Faults.HeldReleaseEarly.fixed",
+      "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
     }
   ]
 }

@@ -1170,3 +1170,77 @@ func TestLean_Faults_ProgressPullCleared_restart_refutes(t *testing.T) {
 func TestLean_Faults_ProgressPullCleared_clear_control(t *testing.T) {
 	faultsProgressPullCleared.Check(t, "Workflow.Faults.ProgressPullCleared.clear_control")
 }
+
+// HeldReleaseFix (216cc20f on #10082's line, ported): the close's hand-on after every hand-off, and the bridge from
+// guarantee 1's close to it (ProgressHeldBridge.lean).
+
+var heldRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldRelease",
+	"Workflow.HeldRelease.agent_available_none_ready",
+	"Workflow.HeldRelease.close_releases_held",
+	"Workflow.HeldRelease.close_starts_earliest",
+	"Workflow.HeldRelease.fixed_starts_a",
+	"Workflow.HeldRelease.fixed_releases")
+
+func TestLean_HeldRelease_agent_available_none_ready(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.agent_available_none_ready")
+}
+
+func TestLean_HeldRelease_close_releases_held(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_releases_held")
+}
+
+func TestLean_HeldRelease_close_starts_earliest(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_starts_earliest")
+}
+
+func TestLean_HeldRelease_fixed_starts_a(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_starts_a")
+}
+
+func TestLean_HeldRelease_fixed_releases(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_releases")
+}
+
+var heldReleaseEarly = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldReleaseEarly",
+	"Workflow.Faults.HeldReleaseEarly.fires",
+	"Workflow.Faults.HeldReleaseEarly.fixed",
+	"Workflow.Faults.HeldReleaseEarly.refutes",
+	"Workflow.Faults.HeldReleaseEarly.control_point",
+	"Workflow.Faults.HeldReleaseEarly.control_join")
+
+func TestLean_Faults_HeldReleaseEarly_fires(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fires")
+}
+
+func TestLean_Faults_HeldReleaseEarly_fixed(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fixed")
+}
+
+func TestLean_Faults_HeldReleaseEarly_refutes(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.refutes")
+}
+
+func TestLean_Faults_HeldReleaseEarly_control_point(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_point")
+}
+
+func TestLean_Faults_HeldReleaseEarly_control_join(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_join")
+}
+
+var progressHeldBridge = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHeldBridge",
+	"Workflow.Progress.HeldBridge.close_eq_heldRelease",
+	"Workflow.Progress.HeldBridge.waitersRunNothing_of_inv",
+	"Workflow.Progress.HeldBridge.Twin.inv_two_held_starts")
+
+func TestLean_Progress_HeldBridge_close_eq_heldRelease(t *testing.T) {
+	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.close_eq_heldRelease")
+}
+
+func TestLean_Progress_HeldBridge_waitersRunNothing_of_inv(t *testing.T) {
+	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.waitersRunNothing_of_inv")
+}
+
+func TestLean_Progress_HeldBridge_Twin_inv_two_held_starts(t *testing.T) {
+	progressHeldBridge.Check(t, "Workflow.Progress.HeldBridge.Twin.inv_two_held_starts")
+}
