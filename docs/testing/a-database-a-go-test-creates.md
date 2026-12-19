@@ -100,7 +100,7 @@ A process that finds the template uses it at once.
 A process that does not find it takes the build lock, an exclusive advisory lock, in the server's `postgres` database, whatever database the URL names.
 It then looks again, so two processes that start together make the template once.
 The process that makes it builds it under a temporary name, migrates it, closes it to connections and then renames it, so a database of the template's name is always complete.
-Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`).
+Each test process keeps one connection to the server's `postgres` database for its whole run (its `application_name` is `storetest template <pid>`), and one more while the sweep it starts as it opens its admin pool runs (`storetest sweep <pid>`, below).
 On that connection it keeps the hold: a shared advisory lock on the template it uses.
 
 A test process drops a server template in two places only, both around a build of its own.
@@ -123,14 +123,23 @@ The template's name does not cover the Go code of the migration runner (`prepare
 After a change to the runner that leaves the migration files and `templateForm` as they are, a run on a server that outlives runs finds the template that the old runner built, and uses it.
 On such a server, drop that template by hand when no run is going: `drop database <name> with (force)`, with the name in the binary's `found` line.
 The next run then makes it again with the new runner.
-Each private test database (`dispatch_test_<run>_<16 hex>`) and each binary-owned template (`dispatch_template_<run>_<16 hex>`, `OpenFrom`, `Filled` and `Built`) that `storetest` creates carries its binary's 16-hex run identifier.
-Before any such database exists, `storetest` opens a dedicated owner connection (`storetest owner <pid>`) to the server's `postgres` database under the opener's connect-end policy and holds a session advisory lock keyed by all 64 bits of that run for as long as the binary runs (`claimRun`).
-When the next `storetest` binary opens its admin pool, a background sweep on a connection of its own (`storetest sweep <pid>`) drops each `dispatch_test_<run>_<16 hex>` and `dispatch_template_<run>_<16 hex>` database of its login whose run lock no session holds, keeping that lock through each candidate's drop and leaving shared Open templates (`dispatch_shared_v1_…`) and nonmatching names untouched (`sweepOrphans`).
-Completed sweep errors are reported and counted by `Run` alongside completed drop failures; nothing waits on an in-flight background sweep.
-That safety rests on the owner session staying open: if the server ends it while the binary runs, the lock goes with it and another binary's sweep may drop the binary's private databases and templates.
+Each private test database (`dispatch_test_run_<run>_<16 hex>`) and each template of a binary's own (`dispatch_template_run_<run>_<16 hex>`: `OpenFrom`'s, each `Filled`'s and each `Built`'s) that `storetest` makes carries its binary's 16-hex run.
+Before the first of them exists, the binary makes its run's record, a file in `storetest-runs-<uid>` under its temporary directory (`$TMPDIR`), and holds an exclusive `flock` on it that it never lets go (`claimRun`).
+The record's descriptor stays open across `exec`, so each process the binary starts, and each that one starts, holds the lock too: a child that a test hands a database's URL keeps the run while it runs, after the binary has ended.
+A process that closes the descriptors it did not open, as a daemon does, holds no lock.
+The lock goes only once every process that holds it has ended, however it ended; a Postgres restart, an ended session or a lost network does not let it go.
+When a binary opens its admin pool, it sweeps on a connection of its own (`storetest sweep <pid>`): it drops each `dispatch_test_run_…` and `dispatch_template_run_…` database of its login whose run's record it can lock without waiting, holds that lock through each drop of the run, and removes the record once no database of the run is left (`sweepOrphans`).
+It drops plainly, never with force, so a database a session still uses stays for a later sweep.
+It keeps the databases of a run whose record a process holds, and of a run whose record it cannot read as its own kernel's: one with no record in its directory, as for a binary under another `TMPDIR` or on another machine, and one whose record is of another form or was made on another kernel (a record carries the kernel's boot id).
+It keeps every other run's databases where that directory is not this user's alone with mode 0700, or is on a filesystem not known to keep its locks for every process that opens a file (9p, NFS or FUSE, for example).
+It writes to stderr a line for each database it drops (`storetest: swept <name>, of run <run>, …`), for each it keeps with why, and for each drop that fails, and one more as it ends (`storetest: the sweep of the databases that ended runs left ended (…): <n> dropped, <n> kept, <n> failed`).
+None of it changes the binary's exit code, since the databases are other binaries', and nothing waits for the sweep: where it has not ended once `Run`'s wait for the drops is over, `Run` writes a line that says so, and what it did not reach is the next sweep's.
+`Run` removes the binary's own record once every drop ended and none failed.
+`storetest` keeps run records on Linux alone: elsewhere a binary drops no database of another run.
+Drop a database that no sweep can drop, such as one that a binary on another machine left, by hand when no run is going: `drop database <name>`.
 Single-segment `dispatch_template_<16 hex>` and `dispatch_test_<16 hex>` databases created directly by `internal/dispatch/store`'s own tests are outside that sweep;
 drop any that a killed run of `internal/dispatch/store` left by hand when no run is going.
-The direct `sweepOrphans` database tests create a role of their own (requiring `CREATEROLE`) and own their databases through it, so another binary's sweep cannot select them while a test frees a run's lock.
+A row of `storetest`'s own that starts copies of its test binary gives them a `TMPDIR` of the row's own on a local filesystem, so only its copies read their records.
 
 `OpenFrom`, `Filled` and `Built` templates belong to the test binary, not the server.
 `storetest.Run` drops them when the run ends.

@@ -191,26 +191,14 @@ func useRowOpenSet(raw string) error {
 	return nil
 }
 
-// awaitGateFile waits for gate, with who naming whose gate it is. With nil t it returns TestMain's
-// wait error; otherwise it uses the test's wait, which fails t if the file never appears.
-func awaitGateFile(t testing.TB, who, gate string) error {
-	what := who + " gate file " + gate + " to exist"
-	read := func() (error, bool) {
-		_, err := os.Stat(gate)
-		return err, err == nil
-	}
-	if t == nil {
-		return testwait.InMain(what, func() bool {
-			_, exists := read()
-			return exists
-		})
-	}
+// awaitGateFile waits for gate, a file the row that started this copy makes, with who naming
+// whose gate it is.
+func awaitGateFile(t *testing.T, who, gate string) {
 	t.Helper()
-	testwait.Until(t, what, func() (string, bool) {
-		err, exists := read()
-		return fmt.Sprint(err), exists
+	testwait.Until(t, who+" gate file "+gate+" to exist", func() (string, bool) {
+		_, err := os.Stat(gate)
+		return fmt.Sprint(err), err == nil
 	})
-	return nil
 }
 
 // migrateRowSet is a row's fake migrate: where gate names a file it waits until the file exists,
@@ -218,7 +206,10 @@ func awaitGateFile(t testing.TB, who, gate string) error {
 // it closes before it returns.
 func migrateRowSet(databaseURL, gate string) error {
 	if gate != "" {
-		if err := awaitGateFile(nil, "the", gate); err != nil {
+		if err := testwait.InMain("the gate file "+gate+" to exist", func() bool {
+			_, err := os.Stat(gate)
+			return err == nil
+		}); err != nil {
 			return err
 		}
 	}

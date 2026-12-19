@@ -36,8 +36,9 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 // package's own pool and the harness's reads. Among those reads, each storetest test binary, a
 // copy of itself that a test starts included, holds one connection for its whole run: its
 // template connection, on which it keeps its hold on the server's template (storetest's
-// templateConn). Nothing counts these at run time. A lane whose Postgres log shows a 53300 refusal
-// that no guard refused first needs more.
+// templateConn); and one more from its admin pool's opening until its sweep of the databases that
+// ended runs left ends (storetest's startSweep). Nothing counts these at run time. A lane whose
+// Postgres log shows a 53300 refusal that no guard refused first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections is RequiredConnections beside SuiteHeadroom, the test hooks' listeners left
