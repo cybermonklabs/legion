@@ -7,6 +7,7 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
+import { quietConsoleError } from "../__tests__/act-warnings";
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
@@ -35,7 +36,6 @@ import { readRumConfig, scrubRumEvent } from "./rum";
 import {
   displayTiming,
   INBOX_OPEN_BODY_ATTRIBUTE,
-  INBOX_OPEN_HELD_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
 } from "./timing-contract";
 
@@ -1637,14 +1637,11 @@ test("an Inbox open's missed-paint record keeps at most twenty entries and count
 });
 
 test.each([
-  { label: "empty array", platform: [], want: "unsupported" },
-  { label: "resource-only array", platform: ["resource"], want: "unsupported" },
-  { label: "undefined", platform: undefined, want: "unknown" },
-  { label: "string", platform: "element", want: "unknown" },
-  { label: "non-string array", platform: [false], want: "unknown" },
+  { label: "empty array", platform: [] },
+  { label: "resource-only array", platform: ["resource"] },
 ])(
-  "an Inbox open records platform support $want from $label without waiting for an entry",
-  async ({ platform, want }) => {
+  "an Inbox open records platform support unsupported from $label without waiting for an entry",
+  async ({ platform }) => {
     await withNativeInboxOpen(
       ({ timings, press, screen, frame }) => {
         timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
@@ -1655,7 +1652,51 @@ test.each([
             "dispatch.inbox.open",
             {
               duration_ms: 132,
-              element_timing: want,
+              element_timing: "unsupported",
+              press_to_mark_ms: 132,
+              render_bound_ms: 16,
+              render_source: "frame_bound",
+            },
+          ],
+        ]);
+      },
+      { entries: platform }
+    );
+  }
+);
+
+// Where support is unknown, the estimate may stand for a native paint the page could not observe,
+// so its mark says why no native paint ended it, with the open's lower bound.
+test.each([
+  { label: "undefined", platform: undefined },
+  { label: "string", platform: "element" },
+  { label: "non-string array", platform: [false] },
+])(
+  "an Inbox open records platform support unknown from $label without waiting for an entry, with its missed paint and lower bound",
+  async ({ platform }) => {
+    await withNativeInboxOpen(
+      ({ timings, press, screen, frame }) => {
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        frame(216);
+        frame(232);
+        expect(screen.mark.mock.calls).toEqual([
+          [
+            "dispatch.inbox.open",
+            {
+              duration_ms: 132,
+              element_timing: "unknown",
+              missed_paint: {
+                changes: [],
+                checked_ms: 132,
+                checks: {},
+                commit_ms: 100,
+                entries: [],
+                incomplete: "target_unpainted",
+                layout_changes: 0,
+                lower_bound: { hold: "target_unpainted", kept_view: false, ms: 116 },
+                targets: 1,
+                unpainted: ["root"],
+              },
               press_to_mark_ms: 132,
               render_bound_ms: 16,
               render_source: "frame_bound",
@@ -2228,11 +2269,11 @@ test("an Inbox open whose native-wait decision throws while its result draws wai
     const failures: string[] = [];
     const failed = (event: ErrorEvent) => failures.push(event.message);
     window.addEventListener("error", failed);
-    const logged = spyOn(console, "error").mockImplementation(() => {});
+    const quiet = quietConsoleError();
     try {
       to(1_300);
     } finally {
-      logged.mockRestore();
+      quiet.mockRestore();
       window.removeEventListener("error", failed);
     }
     expect(failures).toEqual(["layout read failed"]);
@@ -2241,6 +2282,51 @@ test("an Inbox open whose native-wait decision throws while its result draws wai
     to(15_232);
     expect(screen.mark).toHaveBeenCalledTimes(1);
     expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({ over_bound_ms: 15_000 });
+  });
+});
+
+// A decision that fails still ends a completed result at its estimate, and that estimate still
+// carries the record of why no native paint ended it, with the open's lower bound.
+test("an Inbox open whose native-wait decision throws once its result is drawn ends at its estimate with its missed paint and lower bound", async () => {
+  await withNativeInboxOpen(async ({ timings, press, content, screen, frame, to }) => {
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(216);
+    frame(232);
+    const read = content.getBoundingClientRect;
+    content.getBoundingClientRect = () => {
+      throw new Error("layout read failed");
+    };
+    const failures: string[] = [];
+    const failed = (event: ErrorEvent) => failures.push(event.message);
+    window.addEventListener("error", failed);
+    const quiet = quietConsoleError();
+    try {
+      to(1_232);
+    } finally {
+      quiet.mockRestore();
+      window.removeEventListener("error", failed);
+      content.getBoundingClientRect = read;
+    }
+    expect(failures).toEqual(["layout read failed"]);
+    expect(screen.mark.mock.calls).toEqual([
+      [
+        "dispatch.inbox.open",
+        {
+          duration_ms: 132,
+          element_timing: "supported",
+          missed_paint: expect.objectContaining({
+            checked_ms: 132,
+            incomplete: "target_unpainted",
+            lower_bound: { hold: "target_unpainted", kept_view: false, ms: 116 },
+            targets: 1,
+            unpainted: ["root"],
+          }),
+          press_to_mark_ms: 1_132,
+          render_bound_ms: 16,
+          render_source: "frame_bound",
+        },
+      ],
+    ]);
   });
 });
 
@@ -2276,6 +2362,30 @@ test("an Inbox open armed after its result painted ends at that paint", async ()
         },
       ],
     ]);
+  });
+});
+
+// The press records when each node was put into the page from the press on, so a watch armed
+// later reads the result's paint from before its latest insertion as one that cannot show it.
+test("an Inbox open armed after its result was put into the page again does not end at the result's paint from before", async () => {
+  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+    screen.emit([elementPaint(content, 150)]);
+    result.append(content);
+    await mutationsDelivered();
+    to(250);
+    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+    frame(266);
+    frame(282);
+    to(1_282);
+    expect(screen.mark).toHaveBeenCalledTimes(1);
+    expect(screen.mark.mock.calls[0]?.[1]).toMatchObject({
+      missed_paint: {
+        checks: { before_insertion: 1 },
+        entries: [{ before_watch: true, check: "before_insertion", id: "root", render_ms: 50 }],
+        unpainted: ["root"],
+      },
+      render_source: "frame_bound",
+    });
   });
 });
 
@@ -2575,7 +2685,7 @@ test("an Inbox open ends where the shared end rule says, whether or not the lab'
         },
       ],
     ],
-    rule: { end: 260 },
+    rule: { credited: [], end: 260 },
   });
 });
 
@@ -3498,46 +3608,6 @@ test("the browser's anchoring after the commit's placement and before the first 
   });
 });
 
-// A scroll whose move began where the watch never sampled the column, after the page moved it in
-// a task of its own with no frame or sample between, is read against nothing the column showed:
-// with no input of the reader's behind it, it is one the watch cannot tell from anchoring.
-test("a scroll that began where the page moved the reading column after its last sample names an ambiguous scroll and no reader's scroll", async () => {
-  await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
-    const thread = forcedThread(pane);
-    let top = 900;
-    content.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
-    moveTheBox(pane, 10);
-    pane.dispatchEvent(new Event("scroll"));
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
-    await mutationsDelivered();
-    to(202);
-    moveTheBox(pane, 1_250);
-    to(203);
-    thread.grow(100);
-    pane.scrollTop = 1_360;
-    await mutationsDelivered();
-    to(205);
-    pane.dispatchEvent(new Event("scroll"));
-    to(210);
-    screen.emit([paintedOutOfView(content, 207)]);
-    to(300);
-    top = 0;
-    frame(316);
-    frame(332);
-    to(1_332);
-    expect(screen.mark).toHaveBeenCalledTimes(1);
-    const mark = screen.mark.mock.calls[0]?.[1];
-    expect(mark).toMatchObject({
-      missed_paint: {
-        ambiguous_scroll: { at_ms: 105, limit: "first_scroll" },
-        unpainted: ["root"],
-      },
-      render_source: "frame_bound",
-    });
-    expect(mark).not.toHaveProperty("missed_paint.reader_scroll");
-  });
-});
-
 /** A list beside `pane`, a scroller 768 px tall with its scrollbar the last 10 px of its 300. */
 function listBeside(pane: HTMLElement): HTMLElement {
   const list = document.createElement("div");
@@ -3549,22 +3619,26 @@ function listBeside(pane: HTMLElement): HTMLElement {
   return list;
 }
 
-// A column's first scroll is the reader's only behind input aimed at that column: input
-// elsewhere in the window, in the list, says nothing of who moved the column.
+// A scroll whose move began where the watch never sampled the column, after the page moved it in
+// a task of its own with no frame or sample between, is read against nothing the column showed:
+// with no input of the reader's behind it, it is one the watch cannot tell from anchoring. A
+// column's first scroll is the reader's only behind input aimed at that column: input elsewhere
+// in the window, in the list, says nothing of who moved the column.
 test.each([
+  { input: "with no input of the reader's", act: (_list: HTMLElement) => {} },
   {
-    input: "a wheel in the list",
+    input: "after a wheel in the list",
     act: (list: HTMLElement) => list.dispatchEvent(new Event("wheel", { bubbles: true })),
   },
   {
-    input: "a scroll key with the focus in the list",
+    input: "after a scroll key with the focus in the list",
     act: (list: HTMLElement) =>
       list.dispatchEvent(
         new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "PageDown" })
       ),
   },
   {
-    input: "a scroll key with nothing focused after a press in the list",
+    input: "after a scroll key with nothing focused after a press in the list",
     act: (list: HTMLElement) => {
       list.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 10 }));
       list.dispatchEvent(new MouseEvent("pointerup", { bubbles: true }));
@@ -3574,12 +3648,12 @@ test.each([
     },
   },
   {
-    input: "a press held on the list's scrollbar",
+    input: "after a press held on the list's scrollbar",
     act: (list: HTMLElement) =>
       list.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 295 })),
   },
 ])(
-  "a scroll that began where the page moved the reading column, after $input, names an ambiguous scroll and no reader's scroll",
+  "a scroll that began where the page moved the reading column after its last sample, $input, names an ambiguous scroll and no reader's scroll",
   async ({ act }) => {
     await withNativeInboxOpen(async ({ timings, press, pane, content, screen, frame, to }) => {
       const thread = forcedThread(pane);
@@ -3953,6 +4027,411 @@ test.each([
   }
 );
 
+/** An IntersectionObserver the row drives, in place of the page's: `crossing` makes a record of
+ *  `element` at `time`, with its box as it stands then, intersecting by an area where `shown`,
+ *  else by none, and answers what hands that record to each observer that watches `element`;
+ *  `cross` hands it at once. `observed` names, by their identifiers, the elements watched. */
+function drivenIntersections() {
+  const original = globalThis.IntersectionObserver;
+  const observers = new Set<DrivenObserver>();
+  class DrivenObserver {
+    readonly targets = new Set<Element>();
+    readonly callback: IntersectionObserverCallback;
+    constructor(callback: IntersectionObserverCallback) {
+      this.callback = callback;
+      observers.add(this);
+    }
+    observe(target: Element): void {
+      this.targets.add(target);
+    }
+    unobserve(target: Element): void {
+      this.targets.delete(target);
+    }
+    disconnect(): void {
+      this.targets.clear();
+      observers.delete(this);
+    }
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+  }
+  globalThis.IntersectionObserver = DrivenObserver as unknown as typeof IntersectionObserver;
+  const crossing = (element: Element, shown: boolean, time: number) => {
+    const record = {
+      boundingClientRect: element.getBoundingClientRect(),
+      intersectionRect: shown ? new DOMRect(0, 0, 200, 20) : new DOMRect(0, 0, 0, 0),
+      isIntersecting: shown,
+      target: element,
+      time,
+    } as unknown as IntersectionObserverEntry;
+    return () => {
+      for (const observer of [...observers]) {
+        if (observer.targets.has(element)) {
+          observer.callback([record], observer as unknown as IntersectionObserver);
+        }
+      }
+    };
+  };
+  return {
+    cross: (element: Element, shown: boolean, time: number) => crossing(element, shown, time)(),
+    crossing,
+    observed: () =>
+      [...observers].flatMap((observer) =>
+        [...observer.targets].map((target) => target.getAttribute("elementtiming"))
+      ),
+    restore: () => {
+      globalThis.IntersectionObserver = original;
+    },
+  };
+}
+
+/** Puts in `result` a reply in view still formatting (`long`) and, under it, a tagged reply laid
+ *  out below the fold (`reply`). `formatShorter` formats the long reply, tagging its words
+ *  (`words`), and moves the reply under it up into view, as the page's own layout does; `place`
+ *  lays the reply out at another top. */
+function replyUnderAFormattingOne(result: HTMLElement) {
+  const long = pendingReply();
+  const words = long.querySelector("p") as HTMLElement;
+  let top = 900;
+  const reply = document.createElement("p");
+  reply.textContent = "The reply under the long one";
+  reply.setAttribute("elementtiming", tag("reply"));
+  reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
+  reply.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+  result.append(long, reply);
+  return {
+    formatShorter: () => {
+      long.removeAttribute("data-markdown-pending");
+      words.setAttribute("elementtiming", tag("long"));
+      top = 100;
+    },
+    place: (at: number) => {
+      top = at;
+    },
+    reply,
+    words,
+  };
+}
+
+// Chromium makes no later entry for an element it painted out of view, and paints a frame after
+// its animation-frame callbacks and before its intersection records: an entry painted between the
+// watch's sample of a frame and the reply's entering-view record is that frame's paint.
+test("a reply painted below the fold and moved into view by the page's layout ends the open at the frame that moved it, which the mark names", async () => {
+  const intersections = drivenIntersections();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
+      await mutationsDelivered();
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      to(230);
+      screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+      expect(intersections.observed()).toEqual([tag("reply")]);
+      intersections.cross(reply, false, 225);
+      formatShorter();
+      await mutationsDelivered();
+      frame(316);
+      to(322);
+      intersections.cross(reply, true, 320);
+      to(340);
+      screen.emit([elementPaint(words, 330, 318)]);
+      expect(screen.mark.mock.calls).toEqual([
+        [
+          "dispatch.inbox.open",
+          {
+            duration_ms: 230,
+            element_timing: "supported",
+            moved_into_view: [{ entered_ms: 220, id: "reply", paint_id: "long", render_ms: 230 }],
+            press_to_mark_ms: 240,
+            render_source: "element",
+          },
+        ],
+      ]);
+      expect(intersections.observed()).toEqual([]);
+    });
+  } finally {
+    intersections.restore();
+  }
+});
+
+// The observer reads the reply's box, which can reach into the view while its words lie below
+// it: such a record is no move into view, and the words' own move into view later brings no
+// record, since the box intersects throughout.
+test("a reply whose box reaches into view while its words still lie below the view gets no credit", async () => {
+  const intersections = drivenIntersections();
+  let wordsTop = 770;
+  const wordsLaidOut = spyOn(Range.prototype, "getClientRects").mockImplementation(function (
+    this: Range
+  ) {
+    const inReply =
+      this.startContainer.parentElement?.getAttribute("elementtiming") === tag("reply");
+    return (inReply ? [new DOMRect(0, wordsTop, 180, 16)] : []) as unknown as DOMRectList;
+  });
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { formatShorter, place, reply, words } = replyUnderAFormattingOne(result);
+      await mutationsDelivered();
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      to(230);
+      screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+      intersections.cross(reply, false, 225);
+      formatShorter();
+      place(740);
+      await mutationsDelivered();
+      frame(316);
+      to(322);
+      intersections.cross(reply, true, 320);
+      to(330);
+      place(100);
+      wordsTop = 102;
+      to(340);
+      screen.emit([elementPaint(words, 330, 318)]);
+      frame(348);
+      to(1_348);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { unpainted: ["reply"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.moved_unpainted");
+      expect(mark).not.toHaveProperty("moved_into_view");
+    });
+  } finally {
+    wordsLaidOut.mockRestore();
+    intersections.restore();
+  }
+});
+
+// The words read when a record arrives say what the record's frame showed only where nothing that
+// could move the layout came in between: a scroll's event comes only at a later frame, so a scroll
+// made since the record shows only as a moved box.
+test.each([
+  {
+    change: "a mutation the watch notes",
+    made: ({ result }: { result: HTMLElement }) => result.append(document.createElement("div")),
+  },
+  {
+    change: "a scroll of the pane around the reply",
+    made: ({ pane }: { pane: HTMLElement }) => pane.dispatchEvent(new Event("scroll")),
+  },
+  {
+    change: "a resize of the window",
+    made: () => window.dispatchEvent(new Event("resize")),
+  },
+  {
+    change: "a move of the reply's box that no event has told of yet",
+    made: ({ place }: { place: (at: number) => void }) => place(104),
+  },
+])(
+  "a reply's entering-view record that arrives after $change gives no credit",
+  async ({ made }) => {
+    const intersections = drivenIntersections();
+    try {
+      await withNativeInboxOpen(
+        async ({ timings, press, pane, result, content, screen, frame, to }) => {
+          const { formatShorter, place, reply, words } = replyUnderAFormattingOne(result);
+          await mutationsDelivered();
+          timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+          frame(216);
+          to(230);
+          screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+          intersections.cross(reply, false, 225);
+          formatShorter();
+          await mutationsDelivered();
+          frame(316);
+          const entering = intersections.crossing(reply, true, 320);
+          to(321);
+          made({ pane, place, result });
+          await mutationsDelivered();
+          to(322);
+          entering();
+          to(340);
+          screen.emit([elementPaint(words, 330, 318)]);
+          frame(348);
+          to(1_348);
+          expect(screen.mark).toHaveBeenCalledTimes(1);
+          const mark = screen.mark.mock.calls[0]?.[1];
+          expect(mark).toMatchObject({
+            missed_paint: { unpainted: ["reply"] },
+            render_source: "frame_bound",
+          });
+          expect(mark).not.toHaveProperty("moved_into_view");
+        }
+      );
+    } finally {
+      intersections.restore();
+    }
+  }
+);
+
+test("an element's first intersection record never counts as its move into view", async () => {
+  const intersections = drivenIntersections();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
+      await mutationsDelivered();
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      to(230);
+      screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+      formatShorter();
+      await mutationsDelivered();
+      frame(316);
+      to(322);
+      intersections.cross(reply, true, 320);
+      to(340);
+      screen.emit([elementPaint(words, 330, 318)]);
+      frame(348);
+      to(1_348);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { incomplete: "target_unpainted", unpainted: ["reply"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("missed_paint.moved_unpainted");
+      expect(mark).not.toHaveProperty("moved_into_view");
+    });
+  } finally {
+    intersections.restore();
+  }
+});
+
+test("a reply moved into view in a frame that painted no entry of the open is a missing observation named moved unpainted, with its lower bound", async () => {
+  const intersections = drivenIntersections();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
+      await mutationsDelivered();
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      to(230);
+      screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+      intersections.cross(reply, false, 225);
+      formatShorter();
+      await mutationsDelivered();
+      frame(316);
+      to(322);
+      intersections.cross(reply, true, 320);
+      to(350);
+      screen.emit([elementPaint(words, 346, 334)]);
+      frame(364);
+      to(1_364);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: {
+          incomplete: "target_unpainted",
+          lower_bound: { hold: "pending_markdown", kept_view: true, ms: 216 },
+          moved_unpainted: ["reply"],
+          unpainted: ["reply"],
+        },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("moved_into_view");
+    });
+  } finally {
+    intersections.restore();
+  }
+});
+
+// A move into view can come in a frame that no change the watch hears queued, so while an element
+// painted out of view is observed the watch samples every frame: a frame read from an older sample
+// would take an earlier frame's paint for the move's.
+test("a reply moved into view in a frame no change queued is read against that frame's own sample", async () => {
+  const intersections = drivenIntersections();
+  try {
+    await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
+      const later = document.createElement("div");
+      later.setAttribute(INBOX_OPEN_LATER_ATTRIBUTE, "");
+      later.getBoundingClientRect = () => new DOMRect(0, 50, 200, 40);
+      let top = 900;
+      const reply = document.createElement("p");
+      reply.textContent = "A reply laid out below the fold";
+      reply.setAttribute("elementtiming", tag("reply"));
+      reply.getBoundingClientRect = () => new DOMRect(0, top, 200, 40);
+      const footer = document.createElement("p");
+      footer.textContent = "A footer that stays below the fold";
+      footer.setAttribute("elementtiming", tag("footer"));
+      footer.getBoundingClientRect = () => new DOMRect(0, 1_200, 200, 40);
+      result.append(later, reply, footer);
+      await mutationsDelivered();
+      timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+      frame(216);
+      to(240);
+      screen.emit([elementPaint(content, 240, 230), paintedOutOfView(reply, 240)]);
+      intersections.cross(reply, false, 245);
+      frame(250);
+      frame(266);
+      top = 100;
+      frame(282);
+      to(288);
+      intersections.cross(reply, true, 286);
+      to(290);
+      screen.emit([elementPaint(footer, 280, 268)]);
+      later.remove();
+      await mutationsDelivered();
+      frame(316);
+      frame(332);
+      to(1_332);
+      expect(screen.mark).toHaveBeenCalledTimes(1);
+      const mark = screen.mark.mock.calls[0]?.[1];
+      expect(mark).toMatchObject({
+        missed_paint: { moved_unpainted: ["reply"], unpainted: ["reply"] },
+        render_source: "frame_bound",
+      });
+      expect(mark).not.toHaveProperty("moved_into_view");
+    });
+  } finally {
+    intersections.restore();
+  }
+});
+
+// The reader's latest scroll can come after the move it made: the watch reads every act of the
+// open, not only the latest of each scroller.
+test("a reader's scroll in the frame that moved a reply into view keeps the open missing, though the reader scrolled again after it", async () => {
+  const intersections = drivenIntersections();
+  try {
+    await withNativeInboxOpen(
+      async ({ timings, press, pane, result, content, screen, frame, to }) => {
+        const { formatShorter, reply, words } = replyUnderAFormattingOne(result);
+        await mutationsDelivered();
+        timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
+        frame(216);
+        to(230);
+        screen.emit([elementPaint(content, 220, 210), paintedOutOfView(reply, 220)]);
+        intersections.cross(reply, false, 225);
+        formatShorter();
+        await mutationsDelivered();
+        to(314);
+        pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+        pane.dispatchEvent(new Event("scroll"));
+        frame(316);
+        to(322);
+        intersections.cross(reply, true, 320);
+        to(340);
+        screen.emit([elementPaint(words, 330, 318)]);
+        to(400);
+        pane.dispatchEvent(new Event("wheel", { bubbles: true }));
+        pane.dispatchEvent(new Event("scroll"));
+        frame(416);
+        to(1_416);
+        expect(screen.mark).toHaveBeenCalledTimes(1);
+        const mark = screen.mark.mock.calls[0]?.[1];
+        expect(mark).toMatchObject({
+          missed_paint: { reader_scroll: { at_ms: 300 }, unpainted: ["reply"] },
+          render_source: "frame_bound",
+        });
+        expect(mark).not.toHaveProperty("moved_into_view");
+      }
+    );
+  } finally {
+    intersections.restore();
+  }
+});
+
 /** A tagged picture in the result at `box`, loaded where `loaded` says. */
 function picture(result: HTMLElement, box: () => DOMRect, loaded: () => boolean): HTMLElement {
   const image = document.createElement("img");
@@ -4033,127 +4512,6 @@ test.each([
   });
 });
 
-/** A tagged reply laid out at `box` that the thread holds back unpainted after a block still
- *  settling. */
-function heldReply(box: () => DOMRect): HTMLElement {
-  const held = document.createElement("div");
-  held.setAttribute(INBOX_OPEN_HELD_ATTRIBUTE, "");
-  held.style.visibility = "hidden";
-  held.getBoundingClientRect = box;
-  const reply = document.createElement("p");
-  reply.textContent = "A reply drawn after a block still settling";
-  reply.setAttribute(INBOX_OPEN_BODY_ATTRIBUTE, "");
-  reply.setAttribute("elementtiming", tag("reply"));
-  reply.getBoundingClientRect = box;
-  held.append(reply);
-  return held;
-}
-
-/** What the thread's hold does when it lets `held` go: its box shows where it stands. */
-function letGo(held: HTMLElement): void {
-  held.removeAttribute(INBOX_OPEN_HELD_ATTRIBUTE);
-  held.style.removeProperty("visibility");
-}
-
-// The held reply shows, and is first painted, only once the hold lets it go, so an end at the
-// paints of what was shown before it would come before the reply shows.
-test("a held reply in view holds the open, which ends at the reply's paint once the hold lets it go", async () => {
-  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
-    const held = heldReply(() => new DOMRect(0, 50, 200, 40));
-    result.append(held);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
-    frame(216);
-    frame(232);
-    to(250);
-    screen.emit([elementPaint(content, 240)]);
-    to(1_300);
-    expect(screen.mark).not.toHaveBeenCalled();
-    letGo(held);
-    await mutationsDelivered();
-    frame(1_316);
-    frame(1_332);
-    to(1_340);
-    screen.emit([elementPaint(held.firstElementChild as Element, 1_320)]);
-    expect(screen.mark.mock.calls).toEqual([
-      [
-        "dispatch.inbox.open",
-        {
-          duration_ms: 1_220,
-          element_timing: "supported",
-          estimate_ms: 1_232,
-          press_to_mark_ms: 1_240,
-          render_source: "element",
-        },
-      ],
-    ]);
-  });
-});
-
-test("a held reply holds the open only while its box lies in the window: pushed below it, it holds nothing", async () => {
-  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
-    let box = new DOMRect(0, 50, 200, 40);
-    result.append(heldReply(() => box));
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
-    frame(216);
-    frame(232);
-    to(250);
-    screen.emit([elementPaint(content, 240)]);
-    to(1_300);
-    expect(screen.mark).not.toHaveBeenCalled();
-    // A block above it settles taller, and pushes it below the fold.
-    box = new DOMRect(0, 900, 200, 40);
-    result.prepend(document.createElement("div"));
-    await mutationsDelivered();
-    frame(1_316);
-    expect(screen.mark.mock.calls).toEqual([
-      [
-        "dispatch.inbox.open",
-        {
-          duration_ms: 140,
-          element_timing: "supported",
-          press_to_mark_ms: 1_216,
-          render_source: "element",
-        },
-      ],
-    ]);
-  });
-});
-
-test("a held reply holds the open only while its box lies in its scroller's view: scrolled out of it, it holds nothing", async () => {
-  await withNativeInboxOpen(async ({ timings, press, result, content, screen, frame, to }) => {
-    const scroller = document.createElement("div");
-    scroller.style.overflowY = "auto";
-    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 200, 300);
-    Object.defineProperty(scroller, "clientWidth", { configurable: true, value: 200 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
-    let box = new DOMRect(0, 50, 200, 40);
-    scroller.append(heldReply(() => box));
-    result.append(scroller);
-    timings.drawInboxOpenResult(press, OPEN_RESULT, () => true, false, PREFIX);
-    frame(216);
-    frame(232);
-    to(250);
-    screen.emit([elementPaint(content, 240)]);
-    to(1_300);
-    expect(screen.mark).not.toHaveBeenCalled();
-    // Still inside the window, below the scroller's foot.
-    box = new DOMRect(0, 400, 200, 40);
-    scroller.dispatchEvent(new Event("scroll"));
-    frame(1_316);
-    expect(screen.mark.mock.calls).toEqual([
-      [
-        "dispatch.inbox.open",
-        {
-          duration_ms: 140,
-          element_timing: "supported",
-          press_to_mark_ms: 1_216,
-          render_source: "element",
-        },
-      ],
-    ]);
-  });
-});
-
 /** Puts in the result what holds the open at `hold`, and answers what releases it. */
 function holding(
   hold: string,
@@ -4189,11 +4547,6 @@ function holding(
     result.append(later);
     return () => later.remove();
   }
-  if (hold === "held_back") {
-    const held = heldReply(() => new DOMRect(0, 50, 200, 40));
-    result.append(held);
-    return () => letGo(held);
-  }
   if (hold === "names_pending") {
     const byline = inView(document.createElement("span"));
     byline.setAttribute(INBOX_OPEN_NAMING_ATTRIBUTE, "");
@@ -4215,13 +4568,12 @@ function holding(
 }
 
 // R1 counts a missing observation above the target only where its lower bound's hold kept that
-// part of the view from being shown: a body pending, a picture loading, a box held back or a
-// stand-in in view did; a byline still naming, a body with no timed element in view, or no body in
-// view only delayed the mark as far as the watch can tell.
+// part of the view from being shown: a body pending, a picture loading or a stand-in in view did;
+// a byline still naming, a body with no timed element in view, or no body in view only delayed
+// the mark as far as the watch can tell.
 test.each([
   { hold: "pending_markdown", kept_view: true },
   { hold: "picture_loading", kept_view: true },
-  { hold: "held_back", kept_view: true },
   { hold: "later_shown", kept_view: true },
   { hold: "names_pending", kept_view: false },
   { hold: "body_without_target", kept_view: false },

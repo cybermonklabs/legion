@@ -65,6 +65,7 @@ test("an Inbox result's identifiers carry its selection generation and its threa
 
 test("the open ends at the latest valid entry among the elements in view", () => {
   expect(endOf([paint("root", 240), paint("reply", 300)], ["root", "reply"])).toEqual({
+    credited: [],
     end: 300,
   });
 });
@@ -93,6 +94,7 @@ test("a paint from before the element's latest insertion does not show it, and o
     missing: [{ element: "para", reason: INBOX_OPEN_MISSING.beforeInsertion }],
   });
   expect(endOf([paint("para", 240), paint("para", 280)], ["para"], { para: 260 })).toEqual({
+    credited: [],
     end: 280,
   });
 });
@@ -104,6 +106,7 @@ test("a frame painted before an insertion and presented after it does not show t
     missing: [{ element: "para", reason: INBOX_OPEN_MISSING.beforeInsertion }],
   });
   expect(endOf([paint("para", 290, { paintTime: 265 })], ["para"], { para: 260 })).toEqual({
+    credited: [],
     end: 290,
   });
 });
@@ -120,12 +123,18 @@ test("another selection's identifier never ends the open", () => {
 
 test("an extra tagged element in view that painted earlier never makes the end earlier", () => {
   const base = [paint("root", 240)];
-  expect(endOf(base, ["root"])).toEqual({ end: 240 });
-  expect(endOf([...base, paint("copy", 230)], ["root", "copy"])).toEqual({ end: 240 });
+  expect(endOf(base, ["root"])).toEqual({ credited: [], end: 240 });
+  expect(endOf([...base, paint("copy", 230)], ["root", "copy"])).toEqual({
+    credited: [],
+    end: 240,
+  });
 });
 
 test("an element out of view at the decision moves no end, whatever it painted", () => {
-  expect(endOf([paint("root", 240), paint("tail", 900)], ["root"])).toEqual({ end: 240 });
+  expect(endOf([paint("root", 240), paint("tail", 900)], ["root"])).toEqual({
+    credited: [],
+    end: 240,
+  });
 });
 
 test("an element whose only paint after its insertion came out of view is named for that paint", () => {
@@ -134,6 +143,145 @@ test("an element whose only paint after its insertion came out of view is named 
       para: 260,
     })
   ).toEqual({ missing: [{ element: "para", reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
+});
+
+/** The times the watcher's frame callback ran: `moved` entered the view at 320, in the frame
+ *  sampled at 316, whose paint phase began at 318. */
+const FRAMES = [300, 316, 332, 348];
+
+/** The end rule at moment 1000, as `endOf`, given the watcher's records: when each element entered
+ *  the view (`entered`, by default `moved` at 320), the frames sampled (`FRAMES`), and the reader's
+ *  acts, each with the elements whose scroller it moved. */
+function endWithMoves(
+  entries: readonly InboxOpenEntry<string>[],
+  inView: readonly string[],
+  {
+    entered = { moved: [320] },
+    inserted = {},
+    readerActs = [],
+  }: {
+    readonly entered?: Readonly<Record<string, readonly number[]>>;
+    readonly inserted?: Readonly<Record<string, number>>;
+    readonly readerActs?: readonly { readonly at: number; readonly around: readonly string[] }[];
+  } = {}
+) {
+  return inboxOpenEnd({
+    enteredView: (element, after, moment) =>
+      entered[element]?.find((at) => at > after && at <= moment),
+    entries,
+    frameSampledAt: (time) => {
+      let sampled: number | undefined;
+      for (const at of FRAMES) if (at <= time) sampled = at;
+      return sampled;
+    },
+    inView,
+    latestInsertion: (element) => inserted[element],
+    moment: 1_000,
+    prefix: PREFIX,
+    readerActed: (element, from, to) =>
+      readerActs.some(({ at, around }) => at > from && at <= to && around.includes(element)),
+  });
+}
+
+/** `moved` painted at 230 while it stood below the view, and presented at 240. */
+const OUT_OF_VIEW = paint("moved", 240, { intersectionRect: EMPTY, paintTime: 230 });
+
+/** An entry of `part` painted in the frame that moved `moved` into view, presented at 330. */
+function inTheMovingFrame(part: string): InboxOpenEntry<string> {
+  return paint(part, 330, { paintTime: 318 });
+}
+
+test("an element the page's layout moved into view is credited with the frame that moved it", () => {
+  const entry = inTheMovingFrame("inserted");
+  expect(endWithMoves([OUT_OF_VIEW, entry], ["moved"])).toEqual({
+    credited: [{ element: "moved", enteredAt: 320, entry }],
+    end: 330,
+  });
+});
+
+test("an entry painted in the moving frame by an element put in earlier credits the move", () => {
+  const entry = inTheMovingFrame("earlier");
+  expect(endWithMoves([OUT_OF_VIEW, entry], ["moved"], { inserted: { earlier: 120 } })).toEqual({
+    credited: [{ element: "moved", enteredAt: 320, entry }],
+    end: 330,
+  });
+});
+
+test.each([
+  { frame: "one frame early, before the frame's sample", paintTime: 302, renderTime: 314 },
+  { frame: "one frame late, after the entering-view record", paintTime: 334, renderTime: 346 },
+])("an entry painted $frame does not credit the move", ({ paintTime, renderTime }) => {
+  expect(
+    endWithMoves([OUT_OF_VIEW, paint("inserted", renderTime, { paintTime })], ["moved"])
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.movedUnpainted }] });
+});
+
+test("an element whose entering-view record falls in another frame than the entry gets no credit", () => {
+  expect(
+    endWithMoves([OUT_OF_VIEW, inTheMovingFrame("inserted")], ["moved"], {
+      entered: { moved: [352] },
+    })
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.movedUnpainted }] });
+});
+
+test("an element in view at completion with no entering-view record gets no credit", () => {
+  expect(
+    endWithMoves([OUT_OF_VIEW, inTheMovingFrame("inserted")], ["moved"], { entered: {} })
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
+});
+
+test("a move into view in a frame that painted no entry leaves the element missing as moved unpainted", () => {
+  expect(endWithMoves([OUT_OF_VIEW, paint("root", 240)], ["root", "moved"])).toEqual({
+    missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.movedUnpainted }],
+  });
+});
+
+test("a reader's scroll around the element in the frame that moved it gets no credit, though that frame painted a tagged insertion", () => {
+  const entry = inTheMovingFrame("inserted");
+  expect(
+    endWithMoves([OUT_OF_VIEW, entry], ["moved"], {
+      readerActs: [{ around: ["moved"], at: 314 }],
+    })
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.paintedOutOfView }] });
+  expect(
+    endWithMoves([OUT_OF_VIEW, entry], ["moved"], {
+      readerActs: [{ around: ["elsewhere"], at: 314 }],
+    })
+  ).toEqual({ credited: [{ element: "moved", enteredAt: 320, entry }], end: 330 });
+});
+
+test("an entry with no paint time never credits a move", () => {
+  expect(endWithMoves([OUT_OF_VIEW, paint("inserted", 318)], ["moved"])).toEqual({
+    missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.movedUnpainted }],
+  });
+});
+
+test("another selection's entry painted in the moving frame does not credit the move", () => {
+  const old = inboxOpenIdentifier(inboxOpenPrefix("6", "thread-1"), "inserted");
+  expect(
+    endWithMoves([OUT_OF_VIEW, { ...inTheMovingFrame("inserted"), identifier: old }], ["moved"])
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.movedUnpainted }] });
+});
+
+test("an element put into the page again since its paint out of view gets no credit", () => {
+  expect(
+    endWithMoves([OUT_OF_VIEW, inTheMovingFrame("inserted")], ["moved"], {
+      inserted: { moved: 250 },
+    })
+  ).toEqual({ missing: [{ element: "moved", reason: INBOX_OPEN_MISSING.beforeInsertion }] });
+});
+
+test("a credit makes the end later or leaves it, never earlier than a valid entry", () => {
+  const entry = inTheMovingFrame("inserted");
+  const credited = [{ element: "moved", enteredAt: 320, entry }];
+  expect(endWithMoves([OUT_OF_VIEW, entry, paint("root", 400)], ["root", "moved"])).toEqual({
+    credited,
+    end: 400,
+  });
+  expect(endWithMoves([OUT_OF_VIEW, entry, paint("root", 240)], ["root", "moved"])).toEqual({
+    credited,
+    end: 330,
+  });
 });
 
 test("the end rule reads each element's latest insertion at its decision moment", () => {
@@ -469,31 +617,6 @@ test("a picture at no size is in view by its place only where that place lies in
   picture.hidden = true;
   place(picture, new DOMRect(12, 40, 0, 0));
   expect(inboxOpenInView(picture, "placed")).toBe(false);
-});
-
-// A box a thread holds back is laid out and not painted (`visibility: hidden`) until the hold lets
-// it go, and then shows where it stands.
-test("a box held back unpainted lies in view by its box, whatever its visibility, only where that box lies in every cut", () => {
-  const column = drawn(
-    "<section style='overflow-y: auto'><div style='visibility: hidden'><p>Held back</p></div></section>"
-  );
-  place(column, new DOMRect(0, 0, 600, 696), { height: 696, width: 600 });
-  const held = column.querySelector("div") as HTMLElement;
-  place(held, new DOMRect(0, 680, 400, 40));
-  expect(inboxOpenInView(held)).toBe(false);
-  expect(inboxOpenInView(held, "held")).toBe(true);
-  // Below the column's foot, still in the window; below the window; a box of no size.
-  for (const rect of [
-    new DOMRect(0, 696, 400, 40),
-    new DOMRect(0, 900, 400, 40),
-    new DOMRect(0, 40, 0, 0),
-  ]) {
-    place(held, rect);
-    expect(inboxOpenInView(held, "held")).toBe(false);
-  }
-  held.hidden = true;
-  place(held, new DOMRect(0, 680, 400, 40));
-  expect(inboxOpenInView(held, "held")).toBe(false);
 });
 
 /** A code block in a 600 px column that scrolls its two lines sideways inside its 300 px box,

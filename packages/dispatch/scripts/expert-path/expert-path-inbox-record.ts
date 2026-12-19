@@ -15,9 +15,10 @@ import {
   record,
   stamp,
 } from "./expert-path-inputs";
-import { isRenewedMissedPaint, projectMissedPaint } from "./expert-path-paint-records";
+import { projectMissedPaint, projectMovedIntoView } from "./expert-path-paint-records";
 import {
   COHORTS,
+  type Cohort,
   type InboxEvent,
   type InboxRepair,
   type InboxReport,
@@ -57,7 +58,7 @@ const BEFORE_PAINT = "before Chromium painted an element in view out of view";
 /** A missing observation's page record, in one line: the check that kept its open from a native
  *  paint, the entries by the check each stopped at, its lower bound, the reader's scroll and
  *  resize, and a scroll the page could not tell from its own, each said to be no cause where it
- *  came before the out-of-view paint. */
+ *  came before the out-of-view paint, and what the verdict does with it. */
 function missedPaintLine(event: InboxEvent, md: (text: string) => string): string[] {
   const missed = event.missedPaint;
   if (missed === undefined) return [];
@@ -65,6 +66,10 @@ function missedPaintLine(event: InboxEvent, md: (text: string) => string): strin
     .map(([check, count]) => `${check} ${count}`)
     .join(", ");
   const unpainted = missed.unpainted.length + (missed.unpainted_more ?? 0);
+  const moved =
+    missed.moved_unpainted === undefined
+      ? ""
+      : `, ${missed.moved_unpainted.length + (missed.moved_unpainted_more ?? 0)} of them moved into view by the page's layout in a frame that painted no entry of the open`;
   const changes = missed.changes.length + (missed.changes_more ?? 0);
   const { ms, hold, kept_view } = missed.lower_bound;
   const { ambiguous_scroll, reader_resize, reader_scroll } = missed;
@@ -86,11 +91,16 @@ function missedPaintLine(event: InboxEvent, md: (text: string) => string): strin
       : ambiguous_scroll.before_paint === true
         ? ` A scroll ${ambiguous_scroll.at_ms} ms after the press could not be told from the page's own (${ambiguous_scroll.limit}); it came ${BEFORE_PAINT}, so it is no cause.`
         : ` A scroll before completion, ${ambiguous_scroll.at_ms} ms after the press, could not be told from the page's own (${ambiguous_scroll.limit}).`;
-  const counted = aboveByLowerBound(event, TARGET)
-    ? `Its lower bound counts it above the ${TARGET} ms target in the p90 verdict only; its time is unknown.`
-    : "Its time is unknown.";
+  const counted =
+    event.provenance === "pre-repair"
+      ? "It is a known pre-repair open, so neither its lower bound nor its time decides anything."
+      : !aboveByLowerBound(event, TARGET)
+        ? "Its time is unknown."
+        : event.provenance === "unknown"
+          ? `Its provenance is uncertain, so its lower bound counts it above the ${TARGET} ms target only in the miss-favouring p90; its time is unknown.`
+          : `Its lower bound counts it above the ${TARGET} ms target in the p90 verdict only; its time is unknown.`;
   return [
-    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Lower bound: ${ms} ms, at the release of ${hold}, which ${kept_view ? "kept that part of the view from being shown" : "only delayed the mark"}.${scroll}${resize}${ambiguous} Target changes: ${changes}. ${counted}`,
+    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted${moved}. Entries by check: ${checks || "none"}. Lower bound: ${ms} ms, at the release of ${hold}, which ${kept_view ? "kept that part of the view from being shown" : "only delayed the mark"}.${scroll}${resize}${ambiguous} Target changes: ${changes}. ${counted}`,
   ];
 }
 
@@ -109,6 +119,11 @@ function lowerBoundLines(report: InboxReport): string[] {
   });
 }
 
+function creditedLine(report: InboxReport, cohort: Cohort): string {
+  const row = report.cohorts[cohort];
+  return `Inbox open ${cohort} credited ends: ${row.credited} of ${row.native} native ends took their time from the frame whose layout moved an element painted out of view into view, and each counts as a native end.`;
+}
+
 export function renderInboxReport(report: InboxReport, md: (text: string) => string): string[] {
   const { repair, window } = report;
   return [
@@ -116,6 +131,7 @@ export function renderInboxReport(report: InboxReport, md: (text: string) => str
     "",
     ...inboxVerdictLines(report),
     ...lowerBoundLines(report),
+    ...COHORTS.map((cohort) => creditedLine(report, cohort)),
     `Inbox open speed condition: ${inboxSpeed(report)}.`,
     "",
     `Repair ${repair.commit}; first serving throughout at ${stamp(repair.since)}. [Serving metadata](<${repair.proof}>). Fixed UTC window: ${stamp(window.from)} to ${stamp(window.to)}.`,
@@ -152,7 +168,7 @@ export function renderInboxReport(report: InboxReport, md: (text: string) => str
       (cause) =>
         `Inbox external alternative, ${md(cause.cohort)}: ${md(cause.cause)}; owner ${md(cause.owner)}; why this tree cannot change it: ${md(cause.whyUnchangeable)}. [Latency evidence](<${cause.evidence}>). [Ownership and unchangeability evidence](<${cause.unchangeableEvidence}>). This is an alternative for that cohort's numeric miss, not a met target.`
     ),
-    "Native paints and actual bounds are judged. Missing observations and valid unsupported-browser estimates have unknown result time. Unknown eligibility and timing are assigned jointly, once per event. The two p90 assignments bracket the 200 ms pass/fail decision, not the numerical extrema of every optional subset. Fewer than 20 judged events or no native draw leaves the result pending. RUM browser/version fields describe the forwarding client; they cannot identify a person's browser or platform or establish browser shares. The page's support field is independent of whether this open supplied a paint; absent or invalid support is unknown, not loss of a valid native time. Measurement limitations are never external latency causes. Press-to-request-start and frame-estimate diagnostics decide nothing. Unjoined whole-press timing stays counted, with no invented server sample. Other expert-path steps retain their own rules; they are not this production verdict.",
+    "Native paints, credited ends among them, and actual bounds are judged. Missing observations and valid unsupported-browser estimates have unknown result time; a missing observation's lower bound, whatever its page's support, places it above the 200 ms target only where its hold kept the view from being shown past it. Unknown eligibility and timing are assigned jointly, once per event. The two p90 assignments bracket the 200 ms pass/fail decision, not the numerical extrema of every optional subset. Fewer than 20 judged events or no native draw leaves the result pending. RUM browser/version fields describe the forwarding client; they cannot identify a person's browser or platform or establish browser shares. The page's support field is independent of whether this open supplied a paint; absent or invalid support is unknown, not loss of a valid native time. Measurement limitations are never external latency causes. Press-to-request-start and frame-estimate diagnostics decide nothing. Unjoined whole-press timing stays counted, with no invented server sample. Other expert-path steps retain their own rules; they are not this production verdict.",
     "",
     FENCE,
     JSON.stringify({ repair, window, events: report.events }),
@@ -240,8 +256,6 @@ export function readInboxRecord(
     fail("Inbox open record resets the repair's fixed UTC window.");
   const resolvedRepair = repair as unknown as InboxRepair;
   const ids = new Set<string>();
-  // A missed-paint record with no lower bound decides nothing, so its event is summarized without
-  // it.
   const events: InboxEvent[] = [];
   for (const value of raw.events) {
     const event = record(value);
@@ -259,9 +273,15 @@ export function readInboxRecord(
         String(event.observation)
       ) ||
       (event.observation === "native" &&
-        (typeof event.ms !== "number" || !Number.isFinite(event.ms) || event.ms <= 0))
+        (typeof event.ms !== "number" || !Number.isFinite(event.ms) || event.ms <= 0)) ||
+      !["supported", "unsupported", "unknown"].includes(String(event.support))
     )
       fail("Inbox open record has invalid or duplicated event evidence.");
+    if (
+      (event.observation === "unsupported" && event.support !== "unsupported") ||
+      (event.observation === "missing" && event.support === "unsupported")
+    )
+      fail("Inbox open event's Element Timing support contradicts its observation.");
     if (inboxProvenance(resolvedRepair, event.asset) !== event.provenance)
       fail("Inbox open event eligibility contradicts its asset provenance.");
     if (
@@ -269,17 +289,17 @@ export function readInboxRecord(
       !exactBoundObservation(resolvedRepair.bounds.find((proof) => proof.event === event.id))
     )
       fail("Inbox open bound exception lacks exact visible-before-bound evidence.");
-    const { missedPaint: recorded, ...fields } = event;
+    const { missedPaint: recorded, movedIntoView: credit, ...fields } = event;
     const missedPaint = projectMissedPaint(recorded);
-    if (
-      recorded !== undefined &&
-      (event.observation !== "missing" ||
-        (missedPaint === undefined && !isRenewedMissedPaint(recorded)))
-    )
+    if (recorded !== undefined && (event.observation !== "missing" || missedPaint === undefined))
       fail("Inbox open event has an invalid missed-paint record.");
+    const movedIntoView = projectMovedIntoView(record(credit) ?? {});
+    if (credit !== undefined && (event.observation !== "native" || movedIntoView === undefined))
+      fail("Inbox open event has an invalid credit record.");
     events.push({
       ...(fields as unknown as InboxEvent),
       ...(missedPaint === undefined ? {} : { missedPaint }),
+      ...(movedIntoView === undefined ? {} : { movedIntoView }),
     });
     ids.add(event.id);
   }
@@ -305,6 +325,16 @@ export function readInboxRecord(
     // A format 6 record can lack the line: its verdict lines carry the decision.
     if (stated.length > 1 || (stated.length === 1 && stated[0] !== line))
       fail("Inbox open lower bounds and view changes disagree with their joint event evidence.");
+  }
+  for (const cohort of COHORTS) {
+    const line = creditedLine(report, cohort);
+    const stated = lines.filter((each) => each.startsWith(`${line.split(":")[0]}:`));
+    // A record written before credited ends lacks the line, and none of its ends is credited.
+    if (
+      stated.length > 1 ||
+      (stated.length === 1 ? stated[0] !== line : report.cohorts[cohort].credited > 0)
+    )
+      fail("Inbox open credited ends disagree with their joint event evidence.");
   }
   if (!lines.includes(`Inbox open speed condition: ${inboxSpeed(report)}.`))
     fail("Inbox open speed condition disagrees with its cohort evidence.");

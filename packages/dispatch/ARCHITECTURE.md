@@ -48,8 +48,11 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Inbox open timing: each owner tags the text it builds when it builds it, with the identifiers `lib/inbox-open-paint.tsx` gives, and the timing modules only read the page, so the page draws the same whether or not an open is timed.
   `lib/inbox-open-paint.test.tsx` names those modules (`TIMING_FRAME`) and spies at run time on every page write made while one of them is on the stack; no scan of their source refuses a write, and what `lib/` imports is held by Biome's `noRestrictedImports` (Parts).
-  Chromium times an element's first paint only, so while a selected thread opens, what it draws after a block still settling stays laid out and unpainted until the block settles (`features/inbox/ThreadBody.tsx`); a block that settles shorter then moves nothing already painted into view.
-  What the opening holds back carries `INBOX_OPEN_HELD_ATTRIBUTE`, and the open is not complete while such a box lies in view by its position, so held content can never let an open end before it shows.
+  Chromium times an element's first paint only, so an element it painted out of view that the page's own layout then moves into view gets no later entry.
+  The end rule (`inboxOpenEnd`, `lib/inbox-open-end.ts`) credits such an element with the frame that moved it, from the watch's own records (`lib/inbox-open-watch.ts`): the element's first entering-view intersection record after that paint, and the watch's frame callback before that record, which the watch takes in every frame while it observes such an element.
+  Chromium paints a frame between those two times and presents every entry painted in it at one `renderTime`, so the credit is the `renderTime` of an entry of the open painted between them; an entry painted before the callback or after the record is another frame's and never credits, and a reader's scroll or resize between the out-of-view paint and the record leaves no credit.
+  The observer reads the element's box, which can reach into the view while its words lie outside it, so a record counts as entering only where, as it arrives, the element's words read in view, its box stands where the record found it, and no mutation, scroll or resize came since the record; else it errs toward a missing observation.
+  The open ends at the latest of its valid entries and its credits, so a credit only puts the end at a frame that showed the element, never before a valid entry; a move in a frame that painted no entry of the open stays a missing observation (`moved_unpainted`) with its lower bound.
 
 ## What not to do
 

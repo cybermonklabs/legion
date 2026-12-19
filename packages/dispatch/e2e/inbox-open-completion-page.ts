@@ -1,9 +1,11 @@
 /** What `inbox-open-completion.e2e.ts` puts on a page and reads back from it: a record, kept from
  *  the page's first script on, of every Element Timing entry, every insertion into the page,
- *  every write of an `elementtiming` value to an element in the page and every Inbox open mark,
- *  with the open's result read in the call that makes its mark; the judge that reads that record
- *  with the application's own end rule (`web/src/lib/inbox-open-end.ts`); and the seeds, holds and
- *  samplers its rows share. */
+ *  every write of an `elementtiming` value to an element in the page, the reader's inputs and
+ *  every Inbox open mark, with the open's result read in the call that makes its mark, and, for
+ *  each open, the frames and entering transitions of the elements Chromium painted out of view
+ *  (`watchMoves`); the judge that reads that record with the shared end rule
+ *  (`web/src/lib/inbox-open-end.ts`), every input of the rule taken from the record and none from
+ *  the application's watch; and the seeds, holds and samplers its rows share. */
 import { writeFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import { DISPATCH_TIMING_HEADER } from "@legion/contracts/dispatch-api-limits";
@@ -30,6 +32,13 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { goFile } from "./github-snippet-sources";
+import {
+  type MovesSeen,
+  type MoveWatch,
+  movesInputs,
+  SCROLL_KEYS,
+  watchMoves,
+} from "./inbox-open-press-record";
 import { inboxList, selectedRow, selectRow } from "./inbox-pane";
 import { agentRowId, asSession, OTHER_SESSION, replyRowId, THREAD_SESSION } from "./inbox-threads";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -123,8 +132,7 @@ export interface Decision {
   /** Whether the result still held a body that formats later, or a byline still naming. */
   readonly pending: boolean;
   readonly naming: boolean;
-  /** The result's elements the page held back from painting by an inline `visibility: hidden`
-   *  (`holdWhatFollowsTheUnsettled`, `ThreadBody.tsx`). */
+  /** The result's elements hidden by an inline `visibility: hidden`. */
   readonly held: readonly number[];
   readonly active: number | null;
   readonly scrollTop: number | null;
@@ -144,6 +152,8 @@ interface SeenMark {
 interface SeenInput {
   readonly type: string;
   readonly at: number;
+  /** A key's name, for a `keydown`. */
+  readonly key?: string;
 }
 
 /** A write of an `elementtiming` value to an element that was in the page. */
@@ -172,6 +182,10 @@ interface CompletionState {
   readonly scrolls: Scroll[];
   readonly words: Map<number, string>;
   readonly elements: Element[];
+  /** The watch of the aimed open's elements painted out of view (`watchMoves`). */
+  moves: MoveWatch | null;
+  /** Starts a watch for the next open, stopping the last one's. */
+  watchMoves: () => void;
   idOf: (element: Element) => number;
   insertedAt: (node: Node) => number | undefined;
   /** The latest time `node` or a node around it was put into the page. */
@@ -215,6 +229,9 @@ export interface OpenEvidence {
   readonly insertionMoments: number;
   readonly words: readonly Words[];
   readonly scrolls: readonly Scroll[];
+  /** What the open's watch saw of its elements painted out of view; null where none ran, and
+   *  absent from a record made before the record kept it. */
+  readonly moves?: MovesSeen | null;
 }
 
 /** Where the record stood when a row aimed it at an open. */
@@ -262,14 +279,14 @@ export function askTarget(
 }
 
 /**
- * Before the page's first navigation, puts the record on it. It reads the application's end
- * rule's own in-view and demanded tests and its insertion walk from their source text, so the
- * page judges with the module the application's watcher calls, not a copy, and names each shown
- * element's holder kind by the shared list's own candidate selectors.
+ * Before the page's first navigation, puts the record on it. It reads the shared end rule's
+ * in-view and demanded tests, its insertion walk and the read-only move watch (`watchMoves`) from
+ * their source text, so the page judges with the shared module rather than a copy, and names
+ * each shown element's holder kind by the shared list's own candidate selectors.
  */
 export async function instrument(page: Page): Promise<void> {
   await page.addInitScript(
-    ({ demandedSource, holders, inViewSource, latestSource, mark }) => {
+    ({ demandedSource, holders, inViewSource, latestSource, mark, movesSource }) => {
       const load = <T>(source: string): T => new Function(`return (${source});`)() as T;
       const inView = load<(element: Element) => boolean>(inViewSource);
       const demanded = load<(element: Element) => boolean>(demandedSource);
@@ -277,6 +294,10 @@ export async function instrument(page: Page): Promise<void> {
         load<
           (node: Node, at: (node: Node) => number | undefined, moment: number) => number | undefined
         >(latestSource);
+      const watch =
+        load<(page: Window & typeof globalThis, shown: (element: Element) => boolean) => MoveWatch>(
+          movesSource
+        );
       const elements: Element[] = [];
       const numbers = new WeakMap<Element, number>();
       const idOf = (element: Element): number => {
@@ -306,9 +327,14 @@ export async function instrument(page: Page): Promise<void> {
         insertedAt: (node) => insertions.get(node),
         latestOf: (node) => latest(node, (inner) => insertions.get(inner), performance.now()),
         marks: [],
+        moves: null,
         tagWrites: [],
         target: null,
         scrolls: [],
+        watchMoves: () => {
+          state.moves?.stop();
+          state.moves = watch(window, inView);
+        },
         words: new Map(),
       };
       window.__completion = state;
@@ -369,15 +395,21 @@ export async function instrument(page: Page): Promise<void> {
           window: { height: innerHeight, width: innerWidth },
         };
       };
-      for (const type of ["pointerdown", "mousedown", "click", "keydown", "wheel"]) {
+      for (const type of ["pointerdown", "mousedown", "click", "keydown", "wheel", "touchstart"]) {
         addEventListener(
           type,
           (event) => {
-            if (event.isTrusted) state.inputs.push({ at: event.timeStamp, type });
+            if (!event.isTrusted) return;
+            const key = event instanceof KeyboardEvent ? { key: event.key } : {};
+            state.inputs.push({ at: event.timeStamp, type, ...key });
           },
           { capture: true, passive: true }
         );
       }
+      // The page cannot resize the window: a resize is the reader's.
+      addEventListener("resize", (event) =>
+        state.inputs.push({ at: event.timeStamp, type: "resize" })
+      );
       type ElementEntry = PerformanceEntry & {
         element: Element | null;
         identifier: string;
@@ -407,6 +439,9 @@ export async function instrument(page: Page): Promise<void> {
             renderTime: entry.renderTime,
             tag: entry.element?.localName ?? null,
           });
+          if (clipped && entry.element !== null) {
+            state.moves?.paintedOut(entry.element, idOf(entry.element));
+          }
         }
       };
       const entryObserver = new PerformanceObserver((list) => takeEntries(list.getEntries()));
@@ -545,6 +580,7 @@ export async function instrument(page: Page): Promise<void> {
       inViewSource: inboxOpenInView.toString(),
       latestSource: inboxOpenLatestInsertion.toString(),
       mark: TIMING_MARK.inboxOpen,
+      movesSource: watchMoves.toString(),
     }
   );
 }
@@ -557,6 +593,7 @@ export async function aim(page: Page, target: OpenTarget): Promise<Aim> {
     if (state === undefined) throw new Error("the completion record is not on this page");
     state.flush();
     state.target = target;
+    state.watchMoves();
     return {
       at: performance.now(),
       inputs: state.inputs.length,
@@ -594,6 +631,8 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
       const state = window.__completion;
       if (state === undefined) throw new Error("the completion record is not on this page");
       state.flush();
+      const moves = state.moves?.stop() ?? null;
+      state.moves = null;
       const mark = state.marks.slice(from.marks).find((seen) => seen.item === target.row) ?? null;
       const moment = mark?.decision?.moment ?? Number.POSITIVE_INFINITY;
       let after = 0;
@@ -612,6 +651,7 @@ export async function awaitMark(page: Page, from: Aim, target: OpenTarget): Prom
         insertedAfterMark: after,
         insertionMoments: moments.size,
         mark,
+        moves,
         scrolls: state.scrolls.filter((scroll) => scroll.at >= from.at),
         tagWrites: state.tagWrites.slice(from.tagWrites),
         target,
@@ -692,7 +732,7 @@ function ruleEntries(entries: readonly SeenEntry[], moment: number): InboxOpenEn
     }));
 }
 
-/** What the record says of one open, read with the application's end rule. */
+/** What the record says of one open, read with the shared end rule. */
 export interface Judgement {
   readonly renderSource: unknown;
   readonly missedPaint: unknown;
@@ -702,7 +742,8 @@ export interface Judgement {
   /** The mark's end: its press and its `duration_ms`. */
   readonly markEnd: number | null;
   /** The end rule over the record: the demanded elements in view at the mark, their entries the
-   *  page had by then, and their insertions. */
+   *  page had by then, their insertions, and the frames, entering records and reader's acts that
+   *  credit an element the page's layout moved into view. */
   readonly rule: InboxOpenEnd<number> | null;
   /** The end rule over each shown element alone: its own latest valid entry, or why it has none. */
   readonly own: Readonly<Record<number, InboxOpenEnd<number>>>;
@@ -739,6 +780,15 @@ export function judge(evidence: OpenEvidence): Judgement {
   const duration = context.duration_ms;
   const shown = decision?.shown ?? [];
   const inserted = new Map(shown.map((element) => [element.element, element.inserted]));
+  const readerActs = evidence.inputs
+    .filter(
+      ({ key, type }) =>
+        type === "wheel" ||
+        type === "touchstart" ||
+        type === "resize" ||
+        (type === "keydown" && key !== undefined && Object.hasOwn(SCROLL_KEYS, key))
+    )
+    .map(({ at }) => at);
   const read = (inView: readonly number[]): InboxOpenEnd<number> | null =>
     decision === null || decision.prefix === null
       ? null
@@ -748,6 +798,7 @@ export function judge(evidence: OpenEvidence): Judgement {
           latestInsertion: (element) => inserted.get(element) ?? undefined,
           moment: decision.moment,
           prefix: decision.prefix,
+          ...movesInputs(evidence.moves ?? undefined, readerActs),
         });
   const rule = read(shown.map((element) => element.element));
   const own: Record<number, InboxOpenEnd<number>> = {};

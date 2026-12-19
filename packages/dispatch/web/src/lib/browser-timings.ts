@@ -679,7 +679,7 @@ export function drawInboxOpenResult(
     committedAt,
     root,
     selector,
-    (draw, estimateAt, missed) => {
+    (draw, estimateAt, record) => {
       if (current()) {
         press.marked = true;
         press.cancelBound?.();
@@ -690,7 +690,7 @@ export function drawInboxOpenResult(
           ...(draw.context.render_source === "element" && estimateAt !== undefined
             ? { estimate_ms: estimateAt - press.started }
             : {}),
-          ...(missed === undefined ? {} : { missed_paint: missed }),
+          ...record,
           ...(requestStart === undefined ? {} : { request_start_ms: requestStart - press.started }),
         };
         rumMark(

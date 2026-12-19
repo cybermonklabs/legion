@@ -112,20 +112,19 @@ export const INBOX_OPEN_HOLDER_KINDS: readonly InboxOpenHolderKind[] = [
  * `aria-hidden` hides nothing from paint, only from assistive technology, so it does not count.
  * `reading` says what counts. `painted` is what Chromium paints, as above. `placed` counts a box
  * of no size as the pixel at its top-left corner: where it lies rather than what it paints, for a
- * picture that lays out 0 × 0 until its load gives it a size. `held` counts the box alone, whatever
- * its visibility or opacity: where it lies, for a box a thread holds back laid out and unpainted
- * until it shows there.
+ * picture that lays out 0 × 0 until its load gives it a size.
  *
  * It refers to nothing outside its own body, so a page script can carry it as source text
  * (`inboxOpenInView.toString()`).
  */
 export function inboxOpenInView(
   element: Element,
-  reading: "painted" | "placed" | "held" = "painted"
+  reading: "painted" | "placed" = "painted"
 ): boolean {
   if (element.closest("[hidden]") !== null) return false;
-  const shown = reading === "held" ? {} : { opacityProperty: true, visibilityProperty: true };
-  if (element.checkVisibility?.(shown) === false) return false;
+  if (element.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false) {
+    return false;
+  }
   const owner = element.ownerDocument;
   const view = owner.defaultView;
   if (view === null) return false;
@@ -165,7 +164,7 @@ export function inboxOpenInView(
       if (display === "" || display === "inline" || display === "contents") ownWords(inner);
     }
   };
-  if (reading !== "held" && !pictures.includes(element.localName)) ownWords(element);
+  if (!pictures.includes(element.localName)) ownWords(element);
   // A holder that clips its own overflow (a code block scrolled sideways, a name cut with an
   // ellipsis) paints none of its words outside its own box, so its own clip cuts them as an
   // ancestor's does; a box that counts by itself is that box.
@@ -266,10 +265,13 @@ export interface InboxOpenEntry<E> {
 }
 
 /** Why the end rule has no end: why an element in view at the decision has no valid entry, or
- *  that no demanded element was in view at all. */
+ *  that no demanded element was in view at all. `moved_unpainted` names an element Chromium painted
+ *  out of view whose move into view, by the page's own layout, came in a frame that painted no
+ *  entry of the open. */
 export const INBOX_OPEN_MISSING = {
   noEntry: "no_entry",
   paintedOutOfView: "painted_out_of_view",
+  movedUnpainted: "moved_unpainted",
   beforeInsertion: "before_insertion",
   otherSelection: "other_selection",
   nothingInView: "nothing_in_view",
@@ -287,10 +289,20 @@ const MISSING_RANK: Readonly<Record<InboxOpenElementMissing, number>> = {
   [INBOX_OPEN_MISSING.otherSelection]: 1,
   [INBOX_OPEN_MISSING.beforeInsertion]: 2,
   [INBOX_OPEN_MISSING.paintedOutOfView]: 3,
+  [INBOX_OPEN_MISSING.movedUnpainted]: 4,
 };
 
+/** An element in view whose end the rule took from the frame that moved it into view: when it
+ *  entered the view, and the entry painted in that frame whose `renderTime` is that frame's
+ *  presentation. */
+export interface InboxOpenCredit<E> {
+  readonly element: E;
+  readonly enteredAt: number;
+  readonly entry: InboxOpenEntry<E>;
+}
+
 export type InboxOpenEnd<E> =
-  | { readonly end: number }
+  | { readonly end: number; readonly credited: readonly InboxOpenCredit<E>[] }
   | {
       readonly missing: readonly {
         readonly element: E;
@@ -308,8 +320,20 @@ export type InboxOpenEnd<E> =
  * after it. Where an element in view has no valid entry, the answer names each such element and
  * why instead, and where no demanded element is in view, it says that.
  *
- * So an extra tagged element in view can only make the end later, and a missing entry never makes
- * it earlier: it makes the open a missing observation.
+ * One element with no valid entry is credited instead: one whose latest entry since its latest
+ * insertion was painted out of view (`p`), and that the page's own layout then moved into view.
+ * Its first entering-view record after `p` (`enteredView`, at `t`) places the move in the frame
+ * sampled at `frameSampledAt(t)` (`s`). Chromium paints a frame after its animation-frame
+ * callbacks and before its intersection records, and presents every entry painted in it at one
+ * `renderTime`, so an entry of the open, of any element, painted in `[s, t]` gives the
+ * presentation of the frame that moved the element. An element a reader's scroll or resize may
+ * have moved in `(p, t]` (`readerActed`) gets no credit; one whose frame painted no such entry is
+ * missing as `moved_unpainted`. Without those records an element painted out of view stays
+ * missing.
+ *
+ * So an extra tagged element in view can only make the end later, a missing entry never makes it
+ * earlier, and a credit only puts the end at a frame in which the credited element was shown: it
+ * never brings the end before a valid entry.
  */
 export function inboxOpenEnd<E>({
   entries,
@@ -317,6 +341,9 @@ export function inboxOpenEnd<E>({
   latestInsertion,
   moment,
   prefix,
+  enteredView,
+  frameSampledAt,
+  readerActed,
 }: {
   readonly entries: readonly InboxOpenEntry<E>[];
   readonly inView: readonly E[];
@@ -325,11 +352,27 @@ export function inboxOpenEnd<E>({
   readonly latestInsertion: (element: E, moment: number) => number | undefined;
   readonly moment: number;
   readonly prefix: string;
+  /** The time of `element`'s first entering-view record (an intersection record that says it
+   *  intersects, after one that said it did not) later than `after` and at or before `moment`. */
+  readonly enteredView?: (element: E, after: number, moment: number) => number | undefined;
+  /** When the frame holding `time` was sampled: the latest time at or before `time` at which the
+   *  watcher's animation frame callback ran. */
+  readonly frameSampledAt?: (time: number) => number | undefined;
+  /** Whether a reader's scroll of a scroller around `element`, or a reader's resize of the window,
+   *  came in `(from, to]`. */
+  readonly readerActed?: (element: E, from: number, to: number) => boolean;
 }): InboxOpenEnd<E> {
   if (inView.length === 0) return { missing: [], reason: INBOX_OPEN_MISSING.nothingInView };
+  const own = (identifier: string) =>
+    identifier.startsWith(prefix) && identifier.length > prefix.length;
   const judged = new Map<
     E,
-    { readonly inserted: number | undefined; end?: number; reason: InboxOpenElementMissing }
+    {
+      readonly inserted: number | undefined;
+      end?: number;
+      reason: InboxOpenElementMissing;
+      paintedOut?: number;
+    }
   >();
   for (const element of inView) {
     judged.set(element, {
@@ -342,15 +385,14 @@ export function inboxOpenEnd<E>({
     if (verdict === undefined) continue;
     let reason: InboxOpenElementMissing | undefined;
     const rect = entry.intersectionRect;
-    if (!entry.identifier.startsWith(prefix) || entry.identifier.length <= prefix.length) {
+    const paintedAt = entry.paintTime ?? entry.renderTime;
+    if (!own(entry.identifier)) {
       reason = INBOX_OPEN_MISSING.otherSelection;
-    } else if (
-      verdict.inserted !== undefined &&
-      (entry.paintTime ?? entry.renderTime) <= verdict.inserted
-    ) {
+    } else if (verdict.inserted !== undefined && paintedAt <= verdict.inserted) {
       reason = INBOX_OPEN_MISSING.beforeInsertion;
     } else if (rect !== undefined && (rect.width <= 0 || rect.height <= 0)) {
       reason = INBOX_OPEN_MISSING.paintedOutOfView;
+      verdict.paintedOut = Math.max(verdict.paintedOut ?? Number.NEGATIVE_INFINITY, paintedAt);
     }
     if (reason === undefined) {
       verdict.end = Math.max(verdict.end ?? Number.NEGATIVE_INFINITY, entry.renderTime);
@@ -358,13 +400,49 @@ export function inboxOpenEnd<E>({
       verdict.reason = reason;
     }
   }
+  /** The credit of `element`, painted out of view at `paintedOut`, or why it has none. */
+  const moved = (element: E, paintedOut: number): InboxOpenCredit<E> | InboxOpenElementMissing => {
+    const enteredAt = enteredView?.(element, paintedOut, moment);
+    if (enteredAt === undefined || readerActed?.(element, paintedOut, enteredAt) === true) {
+      return INBOX_OPEN_MISSING.paintedOutOfView;
+    }
+    const sampledAt = frameSampledAt?.(enteredAt);
+    if (sampledAt === undefined) return INBOX_OPEN_MISSING.paintedOutOfView;
+    let entry: InboxOpenEntry<E> | undefined;
+    for (const candidate of entries) {
+      const { paintTime } = candidate;
+      if (
+        paintTime === undefined ||
+        paintTime < sampledAt ||
+        paintTime > enteredAt ||
+        !own(candidate.identifier)
+      ) {
+        continue;
+      }
+      if (entry === undefined || candidate.renderTime > entry.renderTime) entry = candidate;
+    }
+    return entry === undefined ? INBOX_OPEN_MISSING.movedUnpainted : { element, enteredAt, entry };
+  };
   let end = Number.NEGATIVE_INFINITY;
   const missing: { element: E; reason: InboxOpenElementMissing }[] = [];
+  const credited: InboxOpenCredit<E>[] = [];
   for (const [element, verdict] of judged) {
-    if (verdict.end === undefined) missing.push({ element, reason: verdict.reason });
-    else end = Math.max(end, verdict.end);
+    if (verdict.end !== undefined) {
+      end = Math.max(end, verdict.end);
+      continue;
+    }
+    const credit =
+      verdict.reason === INBOX_OPEN_MISSING.paintedOutOfView && verdict.paintedOut !== undefined
+        ? moved(element, verdict.paintedOut)
+        : verdict.reason;
+    if (typeof credit === "object") {
+      credited.push(credit);
+      end = Math.max(end, credit.entry.renderTime);
+    } else {
+      missing.push({ element, reason: credit });
+    }
   }
-  return missing.length > 0 ? { missing } : { end };
+  return missing.length > 0 ? { missing } : { credited, end };
 }
 
 /** The latest time `element`, or an element around it, was put into the page at or before

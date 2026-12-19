@@ -19,9 +19,11 @@ import {
   type InsertionProbeRecord,
   LAYOUTS,
   type Layout,
+  type LayoutMoveRecord,
   type ListSize,
   type MarkEndEntry,
   type Mode,
+  type MovesSeen,
   type PressKind,
   type PressRecord,
   type PressSeed,
@@ -2766,12 +2768,13 @@ test.each([
 
 /** One element the insertion probe saw: when it was put in (null: before the press, so the probe
  *  saw no insertion of it), the identifier it carries (the probe's own for the press by default)
- *  and each paint of it, in ms from the press. */
+ *  and each paint of it, in ms from the press, with its frame's paint phase where given. */
 interface Probed {
   readonly inserted?: number | null;
   readonly identifier?: string;
   readonly paints?: readonly {
     readonly at: number;
+    readonly paintTime?: number;
     readonly identifier?: string;
     readonly shown?: boolean;
   }[];
@@ -2783,7 +2786,9 @@ const probePrefix = (layout: Layout, kind: Kind, sequence: Sequence, index: numb
   `inbox-open-probe:${layout}/${kind}/${sequence}-${index}:`;
 
 /** A press of a probe run whose page marked a frame estimate `decided` ms after its press, as the
- *  base does, with the insertion probe's record of `elements` and its count of what it tagged. */
+ *  base does, with the insertion probe's record of `elements`, its count of what it tagged, and
+ *  what it saw move into view (`moves`, in ms from the press, element `n` the `n`th of
+ *  `elements`), which a record made before the probe kept them lacks. */
 function probedOpen(
   layout: Layout,
   kind: Kind,
@@ -2791,7 +2796,8 @@ function probedOpen(
   index: number,
   decided: number,
   elements: readonly Probed[],
-  tagged: Readonly<Record<string, number>> = { markdown: elements.length }
+  tagged: Readonly<Record<string, number>> = { markdown: elements.length },
+  moves?: MovesSeen
 ): Open {
   const inputAt = 1_000 + index * 2_000;
   const prefix = probePrefix(layout, kind, sequence, index);
@@ -2817,16 +2823,26 @@ function probedOpen(
         identifier: paint.identifier ?? identifierOf(element, at),
         intersectionRect:
           paint.shown === false ? { height: 0, width: 0 } : { height: 20, width: 600 },
+        ...(paint.paintTime === undefined ? {} : { paintTime: inputAt + paint.paintTime }),
         renderTime: inputAt + paint.at,
       }))
     ),
     insertions: elements.flatMap((element, at) =>
       element.inserted === null ? [] : [{ at: inputAt + (element.inserted ?? 10), element: at + 1 }]
     ),
+    ...(moves === undefined ? {} : { moves: fromPress(moves, inputAt) }),
     prefix,
     tagged,
   };
   return open(layout, kind, sequence, index, estimate(decided), { insertionProbe });
+}
+
+/** `moves`, given in ms from a press made at `inputAt`, on the page clock. */
+function fromPress(moves: MovesSeen, inputAt: number): MovesSeen {
+  return {
+    entered: moves.entered.map(({ at, element }) => ({ at: inputAt + at, element })),
+    frameSamples: moves.frameSamples.map((at) => inputAt + at),
+  };
 }
 
 /** Both sequences of a probe run's case, each press's one element painted at the given end. */
@@ -3381,3 +3397,174 @@ test("on the base, a decision whose block stands in the scroller at the bound wh
     ).toMatchObject({ boundCause: null, boundClass: "unknown" });
   }
 });
+
+// --- the layout-move credit -----------------------------------------------------------------------
+
+/** A press's one element in view, painted out of view 58 ms after the press, then moved into view
+ *  by the page's layout in the frame sampled at 90 ms, its entering record at 93 ms; in that frame
+ *  another element, outside the view the decision read, painted at 92 ms and was presented at
+ *  95 ms. */
+const movedElements: readonly Probed[] = [
+  { paints: [{ at: 60, paintTime: 58, shown: false }] },
+  { offscreen: true, paints: [{ at: 95, paintTime: 92 }] },
+];
+const movedSeen: MovesSeen = { entered: [{ at: 93, element: 1 }], frameSamples: [75, 90] };
+
+test("on the base, a probe record stored before the probe kept moves reads as unknown where the layout-move credit would be needed, never as a pass, and the same record with them ends at the frame that moved the element", () => {
+  const judged = (moves?: MovesSeen) =>
+    judge(
+      replace(
+        probedCase("desktop", "agent"),
+        probedOpen("desktop", "agent", "first", 0, 120, movedElements, { markdown: 2 }, moves)
+      ),
+      { probe: "insertion", side: "base" }
+    );
+  const stored = judged();
+  const press = pressOf(stored, "desktop", "agent", "first", 0);
+  expect(press).toMatchObject({ ms: null, probe: { ms: null, noFigure: false } });
+  expect(press.probe?.cause).toContain("painted_out_of_view");
+  expect(sequenceOf(stored, "desktop", "first").p90Range).toEqual([117, 118]);
+  expect(pressOf(judged(movedSeen), "desktop", "agent", "first", 0)).toMatchObject({
+    ms: 95,
+    probe: { cause: null, ms: 95 },
+  });
+});
+
+const creditPrefix = "inbox-open:1:issue-comment-row:";
+const movedCredit = { entered_ms: 93.5, id: "body:root", paint_id: "turn:2", render_ms: 99.5 };
+
+/** The read-only record of a press made at `inputAt` that bears out `movedCredit`: the credited
+ *  element, put in at 10 ms, painted out of view at 50 ms and entering view at 93.5 ms, in the frame
+ *  sampled at 91 ms, in which `turn:2` painted at 92 ms and was presented at 99.5 ms; `changes`
+ *  replaces what a row changes. */
+function movesOf(
+  inputAt: number,
+  changes: { readonly paintedAt?: number; readonly record?: Partial<LayoutMoveRecord> } = {}
+): LayoutMoveRecord {
+  return {
+    entered: [{ at: inputAt + 93.5, element: 1 }],
+    entries: [
+      {
+        element: 1,
+        identifier: `${creditPrefix}body:root`,
+        intersectionRect: { height: 0, width: 0 },
+        paintTime: inputAt + 50,
+        renderTime: inputAt + 55,
+      },
+      {
+        element: 2,
+        identifier: `${creditPrefix}turn:2`,
+        intersectionRect: { height: 20, width: 600 },
+        paintTime: inputAt + (changes.paintedAt ?? 92),
+        renderTime: inputAt + 99.5,
+      },
+    ],
+    frameSamples: [inputAt + 75, inputAt + 91],
+    insertions: [{ at: inputAt + 10, element: 1 }],
+    ...changes.record,
+  };
+}
+
+/** A first press of the issue comment whose native mark, 99.5 ms after it, credits `credit`, with
+ *  the read-only record `moves` gives for its input's time; none where it gives none. */
+function creditedOpen(
+  index: number,
+  moves: (inputAt: number) => LayoutMoveRecord | undefined,
+  credit: typeof movedCredit = movedCredit
+): Open {
+  const record = moves(1_000 + index * 2_000);
+  return open(
+    "desktop",
+    "issue-comment",
+    "first",
+    index,
+    { ...native(99.5), moved_into_view: [credit] },
+    record === undefined ? {} : { layoutMoves: record }
+  );
+}
+
+test("a gating run's credited end that its press's read-only record bears out keeps its native time", () => {
+  const judgement = judge(
+    replace(
+      caseOf("desktop", "issue-comment"),
+      creditedOpen(4, (inputAt) => movesOf(inputAt))
+    )
+  );
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    credit: { verdict: "borne out", why: null },
+    markClass: "native",
+    ms: 99.5,
+  });
+  expect(failed(judgement)).toEqual([]);
+});
+
+test("a gating run's credited end whose press's record keeps no moves, as one stored before the recorder kept them, has unknown time, never a pass", () => {
+  const judgement = judge(
+    replace(
+      caseOf("desktop", "issue-comment"),
+      ...[4, 5, 6].map((index) => creditedOpen(index, () => undefined))
+    )
+  );
+  expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+    credit: { verdict: "unchecked" },
+    markClass: "native",
+    ms: null,
+  });
+  expect(failed(judgement)).toEqual([]);
+  expect(sequenceOf(judgement, "desktop", "first")).toMatchObject({
+    gates: { p90: "not decided" },
+    p90Range: [117, Number.POSITIVE_INFINITY],
+  });
+});
+
+test.each([
+  [
+    "its frame's entry was painted before the frame's sample",
+    (inputAt: number) => movesOf(inputAt, { paintedAt: 90 }),
+    movedCredit,
+    "no entry of turn:2 was painted in the frame that moved it",
+  ],
+  [
+    "the mark puts its entering elsewhere",
+    (inputAt: number) => movesOf(inputAt),
+    { ...movedCredit, entered_ms: 80 },
+    "its entering record stands elsewhere than 80 ms after the press",
+  ],
+  [
+    "the element was put in again after it was painted out of view",
+    (inputAt: number) =>
+      movesOf(inputAt, {
+        record: {
+          insertions: [
+            { at: inputAt + 10, element: 1 },
+            { at: inputAt + 70, element: 1 },
+          ],
+        },
+      }),
+    movedCredit,
+    "the record holds no paint of it out of view after its latest insertion and before it entered view",
+  ],
+  [
+    "the record saw it enter no view",
+    (inputAt: number) => movesOf(inputAt, { record: { entered: [] } }),
+    movedCredit,
+    "the record holds no entering record of it",
+  ],
+] as const)(
+  "a gating run's credited end fails native where %s, its time unknown",
+  (_, moves, credit, why) => {
+    const judgement = judge(
+      replace(caseOf("desktop", "issue-comment"), creditedOpen(4, moves, credit))
+    );
+    expect(pressOf(judgement, "desktop", "issue-comment", "first", 4)).toMatchObject({
+      credit: { verdict: "not borne out" },
+      ms: null,
+    });
+    expect(failed(judgement)).toEqual([
+      { gate: "native", kind: "issue-comment", layout: "desktop", sequence: "first" },
+    ]);
+    expect(judgement.failures[0]?.detail).toBe(
+      `first-4 (credited end not borne out by the press's record: body:root: ${why})`
+    );
+  }
+);

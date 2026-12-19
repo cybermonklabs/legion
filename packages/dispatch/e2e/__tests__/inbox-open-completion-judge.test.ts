@@ -102,3 +102,34 @@ test("a mark that counts an element no holder kind names, as a header is, fails 
     /elements counted at the mark that no holder kind of the application names/
   );
 });
+
+/** The open of `openOf(366)` whose element 10 Chromium painted out of view at 1700 and the page's
+ *  layout then moved into view: the record's watch saw it enter at 1810 in the frame sampled at
+ *  1805, in which element 11, outside the view, painted at 1808 and was presented at 1812; where
+ *  `moves` is false the record kept no watch. `inputs` adds the reader's acts. */
+function movedOpen(moves: boolean, inputs: OpenEvidence["inputs"] = []): OpenEvidence {
+  const open = openOf(366);
+  return {
+    ...open,
+    entries: [
+      entry(7, 1536, 1537.9),
+      { ...entry(10, 1704, 1710), paintTime: 1700, rect: { height: 0, width: 0, x: 744, y: 950 } },
+      { ...entry(11, 1812, 1823.3), paintTime: 1808 },
+    ],
+    inputs: [...open.inputs, ...inputs],
+    ...(moves
+      ? { moves: { entered: [{ at: 1810, element: 10 }], frameSamples: [1790, 1805] } }
+      : {}),
+  };
+}
+
+test("the judge credits an element the page's layout moved into view only from the record's own watch, and never past a reader's act", () => {
+  const credited = judge(movedOpen(true));
+  expect(endOf(credited.rule)).toBe(1812);
+  expect(() => expectElementEnd(movedOpen(true), "the open")).not.toThrow();
+  for (const open of [movedOpen(false), movedOpen(true, [{ at: 1807, type: "wheel" }])]) {
+    expect(judge(open).rule).toEqual({
+      missing: [{ element: 10, reason: "painted_out_of_view" }],
+    });
+  }
+});

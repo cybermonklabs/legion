@@ -26,18 +26,20 @@ export interface ElementPaint extends PerformanceEntry {
 /** What an Inbox press records from the press, before its result watch can arm: every element
  *  entry, when each node was last put into the page, the latest of the reader's own scrolls of
  *  each scroller, each reading column's latest scroll the watch could not tell from the page's,
- *  and the reader's latest resize of the window. `sampleColumns` takes again what each reading
- *  column shows, at the result watch's arming and at each of its frames (`watchReaderActs`). From
- *  the press to that arming nothing samples a column, since a sample there costs every open a
- *  layout: a scroll in that window is read against what the column showed at the press, so it can
- *  read as ambiguous where the page drew into the column since the press. A first scroll behind
- *  the reader's input aimed at that column is still the reader's. `stop` ends the recording. */
+ *  the reader's latest resize of the window, and every one of those acts in the order it came
+ *  (`readerActLog`). `sampleColumns` takes again what each reading column shows, at the result
+ *  watch's arming and at each of its frames (`watchReaderActs`). From the press to that arming
+ *  nothing samples a column, since a sample there costs every open a layout: a scroll in that
+ *  window is read against what the column showed at the press, so it can read as ambiguous where
+ *  the page drew into the column since the press. A first scroll behind the reader's input aimed
+ *  at that column is still the reader's. `stop` ends the recording. */
 export interface InboxPaintHold {
   readonly entries: ElementPaint[];
   readonly insertions: WeakMap<Node, number>;
   readonly readerScrolls: Map<EventTarget, number>;
   readonly ambiguousScrolls: Map<EventTarget, AmbiguousScroll>;
   readonly readerResize: { at?: number };
+  readonly readerActLog: ReaderAct[];
   readonly sampleColumns: () => void;
   readonly stop: () => void;
 }
@@ -45,6 +47,13 @@ export interface InboxPaintHold {
 export interface Draw {
   readonly at: number;
   readonly context: RenderTiming;
+}
+
+/** The times a watch's frame callbacks ran (`at`), and whether it wants a callback in every frame
+ *  (`every`), not only in one a change queued. */
+export interface FrameSamples {
+  readonly at: number[];
+  readonly every: () => boolean;
 }
 
 export type DrawVisibility = "visible" | "allow-hidden";
@@ -237,13 +246,22 @@ export interface AmbiguousScroll {
   readonly limit: InboxAmbiguousScrollLimit;
 }
 
+/** One act of the reader's record: a scroll of `scroller` that the record read as the reader's or
+ *  could not tell from the page's, or, with no scroller, the reader's resize of the window. */
+export interface ReaderAct {
+  readonly at: number;
+  readonly scroller?: EventTarget;
+}
+
 /** What the reader's record holds: the latest of the reader's scrolls of each scroller (the
  *  document, for the window), the latest scroll of each reading column the watch could not tell
- *  from the page's, and the reader's latest resize of the window. */
+ *  from the page's, the reader's latest resize of the window, and every one of those acts in the
+ *  order it came (`log`). */
 export interface ReaderActs {
   readonly scrolls: Map<EventTarget, number>;
   readonly ambiguous: Map<EventTarget, AmbiguousScroll>;
   readonly resize: { at?: number };
+  readonly log: ReaderAct[];
 }
 
 /** Whether the browser may no longer anchor to `element`: it has left the page, or its
@@ -307,7 +325,7 @@ interface ReaderWatch {
 
 /**
  * Records in `acts` when the reader last scrolled each scroller and resized the window, and each
- * reading column's latest scroll the watch could not tell from the page's.
+ * reading column's latest scroll the watch could not tell from the page's, and logs each such act.
  *
  * A scroll of the reading column is the reader's where the page did not write it (`columnMoves`),
  * whatever moved it: their wheel, touch, keys or scrollbar, or find-in-page, a link to a block, an
@@ -398,6 +416,7 @@ export function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch
     } else {
       acts.ambiguous.set(column, { at, limit: cause });
     }
+    acts.log.push({ at, scroller: column });
   };
   const scrolled = (event: Event) => {
     const at = performance.now();
@@ -406,6 +425,7 @@ export function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch
       columnScrolled(target, at);
     } else if (target !== null && (pressedOn !== undefined || at - inputAt <= READER_SCROLL_MS)) {
       acts.scrolls.set(target, at);
+      acts.log.push({ at, scroller: target });
     }
   };
   // Chromium makes a change's scroll anchoring, and any clamp of the column, in the first layout
@@ -426,6 +446,7 @@ export function watchReaderActs(root: ParentNode, acts: ReaderActs): ReaderWatch
   };
   const resized = () => {
     acts.resize.at = performance.now();
+    acts.log.push({ at: acts.resize.at });
   };
   const captured = [
     ["wheel", moved],
@@ -576,13 +597,21 @@ export class BrowserDraws {
   readonly #inboxHolds = new Set<InboxPaintHold>();
   /** Page changes any Inbox result watch saw (`waitForInboxOpen`): mutations, armings, image
    *  loads and ended opacity or visibility changes. */
-  layoutChanges = 0;
+  #layoutChanges = 0;
+
+  get layoutChanges(): number {
+    return this.#layoutChanges;
+  }
+
+  noteLayoutChange(): void {
+    this.#layoutChanges++;
+  }
 
   /** Starts recording an Inbox press's entries, the elements put into `root` and the reader's own
    *  scrolls and resizes, until `releaseInboxPaints`. */
   holdInboxPaints(root: ParentNode & Node): InboxPaintHold {
     const insertions = new WeakMap<Node, number>();
-    const acts: ReaderActs = { ambiguous: new Map(), resize: {}, scrolls: new Map() };
+    const acts: ReaderActs = { ambiguous: new Map(), log: [], resize: {}, scrolls: new Map() };
     const readerActs = watchReaderActs(root, acts);
     const observer = new MutationObserver((records) => noteInsertions(records, insertions));
     observer.observe(root, { childList: true, subtree: true });
@@ -590,6 +619,7 @@ export class BrowserDraws {
       ambiguousScrolls: acts.ambiguous,
       entries: [],
       insertions,
+      readerActLog: acts.log,
       readerResize: acts.resize,
       readerScrolls: acts.scrolls,
       sampleColumns: readerActs.sampleColumns,
@@ -635,7 +665,9 @@ export class BrowserDraws {
     return this.#drawings.has(drawn);
   }
 
-  /** A mutation or scroll queues a sample, not a timer that polls an unchanged page. */
+  /** A mutation or scroll queues a sample, not a timer that polls an unchanged page. Each frame
+   *  callback's time goes into `frames.at`, and while `frames.every` answers true the watch takes a
+   *  callback in every frame, sampling only those a change queued. */
   watchFrames(
     root: Node,
     drawn: (entry: ElementPaint) => void,
@@ -643,21 +675,33 @@ export class BrowserDraws {
     watchScroll: boolean,
     attributeFilter = DRAW_ATTRIBUTES,
     onMutation?: (records: readonly MutationRecord[]) => void,
-    settled?: () => void
+    settled?: () => void,
+    frames?: FrameSamples
   ) {
     let frame = 0;
+    let queued = false;
     let watching = true;
-    const queue = () => {
+    const nextFrame = () => {
       if (!watching || frame !== 0) return;
       frame = requestAnimationFrame(() => {
         frame = 0;
+        frames?.at.push(performance.now());
+        const changed = queued;
+        queued = false;
         // A watcher that fails while the queued entries are drained must not cost this frame's
         // sample.
         const { attempt, rethrow } = failuresCollected("A frame's draw watch failed");
-        attempt(() => this.flush());
-        if (watching) attempt(sample);
+        if (changed) {
+          attempt(() => this.flush());
+          if (watching) attempt(sample);
+        }
+        if (frames?.every() === true) nextFrame();
         rethrow();
       });
+    };
+    const queue = () => {
+      queued = true;
+      nextFrame();
     };
     const observer = new MutationObserver(
       onMutation === undefined
@@ -686,6 +730,8 @@ export class BrowserDraws {
     if (watchScroll) window.addEventListener("scroll", queue, { capture: true, passive: true });
     queue();
     return {
+      /** Takes the next frame's callback, sampling it only where a change queued it. */
+      nextFrame,
       pause,
       queue,
       stop: () => {
@@ -695,19 +741,14 @@ export class BrowserDraws {
     };
   }
 
-  /** The watch ends when the step that waits for the draw reaches `PRESS_LIMIT_MS` from its start,
-   *  `started` (`since` unless given). */
+  /** The watch ends when the step that waits for the draw reaches `PRESS_LIMIT_MS` from `since`. */
   waitForDraw(
     isCurrent: () => boolean,
     since: number,
     root: ParentNode & Node,
     selector: string,
     done: (draw: Draw) => void,
-    {
-      started = since,
-      stopped,
-      watchScroll = false,
-    }: { started?: number; stopped: () => void; watchScroll?: boolean }
+    { stopped }: { stopped: () => void }
   ): () => void {
     const finish = (): boolean => {
       if (!watch.stop()) return false;
@@ -742,8 +783,8 @@ export class BrowserDraws {
       const draw = bound(target, performance.now(), watch.queue);
       if (draw !== undefined) output(draw);
     };
-    const watch = this.watchFrames(root, drawn, sample, watchScroll);
-    const timeout = setTimeout(finish, untilBound(started));
+    const watch = this.watchFrames(root, drawn, sample, false);
+    const timeout = setTimeout(finish, untilBound(since));
     return finish;
   }
 
