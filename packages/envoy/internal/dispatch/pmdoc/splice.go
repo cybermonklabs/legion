@@ -480,7 +480,7 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 		children = append(children, replacement...)
 		children = append(children, candidate.Children[boundary.index:]...)
 		candidate.Children = children
-		if err := candidate.Validate(); err != nil {
+		if err := candidate.Validate(); err != nil || makesUncreatableContent(candidate, doc) {
 			continue
 		}
 		return replaceFittedContent(doc, boundary.path, candidate)
@@ -554,7 +554,7 @@ func spliceInlineSelection(doc *Node, selection spliceSelection, r Range, with *
 func ascend(doc *Node, selection spliceSelection, r Range, with *Node, rows *CutRows) (*Node, error) {
 	openingItem := enclosingListItem(doc, selection.first.path)
 	for path := selection.parentPath; ; path = path[:len(path)-1] {
-		candidate, cut, ok, err := fitContent(nodeAtPath(doc, path), selection, path, r, with, openingItem)
+		candidate, cut, ok, err := fitContent(doc, nodeAtPath(doc, path), selection, path, r, with, openingItem)
 		if err != nil {
 			return nil, err
 		}
@@ -586,8 +586,8 @@ func sliceBoundaries(parent *Node, selection spliceSelection, path []int, r Rang
 // fitContent applies the target parent's permitted Proof content shape, with what it made of the
 // rows it cut. fitReplacement fits nothing into a table or a row, so each row that beforeRange or
 // afterRange records lies inside the fragments, which combineFragments places whole: each stands
-// in the candidate.
-func fitContent(parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
+// in the candidate. doc is the document parent stands in (makesUncreatableContent).
+func fitContent(doc, parent *Node, selection spliceSelection, path []int, r Range, with, openingItem *Node) (*Node, CutRows, bool, error) {
 	var cut CutRows
 	before, after, err := sliceBoundaries(parent, selection, path, r, &cut)
 	if err != nil {
@@ -606,7 +606,7 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if candidate.Type == "doc" && len(candidate.Children) == 0 {
 		candidate.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := candidate.Validate(); err != nil {
+	if err := candidate.Validate(); err != nil || makesUncreatableContent(candidate, doc) {
 		return nil, CutRows{}, false, nil
 	}
 	return candidate, cut, true, nil
@@ -625,6 +625,18 @@ func combineFragments(before *Node, replacement []*Node, after *Node) []*Node {
 		children = append(children, after.Children...)
 	}
 	return children
+}
+
+// makesUncreatableContent reports whether candidate, a block a splice fits the replacement into,
+// holds children that keep only a wider rule of its type that this build may not create and doc
+// holds nowhere (uncreatableContent). Such a candidate does not fit: the fit climbs out of the
+// block, as it does where the block's own rule refuses the replacement and no wider one is
+// declared, so a replace that writes a list where a one-paragraph requirement stands lands where
+// it lands in a build that reads no wider rule. Beside a block doc holds of that shape, it lands
+// inside, since the write then creates nothing.
+func makesUncreatableContent(candidate, doc *Node) bool {
+	_, made := uncreatableContent(candidate, doc)
+	return made
 }
 
 func replaceFittedContent(doc *Node, path []int, candidate *Node) (*Node, error) {

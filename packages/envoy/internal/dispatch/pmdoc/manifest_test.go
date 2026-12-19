@@ -114,7 +114,8 @@ func TestTheManifestNamesEveryNodeAndMarkThisPackageKnows(t *testing.T) {
 // of this build creates one: markdown written in whole or in part, a retype, or a tree written
 // over a document that does not hold the element. Each refusal tells the writer what to do. A tree
 // written over an empty document as content a stored version already holds (a rebuild's seed)
-// creates nothing, so it is written.
+// creates nothing, so it is written. A content element, a block whose children keep a wider rule
+// its type reads and creates by no version, is such an element (contentElementIsReadAndNeverCreated).
 func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.T) {
 	const markdown = ":::future{#future-1}\nBody.\n:::\n"
 	const instruction = "Remove it from your markdown, or write it again after the next release"
@@ -213,12 +214,16 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	} else if rendered, err := Render(seeded); err != nil || rendered != markdown {
 		t.Fatalf("the seeded document renders %q (%v), want the stored %q", rendered, err, markdown)
 	}
+
+	t.Run("a content element", contentElementIsReadAndNeverCreated)
 }
 
 // DocumentSince is the highest since among the declared elements a document holds: the schema
 // version a client needs to represent all of it. A document of version 1 elements is 1, one that
 // also holds an element the staged manifest reads from its own version is that version, and no
-// document is 0. An element the manifest does not declare has no since, and counts for nothing.
+// document is 0. An element the manifest does not declare has no since, and counts for nothing. A
+// block whose children keep a wider rule its type reads from a later version counts that version,
+// and a paragraph-only block of the same type counts the type's own since.
 func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 	restore, err := UseStagedBlockForTest("future", true)
 	if err != nil {
@@ -248,6 +253,22 @@ func TestDocumentSinceIsTheHighestSinceTheDocumentHolds(t *testing.T) {
 			t.Errorf("DocumentSince(%s) = %d, want %d", c.name, got, c.want)
 		}
 	}
+
+	t.Run("a widened block", func(t *testing.T) {
+		manifestWithEntries(t, widenedEntries())
+		requirement, declared := Element{Kind: TypedBlockElement, Name: "requirement"}.Versions()
+		if !declared {
+			t.Fatal("the manifest declares no requirement")
+		}
+		if got := DocumentSince(mustParse(t, ":::requirement{#r}\nThe rule.\n\nIts second paragraph.\n:::\n")); got != requirement.Since {
+			t.Errorf("DocumentSince(a paragraph-only requirement) = %d, want the type's own since, %d", got, requirement.Since)
+		}
+		for _, file := range widenedCorpus(t) {
+			if got := DocumentSince(mustParse(t, file.markdown)); got != widenedContentSince {
+				t.Errorf("DocumentSince(%s) = %d, want %d", file.name, got, widenedContentSince)
+			}
+		}
+	})
 }
 
 // manifestAsOf is the embedded manifest as the build of an earlier release read it

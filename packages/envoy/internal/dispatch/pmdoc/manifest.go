@@ -28,10 +28,15 @@ const (
 	TypedBlockElement ElementKind = "typed block"
 	AttributeElement  ElementKind = "attribute"
 	ChoiceElement     ElementKind = "value"
+	// ContentElement is a node whose children break its type's own content rule and keep a wider
+	// one the manifest declares for that type (content_versions): a requirement holding a list
+	// where requirement reads block+. A paragraph-only block of the same type is none.
+	ContentElement ElementKind = "content"
 )
 
 // Element names one element of the manifest. Name is its own name. Block is the typed block of an
-// attribute or of a choice, and Attribute is the enum attribute of a choice.
+// attribute or of a choice, and Attribute is the enum attribute of a choice. A content element's
+// Block is its node type and its Name the wider rule its children keep.
 type Element struct {
 	Kind      ElementKind
 	Block     string
@@ -40,13 +45,20 @@ type Element struct {
 }
 
 // String names e as a refusal names it: `typed block "ask"`, `attribute "urgency" of typed block
-// "ask"`, `value "low" of attribute "urgency" of typed block "ask"`.
+// "ask"`, `value "low" of attribute "urgency" of typed block "ask"`, `content "block+" of typed
+// block "requirement"`, `content "block+" of node "list_item"`.
 func (e Element) String() string {
 	switch e.Kind {
 	case AttributeElement:
 		return fmt.Sprintf("%s %q of typed block %q", e.Kind, e.Name, e.Block)
 	case ChoiceElement:
 		return fmt.Sprintf("%s %q of attribute %q of typed block %q", e.Kind, e.Name, e.Attribute, e.Block)
+	case ContentElement:
+		owner := TypedBlockElement
+		if active.Load().nodes[e.Block] {
+			owner = NodeElement
+		}
+		return fmt.Sprintf("%s %q of %s %q", e.Kind, e.Name, owner, e.Block)
 	default:
 		return fmt.Sprintf("%s %q", e.Kind, e.Name)
 	}
@@ -63,10 +75,19 @@ func (e Element) unknownName() string {
 }
 
 // Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
-// says none, and false when the manifest does not declare e.
+// says none, and false when the manifest does not declare e. A content element has no such
+// versions, and is false here: its entry is ContentVersions.
 func (e Element) Versions() (BlockElementVersions, bool) {
 	versions, declared := active.Load().versions[e]
 	return versions, declared
+}
+
+// ContentVersions is the content_versions entry of e, a content element, in the installed
+// manifest, and false when the manifest does not declare e. A nil CreatableSince is a shape no
+// version creates. Callers must not modify what CreatableSince points to.
+func (e Element) ContentVersions() (BlockContentVersions, bool) {
+	entry, declared := active.Load().contentVersions[e]
+	return entry, declared
 }
 
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
@@ -80,8 +101,13 @@ type compiledManifest struct {
 	nodes        map[string]bool
 	marks        map[string]bool
 	versions     map[Element]BlockElementVersions
-	uncreatable  map[Element]bool
-	creatable    int
+	// contentVersions is each content element's entry (ContentElement), apart from versions,
+	// whose CreatableSince is an int that cannot say null, and contentRules maps each node type
+	// that declares wider rules to them, narrowest first (blockContentRules).
+	contentVersions map[Element]BlockContentVersions
+	contentRules    map[string][]BlockContentRule
+	uncreatable     map[Element]bool
+	creatable       int
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
 	// attributes' names, sorted.
@@ -158,11 +184,11 @@ func Install(value BlockSchema) error {
 }
 
 // asOfVersion is value as a build of version reads it: at that version, holding each typed
-// block, attribute and enum choice whose since is at or below it, and no target of a `block[]`
-// attribute that names a typed block it leaves out. A since the store leaves out is 1, as
-// normalizeVersions reads it. An element it keeps keeps its creatable_since, so one this build
-// reads but may not create yet stays one it does not create. It writes nothing of value's own:
-// every slice and map it changes is a new one.
+// block, attribute, enum choice and content_versions entry whose since is at or below it, and no
+// target of a `block[]` attribute that names a typed block it leaves out. A since the store leaves
+// out is 1, as normalizeVersions reads it. An element it keeps keeps its creatable_since, so one
+// this build reads but may not create yet stays one it does not create (contentVersionsAsOf). It
+// writes nothing of value's own: every slice and map it changes is a new one.
 //
 // Two of the store's own values cannot stand once the elements they name are gone, and each is
 // answered here rather than left to the validation that would refuse the whole manifest and
@@ -244,10 +270,29 @@ func asOfVersion(value BlockSchema, version int) BlockSchema {
 			attributes = append(attributes, BlockAttribute{Name: attribute.Name, BlockAttributeSchema: attr})
 		}
 		typ.Attributes = attributes
+		typ.ContentVersions = contentVersionsAsOf(typ.ContentVersions, version)
 	}
 	value.Types = types
 	value.Version = version
 	return value
+}
+
+// contentVersionsAsOf is entries, a node type's content_versions, as a build of version reads them:
+// each entry whose since is at or below version, with its creatable_since as stored, so a shape a
+// later release creates, above version, stays one that build reads and does not create; nil where
+// none is left. It writes nothing of entries' own.
+func contentVersionsAsOf(entries map[string]BlockContentVersions, version int) map[string]BlockContentVersions {
+	var kept map[string]BlockContentVersions
+	for rule, entry := range entries {
+		if entry.Since > version {
+			continue
+		}
+		if kept == nil {
+			kept = make(map[string]BlockContentVersions, len(entries))
+		}
+		kept[rule] = entry
+	}
+	return kept
 }
 
 // enumDefaultThisBuildReads is the default of the enum attribute named attribute of typed block
@@ -324,6 +369,8 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		nodes:                    make(map[string]bool, len(value.Nodes)),
 		marks:                    make(map[string]bool, len(value.Marks)),
 		versions:                 make(map[Element]BlockElementVersions),
+		contentVersions:          make(map[Element]BlockContentVersions),
+		contentRules:             map[string][]BlockContentRule{},
 		uncreatable:              make(map[Element]bool),
 		pointerAttributes:        map[string][]string{},
 		serverAttributes:         map[string][]string{},
@@ -349,6 +396,31 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		}
 		return nil
 	}
+	// An entry's creatable_since is nil where no version creates the shape, so it never enters
+	// creatable; a number is compared as any element's creatable_since is.
+	declareContent := func(element Element, since int, creatableSince *int) {
+		compiled.contentVersions[element] = BlockContentVersions{Since: since, CreatableSince: creatableSince}
+		compiled.maxSince = max(compiled.maxSince, since)
+		if creatableSince == nil || *creatableSince > value.Version {
+			compiled.uncreatable[element] = true
+		} else {
+			compiled.creatable = max(compiled.creatable, since)
+		}
+	}
+	declareContents := func(owner ElementKind, name string, base BlockContentRule, entries map[string]BlockContentVersions) error {
+		rules, err := contentRules(owner, name, base, entries, value.Version)
+		if err != nil {
+			return fmt.Errorf("invalid: %w", err)
+		}
+		for _, rule := range rules {
+			entry := entries[string(rule)]
+			declareContent(Element{Kind: ContentElement, Block: name, Name: string(rule)}, entry.Since, entry.CreatableSince)
+		}
+		if len(rules) > 0 {
+			compiled.contentRules[name] = rules
+		}
+		return nil
+	}
 	for _, node := range value.Nodes {
 		if node.Name == "" {
 			return nil, fmt.Errorf("invalid: a node has no name")
@@ -357,6 +429,14 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			return nil, err
 		}
 		compiled.nodes[node.Name] = true
+		// No other core node's entry would be read: doc, blockquote and footnote_definition read
+		// block+ already, the widest rule, and the rest hold no blocks of their own.
+		if len(node.ContentVersions) > 0 && node.Name != "list_item" {
+			return nil, fmt.Errorf("invalid: node %q declares content_versions, which of the core nodes only list_item may", node.Name)
+		}
+		if err := declareContents(NodeElement, node.Name, listItemContentRule, node.ContentVersions); err != nil {
+			return nil, err
+		}
 	}
 	for _, mark := range value.Marks {
 		if mark.Name == "" {
@@ -382,6 +462,9 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			return nil, err
 		}
 		compiled.types[typ.Name] = typ
+		if err := declareContents(TypedBlockElement, typ.Name, typ.Content, typ.ContentVersions); err != nil {
+			return nil, err
+		}
 		if typ.WaitsOnPerson {
 			if err := validateWaitingType(typ, waitingAttributes, value.Version, buildVersion); err != nil {
 				return nil, fmt.Errorf("invalid: %w", err)
@@ -546,6 +629,41 @@ func validateElementVersions(element Element, versions BlockElementVersions, ver
 	return nil
 }
 
+// contentRules is the wider rules entries, the content_versions of the node type name whose own
+// rule is base, declares, narrowest first (blockContentRules), or the refusal of the first entry
+// that cannot stand, naming its field: a key that is no content rule or is base, a since below 1
+// or after version, a creatable_since below 1 or before since. The entries pass neither
+// normalizeVersions nor validateElementVersions, whose 0-to-1 default would read a missing value
+// as creatable, and a store row reaches compileManifest with no JSON Schema check, so this is the
+// store's guard too. owner is the kind of element name is.
+func contentRules(owner ElementKind, name string, base BlockContentRule, entries map[string]BlockContentVersions, version int) ([]BlockContentRule, error) {
+	for _, key := range slices.Sorted(maps.Keys(entries)) {
+		field := fmt.Sprintf("%s %q content_versions %q", owner, name, key)
+		entry := entries[key]
+		switch {
+		case !validBlockContentRule(BlockContentRule(key)):
+			return nil, fmt.Errorf("%s: its key is no content rule", field)
+		case BlockContentRule(key) == base:
+			return nil, fmt.Errorf("%s: its key is the type's own content rule, which needs no entry", field)
+		case entry.Since < 1:
+			return nil, fmt.Errorf("%s has since %d; it must be 1 or more", field, entry.Since)
+		case entry.Since > version:
+			return nil, fmt.Errorf("%s has since %d, after the manifest's version %d", field, entry.Since, version)
+		case entry.CreatableSince != nil && *entry.CreatableSince < 1:
+			return nil, fmt.Errorf("%s has creatable_since %d; it must be null or 1 or more", field, *entry.CreatableSince)
+		case entry.CreatableSince != nil && *entry.CreatableSince < entry.Since:
+			return nil, fmt.Errorf("%s has creatable_since %d, before its since %d", field, *entry.CreatableSince, entry.Since)
+		}
+	}
+	var rules []BlockContentRule
+	for _, rule := range blockContentRules {
+		if _, declared := entries[string(rule)]; declared {
+			rules = append(rules, rule)
+		}
+	}
+	return rules, nil
+}
+
 // SchemaVersion returns V, the installed manifest's schema version: the version a client presents
 // during document admission. This build reads every element whose since is V or less, and
 // creates every element whose creatable_since is V or less.
@@ -569,6 +687,20 @@ func createsElement(element Element) bool {
 	return creatable(element) || createStaged.Load()
 }
 
+// ContentCreatable reports whether this build may write e, a content element (ContentElement): its
+// entry's creatable_since is a version at or below SchemaVersion, as compileManifest compiled it
+// (declareContent), or this test process creates what its manifest stages (CreateStagedForTest).
+// A null creatable_since is creatable at no version, whatever raises the manifest's version for
+// another element.
+func ContentCreatable(e Element) bool {
+	if createStaged.Load() {
+		return true
+	}
+	manifest := active.Load()
+	_, declared := manifest.contentVersions[e]
+	return declared && !manifest.uncreatable[e]
+}
+
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
 // form writes it: a write reads its value in that build's grammar (parseUncreatedMinutesAttribute)
@@ -590,17 +722,66 @@ func DocumentSince(doc *Node) int {
 	manifest := active.Load()
 	highest := 0
 	manifest.eachElement([]*Node{doc}, func(element Element) bool {
-		if versions, declared := manifest.versions[element]; declared {
-			highest = max(highest, versions.Since)
+		if since, declared := manifest.sinceOf(element); declared {
+			highest = max(highest, since)
 		}
 		return highest < manifest.maxSince
 	})
 	return highest
 }
 
+// BlockFacts is DocumentSince of n, one block, and the content elements it holds (ContentElement),
+// each once, in document order, read in one walk of it; 0 and none for a nil n.
+func BlockFacts(n *Node) (since int, shapes []Element) {
+	if n == nil {
+		return 0, nil
+	}
+	manifest := active.Load()
+	manifest.eachElement([]*Node{n}, func(element Element) bool {
+		if held, declared := manifest.sinceOf(element); declared {
+			since = max(since, held)
+		}
+		if element.Kind == ContentElement && !slices.Contains(shapes, element) {
+			shapes = append(shapes, element)
+		}
+		return true
+	})
+	return since, shapes
+}
+
+// ContentSince is the highest since among the content elements doc holds (ContentElement), read in
+// one walk of it, and 0 where it holds none, a nil doc among them.
+func ContentSince(doc *Node) int {
+	manifest := active.Load()
+	if len(manifest.contentVersions) == 0 {
+		return 0
+	}
+	highest := 0
+	Walk(doc, func(node *Node) bool {
+		if element, shaped := manifest.contentElement(node); shaped {
+			highest = max(highest, manifest.contentVersions[element].Since)
+		}
+		return true
+	})
+	return highest
+}
+
+// sinceOf is e's since in m, a content element's from its entry (contentVersions) and every other
+// element's from versions, and false where m does not declare e.
+func (m *compiledManifest) sinceOf(e Element) (int, bool) {
+	if e.Kind == ContentElement {
+		entry, declared := m.contentVersions[e]
+		return entry.Since, declared
+	}
+	versions, declared := m.versions[e]
+	return versions.Since, declared
+}
+
 // eachElement calls yield with each element of m that nodes hold, in document order, until yield
 // returns false: each node, mark and typed block, each attribute a typed block holds a value for,
-// and each enum attribute's value. It reports whether yield never returned false.
+// each enum attribute's value, and the content element of each node whose children break its own
+// rule and keep a wider one m declares for its type (contentElement). It reports whether yield
+// never returned false.
 func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) bool {
 	for _, node := range nodes {
 		if node == nil {
@@ -626,6 +807,9 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 		} else if !yield(Element{Kind: NodeElement, Name: node.Type}) {
 			return false
 		}
+		if element, shaped := m.contentElement(node); shaped && !yield(element) {
+			return false
+		}
 		for _, mark := range node.Marks {
 			if !yield(Element{Kind: MarkElement, Name: mark.Type}) {
 				return false
@@ -636,6 +820,61 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 		}
 	}
 	return true
+}
+
+// contentElement is the content element node holds: where its children break its own content rule,
+// the first wider rule m declares for its type that they keep (widerRuleKept), and false where they
+// keep its own rule or none it declares. A typed block's rule weighs its content without the blocks
+// it closes with (TypedContent); the one core node that may declare a wider rule is list_item
+// (compileManifest), whose own rule is listItemContentRule.
+func (m *compiledManifest) contentElement(node *Node) (Element, bool) {
+	if len(m.contentRules[node.Type]) == 0 {
+		return Element{}, false
+	}
+	base, children := listItemContentRule, node.Children
+	if typ, typed := m.types[node.Type]; typed {
+		base = typ.Content
+		children, _ = splitAdmitted(node.Type, node.Children)
+	}
+	if contentBreak(base, children) == "" {
+		return Element{}, false
+	}
+	rule, kept := m.widerRuleKept(node.Type, children)
+	if !kept {
+		return Element{}, false
+	}
+	return Element{Kind: ContentElement, Block: node.Type, Name: string(rule)}, true
+}
+
+// widerRuleKept is the first of the wider rules m declares for node type typeName (contentRules)
+// that children keep, and false where they keep none or it declares none.
+func (m *compiledManifest) widerRuleKept(typeName string, children []*Node) (BlockContentRule, bool) {
+	for _, rule := range m.contentRules[typeName] {
+		if contentBreak(rule, children) == "" {
+			return rule, true
+		}
+	}
+	return "", false
+}
+
+// uncreatableContent is the content element block holds (contentElement) where this build may not
+// create it (ContentCreatable) and held, the document the write starts from, holds none of it
+// anywhere, as refuseUncreatable judges every element; and false otherwise. A write that changes
+// only block's children judges the shape they make by it: InsertInto refuses it, and a splice's
+// fit climbs out of block rather than land in it.
+func uncreatableContent(block, held *Node) (Element, bool) {
+	manifest := active.Load()
+	element, shaped := manifest.contentElement(block)
+	if !shaped || ContentCreatable(element) {
+		return Element{}, false
+	}
+	holds := false
+	Walk(held, func(node *Node) bool {
+		found, shaped := manifest.contentElement(node)
+		holds = shaped && found == element
+		return !holds
+	})
+	return element, !holds
 }
 
 // unknownBeside is err, Validate's refusal of doc, a tree read from a document. Where err refuses a
@@ -649,7 +888,7 @@ func unknownBeside(doc *Node, err error) error {
 	manifest := active.Load()
 	var unknown Element
 	if manifest.eachElement([]*Node{doc}, func(element Element) bool {
-		_, declared := manifest.versions[element]
+		_, declared := manifest.sinceOf(element)
 		unknown = element
 		return declared
 	}) {
@@ -663,10 +902,12 @@ func unknownBeside(doc *Node, err error) error {
 // SchemaVersion), naming the first one in document order, or nil. It and refuseUncreatableFragment
 // run in the validation of every tree a write produces: markdown parsed for a write, Update, and
 // the transforms that add content (Splice, InsertTableRows, RetypeBlock, SetBlockAttributes,
-// SetBlockBody, InsertInto). A transform that only deletes or moves blocks adds no element, and
-// reading a stored tree or stored markdown never refuses one. held is the document the write
-// starts from, nil for a write that starts from nothing: an element held already holds is not
-// created by the write, which keeps what a newer build wrote and edits beside it. A `minutes`
+// SetBlockBody, InsertInto, InsertAt). A transform that only deletes or moves blocks adds no
+// element: a move is held to the base rule of the block it lands in (IntroducedContentBreak), so it
+// never gives a block children that keep only a wider rule (ContentElement). Reading a stored tree
+// or stored markdown never refuses one. held is the document the write starts from, nil for a
+// write that starts from nothing: an element held already holds anywhere is not created by the
+// write, which keeps what a newer build wrote and edits beside it. A `minutes`
 // attribute this build reads but cannot create yet is no such element: a write sets and changes it
 // as the version-16 build that stored its `m` form does, and every rendering writes it in that form
 // (refuseSetMinutes). A `minutes` value is judged first, on the block it stands on

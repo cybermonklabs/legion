@@ -242,7 +242,12 @@ func validateNode(n *Node, depth int) error {
 			return fmt.Errorf("%w: %s requires list items", ErrSchema, n.Type)
 		}
 	case "list_item":
+		// A list item's rule is fixed, unless the manifest declares a wider one for list_item, which
+		// its children may keep instead (widerRuleKept), as a typed block's do (typedContentError).
 		if contentBreak(listItemContentRule, n.Children) != "" {
+			if _, kept := manifest.widerRuleKept(n.Type, n.Children); kept {
+				break
+			}
 			if err := misplacedBlock(n.Children); err != nil {
 				return err
 			}
@@ -362,10 +367,12 @@ func admitsBlocksAfterContent(name string) bool {
 	return len(active.Load().admitted[name]) > 0
 }
 
-// typedContentError is the refusal of n, a block of typ, whose children break typ's content rule,
-// or nil. The blocks of the types it admits after its content (TypedContent) are no part of the
-// rule, which reads the rest as it reads a block that holds none; a block of such a type standing
-// anywhere else is refused by name (misplacedBlock).
+// typedContentError is the refusal of n, a block of typ, whose children break typ's content rule
+// and every wider rule the manifest declares for typ (content_versions, widerRuleKept), or nil:
+// children that keep a wider rule are read, whether or not this build may create them
+// (refuseUncreatable). The blocks of the types it admits after its content (TypedContent) are no
+// part of the rule, which reads the rest as it reads a block that holds none; a block of such a
+// type standing anywhere else is refused by name (misplacedBlock).
 func typedContentError(n *Node, typ BlockTypeSchema) error {
 	var requires string
 	switch typ.Content {
@@ -380,6 +387,9 @@ func typedContentError(n *Node, typ BlockTypeSchema) error {
 	}
 	content, _ := TypedContent(n)
 	if contentBreak(typ.Content, content) == "" {
+		return nil
+	}
+	if _, kept := active.Load().widerRuleKept(n.Type, content); kept {
 		return nil
 	}
 	if err := misplacedBlock(content); err != nil {

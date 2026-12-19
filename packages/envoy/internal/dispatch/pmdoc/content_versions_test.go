@@ -3,15 +3,19 @@ package pmdoc
 import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/reearth/ygo/crdt"
 )
 
 // contentVersionsCorpus holds the Markdown of each node type that a manifest gives
@@ -309,4 +313,664 @@ func TestAContentVersionIgnoresAMemberALaterReleaseAdds(t *testing.T) {
 			}
 		})
 	}
+}
+
+// widenedContentSince is E, the schema version from which a build reads a requirement, check, plan
+// task or reading whose children break its own rule, paragraph+, and keep block+.
+const widenedContentSince = 19
+
+// widenedTypes is each node type the reader release widens to block+ (widenedEntries).
+var widenedTypes = []string{"requirement", "check", "plan_task", "reading"}
+
+// stagedBlockPlus is the content_versions entry of a widened type: block+, read from
+// widenedContentSince and created by no version.
+var stagedBlockPlus = fmt.Sprintf(`{"block+":{"since":%d,"creatable_since":null}}`, widenedContentSince)
+
+// widenedEntries gives each of widenedTypes the entry stagedBlockPlus.
+func widenedEntries() map[string]string {
+	entries := make(map[string]string, len(widenedTypes))
+	for _, name := range widenedTypes {
+		entries[name] = stagedBlockPlus
+	}
+	return entries
+}
+
+// contentManifest is the shipped manifest at version, in blocks.json's format, whose nodes and typed
+// blocks carry the content_versions entries gives them, a content_versions object in JSON by node
+// type, and no other entry.
+func contentManifest(t *testing.T, version int, entries map[string]string) []byte {
+	t.Helper()
+	var value map[string]json.RawMessage
+	if err := json.Unmarshal(blockSchemaJSON, &value); err != nil {
+		t.Fatal(err)
+	}
+	value["version"] = json.RawMessage(strconv.Itoa(version))
+	for _, member := range []string{"nodes", "types"} {
+		var elements []map[string]json.RawMessage
+		if err := json.Unmarshal(value[member], &elements); err != nil {
+			t.Fatal(err)
+		}
+		for _, element := range elements {
+			var name string
+			if err := json.Unmarshal(element["name"], &name); err != nil {
+				t.Fatal(err)
+			}
+			delete(element, "content_versions")
+			if entry, given := entries[name]; given {
+				element["content_versions"] = json.RawMessage(entry)
+			}
+		}
+		encoded, err := json.Marshal(elements)
+		if err != nil {
+			t.Fatal(err)
+		}
+		value[member] = encoded
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+// manifestWithEntries installs the shipped manifest at widenedContentSince with entries
+// (contentManifest) through UseManifestForTest, until t ends. The manifest is the whole process's,
+// so t runs alone (runsAlone).
+func manifestWithEntries(t *testing.T, entries map[string]string) {
+	t.Helper()
+	runsAlone(t)
+	restore, err := UseManifestForTest(contentManifest(t, widenedContentSince, entries))
+	if err != nil {
+		t.Fatalf("install the shipped manifest at version %d with the entries %v: %v", widenedContentSince, entries, err)
+	}
+	t.Cleanup(restore)
+}
+
+// contentCorpusFile is one file of contentVersionsCorpus: the node type it widens, its shape and its
+// Markdown.
+type contentCorpusFile struct {
+	name, typ, shape, markdown string
+}
+
+// widenedCorpus is the corpus of each of widenedTypes, every shape of contentVersionShapes.
+func widenedCorpus(t *testing.T) []contentCorpusFile {
+	t.Helper()
+	var files []contentCorpusFile
+	for _, typ := range widenedTypes {
+		for _, shape := range contentVersionShapes {
+			name := "content-versions-" + typ + "-" + shape + ".md"
+			markdown, err := os.ReadFile(contentVersionsCorpus + "/" + name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files = append(files, contentCorpusFile{name: name, typ: typ, shape: shape, markdown: string(markdown)})
+		}
+	}
+	return files
+}
+
+// widenedElement is the content element of a block of typ whose children keep block+ and break its
+// own rule.
+func widenedElement(typ string) Element {
+	return Element{Kind: ContentElement, Block: typ, Name: string(BlockContentBlocks)}
+}
+
+func mustParse(t *testing.T, markdown string) *Node {
+	t.Helper()
+	doc, err := Parse(markdown)
+	if err != nil {
+		t.Fatalf("parse %q: %v", markdown, err)
+	}
+	return doc
+}
+
+// A manifest's content_versions entry widens what a block of its node type may hold: every corpus
+// file reads and validates. What the wider rule does not keep is still refused: a list item standing
+// bare in a requirement, which block+ refuses as no block, and a list in a typed block whose type has
+// no entry.
+func TestAContentVersionWidensTheReadOfItsNodeType(t *testing.T) {
+	manifestWithEntries(t, widenedEntries())
+	for _, file := range widenedCorpus(t) {
+		t.Run(file.name, func(t *testing.T) {
+			doc, err := Parse(file.markdown)
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			if err := doc.Validate(); err != nil {
+				t.Fatalf("validate: %v", err)
+			}
+		})
+	}
+
+	t.Run("a bare list item in a requirement", func(t *testing.T) {
+		doc := mustParse(t, ":::requirement{#r}\nThe rule.\n:::\n")
+		item := mustParse(t, "- an item\n").Children[0].Children[0]
+		doc.Children[0].Children = []*Node{item}
+		if err := doc.Validate(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `typed block "requirement"`) {
+			t.Fatalf("a requirement holding a bare list item validates as %v, want the requirement's refusal", err)
+		}
+	})
+
+	t.Run("a list in a typed block with no entry", func(t *testing.T) {
+		manifestWithEntries(t, map[string]string{"requirement": stagedBlockPlus})
+		if _, err := Parse(":::requirement{#r}\n- one\n:::\n"); err != nil {
+			t.Fatalf("a requirement holding a list where requirement has an entry: %v", err)
+		}
+		if _, err := Parse(":::check{#c}\n- one\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `typed block "check"`) {
+			t.Fatalf("a check holding a list where check has no entry parses as %v, want the check's refusal", err)
+		}
+	})
+}
+
+// A list-only body, and every other corpus body whose first block is no paragraph, keeps its exact
+// tree once the manifest reads a wider rule that takes it, as a decision's block+ does: Parse puts no
+// empty paragraph ahead of the first block, Render writes it back, the Markdown reads back to the
+// same tree, and the write's read-back of that rendering (WrittenReadBack) finds no misread.
+func TestAListOnlyBodyKeepsItsExactTree(t *testing.T) {
+	manifestWithEntries(t, widenedEntries())
+	for _, file := range widenedCorpus(t) {
+		t.Run(file.name, func(t *testing.T) {
+			doc := mustParse(t, file.markdown)
+			Walk(doc, func(node *Node) bool {
+				if node.Type != file.typ {
+					return true
+				}
+				if first := node.Children[0]; first.Type == "paragraph" && len(first.Children) == 0 {
+					t.Errorf("the %s %q reads holding an empty paragraph ahead of its %s", node.Type, node.ID(), BlockNoun(node.Children[1].Type))
+				}
+				return true
+			})
+			rendered, err := Render(doc)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			back, err := Parse(rendered)
+			if err != nil {
+				t.Fatalf("parse the rendering %q: %v", rendered, err)
+			}
+			if !back.Equal(doc) {
+				t.Fatalf("the rendering %q reads back to another tree", rendered)
+			}
+			if _, _, err := ParseWrittenAsReplacement(file.markdown); err != nil {
+				t.Fatalf("the write's read-back of the rendering: %v", err)
+			}
+		})
+	}
+}
+
+// A content element is counted, read, refused as created and kept through the machinery every
+// element has, for a core node as for a typed block: a test manifest gives list_item the wider rule
+// block+. DocumentSince counts an item whose first child is a list, the read takes it, and the read
+// of a manifest with no entry refuses it by the list item's fixed rule. A write that introduces it
+// into a document without one is refused as the creation of that element, not by the fixed rule.
+func TestAContentVersionOnACoreNodeIsCountedWithNoNewCode(t *testing.T) {
+	manifestWithEntries(t, map[string]string{"list_item": stagedBlockPlus})
+	const fixedRule = "list item requires a paragraph followed by blocks"
+	tree := mustParse(t, "- - a nested item\n")
+	outer := tree.Children[0].Children[0]
+	if len(outer.Children) != 2 || outer.Children[1].Type != "bullet_list" {
+		t.Fatalf("the outer item holds %s, want an empty paragraph and its list", BlockNames(outer.Children))
+	}
+	outer.Children = outer.Children[1:]
+
+	if got := DocumentSince(tree); got != widenedContentSince {
+		t.Errorf("DocumentSince of an item opening with its list = %d, want %d", got, widenedContentSince)
+	}
+	if err := tree.Validate(); err != nil {
+		t.Fatalf("the read of an item opening with its list: %v", err)
+	}
+	empty := crdt.New()
+	emptyFragment := empty.GetXmlFragment("prosemirror")
+	err := empty.TransactE(func(txn *crdt.Transaction) error {
+		return Update(txn, emptyFragment, tree)
+	})
+	want := "this Dispatch build reads " + Element{Kind: ContentElement, Block: "list_item", Name: "block+"}.String() + " but cannot write it yet"
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), fixedRule) {
+		t.Fatalf("a write of an item opening with its list into a document without one = %v, want ErrSchema saying %q", err, want)
+	}
+
+	stored := crdt.New()
+	fragment := stored.GetXmlFragment("prosemirror")
+	restore := CreateStagedForTest()
+	err = stored.TransactE(func(txn *crdt.Transaction) error {
+		return Update(txn, fragment, tree)
+	})
+	restore()
+	if err != nil {
+		t.Fatalf("a process told to create staged elements stores the item: %v", err)
+	}
+	read, err := Read(fragment)
+	if err != nil {
+		t.Fatalf("read the stored item: %v", err)
+	}
+	if !read.EqualWithBlockIDs(tree) {
+		t.Fatalf("the stored item reads back otherwise")
+	}
+
+	t.Run("with no entry", func(t *testing.T) {
+		manifestWithEntries(t, nil)
+		if err := tree.Validate(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fixedRule) {
+			t.Errorf("validate an item opening with its list where list_item has no entry = %v, want %q", err, fixedRule)
+		}
+		if _, err := Read(fragment); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fixedRule) {
+			t.Errorf("read the stored item where list_item has no entry = %v, want %q", err, fixedRule)
+		}
+	})
+}
+
+// compileManifest keeps an entry's rule itself, since the entries bypass the checks of the other
+// elements' versions, and a store row reaches it with no JSON Schema check. Each invalid entry is
+// refused naming the field or the node; a valid one compiles on a typed block and on list_item.
+func TestACompiledContentVersionRefusesAnInvalidEntry(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, node, entries string
+		says                []string
+	}{
+		{"since 0 and creatable_since null", "requirement", `{"block+":{"since":0,"creatable_since":null}}`, []string{`content_versions "block+"`, "since 0"}},
+		{"since 0 and creatable_since 0", "requirement", `{"block+":{"since":0,"creatable_since":0}}`, []string{`content_versions "block+"`, "since 0"}},
+		{"creatable_since 0", "requirement", `{"block+":{"since":19,"creatable_since":0}}`, []string{`content_versions "block+"`, "creatable_since 0"}},
+		{"creatable_since before since", "requirement", `{"block+":{"since":19,"creatable_since":18}}`, []string{`content_versions "block+"`, "creatable_since 18", "since 19"}},
+		{"since after the manifest's version", "requirement", `{"block+":{"since":20,"creatable_since":null}}`, []string{`content_versions "block+"`, "since 20", "version 19"}},
+		{"a key that is no content rule", "requirement", `{"list+":{"since":19,"creatable_since":null}}`, []string{`content_versions`, `"list+"`, "no content rule"}},
+		{"a key that is the type's own rule", "requirement", `{"paragraph+":{"since":19,"creatable_since":null}}`, []string{`content_versions`, `"paragraph+"`, "own content rule"}},
+		{"an entry on the core node paragraph", "paragraph", `{"block+":{"since":19,"creatable_since":null}}`, []string{`node "paragraph"`, "content_versions"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := compileManifest(contentManifest(t, widenedContentSince, map[string]string{row.node: row.entries}))
+			if err == nil {
+				t.Fatalf("a manifest whose %s carries %s compiles, want it refused", row.node, row.entries)
+			}
+			for _, says := range row.says {
+				if !strings.Contains(err.Error(), says) {
+					t.Errorf("the refusal of %s on %s = %q, want it to say %q", row.entries, row.node, err, says)
+				}
+			}
+		})
+	}
+	for _, node := range []string{"requirement", "list_item"} {
+		if _, err := compileManifest(contentManifest(t, widenedContentSince, map[string]string{node: stagedBlockPlus})); err != nil {
+			t.Errorf("a manifest whose %s carries %s = %v, want it compiled", node, stagedBlockPlus, err)
+		}
+	}
+}
+
+// A null creatable_since keeps the shape uncreatable at every manifest version: no raise of the
+// version for another element makes it creatable, and it raises nothing a reader is told it may be
+// sent (SchemaCreatable). A number makes it creatable from that version, as any element's does.
+func TestAContentVersionIsNeverCreatableAtAnyVersion(t *testing.T) {
+	runsAlone(t)
+	requirement := widenedElement("requirement")
+	install := func(t *testing.T, manifest []byte) {
+		t.Helper()
+		restore, err := UseManifestForTest(manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(restore)
+	}
+	for _, version := range []int{widenedContentSince, widenedContentSince + 1, widenedContentSince + 6} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			install(t, contentManifest(t, version, nil))
+			without := SchemaCreatable()
+			install(t, contentManifest(t, version, widenedEntries()))
+			if ContentCreatable(requirement) {
+				t.Errorf("ContentCreatable(%s) at version %d with creatable_since null = true", requirement, version)
+			}
+			if got := SchemaCreatable(); got != without {
+				t.Errorf("SchemaCreatable() at version %d = %d with the null entries, %d without them", version, got, without)
+			}
+			if _, err := ParseForWrite(":::requirement{#r}\n- one\n:::\n", nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), requirement.String()) {
+				t.Errorf("a write of a requirement holding a list at version %d = %v, want it refused naming %s", version, err, requirement)
+			}
+		})
+	}
+	t.Run("creatable from the next version", func(t *testing.T) {
+		next := widenedContentSince + 1
+		install(t, contentManifest(t, next, map[string]string{
+			"requirement": fmt.Sprintf(`{"block+":{"since":%d,"creatable_since":%d}}`, widenedContentSince, next),
+		}))
+		if !ContentCreatable(requirement) {
+			t.Errorf("ContentCreatable(%s) at version %d with creatable_since %d = false", requirement, next, next)
+		}
+		if _, err := ParseForWrite(":::requirement{#r}\n- one\n:::\n", nil); err != nil {
+			t.Errorf("a write of a requirement holding a list where the entry is creatable: %v", err)
+		}
+	})
+}
+
+// ContentSince is the highest since among the content elements a document holds, and 0 where it
+// holds none: a paragraph-only requirement is no such element.
+func TestContentSinceIsTheHighestSinceOfAHeldShape(t *testing.T) {
+	manifestWithEntries(t, widenedEntries())
+	if got := ContentSince(mustParse(t, ":::requirement{#r}\nThe rule.\n:::\n")); got != 0 {
+		t.Errorf("ContentSince of a paragraph-only requirement = %d, want 0", got)
+	}
+	if got := ContentSince(mustParse(t, "Intro.\n\n:::requirement{#r}\nThe rule.\n\n- one\n:::\n")); got != widenedContentSince {
+		t.Errorf("ContentSince of a requirement holding a list = %d, want %d", got, widenedContentSince)
+	}
+	if got := ContentSince(nil); got != 0 {
+		t.Errorf("ContentSince(nil) = %d, want 0", got)
+	}
+}
+
+// BlockFacts is one walk of one block: its DocumentSince and the content elements it holds, each
+// once. A paragraph-only requirement gives its type's since and no shape, a requirement holding a list
+// gives the entry's since and its element, a decision whose two readings hold lists gives the
+// reading's element once, and a block holding an attribute of a later version gives that version.
+func TestBlockFactsIsTheSinceAndShapesOfOneBlock(t *testing.T) {
+	manifestWithEntries(t, widenedEntries())
+	requirement, declared := Element{Kind: TypedBlockElement, Name: "requirement"}.Versions()
+	if !declared {
+		t.Fatal("the manifest declares no requirement")
+	}
+	size, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: "size"}.Versions()
+	if !declared {
+		t.Fatal("the manifest declares no plan_task size")
+	}
+	reading := mustParse(t, "::::decision{#d}\nThe call.\n\n:::reading{#a}\n- one\n:::\n\n:::reading{#b}\n- two\n:::\n::::\n")
+	for _, row := range []struct {
+		name   string
+		block  *Node
+		since  int
+		shapes []Element
+	}{
+		{"a paragraph-only requirement", mustParse(t, ":::requirement{#r}\nThe rule.\n:::\n").Children[0], requirement.Since, nil},
+		{"a requirement holding a list", mustParse(t, ":::requirement{#r}\n- one\n:::\n").Children[0], widenedContentSince, []Element{widenedElement("requirement")}},
+		{"a decision whose readings hold lists", reading.Children[0], widenedContentSince, []Element{widenedElement("reading")}},
+		{"a plan task holding a size", mustParse(t, ":::plan_task{#t size=\"90\"}\nDo it.\n:::\n").Children[0], size.Since, nil},
+	} {
+		since, shapes := BlockFacts(row.block)
+		if since != row.since || !slices.Equal(shapes, row.shapes) {
+			t.Errorf("BlockFacts(%s) = %d, %v; want %d, %v", row.name, since, shapes, row.since, row.shapes)
+		}
+	}
+	if since, shapes := BlockFacts(nil); since != 0 || shapes != nil {
+		t.Errorf("BlockFacts(nil) = %d, %v; want 0 and no shape", since, shapes)
+	}
+}
+
+// A store the creation release migrated (version 21, the entry created from 21) installed on a build
+// of version 19 keeps the entry with its creatable_since as stored, so this build reads the shape
+// and creates none; an entry read only from a later version goes. ManifestAsOfForTest, the same
+// projection for a test, keeps the entry alike.
+func TestAStoreOfALaterReleaseKeepsTheEntryUncreatable(t *testing.T) {
+	runsAlone(t)
+	const later = widenedContentSince + 2
+	var value BlockSchema
+	if err := json.Unmarshal(blockSchemaJSON, &value); err != nil {
+		t.Fatal(err)
+	}
+	value.Version = later
+	value.Types = slices.Clone(value.Types)
+	for index := range value.Types {
+		switch value.Types[index].Name {
+		case "requirement":
+			value.Types[index].ContentVersions = map[string]BlockContentVersions{"block+": {Since: widenedContentSince, CreatableSince: new(later)}}
+		case "check":
+			value.Types[index].ContentVersions = map[string]BlockContentVersions{"block+": {Since: later, CreatableSince: new(later)}}
+		}
+	}
+	held := func(t *testing.T, manifest BlockSchema) {
+		t.Helper()
+		entries := map[string]map[string]BlockContentVersions{}
+		for _, typ := range manifest.Types {
+			if len(typ.ContentVersions) > 0 {
+				entries[typ.Name] = typ.ContentVersions
+			}
+		}
+		entry, kept := entries["requirement"]["block+"]
+		if len(entries) != 1 || !kept || entry.Since != widenedContentSince || entry.CreatableSince == nil || *entry.CreatableSince != later {
+			t.Errorf("the manifest as of version %d holds the entries %v, want requirement's block+ alone, since %d and creatable_since %d", widenedContentSince, entries, widenedContentSince, later)
+		}
+	}
+
+	read := asOfVersion(value, widenedContentSince)
+	held(t, read)
+	encoded, err := json.Marshal(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore, err := UseManifestForTest(encoded)
+	if err != nil {
+		t.Fatalf("install the store as of version %d: %v", widenedContentSince, err)
+	}
+	t.Cleanup(restore)
+	requirement := widenedElement("requirement")
+	if ContentCreatable(requirement) {
+		t.Errorf("ContentCreatable(%s) as of version %d with creatable_since %d = true", requirement, widenedContentSince, later)
+	}
+	if entry, declared := requirement.ContentVersions(); !declared || entry.Since != widenedContentSince || entry.CreatableSince == nil || *entry.CreatableSince != later {
+		t.Errorf("%s.ContentVersions() = %+v, %t", requirement, entry, declared)
+	}
+	if _, declared := widenedElement("check").ContentVersions(); declared {
+		t.Errorf("the manifest as of version %d declares check's entry, which version %d adds", widenedContentSince, later)
+	}
+	const markdown = ":::requirement{#r}\n- one\n:::\n"
+	if _, err := Parse(markdown); err != nil {
+		t.Errorf("read a requirement holding a list: %v", err)
+	}
+	if _, err := ParseForWrite(markdown, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), requirement.String()) {
+		t.Errorf("a write of a requirement holding a list = %v, want it refused naming %s", err, requirement)
+	}
+
+	restoreSchema, err := SetBlockSchemaForTest(value)
+	if err != nil {
+		t.Fatalf("install the store of version %d: %v", later, err)
+	}
+	t.Cleanup(restoreSchema)
+	var asOf BlockSchema
+	if err := json.Unmarshal(manifestAsOf(t, widenedContentSince), &asOf); err != nil {
+		t.Fatal(err)
+	}
+	held(t, asOf)
+}
+
+// The content element is an element this build reads but may not create (the shared test above): a
+// requirement holding a list reads, and no writer introduces one into a document that holds none,
+// while each writer takes one beside a requirement that holds one already. A move never introduces
+// one, since a move is held to the base rule, and a deletion or a replacement that leaves one out is
+// taken, the document's last one included. A paragraph-only requirement is still created and edited.
+func contentElementIsReadAndNeverCreated(t *testing.T) {
+	manifestWithEntries(t, widenedEntries())
+	const instruction = "Remove it from your markdown, or write it again after the next release"
+	refused := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if want := widenedElement("requirement").String(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), instruction) {
+			t.Errorf("%s: error = %v, want ErrSchema naming %s and saying %q", what, err, want, instruction)
+		}
+	}
+	taken := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	const plain = ":::requirement{#r-one}\nThe rule.\n:::\n"
+	const widened = ":::requirement{#r-list}\nThe rule.\n\n- one\n- two\n:::\n"
+	const besideWidened = widened + "\n:::requirement{#r-two}\nAnother rule.\n:::\n"
+	valid := func(t *testing.T, markdown string) ValidDocument {
+		t.Helper()
+		doc, err := ValidateDocument(mustParse(t, markdown), "test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	quote := func(t *testing.T, doc ValidDocument, text string) Range {
+		t.Helper()
+		r, err := FindQuote(doc.doc, text, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	holdsList := func(doc *Node, id string) bool {
+		path, _, found := findBlock(doc, id)
+		return found && slices.ContainsFunc(nodeAtPath(doc, path).Children, func(child *Node) bool { return child.Type == "bullet_list" })
+	}
+	list := func(t *testing.T) *Node { return mustParse(t, "- three\n- four\n") }
+
+	if _, err := Parse(widened); err != nil {
+		t.Fatalf("read a requirement holding a list: %v", err)
+	}
+
+	t.Run("ParseForWrite", func(t *testing.T) {
+		_, err := ParseForWrite(widened, nil)
+		refused(t, "write a requirement holding a list", err)
+		_, err = ParseForWrite(besideWidened+"\n:::requirement{#r-three}\n- five\n:::\n", mustParse(t, besideWidened))
+		taken(t, "write a second list beside a held one", err)
+	})
+
+	t.Run("Update", func(t *testing.T) {
+		empty := crdt.New()
+		emptyFragment := empty.GetXmlFragment("prosemirror")
+		err := empty.TransactE(func(txn *crdt.Transaction) error {
+			return Update(txn, emptyFragment, mustParse(t, widened))
+		})
+		refused(t, "write a tree holding a requirement with a list over a document without one", err)
+		stored := crdt.New()
+		fragment := stored.GetXmlFragment("prosemirror")
+		held := mustParse(t, besideWidened)
+		if err := stored.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, held, held) }); err != nil {
+			t.Fatalf("seed a document holding a requirement with a list: %v", err)
+		}
+		next := mustParse(t, besideWidened+"\n:::requirement{#r-three}\n- five\n:::\n")
+		taken(t, "write a second list beside a held one", stored.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, next) }))
+	})
+
+	t.Run("Splice", func(t *testing.T) {
+		doc := valid(t, plain)
+		with := mustParse(t, ":::requirement{#r-new}\n- three\n:::\n")
+		_, err := doc.Splice(quote(t, doc, "The rule."), with)
+		refused(t, "splice a requirement holding a list into a document without one", err)
+		held := valid(t, besideWidened)
+		_, err = held.Splice(quote(t, held, "Another rule."), with)
+		taken(t, "splice a requirement holding a list beside a held one", err)
+	})
+
+	t.Run("the splice fit", func(t *testing.T) {
+		replace := func(t *testing.T, markdown, text string) (*Node, error) {
+			t.Helper()
+			doc := valid(t, markdown)
+			return doc.Splice(quote(t, doc, text), list(t))
+		}
+		var mainOut *Node
+		var mainErr error
+		t.Run("main", func(t *testing.T) {
+			manifestWithEntries(t, nil)
+			mainOut, mainErr = replace(t, plain, "The rule.")
+		})
+		out, err := replace(t, plain, "The rule.")
+		if (err == nil) != (mainErr == nil) || err == nil && !out.Equal(mainOut) {
+			t.Errorf("a list replacing a one-paragraph requirement's text = %v (%v), want main's %v (%v)", out, err, mainOut, mainErr)
+		}
+		if err == nil && holdsList(out, "r-one") {
+			t.Errorf("a list replacing a one-paragraph requirement's text lands inside it, in a document that holds no such shape")
+		}
+		out, err = replace(t, besideWidened, "Another rule.")
+		if err != nil || !holdsList(out, "r-two") {
+			t.Errorf("a list replacing a requirement's text beside a held one = %v, want it inside the requirement", err)
+		}
+	})
+
+	t.Run("InsertInto", func(t *testing.T) {
+		insert := func(t *testing.T, markdown, into string) (*Node, error) {
+			t.Helper()
+			doc := valid(t, markdown)
+			out, _, err := doc.InsertInto(into, func(parent string) (*Node, error) {
+				return ParseFragmentInto("- three\n- four\n", parent, NewWriteBudget(), doc.doc)
+			})
+			return out, err
+		}
+		_, err := insert(t, plain, "r-one")
+		refused(t, "insert a list into a requirement in a document without one", err)
+		out, err := insert(t, besideWidened, "r-two")
+		taken(t, "insert a list into a requirement beside a held one", err)
+		if err == nil && !holdsList(out, "r-two") {
+			t.Errorf("the insert beside a held one left r-two without the list")
+		}
+	})
+
+	t.Run("InsertAt", func(t *testing.T) {
+		insert := func(t *testing.T, markdown, text string) (*Node, error) {
+			t.Helper()
+			doc := valid(t, markdown)
+			boundary, err := doc.BlockBoundary(quote(t, doc, text), true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if boundary.Holder == nil || boundary.Holder.Type != "requirement" {
+				t.Fatalf("the boundary after %q lands in %v, want its requirement", text, boundary.Holder)
+			}
+			return doc.InsertAt(boundary, list(t))
+		}
+		_, err := insert(t, plain, "The rule.")
+		refused(t, "insert a list at a requirement's paragraph in a document without one", err)
+		out, err := insert(t, besideWidened, "Another rule.")
+		taken(t, "insert a list at a requirement's paragraph beside a held one", err)
+		if err == nil && !holdsList(out, "r-two") {
+			t.Errorf("the insert beside a held one left r-two without the list")
+		}
+	})
+
+	t.Run("SetBlockBody", func(t *testing.T) {
+		body := mustParse(t, "The rule.\n\n- three\n").Children
+		_, err := SetBlockBody(mustParse(t, plain), "r-one", body, nil)
+		refused(t, "set a requirement's body to a paragraph and a list in a document without one", err)
+		_, err = SetBlockBody(mustParse(t, besideWidened), "r-two", body, nil)
+		taken(t, "set a requirement's body to a paragraph and a list beside a held one", err)
+	})
+
+	t.Run("RetypeBlock", func(t *testing.T) {
+		const decision = ":::decision{#d}\nThe call.\n\n- one\n- two\n:::\n"
+		_, err := RetypeBlock(mustParse(t, decision), "d", "requirement", nil)
+		refused(t, "retype a decision holding a list as a requirement in a document without one", err)
+		_, err = RetypeBlock(mustParse(t, decision+"\n"+widened), "d", "requirement", nil)
+		taken(t, "retype a decision holding a list as a requirement beside a held one", err)
+	})
+
+	t.Run("MoveBlock", func(t *testing.T) {
+		doc := mustParse(t, plain+"\n- three\n- four\n")
+		into := quote(t, valid(t, plain+"\n- three\n- four\n"), "The rule.")
+		var misfit *MoveDoesNotFitError
+		if _, err := MoveBlock(doc, doc.Children[1].ID(), into, true); !errors.As(err, &misfit) {
+			t.Errorf("move a list into a paragraph-only requirement = %v, want MoveDoesNotFitError", err)
+		}
+		const around = "Intro.\n\n" + widened + "\nOutro.\n"
+		out, err := MoveBlock(mustParse(t, around), "r-list", quote(t, valid(t, around), "Outro."), true)
+		if err != nil {
+			t.Fatalf("move the document's only requirement holding a list to another top-level place: %v", err)
+		}
+		if last := out.Children[len(out.Children)-1]; last.Type != "requirement" || last.ID() != "r-list" || !holdsList(out, "r-list") {
+			t.Errorf("the moved requirement stands as %s %q, want r-list with its list last", last.Type, last.ID())
+		}
+	})
+
+	t.Run("a deletion", func(t *testing.T) {
+		const around = "Intro.\n\n" + widened + "\nOutro.\n"
+		out, err := DeleteBlock(mustParse(t, around), "r-list")
+		taken(t, "delete the document's last requirement holding a list", err)
+		if err == nil && ContentSince(out) != 0 {
+			t.Errorf("the deletion left a content shape")
+		}
+		stored := crdt.New()
+		fragment := stored.GetXmlFragment("prosemirror")
+		held := mustParse(t, around)
+		if err := stored.TransactE(func(txn *crdt.Transaction) error { return UpdateHolding(txn, fragment, held, held) }); err != nil {
+			t.Fatalf("seed a document holding a requirement with a list: %v", err)
+		}
+		without, err := ParseForWrite("Intro.\n\nOutro.\n", held)
+		taken(t, "write Markdown that leaves the requirement out", err)
+		taken(t, "store Markdown that leaves the requirement out", stored.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, without) }))
+	})
+
+	t.Run("a paragraph-only requirement", func(t *testing.T) {
+		doc, err := ParseForWrite(plain, nil)
+		taken(t, "write a paragraph-only requirement", err)
+		if err == nil {
+			_, err = SetBlockBody(doc, "r-one", mustParse(t, "The new rule.\n\nIts second paragraph.\n").Children, nil)
+			taken(t, "edit a paragraph-only requirement", err)
+		}
+	})
 }
