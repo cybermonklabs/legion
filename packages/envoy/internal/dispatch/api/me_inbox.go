@@ -117,7 +117,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	viewer, err := s.requestViewer(ctx)
+	viewer, err := s.requestViewer(withRequestViewer(ctx, caller))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

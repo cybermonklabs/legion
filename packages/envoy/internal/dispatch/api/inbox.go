@@ -220,7 +220,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		snoozeColumn, snoozeJoin = `sn.snoozed_until`, `
 		left join user_ask_snooze sn on sn.ask_id = a.id and sn.login = $`+strconv.Itoa(len(args))
 	}
-	viewer, err := s.requestViewer(ctx)
+	viewer, err := s.requestViewer(withRequestViewer(ctx, caller))
 	if err != nil {
 		return nil, err
 	}
