@@ -238,15 +238,13 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := r.end(ctx, tx, subject, r.core.Names(e)); err != nil {
 		return Result[F]{}, err
 	}
+	// Every end and every keep comes before any carry: a carry may load the subject again (a read
+	// of attestations that starts runs, an end of a step), and that load must find each obligation
+	// SaveAt wrote with its kept effect, a later effect's included.
 	for i, f := range effects {
 		view := views[i]
 		if err := r.end(ctx, tx, subject, view.Ends); err != nil {
 			return Result[F]{}, err
-		}
-		if view.Carry {
-			if err := r.core.Carry(ctx, tx, subject, at, f); err != nil {
-				return Result[F]{}, fmt.Errorf("carry effect %d (%s): %w", view.ID, view.Kind, err)
-			}
 		}
 		if view.Keep {
 			body, err := json.Marshal(f)
@@ -256,6 +254,14 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 			if _, err := tx.Exec(ctx, `insert into core_effects (core, subject, id, kind, effect) values ($1, $2, $3, $4, $5)`,
 				name, subject, view.ID, view.Kind, body); err != nil {
 				return Result[F]{}, fmt.Errorf("keep effect %d (%s): %w", view.ID, view.Kind, err)
+			}
+		}
+	}
+	for i, f := range effects {
+		view := views[i]
+		if view.Carry {
+			if err := r.core.Carry(ctx, tx, subject, at, f); err != nil {
+				return Result[F]{}, fmt.Errorf("carry effect %d (%s): %w", view.ID, view.Kind, err)
 			}
 		}
 	}
