@@ -5,9 +5,10 @@ body: |-
   on the four `DISPATCH_TEST_COVERAGE_*` settings (`FILL_TIMEOUT`, `FILL_BACKOFF`,
   `STATEMENT_TIMEOUT` and `FILL_FAILURES`). It has no in-process agent stream relay and no
   crafted-tree document hooks, and it does not link `pmdoc/pmdoctest/crafted`. The server built with
-  `-tags testhooks`, which every launcher of a server for a test builds, keeps all of them. A test
-  that uses one of these hooks builds only under `testhooks`; the other tests of its file stay in
-  the untagged build.
+  `-tags testhooks`, which the envoy module's tests start
+  (`//packages/envoy/cmd/dispatch:dispatch_test_plain`) and the `dispatchd-test` stage of the
+  Dockerfile builds, keeps all of them. A test that uses one of these hooks builds only under
+  `testhooks`; the other tests of its file stay in the untagged build.
 time: 2026-12-18T05:59:09Z
 custom:
     Issue: INFRA-7385

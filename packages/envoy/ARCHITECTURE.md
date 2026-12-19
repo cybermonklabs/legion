@@ -84,7 +84,9 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
-- The module's test hooks build only under the `testhooks` build tag: every test of the module builds with it (Bazel adds it to each go_test outside `infra/`, `bazel/go/defs.bzl`), and so does every Dispatch server a test starts (`:dispatch_test_plain`, the `dispatchd-test` stage of `docker/Dockerfile`).
+- The module's test hooks build only under the `testhooks` build tag.
+  Bazel adds it to each go_test outside `infra/` (`bazel/go/defs.bzl`), every Dispatch server the envoy module's tests start builds with it (`//packages/envoy/cmd/dispatch:dispatch_test_plain`), and so does the `dispatchd-test` stage of `docker/Dockerfile`.
+  The one exception is the tests of `!testhooks` test files: no go_test compiles them, and `:production_unit` runs them untagged.
   The production build of each binary, the image's included, passes no tag.
 
 ## Where to start

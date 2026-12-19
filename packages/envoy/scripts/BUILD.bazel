@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The shell harnesses of packages/envoy/scripts, one harness_test per *.test.sh that a job runs.
 # Each holds this directory's files (:files) and what its lines name outside it, not the whole of
@@ -347,6 +348,24 @@ harness_test(
         ":database_skips_check",
         ":require_one_go_test_pass",
     ] + glob(["fixtures/check-logs/*.txt"]),
+)
+
+# Job test-arm64: production-unit.sh (//packages/envoy:production_unit) over fixture modules, with
+# the declared go and jq: the twin, `!(testhooks)` and test-shape reads of its run list (testfuncs),
+# with a control that runs the sed read it had before, the failure, exit-status, compile-error,
+# UNKNOWN and unreadable-file paths, and the Bazel test variables kept from its inner go test.
+tool_harness_test(
+    name = "production_unit_test",
+    src = "production-unit.test.sh",
+    data = [
+        "production-unit.sh",
+        "//packages/envoy/scripts/testfuncs:all_files",
+    ],
+    deadline = 600,
+    tools = [
+        "go",
+        "jq",
+    ],
 )
 
 # Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test

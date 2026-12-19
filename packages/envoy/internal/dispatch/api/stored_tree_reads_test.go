@@ -269,6 +269,10 @@ func TestAReadInsideAReadOnlyTransactionStoresNoTree(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the read-only transaction: %v", err)
 	}
+	// A skip or a failure before the rollback below would leave this transaction's connection out
+	// of the pool, and the store's cleanup, which closes the pool, would wait for it until the test
+	// binary's deadline.
+	defer func() { _ = tx.Rollback(context.Background()) }()
 	reader := served.readDisplayTrees(held, true)
 	read := shapedComment{Comment: model.Comment{Body: body}}
 	read.shape(reader)
