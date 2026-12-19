@@ -316,7 +316,6 @@ GROUPS = [
         "TestEditingALiveReadsTreeChangesNoLaterRead",
         "TestEveryForkLeavesTheWriteAuthoringUnderItsForksClientID",
         "TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States",
-        "TestEveryNewestReviewQueryIsPlanned",
         "TestEveryReaderMovingAtOnceOnOneProcessReachesAReaderOnTheOther",
         "TestFailingSettlementsWaitBehindOnWhicheverServiceRunsThePass",
         "TestFillReviewContentHashesFillsOldRowsOnceAsBackfill",

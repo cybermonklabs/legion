@@ -74,10 +74,10 @@ function waitingAfterFirst(): RequestCredential {
 }
 
 // Every POST or PATCH the `dispatch` command makes, but `dispatch api`'s and the read-only
-// `dispatch delivery-rank`, carries one `Idempotency-Key` for that call. It asks Dispatch again
-// under that key while an attempt gets no definitive answer, so a dropped answer never makes
-// the session's write apply twice and a short outage never fails it. A read, including delivery
-// rank's POST, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
+// `dispatch delivery-rank` and `dispatch next-issue`, carries one `Idempotency-Key` for that call.
+// It asks Dispatch again under that key while an attempt gets no definitive answer, so a dropped
+// answer never makes the session's write apply twice and a short outage never fails it. A read,
+// including the delivery-rank POSTs, a PUT, a DELETE and `dispatch api`'s request go through `#send` with no key.
 // Every Dispatch that carries `b1c42d1d7d` runs the keyed layer on keyed routes, and that
 // layer answers a repeat under the key from the key rather than running it again, so the write
 // asks again whatever failed, and asks nothing else first. `dispatch-keyed-resend.test.ts` uses a
