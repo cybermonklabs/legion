@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Tests for `check-private-names.sh` and `check-pr-text.sh`: every spelling the guard refuses, the
-# identifiers and the English word it must pass, what it skips, its two modes (the repository, and
-# named paths such as the built site), file names, and a pull request's title, body, branch name,
-# commits (each one's message), issue comments, reviews and review comments; and
-# `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
-# beside a check of a text that reads stdin. The deployment's own term list, the script's fourth
-# rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
-# and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
+# identifiers and the English word it must pass, the hosts, tailnet addresses, bucket paths and
+# token audiences it must pass too, what it skips, its two modes (the repository, and named paths
+# such as the built site), file names, and a pull request's title, body, branch name, commits
+# (each one's message), issue comments, reviews and review comments; and `pr-title-check.sh`,
+# the pr-title step, on a merge group behind an entry whose title fails, and beside a check of a
+# text that reads stdin. The deployment's own term list, the script's third rule, has a harness of
+# its own, check-private-names-terms.test.sh; the fixtures, the name pieces and the stand-in
+# GitHub API both read are check-private-names-test-lib.sh's.
 #
 # Every case names itself by an index or a neutral label, never the assembled form, since
 # `check`'s PASS/FAIL line is this script's own stdout — the CI log; the last case runs the guard
@@ -92,8 +93,7 @@ mentions=(
 )
 assert_each_refused company "names the company" mentions
 
-echo "case: a private internal host is refused, whatever its case"
-# shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
+echo "case: a host below .internal., or ending in it, names nothing private, whatever its case"
 hosts=(
   "https://listener.$internal.$private_host_suffix"
   "https://listener.${internal^^}.$private_host_suffix"
@@ -115,41 +115,12 @@ hosts=(
   "Lean.$internal.cmdlineSnapshotsX.get opts"
   "xLean.$internal.cmdlineSnapshots"
   "Lean.$internal.cmdlineSnapshots.get.listener"
+  "Point it at wobble.$internal:4000, https://wobble.$internal/x or wobble.$internal"
 )
-assert_each_refused host "names a private internal host" hosts
-
-echo "case: a reserved example host passes, the vendored NATS client's property in its own file, and" \
-  "Lean and OCaml names"
-root=$(fixture public-host)
-{
-  printf 'https://listener.%s.%s\n' "$internal" "$example_host_suffix"
-  printf 'nats://nats.%s.%s.com:4222\n' "$internal" "$example_host_suffix"
-  printf 'Point it at api.%s.%s.\n' "$internal" "$example_host_suffix"
-  printf 'listener.%s.%s at the start of a line\n' "$internal" "$example_host_suffix"
-  printf 'now https://ENVOY.%s.%s\n' "${internal^^}" "${example_host_suffix^^}"
-  printf 'Point it at wobble.%s:4000, https://wobble.%s/x or wobble.%s\n' "$internal" "$internal" "$internal"
-} > "$root/docs/notes.md"
-mkdir -p "$root/$(dirname "$vendored_nats")"
-printf '        this.%s.push(sv);\n' "$internal" > "$root/$vendored_nats"
-git -C "$root" add "$vendored_nats"
+root=$(fixture hosts)
+printf '%s\n' "${hosts[@]}" > "$root/docs/notes.md"
 run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-namespaces=(
-  "import Std.${internal^}.UV.System"
-  "  if Environ.${internal^}.is_above_prop env q then"
-  "  (Environ.${internal^}.View.view answer_env).Environ.${internal^}.View.env_modtypes"
-  "      Classes.${internal^}.add_instance ~locality inst"
-  "This module proves the one-step unfolding lemma \`repeatM.${internal^}.eq_of_monadTail\`,"
-  "  rw [repeatM.${internal^}.eq_of_monadTail]; unfold repeatM.body; rw [bind_assoc]"
-  "    rw [_root_.repeatM.${internal^}.eq_of_monadTail (f := f) a]"
-  "  let opts := Lean.$internal.cmdlineSnapshots.setIfNotSet opts incrSaveFileName?.isNone"
-)
-for index in "${!namespaces[@]}"; do
-  root=$(fixture "namespace-$index")
-  printf '%s\n' "${namespaces[index]}" > "$root/docs/notes.md"
-  run_check "$root"
-  check "namespace-$index passes" "$(is "$status" 0)"
-done
+check "every one of the ${#hosts[@]} lines passes" "$(is "$status" 0)"
 
 echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
 root=$(fixture tailnet-host)
@@ -159,6 +130,66 @@ root=$(fixture tailnet-host)
 } > "$root/docs/notes.md"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+
+echo "case: a host, a tailnet address, a bucket path and a token audience pass, in the tree and in a" \
+  "pull request's body, while a term and the first two rules' names beside them still fail"
+# The five public lines: a made-up host below .internal., a made-up host ending in .internal, a
+# made-up machine of a made-up tailnet, a path in a made-up bucket and a made-up token audience. The
+# three private lines: a placeholder term of the list every case runs under, the deployment
+# repository and the company.
+public_lines=(
+  "https://listener.$internal.$private_host_suffix/health"
+  "Point it at wobble.$internal:4000 now."
+  "https://mossy-lantern.$tailnet_label.$tailnet_suffix:4222"
+  "gs://quiet-ledger-archive/runs/7/log.txt"
+  "audience: https://broker.quietforge.dev and aud=agent-secrets"
+)
+private_lines=(
+  "See the ${planted^^} runbook."
+  "the $repo repository"
+  "the $company_proper team"
+)
+private_labels=(
+  "names a term of the deployment's own list"
+  "names the private deployment repository"
+  "names the company"
+)
+root=$(fixture public-and-private)
+printf '%s\n' "${public_lines[@]}" > "$root/docs/notes.md"
+run_check "$root"
+check "in the tree, the five public lines alone pass" "$(is "$status" 0)"
+printf '%s\n' "${private_lines[@]}" >> "$root/docs/notes.md"
+run_check "$root"
+check "in the tree, with the three private lines after them, the run fails" "$(is "$status" 1)"
+check "in the tree, it counts three findings" "$(contains "$out" '^check-private-names: 3 finding(s)')"
+for index in "${!private_lines[@]}"; do
+  check "in the tree, private line $index is named at its line" \
+    "$(contains "$out" "docs/notes.md:$((index + 6)): ${private_labels[index]}")"
+done
+for index in "${!public_lines[@]}"; do
+  check "in the tree, public line $index is not named" \
+    "$(is "$(contains "$out" "docs/notes.md:$((index + 1)):")" false)"
+done
+check "in the tree, the log prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+write_pr_text "fix(dispatch): keep the inbox order" "$(printf '%s\n' "${public_lines[@]}")" "fix: keep the order"
+run_pr_text
+check "in a pull request's body, the five public lines alone pass" "$(is "$status" 0)"
+write_pr_text "fix(dispatch): keep the inbox order" \
+  "$(printf '%s\n' "${public_lines[@]}" "${private_lines[@]}")" "fix: keep the order"
+run_pr_text
+check "in a pull request's body, with the three private lines after them, the check fails" "$(is "$status" 1)"
+check "in a pull request's body, it counts three findings" \
+  "$(contains "$out" '^check-private-names: 3 finding(s)')"
+for index in "${!private_lines[@]}"; do
+  check "in a pull request's body, private line $index is named at its line" \
+    "$(contains "$out" "body:$((index + 6)): ${private_labels[index]}")"
+done
+for index in "${!public_lines[@]}"; do
+  check "in a pull request's body, public line $index is not named" \
+    "$(is "$(contains "$out" "body:$((index + 1)):")" false)"
+done
+check "in a pull request's body, the log prints no spelling of the term" \
+  "$(is "$(names_planted "$out")" false)"
 
 echo "case: identifiers that merely start with those letters, and the English word, pass"
 root=$(fixture lookalikes)
@@ -706,15 +737,18 @@ check "does not print the key" "$(is "$(contains "$out" "$key")" false)"
 clean_pr
 items 301 "A nit." 302 "$(printf 'Nit.\n\nSee https://listener.%s.%s/x\n' "$internal" "$private_host_suffix")" > "$work/review-comments.1"
 run_pr_text
-check "a review comment naming a private host fails" "$(is "$status" 1)"
-check "names the review comment by its id and line" "$(contains "$out" 'review-comment:302:3: names a private internal host')"
-check "does not print the host" "$(is "$(contains "$out" "$private_host_suffix")" false)"
+check "a review comment naming a host passes" "$(is "$status" 0)"
+items 301 "A nit." 302 "$(printf 'Nit.\n\nAs the %s team found.\n' "$company_proper")" > "$work/review-comments.1"
+run_pr_text
+check "a review comment naming the company fails" "$(is "$status" 1)"
+check "names the review comment by its id and line" "$(contains "$out" 'review-comment:302:3: names the company')"
+check "does not print the name" "$(is "$(contains "$out" "$company_proper")" false)"
 check "says how to take a review comment down" "$(contains "$out" 'delete each comment and review comment')"
 
-echo "case: a pull request's own text refuses a host that ends in .internal, which the tree passes"
+echo "case: a pull request's own text naming a host that ends in .internal passes"
 # Each form of the ending in the body, one a line: a port, a path, a blank, a quote, a bracket, a
-# sentence's full stop, and the end of the line; and one in the title, a commit message, a comment,
-# a review and a review comment.
+# sentence's full stop, the end of the line, an underscore, a hyphen, and a longer name around a
+# well-known one; and one in the title, a commit message, a comment, a review and a review comment.
 bare="wobble.$internal"
 bare_forms=(
   "Point it at $bare:4000 now."
@@ -724,6 +758,12 @@ bare_forms=(
   "(or $bare)"
   "Reach it at $bare. Then go."
   "It answers at $bare"
+  "see _${bare}_ there"
+  "see -$bare:80 there"
+  "vm-1.c.$bare--then"
+  "see Std.${internal^} here"
+  "x-metadata.google.$internal/"
+  "a.host.docker.$internal:8080"
 )
 write_pr_text "fix(dispatch): reach $bare:4000" "$(printf '%s\n' "${bare_forms[@]}")" \
   "fix: keep the order at https://$bare/x"
@@ -731,51 +771,8 @@ items 801 "Seen at $bare:4000." > "$work/comments.1"
 items 802 "Blocking: $bare/x answers." > "$work/reviews.1"
 items 803 "Nit: ($bare)" > "$work/review-comments.1"
 run_pr_text
-check "fails" "$(is "$status" 1)"
-for index in "${!bare_forms[@]}"; do
-  check "body form $index is named at its line" "$(contains "$out" "body:$((index + 1)): names a private internal host")"
-done
-check "names the title" "$(contains "$out" 'title:1: names a private internal host')"
-check "names the commit message" "$(contains "$out" 'commits:1: names a private internal host')"
-check "names the comment" "$(contains "$out" 'comment:801:1: names a private internal host')"
-check "names the review" "$(contains "$out" 'review:802:1: names a private internal host')"
-check "names the review comment" "$(contains "$out" 'review-comment:803:1: names a private internal host')"
-check "counts the twelve" "$(contains "$out" '^check-private-names: 12 finding(s)')"
-write_pr_text "fix(dispatch): keep the inbox order" \
-  "$(printf 'http://metadata.google.%s/computeMetadata/v1/\nhost.docker.%s:8080\nwobble.%s.%s:4000\nwobble.%sx is one word\n' \
-    "$internal" "$internal" "$internal" "$example_host_suffix" "$internal")" "fix: keep the order"
-run_pr_text
-check "the two well-known names, the example host and a longer word pass" "$(is "$status" 0)"
-write_pr_text "fix(dispatch): keep the inbox order" \
-  "$(printf 'x-metadata.google.%s/\na.host.docker.%s:8080\n' "$internal" "$internal")" "fix: keep the order"
-run_pr_text
-check "a longer name that holds one of them fails" "$(is "$status" 1)"
-check "names both lines" \
-  "$(is "$(contains "$out" 'body:1: names a private')$(contains "$out" 'body:2: names a private')" truetrue)"
-dollar='$'
-write_pr_text "fix(dispatch): keep the inbox order" \
-  "$(printf '%s\n' "${dollar}{GCE_METADATA_HOST:-metadata.google.$internal}" "set nats.${internal}_url first" \
-    "import Std.${internal^}.UV.System" "it ends with Std.${internal^}." "see -metadata.google.$internal:80")" \
-  "fix: keep the order"
-run_pr_text
-check "a shell default and a lone hyphen before the metadata server, an identifier and two namespaces pass" \
-  "$(is "$status" 0)"
-bare_edges=(
-  "see _${bare}_ there"
-  "see -$bare:80 there"
-  "vm-1.c.$bare--then"
-  "see Std.${internal^} here"
-)
-write_pr_text "fix(dispatch): keep the inbox order" "$(printf '%s\n' "${bare_edges[@]}")" "fix: keep the order"
-run_pr_text
-check "the edge forms fail" "$(is "$status" 1)"
-for index in "${!bare_edges[@]}"; do
-  check "edge form $index is named at its line" "$(contains "$out" "body:$((index + 1)): names a private internal host")"
-done
-root=$(fixture bare-host-value)
-PRIVATE_NAME_BARE_HOSTS=maybe run_check "$root"
-check "a PRIVATE_NAME_BARE_HOSTS that is neither yes nor no exits 2" "$(is "$status" 2)"
-check "and says so" "$(contains "$out" '^check-private-names: PRIVATE_NAME_BARE_HOSTS must be yes or no')"
+check "passes" "$(is "$status" 0)"
+check "names no finding" "$(is "$(contains "$out" 'finding(s)')" false)"
 
 clean_pr
 printf 'A NUL here:\0 the %s repository\n' "$repo" > "$work/comment-body"

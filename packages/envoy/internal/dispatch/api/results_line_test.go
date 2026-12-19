@@ -408,7 +408,7 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 }
 
 // The line Dispatch writes for a check CI proves carries the check's words in place of a reading,
-// and marks each dropped run of issue keys and private hosts as a recorded line marks them in its
+// and marks each dropped run of issue keys and internal hosts as a recorded line marks them in its
 // reading. The check's own text, which the results read answers beside it, keeps both: only the
 // line goes into a pull request. The line is written at the read, so a check whose words were
 // written before this rule answers it the same way.

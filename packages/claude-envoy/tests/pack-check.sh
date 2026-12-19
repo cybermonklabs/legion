@@ -33,8 +33,8 @@ tar -xzOf "${claude[0]}" package/package.json |
   jq -e --argjson contract "$contract" '.legion.daemonApiVersion == $contract' > /dev/null ||
   { echo "::error::the Claude Envoy tarball's package.json does not declare legion.daemonApiVersion $contract" >&2; exit 1; }
 
-# Extract the packed bytes at their repository paths so the vendored client's path exception
-# applies. The community plugins' skills are third-party text; all generated manifests and
+# Extract the packed bytes at their repository paths so a finding names the file as the repository
+# holds it. The community plugins' skills are third-party text; all generated manifests and
 # Legion's own skills, agents and hooks remain in the scan.
 root=$(cd ../.. && pwd)
 tree="$scratch/tree"
@@ -44,7 +44,7 @@ tar -xzf "${claude[0]}" -C "$tree/packages/claude-envoy" --strip-components=1 --
   --exclude='package/legion/roles/*/compound-engineering/skills' package/dist package/legion
 (
   cd "$tree"
-  PRIVATE_NAME_SCAN_ROOT="$tree" PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS= \
+  PRIVATE_NAME_SCAN_ROOT="$tree" PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' \
     "$root/.github/scripts/check-private-names.sh" packages/claude-envoy/dist packages/claude-envoy/legion
 )
 

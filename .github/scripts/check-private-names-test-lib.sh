@@ -53,7 +53,6 @@ labs="labs"
 internal="internal"
 private_host_suffix="private.example"
 example_host_suffix="example"
-vendored_nats="packages/claude-envoy/dist/envoy-channel.js"
 tailnet_suffix="ts.net"
 tailnet_label="realtailnet"
 

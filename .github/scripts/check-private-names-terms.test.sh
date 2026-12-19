@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Tests for the fourth rule of `check-private-names.sh`, the deployment's own term list
+# Tests for the third rule of `check-private-names.sh`, the deployment's own term list
 # (PRIVATE_NAME_TERMS), and for the masking and event handling that came with it: a planted term
 # refused in a line and in a path, in any case and by grep's own case folding, its absence passing;
 # a path, a named target and another command's message masked so the log never prints a term or a
 # fragment of one, overlapping terms and a traced run included; several files a mask prints alike
-# counted one by one; the allowed hosts of the committed rules never excusing a term; an unset
+# counted one by one; a host or bucket path the committed rules pass never excusing a term; an unset
 # list warning on a pull request's event and a review's and failing on the merge queue's, a
 # push's and a dispatched run's; a public-only run (PRIVATE_NAME_PUBLIC_ONLY=yes) checking the
 # committed rules on every event and refusing a list it was handed; a scan of another tree
@@ -236,7 +236,7 @@ fi
 
 echo "case: a traced run prints no term"
 root=$(fixture term-traced)
-printf 'https://listener.%s.%s\n' "$internal" "$private_host_suffix" > "$root/docs/notes.md"
+printf '%s-7\n' "$key" > "$root/docs/notes.md"
 mkdir -p "$root/docs/${planted^^}"
 printf 'clean text\n' > "$root/docs/${planted^^}/notes.md"
 git -C "$root" add docs
@@ -254,22 +254,22 @@ set -e
 check "xtrace in SHELLOPTS: fails on its hits" "$(is "$status" 1)"
 check "xtrace in SHELLOPTS: prints no spelling of a term" "$(is "$(names_planted "$out")" false)"
 
-echo "case: an allowed host of the committed rules is no exception for a term"
-# Each line passes the committed rules: a reserved example host, and the NATS client's property in
-# the bundle that vendors it, each an exception to the host rule.
-root=$(fixture term-allowed-hosts)
-allowed_example="flax.$internal.$example_host_suffix"
-allowed_property="this.$internal.drain"
-printf 'Point it at %s.\n' "$allowed_example" > "$root/docs/notes.md"
-mkdir -p "$root/$(dirname "$vendored_nats")"
-printf '        %s(sv);\n' "$allowed_property" > "$root/$vendored_nats"
-git -C "$root" add docs "$vendored_nats"
+echo "case: a host or bucket path the committed rules pass is no exception for a term"
+# Each line passes the committed rules: a host below .internal., a machine of a tailnet, and a path
+# in a bucket, each made up.
+root=$(fixture term-public-names)
+host_line="flax.$internal.$private_host_suffix"
+tailnet_line="mill.$tailnet_label.$tailnet_suffix"
+bucket_line="gs://flax-ledger/runs/7"
+printf 'Point it at %s.\nOr at %s.\nIts logs are in %s.\n' "$host_line" "$tailnet_line" "$bucket_line" \
+  > "$root/docs/notes.md"
 run_check "$root"
-check "under the placeholder list, both pass" "$(is "$status" 0)"
-run_check_as pull_request "$(printf '%s\n' "$allowed_example" "$allowed_property")" "$root"
+check "under the placeholder list, all three pass" "$(is "$status" 0)"
+run_check_as pull_request "$(printf '%s\n' "$host_line" "$tailnet_line" "$bucket_line")" "$root"
 check "listed as terms, they fail" "$(is "$status" 1)"
-check "the reserved example host is named" "$(contains "$out" "docs/notes.md:1: names a term of the deployment's own list")"
-check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
+check "the host is named" "$(contains "$out" "docs/notes.md:1: names a term of the deployment's own list")"
+check "the tailnet machine is named" "$(contains "$out" "docs/notes.md:2: names a term of the deployment's own list")"
+check "the bucket path is named" "$(contains "$out" "docs/notes.md:3: names a term of the deployment's own list")"
 
 echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"
 # That job downloads the site docs-site.yaml's build job built to docs/site/dist and runs the
@@ -290,8 +290,7 @@ echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-
 # The action lays the tarball's two directories out at packages/claude-envoy below a directory of
 # its own, which is no git repository, and runs the checkout's script from that directory with
 # PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy, which holds only those two (this
-# case names them): so the vendored NATS client's exception, a path, holds for that client's
-# bundle there as in the repository, and for no other file.
+# case names them), so each file is reported at its repository path.
 plugin_tree="$work/term-plugin-tree"
 plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
 # run_tree <tree> <path>...: this checkout's script, run from <tree> with PRIVATE_NAME_SCAN_ROOT
@@ -307,21 +306,11 @@ run_tree() {
   status=$?
   set -e
 }
-mkdir -p "$plugin_tree/$(dirname "$vendored_nats")" "$plugin_tree/packages/claude-envoy/legion/skills"
-printf 'export {};\n' > "$plugin_tree/$vendored_nats"
+mkdir -p "$plugin_tree/packages/claude-envoy/dist" "$plugin_tree/packages/claude-envoy/legion/skills"
+printf 'export {};\n' > "$plugin_tree/packages/claude-envoy/dist/envoy-channel.js"
 printf 'Nothing private here.\n' > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
 run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "a clean packed plugin passes on a merge group" "$(is "$status" 0)"
-printf '        this.%s.push(sv);\n' "$internal" > "$plugin_tree/$vendored_nats"
-run_tree "$plugin_tree" "${plugin_paths[@]}"
-check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
-cp "$plugin_tree/$vendored_nats" "$plugin_tree/packages/claude-envoy/dist/other.js"
-run_tree "$plugin_tree" "${plugin_paths[@]}"
-check "the same line in another file of the tree fails" "$(is "$status" 1)"
-check "names that file and its line" \
-  "$(contains "$out" 'packages/claude-envoy/dist/other\.js:1: names a private internal host')"
-check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
-rm "$plugin_tree/packages/claude-envoy/dist/other.js"
 printf 'Ask the %s team.\n' "${planted^}" > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
 run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "a packed file naming a term fails" "$(is "$status" 1)"
@@ -333,8 +322,7 @@ echo "case: the packed Codex plugin's whole package, scanned as the private-name
 # The action's Codex mode lays the tarball's whole package/ tree out at packages/claude-envoy below
 # a directory of its own, which is no git repository, and runs the checkout's script from that
 # directory with PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy: so every path the
-# package ships is read, its dot directory included, and the vendored NATS client's exception holds
-# for that client's bundle there, the Claude plugin's same file, and for no other file.
+# package ships is read, its dot directory included.
 codex_tree="$work/term-codex-tree"
 codex_root="$codex_tree/packages/claude-envoy"
 codex_files=(.codex-plugin/plugin.json bin/dispatch dist/envoy-channel.js hooks/hooks.json
@@ -346,16 +334,6 @@ done
 run_tree "$codex_tree" packages/claude-envoy
 check "a clean packed Codex plugin passes on a merge group" "$(is "$status" 0)"
 check "and reads each of its seven files" "$(contains "$out" '(7 files under packages/claude-envoy)$')"
-printf '        this.%s.push(sv);\n' "$internal" > "$codex_root/dist/envoy-channel.js"
-run_tree "$codex_tree" packages/claude-envoy
-check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
-cp "$codex_root/dist/envoy-channel.js" "$codex_root/dist/dispatch.js"
-run_tree "$codex_tree" packages/claude-envoy
-check "the same line in another file of the package fails" "$(is "$status" 1)"
-check "names that file and its line" \
-  "$(contains "$out" 'packages/claude-envoy/dist/dispatch\.js:1: names a private internal host')"
-check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
-rm "$codex_root/dist/dispatch.js"
 for file in "${codex_files[@]}"; do
   kept=$(< "$codex_root/$file")
   printf 'Ask the %s team.\n' "${planted^}" > "$codex_root/$file"

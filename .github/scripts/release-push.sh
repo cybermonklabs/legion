@@ -590,8 +590,8 @@ leak_guard() {
   # name carrying that comment would publish a private name this lane is here
   # to refuse. The daemon's own engine is turned off the same way
   # (packages/daemon/internal/leakguard/rules.go). The cost is that a
-  # legitimate text holding those two words beside a name of one of the three
-  # classes is refused like any other, and its writer rewrites the name.
+  # legitimate text holding those two words beside a name the rule file refuses
+  # is refused like any other, and its writer rewrites the name.
   printf '%s' "$material" |
     "$leak_engine" stdin --config "$leak_rules" --no-banner \
       --ignore-gitleaks-allow --exit-code "$leak_found" > /dev/null 2>&1 ||

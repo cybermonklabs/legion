@@ -398,7 +398,7 @@ jobs:
           persist-credentials: false
       - *held
 
-      - name: Check no file names the private deployment repository, company or internal host
+      - name: Check no file names the private deployment repository or company
         env:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |

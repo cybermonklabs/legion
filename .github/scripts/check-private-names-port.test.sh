@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The port of this repository's three private-name rules, proved by comparison rather than by
+# The port of this repository's private-name rules, proved by comparison rather than by
 # assertion: both engines exist at this head, so every case below runs through
 # .github/scripts/check-private-names.sh — the frozen shell script, which this test never edits —
 # and through the rule file .github/private-names.toml as the `legion` binary runs it, and the two
@@ -23,18 +23,12 @@
 # are ported here with the mapping table below, and its 13 argument-handling cases are run too,
 # each one recording what the engine does instead of the frozen script's own path handling, which
 # the engine replaces rather than inherits. Its pull-request-text cases belong to check-pr-text.sh,
-# and so does the third rule's reading of a pull request's own text, which check-pr-text.sh alone
-# turns on (PRIVATE_NAME_BARE_HOSTS). The engine reads text too, the arguments and standard input
-# of the `legion gh` calls it checks (leakguard's GhCall) and every text `legion leak-check text`
-# is handed, but with the tree run's reading: the bare reading is CI's alone on purpose, since
-# porting it would refuse agents' own writes, and that is not asked for. Its term-list cases
-# belong to a rule with no port (below).
-# Beyond the corpus the four rules are driven over a file's content and over a file's path, the
-# conditional allow-list with each half holding alone, and the frozen script's own selection rules
-# one by one.
+# and its term-list cases to a rule with no port (below).
+# Beyond the corpus the three content rules are driven over a file's content, the three path rules
+# over a file's path, and the frozen script's own selection rules one by one.
 #
 # A class the mapping table does not hold fails its case rather than passing it silently: a port
-# that grew a sixth class, or renamed one, is a port nobody has compared.
+# that grew a class, or renamed one, is a port nobody has compared.
 #
 # Every difference the comparison finds is either a FAIL or a NOTE: a NOTE is a difference this
 # change makes on purpose, named and explained where it is found and listed again at the end, and
@@ -127,11 +121,11 @@ git init --quiet --bare "$remote_url"
 # the engine runs from each fixture's own directory.
 export LEGION_PRIVATE_NAME_RULES_FILE="$rule_file"
 
-# The frozen script's fourth rule, the deployment's own term list (PRIVATE_NAME_TERMS, an Actions
+# The frozen script's third rule, the deployment's own term list (PRIVATE_NAME_TERMS, an Actions
 # secret), has no port: no rule file of a public repository can spell those terms, and the test
 # leg of ci.yaml that runs this suite holds no private-name terms and no release credential, and
 # receives only the four R2 cache secrets. So every case runs the frozen script with no list on a
-# pull request's event, where it runs the three rules it spells and warns that it did (a line
+# pull request's event, where it runs the two rules it spells and warns that it did (a line
 # read_frozen does not read).
 # Whatever list or event the job's own environment holds is replaced, never read, and with no
 # tracing, which would print a term once a case sets one.
@@ -142,8 +136,7 @@ unset PRIVATE_NAME_TERMS
 # The names the rules hunt are assembled from the pieces below, so this file holds none of them
 # whole and the guard scans it like any other file. The two that are this repository's own are
 # split the way private-names.toml splits its own patterns; every host and tailnet below is
-# invented, and the reserved name (the example host) stands only in the cases that prove it
-# passes.
+# invented, and both engines pass each one.
 repo="agent""-c"
 repo_snake="agent""_c"
 repo_joined="agent""c"
@@ -161,7 +154,6 @@ internal="internal"
 host_label="beacon"
 host_suffix="quietforge"
 example_host_suffix="example"
-vendored_nats="packages/claude-envoy/dist/envoy-channel.js"
 tailnet_suffix="ts.net"
 tailnet_label="quiet-harbor"
 
@@ -176,14 +168,12 @@ tailnet_label="quiet-harbor"
 #   --------------------------------------------------------------------+---------+-----------------
 #   names the private deployment repository or its Dispatch project key | content | repository_rule
 #   names the company                                                   | content | company_rule, proper_noun_rule
-#   names a private internal host                                       | content | private_host_rule
 #   ... or its Dispatch project key in its path                         | path    | repository_rule_path
 #   names the company in its path                                       | path    | company_rule_path, proper_noun_rule_path
 rules_of() {
   case $1 in
     'names the private deployment repository or its Dispatch project key') echo "repository_rule" ;;
     'names the company') echo "company_rule proper_noun_rule" ;;
-    'names a private internal host') echo "private_host_rule" ;;
     'names the private deployment repository or its Dispatch project key in its path') echo "repository_rule_path" ;;
     'names the company in its path') echo "company_rule_path proper_noun_rule_path" ;;
     *) return 1 ;;
@@ -192,7 +182,6 @@ rules_of() {
 mapped_labels=(
   'names the private deployment repository or its Dispatch project key'
   'names the company'
-  'names a private internal host'
   'names the private deployment repository or its Dispatch project key in its path'
   'names the company in its path'
 )
@@ -381,7 +370,7 @@ mentions=(
 )
 compare_each company mentions
 
-echo "rule case 4: a private internal host, whatever its case"
+echo "rule case 4: a host below .internal. passes on both sides, whatever its case"
 hosts=(
   "https://$host_label.$internal.$host_suffix"
   "https://$host_label.${internal^^}.$host_suffix"
@@ -411,46 +400,28 @@ hosts=(
 )
 for index in "${!hosts[@]}"; do
   compare "host-$index" "${hosts[index]}"
-  check "host-$index: both engines refuse it" "$(is "$frozen_status:$door_status" 1:3)"
+  check "host-$index: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 done
 
-echo "rule case 5: a reserved example host passes, and so do Lean and OCaml names"
+echo "rule case 5: an example host and a host that ends in .internal pass on both sides"
 compare example-host "$(printf 'https://%s.%s.%s\nnats://nats.%s.%s.com:4222\nPoint it at api.%s.%s.\n%s.%s.%s at the start of a line\nnow https://ENVOY.%s.%s' \
   "$host_label" "$internal" "$example_host_suffix" \
   "$internal" "$example_host_suffix" "$internal" "$example_host_suffix" \
   "$host_label" "$internal" "$example_host_suffix" "${internal^^}" "${example_host_suffix^^}")"
 check "example-host: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
-namespaces=(
-  "import Std.${internal^}.UV.System"
-  "open Std.${internal^}.UV in"
-  "  if Environ.${internal^}.is_above_prop env q then"
-  "  let invert = Inductiveops.${internal^}.should_invert_case env sigma ci in"
-  "  (Environ.${internal^}.View.view answer_env).Environ.${internal^}.View.env_modtypes"
-  "      Classes.${internal^}.add_instance ~locality inst"
-  "import Std.Async"
-  "This module proves the one-step unfolding lemma \`repeatM.${internal^}.eq_of_monadTail\`,"
-  "  rw [repeatM.${internal^}.eq_of_monadTail]; unfold repeatM.body; rw [bind_assoc]"
-  "    rw [_root_.repeatM.${internal^}.eq_of_monadTail (f := f) a]"
-  "  let opts := Lean.$internal.cmdlineSnapshots.setIfNotSet opts incrSaveFileName?.isNone"
-)
-for index in "${!namespaces[@]}"; do
-  compare "namespace-$index" "${namespaces[index]}"
-  check "namespace-$index: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
-done
-# A host that ends in `.internal` passes on both sides: the frozen script's tree run reads no such
-# ending, and neither does the engine, by the decision in this file's header; only check-pr-text.sh
-# turns that reading on, over a pull request's own text.
 compare bare-host "$(printf 'Point it at %s.%s:4000 now.\nSee https://%s.%s/x for it.\nIt answers at %s.%s' \
   "$host_label" "$internal" "$host_label" "$internal" "$host_label" "$internal")"
 check "bare-host: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
-# The other half of that case — the vendored NATS client's own property, which the frozen script
-# allows in the one bundle that vendors it — is the conditional allow-list, driven below where
-# both of its halves can be driven.
 
-echo "rule case 6: a Tailscale MagicDNS host passes on both sides, since no rule reads it"
+echo "rule case 6: a Tailscale MagicDNS host, a bucket path and a token audience pass on both sides," \
+  "since no rule reads one"
 compare tailnet "$(printf 'https://nats.%s.%s:4222\nNATS_%s.%s' \
   "$tailnet_label" "$tailnet_suffix" "$tailnet_label" "$tailnet_suffix")"
 check "tailnet: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
+compare bucket-path "gs://quiet-ledger-archive/runs/7/log.txt"
+check "bucket-path: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
+compare token-audience "audience: https://broker.quietforge.dev and aud=agent-secrets"
+check "token-audience: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 
 echo "rule case 7: identifiers that merely start with those letters, and the English word, pass"
 compare lookalikes "$(printf 'agentCursor AgentConversationPage subagentContext agentCount agentCalls agentCard\nleaveAgentComposer AGENT_COMPOSER_SELECTOR agent-composer agent-cursor agent-card agent-credentials\nagent cards, an agent class, the agents C and D\nThe models may take a different %s in tool calling; %s, plotted. %sPlot.' \
@@ -747,12 +718,11 @@ note "arg-19-to-28-paths" \
   "answers the same for the same write from every one of those directories, and reads an argument starting with '-' as a flag" \
   "the write reaches the engine on its standard input or through the repository the hook runs in, so none of that resolution has an input to work on"
 
-echo "beyond: each of the four rules over a file's content"
+echo "beyond: each of the three content rules over a file's content"
 content_rules=(
   "repository_rule|names the private deployment repository or its Dispatch project key|the $repo repository"
   "company_rule|names the company|$company.$labs"
   "proper_noun_rule|names the company|the $company_proper team"
-  "private_host_rule|names a private internal host|https://$host_label.$internal.$host_suffix"
 )
 for row in "${content_rules[@]}"; do
   IFS='|' read -r id label text <<< "$row"
@@ -760,7 +730,7 @@ for row in "${content_rules[@]}"; do
   check "content-$id: the engine gives that rule's class" "$(grep -q -x -F -- "$label" <<< "$door_classes" && echo true || echo false)"
 done
 
-echo "beyond: each of the four rules over a file's path"
+echo "beyond: each of the three path rules over a file's path"
 path_rules=(
   "repository_rule_path|names the private deployment repository or its Dispatch project key in its path|docs/$key-7/notes.md"
   "company_rule_path|names the company in its path|docs/$company$labs/notes.md"
@@ -778,11 +748,8 @@ git -C "$root" add -A
 git -C "$root" commit -q -m "chore: add a file"
 push_door "$root"
 frozen_tree "$root"
-check "the frozen script passes a host-shaped file name with clean content" "$(is "$frozen_status" 0)"
-check "the engine refuses it" "$(is "$door_status" 3)"
-note "path-host-shaped-name" "reads a path with its first three rules only, so a host-shaped file name passes" \
-  "reads an added path as a text as well as a path, so all four rules see it and this one is refused" \
-  "a tightening, not a loss: the guard refuses more than the script did, and the class is the host rule's"
+agree path-host
+check "a host-shaped file name with clean content: both engines pass it" "$(is "$frozen_status:$door_status" 0:0)"
 
 echo "beyond: a directory entry holding no scanned file"
 root=$(arg_fixture dir-entry)
@@ -811,24 +778,6 @@ frozen_tree "$root"
 agree zero-byte
 check "the engine reads a zero-byte file's path, which an engine scanning a directory would skip" \
   "$(contains "$door_out" 'in its path')"
-
-echo "beyond: the conditional allow-list, with each half holding alone"
-root=$(push_fixture allowlist-both)
-compare_file allowlist-both "$root" "$vendored_nats" "        this.$internal.push(sv);"
-check "both halves holding, the engine allows it" "$(is "$door_status" 0)"
-root=$(push_fixture allowlist-pattern-only)
-compare_file allowlist-pattern-only "$root" "packages/claude-envoy/dist/other-channel.js" "        this.$internal.push(sv);"
-check "the pattern alone, the engine refuses it" "$(is "$door_status" 3)"
-root=$(push_fixture allowlist-path-only)
-compare_file allowlist-path-only "$root" "$vendored_nats" "// see https://$host_label.$internal.$host_suffix"
-check "the path alone, the engine refuses it" "$(is "$door_status" 3)"
-text_door "        this.$internal.push(sv);"
-check "through the text door the allowed property is refused, there being no path to allow it by" \
-  "$(is "$door_status" 3)"
-note "allowlist-through-the-text-door" \
-  "allows the vendored NATS client's own property in the one bundle that vendors it" \
-  "allows it at the push door, where the record carries that bundle's path, and refuses it at the text door, where a record has no path" \
-  "the allow-list is a path and a pattern together, and a text has no path; a text that quoted that line would have to be reworded"
 
 echo "beyond: the frozen script's selection rules, one by one"
 root=$(push_fixture selection-untracked)
