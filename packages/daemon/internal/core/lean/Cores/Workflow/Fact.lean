@@ -535,6 +535,19 @@ def RoundFresh (s : State) (task : String) : Prop :=
       (evidenceOf s.evidence T.id T.id T.«at»).1.attempt = T.joinAttempt ∧
         (evidenceOf s.evidence T.id T.id T.«at»).1.entry ≤ (entryRun s.runs T.id (rolePlace T Reviewer) Reviewer).1.entry
 
+/-- **Named gap** (kind G, the #10082 finding of 2026-12-19, FactNext; LEGION to rule): the issue's tasks have ended:
+it is out of the workflow, a task verifying stands (the issue in verifying: Go's loader reads the done merging task as
+verifying, `corerun/workflowcore/line.go:213-216`, `record_holds.go:116-117`), or every task is done. Go accepts a
+version of the plan there and starts its new task (`plan_given.go:226-231, 330-332, 378-380, 411-413, 508, 653-695`,
+`tasks.go:185-207`; nothing reads the issue's phase, `api/plan.go:165-232, 314-342`, `request.go:27-72`), though that
+task may need a task an end left done at an empty passed head (`endChange`, `next_change.go:593-605`). The proposed
+Go fix refuses such a version under the fact lock beside the linger refusal (red test
+`TestAVersionOverAnIssueInVerifyingIsRefused`); until it lands `replan` carries `¬ VersionOverEnded`. -/
+def VersionOverEnded (s : State) : Prop :=
+  s.outOfWorkflow = true ∨ (∃ t ∈ s.tasks, t.state = TaskVerifying) ∨ (s.tasks ≠ [] ∧ ∀ t ∈ s.tasks, t.state = TaskDone)
+
+instance (s : State) : Decidable (VersionOverEnded s) := by unfold VersionOverEnded; infer_instance
+
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
 (`corerun/apply.go:215`, `corerun/workflowcore/load.go:42-160`) and saves only some of the core's changes
 (`corerun/workflowcore/save.go:35-101`: rows, tasks, evidence, marks, receipts, linked decisions, `MergerOwed`, `MovedAt`;
@@ -648,12 +661,14 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   implements nothing, `:150-154`, as `passHead`, never empty, `record/attestations.go:247-260`), and nothing else of it
   changes. It goes back, stays, or goes one
   place on from a step that attests nothing (`EngineMoveAhead`); an unstarted task it starts only where each need is
-  done (`startReady`'s `needsDone`, `workflow/tasks.go:16-24, 101-105`). It moves to a step where it runs, its start left owed,
+  done (`startReady`'s `needsDone`, `workflow/tasks.go:16-24, 101-105`). A passed, verifying or done task it moves only
+  from verifying to done where it stands (the close, `close_wait.go:1460-1473, 1495`): `PhaseAt` makes a passed, done
+  or left task stand in done (`record/plan.go:767-769`), no table has a row out of done (`table.go:145-232`), so
+  `transition` returns early (`engine_transition.go:81-88`). It moves to a step where it runs, its start left owed,
   the handoff of that step's role cleared (G13); to done or verifying (the merge's take and the close,
-  `pullrequest.go:1498-1557`,
-  `close_wait.go:506-525, 1473`; a leave, `linger.go:438-461`), giving the start the merge left owed at its place, only
+  `pullrequest.go:1498-1557`, `close_wait.go:506-525, 1473`), giving the start the merge left owed at its place, only
   of a task that has started (the merge's take and the close move the task standing at its merge or verifying; the
-  in-place end of every task is `endTasks`); or
+  leave and the end of a change with no pull request end every task in place, `endTasks`); or
   to passed, on an attesting plan for a task that does not merge (`engine_transition.go:390-392`), at its last step,
   which stays its place (`:125-126`, `Row.ToPlace`); where that step attests and the task implements, its own pass there
   stands, since an attesting step passes only through the approval that writes it (`attestation.go:165-211`,
@@ -676,6 +691,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (isDone t = true → ¬ Unstarted (taskAt s i)) →
       (Unstarted (taskAt s i) → ¬ Unstarted t →
         ∀ n ∈ (taskAt s i).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      ((taskAt s i).state = TaskPassed ∨ isDone (taskAt s i) = true →
+        (taskAt s i).state = TaskVerifying ∧ t.state = TaskDone ∧ t.«at» = (taskAt s i).«at») →
       (isDone t = true ∧ t.wait = "" ∨ t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).2 = true ∨
         t.state = TaskPassed ∧ t.wait = "" ∧ s.attests = true ∧ merges t = false ∧ 0 < t.line.length ∧
           t.«at» = Int64.ofNat t.line.length) →
@@ -691,16 +708,20 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `record/plan.go:1554-1556`, `engine_children.go:133-158`, `next_change.go:101-146`), which `newRun` and
   `readmitCarried` are (copy fidelity, decided 2026-12-18; the over-wide return is `LeftNeed.wanted_route`). -/
   | wanted (s : State) : EngineWrite s { s with outOfWorkflow := true } [] []
-  /-- The end of every task of the issue where it stands, in one transaction: the leave (`endTaskWithLeave` →
-  `endTasks`, `workflow/linger.go:438-468`: each task moved where it stands to record `done` or `left`, `leaveState`
-  `:414-427`, both loaded as done, `corerun/workflowcore/line.go:211-219`) and the end of a next change with no pull
-  request (`endChange` → `endTasks`, `workflow/next_change.go:593-605`). Each task's passed head is kept. A done or
-  left task never moves again (`FinishedTask`, `intake/facts.go:3453-3472`); only a new generation replaces the tasks.
-  Modelled as one write, since Go makes it one transaction (fidelity, decided 2026-12-19). -/
-  | endTasks (s : State) (ts : List Task) : ts.length = s.tasks.length →
+  /-- The end of every task of the issue where it stands, in one transaction (`endTasks`, `workflow/linger.go:438-468`,
+  each task moved where it stands, `leaveState` `:414-427`), from Go's two callers. The leave (`leave = true`,
+  `endTaskWithLeave`): every task not done or left ends done or left, a passed one too, and the issue goes out of the
+  workflow in the same write (`linger.go:419-445`; loaded out, `corerun/workflowcore/load.go:86`, `pods.go:781-783`, every
+  task done, `line.go:211-219`). The end of a next change with no pull request (`leave = false`, `endChange`,
+  `workflow/next_change.go:593-605`): every task ends done and the issue stands in verifying, so the loader reads its
+  merging task verifying (`line.go:213-216`, `record_holds.go:116-117`). Each task's passed head is kept. Go moves no
+  done or left task again (`engineMove`'s guard); only a new generation replaces the tasks. Modelled as one write,
+  since Go makes it one transaction (fidelity, decided 2026-12-19; FactNext's trace, agreed by Main). -/
+  | endTasks (s : State) (ts : List Task) (leave : Bool) : ts.length = s.tasks.length →
       (∀ k < s.tasks.length, ts.getD k default =
-        { taskAt s k with state := (if Finished (taskAt s k) then (taskAt s k).state else TaskDone), wait := "" }) →
-      EngineWrite s { s with tasks := ts } [] []
+        { taskAt s k with state := (if leave = false ∧ merges (taskAt s k) = true then TaskVerifying else TaskDone),
+                          wait := "" }) →
+      EngineWrite s { s with tasks := ts, outOfWorkflow := leave || s.outOfWorkflow } [] []
   /-- The engine's review handler on a deciding GitHub review of a task's own pull request (`Engine.review`,
   `workflow/engine.go:429-430`, `workflow/review.go:1049-1196` at daemon-cutover 1f57adef; `ReviewHandler.lean` at
   `origin/infra-6532/review-handler` 7cdf8a76, which reads the engine's standing, `enginePhaseAt` = `record.PhaseAt`, so
@@ -842,8 +863,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   changed waits at no act (`record/plan.go:1554-1556`, `PutPlan`); removed tasks and their rows and pull requests go
   (`:519-531`, `closeRemovedPullRequests` `:564-597`); the plan's roles are the version's (`:535`). A passed task's line
   does not change: `mergeMovedToPassed` (`plan_given.go:394-415`, refused at `:354-355`) refuses a version whose sink
-  is a task that does not merge now and whose steps passed. -/
+  is a task that does not merge now and whose steps passed. Not over an issue whose tasks ended: the named gap
+  `VersionOverEnded` (Go accepts it today). -/
   | replan (s : State) (tasks : List Task) (rows : List Row) (planRoles : List String) : s.lingers = false →
+      ¬ VersionOverEnded s →
       (∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
         (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) →
@@ -1048,6 +1071,10 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
       show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
       rw [hU.1]; decide))
     (fun _ _ => hN)
+    (fun hD => absurd hD (by
+      show ¬ ((taskAt s i).state = TaskPassed ∨
+        ((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)
+      rw [hU.1]; decide))
     (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl)
   have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
   have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by
