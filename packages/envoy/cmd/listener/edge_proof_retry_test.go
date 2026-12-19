@@ -265,7 +265,7 @@ func TestEdgeAndATrustedProxyAloneGiveAProofBackOnA503(t *testing.T) {
 func TestARetryAfterAReleaseIsJudgedByTheLeaderNotAStaleCopy(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("JetStream: %v", err)
 	}

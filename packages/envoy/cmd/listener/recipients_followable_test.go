@@ -264,7 +264,7 @@ func TestATransportRowsReadOfTheSubjectsOutlastsTheDeployedWait(t *testing.T) {
 	client := transportRowClient(t, relay.URL())
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the row's JetStream: %v", err)
 	}

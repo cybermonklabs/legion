@@ -381,7 +381,7 @@ func TestAnEdgeListenersSweepLeavesReplayModeToTheSharedListeners(t *testing.T) 
 		ctx := context.Background()
 		const sessionID = "ses_fresh_sweep_orphan_gone"
 		current := registerFresh(t, admin, register, sessionID)
-		js, err := jetstream.New(admin)
+		js, err := jetstream.New(admin, testnats.RequestTimeout(t))
 		if err != nil {
 			t.Fatal(err)
 		}
