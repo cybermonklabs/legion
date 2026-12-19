@@ -454,11 +454,24 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 	return messages, read, err
 }
 
+// ReviewRule is what a branch's pull_request rules require of reviews: the most approvals any of
+// them requires (required_approving_review_count), each of require_code_owner_review,
+// require_last_push_approval and required_review_thread_resolution that any of them turns on, and
+// RequiredReviewers where any required_reviewers entry asks at least one approval
+// (minimum_approvals), since GitHub holds a pull request to every rule that applies to its base.
+type ReviewRule struct {
+	Approvals                                      int
+	CodeOwners, LastPushApproval, ThreadResolution bool
+	RequiredReviewers                              bool
+}
+
 // BranchRuleResult is a branch's required checks; by required status check, the integration_id
 // of each App a rule takes it from alone (CheckApps, ascending, a check no rule pins to an App
-// absent); whether a merge_queue rule applies (MergeQueue); and its validator, if a single short
-// page supplied one. NotModified tells the caller to keep its cached result.
+// absent); whether a merge_queue rule applies (MergeQueue); what its pull_request rules require of
+// reviews; and its validator, if a single short page supplied one. NotModified tells the caller to
+// keep its cached result.
 type BranchRuleResult struct {
+	Reviews     ReviewRule
 	Required    []string
 	CheckApps   map[string][]int64
 	MergeQueue  bool
@@ -467,9 +480,9 @@ type BranchRuleResult struct {
 }
 
 // BranchRuleChecks lists required status contexts and code scanning tools, the Apps each context
-// is pinned to, and whether a merge_queue rule applies. If a conditional first page returns 304
-// with a Link, discard its validator and read the first page again unconditionally before
-// following the new listing's links.
+// is pinned to, and whether a merge_queue rule applies, and reads the pull_request rules
+// (ReviewRule). If a conditional first page returns 304 with a Link, discard its validator and
+// read the first page again unconditionally before following the new listing's links.
 func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
 	if c == nil {
 		return BranchRuleResult{}, ErrNoAppKey
@@ -512,6 +525,14 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		var rules []struct {
 			Type       string `json:"type"`
 			Parameters struct {
+				Approvals        int  `json:"required_approving_review_count"`
+				CodeOwners       bool `json:"require_code_owner_review"`
+				LastPushApproval bool `json:"require_last_push_approval"`
+				ThreadResolution bool `json:"required_review_thread_resolution"`
+				Reviewers        []struct {
+					MinimumApprovals int `json:"minimum_approvals"`
+				} `json:"required_reviewers"`
+
 				Checks []struct {
 					Context       string `json:"context"`
 					IntegrationID int64  `json:"integration_id"`
@@ -534,6 +555,15 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		}
 		for _, rule := range rules {
 			switch rule.Type {
+			case "pull_request":
+				p, reviews := rule.Parameters, &result.Reviews
+				reviews.Approvals = max(reviews.Approvals, p.Approvals)
+				reviews.CodeOwners = reviews.CodeOwners || p.CodeOwners
+				reviews.LastPushApproval = reviews.LastPushApproval || p.LastPushApproval
+				reviews.ThreadResolution = reviews.ThreadResolution || p.ThreadResolution
+				for _, reviewer := range p.Reviewers {
+					reviews.RequiredReviewers = reviews.RequiredReviewers || reviewer.MinimumApprovals > 0
+				}
 			case "required_status_checks":
 				for _, check := range rule.Parameters.Checks {
 					names[check.Context] = struct{}{}
