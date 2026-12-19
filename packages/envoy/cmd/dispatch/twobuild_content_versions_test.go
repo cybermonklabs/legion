@@ -62,6 +62,59 @@ type rollShape struct {
 	socketHolder    string
 	socketTopLevel  bool
 	socketHeadingIn bool
+	// asked is set on the shape whose block stands in an ask, which Dispatch takes only once a
+	// person has answered that ask (INVALID_ASK_BLOCK otherwise): no write of a whole new block can
+	// hold it, so a document holds the ask alone (written) until answerAskedReadings answers it and
+	// adds its reading, and the rows write into that reading.
+	asked bool
+}
+
+// written is the Markdown of shape's paragraph-only twin that a write of a whole block carries:
+// plain, or for asked shape its ask alone.
+func (shape rollShape) written(s string) string {
+	if shape.asked {
+		return ":::ask{#q" + s + " urgency=\"med\" multiple=\"false\"}\nWhich reading " + s + "?\n:::\n"
+	}
+	return shape.plain(s)
+}
+
+// answerAskedReadings has the test's person answer, through p, the ask of each asked shape in the
+// document id of issue key, whose block ids take suffix s, and the agent then insert that shape's
+// reading into the answered ask.
+func answerAskedReadings(t *testing.T, p *dispatchProcess, key, id, s string) {
+	t.Helper()
+	for _, shape := range rollShapes() {
+		if !shape.asked {
+			continue
+		}
+		block := "q" + s
+		ask := testwait.Until(t, "the ask of block "+block+" to be indexed", func() (string, bool) {
+			var asks []struct {
+				ID      string  `json:"id"`
+				BlockID *string `json:"block_id"`
+			}
+			getJSON(t, p, "/api/v1/issues/"+key+"/asks", &asks)
+			for _, ask := range asks {
+				if ask.BlockID != nil && *ask.BlockID == block {
+					return ask.ID, true
+				}
+			}
+			return "", false
+		})
+		answered := p.send(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer", jsonBody(t, map[string]any{
+			"text": "Answered, so the agent can write its reading " + s + ".", "expected_edited_at": nil,
+		}), asUser(dispatchTestLogin))
+		if answered.status != http.StatusOK {
+			t.Fatalf("the person's answer of the ask of block %s: %s", block, answered)
+		}
+		reading := ":::reading{#h" + s + "}\nAsked reading words " + s + ".\n:::\n"
+		added := p.send(t, http.MethodPost, "/api/v1/artifacts/"+id+"/edits", jsonBody(t, map[string]any{
+			"ops": []map[string]any{{"op": "insert", "into": "block:" + block, "markdown": reading}}, "actor": rollActor(),
+		}), agentBearer())
+		if added.status != http.StatusOK {
+			t.Fatalf("the agent's reading in the answered ask of block %s: %s", block, added)
+		}
+	}
 }
 
 func rollShapes() []rollShape {
@@ -103,14 +156,16 @@ func rollShapes() []rollShape {
 				return "::::ask{#q" + s + " urgency=\"med\" multiple=\"false\"}\nWhich reading " + s + "?\n\n:::reading{#h" + s + "}\nAsked reading words " + s + ".\n:::\n::::\n"
 			},
 			into:   func(s string) string { return "h" + s },
-			listed: list, socketHolder: "h"},
+			listed: list, socketHolder: "h", asked: true},
 	}
 }
 
 // requireRollShapesRead holds the fixtures to what this build makes of them, before any process
 // runs: each widened block reads, a write of it into a document that holds none is refused, and
 // each plain block is written. A row whose fixture this build refuses for another reason would
-// prove nothing of the content element.
+// prove nothing of the content element. Only a fixture this build cannot read stops the row: the
+// other two report and let the row go on, so a build that creates a shape, or refuses a plain
+// block, also fails the row's writes through the real processes.
 func requireRollShapesRead(t *testing.T) {
 	t.Helper()
 	for _, shape := range rollShapes() {
@@ -118,10 +173,10 @@ func requireRollShapesRead(t *testing.T) {
 			t.Fatalf("this build does not read %s: %v", shape.name, err)
 		}
 		if _, err := pmdoc.ParseForWrite(shape.widened("-fixture"), nil); err == nil {
-			t.Fatalf("this build writes %s into a document that holds none", shape.name)
+			t.Errorf("this build writes %s into a document that holds none", shape.name)
 		}
 		if _, err := pmdoc.ParseForWrite(shape.plain("-fixture"), nil); err != nil {
-			t.Fatalf("this build refuses the paragraph-only twin of %s: %v", shape.name, err)
+			t.Errorf("this build refuses the paragraph-only twin of %s: %v", shape.name, err)
 		}
 	}
 }
@@ -134,15 +189,16 @@ func suggestedWords(s string) string  { return "Suggested words " + s + "." }
 func movedParagraph(s string) string  { return "A paragraph to move " + s + "." }
 func movedItem(s string) string       { return "the item to move " + s }
 
-// rollSeed is the document each build's writes start from: a paragraph-only block of each shape,
-// three paragraph-only requirements the anchored insert and move, the replace and the suggestion
-// aim at, a decision holding a list and one holding a paragraph for the retype, and a list and a
-// paragraph at the document's level for the move.
+// rollSeed is the document each build's writes start from: a paragraph-only block of each shape
+// (the asked one's ask alone, whose reading answerAskedReadings adds), three paragraph-only
+// requirements the anchored insert and move, the replace and the suggestion aim at, a decision
+// holding a list and one holding a paragraph for the retype, and a list and a paragraph at the
+// document's level for the move.
 func rollSeed(s string) string {
 	var seed strings.Builder
 	seed.WriteString("The document opens with prose " + s + ".\n\n")
 	for _, shape := range rollShapes() {
-		seed.WriteString(shape.plain(s) + "\n")
+		seed.WriteString(shape.written(s) + "\n")
 	}
 	seed.WriteString(":::requirement{#rm" + s + "}\n" + moveTargetWords(s) + "\n:::\n\n")
 	seed.WriteString(":::requirement{#rr" + s + "}\n" + replacedWords(s) + "\n:::\n\n")
@@ -174,7 +230,8 @@ type rollWriter struct {
 }
 
 // newRollWriter makes the project and the issue whose spec is rollSeed through p: the import of a
-// document of paragraph-only blocks, which every build takes.
+// document of paragraph-only blocks, which every build takes. It then answers the asked shape's ask
+// and adds its reading, so the spec holds a paragraph-only block of each shape.
 func newRollWriter(t *testing.T, b *twoBuilds, p *dispatchProcess, index int) *rollWriter {
 	t.Helper()
 	w := &rollWriter{b: b, p: p, index: index, suffix: "-" + strconv.Itoa(index), project: uniqueProjectKey(t, "ROLL")}
@@ -184,6 +241,7 @@ func newRollWriter(t *testing.T, b *twoBuilds, p *dispatchProcess, index int) *r
 		t.Fatalf("the %s refused the import of a document of paragraph-only blocks: %s", b.buildName(p), answer)
 	}
 	w.key, w.id = key, id
+	answerAskedReadings(t, p, key, id, w.suffix)
 	return w
 }
 
@@ -302,20 +360,22 @@ func expectTaken(t *testing.T, what string, answer httpAnswer, want int) {
 }
 
 // widenedEdits tries every edit of the spec that would introduce a shape through w's process, and
-// requires each refused: the edits route's insert of each whole widened block and of each shape's
-// content into its block, an anchored insert of a list into a requirement, the retype of a
-// decision holding a list into a requirement, the move of a list into a requirement, a replace
-// that writes a list where a one-paragraph requirement's text stands, and an accepted suggestion
-// whose replacement does the same. It runs before ordinary, whose edits change the text they aim
-// at.
+// requires each refused: the edits route's insert of each whole widened block (but the asked
+// shape's, which no whole block can carry) and of each shape's content into its block, an anchored
+// insert of a list into a requirement, the retype of a decision holding a list into a requirement,
+// the move of a list into a requirement, a replace that writes a list where a one-paragraph
+// requirement's text stands, and an accepted suggestion whose replacement does the same. It runs
+// before ordinary, whose edits change the text they aim at.
 func (w *rollWriter) widenedEdits(t *testing.T) {
 	t.Helper()
 	build := w.b.buildName(w.p)
 	s := w.suffix
 	for i, shape := range rollShapes() {
 		at := s + "-w" + strconv.Itoa(i)
-		expectRefused(t, build+": the edits route's insert of "+shape.name,
-			w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.widened(at)}))
+		if !shape.asked {
+			expectRefused(t, build+": the edits route's insert of "+shape.name,
+				w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.widened(at)}))
+		}
 		expectRefused(t, build+": the edits route's insert into the block of "+shape.name,
 			w.edit(t, map[string]any{"op": "insert", "into": "block:" + shape.into(s), "markdown": shape.listed(at)}))
 	}
@@ -333,12 +393,16 @@ func (w *rollWriter) widenedEdits(t *testing.T) {
 
 // widenedUploads tries, through w's process, an upload of each widened block into the notes
 // document ordinary imported, and the import of each, as a new document and as a new issue's
-// spec, and requires each refused.
+// spec, and requires each refused. The asked shape is left out: a new block of an ask holds no
+// reading, so its refusal would be the ask's, not the content element's.
 func (w *rollWriter) widenedUploads(t *testing.T) {
 	t.Helper()
 	build := w.b.buildName(w.p)
 	s := w.suffix
 	for i, shape := range rollShapes() {
+		if shape.asked {
+			continue
+		}
 		at := s + "-u" + strconv.Itoa(i)
 		answer, _ := w.upload(t, w.notes, w.notesText(at)+"\n"+shape.widened(at))
 		expectRefused(t, build+": the upload of "+shape.name+" into an existing document", answer)
@@ -356,7 +420,8 @@ func (w *rollWriter) notesText(at string) string {
 }
 
 // ordinary writes through w's process, through the same paths, a paragraph-only block of each
-// type and edits of them, and requires each taken.
+// type (the asked shape's ask alone where a whole block is written) and edits of them, and requires
+// each taken.
 func (w *rollWriter) ordinary(t *testing.T) {
 	t.Helper()
 	build := w.b.buildName(w.p)
@@ -364,7 +429,7 @@ func (w *rollWriter) ordinary(t *testing.T) {
 	for i, shape := range rollShapes() {
 		at := s + "-p" + strconv.Itoa(i)
 		expectTaken(t, build+": the edits route's insert of the paragraph-only twin of "+shape.name,
-			w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.plain(at)}), http.StatusOK)
+			w.edit(t, map[string]any{"op": "insert", "after": "end", "markdown": shape.written(at)}), http.StatusOK)
 		expectTaken(t, build+": the edits route's insert of a paragraph into the block of "+shape.name,
 			w.edit(t, map[string]any{"op": "insert", "into": "block:" + shape.into(s), "markdown": "Another paragraph " + at + ".\n"}), http.StatusOK)
 	}
@@ -380,7 +445,7 @@ func (w *rollWriter) ordinary(t *testing.T) {
 		w.suggestAndAccept(t, suggestedWords(s), "Words accepted "+s+"."), http.StatusOK)
 	var plain strings.Builder
 	for i, shape := range rollShapes() {
-		plain.WriteString(shape.plain(s+"-i"+strconv.Itoa(i)) + "\n")
+		plain.WriteString(shape.written(s+"-i"+strconv.Itoa(i)) + "\n")
 	}
 	answer, notes := w.upload(t, "notes"+s+".md", "Imported prose.\n\n"+plain.String())
 	expectTaken(t, build+": the import of a document of paragraph-only blocks", answer, http.StatusCreated)
@@ -764,12 +829,12 @@ func logMigrations(t *testing.T, when string, recorded, earlier map[int64]string
 }
 
 // rollDocumentOfEachType is a document holding a paragraph-only block of each of
-// widenedTypes, a reading under a decision and one under an ask.
+// widenedTypes, a reading under a decision and the ask whose reading answerAskedReadings adds.
 func rollDocumentOfEachType(s string) string {
 	var seed strings.Builder
 	seed.WriteString("One document of each type " + s + ".\n\n")
 	for _, shape := range rollShapes() {
-		seed.WriteString(shape.plain(s) + "\n")
+		seed.WriteString(shape.written(s) + "\n")
 	}
 	return seed.String()
 }
@@ -880,14 +945,20 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 			"project": project, "title": "One document of each type", "spec": seed, "force": true, "actor": rollActor(),
 		}), agentBearer())
 		var issue struct {
+			Key               string `json:"key"`
 			PrimaryArtifactID string `json:"primary_artifact_id"`
 		}
 		if answer.status != http.StatusCreated || json.Unmarshal(answer.body, &issue) != nil || issue.PrimaryArtifactID == "" {
 			t.Fatalf("the %s refused a document of each type over the migrated store: %s", shortCommit(previous.commit), answer)
 		}
+		answerAskedReadings(t, p, issue.Key, issue.PrimaryArtifactID, "-m")
 		text := p.documentText(t, issue.PrimaryArtifactID)
 		for _, shape := range rollShapes() {
 			for line := range strings.Lines(shape.plain("-m")) {
+				// The asked shape's ask was written alone and answered, so its fences are not plain's.
+				if shape.asked && strings.HasPrefix(line, ":::") && !strings.HasPrefix(line, ":::reading") {
+					continue
+				}
 				if !strings.Contains(text, strings.TrimSpace(line)) {
 					t.Errorf("the previous build serves the document without %q of %s: %q", strings.TrimSpace(line), shape.name, text)
 				}
