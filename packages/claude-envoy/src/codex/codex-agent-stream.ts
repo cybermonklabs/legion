@@ -1,25 +1,21 @@
 import { readFile } from "node:fs/promises"
 import {
+  AGENT_STREAM_LIMITS,
   type AgentStreamControlMessage,
   type AgentStreamHistoryPage,
   agentStreamFramesSubject,
 } from "@legion/contracts"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import { AgentStreamPublisher, agentStreamKey } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { controlSubscription } from "../control-subscription"
+import { readFileLine } from "../file-lines"
 import { dated } from "../record-times"
-import {
-  type CodexRollout,
-  type CodexRowSource,
-  type RolloutRead,
-  type RowPick,
-  readRolloutLine,
-  rolloutLineAt,
-} from "./codex-history"
+import type { CodexRollout, CodexRowSource, RolloutRead, RowPick } from "./codex-history"
 import { lineImage } from "./codex-pictures"
 import {
   CODEX_PROVIDER,
   type CodexCallItemEvent,
+  type CodexChildRow,
   type CodexRow,
   type CodexRowContext,
   type CodexToolItemEvent,
@@ -61,26 +57,27 @@ import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
  * (`./codex-tool-kinds`), read from the call's arguments and the record Codex completes for it;
  * a code-mode script's nested call, which Codex records only as such a record, is a call row and
  * a result row of its own at the record's place, keyed by the record's id, and a hosted call's
- * record, which comes first, is read by the hosted call's own rows. The work the session starts
- * is mapped to the lifecycle events its states are derived from (`./codex-subagents`): each
- * subagent, and each command whose output says its process runs on, in a rollout that records
- * every command's end, until that record. A call that started such work reads as the work does,
- * and its result is drawn again each time that status moves; any command's result drawn before
- * its record is drawn again by it. The rollout's records of a turn's end, and the end of the
- * earlier process whose records this process found (`caughtUp`), are the turn boundaries by which
- * the shared publisher gives each call with no result before them `incomplete` (`turnEnded`); a
- * subagent's page and card do once it has ended. The session's to-do list goes out in the `plan`
- * state frame, from its `update_plan` calls, and the subagents it starts in the `subagents` state
- * frame, each with a cursor for a page of its own rows, read from its rollout by the same reader
- * and projection. A picture a row holds is listed by its row and part, and its bytes are read
- * again from the row's line when a viewer asks (`imageData`).
+ * record, which comes first, is read by the hosted call's own rows. The work the session and its
+ * subagents start is mapped to the lifecycle events its states are derived from
+ * (`./codex-subagents`): each subagent, a subagent's own included, and each command whose output
+ * says its process runs on, in a rollout that records every command's end, until that record. A
+ * call that started such work reads as the work does, and its result is drawn again each time
+ * that status moves; any command's result drawn before its record is drawn again by it. The
+ * rollout's records of a turn's end, and the end of the earlier process whose records this
+ * process found (`caughtUp`), are the turn boundaries by which the shared publisher gives each
+ * call with no result before them `incomplete` (`turnEnded`); a subagent's page and card do once
+ * it has ended. The session's to-do list goes out in the `plan` state frame, from its
+ * `update_plan` calls, and the subagents it and they start in the `subagents` state frame, each
+ * with a cursor for a page of its own rows, read from its rollout by the same reader and
+ * projection. A picture a row holds is listed by its row and part, and its bytes are read again
+ * from the row's line when a viewer asks (`imageData`).
  */
 export interface CodexAgentStream {
   /** Takes the session's next event, in rollout order, with where the rollout's reader read it
    *  (`read`), which a history page reads the row's words from again. */
   event(event: CodexTranscriptEvent, read?: RolloutRead): void
-  /** Takes the next event of the rollout at `path` of the subagent `thread` that the session
-   *  started, read from its first line on (`followRollout`, `./codex-history`). */
+  /** Takes the next event of the rollout at `path` of the subagent `thread` that the session's
+   *  work holds, read from its first line on (`followRollout`, `./codex-history`). */
   childEvent(thread: string, path: string, event: CodexTranscriptEvent): void
   /** Draws the conversation of `rollout`, which its follower hands this stream from its first
    *  line on (`followRollout`, `./codex-history`), and answers "Load earlier turns" with pages of
@@ -301,9 +298,22 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     return answer
   }
 
+  /** The rows of the rollout of the subagent `thread` the session holds, as it is now. */
+  const childRows = async (thread: string): Promise<CodexChildRow[] | undefined> => {
+    const path = subagents.path(thread)
+    if (path === undefined) return undefined
+    let body: Uint8Array
+    try {
+      body = await readFile(path)
+    } catch {
+      return undefined
+    }
+    return codexChildRows(body, thread)
+  }
+
   /** The base64 bytes of the picture `locator` names (`codexImageLocator`), read again from the
-   *  line of its row alone: in the session's rollout, or, where the line of a subagent's row was
-   *  kept as its page read it (`CodexSubagents.pictureRow`), in that subagent's rollout. */
+   *  line of its row alone: in the session's rollout, or in a subagent's, where its page kept that
+   *  line (`CodexSubagents.pictureRow`), else where its rollout holds that row now. */
   const imageData = async (locator: string): Promise<string | undefined> => {
     const named = readCodexImageLocator(locator)
     if (named === undefined) return undefined
@@ -312,35 +322,38 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       const read = rollout?.rowRead(named.key)
       line = read === undefined ? undefined : await rollout?.lineText(read)
     } else {
-      const found = subagents.pictureRow(named.thread, named.key)
-      line = found === undefined ? undefined : await readRolloutLine(found.path, found.line)
+      const { key, thread } = named
+      let found = subagents.pictureRow(thread, key)
+      if (found === undefined) {
+        const row = (await childRows(thread))?.find((each) => agentStreamKey(each.message) === key)
+        if (row?.picture !== undefined) subagents.keepPictureRow(thread, key, row.picture)
+        found = subagents.pictureRow(thread, key)
+      }
+      const bytes = found === undefined ? undefined : await readFileLine(found.path, found.line)
+      line = bytes === undefined ? undefined : new TextDecoder().decode(bytes)
     }
     return line === undefined ? undefined : lineImage(line, named.part)?.data
   }
 
   /** A page of the rows of the subagent `cursor` names, read from its rollout as it is now, each
-   *  call with no result `incomplete` once the subagent has ended. Where each row that holds a
-   *  picture is in that rollout is kept, so a picture the page lists is read from its line. */
+   *  call with no result `incomplete` once the subagent has ended. Where each row of the page
+   *  that holds a picture is in that rollout is kept, so a picture it lists is read from its line. */
   const childPage = async (
     sessionID: string,
     cursor: CodexCursor,
   ): Promise<AgentStreamHistoryPage | undefined> => {
-    const path = subagents.path(cursor.thread)
-    if (path === undefined) return undefined
-    let body: Uint8Array
-    try {
-      body = await readFile(path)
-    } catch {
-      return undefined
+    const rows = await childRows(cursor.thread)
+    if (rows === undefined) return undefined
+    const handed = cursor.end === undefined ? rows : rows.slice(0, cursor.end)
+    // A page holds at most the newest `historyMessages` of the rows it is handed.
+    for (const { message, picture } of handed.slice(-AGENT_STREAM_LIMITS.historyMessages)) {
+      const key = agentStreamKey(message)
+      if (picture !== undefined && key !== null)
+        subagents.keepPictureRow(cursor.thread, key, picture)
     }
-    const { pictures, rows } = codexChildRows(body, cursor.thread)
-    subagents.keepPictureRows(
-      cursor.thread,
-      new Map([...pictures].map(([key, line]) => [key, rolloutLineAt(line.body, line.start)])),
-    )
     return publisher.adapterPage(
       sessionID,
-      cursor.end === undefined ? rows : rows.slice(0, cursor.end),
+      handed.map((row) => row.message),
       (start) => mint(codexCursorBody({ end: start, thread: cursor.thread })),
       subagents.ended(cursor.thread),
     )

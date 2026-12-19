@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto"
 import { type FileHandle, open } from "node:fs/promises"
 import { basename, dirname, join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
@@ -7,6 +6,7 @@ import {
   type AgentStreamHistorySource,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
+import { type FileLine, fileLineAt, lineDigest } from "../file-lines"
 import { processStarted } from "../session-identity"
 import type { CodexAgentStream } from "./codex-agent-stream"
 import { type CodexDeliveries, inboxDeliveries } from "./codex-inbox"
@@ -46,18 +46,10 @@ import {
  * over, is refused with the reason, never drawn from other words.
  */
 
-/** One completed line of the rollout: the byte it starts at, its length in bytes without its
- *  newline, and the sha256 of those bytes. */
-export interface RolloutLine {
-  readonly start: number
-  readonly bytes: number
-  readonly digest: string
-}
-
-/** Where the live view's reader read a line: the line, which the reader reads alone
- *  (`transcriptReader`). */
+/** Where the live view's reader read a line: the completed line of the rollout, which the reader
+ *  reads alone (`transcriptReader`). */
 export interface RolloutRead {
-  readonly line: RolloutLine
+  readonly line: FileLine
 }
 
 /** Which event of its line a row shows: its kind and id, a tool result's by its call's id. */
@@ -127,18 +119,9 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
 
 const decoder = new TextDecoder()
 
-function digestOf(body: Uint8Array): string {
-  return createHash("sha256").update(body).digest("base64")
-}
-
-/** Where the line `body` of a rollout, which starts at its byte `start`, is (`RolloutLine`). */
-export function rolloutLineAt(body: Uint8Array, start: number): RolloutLine {
-  return { bytes: body.length, digest: digestOf(body), start }
-}
-
 /** The words of `line`, read from `file` by its byte range, refused where its bytes are not the
  *  ones the live view read. */
-async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
+async function lineAt(file: FileHandle, line: FileLine): Promise<string> {
   const body = Buffer.allocUnsafe(line.bytes)
   for (let used = 0; used < line.bytes; ) {
     const { bytesRead } = await file.read(body, used, line.bytes - used, line.start + used)
@@ -147,27 +130,10 @@ async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
     }
     used += bytesRead
   }
-  if (digestOf(body) !== line.digest) {
+  if (lineDigest(body) !== line.digest) {
     throw new RolloutChanged("a line of the rollout is no longer the one the live view read")
   }
   return decoder.decode(body)
-}
-
-/** The words of the line `line` of the rollout at `path` alone, or undefined where that file no
- *  longer holds those bytes there or cannot be read. */
-export async function readRolloutLine(
-  path: string,
-  line: RolloutLine,
-): Promise<string | undefined> {
-  let file: FileHandle | undefined
-  try {
-    file = await open(path, "r")
-    return await lineAt(file, line)
-  } catch {
-    return undefined
-  } finally {
-    await file?.close().catch(() => undefined)
-  }
 }
 
 /** The record of a call among `events` whose id is `id`. */
@@ -262,7 +228,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     if (this.#changed !== undefined) return undefined
     this.#end = at.start + at.body.length + 1
     if (!events.some((event) => DRAWS_ROWS[event.kind])) return undefined
-    return { line: rolloutLineAt(at.body, at.start) }
+    return { line: fileLineAt(at.body, at.start) }
   }
 
   /**
@@ -391,7 +357,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     // The live reader's deliveries, which read the inbox's records at each ask and give a row the
     // answer they gave the live view.
     const reader = transcriptReader(this.#deliveries)
-    let last: { readonly line: RolloutLine; readonly events: CodexTranscriptEvent[] } | undefined
+    let last: { readonly line: FileLine; readonly events: CodexTranscriptEvent[] } | undefined
     const eventsAt = async ({ line }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
       if (last === undefined || last.line !== line) {
         last = { events: reader(await lineAt(file, line), line.start), line }
@@ -489,10 +455,10 @@ function childRollout(path: string, thread: string): string | undefined {
  * line goes to `onEvent` and to the live view with where it was read.
  * The live view draws this rollout from now on, and answers "Load earlier turns" from its index
  * (`CodexRollout`); once every line the rollout held when this began is read, the live view is
- * told so (`CodexAgentStream.caughtUp`). Each subagent the session's records name is followed the
- * same way in its own rollout, from its first line, into the live view alone
- * (`CodexAgentStream.childEvent`); one whose rollout is not there yet is looked for again at the
- * next record that names it.
+ * told so (`CodexAgentStream.caughtUp`). Each subagent the session's records, or a followed
+ * subagent's own, name is followed the same way in its own rollout, from its first line, into the
+ * live view alone (`CodexAgentStream.childEvent`); one whose rollout is not there yet is looked
+ * for again at the next record that names it.
  */
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
@@ -518,7 +484,10 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
     const child = followTranscript(
       childPath,
       (line) => {
-        for (const event of childRead(line)) live.childEvent(thread, childPath, event)
+        for (const event of childRead(line)) {
+          live.childEvent(thread, childPath, event)
+          for (const named of CodexSubagents.threads(event)) follow(live, named)
+        }
       },
       { warn, ...timing },
     )

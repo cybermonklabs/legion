@@ -227,3 +227,27 @@ export function callPartIn(frames: readonly RowFrame[], callId: string) {
 export function callStatusIn(frames: readonly RowFrame[], callId: string): string | undefined {
   return callPartIn(frames, callId)?.status
 }
+
+/** The status of the result of the call `callId` in the last frame of `frames` that holds it. */
+export function resultStatusIn(frames: readonly RowFrame[], callId: string): string | undefined {
+  const frame = frames.findLast(
+    (each) => each.kind === "tool-result" && each.result.toolCallId === callId,
+  )
+  return frame?.kind === "tool-result" ? frame.result.status : undefined
+}
+
+/**
+ * Two turns of a recorded Codex 0.171.0 session. In the first, `exec_command` runs a command on
+ * (`ENDED_COMMAND`) and a `write_stdin` (`ENDED_POLL`) waits for it until it ends. In the second
+ * (from line 23), another command runs on (`CUT_COMMAND`), the person's stop cuts the
+ * `write_stdin` that polls it (`CUT_POLL`), whose output Codex writes as `aborted by user after
+ * 45.0s` (line 35), and ends the turn (`turn_aborted`, line 38); that command ends at the last
+ * line.
+ */
+export const INTERRUPT = readFileSync(join(FIXTURES, "rollout-0.171.0-interrupt.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+export const ENDED_COMMAND = "call_vCGvArBTRMe34oRM15TC0Anu"
+export const ENDED_POLL = "call_75cCV4VK0CstipqJkZHBPZI8"
+export const CUT_COMMAND = "call_OXGynW24ASmD6xNOVaR70dCj"
+export const CUT_POLL = "call_VSy2cRmVByMg2wHf7fk1GtQo"

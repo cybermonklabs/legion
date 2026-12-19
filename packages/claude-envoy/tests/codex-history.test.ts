@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test"
-import { open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
+import { appendFile, open, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -18,7 +18,11 @@ import { codexInboxDirectory, recordQueued } from "../src/codex/codex-inbox"
 import { historyRequest, replayRequest, settle } from "./agent-stream-harness"
 import {
   AFTER_KINDS,
+  CUT_COMMAND,
+  CUT_POLL,
   callStatusIn,
+  ENDED_POLL,
+  INTERRUPT,
   keepDeliveries,
   keyOf,
   kinds,
@@ -28,6 +32,7 @@ import {
   type RowFrame,
   RUNNING_OUTPUT,
   reply,
+  resultStatusIn,
   rollout,
   rows,
   SESSION,
@@ -612,3 +617,95 @@ test.each(changes)(
     }
   },
 )
+
+/** How the cut `write_stdin`, the command it polled and the `write_stdin` that waited for its own
+ *  command's end read in `frames`. */
+function interruptStatuses(frames: readonly RowFrame[]) {
+  return {
+    command: resultStatusIn(frames, CUT_COMMAND),
+    cut: resultStatusIn(frames, CUT_POLL),
+    ended: resultStatusIn(frames, ENDED_POLL),
+  }
+}
+
+// A person's stop cuts the call that runs and writes its output as Codex's own fixed words, which
+// are all that says so: the call it cut reads incomplete, while the command it polled runs on
+// until its record ends it, and a call its command answered reads completed.
+test("reads a write_stdin a person's stop cut as incomplete, live and in a replay, while the command it polled runs and once that command ended", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(INTERRUPT.slice(0, -1)))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(interruptStatuses(rows(host.frames()))).toEqual({
+      command: "in_progress",
+      cut: "incomplete",
+      ended: "completed",
+    })
+    await appendFile(path, rollout(INTERRUPT.slice(-1)))
+    await until("the polled command's end", () =>
+      resultStatusIn(rows(host.frames()), CUT_COMMAND) === "completed" ? true : undefined,
+    )
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const ended = { command: "completed", cut: "incomplete", ended: "completed" }
+    expect({
+      live: interruptStatuses(rows(host.frames())),
+      replay: interruptStatuses(rows(replay.frames)),
+    }).toEqual({ live: ended, replay: ended })
+  } finally {
+    await host.stop()
+  }
+})
+
+test("reads a write_stdin a person's stop cut as incomplete on a page of earlier turns", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(
+    path,
+    rollout([...INTERRUPT, ...padding(AGENT_STREAM_LIMITS.historyMessages + 1)]),
+  )
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    const paged = (await host.pages(replay.earlier)).flatMap((page) => rows(page.frames))
+    expect(interruptStatuses(paged)).toEqual({
+      command: "completed",
+      cut: "incomplete",
+      ended: "completed",
+    })
+  } finally {
+    await host.stop()
+  }
+})
+
+// Only the whole output is Codex's mark of a stopped call: the same words a command printed
+// after its own header say nothing of the call.
+test("reads a write_stdin whose command printed Codex's words for a stopped call as completed", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  const printed = INTERRUPT.slice(0, 21).map((raw) => {
+    const line = JSON.parse(raw)
+    if (line.payload.call_id !== ENDED_POLL || line.payload.type !== "function_call_output") {
+      return raw
+    }
+    const output = line.payload.output.replace(
+      "Output:\n",
+      "Output:\naborted by user after 45.0s\n",
+    )
+    return JSON.stringify({ ...line, payload: { ...line.payload, output } })
+  })
+  expect(printed).not.toEqual(INTERRUPT.slice(0, 21))
+  await writeFile(path, rollout(printed))
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    expect(resultStatusIn(rows(host.frames()), ENDED_POLL)).toBe("completed")
+  } finally {
+    await host.stop()
+  }
+})

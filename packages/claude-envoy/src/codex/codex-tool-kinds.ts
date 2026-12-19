@@ -144,29 +144,48 @@ export function codexItemTool(item: CodexCallItem): string {
   }
 }
 
+/** How the record Codex completed for a call says the call ended (`codexItemEnd`). */
+export type CodexCallEnd = "completed" | "failed" | "incomplete"
+
 /** What a call row's message carries beside its tool-call part for the table of kinds: when the
  *  call's record was written, the namespace Codex names its tool in, whether that record says the
- *  Responses API encrypted none of its arguments, and the record Codex completed for it where the
- *  row is drawn from that record alone (a code-mode script's nested call). */
+ *  Responses API encrypted none of its arguments, the record Codex completed for it where the
+ *  row is drawn from that record alone (a code-mode script's nested call), and how that record
+ *  says the call ended where the row is drawn from its arguments. */
 export interface CodexCallFacts {
   readonly at: number
   readonly namespace?: string
   readonly plaintextArguments?: true
   readonly item?: CodexToolItem
+  readonly end?: CodexCallEnd
 }
 
 /** What a result row's message carries for the table of kinds: when its record was written, the
- *  record Codex completed for its call, and the pictures it holds inline. Its status is not among
+ *  record Codex completed for its call, the pictures it holds inline, and whether its output is
+ *  the one Codex writes for a call a stop cut (`codexStoppedOutput`). Its status is not among
  *  them: the session's work gives it where the call started any (`CodexCallWork`). */
 export interface CodexResultFacts {
   readonly at: number
   readonly item?: CodexToolItem
   readonly images?: readonly CodexImage[]
+  readonly stopped?: true
+}
+
+/** The whole output Codex 0.171.0 writes for a call a stop cut: `aborted by user after <s>s`, an
+ *  `exec_command`'s `Wall time: <s> seconds` then `aborted by user`, or `aborted before dispatch`
+ *  (core/src/tools/parallel.rs:515-524 at rust-v0.171.0). That output sets no `success`
+ *  (core/src/tools/context.rs:427) and `turn_aborted` names no call, so only these words say so. */
+const STOPPED_OUTPUT =
+  /^(?:aborted by user after \d+\.\ds|Wall time: \d+\.\d seconds\naborted by user|aborted before dispatch)$/
+
+/** Whether `output` is all of the output Codex writes for a call a stop cut. */
+export function codexStoppedOutput(output: string): boolean {
+  return STOPPED_OUTPUT.test(output)
 }
 
 /** What the session's work says of a call's result (`CodexSubagents`): the status and end the
  *  work the call started gives it, else its own (`AgentWork.result`); and the subagents the record
- *  `item` of a call ties the call to that the session started. */
+ *  `item` of a call ties the call to that the session's work holds. */
 export interface CodexCallWork {
   result(toolCallId: string, own: AgentWorkResult): AgentWorkResult
   children(item: CodexToolItem): readonly string[]
@@ -692,7 +711,7 @@ export function codexItemFailed(item: CodexToolItem): boolean {
 
 /** How the record Codex completed for a call says the call's work ended: failed, stopped short
  *  (`incomplete`), else completed. */
-export function codexItemEnd(item: CodexToolItem): "completed" | "failed" | "incomplete" {
+export function codexItemEnd(item: CodexToolItem): CodexCallEnd {
   const status = itemStatus(item)
   return status === "failed" || status === "incomplete" ? status : "completed"
 }
@@ -717,11 +736,11 @@ export function codexCreatedTask(item: CodexToolItem): string | undefined {
 
 /**
  * The tasks the record of a task tool's call that starts none names as the ones it acted on, any
- * task of the terminal's (`CodexSubagents.children` keeps those the session started): the task a
- * `send_message_to_thread` gave a later prompt, where its answer names the task its arguments name
- * (tui/src/dynamic_tools.rs:124-130, :743-794 at rust-v0.171.0); and each task a `wait_threads`
- * waited for, from its arguments' `targets`, where its answer reads that task, as the one that woke
- * it or one it polled (:146-159, :872-876, :993-1022, :1096-1102).
+ * task of the terminal's (`CodexSubagents.children` keeps those the session's work holds): the
+ * task a `send_message_to_thread` gave a later prompt, where its answer names the task its
+ * arguments name (tui/src/dynamic_tools.rs:124-130, :743-794 at rust-v0.171.0); and each task a
+ * `wait_threads` waited for, from its arguments' `targets`, where its answer reads that task, as
+ * the one that woke it or one it polled (:146-159, :872-876, :993-1022, :1096-1102).
  */
 export function codexLinkedTasks(item: CodexToolItem): string[] {
   if (item.type !== "mcp" && item.type !== "dynamic") return []
@@ -768,7 +787,8 @@ function resultView(
  *  completed for it where its row is drawn from that record, else from its arguments, its status,
  *  and when it started. A call this describes no title of goes out titled by its tool's name
  *  (`AgentStreamPublisher`). A call with no record reads `in_progress` until its turn ended with
- *  no result to it (`turnEnded`, `settledCallStatus`). A subagent call that failed or ended
+ *  no result to it (`turnEnded`, `settledCallStatus`), and one drawn from its arguments reads as
+ *  its record says it ended where that record came (`end`). A subagent call that failed or ended
  *  `incomplete` started no task its records name, so it asks for none and is titled by its tool's
  *  name. */
 export function codexCallFields(
@@ -786,7 +806,7 @@ export function codexCallFields(
         : facts?.namespace
   const kind = codexToolKind(name, namespace)
   const status = settledCallStatus(
-    item === undefined ? "in_progress" : (itemStatus(item) ?? "completed"),
+    item === undefined ? (facts?.end ?? "in_progress") : (itemStatus(item) ?? "completed"),
     turnEnded,
   )
   const described =
@@ -809,16 +829,21 @@ export function codexCallFields(
 
 /** The fields of the result of the call `toolCallId`: its status and end, and its view. Its own
  *  status and end are what the record Codex completed for it says, and one with no record is
- *  final at its own time; the work the call started gives both in their place (`work`). Its view
- *  is what only that record says, and the subagents it ties the call to that the session
- *  started. */
+ *  final at its own time, `incomplete` where a stop cut the call (`stopped`); the work the call
+ *  started gives both in their place (`work`). Its view is what only that record says, and the
+ *  subagents it ties the call to that the session's work holds. */
 export function codexResultFields(
   facts: CodexResultFacts | undefined,
   toolCallId: string | undefined,
   work: CodexCallWork,
 ): Omit<AgentStreamToolResultFields, "images"> {
   const item = facts?.item
-  const ownStatus = item === undefined ? "completed" : (itemStatus(item) ?? "completed")
+  const ownStatus =
+    item !== undefined
+      ? (itemStatus(item) ?? "completed")
+      : facts?.stopped === true
+        ? "incomplete"
+        : "completed"
   const ownEnd = ownStatus === "in_progress" ? undefined : (item?.endedAt ?? dated(facts?.at))
   const own: AgentWorkResult =
     ownEnd === undefined ? { status: ownStatus } : { endedAt: ownEnd, status: ownStatus }

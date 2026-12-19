@@ -5,6 +5,7 @@ import { appendFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_LIMITS,
+  type AgentStreamFrame,
   type AgentStreamHistoryPage,
   type AgentStreamImagePiece,
   type AgentStreamReplay,
@@ -14,9 +15,11 @@ import { until } from "@legion/test-fixtures/wait"
 import { codexInboxDirectory } from "../src/codex/codex-inbox"
 import { historyRequest, replayRequest } from "./agent-stream-harness"
 import {
+  CUT_POLL,
   callPartIn,
   callStatusIn,
   FIXTURES,
+  INTERRUPT,
   keepDeliveries,
   keyOf,
   kinds,
@@ -25,6 +28,7 @@ import {
   padding,
   type RowFrame,
   RUNNING_OUTPUT,
+  resultStatusIn,
   rollout,
   rows,
   SESSION,
@@ -291,6 +295,328 @@ test.each(spawningTasks)(
   },
 )
 
+// A task's own call a person's stop cut reads incomplete on the task's card as on its page.
+test("reads a task's own write_stdin a person's stop cut as incomplete alike on its page and its card", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
+  await writeFile(
+    join(directory, `rollout-2026-12-18T18-56-56-${TASK_THREAD}.jsonl`),
+    rollout([...TASK_ROLLOUT.slice(0, 3), ...INTERRUPT.slice(22, 38)]),
+  )
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const card = await until("the task's write_stdin on its card", () => {
+      const listed = host.frames().findLast((frame) => frame.kind === "subagents")
+      const task = listed?.kind === "subagents" ? listed.subagents[0] : undefined
+      return task?.recentCalls?.some((call) => call.toolName === "write_stdin") === true
+        ? task
+        : undefined
+    })
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(card.transcript ?? ""))
+    expect({
+      card: card.recentCalls?.find((call) => call.toolName === "write_stdin")?.status,
+      page: resultStatusIn(rows(page.frames), CUT_POLL),
+    }).toEqual({ card: "incomplete", page: "incomplete" })
+  } finally {
+    await host.stop()
+  }
+})
+
+/** The subagents the newest `subagents` frame `host` published lists. */
+function lastSubagents(host: { frames(): readonly AgentStreamFrame[] }) {
+  const listed = host.frames().findLast((frame) => frame.kind === "subagents")
+  return listed?.kind === "subagents" ? listed.subagents : []
+}
+
+/** The rollout of the child the recorded V2 session's `spawn_agent` (`SPAWN`) starts. */
+const V2_CHILD_ROLLOUT = readFileSync(join(FIXTURES, "rollout-0.171.0-v2-child.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+const V2_THREAD = "01a28bb0-c55a-7052-ba14-ee169ee51f1f"
+const V2_CHILD_SPAWN = "call_v2_child_spawn"
+
+/** The V2 child's own turn, whose last line (`task_complete`, ordinal 32, after a line written at
+ *  00:25:56.620) ends it. */
+const V2_CHILD_TURN = "01a28bb0-c56a-7221-90de-9fb05628c34d"
+
+/** The recorded V2 session's `spawn_agent` call (line 12) and the `SubAgentActivity` that started
+ *  its child (line 13), as the V2 child's own call of `spawn_agent` and its grandchild's start in
+ *  the child's own turn, and that turn's end after them: each in the child's own history, which
+ *  starts at an ordinal its `session_meta` names, so each line takes the ordinal after the one
+ *  before it. */
+const V2_CHILD_SPAWNS = [V2_SESSION[11], V2_SESSION[12], V2_CHILD_ROLLOUT.at(-1)].map(
+  (raw, index) => {
+    const line = JSON.parse(
+      (raw ?? "{}").replaceAll("01a28bb0-bdd8-7940-8ec8-01c816cabd6a", V2_CHILD_TURN),
+    )
+    const placed = {
+      ...line,
+      ordinal: 32 + index,
+      timestamp: new Date(Date.parse("2026-12-19T00:25:56.630Z") + index).toISOString(),
+    }
+    if (line.payload.type === "function_call") {
+      return JSON.stringify({
+        ...placed,
+        payload: { ...line.payload, call_id: V2_CHILD_SPAWN, id: `fc_${V2_CHILD_SPAWN}` },
+      })
+    }
+    if (line.payload.type !== "item_completed") return JSON.stringify(placed)
+    return JSON.stringify({
+      ...placed,
+      payload: {
+        ...line.payload,
+        item: {
+          ...line.payload.item,
+          agent_path: "/root/line_counter/sub",
+          agent_thread_id: "01a28bb0-d000-7000-8000-000000000001",
+          id: V2_CHILD_SPAWN,
+        },
+        thread_id: V2_THREAD,
+      },
+    })
+  },
+)
+
+// A V2 session's child gets `spawn_agent` where its model's catalog entry names multi-agent V2
+// (core/src/tools/spec_plan.rs:767-779, :1513-1573, models-manager/models.json:184-201 at
+// rust-v0.171.0). The record of a grandchild's start under the child's call ends no call: once
+// the child's turn ended, the call it left with no output reads incomplete on its card as on its
+// page.
+test("reads a V2 session's child's own spawn_agent whose grandchild started, with no output, incomplete alike on its page and its card once the child ended", async () => {
+  const directory = directories()
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(V2_SESSION.slice(0, 13)))
+  await writeFile(
+    join(directory, `rollout-2026-12-19T00-25-47-${V2_THREAD}.jsonl`),
+    rollout([...V2_CHILD_ROLLOUT.slice(0, -1), ...V2_CHILD_SPAWNS]),
+  )
+  const host = viewer()
+  try {
+    await host.watch()
+    await host.follow(path, directory)
+    const child = await until("the V2 child's ended card", () =>
+      lastSubagents(host).find(
+        (each) =>
+          each.id === V2_THREAD &&
+          each.state === "completed" &&
+          each.recentCalls?.some((call) => call.toolName === "spawn_agent"),
+      ),
+    )
+    const call = child.recentCalls?.find((each) => each.toolName === "spawn_agent")
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(child.transcript ?? ""))
+    const part = callPartIn(rows(page.frames), V2_CHILD_SPAWN)
+    expect({
+      card: { status: call?.status, title: call?.title ?? call?.toolName },
+      page: { status: part?.status, title: part?.title },
+    }).toEqual({
+      card: { status: "incomplete", title: part?.title },
+      page: { status: "incomplete", title: part?.title },
+    })
+    expect(part?.title).toBeString()
+  } finally {
+    await host.stop()
+  }
+})
+
+/** A recorded Codex 0.171.0 session's turn whose `spawn_agent` starts the subagent Carson
+ *  (`NESTED_CHILD`); Carson's own rollout, whose `create_thread` (`NESTED_CREATE`) starts a task
+ *  (`NESTED_TASK`) that Carson then waits for with `wait_threads`; and that task's rollout, whose
+ *  one command (`NESTED_TASK_COMMAND`) is `sleep 90; echo gc-done`, which runs from its line 15 to
+ *  its line 28. */
+const NESTED_SESSION = readFileSync(join(FIXTURES, "rollout-0.171.0-nested-task.jsonl"), "utf8")
+  .trimEnd()
+  .split("\n")
+const NESTED_CHILD_ROLLOUT = readFileSync(
+  join(FIXTURES, "rollout-0.171.0-nested-task-child.jsonl"),
+  "utf8",
+)
+  .trimEnd()
+  .split("\n")
+const NESTED_TASK_ROLLOUT = readFileSync(
+  join(FIXTURES, "rollout-0.171.0-nested-task-grandchild.jsonl"),
+  "utf8",
+)
+  .trimEnd()
+  .split("\n")
+const NESTED_CHILD = "01a29075-7916-7763-879b-f00609a35a79"
+const NESTED_TASK = "01a29075-a40e-7c83-aa93-037ba09d3c59"
+const NESTED_CREATE = "call_ZhhonuQ28zbiqGKi6rnbNv1n"
+const NESTED_TASK_COMMAND = "call_WG7G5UOXcVZ0UctQnOZvSoOZ"
+/** How many lines of Carson's rollout run through its `create_thread` call's record, and through
+ *  its output. */
+const NESTED_CREATE_RECORD = 46
+const NESTED_CREATE_OUTPUT = 47
+/** How many lines of the task's rollout run through the output that says its command runs on. */
+const NESTED_TASK_RUNNING = 17
+
+/** The paths of Carson's rollout and its task's in `directory`. */
+function nestedPaths(directory: string) {
+  return {
+    child: join(directory, `rollout-2026-12-19T22-39-07-${NESTED_CHILD}.jsonl`),
+    task: join(directory, `rollout-2026-12-19T22-39-18-${NESTED_TASK}.jsonl`),
+  }
+}
+
+/** A watched host that follows the recorded nested session in `directory`, where Carson's rollout
+ *  holds `child` and its task's `task`. */
+async function nestedHost(directory: string, child: readonly string[], task: readonly string[]) {
+  const path = join(directory, "rollout.jsonl")
+  await writeFile(path, rollout(NESTED_SESSION))
+  const paths = nestedPaths(directory)
+  await writeFile(paths.child, rollout(child))
+  await writeFile(paths.task, rollout(task))
+  const host = viewer()
+  await host.watch()
+  await host.follow(path, directory)
+  return host
+}
+
+// A subagent's own task tool starts a task as the session's does: the task is one of the
+// session's subagents under the subagent's call, counted while it runs and ended by its own
+// rollout, and the subagent's page lists it under that call, with a page of its own.
+test("follows the task a subagent's own create_thread started under that call: in the session's subagents while it runs and once it ended, and on the subagent's page", async () => {
+  const directory = directories()
+  const host = await nestedHost(
+    directory,
+    NESTED_CHILD_ROLLOUT.slice(0, NESTED_CREATE_OUTPUT),
+    NESTED_TASK_ROLLOUT.slice(0, NESTED_TASK_RUNNING),
+  )
+  try {
+    const running = await until("the task running among the session's subagents", () =>
+      lastSubagents(host).find((each) => each.id === NESTED_TASK && each.state === "running"),
+    )
+    expect(running).toMatchObject({ title: "gc child command", toolCallId: NESTED_CREATE })
+    const paths = nestedPaths(directory)
+    await appendFile(paths.child, rollout(NESTED_CHILD_ROLLOUT.slice(NESTED_CREATE_OUTPUT)))
+    await appendFile(paths.task, rollout(NESTED_TASK_ROLLOUT.slice(NESTED_TASK_RUNNING)))
+    const ended = await until("the task ended among the session's subagents", () =>
+      lastSubagents(host).find((each) => each.id === NESTED_TASK && each.state === "completed"),
+    )
+    expect(ended).toMatchObject({ toolCallId: NESTED_CREATE })
+    const carson = lastSubagents(host).find((each) => each.id === NESTED_CHILD)
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(carson?.transcript ?? ""))
+    const created = rows(page.frames).find(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === NESTED_CREATE,
+    )
+    expect(created?.kind === "tool-result" ? created.result.view : undefined).toMatchObject({
+      children: [NESTED_TASK],
+      kind: "subagent",
+    })
+    const own = await host.ask<AgentStreamHistoryPage>(historyRequest(ended.transcript ?? ""))
+    expect(callPartIn(rows(own.frames), NESTED_TASK_COMMAND)).toMatchObject({ kind: "execute" })
+  } finally {
+    await host.stop()
+  }
+})
+
+/** A fork of Carson its `fork_thread` call answers, which no recorded session made. */
+const NESTED_FORK = "01a29075-f0f0-7c83-aa93-037ba09d3c59"
+const NESTED_FORK_CALL = "call_carson_fork"
+
+/** Carson's recorded `create_thread` call, record and output (lines 44, 46 and 47), as a
+ *  `fork_thread` call of Carson's own and the record and output Codex writes for it, which answer
+ *  the fork (tui/src/dynamic_tools.rs:118-122, :224-228, :657-741 at rust-v0.171.0). */
+const NESTED_FORKS = [43, 45, 46].map((index) => {
+  const answer = JSON.stringify({
+    environment: { type: "same-directory" },
+    sourceThreadId: NESTED_CHILD,
+    threadId: NESTED_FORK,
+    continuation: "The fork contains completed history only.",
+  })
+  const line = JSON.parse(NESTED_CHILD_ROLLOUT[index] ?? "{}")
+  const { payload } = line
+  if (payload.type === "function_call") {
+    return JSON.stringify({
+      ...line,
+      payload: {
+        ...payload,
+        arguments: "{}",
+        call_id: NESTED_FORK_CALL,
+        id: `fc_${NESTED_FORK_CALL}`,
+        name: "fork_thread",
+      },
+    })
+  }
+  if (payload.type === "item_completed") {
+    return JSON.stringify({
+      ...line,
+      payload: {
+        ...payload,
+        item: {
+          ...payload.item,
+          arguments: {},
+          id: NESTED_FORK_CALL,
+          result: { content: [{ text: answer, type: "text" }], isError: false },
+          tool: "fork_thread",
+        },
+      },
+    })
+  }
+  return JSON.stringify({
+    ...line,
+    payload: {
+      ...payload,
+      call_id: NESTED_FORK_CALL,
+      id: `fco_${NESTED_FORK_CALL}`,
+      output: [payload.output[0], { text: answer, type: "input_text" }],
+    },
+  })
+})
+
+// A subagent's own fork is one of the session's subagents under the subagent's call, and the
+// subagent's page lists it under that call.
+test("lists the fork a subagent's own fork_thread made under that call, among the session's subagents and on the subagent's page", async () => {
+  const host = await nestedHost(
+    directories(),
+    [...NESTED_CHILD_ROLLOUT.slice(0, 43), ...NESTED_FORKS],
+    [],
+  )
+  try {
+    const fork = await until("the fork among the session's subagents", () =>
+      lastSubagents(host).find((each) => each.id === NESTED_FORK),
+    )
+    expect(fork).toMatchObject({ toolCallId: NESTED_FORK_CALL })
+    const carson = lastSubagents(host).find((each) => each.id === NESTED_CHILD)
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(carson?.transcript ?? ""))
+    const forked = rows(page.frames).find(
+      (frame) => frame.kind === "tool-result" && frame.result.toolCallId === NESTED_FORK_CALL,
+    )
+    expect(forked?.kind === "tool-result" ? forked.result.view : undefined).toMatchObject({
+      children: [NESTED_FORK],
+      kind: "subagent",
+    })
+  } finally {
+    await host.stop()
+  }
+})
+
+// Codex completes the record of a subagent's own `create_thread`, which names the task it
+// started, before the call's output: the card and the page read the call as that record does,
+// not as the task it started, which runs on.
+test("reads a subagent's own create_thread whose record came before its output as the record says, alike on the subagent's page and its card, while the task it started runs", async () => {
+  const host = await nestedHost(
+    directories(),
+    NESTED_CHILD_ROLLOUT.slice(0, NESTED_CREATE_RECORD),
+    NESTED_TASK_ROLLOUT.slice(0, NESTED_TASK_RUNNING),
+  )
+  try {
+    await until("the task running among the session's subagents", () =>
+      lastSubagents(host).some((each) => each.id === NESTED_TASK && each.state === "running"),
+    )
+    const carson = lastSubagents(host).find((each) => each.id === NESTED_CHILD)
+    const page = await host.ask<AgentStreamHistoryPage>(historyRequest(carson?.transcript ?? ""))
+    expect({
+      card: carson?.recentCalls?.find((call) => call.toolName === "create_thread")?.status,
+      page: callStatusIn(rows(page.frames), NESTED_CREATE),
+    }).toEqual({ card: "completed", page: "completed" })
+  } finally {
+    await host.stop()
+  }
+})
+
 const CHILD_THREAD = "01a28853-bd72-7e81-abef-00f93d2243c0"
 /** The picture the committed rollout's `view_image` output holds, as base64. */
 const PICTURE =
@@ -362,8 +688,8 @@ const TASK_VIEW = kinds.slice(143, 146).map((raw, index) =>
 )
 
 /** A watched host that follows the recorded session whose task's own rollout ends with `view`
- *  (`TASK_VIEW` by default), in the plugin state directory `directory`, and the picture the task's
- *  page lists. */
+ *  (`TASK_VIEW` by default), in the plugin state directory `directory`, the task's newest page, and
+ *  the picture that page lists. */
 async function taskPicture(directory: string, view: readonly string[] = TASK_VIEW) {
   const path = join(directory, "rollout.jsonl")
   await writeFile(path, rollout(TASK_SESSION.slice(0, 5)))
@@ -385,7 +711,8 @@ async function taskPicture(directory: string, view: readonly string[] = TASK_VIE
   const result = rows(page.frames).find(
     (frame) => frame.kind === "tool-result" && frame.result.toolCallId === "call_pinned_view",
   )
-  return { host, image: result?.kind === "tool-result" ? result.result.images?.[0] : undefined }
+  const image = result?.kind === "tool-result" ? result.result.images?.[0] : undefined
+  return { host, image, page }
 }
 
 // A task's page lists the pictures its rows hold as the session's rows do, each under a locator
@@ -461,6 +788,78 @@ test("answers a later piece of a task's picture from its row's line, reading the
     } finally {
       reads.mockRestore()
     }
+  } finally {
+    await host.stop()
+  }
+})
+
+/** How many pictures the task's rollout in `pagedPictures` holds, each in a row of its own: more
+ *  than the session keeps the place of for one child. */
+const MANY = 600
+
+/** `TASK_VIEW` `count` times, the `index`th with ids of its own (`call_view_<index>`). */
+function manyViews(count: number): string[] {
+  return Array.from({ length: count }, (_, index) =>
+    TASK_VIEW.map((raw, part) =>
+      JSON.stringify({
+        ...JSON.parse(raw.replaceAll("pinned_view", `view_${index}`)),
+        timestamp: new Date(
+          Date.parse("2026-12-18T18:57:00.250Z") + index * TASK_VIEW.length + part,
+        ).toISOString(),
+      }),
+    ),
+  ).flat()
+}
+
+/** A watched host that follows a task whose own rollout holds `MANY` pictures, having asked every
+ *  page of the task's rows, newest first, and the pictures each of those pages lists. */
+async function pagedPictures(directory: string) {
+  const { host, page } = await taskPicture(directory, manyViews(MANY))
+  const pages = [page]
+  for (let earlier = page.earlier; earlier !== undefined; ) {
+    const next = await host.ask<AgentStreamHistoryPage>(historyRequest(earlier))
+    pages.push(next)
+    earlier = next.earlier
+  }
+  const pictures = pages.map((each) =>
+    rows(each.frames).flatMap((frame) =>
+      frame.kind === "tool-result" ? (frame.result.images ?? []) : [],
+    ),
+  )
+  return { host, pictures }
+}
+
+// A page keeps where each picture it lists is, so the oldest picture of a task with more pictures
+// than the session keeps the place of is read from its row's line alone.
+test("answers the oldest picture of a task with more pictures than the session keeps the place of from its row's line", async () => {
+  const { host, pictures } = await pagedPictures(directories())
+  try {
+    expect(pictures.flat()).toHaveLength(MANY)
+    const reads = spyOn(fsPromises, "readFile")
+    try {
+      // The oldest page can hold only the task's opening rows, which list no picture.
+      const oldest = pictures.findLast((listed) => listed.length > 0)?.[0]
+      expect(oldest).toMatchObject({ bytes: 70 })
+      const piece = await host.ask<AgentStreamImagePiece>(historyRequest(oldest?.cursor ?? ""))
+      expect(reads).not.toHaveBeenCalled()
+      expect(piece.image.data).toBe(PICTURE)
+    } finally {
+      reads.mockRestore()
+    }
+  } finally {
+    await host.stop()
+  }
+})
+
+// The places of the pictures of a newer page give way to those of the pages asked after it, and
+// such a picture is found again in the task's rollout.
+test("answers a picture on the newest page of a task once the pages asked after it kept the places of more pictures than the session keeps", async () => {
+  const { host, pictures } = await pagedPictures(directories())
+  try {
+    const newest = pictures[0]?.[0]
+    expect(newest).toMatchObject({ bytes: 70 })
+    const piece = await host.ask<AgentStreamImagePiece>(historyRequest(newest?.cursor ?? ""))
+    expect(piece.image.data).toBe(PICTURE)
   } finally {
     await host.stop()
   }

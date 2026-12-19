@@ -14,9 +14,8 @@ import {
   type AgentWorkResult,
   cardCallStatus,
 } from "@legion/pi-shared/agent-work"
-import { rememberBoundedEntry } from "../bounded-set"
+import { type FileLine, PictureRows } from "../file-lines"
 import { dated, when } from "../record-times"
-import type { RolloutLine } from "./codex-history"
 import type { CodexToolItem } from "./codex-tool-items"
 import {
   type CodexCallWork,
@@ -27,6 +26,7 @@ import {
   codexItemEnd,
   codexItemTool,
   codexLinkedTasks,
+  codexStoppedOutput,
   codexTaskTitle,
   codexTaskTool,
   isCodexCallItem,
@@ -59,9 +59,6 @@ function cardCall(name: string, fields: AgentStreamToolCallFields): AgentStreamS
   }
 }
 
-/** How many rows that hold a picture the session keeps the place of for each child, the newest. */
-const PICTURE_ROWS = 512
-
 /** What the session keeps of a child beside its state, which the session's work derives. */
 interface Child {
   readonly title: string
@@ -80,9 +77,9 @@ interface Child {
   /** The ids of its own calls whose record Codex completed, which can come before the call's
    *  output: such an output starts no work, since its record has ended the call. */
   readonly recorded: Set<string>
-  /** Where each row of its rollout that holds a picture is, by the row's key, as its page read
-   *  it (`keepPictureRows`). */
-  readonly pictureRows: Map<string, RolloutLine>
+  /** Where each row of its rollout that holds a picture is, as its page read it
+   *  (`keepPictureRow`). */
+  readonly pictureRows: PictureRows
 }
 
 /** What a multi-agent record's state (`AgentStatus`) says of a child: it runs, or how it ended;
@@ -138,7 +135,9 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  * pending, under that call, with its task and its name: a `spawn_agent` call's
  * (`CollabAgentToolCall`), a multi-agent V2 `spawn_agent` call's activity (`SubAgentActivity`
  * `started`), or the record of a task tool's `create_thread` or `fork_thread` call, which names
- * the task it made. A V2 child's task is ciphertext, so it is named by its place in the session's
+ * the task it made. A child's own call's record starts a child the same way, under that call
+ * (`childEvent`), so the session's work holds every subagent its records and its children's name.
+ * A V2 child's task is ciphertext, so it is named by its place in the session's
  * tree of agents, which its activity holds in the clear, and by the nickname its own rollout's
  * `session_meta` gives. Its lifecycle records run it or end it: a later `wait` or `close_agent`
  * call's record and a `wait_agent` call's output, which report each child's state and the words
@@ -161,8 +160,8 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  * the child's own.
  *
  * A call's result lists, as its children, the threads its record started and those a
- * `send_message_to_thread` or `wait_threads` record names, only where the session started them
- * (`children`).
+ * `send_message_to_thread` or `wait_threads` record names, only where the session or one of its
+ * children started them (`children`).
  */
 export class CodexSubagents implements CodexCallWork {
   readonly #since: number
@@ -188,12 +187,10 @@ export class CodexSubagents implements CodexCallWork {
     return this.#work.facts(thread)?.path
   }
 
-  /** Keeps where each row of the child `thread`'s rollout that holds a picture is, by the row's
-   *  key, as its page read it (`pictureRow`). */
-  keepPictureRows(thread: string, rows: ReadonlyMap<string, RolloutLine>): void {
-    const child = this.#work.facts(thread)
-    if (child === undefined) return
-    for (const [key, line] of rows) rememberBoundedEntry(child.pictureRows, key, line, PICTURE_ROWS)
+  /** Keeps where the row `key` of the child `thread`'s rollout that holds a picture is, as its
+   *  page read it (`pictureRow`). */
+  keepPictureRow(thread: string, key: string, line: FileLine): void {
+    this.#work.facts(thread)?.pictureRows.keep(key, line)
   }
 
   /** The rollout of the child `thread` and where in it the row `key` that holds a picture is, as
@@ -201,13 +198,14 @@ export class CodexSubagents implements CodexCallWork {
   pictureRow(
     thread: string,
     key: string,
-  ): { readonly path: string; readonly line: RolloutLine } | undefined {
+  ): { readonly path: string; readonly line: FileLine } | undefined {
     const child = this.#work.facts(thread)
-    const line = child?.pictureRows.get(key)
+    const line = child?.pictureRows.line(key)
     return child?.path === undefined || line === undefined ? undefined : { line, path: child.path }
   }
 
-  /** The threads whose rollouts a session's event names, which are followed as its children's. */
+  /** The threads whose rollouts the session's event, or a followed child's, names, which are
+   *  followed as children of the session's work. */
   static threads(event: CodexTranscriptEvent): readonly string[] {
     if (event.kind !== "tool-item") return []
     const { item } = event
@@ -228,8 +226,8 @@ export class CodexSubagents implements CodexCallWork {
   }
 
   /** The subagents the result of a call whose record is `item` lists: those it started and those
-   *  a task tool's record ties it to (`codexLinkedTasks`), each only where this session started it,
-   *  kept or forgotten, since Codex's task tools act on any task in the terminal. */
+   *  a task tool's record ties it to (`codexLinkedTasks`), each only where the session's work holds
+   *  it, kept or forgotten, since Codex's task tools act on any task in the terminal. */
   children(item: CodexToolItem): readonly string[] {
     return [...CodexSubagents.started(item), ...codexLinkedTasks(item)].filter((thread) =>
       this.#work.linked(thread),
@@ -252,11 +250,22 @@ export class CodexSubagents implements CodexCallWork {
    *  where the session holds it; whether a child changed. */
   item(event: ToolItemEvent, call?: ToolCallEvent): boolean {
     const { item } = event
-    const at = dated(item.endedAt ?? event.at)
     if (item.type === "command") {
-      this.#work.ended(event.id, { state: codexItemEnd(item), ...when(at) })
+      this.#work.ended(event.id, {
+        state: codexItemEnd(item),
+        ...when(dated(item.endedAt ?? event.at)),
+      })
       return false
     }
+    return this.#linked(event, call)
+  }
+
+  /** The children the record `event` of a call, the session's or a child's own (`childEvent`),
+   *  starts under that call, runs or ends, with the call it is the record of where it is known;
+   *  whether a child changed. */
+  #linked(event: ToolItemEvent, call?: ToolCallEvent): boolean {
+    const { item } = event
+    const at = dated(item.endedAt ?? event.at)
     if (item.type === "subagent") {
       let changed = false
       if (item.activity === "started") {
@@ -344,8 +353,8 @@ export class CodexSubagents implements CodexCallWork {
   }
 
   /** The next event of the rollout of the child `thread`, at `path`; whether the child changed.
-   *  A thread the session started no child on is not read, and of one the frame forgot only the
-   *  end of a turn is. */
+   *  A thread the session's work holds no child on is not read, and of one the frame forgot only
+   *  the end of a turn is. */
   childEvent(thread: string, path: string, event: CodexTranscriptEvent): boolean {
     const child = this.#work.facts(thread)
     if (child === undefined) {
@@ -393,14 +402,17 @@ export class CodexSubagents implements CodexCallWork {
       }
       case "tool-item": {
         const { item } = event
-        if (child.calls.has(event.id)) {
+        const linked = this.#linked(event)
+        // A subagent's activity under one of its calls' ids is that grandchild's record, never the
+        // record that ends the call.
+        if (child.calls.has(event.id) && isCodexCallItem(item)) {
           const end = codexItemEnd(item)
           child.recorded.add(event.id)
           this.#work.ended(event.id, { state: end, ...when(dated(item.endedAt ?? event.at)) })
-          return this.#settled(child, event.id, end, true) || touched
+          return this.#settled(child, event.id, end, true) || linked || touched
         }
         // A hosted call's record comes before the call, which counts it.
-        if (!isCodexCallItem(item) || isHostedItem(item)) return touched
+        if (!isCodexCallItem(item) || isHostedItem(item)) return linked || touched
         const name = codexItemTool(item)
         this.#called(child, event.id, name, (turnEnded) =>
           codexCallFields(name, undefined, { at: event.at, item }, turnEnded),
@@ -413,7 +425,8 @@ export class CodexSubagents implements CodexCallWork {
         }
         const recent = child.recentCalls.find((entry) => entry.id === event.callId)
         if (recent !== undefined) recent.answered = true
-        return this.#settled(child, event.callId, "completed", false) || touched
+        const end = codexStoppedOutput(event.output) ? "incomplete" : "completed"
+        return this.#settled(child, event.callId, end, false) || touched
       }
       default:
         return touched
@@ -486,7 +499,7 @@ export class CodexSubagents implements CodexCallWork {
         outcome: undefined,
         paginated: false,
         path: undefined,
-        pictureRows: new Map(),
+        pictureRows: new PictureRows(),
         recentCalls: [],
         recorded: new Set(),
         title: codexTaskTitle(task() ?? thread),
