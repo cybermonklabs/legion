@@ -42,12 +42,14 @@ function UnsavedInputEntry({ entry }: { readonly entry: UnsavedEntry }): ReactNo
       )}
       {text === undefined ? null : (
         <div className="flex items-center justify-end gap-2">
-          <p
-            className={`text-xs ${typeof status === "object" ? dangerText : textSecondaryOnSurface}`}
-            role="status"
-          >
-            {said}
-          </p>
+          {said === "" ? null : (
+            <p
+              className={`text-xs ${typeof status === "object" ? dangerText : textSecondaryOnSurface}`}
+              role="status"
+            >
+              {said}
+            </p>
+          )}
           <button className={secondaryButtonCompact} onClick={() => copy(text)} type="button">
             Copy text
           </button>

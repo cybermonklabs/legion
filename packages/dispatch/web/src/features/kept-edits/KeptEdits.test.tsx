@@ -143,6 +143,7 @@ function scriptedTransport(seed?: Y.Doc): {
           connection.destroyed = true;
         },
         doc,
+        onUnsavedChanged: () => () => {},
         readmit() {},
         saved: async () => ({ unsaved: [] }),
         unsavedRows: () => [],

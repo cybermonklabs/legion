@@ -104,6 +104,13 @@ export interface DocumentConnection {
    */
   saved(): Promise<SaveOutcome>;
   /**
+   * Calls `listener` whenever what the store holds of this connection's edits changes - a write it
+   * took or refused, an acknowledgement that cleared a row - and answers a function that stops it.
+   * The document's editing session reads `saved` again at each call, so the input it shows as not
+   * saved follows those changes (`@legion/proof-editor/editing-session`).
+   */
+  onUnsavedChanged(listener: () => void): () => void;
+  /**
    * Each edit this connection's page recorded that no store is known to hold yet, as the row its
    * store would hold, in this task (`PendingSync.unconfirmed`): what a page being left keeps in
    * `localStorage`, since it cannot wait for its store (`./unload-fallback.ts`).
@@ -434,10 +441,16 @@ export function createDocumentConnection({
     doc.destroy();
     throw new Error("Dispatch document provider did not create awareness.");
   }
+  const unsavedListeners = new Set<() => void>();
   sync = startPendingSync({
     artifactId,
     doc,
-    onChange: callbacks.onPending,
+    // Each report of what the store holds goes to the host and to this connection's own readers:
+    // the document's editing session reads `saved` again at each (`onUnsavedChanged`).
+    onChange: (state) => {
+      callbacks.onPending(state);
+      for (const listener of [...unsavedListeners]) listener();
+    },
     remoteOrigin: provider,
     // The provider's own path for a local update, which sends it as an Update frame through this
     // socket's `send`, so the frame is counted like any other. Its origin is not the provider's,
@@ -481,6 +494,10 @@ export function createDocumentConnection({
       if (admitted.readOnly) {
         socket.close();
       }
+    },
+    onUnsavedChanged(listener: () => void) {
+      unsavedListeners.add(listener);
+      return () => unsavedListeners.delete(listener);
     },
     saved() {
       return sync?.saved() ?? Promise.resolve({ unsaved: [] });

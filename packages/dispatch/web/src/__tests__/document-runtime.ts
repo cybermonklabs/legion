@@ -165,6 +165,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         connection.destroyed = true;
       },
       doc,
+      // The session reads `saved` again at each change a connection reports; this fake reports
+      // none, so its reads are the saves a test asks for (`@legion/proof-editor/editing-session`).
+      onUnsavedChanged: () => () => {},
       readmit() {
         connection.readmitted += 1;
       },
