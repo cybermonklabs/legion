@@ -193,7 +193,8 @@ func TestReviewerWaitsForPullRequestAndReceivesHeldMessage(t *testing.T) {
 		t.Fatalf("waiting claim = %+v, want launching without charge or process", c)
 	}
 	view := api.ClaimViewOf(machine.Claim())
-	if view.State != string(supervise.StateLaunching) || !strings.Contains(view.LastStartFailure, "no pull request is recorded") {
+	if view.State != string(api.ClaimWordOf(supervise.StateLaunching)) || view.InTurn == nil || *view.InTurn ||
+		!strings.Contains(view.LastStartFailure, "no pull request is recorded") {
 		t.Fatalf("visible claim = %+v, want launching with the pull request wait", view)
 	}
 	issue := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Implementing}

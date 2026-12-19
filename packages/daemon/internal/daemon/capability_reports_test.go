@@ -436,7 +436,7 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 
 	restarted := startDaemon(t, cfg, fakeRuntime(fake.NewRuntime(), &built{}))
 
-	if after := restarted.claim(token); after.State != string(supervise.StateReady) || !reflect.DeepEqual(after.Locator, ready.Locator) {
+	if after := restarted.claim(token); !claimHeldIn(after, supervise.StateReady, restarted.stored(token)) || !reflect.DeepEqual(after.Locator, ready.Locator) {
 		t.Fatalf("after the restart the claim is %+v, want it re-adopted as %+v", after, ready)
 	}
 	wantStateRedacted(t, restarted, spawn.Issue, branches)
