@@ -88,6 +88,7 @@ exports_files(
     [
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
+        "ci-graph.sh",
         "ci-tools.sh",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
