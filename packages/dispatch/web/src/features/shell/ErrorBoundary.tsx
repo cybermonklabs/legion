@@ -6,6 +6,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -17,6 +18,28 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   message: string | undefined;
+}
+
+/** The boundary's Reload, a Reload a person presses (`usePersonReload`): it reloads once the open
+ *  documents' input is saved, and holds, saying so, while the page shows input not saved. */
+function ReloadDispatch(): ReactNode {
+  const reload = usePersonReload();
+  return (
+    <>
+      {reload.held ? (
+        <p className={`mt-2 text-sm ${dangerText}`} role="status">
+          {UNSAVED_HOLD_WORDS}
+        </p>
+      ) : null}
+      <button
+        className={`mt-3 text-sm font-medium underline ${dangerText}`}
+        onClick={reload.press}
+        type="button"
+      >
+        Reload Dispatch
+      </button>
+    </>
+  );
 }
 
 /**
@@ -60,13 +83,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           message below names the failure.
         </p>
         <p className={`mt-2 font-mono text-xs break-words ${dangerText}`}>{message}</p>
-        <button
-          className={`mt-3 text-sm font-medium underline ${dangerText}`}
-          onClick={() => window.location.reload()}
-          type="button"
-        >
-          Reload Dispatch
-        </button>
+        <ReloadDispatch />
       </section>
     );
   }

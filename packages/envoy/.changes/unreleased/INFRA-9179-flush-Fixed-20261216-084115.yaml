@@ -14,11 +14,12 @@ body: |-
   deleted document's page too. A browser with no IndexedDB holds that input in the page instead
   and sends it again once its document opens: it leaves localStorage only once Dispatch confirms
   it or the person discards it, and an edit that no longer fits the document is listed with the
-  unsent edits, with Copy text and Discard. A Reload a person presses does not reload while the
-  page shows input not saved, input a closed connection left included: the input stays shown with
-  Copy text, and a second press reloads. Leaving the page keeps that input in localStorage too.
-  Kept input the store refuses at the next load shows as not saved on its document's page, to the
-  login that typed it alone, and stays kept.
+  unsent edits, with Copy text and Discard. A Reload a person presses - the update notice's, the
+  one beside "Live updates are not reaching this page", and an error's Reload Dispatch - waits the
+  same way, and does not reload while the page shows input not saved, input a closed connection
+  left included: the input stays shown with Copy text, and a second press reloads. Leaving the
+  page keeps that input in localStorage too. Kept input the store refuses at the next load shows
+  as not saved on its document's page, to the login that typed it alone, and stays kept.
 time: 2026-12-16T08:41:15.000000000Z
 custom:
     Issue: INFRA-9179
