@@ -14,10 +14,11 @@ import (
 // as the from side of an edge spells it (edgeFrom), is idExpr, when the viewer bound at
 // viewerParam (access.VisibilityArgument) may read the project or the conversation the source
 // belongs to, or the person, the session or the role it is: the rule of the paged Referenced by
-// list's rows, its count and its footnoted documents (Query.viewer). It is a case over the kind,
-// each arm one of access's own clauses over the row the id names (sourceAccess), so the rule of who
-// reads a project, a conversation, a person, a session and a role has one home, access.go and
-// items.go; a kind with no arm is no source any reader reads.
+// list's rows and its footnoted documents (Query.viewer). It is a case over the kind, each arm one
+// of access's own clauses over the row the id names (sourceAccess), so the rule of who reads a
+// project, a conversation, a person, a session and a role has one home, access.go and items.go; a
+// kind with no arm is no source any reader reads. The count holds each counted kind's source to the
+// same clauses inside its test of that kind (countedRows.condition), over the row the test reads.
 //
 // It is not the graph's visibility rule (visibility.go), which the read binds beside it and which
 // says whether a node is reserved for its author. Nor is it a test of graph_nodes.project_key
@@ -97,8 +98,9 @@ var sourceAccess = map[string]func(id, viewer string) string{
 func itemSourceReadable(kind ItemKind) func(id, viewer string) string {
 	tables, _ := kind.tables()
 	return func(id, viewer string) string {
-		return `exists (select 1 from ` + tables.items + ` source_item where source_item.id = ` + store.CastableUUID(id) +
-			` and ` + itemReadable(kind, viewer) + ` offset 0)`
+		owners, rule := itemReadable(kind, "source_item", viewer)
+		return `exists (select 1 from ` + tables.items + ` source_item` + owners + ` where source_item.id = ` + store.CastableUUID(id) +
+			` and ` + rule + ` offset 0)`
 	}
 }
 
@@ -106,18 +108,25 @@ func itemSourceReadable(kind ItemKind) func(id, viewer string) string {
 func itemBlockSourceReadable(kind ItemKind) func(id, viewer string) string {
 	tables, _ := kind.tables()
 	return func(id, viewer string) string {
+		owners, rule := itemReadable(kind, "source_item", viewer)
 		return `exists (select 1 from ` + tables.blocks + ` source_block
-			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + `
-			where source_block.node_id = ` + id + ` and ` + itemReadable(kind, viewer) + ` offset 0)`
+			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + owners + `
+			where source_block.node_id = ` + id + ` and ` + rule + ` offset 0)`
 	}
 }
 
-// itemReadable is access's clause over the item row aliased source_item.
-func itemReadable(kind ItemKind, viewer string) string {
+// itemReadable is access's clause over the item row aliased alias, and the joins it reads, to add
+// to the from list beside that row: an ask's or a comment's issue and document, each joined once,
+// which access.OwnedRowClause takes as access.ItemOwnerClause reads them (ItemOwnerClause reads
+// the issue twice, once to test its project for null and once to test it), and none for a
+// message, whose clause reads its own row.
+func itemReadable(kind ItemKind, alias, viewer string) (owners, rule string) {
 	if kind == ItemMessage {
-		return access.MessageClause("source_item", viewer)
+		return "", access.MessageClause(alias, viewer)
 	}
-	return access.ItemOwnerClause("source_item.issue_key", "source_item.artifact_id", viewer)
+	return ` left join issues owner_issue on owner_issue.key = ` + alias + `.issue_key
+			left join artifacts owner_document on owner_document.id = ` + alias + `.artifact_id`,
+		access.OwnedRowClause(`coalesce(owner_issue.project_key, owner_document.project_key)`, `owner_document.session_id`, viewer)
 }
 
 // storeSourceReadable is the test of a node the store holds alone, by its row under the kind the

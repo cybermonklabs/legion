@@ -789,13 +789,25 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		args = append(args, value)
 		return "$" + strconv.Itoa(len(args))
 	}
-	if query.counted != nil {
-		sql.WriteString(" and (" + query.counted.condition(bind, seen) + ")")
-	}
+	// viewer is the placeholder of the reader's access argument, bound where a test first names it.
+	var viewer func() string
 	if query.viewer != nil && !query.viewer.All {
+		placeholder := ""
+		viewer = func() string {
+			if placeholder == "" {
+				placeholder = bind(access.VisibilityArgument(*query.viewer))
+			}
+			return placeholder
+		}
+	}
+	switch {
+	case query.counted != nil:
+		// Each counted kind's test holds its source to the access rule too (countedRows.condition).
+		sql.WriteString(" and (" + query.counted.condition(bind, seen, viewer) + ")")
+	case viewer != nil:
 		// other_kind and other_id are the source's kind and its id as the from side spells it
 		// (edgeFrom): the access rule reads the same row the source's own loader reads.
-		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", bind(access.VisibilityArgument(*query.viewer))))
+		sql.WriteString(" and " + sourceReadable("e.other_kind", "e.other_id", viewer()))
 	}
 	if len(query.onlyEdges) > 0 {
 		// The restriction is the edges' kinds, their sources' kinds and their sources' ids, each

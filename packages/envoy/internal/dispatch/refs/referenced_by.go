@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -498,8 +499,11 @@ func (query ReferencedByQuery) counted() *countedRows {
 // page draws, and its source's kind one of c.sourceKinds, each written into the statement as a
 // literal, so an arm of graph_edges whose own literal source kind is none of them reads nothing;
 // and that kind's loader answers a node for the row's source, on the new page one that is, or
-// belongs to, no ask, comment or message of the issue itself.
-func (c *countedRows) condition(bind func(value any) string, seen string) string {
+// belongs to, no ask, comment or message of the issue itself. viewer, where it is not nil, answers
+// the placeholder of the reader's access argument, and each kind's test then also holds the
+// source to the access rule (sourceAccess), reading the source's row once for both where its test
+// reads that row.
+func (c *countedRows) condition(bind func(value any) string, seen string, viewer func() string) string {
 	var tested []string
 	for _, kind := range c.sourceKinds {
 		if _, ok := referencedByNodeTests[kind]; ok {
@@ -521,8 +525,12 @@ func (c *countedRows) condition(bind func(value any) string, seen string) string
 	var condition strings.Builder
 	condition.WriteString(`e.kind = any(` + bind(c.edgeKinds) + `) and case e.other_kind`)
 	for _, kind := range tested {
+		readable := ""
+		if viewer != nil {
+			readable = viewer()
+		}
 		condition.WriteString(`
-			when '` + kind + `' then ` + referencedByNodeTests[kind](own, seen))
+			when '` + kind + `' then ` + referencedByNodeTests[kind](own, seen, readable))
 	}
 	condition.WriteString(`
 			else false end`)
@@ -541,30 +549,45 @@ func (c *countedRows) condition(bind func(value any) string, seen string) string
 // that item to belong to no issue or to another (listedEdges). A kind the table lacks is no row of
 // the count; TestReferencedByCountIsTheRowsItsPagesHold refuses a kind the registry resolves that
 // the table lacks, and writes a source of each kind that names no node.
-var referencedByNodeTests = map[string]func(own func() string, seen string) string{
+//
+// viewer is "" or the placeholder of the reader's access argument, and then the test also holds
+// the source to the access rule. A document, a document's block, an item and an item's block are
+// held to it over the rows the test reads already, in the same exists, as sourceAccess holds them
+// with access's own clauses: a block's node id names one row of its table (its document's or its
+// item's id, '#' and its block id), so the one row passing both tests is each row passing its own.
+// Measured on a preview seeded to production's links, the count read each of those rows twice
+// with the two tests apart, 25 ms of its 133. Every other kind is held to sourceAccess beside its
+// test (accessOf).
+var referencedByNodeTests = map[string]func(own func() string, seen, viewer string) string{
 	// loadIssueNodes.
-	graphstore.KindIssue: func(_ func() string, seen string) string {
-		return `exists (select 1 from issues x where x.key = e.other_id` + loaderVisible(graphstore.KindIssue, "x.key", seen) + `)`
+	graphstore.KindIssue: func(_ func() string, seen, viewer string) string {
+		return `exists (select 1 from issues x where x.key = e.other_id` + loaderVisible(graphstore.KindIssue, "x.key", seen) + `)` +
+			accessOf(graphstore.KindIssue, viewer)
 	},
 	// loadArtifactNodes, by uuid, as the from side of an edge names a document, whose predicate
 	// reads the store's row by its ref_key.
-	graphstore.KindArtifact: func(_ func() string, seen string) string {
-		return `exists (select 1 from artifacts x where x.id::text = e.other_id` + loaderVisible(graphstore.KindArtifact, "x.ref_key", seen) + `)`
+	graphstore.KindArtifact: func(_ func() string, seen, viewer string) string {
+		return `exists (select 1 from artifacts x where x.id::text = e.other_id` + loaderVisible(graphstore.KindArtifact, "x.ref_key", seen) +
+			documentAccess("x", viewer) + `)`
 	},
 	// loadAskNodes, loadCommentNodes and loadMessageNodes.
 	string(ItemAsk):     referencedByItemTest(ItemAsk),
 	string(ItemComment): referencedByItemTest(ItemComment),
 	string(ItemMessage): referencedByItemTest(ItemMessage),
 	// loadComponentNodes.
-	"component": func(_ func() string, seen string) string {
+	"component": func(_ func() string, seen, viewer string) string {
 		return `exists (select 1 from components x where x.project_key || '/' || x.id = e.other_id` +
-			loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)`
+			loaderVisible("component", "x.project_key || '/' || x.id", seen) + `)` + accessOf("component", viewer)
 	},
 	// loadBlockNodes: a current block of a document its delete has not marked.
-	BlockNodeKind: func(_ func() string, seen string) string {
-		return `exists (select 1 from document_blocks x where x.node_id = e.other_id
+	BlockNodeKind: func(_ func() string, seen, viewer string) string {
+		document := ""
+		if viewer != "" {
+			document = ` join artifacts source_document on source_document.id = x.artifact_id`
+		}
+		return `exists (select 1 from document_blocks x` + document + ` where x.node_id = e.other_id
 			and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = x.artifact_id and deletion.deleted_at is not null)` +
-			loaderVisible(BlockNodeKind, "x.node_id", seen) + `)`
+			loaderVisible(BlockNodeKind, "x.node_id", seen) + documentAccess("source_document", viewer) + `)`
 	},
 	// loadAskBlockNodes, loadCommentBlockNodes and loadMessageBlockNodes.
 	ItemAsk.BlockKind():     referencedByItemBlockTest(ItemAsk),
@@ -585,7 +608,26 @@ var referencedByNodeTests = map[string]func(own func() string, seen string) stri
 	graphstore.KindRisk:      referencedByStoreNodeTest(graphstore.KindRisk),
 	// loadResultNodes resolves a result only for a read that opts in (WithResultNodes), which
 	// neither this list nor its count is.
-	ResultNodeKind: func(func() string, string) string { return `false` },
+	ResultNodeKind: func(func() string, string, string) string { return `false` },
+}
+
+// accessOf is ` and ` the access rule of kind's source, e.other_id, for the viewer bound at viewer
+// (sourceAccess), and "" where viewer is "".
+func accessOf(kind, viewer string) string {
+	if viewer == "" {
+		return ""
+	}
+	return ` and ` + sourceAccess[kind]("e.other_id", viewer)
+}
+
+// documentAccess is ` and ` access's clause over the artifacts row alias names, the last condition
+// of the exists that reads it, which `offset 0` ends so it stays a probe of the row's key for each
+// row, as sourceAccess's probes stay; "" where viewer is "".
+func documentAccess(alias, viewer string) string {
+	if viewer == "" {
+		return ""
+	}
+	return ` and ` + access.DocumentClause(alias, viewer) + ` offset 0`
 }
 
 // loaderVisible is ` and ` the predicate of kind at address, for the credential bound at seen,
@@ -617,42 +659,58 @@ func endGateKeeps(kind string) bool {
 }
 
 // referencedByItemTest is the test of an ask, a comment or a message of kind: the item, by the
-// uuid its edges name it by.
-func referencedByItemTest(kind ItemKind) func(own func() string, seen string) string {
+// uuid its edges name it by, and where viewer names the reader's access argument, readable by it
+// (itemReadable) in the same exists.
+func referencedByItemTest(kind ItemKind) func(own func() string, seen, viewer string) string {
 	tables, _ := kind.tables()
-	return func(own func() string, seen string) string {
-		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id` + loaderVisible(string(kind), "x.id::text", seen)
+	return func(own func() string, seen, viewer string) string {
+		owners, rule := "", ""
+		if viewer != "" {
+			owners, rule = itemReadable(kind, "x", viewer)
+			rule = ` and ` + rule + ` offset 0`
+		}
+		test := `exists (select 1 from ` + tables.items + ` x` + owners + ` where x.id::text = e.other_id` + loaderVisible(string(kind), "x.id::text", seen)
 		if issue := own(); issue != "" {
 			test += ` and x.issue_key is distinct from ` + issue
 		}
-		return test + `)`
+		return test + rule + `)`
 	}
 }
 
 // referencedByItemBlockTest is the test of a block of an item of kind: a block its item holds now,
 // and of a message only where the message has an issue, since a direct message has no address and
-// loadMessageBlockNodes resolves none of its blocks.
-func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen string) string {
+// loadMessageBlockNodes resolves none of its blocks; where viewer names the reader's access
+// argument, its item readable by it (itemReadable) in the same exists.
+func referencedByItemBlockTest(kind ItemKind) func(own func() string, seen, viewer string) string {
 	tables, _ := kind.tables()
-	return func(own func() string, seen string) string {
-		join, where := "", ""
+	return func(own func() string, seen, viewer string) string {
+		where := ""
 		if kind == ItemMessage {
-			join, where = ` join messages t on t.id = x.message_id`, ` and t.issue_key is not null`
+			where = ` and t.issue_key is not null`
 		}
-		if issue := own(); issue != "" {
-			join = ` join ` + tables.items + ` t on t.id = x.` + tables.item
+		issue := own()
+		if issue != "" {
 			where += ` and t.issue_key is distinct from ` + issue
 		}
+		join, rule := "", ""
+		if viewer != "" {
+			var owners string
+			owners, rule = itemReadable(kind, "t", viewer)
+			join, rule = owners, ` and `+rule+` offset 0`
+		}
+		if where != "" || rule != "" {
+			join = ` join ` + tables.items + ` t on t.id = x.` + tables.item + join
+		}
 		return `exists (select 1 from ` + tables.blocks + ` x` + join + ` where x.node_id = e.other_id and ` +
-			`x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) + `)`
+			`x.position is not null` + where + loaderVisible(kind.BlockKind(), "x.node_id", seen) + rule + `)`
 	}
 }
 
 // referencedByStoreNodeTest is the test of a node of kind the store holds itself: its row, under
 // the kind the store keys it by (StoredKindOf: a finding of a lens is a block whose id names its
 // lens), not gone, and visible by the predicate over that row where the gate spares it.
-func referencedByStoreNodeTest(kind string) func(own func() string, seen string) string {
-	return func(_ func() string, seen string) string {
+func referencedByStoreNodeTest(kind string) func(own func() string, seen, viewer string) string {
+	return func(_ func() string, seen, viewer string) string {
 		test := `exists (select 1 from graph_nodes x where x.kind = '` + StoredKindOf(kind) + `' and x.id = e.other_id and x.state <> '` +
 			graphstore.StateGone + `'`
 		if kind == graphstore.KindLensBlock {
@@ -661,7 +719,7 @@ func referencedByStoreNodeTest(kind string) func(own func() string, seen string)
 		if !gateKeeps(kind) {
 			test += ` and ` + VisibleKindRow(kind, "x", seen)
 		}
-		return test + `)`
+		return test + `)` + accessOf(kind, viewer)
 	}
 }
 

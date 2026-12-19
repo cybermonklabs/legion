@@ -76,3 +76,40 @@ func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
 		}
 	}
 }
+
+// The count reads each counted block's row of document_blocks once, for the test that its loader
+// answers a node and for the reader's access rule both (countedRows.condition): over the probe
+// fixture (seedBlockRefProbe), counted for alice, who reads PROBE, whose access rule holds each
+// source, the plan's reads of document_blocks run at most once for each of the 1,700 blocks that
+// mention PROBE-1, in the plan Postgres builds for the statement's values and in its generic plan.
+// With the access rule a case of its own beside the test (sourceReadable), each block's row is
+// read twice.
+func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	seedBlockRefProbe(t, ctx, database.Pool)
+	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
+		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
+	sql, args, err := edgeRowsStatement(reader.who, Query{Direction: "in", Kind: "issue", ID: "PROBE-1",
+		counted: referencedByQueryFor("PROBE-1", ReferencedByDetails, reader).counted(), viewer: &reader.viewer})
+	if err != nil {
+		t.Fatalf("write the count's statement: %v", err)
+	}
+	statement := explaintest.Statement{SQL: sql, Args: args}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+		reads := 0.0
+		var scans []string
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation == "document_blocks" && node.Loops > 0 {
+				reads += node.Loops
+				scans = append(scans, fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
+			}
+		}
+		if reads == 0 || reads > probeIssueCiters {
+			t.Errorf("under %s the count reads document_blocks %.0f times for %d blocks; want once each:\n  %s",
+				mode, reads, probeIssueCiters, strings.Join(scans, "\n  "))
+		}
+	}
+}
