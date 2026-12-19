@@ -1,0 +1,101 @@
+load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/images:defs.bzl", "built_image_loader")
+
+_LINUX_X86_64 = [
+    "@platforms//os:linux",
+    "@platforms//cpu:x86_64",
+]
+
+# The image //packages/daemon/image/probes:probe_runner_test runs its probes in: busybox, for the
+# shell, id, wget and httpd its probes and its server run, and no python3, as no image of
+# bazel/images/tags.bzl has one. Its entrypoint fails whatever command it is given, as the worker
+# image's `legion` refuses a probe's path, so a probe here passes only where the runner replaces it.
+oci_image(
+    name = "image",
+    base = "@ci_busybox",
+    entrypoint = ["/bin/false"],
+    target_compatible_with = _LINUX_X86_64,
+)
+
+built_image_loader(
+    name = "image",
+    image = ":image",
+    target_compatible_with = _LINUX_X86_64,
+    visibility = ["//packages/daemon/image/probes:__pkg__"],
+)
+
+# The probe of the runner targets below: it fails with _MARKER_LINE where MARKER is true.
+_MARKER_LINE = "marker.sh: MARKER reached the probe"
+
+write_file(
+    name = "marker_probe",
+    out = "marker.sh",
+    content = [
+        'if [ "${MARKER:-}" = true ]; then',
+        "  echo %s >&2" % shell.quote(_MARKER_LINE),
+        "  exit 1",
+        "fi",
+    ],
+)
+
+# Two pairs of runner targets over the marker probe, each pair declared from one passthrough list,
+# as the worker image's :probes_test and :release_marker_refusal_test are: the probes target runs
+# the runner as it is; the refusal target sets MARKER=true in the runner's own environment and
+# expects the probe's line. Only the list carries MARKER into the container, so the listed pair's
+# refusal target passes and the unlisted pair's fails, which probe_runner_test runs each to see.
+# Each is the runner with its arguments and environment, run from the root of a runfiles tree.
+_MARKER_LISTS = {
+    "listed": ["MARKER"],
+    "unlisted": [],
+}
+
+[
+    (
+        write_file(
+            name = "marker_%s_%s_script" % (listing, role),
+            out = "marker_%s_%s.sh" % (listing, role),
+            content = [
+                "#!/usr/bin/env bash",
+                "set -euo pipefail",
+            ] + (["export MARKER=true"] if role == "refusal" else []) + [
+                "exec " + " ".join([shell.quote(word) for word in [
+                    "packages/daemon/image/probes/run.sh",
+                    "--cpus",
+                    "0.5",
+                    "--memory",
+                    "64m",
+                ] + [
+                    word
+                    for name in passthrough
+                    for word in [
+                        "--passthrough",
+                        name,
+                    ]
+                ] + (["--expect", _MARKER_LINE] if role == "refusal" else []) + [
+                    "packages/daemon/image/probes/testdata/marker.sh",
+                ]]),
+            ],
+            is_executable = True,
+        ),
+        sh_binary(
+            name = "marker_%s_%s" % (listing, role),
+            srcs = [":marker_%s_%s_script" % (listing, role)],
+            data = [
+                "marker.sh",
+                "//packages/daemon/image/probes:run.sh",
+            ],
+            visibility = ["//packages/daemon/image/probes:__pkg__"],
+        ),
+    )
+    for listing, passthrough in _MARKER_LISTS.items()
+    for role in [
+        "probes",
+        "refusal",
+    ]
+]
+
+all_files()
