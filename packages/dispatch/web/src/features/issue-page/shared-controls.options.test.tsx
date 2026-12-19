@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
-import { type QueryKey, useQuery } from "@tanstack/react-query";
+import { type QueryKey, queryOptions, useQuery } from "@tanstack/react-query";
 import {
   act,
   type BoundFunctions,
@@ -2262,6 +2262,9 @@ test("outside NoTooltips the empty Repository describes the badge and hints the 
 /** A repository of 45 characters with no space in it, which a text box cuts at a phone's width. */
 const LONG_REPOSITORY = "acme/a-repository-name-of-exactly-forty-chars";
 
+/** The key of CORE-1's read in the readers of the issue below. */
+const CORE_ISSUE_KEY = ["issue", "CORE-1"] as const;
+
 /** CORE-1's repository row in Details, on the issue as `read` answers it: a write's optimistic
  *  pick and the read after it lands draw the row again, as the page's Details does. */
 function ReadRepositoryRow({
@@ -2269,7 +2272,7 @@ function ReadRepositoryRow({
 }: {
   read: () => Promise<Pick<Issue, "key" | "repo" | "resolved_repo">>;
 }): ReactNode {
-  const issue = useQuery({ queryFn: read, queryKey: ["issue", "CORE-1"] });
+  const issue = useQuery({ queryFn: read, queryKey: CORE_ISSUE_KEY });
   return issue.data === undefined ? null : (
     <RepoControl
       inRow
@@ -2879,7 +2882,7 @@ test("inside NoTooltips a close of the priorities' picker keeps the focus on its
           if (reader === "moves on") elsewhere.focus();
 
           // The write lands, or fails, and the read after it is held.
-          const answerReread = await landHeld(reads.read, ["issue", "CORE-1"], () => {
+          const answerReread = await landHeld(reads.read, CORE_ISSUE_KEY, () => {
             if (write === "fails") {
               written.reject(new Error("the connection dropped"));
               return;
@@ -2952,10 +2955,15 @@ test("inside NoTooltips the trigger of a disabled priority line is disabled and 
   }
 });
 
+/** The read of document `id` by the chip readers below, as `ProofDocument` reads it. */
+function artifactRead(id: string) {
+  return queryOptions({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+}
+
 /** A document header's approval chip, on the document as `ProofDocument` reads it: an approval
  *  invalidates that read, and the chip draws the document the read answers next. */
 function ReadApprovalChip({ id }: { id: string }): ReactNode {
-  const read = useQuery({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  const read = useQuery(artifactRead(id));
   return read.data === undefined ? null : <ApprovalChip artifact={read.data} variant="header" />;
 }
 
@@ -3054,7 +3062,7 @@ test("inside NoTooltips Approve pressed by Enter keeps the focus until the appro
       expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
       // The approval lands, and the read after it is held.
-      const answerReread = await landHeld(stubs.getArtifact, ["artifact", SPEC_ID], () =>
+      const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("approved"))
       );
       expect(approve.isConnected).toBe(true);
@@ -3153,7 +3161,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
       const elsewhere = scope.getByRole("button", { name: "Elsewhere" });
       elsewhere.focus();
 
-      const answerReread = await landHeld(stubs.getArtifact, ["artifact", SPEC_ID], () =>
+      const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("approved"))
       );
       expect(document.activeElement).toBe(elsewhere);
@@ -3261,7 +3269,7 @@ test("inside NoTooltips the Request changes dialog keeps its focus until the cha
 
       // The change request lands, and the read after it is held.
       submit.focus();
-      const answerReread = await landHeld(stubs.getArtifact, ["artifact", SPEC_ID], () =>
+      const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("changes_requested", reason))
       );
       expect(scope.queryByRole("dialog")).not.toBeNull();
@@ -3385,7 +3393,7 @@ test("inside NoTooltips Escape closes the Request changes dialog while its chang
 
       // The change request lands, and the read after it is held: both are still refused.
       requestChanges.focus();
-      const answerReread = await landHeld(stubs.getArtifact, ["artifact", SPEC_ID], () =>
+      const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("changes_requested", reason))
       );
       await user.keyboard("{Enter}");
@@ -3483,7 +3491,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
 
       // The change request lands, and the read after it is held: both are still refused.
       requestChanges.focus();
-      const answerReread = await landHeld(stubs.getArtifact, ["artifact", SPEC_ID], () =>
+      const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("changes_requested", reason))
       );
       await user.keyboard("{Enter}");
@@ -3675,7 +3683,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
       expectRefusedHoldingFocus(requestChanges);
 
       // The approval lands and the read after it is held: a press then opens no dialog either.
-      const answerReread = await landHeld(stubs.getArtifact, ["artifact", SPEC_ID], () =>
+      const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("approved"))
       );
       expect(document.activeElement).toBe(requestChanges);
@@ -3703,7 +3711,7 @@ test("inside NoTooltips Request changes opens no dialog while Approve's write is
 /** The chip as a header that draws its actions only while its request waits draws it, as the new
  *  page's header does: the read after a review then removes Approve and Request changes. */
 function ReadWaitingApprovalChip({ id }: { id: string }): ReactNode {
-  const read = useQuery({ queryFn: () => api.getArtifact(id), queryKey: ["artifact", id] });
+  const read = useQuery(artifactRead(id));
   return read.data === undefined ? null : (
     <ApprovalChip
       artifact={read.data}
@@ -3787,7 +3795,7 @@ test("inside NoTooltips a change request whose dialog was closed hands the focus
       await settleReads();
       expect(document.activeElement).toBe(requestChanges);
 
-      const answerReread = await landHeld(stubs.getArtifact, ["artifact", SPEC_ID], () =>
+      const answerReread = await landHeld(stubs.getArtifact, artifactRead(SPEC_ID).queryKey, () =>
         written.resolve(specReview("changes_requested", reason))
       );
       answerReread(changesRequested);
@@ -3999,7 +4007,7 @@ function ReadPriorityLine({
   inRow?: boolean;
   read: () => Promise<Pick<Issue, "advances" | "advances_revision" | "key">>;
 }): ReactNode {
-  const issue = useQuery({ queryFn: read, queryKey: ["issue", "CORE-1"] });
+  const issue = useQuery({ queryFn: read, queryKey: CORE_ISSUE_KEY });
   return issue.data === undefined ? null : (
     <IssuePriorityLine disabled={false} inRow={inRow} issue={issue.data} />
   );

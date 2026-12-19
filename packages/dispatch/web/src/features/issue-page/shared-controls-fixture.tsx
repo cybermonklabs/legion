@@ -71,7 +71,7 @@ function readsOut(): string[] {
     client
       .getQueryCache()
       .findAll({ fetchStatus: "fetching" })
-      .map((query) => hashKey(query.queryKey))
+      .map((query) => query.queryHash)
       .filter((key) => !heldReads.has(key))
   );
 }
