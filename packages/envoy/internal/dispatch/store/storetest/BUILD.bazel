@@ -64,7 +64,6 @@ go_library(
         "xidwindow_norace.go",
         "xidwindow_offcpu.go",
         "xidwindow_offcpu_linux.go",
-        "xidwindow_offcpu_other.go",
         "xidwindow_race.go",
         "xidwindow_softirq.go",
         "xidwindow_softirq_linux.go",
