@@ -446,34 +446,18 @@ def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.
     State → List (String × Int64) → List Act → Prop :=
   ActsOK stepFn (fun _ _ => True) (CloseOK stepFn «at» mid)
 
-/-- **Progress over a fact** for a step function: from a state that keeps the invariant, every fact whose acts meet the
-contract leaves the invariant and, where each notice the state then owes reaches its recipient, a next move for every
-open task of an issue that wants agents. -/
-def FactKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
-    Inv s → FactActs stepFn «at» mid s [] acts →
-    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
-    Inv (factOf stepFn s acts «at» mid) ∧ Progressing reaches (factOf stepFn s acts «at» mid)
-
 /-- Every fact of a run meets the contract on its acts, from the state the facts before it left. -/
 def FactsOK (stepFn : State → Event → State × List Effect) : State → List (List Act × Core.Time × List Act) → Prop
   | _, [] => True
   | s, (acts, «at», mid) :: facts =>
     FactActs stepFn «at» mid s [] acts ∧ FactsOK stepFn (factOf stepFn s acts «at» mid) facts
 
-/-- **Progress over a run**: at every state a run of facts reaches from one that keeps the invariant, every open task of
-an issue that wants agents has a next move, where each notice owed there reaches its recipient. -/
-def RunKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act)), Inv s →
-    FactsOK stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
-      (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
-      Progressing reaches (runFacts stepFn s (facts.take k))
-
 /-! ## The parts of the proof
 
-The proof of `FactKeepsProgress step` (`ProgressWhole.lean`) puts three parts together: each core event keeps the
-invariant with the starts still owed (`EventKeeps`), each write does (`WriteKeeps`), and the close of a fact leaves the
-invariant and a next move for each open task (`CloseKeeps`). -/
+Guarantee 1 (`FactKeepsProgress`, `RunKeepsProgress`) is stated in `ProgressStated.lean`, over `Kept`
+(`ProgressKept.lean`), and proved in `ProgressFact.lean` from four parts: each core event keeps the invariant with the
+starts still owed (`EventKeeps`), each write does (`WriteKeeps`), every fact keeps `Kept` (`factOf_kept`), and the close
+of a fact leaves a next move for each open task (`Close.CloseProgressKept`, `ProgressCloseWhole.lean`). -/
 
 /-- The invariant within a fact, the starts `P` still owed: every part of `Inv` but the history of a task whose start
 the fact still owes. -/
@@ -489,12 +473,6 @@ leave the list. -/
 def WriteKeeps : Prop :=
   ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoHolds s' →
     Occupants s' → InvAt ((P ++ Q).filter fun p => p ∉ R) s'
-
-/-- The close of a fact keeps the invariant and leaves a next move for each open task of an issue that wants agents. -/
-def CloseKeeps (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) («at» : Core.Time) (mid : List Act), Inv s → CloseOK stepFn «at» mid s →
-    (∀ t n, NoticeOwed (closeFact stepFn s «at» mid) t n → reaches n) →
-    Inv (closeFact stepFn s «at» mid) ∧ Progressing reaches (closeFact stepFn s «at» mid)
 
 /-! ## Reading the cases -/
 

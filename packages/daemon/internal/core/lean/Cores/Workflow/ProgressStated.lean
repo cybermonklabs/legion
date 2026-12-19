@@ -1,45 +1,61 @@
 import Cores.Workflow.Progress
-import Cores.Workflow.ProgressClose
 import Cores.Workflow.ProgressKept
+import Cores.Workflow.DoneKept
 
 /-!
-# The guarantee as it is stated: progress over a fact and over a run, the close's exclusions carried
+# Guarantee 1 as it is stated, over a fact and over a run, and 8a whole
 
-INFRA-6532. The close of a fact leaves a next move for every open task only where its result holds none of the
-configurations `Close.Excluded` names (`ProgressClose.lean`): each is a state today's copy leaves with no next move,
-built as a counterexample and named as a #10082 defect. So the guarantee is stated in two parts: the invariant after
-every fact, unconditionally, and a next move for every open task where the fact's result is not excluded.
+INFRA-6532, in the owner's form of 2026-12-18 23:17Z: guarantee 1 (LEGION's progress guarantee) is stated in full, with
+no exclusion hypothesis. From a state that keeps the invariant (`Inv`, `Progress.lean`) and the evidence's invariants
+(`Kept`, `ProgressKept.lean`), every fact whose acts meet the contract (`FactActs`) keeps both, and, where each notice
+the fact's result owes reaches its recipient, leaves a next move for every open task of an issue that wants agents
+(`Progressing`). The same holds at every state of a run of facts.
 
-The statements live here, apart from their proof (`ProgressFact.lean`), so that a planted fault can refute them
-without building the proof of the close.
+On #10082's core the statement is false where a SHARED stall stands: main has the same stall, and its fix lands after
+the cutover as its own pull request. The proof (`ProgressFact.lean`, `ProgressFinal.lean`) splits each such case on
+exactly its configuration, and that branch is a `sorry` that names its classification row and its after-cutover pull
+request; a step that reads an engine write no constructor of `EngineWrite` models is a `sorry` that names that gap.
+`README.md` lists each of these cases. So the guarantee's theorems print `sorryAx`, and no hypothesis of the statement
+leaves a case out.
+
+8a whole (`PlanCarriedOut`, INFRA-3570's plan v90; LEGION agreed it on 2026-12-18 at 01:12Z): no step removes a task or
+changes a task's id or line (`DoneKept.StepKeepsTasks`, `DoneKept.RunKeepsTasks`), and every open task keeps a next
+move (guarantee 1, over a fact and over a run).
+
+The statements live here, apart from their proof, so that a planted fault can refute them without building the proof.
 -/
 
 namespace Workflow
 namespace Progress
 
-open Close (Excluded)
-
-/-- **Progress over a fact, the close's exclusions carried**: every fact whose acts meet the contract, from a state that
-keeps the invariant and the evidence's invariants (`Kept`, `ProgressKept.lean`), keeps the invariant; and where its
-result holds none of the excluded configurations and each notice the result owes reaches its recipient, every open
-task of an issue that wants agents has a next move. -/
-def FactKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
+/-- **Guarantee 1 over a fact**: every fact whose acts meet the contract, from a state that keeps the invariant and the
+evidence's invariants (`Kept`), keeps both; and where each notice its result owes reaches its recipient, every open task
+of an issue that wants agents has a next move. -/
+def FactKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
     Inv s → Kept s → FactActs stepFn «at» mid s [] acts →
-    Inv (factOf stepFn s acts «at» mid) ∧
-      (Excluded (factOf stepFn s acts «at» mid) →
-        (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
-        Progressing reaches (factOf stepFn s acts «at» mid))
+    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
+    Inv (factOf stepFn s acts «at» mid) ∧ Kept (factOf stepFn s acts «at» mid) ∧
+      Progressing reaches (factOf stepFn s acts «at» mid)
 
-/-- **Progress over a run, the close's exclusions carried**: at every state a run of facts reaches from one that keeps
-the invariant and `Kept`, where that state holds none of the excluded configurations and each notice it owes reaches
-its recipient, every open task of an issue that wants agents has a next move. -/
-def RunKeepsProgressExcluded (stepFn : State → Event → State × List Effect) : Prop :=
+/-- **Guarantee 1 over a run**: at every state a run of facts reaches from one that keeps the invariant and `Kept`,
+where each notice owed there reaches its recipient, every open task of an issue that wants agents has a next move. -/
+def RunKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act)), Inv s → Kept s →
     FactsOK stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
-      Excluded (runFacts stepFn s (facts.take k)) →
       (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
+
+/-- **8a whole**: `DoneKept.PlanCarriedOut` with guarantee 1 over a fact and over a run as its `G1`: every task of an
+accepted plan stays, over every step and every run of steps, and every open task keeps a next move, over every fact
+and every run of facts (`planCarriedOut_iff`). -/
+def PlanCarriedOut (stepFn : State → Event → State × List Effect) : Prop :=
+  DoneKept.PlanCarriedOut (fun f => FactKeepsProgress f ∧ RunKeepsProgress f) stepFn
+
+/-- 8a whole, its four parts. -/
+theorem planCarriedOut_iff (stepFn : State → Event → State × List Effect) :
+    PlanCarriedOut stepFn ↔ DoneKept.StepKeepsTasks stepFn ∧ DoneKept.RunKeepsTasks stepFn ∧
+      FactKeepsProgress stepFn ∧ RunKeepsProgress stepFn := Iff.rfl
 
 end Progress
 end Workflow
