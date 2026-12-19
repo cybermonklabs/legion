@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
@@ -197,6 +198,36 @@ func (b *statesBus) makeCIBucket(t *testing.T, lifetime time.Duration) nats.KeyV
 		t.Fatalf("make the CI record's bucket %s: %v", statesCIBucket, err)
 	}
 	return kv
+}
+
+// statesCIEventsStream is the CI lane's stream, as the topology table names it
+// (topology.CIEventsStream in packages/envoy).
+const statesCIEventsStream = "ENVOY_CI_EVENTS"
+
+// makeCIEventsStream makes the CI lane's stream on the run's broker at natsURL before the listener
+// starts, at one copy, on the lane's subjects, with the topology row's age, duplicate window and
+// discard policy. The listener runs with ENVOY_CI_LANE on, so each check_run delivery a case posts
+// is folded into the CI record and then published on the lane. Its start creates the stream from
+// its row when the hub lacks it, and the row's three copies are refused on the run's one server,
+// which would end the start; a stream the hub holds it keeps as it is, logging how it differs from
+// the row, and creates the row's durables on it, each at the stream's one copy.
+//
+// The live proof makes the notification stream on notifications.> (newLiveProofWith), which
+// overlaps the lane's subjects, and JetStream refuses two streams whose subjects overlap. So the
+// notification stream is first provisioned as a listener ensures it (testnatsstream.Provision),
+// which puts its own subjects, none of the CI lane's, in place of the overlapping one, as Dispatch's
+// start does again later (startScratchDispatchOn).
+func (b *statesBus) makeCIEventsStream(t *testing.T, natsURL string) {
+	t.Helper()
+	if _, err := testnatsstream.Provision([]string{natsURL}, testnatsstream.Settings{}); err != nil {
+		t.Fatalf("provision the notification stream before the CI lane's: %v", err)
+	}
+	if _, err := b.js.AddStream(&nats.StreamConfig{
+		Name: statesCIEventsStream, Subjects: []string{"notifications.ci.>"}, Storage: nats.FileStorage, Replicas: 1,
+		MaxAge: 72 * time.Hour, Duplicates: 2 * time.Minute, Discard: nats.DiscardOld, MaxBytes: 1 << 30,
+	}); err != nil {
+		t.Fatalf("make the CI lane's stream %s: %v", statesCIEventsStream, err)
+	}
 }
 
 // recordHeld is whether the CI record's bucket holds the record of pull request number at head,

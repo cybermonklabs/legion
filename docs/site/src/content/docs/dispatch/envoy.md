@@ -170,6 +170,66 @@ included: a NATS subject is compared with case, and another spelling sends every
 subject nothing subscribes to. The listener names each pair's copy subject prefix in its
 start-up log.
 
+### The CI lane
+
+With `ENVOY_CI_LANE=on` ([Running the listener](#running-the-listener)) the listener also stores
+GitHub's CI deliveries raw, the body whole as GitHub sent it, on the CI lane, in the stream
+`ENVOY_CI_EVENTS`. No session's consumer reads these subjects:
+
+```text
+notifications.ci.<owner>.<repo>.workflow_job   each workflow_job delivery, of every action
+notifications.ci.<owner>.<repo>.workflow_run   each workflow_run delivery, of every action
+notifications.ci.<owner>.<repo>.check_run      each check_run delivery, of every action
+notifications.ci.<owner>.<repo>.repair         Dispatch's repair and backfill answers
+```
+
+Each delivery is stored under its `X-GitHub-Delivery` GUID as its message id, so a redelivery
+within the stream's 2-minute duplicate window leaves one copy. A `workflow_job` or `workflow_run`
+is stored after its `notifications.github` envelopes. A `check_run` that names a pull request is
+folded into the listener's CI record first, as with the lane off, and stored on the lane after; one
+that names none, which the record does not take, is stored after its `notifications.github`
+envelopes. The route tries a `check_run`'s publish three times within the delivery's deadline, and
+answers `200` only when its publishes all succeeded. Each try that fails before the last logs
+`github ci lane try failed`, which no
+alarm counts. A publish that still fails is answered `503` and logs `github publish failed`, the
+line the `publish-failure` alarm counts, and GitHub's redelivery folds the same observation again,
+which changes nothing, and stores the delivery. So a CI lane outage never holds back the
+listener's settlement of a head.
+
+Dispatch reads the lane through its durable `dispatch-ci`, which the webhook listener creates
+from its topology row; Dispatch's NATS user reads the stream's and the durable's info, pulls the
+durable's messages and acknowledges them, and is refused the durable's create and delete.
+Dispatch publishes on each repository's `repair` subject the answer of each read it makes of one
+named CI object, a repair, and each answer of `envoy-dispatch ci-backfill`. A repair envelope has
+the source `dispatch-repair`; its message id, which is also its `source_event_id` and its
+`dedupe_key`, is:
+
+- for a read, `repair:<kind>:<owner>/<repo>:<object id>:<read time in nanoseconds>`, and for a
+  commit status `repair:status:<owner>/<repo>:<sha>:<the first 16 hex digits of the SHA-256 of the
+  context>:<read time in nanoseconds>`, so a publish sent again keeps it and each read is new;
+- for the backfill, `backfill:<kind>:<owner>/<repo>:<object>:<the first 16 hex digits of the
+  SHA-256 of the answer>:<the run's start in nanoseconds>`;
+- for a replay, `replay:<kind>:<stream epoch>:<stream sequence>`.
+
+Its payload, a JSON object, holds `repair` (`true`), `kind`, `repo` (`<owner>/<repo>`),
+`object_id`, `object_name` (a commit status's context, else empty), `attempt`, `need`,
+`head_sha`, `reason` (`overdue`, `body_omitted`, `unresolved`, `suite_short`, `read_failed` or
+`cold_start`), `boundary` and `boundary_epoch` (the stream's last sequence when the read began,
+and the stream's created time in microseconds), `read_at`, `status` (GitHub's HTTP status),
+`phase` (`token` where minting the installation's token failed, else `object`), `too_large`,
+`listing_last` (true on the last message of a check suite's runs listing alone) and `body`,
+GitHub's answer embedded as a JSON object, a check run's without its `output.text`. A read GitHub
+answered with another status than 200, an answer too large for the hub, and a failed token carry
+no `body`. The listing's last message also holds `listing_result` (`changed`, `nothing_new` or
+`failed`), and a marker repair (reason `body_omitted`) `delivery` and `cut`. A publish that fails
+is sent again from the first answer not yet stored, under the same ids, up to three more times,
+1, 2 and 4 seconds apart; an answer past the hub's maximum payload is published with no `body`
+and `too_large` true, and logged at ERROR. A replay (reason `replay`) is a message Dispatch could
+not apply yet and published again: it holds exactly `repair`, `kind`, `repo`, `reason`,
+`delivery` (the original `X-GitHub-Delivery`), `replay_of` (the parked message's `published_at`,
+`stream_epoch` and `stream_seq`) and `body` (the original delivery's body), and is no read of
+GitHub, so a reader that counts GitHub's deliveries drops it.
+
 ## How Slack mentions arrive, and how an agent replies
 
 A Slack app sends its events to the listener's public route `/webhook/slack`, which the listener
@@ -342,22 +402,25 @@ listener. A subscription to `<subject>.>` also covers `<subject>` itself, so sub
 request's `.>` gets its lifecycle events as well as its comments and checks.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
-(`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
-session shows a message under either as Dispatch's delivery or as GitHub's event. The publish
-route refuses a body whose `source` is `dispatch` or `github` with `400` naming `source`, on every
-topic. Of the refusals of the topic, only those of a field that needs a role topic (`keep_for`,
-`connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's delivery of a
-post (`dispatch_post`) and a role publish under source `dispatch` that asks for a keep time
-(`keep_for`), each of which it takes from Dispatch's own verified principal (below). It
-still refuses a topic under `notifications.dispatch.` or `notifications.github.` with `400` naming
-`topic`, under any other source. The send route refuses source `github` with `400` naming
-`source`, and takes source `dispatch` only from a request whose identity token proves Dispatch's
-principal (`ENVOY_DISPATCH_PRINCIPAL`): any other caller, and every caller of a listener that
-names no principal, is refused `403` naming `source`, before the target is read. The request line
-of a refused send (`listener send`) records its status and its source. A refused message is not
-stored and reports no wake, and every other source (`agent`, `human`, `envoy`, `slack`,
-`whatsapp`, `ghostwispr`) is taken as before. An edge listener answers first by its own rule:
-`403` `sender_not_session` for every source but `agent`. The listener's start log names whom its
+(`POST /v1/messages/send`) take the sources `dispatch`, `github` and `dispatch-repair` from almost
+no caller, since a session shows a message under `dispatch` as Dispatch's delivery and one under
+`github` as GitHub's event, and a reader of the CI lane takes one under `dispatch-repair` as
+Dispatch's read of GitHub, which Dispatch publishes straight to the bus. The publish route refuses
+a body whose `source` is `dispatch`, `github` or `dispatch-repair` with `400` naming `source`, on
+every topic. Of the refusals of the topic, only those of a field that needs a role topic
+(`keep_for`, `connected_only`, `dispatch_post`) answer first. Its two exceptions are Dispatch's
+delivery of a post (`dispatch_post`) and a role publish under source `dispatch` that asks for a
+keep time (`keep_for`), each of which it takes from Dispatch's own verified principal (below). It
+still refuses a topic under `notifications.dispatch.`, `notifications.github.` or
+`notifications.ci.` with `400` naming `topic`, under any other source. The send route refuses
+sources `github` and `dispatch-repair` with `400` naming `source`, and takes source `dispatch`
+only from a request whose identity token proves Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL`):
+any other caller, and every caller of a listener that names no principal, is refused `403` naming
+`source`, before the target is read. The request line of a refused send (`listener send`) records
+its status and its source. A refused message is not stored and reports no wake, and every other
+source (`agent`, `human`, `envoy`, `slack`, `whatsapp`, `ghostwispr`) is taken as before. An edge
+listener answers first by its own rule: `403` `sender_not_session` for every source but `agent`.
+The listener's start log names whom its
 send route takes source `dispatch` from, on its `listener role marks:` line: Dispatch's principal
 alone, or no caller while `ENVOY_DISPATCH_PRINCIPAL` is unset. Every Dispatch send carries source
 `dispatch`, so a Dispatch whose own listener names no `ENVOY_DISPATCH_PRINCIPAL`, or that presents

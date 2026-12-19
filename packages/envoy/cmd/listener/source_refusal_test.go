@@ -1,5 +1,6 @@
-// The sources dispatch and github on the publish and send routes: who may write each, and what a
-// refused one leaves behind (none of it reaches a session).
+// The sources a publisher alone writes, dispatch, github and dispatch-repair, on the publish and
+// send routes: who may write each, and what a refused one leaves behind (none of it reaches a
+// session).
 
 package main
 
@@ -27,9 +28,49 @@ import (
 )
 
 // sourceRefusalOtherSources is every source of the envelope's schema (EnvelopeSchema in
-// packages/contracts/src/envelope.ts, listenerwire.Envelope.Validate) but dispatch and github:
-// the sources both routes take from any caller, as before.
+// packages/contracts/src/envelope.ts, listenerwire.Envelope.Validate) but the three a publisher
+// alone writes, dispatch, github and dispatch-repair (publisherSources): the sources both routes
+// take from any caller, as before. TestEverySourceOfTheSchemaIsTakenOrAPublishersOwn reads the
+// schema's list and holds this one to it.
 var sourceRefusalOtherSources = []string{"agent", "human", "envoy", "slack", "whatsapp", "ghostwispr"}
+
+// sourceRefusalPublisherSources are the sources of the schema a publisher alone writes, which
+// both routes refuse 400 naming source from every caller, but source dispatch, which they take
+// from Dispatch's own principal alone.
+var sourceRefusalPublisherSources = []string{"dispatch", "github", contracts.CIRepairSource}
+
+// Every source the envelope's schema takes is either one both routes take from any caller
+// (sourceRefusalOtherSources, which publisherSourceRefusal passes) or one a publisher alone writes
+// (sourceRefusalPublisherSources, each of which publisherSourceRefusal refuses), and no source is
+// both. The schema's list is read from the refusal Validate gives an envelope of a source it does
+// not take, so a source the schema gains fails here until it is sorted into one of the two lists.
+func TestEverySourceOfTheSchemaIsTakenOrAPublishersOwn(t *testing.T) {
+	t.Parallel()
+	err := listenerwire.Envelope{
+		EventID: "e", Source: "no-such-source", SourceEventID: "s", Topic: "notifications.team.t", DedupeKey: "d",
+		IssuedAt: 1, PayloadSummary: "p", TraceID: "t",
+	}.Validate()
+	listed, ok := strings.CutPrefix(fmt.Sprint(err), "source must be one of: ")
+	if !ok {
+		t.Fatalf("an envelope of an unknown source is refused with %v, want the schema's list of sources", err)
+	}
+	schema := strings.Split(listed, ", ")
+	if !slices.Contains(schema, contracts.CIRepairSource) || len(schema) < len(sourceRefusalOtherSources)+len(sourceRefusalPublisherSources) {
+		t.Fatalf("the schema's sources read %q, which is not the whole list", schema)
+	}
+	for _, source := range schema {
+		other, publisher := slices.Contains(sourceRefusalOtherSources, source), slices.Contains(sourceRefusalPublisherSources, source)
+		refusal := publisherSourceRefusal(source)
+		switch {
+		case other == publisher:
+			t.Errorf("the schema's source %q is in %s of the two lists, want exactly one", source, map[bool]string{true: "both", false: "neither"}[other])
+		case other && refusal != "":
+			t.Errorf("source %q, which every caller may write, is refused: %s", source, refusal)
+		case publisher && refusal == "":
+			t.Errorf("source %q, which its publisher alone writes, is not refused", source)
+		}
+	}
+}
 
 // requireRefusalNaming fails the test unless an answer of status code and body raw is status
 // naming field alone, and returns the refusal.
@@ -51,15 +92,17 @@ func bearerPost(path, authorize, body string) *http.Request {
 	return request
 }
 
-// A listener that is not an edge listener refuses a publish under source dispatch or github with
-// 400 naming source, on every topic: a team topic, a role topic no session holds, an agent topic,
-// Dispatch's and GitHub's lanes, the wake topic and the listener's own kept lane. Envoy's clients
-// show an envelope of source dispatch as Dispatch's delivery and one of source github as GitHub's
-// event, so no caller of this route writes either. A refused publish reaches no subject, keeps
-// nothing for a role and wakes no role. Dispatch's own principal is refused too, unless its
-// publish is its delivery of a post (dispatch_post), which is kept and wakes its role, as before,
-// or a role publish under source dispatch with a keep time (keep_for); a keep time opens no other
-// source.
+// A listener that is not an edge listener refuses a publish under source dispatch, github or
+// dispatch-repair with 400 naming source, on every topic: a team topic, a role topic no session
+// holds, an agent topic, Dispatch's and GitHub's lanes, the CI lane's repair subject, the wake
+// topic and the listener's own kept lane. Envoy's clients show an envelope of source dispatch as
+// Dispatch's delivery and one of source github as GitHub's event, and a reader of the CI lane takes
+// one of source dispatch-repair as Dispatch's read of GitHub, so no caller of this route writes
+// any of them. A refused publish reaches no subject, keeps nothing for a role and wakes no role.
+// Dispatch's own principal is refused too, unless its publish is its delivery of a post
+// (dispatch_post), which is kept and wakes its role, as before, or a role publish under source
+// dispatch with a keep time (keep_for); a keep time opens no other source, and source
+// dispatch-repair is Dispatch's publish straight to the bus, never this route's.
 // Every other source is taken on a team topic, and a lane topic under source agent keeps its 400
 // naming topic. An edge listener's own rule answers first: 403 sender_not_session.
 func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
@@ -100,8 +143,8 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		}
 		const team = "notifications.team.source-refusal"
 
-		t.Run("source dispatch or github on a team topic is refused 400 naming source", func(t *testing.T) {
-			for _, source := range []string{"dispatch", "github", " dispatch "} {
+		t.Run("a publisher's source on a team topic is refused 400 naming source", func(t *testing.T) {
+			for _, source := range append(slices.Clone(sourceRefusalPublisherSources), " dispatch ") {
 				refused := publish(t, false, fields(team, source))
 				requireRefusalNaming(t, fmt.Sprintf("a publish as source %q to %s", source, team), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 			}
@@ -122,6 +165,11 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			requireRefusalNaming(t, "Dispatch's own publish as source dispatch with no post to "+team, refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 		})
 
+		t.Run("Dispatch's own principal with source dispatch-repair on a team topic is refused 400 naming source", func(t *testing.T) {
+			refused := publish(t, true, messageJSON(t, map[string]any{"topic": team, "source": contracts.CIRepairSource, "message": "a forged read"}, nil))
+			requireRefusalNaming(t, "Dispatch's own publish as source dispatch-repair to "+team, refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
+		})
+
 		t.Run("Dispatch's own principal with source github and a keep time on a role topic is refused 400 naming source, keeps nothing and wakes no role", func(t *testing.T) {
 			role := legionclaim.RoleToken("infra", "INFRA-409", "planner")
 			refused := publish(t, true, messageJSON(t, map[string]any{"topic": contracts.RoleTopicPrefix + role, "source": "github", "message": "a forged event", "keep_for": "3h"}, nil))
@@ -130,15 +178,16 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 			requireNoWake(t, d.wakes, wakes, wakeKindRole, role)
 		})
 
-		t.Run("source dispatch or github on an agent topic, a publisher's lane, the wake topic or the listener's own lane is refused 400 naming source", func(t *testing.T) {
+		t.Run("a publisher's source on an agent topic, a publisher's lane, the CI lane's repair subject, the wake topic or the listener's own lane is refused 400 naming source", func(t *testing.T) {
 			for _, topic := range []string{
 				contracts.AgentTopicPrefix + "ses_source_refusal_target",
 				bus.DispatchTopicPrefix + "issue.INFRA.INFRA-1.comment.created",
 				contracts.GithubTopicPrefix + "example-org.example-repo.pr.1.review",
+				contracts.GithubCISubject("example-org", "example-repo", contracts.GithubCIRepair),
 				bus.LegionWakeTopic,
 				bus.KeptRoleSubject("source-refusal"),
 			} {
-				for _, source := range []string{"dispatch", "github"} {
+				for _, source := range sourceRefusalPublisherSources {
 					refused := publish(t, false, fields(topic, source))
 					requireRefusalNaming(t, fmt.Sprintf("a publish as source %s to %s", source, topic), refused.Code, refused.Body.String(), http.StatusBadRequest, "source")
 				}
@@ -146,7 +195,7 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 		})
 
 		t.Run("source agent on a publisher's lane is still refused 400 naming topic", func(t *testing.T) {
-			for _, lane := range []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix} {
+			for _, lane := range []string{bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix} {
 				topic := lane + "source-refusal.event"
 				refused := publish(t, false, fields(topic, "agent"))
 				refusal := requireRefusalNaming(t, "a publish as source agent to "+topic, refused.Code, refused.Body.String(), http.StatusBadRequest, "topic")
@@ -221,17 +270,18 @@ func TestThePublishRouteRefusesAnotherSystemsSource(t *testing.T) {
 }
 
 // The send route takes source dispatch from Dispatch's verified principal alone, by the rule a
-// role mark follows (dispatchFieldRefusal), and source github from no caller. On a listener that
-// names Dispatch's principal, the shared token, another service's identity token and a session's
-// broker token are each refused 403 naming source, and so is the same send to a session no store
-// knows, before the target is read: no wake is reported, nothing is stored, and the request line
-// records the 403 and source dispatch. The control is the same send under source agent, answered
-// 404 with the wake reported. Dispatch's own principal is taken, and refused 400 naming source for
-// source github, whose request line records the 400 and source github. A role mark from a caller
-// that is not Dispatch is still refused naming role, the rule that answers first. On a listener that
-// names no principal, source dispatch is refused from every caller, Dispatch's own identity token
-// among them, naming ENVOY_DISPATCH_PRINCIPAL, and source github is refused 400. Every other source
-// is taken on both. An edge listener's own rule answers first: 403 sender_not_session.
+// role mark follows (dispatchFieldRefusal), and sources github and dispatch-repair from no caller.
+// On a listener that names Dispatch's principal, the shared token, another service's identity
+// token and a session's broker token are each refused 403 naming source, and so is the same send
+// to a session no store knows, before the target is read: no wake is reported, nothing is stored,
+// and the request line records the 403 and source dispatch. The control is the same send under
+// source agent, answered 404 with the wake reported. Dispatch's own principal is taken, and refused
+// 400 naming source for sources github and dispatch-repair, whose request line records the 400
+// and the source. A role mark from a caller that is not Dispatch is still refused naming role, the
+// rule that answers first. On a listener that names no principal, source dispatch is refused from
+// every caller, Dispatch's own identity token among them, naming ENVOY_DISPATCH_PRINCIPAL, and
+// sources github and dispatch-repair are refused 400. Every other source is taken on both. An edge
+// listener's own rule answers first: 403 sender_not_session.
 func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 	t.Parallel()
 	const (
@@ -314,13 +364,15 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			}
 		})
 
-		t.Run("source github from Dispatch's own principal is refused 400 naming source, and its request line records the 400 and source github", func(t *testing.T) {
-			refused := send(t, bearerPost("/v1/messages/send", dispatch, body(t, target, "github", nil)))
-			requireRefusalNaming(t, "a send as source github from Dispatch's own principal", refused.status, refused.raw, http.StatusBadRequest, "source")
-			assertRecordFields(t, refused.line, map[string]any{
-				"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
-				"status": float64(http.StatusBadRequest), "source": "github", "target_session": target,
-			})
+		t.Run("source github or dispatch-repair from Dispatch's own principal is refused 400 naming source, and its request line records the 400 and the source", func(t *testing.T) {
+			for _, source := range []string{"github", contracts.CIRepairSource} {
+				refused := send(t, bearerPost("/v1/messages/send", dispatch, body(t, target, source, nil)))
+				requireRefusalNaming(t, "a send as source "+source+" from Dispatch's own principal", refused.status, refused.raw, http.StatusBadRequest, "source")
+				assertRecordFields(t, refused.line, map[string]any{
+					"msg": "listener send", "level": "WARN", "outcome": string(outcomeInvalidRequest),
+					"status": float64(http.StatusBadRequest), "source": source, "target_session": target,
+				})
+			}
 		})
 
 		t.Run("a send marked with a role from a caller that is not Dispatch is refused naming role first", func(t *testing.T) {
@@ -370,9 +422,11 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			}
 		})
 
-		t.Run("source github is refused 400 naming source", func(t *testing.T) {
-			refused := send(t, bearerPost("/v1/messages/send", shared, body(t, target, "github", nil)))
-			requireRefusalNaming(t, "a send as source github", refused.status, refused.raw, http.StatusBadRequest, "source")
+		t.Run("source github or dispatch-repair is refused 400 naming source", func(t *testing.T) {
+			for _, source := range []string{"github", contracts.CIRepairSource} {
+				refused := send(t, bearerPost("/v1/messages/send", shared, body(t, target, source, nil)))
+				requireRefusalNaming(t, "a send as source "+source, refused.status, refused.raw, http.StatusBadRequest, "source")
+			}
 		})
 
 		t.Run("every other source is taken", func(t *testing.T) {
