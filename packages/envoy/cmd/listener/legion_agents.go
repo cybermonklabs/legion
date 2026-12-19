@@ -23,7 +23,6 @@ import (
 type legionAgentRegistry struct {
 	logger             *logging.Logger
 	openBucket         func(context.Context, *nats.Conn) (*legionagents.Store, error)
-	moveStore          func(*legionagents.Store, context.Context, *nats.Conn) error
 	conn               atomic.Pointer[nats.Conn]
 	state              atomic.Pointer[legionAgentState]
 	failing            string
@@ -46,17 +45,14 @@ const (
 func openLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, opts ...legionagents.Option) *legionAgentRegistry {
 	return startLegionAgentRegistry(conn, logger, func(ctx context.Context, conn *nats.Conn) (*legionagents.Store, error) {
 		return legionagents.Open(ctx, conn, opts...)
-	}, (*legionagents.Store).Reopen, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
+	}, legionAgentRetryFirstWait, legionAgentRetryMaxWait)
 }
 
-func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error),
-	moveStore func(*legionagents.Store, context.Context, *nats.Conn) error, firstWait, maxWait time.Duration,
-) *legionAgentRegistry {
+func startLegionAgentRegistry(conn *nats.Conn, logger *logging.Logger, openBucket func(context.Context, *nats.Conn) (*legionagents.Store, error), firstWait, maxWait time.Duration) *legionAgentRegistry {
 	ctx, stop := context.WithCancel(context.Background())
 	r := &legionAgentRegistry{
 		logger:      logger,
 		openBucket:  openBucket,
-		moveStore:   moveStore,
 		reconnected: make(chan struct{}, 1),
 		firstWait:   firstWait,
 		maxWait:     maxWait,
@@ -88,7 +84,7 @@ func (r *legionAgentRegistry) open(ctx context.Context) bool {
 	}
 	r.state.Store(&legionAgentState{store: store})
 	if latest := r.conn.Load(); latest != conn {
-		if err := r.moveStore(store, context.Background(), latest); err != nil {
+		if err := store.Reopen(context.Background(), latest); err != nil {
 			reason := fmt.Sprintf("envoy: the legion agent registry is unavailable: it opened the %s bucket, then could not move it to the new NATS connection: %v", bus.LegionAgentBucket, err)
 			r.state.Store(&legionAgentState{unavailable: reason})
 			if r.failing != "move" {
@@ -134,7 +130,7 @@ func (r *legionAgentRegistry) close(context.Context) {
 func (r *legionAgentRegistry) reconnect(ctx context.Context, conn *nats.Conn) error {
 	r.conn.Store(conn)
 	if store := r.state.Load().store; store != nil {
-		return r.moveStore(store, ctx, conn)
+		return store.Reopen(ctx, conn)
 	}
 	select {
 	case r.reconnected <- struct{}{}:
