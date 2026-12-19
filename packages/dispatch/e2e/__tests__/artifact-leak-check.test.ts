@@ -246,10 +246,10 @@ test(
     expect(verdict(run), said(run)).toEqual({
       code: 0,
       lines: [
-        `${copenArchive}: 6 files, no finding`,
-        `${oldClientArchive}: 2 files, no finding`,
-        `${parityFile}: 1 file, no finding`,
-        `${body}: 1 file, no finding`,
+        `${copenArchive}: 6 files under the strict rule, no finding`,
+        `${oldClientArchive}: 2 files under the strict rule, no finding`,
+        `${parityFile}: 1 file under the strict rule, no finding`,
+        `${body}: 1 file under the strict rule, no finding`,
       ],
       stderr: "",
     });
@@ -268,7 +268,7 @@ test(
     const run = await check("--forbidden", forbidden, archive);
     expect({ ...verdict(run), printed: printedAny(run, [bearer]) }, said(run)).toEqual({
       code: 1,
-      lines: [`${archive}: 6 files, authorization 1`],
+      lines: [`${archive}: 6 files under the strict rule, authorization 1`],
       stderr: "",
       printed: [],
     });
@@ -287,7 +287,10 @@ test(
     const run = await check("--forbidden", forbidden, archive, renamed);
     expect({ ...verdict(run), printed: printedAny(run, [origin]) }, said(run)).toEqual({
       code: 1,
-      lines: [`${archive}: 6 files, forbidden 1`, `${renamed}: 6 files, forbidden 1`],
+      lines: [
+        `${archive}: 6 files under the strict rule, forbidden 1`,
+        `${renamed}: 6 files under the strict rule, forbidden 1`,
+      ],
       stderr: "",
       printed: [],
     });
@@ -314,8 +317,8 @@ test(
     expect(verdict(run), said(run)).toEqual({
       code: 1,
       lines: [
-        `${paxArchive}: 7 files, production-record 1`,
-        `${longNameArchive}: 7 files, production-record 1`,
+        `${paxArchive}: 7 files under the strict rule, production-record 1`,
+        `${longNameArchive}: 7 files under the strict rule, production-record 1`,
       ],
       stderr: "",
     });
@@ -334,7 +337,7 @@ test(
     const run = await check("--forbidden", forbidden, parityFile);
     expect({ ...verdict(run), printed: printedAny(run, [accessToken]) }, said(run)).toEqual({
       code: 1,
-      lines: [`${parityFile}: 1 file, token 1`],
+      lines: [`${parityFile}: 1 file under the strict rule, token 1`],
       stderr: "",
       printed: [],
     });
@@ -355,7 +358,7 @@ test(
     const run = await check("--forbidden", forbidden, archive);
     expect({ ...verdict(run), printed: printedAny(run, [githubToken]) }, said(run)).toEqual({
       code: 1,
-      lines: [`${archive}: 2 files, token 1`],
+      lines: [`${archive}: 2 files under the strict rule, token 1`],
       stderr: "",
       printed: [],
     });
@@ -386,8 +389,8 @@ test(
     expect({ ...verdict(run), printed: printedAny(run, [session]) }, said(run)).toEqual({
       code: 1,
       lines: [
-        `${inAttachment}: 2 files, session-cookie 1`,
-        `${inHeader}: 2 files, session-cookie 1`,
+        `${inAttachment}: 2 files under the strict rule, session-cookie 1`,
+        `${inHeader}: 2 files under the strict rule, session-cookie 1`,
       ],
       stderr: "",
       printed: [],
@@ -410,7 +413,10 @@ test(
     const run = await check("--forbidden", forbidden, body, archive);
     expect(verdict(run), said(run)).toEqual({
       code: 1,
-      lines: [`${body}: 1 file, forbidden 1`, `${archive}: 7 files, forbidden 1`],
+      lines: [
+        `${body}: 1 file under the strict rule, forbidden 1`,
+        `${archive}: 7 files under the strict rule, forbidden 1`,
+      ],
       stderr: "",
     });
   },
@@ -434,9 +440,9 @@ test(
     expect({ ...verdict(run), printed: printedAny(run, [origin]) }, said(run)).toEqual({
       code: 1,
       lines: [
-        `${clean}: 3 files, no finding`,
-        `${archive}: 3 files, forbidden 1`,
-        `${alone}: 1 file, forbidden 1`,
+        `${clean}: 3 files under the strict rule, no finding`,
+        `${archive}: 3 files under the strict rule, forbidden 1`,
+        `${alone}: 1 file under the strict rule, forbidden 1`,
       ],
       stderr: "",
       printed: [],
@@ -481,7 +487,10 @@ test(
       said(run)
     ).toEqual({
       code: 2,
-      lines: [`${clean}: 3 files, no finding`, `${archive}: 3 files, authorization 1`],
+      lines: [
+        `${clean}: 3 files under the strict rule, no finding`,
+        `${archive}: 3 files under the strict rule, authorization 1`,
+      ],
       unread: true,
       printed: [],
     });
@@ -508,10 +517,168 @@ test(
     expect({ ...verdict(run), printed: printedAny(run, [origin]) }, said(run)).toEqual({
       code: 1,
       lines: [
-        `${stored}: 3 files, forbidden 1`,
-        `${nestedZip}: 3 files, forbidden 1`,
-        `${nestedGzip}: 3 files, forbidden 1`,
+        `${stored}: 3 files under the strict rule, forbidden 1`,
+        `${nestedZip}: 3 files under the strict rule, forbidden 1`,
+        `${nestedGzip}: 3 files under the strict rule, forbidden 1`,
       ],
+      stderr: "",
+      printed: [],
+    });
+  },
+  rowLimit("short")
+);
+
+/** A session cookie's signed value naming `who`, in the form Dispatch signs one. */
+const signedSession = (who: string) =>
+  `2.${Buffer.from(who).toString("base64url")}.0.1800273301331.${randomBytes(32).toString("hex")}`;
+
+/** The records a failed row's trace keeps of a server at `host`: a fetch carrying `session`, that
+ *  call's log line, the cookie added for the host, and a network entry of the same request. */
+function serverRecords(host: string, session: string, call: string): string {
+  const url = `http://${host}:41234/api/v1/me/asks/waiting-count`;
+  const cookie = { name: "cookie", value: `dsession=${session}` };
+  return [
+    {
+      type: "before",
+      callId: `${call}@1`,
+      class: "APIRequestContext",
+      method: "fetch",
+      params: { url, method: "GET", headers: [cookie] },
+    },
+    { type: "log", callId: `${call}@1`, time: 1, message: `  cookie: dsession=${session}` },
+    {
+      type: "before",
+      callId: `${call}@2`,
+      class: "BrowserContext",
+      method: "addCookies",
+      params: {
+        cookies: [
+          { name: "dsession", value: session, domain: host.replace(/^\[|\]$/g, ""), path: "/" },
+        ],
+      },
+    },
+    { type: "resource-snapshot", snapshot: { request: { url, headers: [cookie] } } },
+  ]
+    .map((record) => `${JSON.stringify(record)}\n`)
+    .join("");
+}
+
+test(
+  "a failed row's trace of the Job's own server at 127.0.0.1, ::1 or localhost counts no session cookie under the loopback-exempt rule, and counts them under the strict rule",
+  async () => {
+    const records = [
+      serverRecords("127.0.0.1", signedSession("alice"), "a"),
+      serverRecords("[::1]", signedSession("alice"), "b"),
+      serverRecords("localhost", signedSession("bob"), "c"),
+    ].join("");
+    const archive = pack("own-server", {
+      ...oldClient,
+      [`${attachmentDirectory}/trace.zip`]: zipOf({
+        "0-trace.trace": records,
+        "trace.network": "",
+      }),
+    });
+    const exempt = await check("--forbidden", forbidden, "--rule", "loopback-exempt", archive);
+    const strict = await check("--forbidden", forbidden, archive);
+    expect(
+      { exempt: verdict(exempt), strict: verdict(strict) },
+      `${said(exempt)}\n${said(strict)}`
+    ).toEqual({
+      exempt: {
+        code: 0,
+        lines: [`${archive}: 3 files under the loopback-exempt rule, no finding`],
+        stderr: "",
+      },
+      // Four in each server's records: the fetch's header, its log line, the added cookie and the
+      // network entry's header.
+      strict: {
+        code: 1,
+        lines: [`${archive}: 3 files under the strict rule, session-cookie 12`],
+        stderr: "",
+      },
+    });
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "under the loopback-exempt rule a session cookie still counts from another origin, a lookalike host, a console message or the configured login, in a trace.zip and in a gzip attachment",
+  async () => {
+    const loopbackSession = signedSession("alice");
+    // Each server's records hold four session cookies (the fetch's header, its log line, the added
+    // cookie and the network entry's header); the console message holds one.
+    const cases: [string, string, number][] = [
+      ["another origin", serverRecords("lab.example", signedSession("alice"), "o"), 4],
+      [
+        "a lookalike of 127.0.0.1",
+        serverRecords("127.0.0.1.example", signedSession("alice"), "l"),
+        4,
+      ],
+      [
+        "a lookalike of localhost",
+        serverRecords("localhost.example", signedSession("alice"), "k"),
+        4,
+      ],
+      [
+        "the loopback value in a console message",
+        `${JSON.stringify({
+          type: "console",
+          pageId: "page@1",
+          messageType: "log",
+          text: `dsession=${loopbackSession}`,
+          location: { url: "http://127.0.0.1:41234/assets/index.js", lineNumber: 1 },
+        })}\n`,
+        1,
+      ],
+      ["the configured login", serverRecords("127.0.0.1", signedSession(login), "g"), 4],
+    ];
+    const inputs = cases.flatMap(([name, records, count]) =>
+      [
+        pack(`${name.replaceAll(" ", "-")}-zip`, {
+          ...oldClient,
+          [`${attachmentDirectory}/trace.zip`]: zipOf({ "0-trace.trace": records }),
+        }),
+        pack(`${name.replaceAll(" ", "-")}-gz`, {
+          ...oldClient,
+          [`${attachmentDirectory}/trace-records.jsonl.gz`]: gzipSync(records),
+        }),
+      ].map((input) => ({ input, count }))
+    );
+    const run = await check(
+      "--forbidden",
+      forbidden,
+      "--rule",
+      "loopback-exempt",
+      ...inputs.map(({ input }) => input)
+    );
+    expect(verdict(run), said(run)).toEqual({
+      code: 1,
+      lines: inputs.map(
+        ({ input, count }) =>
+          `${input}: 3 files under the loopback-exempt rule, session-cookie ${count}`
+      ),
+      stderr: "",
+    });
+  },
+  rowLimit("short")
+);
+
+test(
+  "in the Job's own server's records the loopback-exempt rule still counts every other rule: a token in a loopback fetch's header counts under token",
+  async () => {
+    const token = `ya29.${randomBytes(24).toString("base64url")}`;
+    const records = serverRecords("127.0.0.1", signedSession("alice"), "t").replace(
+      '"name":"cookie"',
+      `"name":"x-goog-token","value":"${token}"},{"name":"cookie"`
+    );
+    const archive = pack("own-server-token", {
+      ...oldClient,
+      [`${attachmentDirectory}/trace.zip`]: zipOf({ "0-trace.trace": records }),
+    });
+    const run = await check("--forbidden", forbidden, "--rule", "loopback-exempt", archive);
+    expect({ ...verdict(run), printed: printedAny(run, [token]) }, said(run)).toEqual({
+      code: 1,
+      lines: [`${archive}: 3 files under the loopback-exempt rule, token 1`],
       stderr: "",
       printed: [],
     });
@@ -584,7 +751,7 @@ test(
       said(run)
     ).toEqual({
       code: 2,
-      lines: [`${readable}: 6 files, no finding`],
+      lines: [`${readable}: 6 files under the strict rule, no finding`],
       named: [missing, notGzip, notTar, truncated],
       content: false,
     });
@@ -603,6 +770,7 @@ test(
       [["--forbidden", join(work, "no-such-forbidden.txt"), archive], "the forbidden file"],
       [["--forbidden", empty, archive], "the forbidden file"],
       [["--forbidden", cli, archive], "the forbidden file"],
+      [["--forbidden", forbidden, "--rule", "lenient", archive], "usage:"],
     ];
     const answers = [];
     for (const [args, starts] of refusals) {
@@ -611,5 +779,5 @@ test(
     }
     expect(answers).toEqual(refusals.map(() => ({ code: 2, stdout: "", refused: true })));
   },
-  rowLimit("short", "short", "short", "short", "short")
+  rowLimit("short", "short", "short", "short", "short", "short")
 );

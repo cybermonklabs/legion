@@ -73,6 +73,10 @@ import { settledValue } from "./settled";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
+// The Inbox open's controls fail these rows on purpose, and a run of record keeps no credential,
+// while a failed row's trace records the session cookie its requests carry.
+test.use({ trace: "off" });
+
 /**
  * The Inbox's reading column over a comment thread anchored in a document:
  * the thread draws its own content at the press, before and whatever its document's reads do,

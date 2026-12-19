@@ -96,6 +96,9 @@ import { type Browser, expect, type Page, test } from "./test";
 import { signIn } from "./users";
 
 test.describe.configure({ retries: 0 });
+// The Inbox open's controls fail these rows on purpose, and a run of record keeps no credential,
+// while a failed row's trace records the session cookie its requests carry.
+test.use({ trace: "off" });
 // Each row seeds, opens and reopens real threads, and waits on real Mermaid, highlighter and
 // snippet answers; an open that never marks waits out its own bound before the row reads it.
 test.setTimeout(240_000);
