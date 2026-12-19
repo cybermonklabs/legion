@@ -738,6 +738,7 @@ func isEditRefusal(err error) bool {
 	var invalid *ErrInvalidOp
 	var ambiguous *ErrAnchorAmbiguous
 	var ciCheck *ErrInvalidCICheck
+	var branches *ErrInvalidCheckBranches
 	var crossed *ErrFindCrossesSpan
 	var doesNotFit *ErrInsertDoesNotFit
 	return errors.Is(err, pmdoc.ErrTargetNotFound) ||
@@ -747,6 +748,7 @@ func isEditRefusal(err error) bool {
 		errors.As(err, &invalid) ||
 		errors.As(err, &ambiguous) ||
 		errors.As(err, &ciCheck) ||
+		errors.As(err, &branches) ||
 		errors.As(err, &crossed) ||
 		errors.As(err, &doesNotFit)
 }

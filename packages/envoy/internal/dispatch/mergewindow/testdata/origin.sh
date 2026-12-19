@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Shared immutable commit graph from priority-conflicts.test.sh.
+# Shared immutable commit graph from .github/scripts/priority-conflicts.test.sh, the harness of CI's
+# former priority check, which commit 0ba29150f1a6 of main holds.
 set -euo pipefail
 work=${1:?supply an empty fixture directory}
 # No GIT_ variable of the caller (a pod's GIT_DIR or GIT_CONFIG_*) reaches a git below, and no

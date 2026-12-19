@@ -2,7 +2,8 @@
 # Exercises k7's required operator inputs before it creates a work directory or starts a stack.
 # A stand-in mktemp stops the accepted run at that boundary, without network calls or builds.
 # Then, under fakes, k7's fixture and consumer boundary (airlock/k7-consumers.sh), and k8a's
-# broker start, k6's az wrapper and the run's result line, each read out of airlock-check.sh.
+# broker start, k6's az wrapper, k15's fuzz worker count and the run's result line, each read out
+# of airlock-check.sh.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -776,6 +777,59 @@ label="control: k8_named does not read another kind's line as the copy's"
 check test "$(k8_named new-host 'kind "scoped": hosts extra.airlock.test added' && echo yes || echo no)" = no
 label="k8_named reads the parse position of the malformed copy"
 check k8_named malformed 'profiles check: k8/malformed.json: invalid character ] after object key:value pair at byte 74'
+
+# --- fuzz_workers, read out of airlock-check.sh and run on its own under a stand-in go: k15's fuzz
+# takes the count `models cpus` prints, and a command that fails or prints no count is no fuzz,
+# with the reason, never a fuzz with Go's own count.
+fuzz_dir="$work/fuzz-workers"
+mkdir -p "$fuzz_dir/bin" "$fuzz_dir/work"
+cat >"$fuzz_dir/bin/go" <<'EOF'
+#!/usr/bin/env bash
+# The stand-in go: `go -C <dir> run ./models/cmd/models cpus` answers as FAKE_GO_CPUS says: fail
+# exits 1 with no count, count-then-fail prints 8 and exits 1, anything else is printed.
+[[ "$1 $3 $4 $5" == "-C run ./models/cmd/models cpus" ]] || { echo "unexpected go $*" >&2; exit 64; }
+case "$FAKE_GO_CPUS" in
+  fail)
+    echo 'build failed' >&2
+    exit 1
+    ;;
+  count-then-fail)
+    echo 8
+    echo 'exited after the count' >&2
+    exit 1
+    ;;
+esac
+printf '%s\n' "$FAKE_GO_CPUS"
+EOF
+chmod +x "$fuzz_dir/bin/go"
+definition="$(sed -n '/^fuzz_workers() {/,/^}/p' "$script_dir/airlock-check.sh")"
+[[ -n "$definition" ]] || { printf 'FAIL: airlock-check.sh defines no fuzz_workers()\n'; exit 1; }
+eval "$definition"
+fuzz_workers_with() { # <what the stand-in go does>: fuzz_workers' status and output
+  status=0
+  output="$(PATH="$fuzz_dir/bin:$PATH" FAKE_GO_CPUS="$1" ENVOY_DIR="$fuzz_dir/envoy" WORK_DIR="$fuzz_dir/work" fuzz_workers)" || status=$?
+}
+fuzz_workers_with 8
+label="fuzz_workers prints the count models cpus prints"
+check test "$status:$output" = "0:8"
+fuzz_workers_with fail
+label="fuzz_workers fails, naming the failure, when models cpus fails"
+passed=false
+[[ "$status" -eq 1 && "$output" == *"build failed"* ]] && passed=true
+check "$passed"
+fuzz_workers_with junk
+label="fuzz_workers fails, naming what it read, when models cpus prints no count"
+passed=false
+[[ "$status" -eq 1 && "$output" == *junk* ]] && passed=true
+check "$passed"
+fuzz_workers_with 0
+label="fuzz_workers refuses a count of 0"
+check test "$status" -eq 1
+fuzz_workers_with count-then-fail
+label="fuzz_workers fails when models cpus exits non-zero, though it printed a count"
+passed=false
+[[ "$status" -eq 1 && "$output" == *"exited after the count"* ]] && passed=true
+check "$passed"
 
 # --- The verdict: a property this head does not build is no pass, and a run that judged nothing
 # is no pass either.

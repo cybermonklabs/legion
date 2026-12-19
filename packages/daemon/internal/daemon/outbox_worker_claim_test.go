@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -34,10 +35,34 @@ func TestARowOfATesterStepReachesItsAgent(t *testing.T) {
 	records := record.NewStore()
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-	putOutboxIssue(t, pool, records, issue)
 	keyed := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	own := mustClaimToken(t, issue.Key, claim.RoleTester)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		at := time.Now().UTC()
+		v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+			Source: record.PlanSourceOwner, GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: at}
+		task := record.PlanTask{Issue: issue.Key, Generation: 1, Task: "t", PlanVersion: 1, BlockText: "Build the widget.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+		steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
+			{Issue: issue.Key, Generation: 1, Task: "t", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "a"},
+			{Issue: issue.Key, Generation: 1, Task: "t", Position: 2, Role: "tester", Type: "testing", AgentKey: "a"},
+		})
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		if _, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, issue.Key, 1, "t"), task.Place,
+			record.RunStart{Claim: keyed, StartedAt: at, Entry: record.RunEntry{Entry: 2},
+				Record: func(ref record.StepRef) record.StepRecord {
+					return record.StepRecord{ID: workflow.StepID(ref.Issue(), ref.Generation(), ref.Place(), ref.Starts()),
+						Task: "t", Step: 2, Kind: record.PlaceStep, Role: string(claim.RoleTester), Type: "testing",
+						Agent: string(keyed), Generation: 1, StartedAt: &at}
+				},
+			}); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+			return err
+		}
 		for _, row := range []record.PhaseRow{
 			{Issue: issue.Key, Role: claim.RoleImplementer, Claim: keyed, StepTask: "t", StepPlace: 1, Entry: 1},
 			{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "t", StepPlace: 2, Entry: 2},
