@@ -11,10 +11,13 @@
  * opens (`moveUnloadFallback`) and removes only the keys it read and recorded, so a key a tab
  * writes while the move runs stays for the move after. An edit both kept here and committed by
  * IndexedDB is two rows, and a restore applies it once: the second copy changes nothing and goes.
+ * A browser with no IndexedDB holds each kept edit in the page's memory instead, as it holds the
+ * edits it types, and keeps its key until the server answers 1 to a frame that carried it or the
+ * person discards it (`keepInMemory`).
  */
 
 import { startEverySessionSave } from "./editing-session";
-import { openPendingEdits, type RowDocument, setPageHiding } from "./pending-edits";
+import { keepInMemory, openPendingEdits, type RowDocument, setPageHiding } from "./pending-edits";
 
 declare global {
   interface Window {
@@ -140,9 +143,11 @@ function rowOf(value: string | null): UnloadRow | undefined {
   }
 }
 
-/** What a move did: how many kept edits it recorded, and the kept edits it could not record,
- *  whose keys stay for a later move. */
+/** What a move did: how many kept edits it recorded; how many it holds in the page's memory, with
+ *  their keys, for a browser with no IndexedDB; and the kept edits it could not record, whose keys
+ *  stay for a later move. */
 export interface MoveOutcome {
+  inMemory: number;
   recorded: number;
   unrecorded: UnloadRow[];
 }
@@ -154,7 +159,9 @@ export interface MoveOutcome {
  * did not list: a key a tab writes after that stays. One tab's edits of a document are recorded in
  * the order it made them, after the rows its store already holds; a refused record keeps its key
  * and every later key of that run, each of which builds on it, for the next move, and answers them
- * as unrecorded. A key whose value it cannot read stays as it is.
+ * as unrecorded. Where the browser opens no IndexedDB, it holds each edit of the run in the page's
+ * memory as a row of its document, in the same order, and keeps its key: the key goes as that
+ * row does (`keepInMemory`). A key whose value it cannot read stays as it is.
  */
 export async function moveUnloadFallback(
   storage: Storage = window.localStorage
@@ -176,6 +183,7 @@ export async function moveUnloadFallback(
   }
   const recorded: string[] = [];
   const unrecorded: UnloadRow[] = [];
+  let inMemory = 0;
   for (const run of runs.values()) {
     run.sort((left, right) => left.time - right.time);
     const first = run[0]?.row;
@@ -184,29 +192,33 @@ export async function moveUnloadFallback(
       document: first.document,
       login: first.login,
     });
+    if (store === undefined) {
+      for (const { key, row } of run) keepInMemory(row, { key, storage });
+      inMemory += run.length;
+      continue;
+    }
     let taken = 0;
-    if (store !== undefined) {
-      try {
-        for (const { key, row } of run) {
-          await store.record(row.update, row.at).written;
-          recorded.push(key);
-          taken += 1;
-        }
-      } catch (error) {
-        console.error("Could not record a kept document edit; it stays for the next load", error);
-      } finally {
-        store.close();
+    try {
+      for (const { key, row } of run) {
+        await store.record(row.update, row.at).written;
+        recorded.push(key);
+        taken += 1;
       }
+    } catch (error) {
+      console.error("Could not record a kept document edit; it stays for the next load", error);
+    } finally {
+      store.close();
     }
     unrecorded.push(...run.slice(taken).map(({ row }) => row));
   }
   for (const key of recorded) storage.removeItem(key);
-  return { recorded: recorded.length, unrecorded };
+  return { inMemory, recorded: recorded.length, unrecorded };
 }
 
 /** The page's one move of the input a page kept as it went (`moveUnloadFallback`), made at its
  *  first reader's ask. Every reader of saved rows, and every document's admission, waits for it,
- *  so what a page that went left is a saved row, or shown as not saved, before any of them reads. */
+ *  so what a page that went left is a saved row, a row held in the page's memory, or shown as not
+ *  saved, before any of them reads. */
 let pageMove: Promise<readonly UnloadRow[]> | undefined;
 
 /** Settles once the page's move of the kept input has run, with the kept edits it could not

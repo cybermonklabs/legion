@@ -30,12 +30,14 @@
  * content and what depends on it. The rows that hold that content park in the transaction that
  * stores the recovery row (`pending-sync.ts`, `refused`). A browser that cannot open IndexedDB
  * keeps the same rows in memory instead, per document, for as long as the tab lives
- * (`memoryPendingEdits`).
+ * (`memoryPendingEdits`), and holds there too each edit a going page kept in `localStorage`,
+ * whose key goes as its row does (`keepInMemory`).
  */
 
 import { committed, settled } from "./indexed-db";
 import { PendingCount } from "./pending-count";
 import { announce, type Follower, listen } from "./pending-notices";
+import type { UnloadRow } from "./unload-fallback";
 
 const DATABASE = "dispatch-pending-edits";
 const STORE = "edits";
@@ -609,13 +611,83 @@ function documentOf(storedId: string): string {
   return storedId.startsWith(NEW_FORM) ? storedId.slice(NEW_FORM.length) : storedId;
 }
 
+/** Where a going page kept a row this tab holds in memory (`./unload-fallback.ts`): its key in
+ *  `storage`, which goes as the row does. */
+export interface KeptCopy {
+  storage: Storage;
+  key: string;
+}
+
+/** A row this tab keeps in memory, with the copy a going page kept of it where it has one. */
+interface MemoryRow extends PendingRow {
+  copy?: KeptCopy;
+}
+
 /** The rows of each document whose store had to be kept in memory, by artifact, for as long as
  * this tab lives: what a page with no IndexedDB keeps through a teardown and the admission after
- * it. A reload loses them, as it loses every unsent edit of such a page. */
-const memoryRows = new Map<string, PendingRow[]>();
+ * it. A reload loses them; what a going page kept of them in `localStorage` the next load holds
+ * here again (`keepInMemory`). */
+const memoryRows = new Map<string, MemoryRow[]>();
 
 function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey): boolean {
   return row.artifactId === storedId && row.clientId === clientId && row.seq === seq;
+}
+
+/** Removes from this tab's memory each row of document `artifactId` that `goes` names - the
+ *  server answered 1 to a frame that carried it, or the person discarded it - and the copy a
+ *  going page kept of each in `localStorage`, which goes with it. */
+function forgetMemoryRows(artifactId: string, goes: (row: MemoryRow) => boolean): void {
+  const rows = memoryRows.get(artifactId);
+  if (rows === undefined) return;
+  const left: MemoryRow[] = [];
+  for (const row of rows) {
+    if (!goes(row)) {
+      left.push(row);
+      continue;
+    }
+    try {
+      row.copy?.storage.removeItem(row.copy.key);
+    } catch (error) {
+      // The key stays, and the next load holds the row again: a send of it changes nothing.
+      console.error("Could not remove a kept document edit from localStorage", error);
+    }
+  }
+  memoryRows.set(artifactId, left);
+}
+
+/**
+ * Holds `row`, an edit a going page kept under `copy`'s key, as a row of its document in this
+ * tab's memory, for a browser with no IndexedDB, after the rows of its client this tab holds: a
+ * writable admission of the document at the row's count restores and sends it as it does every
+ * row kept in memory, and a row it cannot apply parks and is kept. The key goes only as the row
+ * does, at the server's answer 1 to a frame that carried it or at the person's Discard. A key
+ * this tab holds already is passed over.
+ */
+export function keepInMemory(row: UnloadRow, copy: KeptCopy): void {
+  const rows = memoryRows.get(row.artifactId) ?? [];
+  if (rows.some((held) => held.copy?.storage === copy.storage && held.copy.key === copy.key)) {
+    return;
+  }
+  let seq = 0;
+  for (const held of rows) {
+    if (held.clientId === row.clientId) seq = Math.max(seq, held.seq);
+  }
+  const writer = { document: row.document, login: row.login };
+  rows.push({
+    ...newRow(
+      row.artifactId,
+      row.clientId,
+      seq + 1,
+      row.update,
+      undefined,
+      row.deletes,
+      writer,
+      row.at
+    ),
+    copy,
+  });
+  memoryRows.set(row.artifactId, rows);
+  announce(row.artifactId, undefined, Promise.resolve());
 }
 
 /**
@@ -631,16 +703,13 @@ export function memoryPendingEdits(
   deleteCount?: number,
   writer: RowWriter = { document: undefined, login: undefined }
 ): PendingEdits {
-  const rowsOf = (): PendingRow[] => {
+  const rowsOf = (): MemoryRow[] => {
     let rows = memoryRows.get(artifactId);
     if (rows === undefined) {
       rows = [];
       memoryRows.set(artifactId, rows);
     }
     return rows;
-  };
-  const keep = (matches: (row: PendingRow) => boolean): void => {
-    memoryRows.set(artifactId, rowsOf().filter(matches));
   };
   const parkIn = (keys: readonly PendingKey[]): void => {
     memoryRows.set(
@@ -685,11 +754,11 @@ export function memoryPendingEdits(
       return { seq: recorded, written: changed() };
     },
     clear(at) {
-      keep((row) => !(own(row) && row.seq === at));
+      forgetMemoryRows(artifactId, (row) => own(row) && row.seq === at);
       return changed();
     },
     clearThrough(through) {
-      keep((row) => !(own(row) && row.seq <= through));
+      forgetMemoryRows(artifactId, (row) => own(row) && row.seq <= through);
       return changed();
     },
     async restoreRows() {
@@ -702,7 +771,7 @@ export function memoryPendingEdits(
         .map(restored);
     },
     drop(keys) {
-      keep((row) => !keys.some((key) => sameKey(row, key)));
+      forgetMemoryRows(artifactId, (row) => keys.some((key) => sameKey(row, key)));
       return changed();
     },
     replace({ add, park }) {
@@ -799,18 +868,12 @@ export async function readKeptRows(
     .map(keptRow);
 }
 
-/** Deletes exactly the rows `keys` names, in IndexedDB and in this tab's memory: the person's
- *  Discard. */
+/** Deletes exactly the rows `keys` names, in IndexedDB and in this tab's memory, with the copy a
+ *  going page kept of each in `localStorage`: the person's Discard. */
 export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> {
   const documents = new Set(keys.map(([storedId]) => documentOf(storedId)));
   for (const artifactId of documents) {
-    const rows = memoryRows.get(artifactId);
-    if (rows !== undefined) {
-      memoryRows.set(
-        artifactId,
-        rows.filter((row) => !keys.some((key) => sameKey(row, key)))
-      );
-    }
+    forgetMemoryRows(artifactId, (row) => keys.some((key) => sameKey(row, key)));
   }
   const done = withDatabase(undefined, async (database) => {
     const transaction = database.transaction(STORE, "readwrite");
@@ -834,7 +897,8 @@ export function discardPendingEdits(keys: readonly PendingKey[]): Promise<void> 
  * (`restoreRows`), a recovery row first, as it does the rows they copy. A row goes only as its
  * new copy is stored: where the store refuses a copy, the transaction aborts and no row changes.
  * A key no row holds is passed over. Rows this tab keeps in memory (`memoryPendingEdits`) are
- * copied and removed the same way, in memory.
+ * copied and removed the same way, in memory, and a row's copy a going page kept in
+ * `localStorage` stays, now the new row's, until the new row goes (`keepInMemory`).
  */
 export function applyKeptRows(
   keys: readonly PendingKey[],
@@ -863,11 +927,11 @@ export function applyKeptRows(
     if (rows === undefined) {
       continue;
     }
-    const copies: PendingRow[] = [];
+    const copies: MemoryRow[] = [];
     for (const key of keys) {
       const row = rows.find((held) => sameKey(held, key));
       if (row !== undefined) {
-        copies.push(copyOf(row));
+        copies.push({ ...copyOf(row), ...(row.copy === undefined ? {} : { copy: row.copy }) });
       }
     }
     memoryRows.set(artifactId, [
