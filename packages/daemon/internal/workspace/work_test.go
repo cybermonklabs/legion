@@ -14,10 +14,11 @@ import (
 
 // The idle release takes an issue's pod only when the read of its work (ReadWork, which a role's
 // shim and the pod's launcher make in the issue's own working copy) finds none. A task's working
-// copy is another jj workspace of the same clone, beside the issue's (ProvisionTask), and what its
-// agent writes there is on no remote until the agent pushes it. WorkRevset counts the working copy
-// of every workspace of the clone (working_copies()), so the read made in the issue's own working
-// copy lists an edit jj recorded in the task's working copy, and the release keeps the pod for it.
+// copy is another jj workspace of the same clone, beside the issue's (ProvisionLockedTask), and
+// what its agent writes there is on no remote until the agent pushes it. WorkRevset counts the
+// working copy of every workspace of the clone (working_copies()), so the read made in the issue's
+// own working copy lists an edit jj recorded in the task's working copy, and the release keeps the
+// pod for it.
 //
 // The fault it catches is a read of the issue's own working copy alone (its control: @ in place of
 // working_copies() in WorkRevset), which answers that the pod holds no work and lets the release
@@ -33,9 +34,9 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+	task, err := provisionTaskCopy(ctx, ctx, run, issue.Dir, branch, req.Log)
 	if err != nil {
-		t.Fatalf("ProvisionTask(%s): %v", branch, err)
+		t.Fatalf("ProvisionLockedTask(%s): %v", branch, err)
 	}
 	// read is the release's read, made in the issue's own working copy.
 	read := func() (changed bool, work []string) {
@@ -71,9 +72,9 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 
 // SnapshotTaskWorkingCopies takes each task's working-copy lock without waiting before running the
 // snapshotting jj log in that directory. When another holder keeps the lock (for example, an
-// in-flight ProvisionTask checkout), the read fails without running jj in that working copy, so
-// the caller answers no read and keeps the pod. Once the holder lets go, the snapshot succeeds and
-// releases the lock again.
+// adoption whose provision's checkout is in flight, ProvisionLockedTask), the read fails without
+// running jj in that working copy, so the caller answers no read and keeps the pod. Once the holder
+// lets go, the snapshot succeeds and releases the lock again.
 func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *testing.T) {
 	// Not parallel: asserts the flock is free right after SnapshotTaskWorkingCopies releases it; a parallel test that forks a child while the lock file is open gives that child a copy of the open file until it execs, so the flock can outlive the snapshot's close.
 	ctx := context.Background()
@@ -85,14 +86,14 @@ func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *t
 	}
 	const branch = "legion/WIDGETS-42.d"
 	pushRemoteBranch(t, run.remote, branch, "d.txt")
-	task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+	task, err := provisionTaskCopy(ctx, ctx, run, issue.Dir, branch, req.Log)
 	if err != nil {
-		t.Fatalf("ProvisionTask(%s): %v", branch, err)
+		t.Fatalf("ProvisionLockedTask(%s): %v", branch, err)
 	}
 
-	unlock, err := lockTaskCopy(ctx, task.Dir, func(string) {})
+	unlock, err := LockTaskCopy(ctx, task.Dir, func(string) {})
 	if err != nil {
-		t.Fatalf("lockTaskCopy: %v", err)
+		t.Fatalf("LockTaskCopy: %v", err)
 	}
 	var taskLogCalls int
 	runIn := func(dir string, args ...string) (string, error) {
