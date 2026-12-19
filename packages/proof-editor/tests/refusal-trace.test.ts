@@ -529,7 +529,7 @@ async function playRefusalFromTrace(
 async function expectSceneBlocked(scene: TraceScene, answered: RefusalOutcome): Promise<void> {
   const { artifact, client, keys, replaced } = scene;
   const recovery = newFormKey(artifact, client, 4);
-  expect(answered).toEqual({ changed: true, dropped: 3, kept: 3 });
+  expect(answered).toEqual({ changed: true, dropped: 3, kept: 3, keptInTab: 0 });
   expect(replaced).toHaveLength(1);
   expect(sortedKeys(replaced[0]?.holdPending ?? [])).toEqual(sortedKeys([keys.r, keys.b, keys.c]));
   expect(replaced[0]?.add.map((row) => row.kind)).toEqual(["recovery"]);

@@ -1254,7 +1254,8 @@ func (s *server) readLineWords(ctx context.Context, q queryer) (lineWords, error
 
 // lineWordsFor is lineWords for the projects keys names and the Dispatch at origins. A word
 // holds an issue key where one of those keys stands in it, in any case, at the word's start or
-// after a character that is neither a letter nor a digit, followed by `-` and a number that ends
+// after a character that is neither a letter nor a digit, followed by `-` and its number
+// (text.IssueNumberShape: from 1 up, with no leading zero), that ends
 // there: at the word's end, or before a character that is neither a letter, a digit, nor a `.`
 // that a digit follows. So `ACME-12's`, `(ACME-12)`, `fix/acme-12-lines` and
 // `legion-acme-acme-12-tester` hold ACME-12, and the lower case is caught because branch names and
@@ -1272,7 +1273,7 @@ func lineWordsFor(keys []string, origins text.Origins) lineWords {
 		quoted[index] = regexp.QuoteMeta(key)
 	}
 	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-[0-9]+(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
+		`)-` + text.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
 	return words
 }
 
