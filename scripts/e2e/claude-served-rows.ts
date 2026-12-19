@@ -101,6 +101,7 @@ import { givenUpView, stopWaitView } from "./lib/served-rows-notlost-view";
 import { Provider } from "./lib/served-rows-provider";
 import {
   unrecordedLocalStop,
+  unrecordedOutageKnown,
   unrecordedRefused,
   unrecordedStopped,
 } from "./lib/served-rows-refusals";
@@ -311,6 +312,15 @@ const ROWS: Row[] = [
     hooks:
       "no: the Send is refused before any handoff, and the Stop is pressed while the answer is held",
     run: unrecordedLocalStop,
+  },
+  {
+    name: "unrecorded-outage-known",
+    check: "c-unrecorded-refusals",
+    procedure:
+      "rows 5 and 6 with the outage known before the Send: no record in the local file, a Stop naming it at once, a restart with the store down",
+    hooks:
+      "no: the Send is refused before any handoff, and the Stop is pressed while the answer is held",
+    run: unrecordedOutageKnown,
   },
   {
     name: "load-stream",
@@ -867,6 +877,7 @@ const CONTROLS: Record<string, string[]> = {
   "mod-posts-whole-step": ["bound-8mib-output", "bound-8mib-plain"],
   "sync-error-ignored": ["transcript-sync-display", "rewrite-sync-display"],
   "stop-names-before-durable": ["unrecorded-local-stop"],
+  "journal-writes-past-unconfirmed": ["unrecorded-outage-known"],
   "rewrite-keeps-all": ["load-stream"],
   "restored-rows-hold": ["load-stream"],
   "rows-hold-every-take": ["load-never-written"],

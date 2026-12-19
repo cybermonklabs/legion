@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/claudebridge/journal.go b/packages/daemon/internal/claudebridge/journal.go
+index 127511e402..855ca038e3 100644
+--- a/packages/daemon/internal/claudebridge/journal.go
++++ b/packages/daemon/internal/claudebridge/journal.go
+@@ -1302,7 +1302,7 @@ func (j *Journal) readTranscript() bool {
+ }
+ 
+ func (j *Journal) commit(waits []*journalWait) {
+-	if err := j.resend(); err != nil {
++	if err := j.resend(); false && err != nil {
+ 		for _, w := range waits {
+ 			if len(w.records) == 0 {
+ 				w.done <- fmt.Errorf("%w: %w", ErrJournalUnconfirmed, err)
