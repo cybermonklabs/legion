@@ -39,11 +39,12 @@ the old reading and the new.
   `agentBusyUnder`, `awaitAgent`, `mootAgentTask`) decide as if only the second stood. This file's route was a
   re-admission into the generation of a stored start held by children, which left that start the task's only current
   one, the task still waiting for its agent, with no next move (`stale_children_excluded`). The engine's re-admission
-  (`EngineWrite.readmitCarried`) ends a wait for an agent (`CarryPlan`, `record/plan.go:1579-1583`), so after it the
-  start held by children is superseded (`invalidAgentWait`), the hand-off owes the task's start and the close
-  withdraws both held starts: the same fact from `staleChildren` leaves the task M1 (`stale_children_moves`), as from
-  `staleFree` (`stale_free_control`), and `stale_children_excluded` was deleted. `NoHolds`' part `childrenHeld = false`
-  still excludes the write; what refutes this hold is the no-obsolete-hold invariant.
+  (`EngineWrite.readmitCarried`) ends a wait for an agent and the start it kept (`CarryPlan`,
+  `record/plan.go:1579-1583`, asserted by `record/plan_held_test.go:316`): the written state holds no held start
+  (`agentWaiters := []`), the hand-off owes the task's start, and the same fact from `staleChildren` leaves the task
+  M1 (`stale_children_moves`), as from `staleFree` (`stale_free_control`); `stale_children_excluded` was deleted.
+  `NoHolds`' part `childrenHeld = false` still fails before the write, and the write itself now meets `NoHolds`: the
+  re-admission clears the stale held start, so nothing of this hold is left after it.
 -/
 
 namespace Workflow
@@ -453,7 +454,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     refine unheld_pointwise h ha.1 fun k hk => ?_
     have he := congrArg Task.state (ha.2 k hk).1
     exact he
-  | engineMove i t merger ra _ _ _ _ _ _ _ hcase =>
+  | engineMove i t merger ra _ _ _ _ _ _ _ _ hcase =>
     show ∀ u ∈ (moveWrite s i t merger).tasks, Unheld u
     rw [(Writes.moveWrite_frame s i t merger).2]
     rcases hcase with ⟨hf, _⟩ | ⟨hr, _⟩ | ⟨hp, _⟩
@@ -635,12 +636,12 @@ def staleChildren : State := { waitingAgent with agentWaiters := [heldStart, sta
 def staleFree : State := { waitingAgent with agentWaiters := [heldStart, { staleHeld with childrenHeld := false }] }
 
 /-- The re-admission of `s` into generation 4 that carries its run (`EngineWrite.readmitCarried`; Go's re-admission
-enters `Generation + 1`, `admit/admit.go:2303`): each task where it stood, a wait for its agent ended (`CarryPlan`,
-`record/plan.go:1579-1583`); the issue roots its own tree; no run or told mark of generation 3 (`s` holds no open run
-and no owe to carry). -/
+enters `Generation + 1`, `admit/admit.go:2303`): each task where it stood, a wait for its agent ended and the start it
+kept dropped (`CarryPlan`, `record/plan.go:1579-1583`); the issue roots its own tree; no run or told mark of
+generation 3 (`s` holds no open run and no owe to carry). -/
 def readmitted (s : State) : State :=
   { s with
-    generation := 4, runs := [], told := [], tree := s.issue,
+    generation := 4, runs := [], told := [], tree := s.issue, agentWaiters := [],
     tasks := s.tasks.map fun t => { t with wait := if t.wait = WaitAgent then "" else t.wait } }
 
 /-- The hand-off of task `a`'s start, which the re-admission leaves owed. -/
@@ -660,8 +661,8 @@ theorem readmit_children :
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel)
 
-/-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission ends task `a`'s wait for its agent; the
-hand-off owes its start; the close withdraws both held starts. Task `a` has M1. -/
+/-- (6)'s control: from `staleFree`, which keeps the invariant, the re-admission ends task `a`'s wait for its agent
+and drops both held starts; the hand-off owes its start. Task `a` has M1. -/
 theorem stale_free_control :
     Inv staleFree ∧ FactActs step 300 [] staleFree [] (readmitFact staleFree) ∧
     ∀ reaches, Progressing reaches (factOf step staleFree (readmitFact staleFree) 300 []) := by
@@ -673,13 +674,12 @@ theorem stale_free_control :
 
 /-- (6) now moves: the same fact from `staleChildren` (which meets `Contract`, `Ledger []` and `Occupants` and fails
 `NoHolds` in its part `∀ w ∈ s.agentWaiters, w.childrenHeld = false` alone), the re-admission written as the engine
-writes it, leaves task `a` its owed start (M1): the re-admission ends the task's wait for its agent, so the held start
-held by children is superseded (`invalidAgentWait`), the hand-off owes the start and the close withdraws both held
-starts. The write still fails `NoHolds` in that part. -/
+writes it, leaves task `a` its owed start (M1): the re-admission ends the task's wait for its agent and drops every
+held start, the one held by children with it, and the hand-off owes the start. The written state meets `NoHolds`. -/
 theorem stale_children_moves :
     Contract staleChildren ∧ Ledger [] staleChildren ∧ Occupants staleChildren ∧ ¬ NoHolds staleChildren ∧
     EngineWrite staleChildren (readmitted staleChildren) (handOffs (readmitted staleChildren)) [] ∧
-    ¬ NoHolds (readmitted staleChildren) ∧
+    NoHolds (readmitted staleChildren) ∧
     ∀ reaches, Progressing reaches (factOf step staleChildren (readmitFact staleChildren) 300 []) := by
   refine ⟨by contract_dec, by decide +kernel, by decide +kernel, by decide +kernel, readmit_children,
     by decide +kernel, fun reaches => ?_⟩

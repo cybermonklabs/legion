@@ -2374,7 +2374,7 @@ theorem writeKeeps : WriteKeeps := by
   | gitHub s' hk hgh => exact Writes.ledger_gitHub hk hgh hL
   | snapshot ra => exact hsame (Writes.keeps_snapshot s ra)
   | ancestry tasks hanc => exact hsame (Writes.keeps_ancestry hanc)
-  | engineMove i t merger ra hi ht _ _ _ _ _ hcase => exact Writes.ledger_engineMove hN hB hi ht hcase hL
+  | engineMove i t merger ra hi ht _ _ _ _ _ _ hcase => exact Writes.ledger_engineMove hN hB hi ht hcase hL
   | wanted => exact hsame (Writes.keeps_wanted s true)
   | endTasks ts hlen ht => exact Writes.ledger_endTasks hlen ht hL
   | reviewHandler «at» v hl =>
@@ -2771,11 +2771,12 @@ def raBefore : State :=
       id := "w", line := [implI], «at» := 1, state := TaskRunning, wait := WaitAgent }],
     agentWaiters := [raHeld], lastEffect := 2, runningAgentsKnown := true }
 
-/-- The orphan's re-admission into generation 4 that carries its run: `w` where it stood, its wait for its agent ended;
-the issue roots its own tree; no open run or owe to carry. -/
+/-- The orphan's re-admission into generation 4 that carries its run: `w` where it stood, its wait for its agent and
+the start it kept ended (`agentWaiters := []`, `record/plan.go:1579-1583`); the issue roots its own tree; no open run
+or owe to carry. -/
 def raAfter : State :=
   { raBefore with
-    generation := 4, runs := [], told := [], tree := raBefore.issue,
+    generation := 4, runs := [], told := [], tree := raBefore.issue, agentWaiters := [],
     tasks := raBefore.tasks.map fun t => { t with wait := if t.wait = WaitAgent then "" else t.wait } }
 
 /-- **The carrying re-admission broke the ledger when it left no start to its fact.** From `raBefore`, which keeps the
