@@ -332,9 +332,9 @@ test("every other completion reports the commit the workspace stands on, and rea
   }
 });
 
-// A role of the deployment completes the step it works, `step`, which ends with no handoff record,
+// A role of the issue's plan completes the step it works, `step`, which ends with no handoff record,
 // so it reports the commit its workspace stands on wherever its issue stands.
-test("a role of the deployment reports the commit the workspace stands on, and reads no record", async () => {
+test("a role of the issue's plan reports the commit the workspace stands on, and reads no record", async () => {
   for (const [phase, role] of [
     ["step", "checker"],
     ["step", "code-checker"],
@@ -507,7 +507,7 @@ const WRITTEN: Readonly<Partial<Record<LegionPhase, { word: HandoffWord; role: L
   reviewing: { word: "review", role: "reviewer" },
 };
 
-// Every role, a role of the deployment among them, completing each phase a daemon can name for its
+// Every role, a role of the issue's plan among them, completing each phase a daemon can name for its
 // claim while the issue stands in each phase it can stand in, with the shared workspace standing
 // on `SIBLING` and Dispatch holding a record of every file-backed word. The phase the daemon names
 // decides what is sent, and the issue's phase only whether that is the issue's own phase: a phase
@@ -619,7 +619,7 @@ test("the pane reports the record of the phase the daemon names for the claim, n
 // other than an architect's, that has no run of a known phase at the issue's generation, or one of
 // no task of the plan. Every such completion is refused before Dispatch or the workspace is read,
 // where the role works the issue's phase as much as where it does not: the tester in testing, the
-// implementer in retro, a role of the deployment at its own step, the tester once the issue moved
+// implementer in retro, a role of the issue's plan at its own step, the tester once the issue moved
 // on to reviewing, and the merger on a done issue.
 test("a record that names no completion phase is refused before Dispatch or the workspace is read, wherever the issue stands", async () => {
   for (const [phase, role] of [

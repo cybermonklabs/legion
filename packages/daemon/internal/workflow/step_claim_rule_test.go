@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -123,19 +122,17 @@ func TestAStoredRunKeepsItsClaimWhenThePlanAndReportsNameOthers(t *testing.T) {
 	})
 }
 
-// Reservation comes from the engine's deployment, not the roles present in this plan. Both
-// tasks must start independently, and tester:k keeps its logical name without taking that
-// other role's canonical claim. Control: dropping configured reservations starts checker on
-// the tester's work, while restoring the broad spelling rule breaks arbitrary-name cases above.
+// A role's canonical name is reserved for Legion's roles, not the roles present in this plan. Both
+// tasks must start independently, and tester:k keeps its logical name without taking the
+// implementer's canonical claim. Control: dropping the reservations starts the tester on the
+// implementer's claim, while restoring the broad spelling rule breaks arbitrary-name cases above.
 func TestARetainedConfiguredRoleNameStartsOnItsStepsOwnClaim(t *testing.T) {
 	t.Parallel()
-	for _, reserved := range []claim.Role{claim.RoleImplementer, "checker"} {
+	for _, reserved := range []claim.Role{claim.RoleImplementer} {
 		t.Run(string(reserved), func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			cfg := returnEngine().cfg
-			cfg.Deployment.Roles["checker"] = plan.RoleDef{Name: "checker", Type: plan.TypeTesting}
-			engine := New(record.NewStore(), cfg, nil)
+			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
 			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 			seedTasks(t, pool, root.Key, root.Generation,

@@ -717,7 +717,7 @@ func TestAJoinsReturnHeldForChildrenKeepsEachReport(t *testing.T) {
 
 // A join keeps the return target that a failed tester's report on the pull request's head names
 // while a stale step of the join runs again, and discards the target of a stale tester's report.
-// The plan `builder implementer tester+reviewer acceptance:owner` has a step of a deployment role
+// The plan `builder implementer tester+reviewer acceptance:owner` has a step of a role of the issue's plan
 // of the type implementation before the built-in implementer, so a kept target lost to 0 returns
 // the work to the builder, before the implementer the tester named, and a stale target kept
 // returns it to the implementer, which the tester's report on the current head no longer names.
@@ -734,9 +734,6 @@ func TestAJoinKeepsOnlyTheCurrentHeadTestersExplicitReturnTarget(t *testing.T) {
 			t.Run(fmt.Sprintf("stale-tester=%t/tester-first=%t", staleTester, testerFirst), func(t *testing.T) {
 				pool := migratedPool(t)
 				engine := returnEngine()
-				deployment := deploymentRoles()
-				deployment.Roles["builder"] = plan.RoleDef{Name: "builder", Type: plan.TypeImplementation}
-				engine.cfg.Deployment = deployment
 				root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
 					Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 				seedIssue(t, pool, root)
@@ -928,9 +925,6 @@ func TestAJoinBeforeAPlanReviewRoleNamesEachRoundOnce(t *testing.T) {
 			Role: "critic", PlanVersion: 2, Type: plan.TypeReview, Prompt: "# Critic"})
 		seedJoinedReviewerHistory(t, pool, key, generation, "a", 4)
 	})
-	if _, defined := engine.cfg.Deployment.Roles["critic"]; defined {
-		t.Fatal("the engine's deployment defines critic, want it a role of the plan alone")
-	}
 	pr := joinPullRequest(root.Key, headOne)
 
 	reviewerAgent, criticAgent := plan.Agent{Task: "a", Place: 4}.ID(), plan.Agent{Task: "a", Place: 5}.ID()

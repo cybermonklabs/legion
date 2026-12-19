@@ -70,8 +70,8 @@ const (
 	// once and separated by single spaces; empty for a run that names no owner.
 	TokenCommandRepository = "LEGION_GITHUB_REPOSITORY"
 	// TokenCommandRole names, in a token_command's environment, the role whose lease the daemon
-	// wants (LeaseRoleFor): a role of Legion's by its name, and a role the deployment or an
-	// issue's plan defines as implementer or architect by its type. It is empty for a call that is
+	// wants (LeaseRoleFor): a role of Legion's by its name, and a role an issue's plan defines as
+	// implementer or architect by its type. It is empty for a call that is
 	// no role's: a read lease (ReadToken), the release of every installation (InstalledOwners,
 	// AppLogin) and a write lease the daemon asks for itself (Token without leaseRoleOf).
 	TokenCommandRole = "LEGION_GITHUB_ROLE"

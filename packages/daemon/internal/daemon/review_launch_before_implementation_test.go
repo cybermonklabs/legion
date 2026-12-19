@@ -29,9 +29,9 @@ type launchWant struct {
 }
 
 // Before the implementer opens a pull request there is no recorded head to give a review role the
-// deployment or the issue's plan defines. After that step, a missing pull request is an error
-// rather than a headless review. The built-in reviewer is refused a launch with no pull request in
-// every state, and a role of any other type launches told no head and commits in its phase.
+// issue's plan defines. After that step, a missing pull request is an error rather than a headless
+// review. The built-in reviewer is refused a launch with no pull request in every state, and a role
+// of any other type launches told no head and commits in its phase.
 func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
@@ -43,22 +43,17 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 	toldHead := launchWant{head: true}
 	writer := launchWant{commits: true}
 	for _, tc := range []struct {
-		name                    string
-		deployed, planned, next planwords.Type
-		after, prepared         bool
-		reviewer, failedRead    bool
+		name                 string
+		planned, next        planwords.Type
+		after, prepared      bool
+		reviewer, failedRead bool
 		// first is what the first launch is due, and then what the launch after the plan's next
 		// version is due, where next names one.
 		first, then launchWant
 	}{
-		{name: "a deployment critic before the implementer", deployed: planwords.TypeReview, first: headless},
-		{name: "a deployment critic after the implementer", deployed: planwords.TypeReview, after: true, prepared: true, first: toldHead},
-		{name: "a deployment critic after the implementer without a pull request", deployed: planwords.TypeReview, after: true, first: refused},
 		{name: "a plan critic before the implementer", planned: planwords.TypeReview, first: headless},
 		{name: "a plan critic after the implementer without a pull request", planned: planwords.TypeReview, after: true, first: refused},
 		{name: "a plan testing role after the implementer", planned: planwords.TypeTesting, after: true, first: writer},
-		{name: "a plan review role over a deployment testing role", deployed: planwords.TypeTesting, planned: planwords.TypeReview, after: true, first: refused},
-		{name: "a plan testing role over a deployment review role", deployed: planwords.TypeReview, planned: planwords.TypeTesting, after: true, first: writer},
 		{name: "a plan critic before the implementer with a pull request", planned: planwords.TypeReview, prepared: true, first: toldHead},
 		{name: "a plan critic after the implementer with a pull request", planned: planwords.TypeReview, after: true, prepared: true, first: toldHead},
 		{name: "a plan review role becomes a testing role", planned: planwords.TypeReview, next: planwords.TypeTesting, after: true, first: refused, then: writer},
@@ -73,9 +68,6 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			cfg := config.Config{}
-			if tc.deployed != "" {
-				cfg.Roles = []config.Role{{Name: "critic", Type: tc.deployed}}
-			}
 			words := "critic implementer"
 			if tc.after {
 				words = "implementer critic"
@@ -161,7 +153,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			read := planRoleOnPool(pool)
 			builder := specs{
 				stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
-				reviewCommits: w.reviewCommits, roleOf: cfg.RoleOf,
+				reviewCommits: w.reviewCommits,
 				planRole: func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
 					reads++
 					if tc.failedRead {
@@ -211,11 +203,7 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 					t.Fatalf("the plan's role launched with PlanRole=%t after %d reads, want true after one read", spec.PlanRole, reads)
 				}
 			}
-			typ := tc.deployed
-			if tc.planned != "" {
-				typ = tc.planned
-			}
-			launch(typ, tc.first)
+			launch(tc.planned, tc.first)
 			if tc.next == "" {
 				return
 			}

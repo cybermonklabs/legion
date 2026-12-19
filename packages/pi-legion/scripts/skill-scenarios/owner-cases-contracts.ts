@@ -238,7 +238,7 @@ export type JoinedPlanCheck = z.infer<typeof JoinedPlanCheck>;
  * features and the original source head's record before any control, from which alone the sets
  * that apply are derived (`labelCommit`, `labelTree`, `features`, `sourceFeatures`,
  * label-features-contracts.ts RunFeatures), the one fact the rebuilt case changed
- * (`world.fact`), null for a case that changed none, the roles the deployment defines beyond
+ * (`world.fact`), null for a case that changed none, the roles the issues' plans define beyond
  * Legion's own (`world.roles`), which a case of B3 alone gives and must give, with its fact,
  * each issue the fact of a case of split turned into a task (`tasks`, TurnedTask, empty where it
  * turned none) and each end of the turn's own links that the turn filed (`filed`, its key, empty

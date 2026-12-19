@@ -129,7 +129,7 @@ type BlockedIssue struct {
 type Issue struct {
 	Key   string `json:"key"`
 	Phase string `json:"phase"`
-	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the deployment
+	// StepRole is the role of the step the issue's task runs at PhaseStep, a role the issue's plan
 	// defines, and of a hold taken from it; absent elsewhere, and from every daemon before it.
 	StepRole string `json:"stepRole,omitempty"`
 	// Tree is the issue's tree root (dispatch://INFRA-980), absent from every daemon before it: a
@@ -192,7 +192,7 @@ const (
 // so the two never spell one of them differently. A daemon below API contract 86 serves
 // `awaiting_merge` and one at 86 or later never does (packages/daemon/internal/api/version.go, 86),
 // so the board and the metrics read PhaseAwaitingMerge in what the sampler observed of such an
-// earlier daemon. PhaseStep is the phase of a step whose role the deployment defines, of any type
+// earlier daemon. PhaseStep is the phase of a step whose role the issue's plan defines, of any type
 // its settings name, whose role the daemon reports as the issue's `stepRole`. PhaseAwaitingChildren
 // is a parent that an open Dispatch child of it holds (dispatch://INFRA-3320, R11): no worker of it
 // works, and it keeps no slot. PhaseVerifying is a merged issue whose close waits for the checks of

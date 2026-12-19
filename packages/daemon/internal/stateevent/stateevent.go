@@ -52,7 +52,7 @@ type Change struct {
 type Field string
 
 // The six fields Dispatch observes of an issue, named as the state route serves them. stepRole is
-// the role of the running step of an issue at step or held from it, a role the deployment defines.
+// the role of the running step of an issue at step or held from it, a role the issue's plan defines.
 const (
 	FieldPhase     Field = "phase"
 	FieldTree      Field = "tree"

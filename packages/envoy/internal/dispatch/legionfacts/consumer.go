@@ -249,7 +249,7 @@ type process struct {
 //     pass computes each signalled issue, and, at the consumer's start and after each connection
 //     of its listener, each issue whose stored plan_tuples differs from the count of its plans'
 //     tuples now (WorkflowSignals, workflowIssues).
-//  5. The issue's runs of the steps of the roles the deployment defines, woken by Deps.Workflow
+//  5. The issue's runs of the steps of the roles the issues' plans define, woken by Deps.Workflow
 //     as its plans are: a run write appends no event and signals its issue on
 //     workflowstore.RunsChannel, and a pass computes each signalled issue, and each whose stored
 //     run_tuples differs from the count of its runs' tuples now, as it computes a plan's issue.

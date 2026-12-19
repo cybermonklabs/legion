@@ -22,7 +22,7 @@ import { type HandoffReporter, type StepCopy, stepCopy } from "./handoff-record"
 
 /** The claim a session registered, as the phase ops need it, and as the claim boot
  * (`legion-claim-core`) records it: its own id, the daemon's answer for tree, issue and role (one
- * of Legion's six or a role of the deployment, as the registration's schema reads it), the secret
+ * of Legion's six or a role of the issue's plan, as the registration's schema reads it), the secret
  * every grant is minted with, and the claim token and launch generation the routes that name the
  * claim itself rather than a grant — `claims/ready`, `claims/turn-outcome`,
  * `claims/ready-for-update` — carry. The token and the secret are the pair the claim routes
@@ -459,10 +459,10 @@ export function legionToolDescription(host: {
     "the daemon accepts a completion only from the role working the current step of its task, " +
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
-    "architect), `verdict` pass|fail from the tester, a role of the deployment or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
-    "any other role there: only a tester, a role of the deployment or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
+    "architect), `verdict` pass|fail from the tester or a role of the issue's plan on a phase completion (the daemon refuses a verdict from " +
+    "any other role there: only a tester or a role of the issue's plan reports a verdict) and pass|pending|fail on a production check report (pending: production does not carry the merge " +
     "yet, or carries it with a requirement only the deploy can show still unobserved. On the check's last look, pending closes the check as not run). " +
-    "A fail, the tester's, a role of the deployment's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
+    "A fail, the tester's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
     "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
     "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
@@ -475,7 +475,7 @@ export function legionToolDescription(host: {
     "This call reads from Dispatch the newest record your session wrote of the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and reports it with `commit`, the head that record's body names " +
     "(`head`, the 40-character lower-case commit the work it reports was done against); in implementing, the implementer's must be the commit its " +
-    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the deployment or of the issue's plan, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record of yours, or with an implement record naming no head, report the commit the working copy stands on. It " +
+    "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the issue's plan, the completion of the phase retro, which a run that started before this release keeps before the merge, and a phase you left with no record of yours, or with an implement record naming no head, report the commit the working copy stands on. It " +
     "refuses, posting nothing, a record of the issue that names no `completionPhase` for your claim (upgrade the daemon where it is older than that key; a newer daemon names none where your claim runs no run of the issue), a planning, implementing, testing or reviewing phase you work with no record of yours, a Dispatch that does not answer, and, in implementing, an implement record naming no head, an " +
     "implementer's `@-` not yet on that branch at origin, or an implement record whose head is not that pushed `@-`, each naming the remedy. " +
     "Once the daemon records the task's pull request merged and GitHub deleted its branch, a completion whose `@-` is the merged head and whose record names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
@@ -581,7 +581,7 @@ export interface PhaseOpRuntime {
   /** What a completion by `role` reports beside its summary, read from the daemon's record of the
    * issue (`findHandoffReport` with the pane's environment and Dispatch): the newest record the
    * session wrote of the phase the daemon names for the claim's completion (`completionPhase`),
-   * or `@-` alone where that phase writes none (a role of the deployment or the issue's plan
+   * or `@-` alone where that phase writes none (a role of the issue's plan
    * included), where the claim's run has left it and Dispatch holds none of it, or where the
    * implementer's record of a phase it left names no head. A record that names the plan's tasks
    * hands it the claim's step (`claimStep`), whose working copy and branch it reads. Throws naming

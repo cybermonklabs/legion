@@ -482,8 +482,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 //     (api.DaemonAPIWorkspaceMergedHeads);
 //   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
 //     already pins an Oh My Pi that takes the flag, and the probe requires that image's plugin contract;
-//   - the capability whose role-init prepares the recorded review commits of a review role a
-//     deployment defines (api.DaemonAPIReviewRoles).
+//   - the capability whose role-init prepares the recorded review commits of a review role an
+//     issue's plan defines (api.DaemonAPIReviewRoles).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
 		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
@@ -663,8 +663,8 @@ func requirements(key string, reservation config.Reservation) (corev1.ResourceRe
 // lifetime), over the worker stream and with the workflow's App tokens as every pod's provisioning
 // token source (the implement App's, minted for the repository it provisions) and every tree
 // role's gh bundle (appauth.GitHubBundles, minted as the App the role acts as on its issue, which
-// roleApps, the boot's one reader of a claim's App, names: the App of each role the deployment
-// defines, or of the type of a role the plan of the claim's issue defines, read from the store; a
+// roleApps, the boot's one reader of a claim's App, names: the App of each of Legion's roles, or
+// of the type of a role the plan of the claim's issue defines, read from the store; a
 // directory for each owner of a repository the claim works that the role's App is installed on,
 // read from GitHub at every bundle, the claim's repositories beside the pod's read from the
 // records of dispatchProject (claimRepositoriesOf), and one for each owner a configured rename
@@ -713,7 +713,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		_ func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts.Conns, opts.StreamURL, opts.Store, opts.CacheRepositories = listener, address, st, cached
 		// The boot's one reader of a role's App, which the credential and each walk's memo of
-		// bundles read alike: the deployment's roles, and a role of an issue's plan from the store.
+		// bundles read alike: Legion's roles, and a role of an issue's plan from the store.
 		opts.RoleApps = roleApps
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until

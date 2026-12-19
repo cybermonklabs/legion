@@ -49,8 +49,8 @@ func TestOmpLauncherLaunchIsInnerCommand(t *testing.T) {
 	}
 }
 
-// The Oh My Pi launcher passes the model its spec names: a role of the deployment whose settings
-// give a model runs it, not the profile's @default.
+// The Oh My Pi launcher passes the model its spec names: a role of a plan whose block names a model
+// runs it, not the profile's @default.
 func TestTheOmpLauncherNamesTheSpecsModel(t *testing.T) {
 	t.Parallel()
 	spec := testSpec()

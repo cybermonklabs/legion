@@ -143,7 +143,7 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 // the pod the issue's Sandbox holds as lacking (startPodLack): a start in a slot the pod lacks, the
 // second implementer's `implementer-2`, by that slot; a start whose role the pod lacks by its role,
 // in the words the notice has always had; and both where both wait. The control is the notice
-// saying of every wait that the pod was made before the deployment defined its roles, which says
+// saying of every wait that the pod was made before the issue's plan named its roles, which says
 // the pod lacks the role implementer, which it holds.
 func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
 	t.Parallel()
@@ -161,13 +161,13 @@ func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T)
 	}{
 		{name: "the pod lacks the slot of a claim's agent", lacks: map[claim.Role]string{"implementer-2": pod}, second: true,
 			want: []string{"implementer of LEGION-208 cannot start.", "was made without " + slot + ", and no role runs in it."},
-			not:  "before the deployment defined"},
+			not:  "before the issue's plan named"},
 		{name: "the pod lacks a role", lacks: map[claim.Role]string{checkerRole: pod}, checker: true,
-			want: []string{"checker of LEGION-208 cannot start.", "was made before the deployment defined checker, and no role runs in it."},
+			want: []string{"checker of LEGION-208 cannot start.", "was made before the issue's plan named checker, and no role runs in it."},
 			not:  "the slot of the claim's agent"},
 		{name: "the pod lacks a slot and a role", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, second: true, checker: true,
 			want: []string{"implementer, checker of LEGION-208 cannot start.",
-				"was made without " + slot + ", and before the deployment defined checker, and no role runs in it."}},
+				"was made without " + slot + ", and before the issue's plan named checker, and no role runs in it."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
@@ -228,14 +228,14 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 	}{
 		{name: "the runtime names no pod",
 			want: []string{"checker of LEGION-208 cannot start.", "was made " + unread + ", and no role runs in it."},
-			not:  []string{"before it could run the task branch", "before the deployment defined", "the slot of the claim's agent"}},
+			not:  []string{"before it could run the task branch", "before the issue's plan named", "the slot of the claim's agent"}},
 		{name: "the runtime reads no lack of the start", pod: pod,
 			want: []string{"checker of LEGION-208 cannot start.", "was made " + unread + ", and no role runs in it."},
-			not:  []string{"before it could run the task branch", "before the deployment defined", "the slot of the claim's agent"}},
+			not:  []string{"before it could run the task branch", "before the issue's plan named", "the slot of the claim's agent"}},
 		{name: "beside a start whose slot the runtime reads the pod as lacking", pod: pod, lacks: map[claim.Role]string{"implementer-2": pod}, second: true,
 			want: []string{"implementer, checker of LEGION-208 cannot start.",
 				"was made without implementer-2, the slot of the claim's agent, and " + unread + ", and no role runs in it."},
-			not: []string{"before it could run the task branch", "before the deployment defined"}},
+			not: []string{"before it could run the task branch", "before the issue's plan named"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
@@ -303,23 +303,23 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 		{name: "a task branch the pod cannot adopt", lacksTaskBranch: pod,
 			starts: []start{{role: claim.RoleImplementer, branch: branch}},
 			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + onBranch + ", and no role runs in it."},
-			not:    []string{"before the deployment defined", "the slot of the claim's agent"}},
+			not:    []string{"before the issue's plan named", "the slot of the claim's agent"}},
 		{name: "a task branch the pod cannot adopt, of an agent whose slot the pod has", lacksTaskBranch: pod,
 			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer, branch: branch}},
 			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + onBranch + ", and no role runs in it."},
-			not:    []string{"before the deployment defined", "the slot of the claim's agent"}},
+			not:    []string{"before the issue's plan named", "the slot of the claim's agent"}},
 		{name: "a slot the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod},
 			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}},
 			want:   []string{"implementer of LEGION-208 cannot start.", "was made without " + slot + ", and no role runs in it."},
-			not:    []string{"before the deployment defined", "task branch"}},
+			not:    []string{"before the issue's plan named", "task branch"}},
 		{name: "a role the pod lacks", lacks: map[claim.Role]string{checkerRole: pod},
 			starts: []start{{role: checkerRole}},
-			want:   []string{"checker of LEGION-208 cannot start.", "was made before the deployment defined checker, and no role runs in it."},
+			want:   []string{"checker of LEGION-208 cannot start.", "was made before the issue's plan named checker, and no role runs in it."},
 			not:    []string{"the slot of the claim's agent", "task branch"}},
 		{name: "a slot, a role and a task branch the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, lacksTaskBranch: pod,
 			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}, {role: checkerRole}, {role: claim.RoleTester, branch: branch}},
 			want: []string{"implementer, checker, tester of LEGION-208 cannot start.",
-				"was made without " + slot + ", and before the deployment defined checker, and " + onBranch + ", and no role runs in it."}},
+				"was made without " + slot + ", and before the issue's plan named checker, and " + onBranch + ", and no role runs in it."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)

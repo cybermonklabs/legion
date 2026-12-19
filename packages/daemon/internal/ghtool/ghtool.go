@@ -85,10 +85,10 @@ type Recorder interface {
 // function a pane's bundle comes from, appauth.GitHubCredential over the daemon's App tokens,
 // every owner the role's App is installed on, the repositories the daemon records for the claim
 // (appauth.ClaimRepositories, whose owners' directories the bundle holds beside the issue
-// repository's owner's) and the roles the deployment and the issue's plan
-// define (appauth.RoleApps): it mints the bundle, for the agent's issue, as the App the agent's
+// repository's owner's) and the roles the issue's plan
+// defines (appauth.RoleApps): it mints the bundle, for the agent's issue, as the App the agent's
 // role acts as there (appauth.RoleApps.Of), implement for an implementer or a merger, review for
-// every other role of Legion's, a role of the deployment's as its github_app names and a role of
+// every other role of Legion's, and a role of
 // the issue's plan as the App of its type, and refuses a role that acts as no App before anything
 // is minted. The App each call's record and log line name is the one the bundle's default
 // directory was minted as (ghconfig.Rendered.App, Answer.app), so the App a call names is the App

@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -105,20 +104,4 @@ func engineHooks(hooks []config.Hook, prompts map[string]string) []workflow.Hook
 		})
 	}
 	return running
-}
-
-// deploymentApps is each role the deployment defines with the App its github_app names: the
-// implement App for `implement`, the review App otherwise, review being the setting's default.
-// It is the map every reader of a role's App hands appauth.AppRoleFor, which stays the one
-// decision.
-func deploymentApps(roles []config.Role) appauth.DeploymentApps {
-	apps := make(appauth.DeploymentApps, len(roles))
-	for _, role := range roles {
-		app := appauth.Review
-		if role.GitHubApp == config.RoleAppImplement {
-			app = appauth.Implement
-		}
-		apps[role.Name] = app
-	}
-	return apps
 }

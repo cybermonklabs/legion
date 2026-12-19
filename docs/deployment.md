@@ -31,7 +31,7 @@ It keeps no list of its own and writes no project document.
 Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
 Existing launch records retain their historical profile; every new launch records `rebuilt`.
-Deployment-defined roles remain under the top-level `roles` setting and keep their own prompt between shared guidance.
+A role an issue's plan defines keeps its own prompt between shared guidance.
 Alerts and watched workflows' failed runs leave the controller.
 Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
 
@@ -161,11 +161,11 @@ installation the command may release, which the boot's read of the App's login a
 account, sorted, each once and separated by single spaces, empty where the daemon names no owner; and
 `LEGION_GITHUB_ROLE`, the role whose gh files the token is for: a role of Legion's by its name
 (`implementer`, `merger`, `architect`, `planner`, `tester`, `reviewer`, `controller`, `sub-owner`
-or `acceptance`), and a role of `roles` or of an issue's plan by its type, `implementer` for the type
+or `acceptance`), and a role of an issue's plan or of a repository's role file by its type, `implementer` for the type
 `implementation` and `architect` for `design`, `planning`, `testing` and `review`.
 It is empty for a call that is no role's: a read-only token, the read of every installation and of
 the App's login, and a token the daemon asks for its own reads and writes.
-A role of `roles` or of a plan whose type is none of those five (no type, or a type of
+A role of a plan or of a role file whose type is none of those five (no type, or another word, such as a type of
 `role_types`) gets no token from a `token_command`: its gh files fail, naming the role.
 Two roles told different `LEGION_GITHUB_ROLE` values never share a token, so a command may give
 them two releases of one App; roles told the same value share one.
@@ -207,8 +207,7 @@ Both Apps are public GitHub Apps, so any GitHub account can install them.
 What such an install gives depends on where the daemon gets its tokens.
 A daemon that gets its tokens from the secrets broker through `token_command`, as this runbook configures it, is bounded by the broker: the broker releases a token only for the accounts the profile names, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing.
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
-There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation), and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
-A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
+There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger and each role of an issue's plan of the type implementation), and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
 The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
@@ -1091,7 +1090,7 @@ Dispatch identity the broker can issue").
 
 Set `role_prompt_files` in `legion.yaml` to replace the job text of `planner`, `implementer`, `tester` or `reviewer`.
 Give each role at most one path.
-Relative paths are relative to `legion.yaml`, as for `roles.<name>.prompt_file`.
+Relative paths are relative to `legion.yaml`, as for a hook's `prompt_file`.
 
 ```yaml
 role_prompt_files:
@@ -1124,43 +1123,40 @@ If the source is in a Kubernetes ConfigMap, mount the directory: Kubernetes does
 If the source becomes missing, unreadable, blank or not a regular file, the daemon keeps the last valid copy and warns once for the repeated refusal.
 Restart the daemon to change which files `legion.yaml` names.
 
-## Roles the deployment defines
+## Roles beyond Legion's own
 
-`roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
-A step of an owner's plan names such a role as it names Legion's planner, implementer, tester, reviewer and acceptance.
-The loader and `legion config check` judge both keys, and the state's `settings` show both keys.
-`worker_backends`, `worker_stall_backstop_hours` and `role_config_files` take such a role.
-Under `runtime: kubernetes` each issue pod is built with a launcher and a role Secret for each such role.
-`register_plan` accepts deployment roles and roles the issue's plan defines.
-`default_steps` and the operator's `legion claims spawn` accept Legion's roles and the deployment's, but no role an issue's plan defines.
-Each key of `roles` is the role's name: a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits, none of Legion's own names (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance`), and none of the names an issue pod uses for itself in its log and its roles directory (`launcher`, `legion-testpg`, `panic`, `runtime`, `testpg`, `workload-identity`, `session-writer`).
-Nor is the name one Legion gives a second or later agent of another role, that role's name with a dash and a number from 2, the role cut so that the name holds at most 32 characters, such as `planner-2`, or `checker-2` where `checker` is a role of `roles`.
-The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
-Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
-The `type` of its steps is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
-The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
-The role part of the agent's prompt is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/core/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
-The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
-The `model` is a non-empty string.
-The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written.
-Where it names one, the `model` is the model the role's agent runs (`--model <model>`).
-Without it, the agent's own settings choose, as for Legion's roles: Oh My Pi runs its `default` model role (`--model @default`), and Claude Code its own default.
-The `github_app` is `implement` or `review`, `review` by default, and the loader refuses `implement` for a role of the type `review`.
-`role_types` lists the types a deployment adds to Legion's five, each named once.
-Boot, `legion config check` and `legion probe-boot` read each role's `prompt_file` as they read a hook's, and refuse one that is missing, unreadable or empty.
-Where the file writes the path in a path's shape (`a-z`, `0-9`, `.`, `_`, `-` and `/`, with no token's run), the refusal names it: `roles.<name>.prompt_file <path> could not be read: <error>` or `roles.<name>.prompt_file <path> is empty`.
-Otherwise it names the key alone: `roles.<name>.prompt_file names a file that could not be read: <why>` or `roles.<name>.prompt_file names a file that is empty`.
-Boot copies the words it read below the state directory, and a launch of the role reads that copy, never the operator's file.
-Each launch reads the file again into the copy first, as it reads `instructions`: an edit reaches the next launch with no restart, and a file an edit leaves missing, unreadable or empty keeps the copy last read, with the same log lines (below, "An edited instructions file needs no restart").
-`legion config check` prints one line for each role, `roles.<name>: type <type>, model <model>, App <app>, prompt <path>`.
-Where the model holds a token's run, that line and the state's `settings` show the key `roles.<name>.model` in its place, never the model.
-A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its eight digits), so it is shown by its key too.
+`legion.yaml` defines no role.
+The loader refuses a file that sets `roles`, so the daemon does not boot and `legion config check` exits 1, with the message `roles was replaced by the roles an issue's plan defines, each a plan_role block of its plan, and by a repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own: remove roles from legion.yaml`.
+A role beyond Legion's own comes from an issue's plan: a `plan_role` block names the role, its type and, where it names one, its model, and the block's text is the role's prompt ([Concepts](site/src/content/docs/legion/concepts.md), "The plan of an issue").
+It also comes from a role file of the issue's repository (below).
+A role's name is a word of `a-z`, `0-9` and `-` that starts with a letter, at most 32 characters, and a plan gives a role of its own none of the names Legion holds already (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`, `controller`, `sub-owner`, `acceptance` among them).
+A repository's role file, `.legion/roles/<role>.md`, adds to or replaces the text of one of Legion's roles in that repository's work ("Rebuilt role resources", above).
 
-A step of such a role runs at the phase `step`, at the place the task's steps give it.
+A role file for a name none of Legion's defines a role of its own, which a step of the plan of an issue in that repository may name.
+Its YAML front matter names the role's `type`, any word of the role grammar, and may name its `model`, which must be one `models` lists; the text after the front matter is the role's prompt, and a file with none defines no role. A file holds at most 64 KiB.
+A front matter that names a `mode` defines no role, since `mode` says how a file applies to one of Legion's roles.
+`register_plan` reads such a file for each role a step of the plan names that neither Legion nor the plan defines, from the issue's repository, every file of one give at one commit of its default branch, after it judged the plan's own causes: it lists `.legion/roles` once at that commit and reads only the files the listing holds, so a name with no file costs no read and a listed file over 64 KiB is refused unread. A symlink listed there is read as a file, and where GitHub lists 1,000 entries, the most it lists of a directory, a name the listing lacks is read directly.
+It records the role with that version of the plan, as a role the plan defines, so every later reader of the plan takes it as one. A later version keeps the definition that the plan in force records for a role a file defined; the file is read again only for a version whose plan in force holds no role of that name from a role file.
+A file that defines no role, such as one of more than 64 KiB, one that is not UTF-8 text or holds a NUL byte, or one with no front matter, no type, an empty type, a type outside the role grammar or no prompt, refuses the plan with `409 PLAN_REFUSED`, naming the file, the commit and what is wrong, beside the plan's other reasons in one answer.
+A read of GitHub that fails is answered `502 REPOSITORY_READ_FAILED`, naming the file, and the same registration given again reads the file again; unlike a launch, `register_plan` never takes a copy of the file kept from an earlier read, since the plan records the role it defines.
+A step that names a role neither Legion, the plan nor a role file of the repository defines refuses the plan, naming the step and the role.
+An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
+
+`role_types` lists the types of a step a deployment adds to Legion's five, each named once; the loader and `legion config check` judge it, and the state's `settings` show it.
+A role an issue's plan defines, by its block or by a repository's file, may have any type of the role grammar: a type is a label.
+`worker_backends` takes Legion's issue roles alone, `role_config_files` and `worker_stall_backstop_hours` take those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
+The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
+
+A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
-Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
-An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
-Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+Such a role runs on Oh My Pi.
+The role part of its agent's prompt is the daemon's `roles/pod.md`, the block's text and the daemon's `roles/core/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
+The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
+Where the block names a `model`, which must be one `models` lists, the role's agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
+The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
+Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
+An issue pod built before the plan named such an agent runs it once the pod's update round or its release replaces the pod.
+Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
 Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
 
@@ -1173,9 +1169,9 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is an issue role: one of Legion's (`architect`, `planner`, `implementer`, `tester`,
-`reviewer`, `merger`) or a role `roles` defines. Each value is `omp` or `claude`, and a role left
-out runs on Oh My Pi. What each harness may run is
+Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`,
+`reviewer`, `merger`). Each value is `omp` or `claude`, and a role left
+out runs on Oh My Pi, as a role an issue's plan defines always does. What each harness may run is
 one table, `runtime.Backends` (`packages/daemon/internal/runtime/backend.go`): Claude Code runs the
 phase workers alone, since the architect's loop and the controller's are proven only on Oh My Pi,
 and it runs them under either runtime — a tmux
@@ -1220,8 +1216,7 @@ makes the same refusals:
   `dist/envoy-channel.js` and each role's generated plugins, Legion's and one for each pinned
   community package, at `legion/roles/<role>/<plugin>/.claude-plugin/plugin.json`
   for `<plugin>` `legion`, `superpowers` and `compound-engineering`.
-  A built-in role loads its own three; a role the deployment defines loads the implementer's
-  `legion` alone.
+  Each role loads its own three.
   No checkout holds either: nothing commits them. An operator gets a copy two ways. Unpack the
   published package — `npm pack @sjawhar/claude-envoy` and `tar xzf` it, whose `package/`
   directory is the plugin, built from the commit that release was cut at — or, to run a tree that
@@ -1241,7 +1236,7 @@ shapes both runtimes build from those paths — the agent command, the session i
 rules, the MCP document and Claude Code's own variables — are one package,
 `packages/daemon/internal/claudelaunch`; the pod's side of it is in `docs/kubernetes.md`.
 
-The daemon names no model for Claude Code under either runtime but the `model` of a role of `roles` ("Roles the deployment defines").
+The daemon names no model for Claude Code under either runtime.
 In a pane its key reaches it the
 way an Oh My Pi pane's does: `provider_keys` (for example
 `ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion claude-bridge`'s
@@ -1604,8 +1599,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   `unit` is `tree`, the default, which draws once for a whole tree and gives every issue of it the
   same arm, or `issue`, which draws for each issue on its own.
   `roles` lists the issue roles whose launches load the experiment's arms, each once, and it may
-  name only Legion's six. Where the block names none, every issue role loads them, each role of
-  `roles` included. A pane of a role the list leaves out loads none of this experiment's overlays
+  name only Legion's six. Where the block names none, every issue role loads them, each role an
+  issue's plan defines included. A pane of a role the list leaves out loads none of this experiment's overlays
   or instructions while its unit keeps the arm it drew.
   `variants` are the arms it compares, and a mode other than `off` needs at least two of them,
   since a draw among one arm measures nothing.

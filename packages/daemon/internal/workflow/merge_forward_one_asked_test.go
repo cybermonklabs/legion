@@ -39,7 +39,7 @@ func TestTheMergersAskEndsTheImplementersAskOfTheSameHead(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			why = leftMergeForwardAt(issue, s.standsAt(), false, &pr, engine.cfg.Deployment, role, record.MergeForwardAsk, conflictHead, withdrawnAt{})
+			why = leftMergeForwardAt(issue, s.standsAt(), false, &pr, role, record.MergeForwardAsk, conflictHead, withdrawnAt{})
 			return nil
 		})
 		return why

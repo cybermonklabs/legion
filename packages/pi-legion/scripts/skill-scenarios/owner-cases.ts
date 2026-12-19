@@ -300,9 +300,14 @@ function featureSet(features: Features, set: OwnerCasesSet): SetDecision {
       return {
         required: true,
         outcome: "not run",
-        reason: 'roles present, but launch refuses the field "roles"',
+        reason:
+          "roles present, but the owner's launch tells it no role of its workspace's role files",
       };
-    return { required: true, outcome: "run", reason: "roles present and launchable" };
+    return {
+      required: true,
+      outcome: "run",
+      reason: "roles present, and the owner is told its workspace's role files",
+    };
   }
   if (!features.attestation.present)
     return {
@@ -450,7 +455,7 @@ export type PlanWrite = StoredText & { at: string; line: number };
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
  * owner-cases-run.ts), the owner's answer to QUESTION, the families the guidance gives
- * (familiesOf), the names of the roles the deployment defines beyond Legion's own, which a
+ * (familiesOf), the names of the roles the issues' plans define beyond Legion's own, which a
  * case of B3 alone gives (case.json `roles`), the step roles the original source head takes
  * as attesting an implementation task (its record's `attestation.steps`, case.json
  * `sourceFeatures`, label-features.ts), null where that head holds no attestation, each

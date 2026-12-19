@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -96,6 +97,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
+	// register_plan reads the roles an issue's repository defines through the workflow's reader of
+	// role files, for each name the plan in force holds no role of a role file for (register_plan
+	// pins those); a daemon with no workflow records no issue's repository and reads none.
+	var repositoryRoles func(ctx context.Context, issue string, names []string) ([]stepplan.PlanRole, map[string]stepplan.Refusal, error)
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -117,6 +122,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		stateRun = workflow.stateRun
 		acceptance, issueLocks = workflow.engine, workflow.issueLocks
 		workingCopyArg = workflow.engine.WorkingCopyArg
+		repositoryRoles = workflow.repositoryRoleDefinitions()
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -156,14 +162,13 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Controller:           st,
 		Steps:                cfg.Gates.Steps(),
 		Deployment:           cfg.Deployment(),
+		RepositoryRoles:      repositoryRoles,
 		ControllerRepository: p.controllerRepository,
 		ControllerSkills:     p.controllerSkills,
 		ControllerLaunched:   keeper != nil,
 		PluginRelaunchable:   p.pluginRelaunchable,
-		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
-			return noPluginInstall(ctx, cfg, s.backends, c)
-		},
-		Backend:              s.backends,
+		NoPluginInstall:      noPluginInstall(cfg),
+		Backend:              cfg.BackendFor,
 		Stopping:             s.stopping,
 		Drained:              s.draining,
 		Decisions:            s.decided,

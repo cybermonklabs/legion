@@ -7,7 +7,7 @@ import (
 
 // Split reads back only the sentences that end a task of a worker that reviews, and only at the
 // task's very end: each pair Sentences writes for the reviewer and each one sentence
-// CommitSentence writes alone for a review step of a role of the deployment comes off whole and
+// CommitSentence writes alone for a review step of a role of the issue's plan comes off whole and
 // leaves the text before it. A task whose earlier text quotes the words, as a retry's reason can,
 // is cut at its own end where the daemon's sentences stand there, and not at all where they do
 // not. Words of the same shape that the daemon never writes there (a commit that is no head, an

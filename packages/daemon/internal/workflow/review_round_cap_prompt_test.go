@@ -238,11 +238,9 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		}
 	})
 
-	t.Run("a deployment's own role of the type testing is prompted, and the owner's acceptance is not", func(t *testing.T) {
+	t.Run("a plan's own role of the type testing is prompted, and the owner's acceptance is not", func(t *testing.T) {
 		pool := migratedPool(t)
-		// The deployment defines the checker (deploymentRoles), as a plan of a role the deployment
-		// does not define stops its task at that step (stopLostRole).
-		engine := withDeployment(stepEngine(nil))
+		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "checker", "reviewer", "acceptance:owner")
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'testing' where issue = $1 and task = 'a' and role = 'checker'", root.Key); err != nil {
@@ -261,14 +259,9 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		assertCapNotice(t, pool, root.Key, "task a: ", capCounts(3, 3, 0))
 	})
 
-	t.Run("a deployment's own role of the type implementation is prompted", func(t *testing.T) {
+	t.Run("a plan's own role of the type implementation is prompted", func(t *testing.T) {
 		pool := migratedPool(t)
-		// The deployment defines the coder as a role of the type implementation, as a plan of a role
-		// the deployment does not define stops its task at that step (stopLostRole).
 		engine := stepEngine(nil)
-		coder := deploymentRoles()
-		coder.Roles["coder"] = plan.RoleDef{Name: "coder", Type: plan.TypeImplementation}
-		engine.cfg.Deployment = coder
 		root := stepRoot(t, pool, phase.Admitted)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "coder", "reviewer", "acceptance:owner")
 		if _, err := pool.Exec(t.Context(), "update plan_steps set type = 'implementation' where issue = $1 and task = 'a' and role = 'coder'", root.Key); err != nil {

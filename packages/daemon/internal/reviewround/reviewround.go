@@ -1,10 +1,10 @@
 // Package reviewround writes the sentences that end each task of a worker that reviews, and reads
 // them back. A reviewer's task ends with two (Sentences): the commit the reviewer's newest recorded
-// deciding review read, and the entry of its round. A task of a review step of a role the
-// deployment or the plan defines ends with one where that step's row holds a commit
-// (CommitSentence): a deployment role's row holds the commit its step's newest run read, and a
-// plan role's row holds its agent's newest review whose commit is spelled as a head; where its row
-// holds none, it ends with the newest commit another agent reviewed on the same task and role, if
+// deciding review read, and the entry of its round. A task of a review step of a role outside
+// Legion's six ends with one where that step's row holds a commit (CommitSentence): the row of a
+// role the plan does not define holds the commit its step's newest run read, and a plan role's row
+// holds its agent's newest review whose commit is spelled as a head; where its row holds none, it
+// ends with the newest commit another agent reviewed on the same task and role, if
 // any (AnotherAgentsSentence). Review history survives agent changes at the same place; a new
 // generation clears it. Two places write the reviewer's two, and both through Sentences: the
 // workflow, onto each task of the reviewer it queues (workflow's namingTheReviewRound) and onto a
@@ -80,7 +80,7 @@ func Sentences(commit string, entry int64) string {
 
 // CommitSentence is the sentence " Last reviewed commit: <commit>.", naming commit as it is given.
 // It is the one place that sentence is written: the first of the reviewer's two (Sentences), and
-// alone the last sentence of a task of a review step of a role the deployment or the plan defines,
+// alone the last sentence of a task of a review step of a role outside Legion's six,
 // which the workflow writes only where that step's row holds a head (IsHead, workflow's
 // namingTheReviewRound).
 func CommitSentence(commit string) string {

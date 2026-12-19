@@ -35,8 +35,7 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // ReviewRoles is the first contract whose pods' role-init prepares the recorded review commits,
 // and tells LEGION_REVIEW_GIT, for every role the runtime tells LEGION_REVIEW_HEAD, not for the
 // built-in reviewer alone (api.DaemonAPIReviewRoles, ReviewRolesGap); it gates only each role of
-// type review that the deployment or the issue's plan defines (the plan's type decides for a name
-// both define), not the project's general floor.
+// type review that the issue's plan defines, not the project's general floor.
 type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, MergedHeads, ResumeInCWD, ReviewRoles int }
 
 // PodContract is the contract a pod's template records its maker at (contractAnnotation): Pod is
@@ -112,7 +111,7 @@ func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
 	return c.belowCapability(pod, c.ResumeInCWD)
 }
 
-// ReviewRolesGap is the one rule for a review role the deployment or an issue's plan defines in a
+// ReviewRolesGap is the one rule for a review role an issue's plan defines in a
 // pod made below c's ReviewRoles: the reason a start of role waits by in pod, whose template
 // records its maker's contract, and whether it waits. The built-in reviewer never waits here:
 // every pod's role-init prepares its recorded review commits. Any other role waits where pod was

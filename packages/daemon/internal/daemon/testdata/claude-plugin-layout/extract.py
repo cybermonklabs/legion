@@ -9,7 +9,7 @@ RUNS = (
     ("head", "49130516497", "151136437553", "16684556599", "8640a45fc1c85410c72eade6d2a5d51f678b0bd1"),
     ("control", "49130516772", "151136418932", "16683709383", "a95cc8f6d657f567a72a6c8cae9b34f525bd7d09"),
 )
-NAMES = ("A-new-older", "B-deployment-older", "A-resumed-older", "C-new-head", "D-deployment-head")
+NAMES = ("A-new-older", "A-resumed-older", "C-new-head")
 
 
 def sha(body):
@@ -57,8 +57,6 @@ def main():
         for name in NAMES:
             directory = "launches/" + name + "/"
             capture = json.loads(project(source, directory + "capture.json", entries))
-            if name in ("B-deployment-older", "D-deployment-head"):
-                project(source, directory + "configured-step.json", entries)
             for file in ("metadata.json", "argv.nul"):
                 project(source, directory + file, entries)
                 project(source, directory + file + ".command.json", entries)

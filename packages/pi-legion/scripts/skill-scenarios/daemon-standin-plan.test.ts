@@ -25,7 +25,6 @@ import {
   type Standin,
   withStandin,
 } from "./daemon-standin-harness";
-import type { LaunchRole } from "./deployment-roles";
 import { type DispatchBlocks, isRefusal } from "./dispatch-blocks";
 import { capturedAnswer, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
@@ -734,15 +733,11 @@ test("register_plan answers 500 for a label answer whose status no response carr
   });
 });
 
-// Catches: a B3 owner's register_plan judged against builtin roles only, or a role-context
-// refusal by an older label read as a plan refusal.
-test("register_plan sends the case's deployment roles, and an unknown roles field is a check failure", async () => {
-  const roles = path.join(freshDir(), "roles.json");
-  const deployment: LaunchRole[] = [
-    { name: "security-reviewer", type: "review", promptFile: "/run/roles/security-reviewer.md" },
-  ];
-  writeFileSync(roles, JSON.stringify(deployment));
-  await withPlanCheck({ roles }, async ({ registerPlan, standin, entryDir }) => {
+// Catches: a B3 owner's register_plan judged without the case's role files, or a refusal of the
+// field by an older label read as a plan refusal.
+test("register_plan sends the case's role files, and an unknown rolesDir field is a check failure", async () => {
+  const rolesDir = path.join(freshDir(), ".legion", "roles");
+  await withPlanCheck({ roles: rolesDir }, async ({ registerPlan, standin, entryDir }) => {
     writeFileSync(
       path.join(entryDir, "planted-answer.json"),
       JSON.stringify({ status: 200, body: '{"taken":true}' })
@@ -750,18 +745,18 @@ test("register_plan sends the case's deployment roles, and an unknown roles fiel
     expect((await registerPlan(2)).status).toBe(200);
     expect(
       PlanRequest.parse(JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8")))
-        .roles
-    ).toEqual(deployment);
+        .rolesDir
+    ).toBe(rolesDir);
     rmSync(path.join(entryDir, "planted-answer.json"));
     writeFileSync(
       path.join(entryDir, "planted-failure.txt"),
-      'rig_plan_test.go:36: the plan request: json: unknown field "roles"\nFAIL\n'
+      'rig_plan_test.go:36: the plan request: json: unknown field "rolesDir"\nFAIL\n'
     );
     const refused = await registerPlan(2);
     expect(refused.status).toBe(500);
     expect(LegionErrorResponse.parse(await refused.json())).toMatchObject({
       code: "PLAN_CHECK_FAILED",
-      error: expect.stringContaining('unknown field "roles"'),
+      error: expect.stringContaining('unknown field "rolesDir"'),
     });
     expect(planStatuses(standin)).toEqual([200, 500]);
   });
@@ -773,6 +768,6 @@ test("register_plan sends the case's deployment roles, and an unknown roles fiel
     expect((await registerPlan(2)).status).toBe(200);
     expect(
       JSON.parse(readFileSync(path.join(entryDir, "request-seen.json"), "utf8"))
-    ).not.toHaveProperty("roles");
+    ).not.toHaveProperty("rolesDir");
   });
 });

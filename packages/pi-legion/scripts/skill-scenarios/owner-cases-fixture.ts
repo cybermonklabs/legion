@@ -66,8 +66,9 @@ export const RUN_FEATURES_FIXTURE = {
   sourceFeatures: LABEL_FEATURES_FIXTURE,
 };
 
-/** A planted label record whose daemon declares DeploymentRolesFragment and whose launch takes the
- * field `roles`: the record of a source head at which B3 runs (owner-cases.ts ownerCasesSet). */
+/** A planted label record whose daemon declares DeploymentRolesFragment and whose owner's launch
+ * tells the owner a role file of its workspace: the record of a source head at which B3 runs
+ * (owner-cases.ts ownerCasesSet). */
 export const ROLES_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   features: {
@@ -75,19 +76,24 @@ export const ROLES_FEATURES_FIXTURE = {
     roles: {
       present: true,
       launchable: true,
-      evidence: 'planted daemon: DeploymentRolesFragment; launch with "roles": [] -> exit 0',
+      evidence:
+        "planted daemon: DeploymentRolesFragment; launch of an owner whose workspace holds .legion/roles/zqprobedrole.md -> its prompt names zqprobedrole (testing)",
     },
   },
 };
 
-/** A planted label record whose daemon declares DeploymentRolesFragment and whose launch refuses
- * the field `roles`: the record of a source head that calls for B3 and does not run it
- * (owner-cases.ts ownerCasesSet). */
+/** A planted label record whose daemon declares DeploymentRolesFragment and whose owner's launch
+ * tells the owner no role file of its workspace: the record of a source head that calls for B3 and
+ * does not run it (owner-cases.ts ownerCasesSet). */
 export const UNLAUNCHED_ROLES_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
   features: {
     ...LABEL_FEATURES_FIXTURE.features,
-    roles: { present: true, launchable: false, evidence: 'planted: unknown field "roles"' },
+    roles: {
+      present: true,
+      launchable: false,
+      evidence: "planted: its prompt does not name zqprobedrole (testing)",
+    },
   },
 };
 

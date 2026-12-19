@@ -240,7 +240,7 @@ describe("the cases", () => {
     const refused = unrun(UNLAUNCHED_ROLES_FEATURES_FIXTURE, "unlaunched.json").trim().split("\n");
     expect(refused.map((line) => line.split(" ")[0])).toEqual(b3.map((line) => line.split(" ")[0]));
     expect(refused[0]).toBe(
-      'infra1476b3-h-claude b3: roles present, but launch refuses the field "roles"'
+      "infra1476b3-h-claude b3: roles present, but the owner's launch tells it no role of its workspace's role files"
     );
     expect(unrun(LABEL_FEATURES_FIXTURE, "absent.json").trim().split("\n")).toHaveLength(20);
     expect(unrun(ROLES_FEATURES_FIXTURE, "launched.json")).toBe("");
