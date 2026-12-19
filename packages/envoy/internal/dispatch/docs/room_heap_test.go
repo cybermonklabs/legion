@@ -201,6 +201,18 @@ func TestAnEditedRoomHoldsOneCopyOfItsDocument(t *testing.T) {
 	for _, arm := range []int{2, 3, 4} {
 		t.Logf("room-heap: figure tree=%s fixture=task arm=%d bytes=%d", treeCommit, arm, taskFigures[arm])
 	}
+	// Each figure is the least of its trials; its spread across them is logged beside it, so a
+	// comparison of two trees can say whether their ranges overlap (R10402d asked it of ask arm 4).
+	for _, fixture := range []struct {
+		name   string
+		deltas map[int][]int64
+	}{{"prose", proseDeltas}, {"ask", askDeltas}, {"task", taskDeltas}} {
+		for _, arm := range []int{1, 2, 3, 4} {
+			if trials := fixture.deltas[arm]; len(trials) > 0 {
+				t.Logf("room-heap: spread tree=%s fixture=%s arm=%d min=%d max=%d", treeCommit, fixture.name, arm, slices.Min(trials), slices.Max(trials))
+			}
+		}
+	}
 
 	assertHeapRatio(t, treeCommit, "prose", 2, proseFigures[2], 1, proseFigures[1])
 	assertHeapRatio(t, treeCommit, "prose", 3, proseFigures[3], 2, proseFigures[2])

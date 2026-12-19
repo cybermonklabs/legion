@@ -137,7 +137,61 @@ func BenchmarkAgentEdit(b *testing.B) {
 			b.Run("behind", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: behindRoom}) })
 			b.Run("settle/warm", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: warmRoom, settle: true}) })
 			b.Run("settle/cold", func(b *testing.B) { fixture.runEdit(b, agentEditRow{room: coldRoom, settle: true}) })
+			// The same warm edit on a document holding one block the writer rule marks
+			// (pmdoc.VerbatimTextCause), right after the edited paragraph or in the first section,
+			// far from it: a splice that must decide a kept marked block again reads that block
+			// (layout_splice.go's splicer.decide), so the edit's cost depends on where such a block
+			// stands, and both cases are rows (R10402d).
+			beside := newAgentEditFixture(b, markedProseMarkdown(b, size.bytes, true))
+			apart := newAgentEditFixture(b, markedProseMarkdown(b, size.bytes, false))
+			b.Run("warm-marked-beside", func(b *testing.B) { beside.runEdit(b, agentEditRow{room: warmRoom}) })
+			b.Run("warm-marked-apart", func(b *testing.B) { apart.runEdit(b, agentEditRow{room: warmRoom}) })
 		})
+	}
+}
+
+// agentEditMarkedBlock is the block markedProseMarkdown adds: a paragraph holding an inline HTML
+// node, text the renderer writes as it stands, which the writer rule marks
+// (pmdoc.VerbatimTextCause).
+const agentEditMarkedBlock = "A paragraph the writer rule marks holds <span>inline HTML</span>.\n\n"
+
+// markedProseMarkdown is proseMarkdown of size with agentEditMarkedBlock after one section's
+// paragraph: the paragraph BenchmarkAgentEdit edits (agentEditFixture.editedSection) where beside,
+// and the first section's otherwise.
+func markedProseMarkdown(tb testing.TB, size int, beside bool) string {
+	tb.Helper()
+	markdown := proseMarkdown(tb, size)
+	section := 0
+	if beside {
+		section = strings.Count(markdown, "## Section ") / 2
+	}
+	at := strings.Index(markdown, fmt.Sprintf("Paragraph %d holds", section))
+	if at < 0 || !strings.Contains(markdown[at:], "\n\n") {
+		tb.Fatalf("the prose holds no paragraph of section %d", section)
+	}
+	end := at + strings.Index(markdown[at:], "\n\n") + len("\n\n")
+	return markdown[:end] + agentEditMarkedBlock + markdown[end:]
+}
+
+// The block the marked rows add is one the writer rule marks, and the beside row puts it right
+// after the paragraph the benchmark edits: otherwise those rows would measure the plain edit.
+func TestTheMarkedBenchmarkBlockStandsBesideTheEditAndIsMarked(t *testing.T) {
+	t.Parallel()
+	tree, err := pmdoc.Parse(agentEditMarkedBlock)
+	if err != nil || len(tree.Children) != 1 {
+		t.Fatalf("parse the marked block: %v, %d blocks", err, len(tree.Children))
+	}
+	if cause := pmdoc.VerbatimTextCause(tree.Children[0], false); cause == "" {
+		t.Fatalf("the writer rule marks no part of %q", agentEditMarkedBlock)
+	}
+	markdown := markedProseMarkdown(t, 100<<10, true)
+	edited := fmt.Sprintf("Paragraph %d holds", strings.Count(markdown, "## Section ")/2)
+	at := strings.Index(markdown, edited)
+	if at < 0 {
+		t.Fatalf("the prose holds no paragraph %q", edited)
+	}
+	if next := strings.Index(markdown[at:], "\n\n"); next < 0 || !strings.HasPrefix(markdown[at+next+2:], agentEditMarkedBlock) {
+		t.Fatalf("the marked block does not follow the edited paragraph %q", edited)
 	}
 }
 
