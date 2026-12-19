@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -204,10 +206,10 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 		if constraint.Visibility != graphstore.VisibilityAuthor {
 			t.Fatalf("alice's constraint answers visibility %q, want author", constraint.Visibility)
 		}
-		// The key the worker stores the constraint's author's part under: the stored side of the
-		// author rule over the constraint's own made_by (graphstore.AuthorSQL).
+		// The key the worker stores the constraint's author's part under: the author part's kind and
+		// the stored side of the author rule over the constraint's own made_by (graphstore.AuthorSQL).
 		var author string
-		if err := raw.Pool.QueryRow(ctx, `select (`+graphstore.AuthorSQL("made_by")+`)::text from graph_nodes where kind = $1 and id = $2`,
+		if err := raw.Pool.QueryRow(ctx, `select '`+refstest.BacklinkAuthorPart+`' || (`+graphstore.AuthorSQL("made_by")+`)::text from graph_nodes where kind = $1 and id = $2`,
 			graphstore.KindConstraint, constraint.ID).Scan(&author); err != nil {
 			t.Fatalf("read the author key of alice's constraint %s: %v", constraint.ID, err)
 		}
@@ -220,6 +222,195 @@ func TestTheStoredReadAddsTheReadersPart(t *testing.T) {
 		requireSum(t, ledger, public, "alice", func(part int) bool { return part == 1 })
 		for _, reader := range []string{"bob", "nobody", "session"} {
 			requireSum(t, ledger, public, reader, none)
+		}
+	})
+}
+
+// Over project BRK, target and ledger are each cited by a comment of alice's and each the parent
+// of an issue reserved for alice, so each count has a part of a's, alice's at her cookie; and an
+// interaction reserved for c, a session alice owns that the broker proved (liveNamedToken), is
+// linked into target by a refs row the test writes, since no route writes one, so target's count
+// also has c's credential part. Once the worker settles, each read of the stored count answers Q
+// of its reader, the base's statement bound as the credential the reader's own writes record
+// (refstest.BacklinkCount): Q(a) for a, Q(NULL) for bob, who authors no node, Q(c) for c, the first
+// part plus alice's author part plus c's credential part, and Q(c′) for c′, a second session alice
+// owns, which reads her author part and no part of c's interaction, so parts keyed by the author
+// alone fail it. Each subtest first shows that the refs row raises target's Q(c) above Q(NULL)
+// plus c's author part, so none passes with the interaction uncounted:
+//
+//   - v1-no-form, v1-stored-or-live, v1-stored: GET /api/v1/issues/{key} with no form and in each
+//     stored form;
+//   - v2-count: GET /api/v2/issues/{key}?include=referenced_by_count;
+//   - first-frame: the first frame of a subscription to the issue's backlink_count view on
+//     /ws/live.
+func TestEveryStoredReadAnswersQOfItsReader(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	broker := ciphertokentest.NewStubBroker(t)
+	caller := newBrokerCaller(t)
+	const sessionToken, secondSessionToken = "a-token-of-a-session-alice-owns", "a-token-of-alices-second-session"
+	broker.Says(sessionToken, liveNamedToken(caller.jkt))
+	second := liveNamedToken(caller.jkt)
+	second.Session = "ses_c2d3e4f5a6b7"
+	broker.Says(secondSessionToken, second)
+	rig := newBacklinkRelayRig(t, testServerOptions{brokerTokens: stubBrokerTokens(t, broker)})
+	pool := rig.database.Pool
+	createReferenceAPIProject(t, rig.handler, brokerTestProject)
+	target, ledger := rig.issue(t, brokerTestProject, "Counted target", nil), rig.issue(t, brokerTestProject, "Standards ledger", nil)
+	host := rig.issue(t, brokerTestProject, "Discussion host", nil)
+	issues := []string{target, ledger}
+	var child string
+	for _, cited := range issues {
+		rig.cite(t, host, cited)
+		child = rig.issue(t, brokerTestProject, "Private child of "+cited, map[string]any{"parent": cited})
+		rig.reserve(t, child)
+	}
+	serve := func(request *http.Request) *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		rig.handler.ServeHTTP(response, request)
+		return response
+	}
+	// madeBy is the actor a node's made_by records, as every read of the node decodes it.
+	madeBy := func(t *testing.T, kind, id string) model.Actor {
+		t.Helper()
+		var actor model.Actor
+		if err := pool.QueryRow(ctx, `select made_by from graph_nodes where kind = $1 and id = $2`, kind, id).Scan(&actor); err != nil {
+			t.Fatalf("read the made_by of the %s %s: %v", kind, id, err)
+		}
+		return actor
+	}
+	// session is the actor a write on token records: the made_by of a comment the token posts on
+	// host, which cites nothing.
+	session := func(t *testing.T, token string) model.Actor {
+		t.Helper()
+		written := serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+host+"/comments", token, map[string]any{"body": "Noted."}))
+		if written.Code != http.StatusCreated {
+			t.Fatalf("a comment on %s: status=%d body=%s", host, written.Code, written.Body.String())
+		}
+		return madeBy(t, graphstore.KindComment, decodeBody[model.Comment](t, written).ID)
+	}
+	sessionActor := session(t, sessionToken)
+	var interaction string
+	if err := pool.QueryRow(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, project_key, source_event)
+		values ($1, gen_random_uuid()::text, $1, $2, 'live', now(), $3, $4, 0) returning id
+	`, graphstore.KindInteraction, graphstore.VisibilityAuthor, sessionActor, brokerTestProject).Scan(&interaction); err != nil {
+		t.Fatalf("reserve an interaction for alice's session: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ($1, $2, 'issue', $3, 'mentions')`,
+		graphstore.KindInteraction, interaction, target); err != nil {
+		t.Fatalf("link the interaction into %s: %v", target, err)
+	}
+	readers := []struct {
+		name string
+		// credential is what the oracle binds for the reader, nil for Q(NULL).
+		credential any
+		request    func(t *testing.T, path string) *http.Request
+		dial       func(t *testing.T) *socketClient
+	}{
+		{"a", refs.VisibilityArg(madeBy(t, "issue", child)),
+			func(t *testing.T, path string) *http.Request {
+				return withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), brokerTestPerson)
+			},
+			func(t *testing.T) *socketClient { return rig.dialBuild(t, "dev", asUser(brokerTestPerson)) }},
+		{"bob", nil,
+			func(t *testing.T, path string) *http.Request {
+				return withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), "bob")
+			},
+			func(t *testing.T) *socketClient { return rig.dialBuild(t, "dev", asUser("bob")) }},
+		{"c", refs.VisibilityArg(sessionActor),
+			func(t *testing.T, path string) *http.Request {
+				return caller.presenting(t, http.MethodGet, path, sessionToken, nil)
+			},
+			func(t *testing.T) *socketClient {
+				return rig.dial(t, caller.presenting(t, http.MethodGet, liveSocketPattern, sessionToken, nil).Header)
+			}},
+		{"c-prime", refs.VisibilityArg(session(t, secondSessionToken)),
+			func(t *testing.T, path string) *http.Request {
+				return caller.presenting(t, http.MethodGet, path, secondSessionToken, nil)
+			},
+			func(t *testing.T) *socketClient {
+				return rig.dial(t, caller.presenting(t, http.MethodGet, liveSocketPattern, secondSessionToken, nil).Header)
+			}},
+	}
+	rig.settle(t)
+	public, want := map[string]int{}, map[string]map[string]int{}
+	for _, issue := range issues {
+		public[issue] = refstest.BacklinkCount(t, pool, issue, nil)
+		want[issue] = map[string]int{}
+		for _, reader := range readers {
+			want[issue][reader.name] = refstest.BacklinkCount(t, pool, issue, reader.credential)
+		}
+		if want[issue]["a"] <= public[issue] || want[issue]["bob"] != public[issue] {
+			t.Fatalf("%s's Q(a) is %d and bob's Q %d against Q(NULL) = %d: want a's own part above it and bob at it", issue, want[issue]["a"], want[issue]["bob"], public[issue])
+		}
+	}
+	author, _ := refstest.BacklinkReaderParts(t, pool, readers[2].credential)
+	// requireTheInteractionCounts fails t unless the refs row raises target's Q(c) above Q(NULL)
+	// plus c's author part, which is c′'s Q.
+	requireTheInteractionCounts := func(t *testing.T) {
+		t.Helper()
+		authored := author.Count(t, pool, target)
+		if want[target]["c"] <= public[target]+authored || want[target]["c-prime"] != public[target]+authored {
+			t.Fatalf("%s's Q(c) is %d and Q(c′) %d, against Q(NULL) = %d plus c's author part %d: want Q(c) above it and Q(c′) at it",
+				target, want[target]["c"], want[target]["c-prime"], public[target], authored)
+		}
+	}
+	// requireQ holds reader's answer got of issue, read by what, to the reader's Q.
+	requireQ := func(t *testing.T, what, reader, issue string, got int) {
+		t.Helper()
+		if wanted := want[issue][reader]; got != wanted {
+			t.Errorf("%s as %s answers %d, want its Q, %d (Q(NULL) = %d): off by %+d", what, reader, got, wanted, public[issue], got-wanted)
+		}
+	}
+	for _, form := range []struct {
+		name string
+		path func(issue string) string
+	}{
+		{"v1-no-form", func(issue string) string { return "/api/v1/issues/" + issue }},
+		{"v1-stored-or-live", func(issue string) string { return withCountForm("/api/v1/issues/"+issue, "stored_or_live") }},
+		{"v1-stored", func(issue string) string { return withCountForm("/api/v1/issues/"+issue, "stored") }},
+		{"v2-count", func(issue string) string { return "/api/v2/issues/" + issue + "?include=referenced_by_count" }},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			requireTheInteractionCounts(t)
+			for _, issue := range issues {
+				path := form.path(issue)
+				for _, reader := range readers {
+					response := serve(reader.request(t, path))
+					if response.Code != http.StatusOK {
+						t.Fatalf("GET %s as %s: status=%d body=%s", path, reader.name, response.Code, cutBody(response.Body.String()))
+					}
+					count := decodeBody[struct {
+						ReferencedByCount *int `json:"referenced_by_count"`
+					}](t, response).ReferencedByCount
+					if count == nil {
+						t.Fatalf("GET %s as %s answers a null referenced_by_count, want its stored count", path, reader.name)
+					}
+					requireQ(t, "GET "+path, reader.name, issue, *count)
+				}
+			}
+		})
+	}
+	t.Run("first-frame", func(t *testing.T) {
+		requireTheInteractionCounts(t)
+		for _, reader := range readers {
+			client := reader.dial(t)
+			for _, issue := range issues {
+				client.send(t, backlinkSubscribe(t, issue, issue))
+			}
+			for range issues {
+				members := client.backlinkMembers(t, reader.name+"'s first frames")
+				var issue string
+				var count *int
+				if err := json.Unmarshal(members["sub"], &issue); err != nil {
+					t.Fatalf("%s's first frame names the subscription %s: %v", reader.name, members["sub"], err)
+				}
+				if err := json.Unmarshal(members["count"], &count); err != nil || count == nil {
+					t.Fatalf("%s's first frame of %s carries the count %s (%v), want its stored count", reader.name, issue, members["count"], err)
+				}
+				requireQ(t, "the first frame of "+issue, reader.name, issue, *count)
+			}
 		}
 	})
 }

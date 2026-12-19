@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -176,6 +178,21 @@ func privateCitation(t *testing.T, tx pgx.Tx, madeBy string) string {
 // a workload; an author whose record proves nobody, which no reader sees and so has no part; a
 // citing node the store holds no row of, which every reader sees; a node whose author changes;
 // and the last link of an author's node removed, whose part goes.
+//
+// An interaction's predicate compares the whole credential, so an interaction reserved for
+// credential c that a refs row links into the issue (no route writes one, so the check does) is
+// counted in c's credential part, Q for c with no author bound less Q(NULL), and the stored read
+// of c adds that part to the first part and c's author part. Each row first shows that the link
+// raises Q(c) above Q(NULL) plus c's author part, so no row passes with the interaction uncounted:
+//
+//   - interaction-credential: c's read answers Q(c), and alice's cookie, another credential of
+//     c's person, answers its own Q, which holds no part of the interaction;
+//   - author-and-interaction: c's person also authors a reserved comment that cites the issue, and
+//     c's read answers Q(c), its author part and its credential part both stored;
+//   - interaction-part-gone: the refs row deleted, no credential part of c is stored once the
+//     worker settles;
+//   - credential-without-author-part: c's author has no part, and c's credential part is still
+//     stored and is Q(c) − Q(NULL).
 func TestPrivateParts(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -238,6 +255,162 @@ func TestPrivateParts(t *testing.T) {
 				}
 			}
 		})
+	}
+	t.Run("interaction-credential", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newMarkSeed(t, database)
+		linkInteraction(t, database, backlinkAliceSessionMadeBy, "ACME-4")
+		requireTheInteractionCounts(t, database.Pool, "ACME-4", backlinkAliceSession)
+		cookie, session := baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(backlinkAlice)),
+			baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(backlinkAliceSession))
+		if public := baseBacklinkCount(t, database.Pool, "ACME-4", nil); cookie != public {
+			t.Fatalf("alice's cookie counts %d of ACME-4 against Q(NULL) = %d: the interaction counts for a credential that did not ask it", cookie, public)
+		}
+		worker := newBacklinkWorker(t, database, "definition")
+		settleBacklinks(t, database, worker)
+		for _, reader := range []struct {
+			name string
+			who  model.Actor
+			want int
+		}{{"alice's session", backlinkAliceSession, session}, {"alice's cookie", backlinkAlice, cookie}} {
+			if read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", worker.Definition, reader.who); err != nil || read != (StoredBacklinkCount{Count: reader.want, Stored: true}) {
+				t.Errorf("%s's stored read of ACME-4 is %+v (%v), want its Q, %d", reader.name, read, err, reader.want)
+			}
+		}
+		requireTheCredentialPart(t, database.Pool, "ACME-4", worker.Definition, backlinkAliceSession)
+		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkAliceSession, backlinkAlice, backlinkBob, backlinkNobody})
+	})
+	t.Run("author-and-interaction", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newMarkSeed(t, database)
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) { privateCitation(t, tx, backlinkAliceMadeBy) })
+		linkInteraction(t, database, backlinkAliceSessionMadeBy, "ACME-4")
+		requireTheInteractionCounts(t, database.Pool, "ACME-4", backlinkAliceSession)
+		author, _ := refstest.BacklinkReaderParts(t, database.Pool, VisibilityArg(backlinkAliceSession))
+		authored := author.Count(t, database.Pool, "ACME-4")
+		if authored == 0 {
+			t.Fatal("alice's reserved comment adds nothing to her author part of ACME-4: the row would hold no author part")
+		}
+		worker := newBacklinkWorker(t, database, "definition")
+		settleBacklinks(t, database, worker)
+		want := baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(backlinkAliceSession))
+		if read, err := ReadStoredBacklinkCount(context.Background(), database.Pool, "ACME-4", worker.Definition, backlinkAliceSession); err != nil || read != (StoredBacklinkCount{Count: want, Stored: true}) {
+			t.Errorf("alice's session's stored read of ACME-4 is %+v (%v), want Q(c) = %d", read, err, want)
+		}
+		if stored, ok := storedBacklinkParts(t, database.Pool, "ACME-4", worker.Definition)[author.Key]; !ok || stored != authored {
+			t.Errorf("definition %s stores alice's author part %s of ACME-4 as %d (stored %t), want Q bound as her alone less Q(NULL) = %d",
+				worker.Definition, author.Key, stored, ok, authored)
+		}
+		requireTheCredentialPart(t, database.Pool, "ACME-4", worker.Definition, backlinkAliceSession)
+		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkAliceSession, backlinkAlice, backlinkBob, backlinkNobody})
+	})
+	t.Run("interaction-part-gone", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newMarkSeed(t, database)
+		interaction := linkInteraction(t, database, backlinkAliceSessionMadeBy, "ACME-4")
+		requireTheInteractionCounts(t, database.Pool, "ACME-4", backlinkAliceSession)
+		worker := newBacklinkWorker(t, database, "definition")
+		settleBacklinks(t, database, worker)
+		requireTheCredentialPart(t, database.Pool, "ACME-4", worker.Definition, backlinkAliceSession)
+		before := baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(backlinkAliceSession))
+		commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+			execFixture(t, tx, "remove the interaction's link", `delete from refs where from_kind = $1 and from_id = $2`, graphstore.KindInteraction, interaction)
+		})
+		requireBacklinkQChanged(t, database, "ACME-4", VisibilityArg(backlinkAliceSession), before)
+		settleBacklinks(t, database, worker)
+		_, credential := refstest.BacklinkReaderParts(t, database.Pool, VisibilityArg(backlinkAliceSession))
+		if count, stored := storedBacklinkParts(t, database.Pool, "ACME-4", worker.Definition)[credential.Key]; stored {
+			t.Errorf("with the interaction's link gone definition %s still stores alice's session's credential part %s of ACME-4, %d", worker.Definition, credential.Key, count)
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkAliceSession, backlinkAlice, backlinkNobody})
+	})
+	t.Run("credential-without-author-part", func(t *testing.T) {
+		t.Parallel()
+		database := storetest.Open(t)
+		newMarkSeed(t, database)
+		linkInteraction(t, database, backlinkProvedSessionMadeBy, "ACME-4")
+		requireTheInteractionCounts(t, database.Pool, "ACME-4", backlinkProvedSession)
+		author, credential := refstest.BacklinkReaderParts(t, database.Pool, VisibilityArg(backlinkProvedSession))
+		if authored := author.Count(t, database.Pool, "ACME-4"); authored != 0 {
+			t.Fatalf("the proved session's author part of ACME-4 is %d: the row is of a credential whose author has no part", authored)
+		}
+		worker := newBacklinkWorker(t, database, "definition")
+		settleBacklinks(t, database, worker)
+		parts := storedBacklinkParts(t, database.Pool, "ACME-4", worker.Definition)
+		if count, stored := parts[author.Key]; stored {
+			t.Errorf("definition %s stores the proved session's author part %s of ACME-4, %d, want none", worker.Definition, author.Key, count)
+		}
+		want := baseBacklinkCount(t, database.Pool, "ACME-4", VisibilityArg(backlinkProvedSession)) - baseBacklinkCount(t, database.Pool, "ACME-4", nil)
+		if count, stored := parts[credential.Key]; !stored || count != want {
+			t.Errorf("definition %s stores the proved session's credential part %s of ACME-4 as %d (stored %t), want Q(c) − Q(NULL) = %d",
+				worker.Definition, credential.Key, count, stored, want)
+		}
+		requireBacklinkCountsAreQ(t, database, worker.Definition, []model.Actor{backlinkProvedSession, {Kind: "session", ID: "s9"}, backlinkNobody})
+	})
+}
+
+// The credentials the interaction rows reserve an interaction for, each with the made_by a write
+// on it records: a session alice owns, which proves her as its author as her cookie
+// (backlinkAlice) does, so the two read one author part and two credential parts; and a session
+// the broker proved and nobody owns, whose author is the session itself.
+var (
+	backlinkAliceSession  = model.Actor{Kind: "session", ID: "alices-session", Owner: new("alice")}
+	backlinkProvedSession = model.Actor{Kind: "session", ID: "s9", Proven: true}
+)
+
+const (
+	backlinkAliceSessionMadeBy  = `{"kind":"session","id":"alices-session","owner":"alice"}`
+	backlinkProvedSessionMadeBy = `{"kind":"session","id":"s9","proven":true}`
+)
+
+// linkInteraction commits an interaction reserved for the credential madeBy records and a refs
+// row that links it into issue, and answers the interaction's id.
+func linkInteraction(t *testing.T, database *store.Store, madeBy, issue string) string {
+	t.Helper()
+	var interaction string
+	commitBacklinkWrite(t, database, func(tx pgx.Tx) {
+		if err := tx.QueryRow(context.Background(), `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			values ($1, gen_random_uuid()::text, $1, 'author', 'live', now(), $2, 0) returning id
+		`, graphstore.KindInteraction, madeBy).Scan(&interaction); err != nil {
+			t.Fatalf("reserve an interaction for %s: %v", madeBy, err)
+		}
+		execFixture(t, tx, "link the interaction into "+issue, `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind) values ($1, $2, 'issue', $3, 'mentions')
+		`, graphstore.KindInteraction, interaction, issue)
+	})
+	return interaction
+}
+
+// requireTheInteractionCounts fails t unless issue's Q(reader) is above Q(NULL) plus reader's
+// author part: the interaction linked into it counts for reader, so a check of reader's credential
+// part holds a part the count counts.
+func requireTheInteractionCounts(t *testing.T, q store.Queryer, issue string, reader model.Actor) {
+	t.Helper()
+	credential := VisibilityArg(reader)
+	author, _ := refstest.BacklinkReaderParts(t, q, credential)
+	public, authored := baseBacklinkCount(t, q, issue, nil), author.Count(t, q, issue)
+	if counted := baseBacklinkCount(t, q, issue, credential); counted <= public+authored {
+		t.Fatalf("%s's Q(%+v) is %d, not above Q(NULL) = %d plus its author part %d: the interaction does not count for it",
+			issue, reader, counted, public, authored)
+	}
+}
+
+// requireTheCredentialPart fails t unless definition stores, of issue, reader's credential part:
+// Q for reader's credential with no author bound less Q(NULL), which is not 0.
+func requireTheCredentialPart(t *testing.T, q store.Queryer, issue, definition string, reader model.Actor) {
+	t.Helper()
+	_, credential := refstest.BacklinkReaderParts(t, q, VisibilityArg(reader))
+	want := credential.Count(t, q, issue)
+	if want == 0 {
+		t.Fatalf("%+v's credential part of %s is 0 by the oracle: the check would hold no part", reader, issue)
+	}
+	if count, stored := storedBacklinkParts(t, q, issue, definition)[credential.Key]; !stored || count != want {
+		t.Errorf("definition %s stores %+v's credential part %s of %s as %d (stored %t), want Q for the credential alone less Q(NULL) = %d",
+			definition, reader, credential.Key, issue, count, stored, want)
 	}
 }
 

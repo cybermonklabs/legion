@@ -17,12 +17,22 @@ import (
 // Q(a): the base's statement of an issue's own count (Basea190916bBacklinkCountSQL), with $1 the
 // issue's key, $2 BacklinkKinds and $3 the reader's credential (refs.VisibilityArg). A check
 // writes, lets the worker settle (SettleBacklinks) and then holds what is stored
-// (RequireBacklinkCountsAreQ): the first part is Q(NULL), each author's part Q(a) − Q(NULL), and
-// the stored read for a reader a is Q(a). refs's own checks run them, and so do the checks of the
-// packages whose writers write what the count reads (api's TestEveryWriterGroupKeepsQ, docs's
-// TestADocumentVersionKeepsQ). What of refs they read through, the worker's pass, the reader's
-// credential and the stored read, each check hands in, since this package imports nothing of
-// refs.
+// (RequireBacklinkCountsAreQ): the first part is Q(NULL), each author's part Q bound as that
+// author alone less Q(NULL), each credential's part Q for that credential with no author bound
+// less Q(NULL), and the stored read for a reader a is Q(a). refs's own checks run them, and so do
+// the checks of the packages whose writers write what the count reads (api's
+// TestEveryWriterGroupKeepsQ, docs's TestADocumentVersionKeepsQ). What of refs they read through,
+// the worker's pass, the reader's credential and the stored read, each check hands in, since this
+// package imports nothing of refs.
+
+// The kinds of a stored part's key beside the first part's empty one: an author's part is keyed
+// by BacklinkAuthorPart and the author's key (graphstore.AuthorSQL), a credential's by
+// BacklinkCredentialPart and the credential (graphstore.CredentialSQL), so no author's key and no
+// credential name one part.
+const (
+	BacklinkAuthorPart     = "author:"
+	BacklinkCredentialPart = "credential:"
+)
 
 // BacklinkCount is Q(credential) of issue key, read through q: the base's statement, bound as the
 // oracle binds it, 0 for an issue it counts nothing of.
@@ -104,40 +114,89 @@ func StoredBacklinkParts(t testing.TB, q store.Queryer, key, definition string) 
 	return parts
 }
 
-// backlinkAuthorKeys is the key of every author a node reserved for its author names, the stored
-// side of the rule (graphstore.AuthorSQL), read through q.
-func backlinkAuthorKeys(t testing.TB, q store.Queryer) []string {
+// BacklinkReaderPart is one part a reader's count can hold beside the first part: its key, and
+// the credential the oracle counts it with, Q of which less Q(NULL) is the part. An author's part
+// is counted bound as that author alone, with no credential, and a credential's part bound as that
+// credential alone, with no author.
+type BacklinkReaderPart struct {
+	Key        string
+	Credential []byte
+}
+
+// Count is the part p of issue key holds now, read through q from the oracle: Q of p's credential
+// less Q(NULL).
+func (p BacklinkReaderPart) Count(t testing.TB, q store.Queryer, key string) int {
 	t.Helper()
-	author := graphstore.AuthorSQL("made_by")
+	return BacklinkCount(t, q, key, p.Credential) - BacklinkCount(t, q, key, nil)
+}
+
+// BacklinkReaderParts is the two parts the stored read of a reader bound as credential
+// (refs.VisibilityArg), a reader who proves an author, sums beside the first part, read through q:
+// its author part, keyed by the bound side of the author rule (graphstore.BoundAuthorSQL), and its
+// credential part, keyed by the bound side of the credential comparison
+// (graphstore.BoundCredentialSQL). Each names its part whether or not one is stored.
+func BacklinkReaderParts(t testing.TB, q store.Queryer, credential any) (author, credentialPart BacklinkReaderPart) {
+	t.Helper()
+	authorKey, credentialAlone := graphstore.BoundAuthorSQL("$1"), graphstore.BoundCredentialSQL("$1")
+	if err := q.QueryRow(context.Background(), `
+		select '`+BacklinkAuthorPart+`' || (`+authorKey+`)::text, jsonb_build_object('author', `+authorKey+`),
+			'`+BacklinkCredentialPart+`' || (`+credentialAlone+`)::text, `+credentialAlone,
+		credential).Scan(&author.Key, &author.Credential, &credentialPart.Key, &credentialPart.Credential); err != nil {
+		t.Fatalf("read the parts of the reader bound as %s: %v", credential, err)
+	}
+	return author, credentialPart
+}
+
+// backlinkCandidateParts is every part a node reserved for its author can add to a count, read
+// through q: for each author such a node names (graphstore.AuthorSQL), that author's part, and for
+// each credential such a node records (graphstore.CredentialSQL), that credential's part. A node
+// whose kind's predicate compares the author adds nothing to a credential's count, and one whose
+// kind's predicate compares the credential nothing to an author's, so the part it cannot reach
+// counts 0 and is no part (wantBacklinkParts).
+func backlinkCandidateParts(t testing.TB, q store.Queryer) []BacklinkReaderPart {
+	t.Helper()
+	author, credential := graphstore.AuthorSQL("n.made_by"), graphstore.CredentialSQL("n.made_by")
 	rows, err := q.Query(context.Background(), `
-		select distinct (`+author+`)::text from graph_nodes where visibility = 'author' and (`+author+`) is not null order by 1`)
+		select distinct p.part, p.credential from graph_nodes n
+		cross join lateral (
+			select '`+BacklinkAuthorPart+`' || a.author::text, jsonb_build_object('author', a.author)
+			from (select `+author+`) a (author) where a.author is not null
+			union all
+			select '`+BacklinkCredentialPart+`' || c.credential::text, c.credential
+			from (select `+credential+`) c (credential) where c.credential is not null
+		) p (part, credential)
+		where n.visibility = 'author'
+		order by 1`)
 	if err != nil {
-		t.Fatalf("read the authors of the nodes reserved for their author: %v", err)
+		t.Fatalf("read the authors and the credentials of the nodes reserved for their author: %v", err)
 	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	parts, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (BacklinkReaderPart, error) {
+		var part BacklinkReaderPart
+		err := row.Scan(&part.Key, &part.Credential)
+		return part, err
+	})
 	if err != nil {
-		t.Fatalf("read the authors of the nodes reserved for their author: %v", err)
+		t.Fatalf("read the authors and the credentials of the nodes reserved for their author: %v", err)
 	}
-	return keys
+	return parts
 }
 
 // WantBacklinkParts is every part issue's stored count must hold now, read through q from the
-// oracle: the first part Q(NULL), and for each author of a node reserved for its author,
-// Q(a) − Q(NULL) where that is not 0.
+// oracle: the first part Q(NULL), and for each author and each credential of a node reserved for
+// its author, its part (BacklinkReaderPart.Count) where that is not 0.
 func WantBacklinkParts(t testing.TB, q store.Queryer, issue string) map[string]int {
 	t.Helper()
-	return wantBacklinkParts(t, q, issue, backlinkAuthorKeys(t, q))
+	return wantBacklinkParts(t, q, issue, backlinkCandidateParts(t, q))
 }
 
-// wantBacklinkParts is WantBacklinkParts over authors, the keys backlinkAuthorKeys read, each
-// counted as its author reads it (graphstore.AuthorKeyCredential).
-func wantBacklinkParts(t testing.TB, q store.Queryer, issue string, authors []string) map[string]int {
+// wantBacklinkParts is WantBacklinkParts over candidates, the parts backlinkCandidateParts read.
+func wantBacklinkParts(t testing.TB, q store.Queryer, issue string, candidates []BacklinkReaderPart) map[string]int {
 	t.Helper()
 	public := BacklinkCount(t, q, issue, nil)
 	want := map[string]int{"": public}
-	for _, author := range authors {
-		if part := BacklinkCount(t, q, issue, graphstore.AuthorKeyCredential(author)) - public; part != 0 {
-			want[author] = part
+	for _, candidate := range candidates {
+		if part := BacklinkCount(t, q, issue, candidate.Credential) - public; part != 0 {
+			want[candidate.Key] = part
 		}
 	}
 	return want
@@ -155,11 +214,11 @@ type BacklinkReads[R any] struct {
 
 // RequireBacklinkCountsAreQ holds what definition stores to the oracle, read through q, for each of
 // issues, or, with none named, for every issue the store holds and every key definition stores a
-// part of: an issue the store holds has its first part Q(NULL) and, for each author of a node
-// reserved for its author, a part Q(a) − Q(NULL) where that is not 0 and none where it is, and no
-// other part; the stored read for each of readers is that reader's Q; an issue the store does not
-// hold has no part and no stored count. R, each reader's type, is the caller's actor type,
-// model.Actor at every caller.
+// part of: an issue the store holds has its first part Q(NULL) and, for each author and each
+// credential of a node reserved for its author, its part (BacklinkReaderPart.Count) where that is
+// not 0 and none where it is, and no other part; the stored read for each of readers is that
+// reader's Q; an issue the store does not hold has no part and no stored count. R, each reader's
+// type, is the caller's actor type, model.Actor at every caller.
 func RequireBacklinkCountsAreQ[R any](t testing.TB, q store.Queryer, reads BacklinkReads[R], definition string, readers []R, issues ...string) {
 	t.Helper()
 	ctx := context.Background()
@@ -173,7 +232,7 @@ func RequireBacklinkCountsAreQ[R any](t testing.TB, q store.Queryer, reads Backl
 			t.Fatalf("list the issues: %v", err)
 		}
 	}
-	authors := backlinkAuthorKeys(t, q)
+	candidates := backlinkCandidateParts(t, q)
 	for _, issue := range issues {
 		var exists bool
 		if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, issue).Scan(&exists); err != nil {
@@ -186,9 +245,9 @@ func RequireBacklinkCountsAreQ[R any](t testing.TB, q store.Queryer, reads Backl
 			}
 			continue
 		}
-		want := wantBacklinkParts(t, q, issue, authors)
+		want := wantBacklinkParts(t, q, issue, candidates)
 		if !maps.Equal(stored, want) {
-			t.Errorf("definition %s stores %s's parts %v, want %v (Q(NULL) = %d and Q(a) − Q(NULL) for each author)",
+			t.Errorf("definition %s stores %s's parts %v, want %v (Q(NULL) = %d, and Q less Q(NULL) for each author alone and each credential alone)",
 				definition, issue, stored, want, want[""])
 		}
 		for _, reader := range readers {
