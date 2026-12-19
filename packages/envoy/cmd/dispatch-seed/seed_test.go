@@ -232,12 +232,11 @@ func TestSeedAtASmallScale(t *testing.T) {
 
 func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
 	document := drawnDocument{
-		title:  "Example",
-		latest: "# One\n# Two\n",
-		blocks: []model.ArtifactBlock{
+		title: "Example",
+		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []model.ArtifactBlock{
 			{ID: "heading", Type: "heading", From: 0, To: 6},
 			{ID: "heading", Type: "heading", From: 6, To: 12},
-		},
+		}}},
 	}
 	if count := documentWindowCount(document); count != 1 {
 		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
@@ -247,7 +246,7 @@ func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
 func TestPlanCountsEveryKindTheSeedWrites(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	planned, err := planSearch(ctx, testScale)
+	planned, err := planSearch(ctx, newSizes(testScale))
 	if err != nil {
 		t.Fatalf("plan the seed: %v", err)
 	}

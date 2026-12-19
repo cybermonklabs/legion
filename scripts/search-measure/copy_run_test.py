@@ -1172,7 +1172,8 @@ class ScoringJoinTest(CommandTest):
             path = self.directory / f"original-{mode}.gz"
             with patch("quality_run._SearchDispatch") as search:
                 search.return_value.search.return_value = (0, {"status": 200, "wall_ms": 0}, [hit("issue", "ACME-1")])
-                saved = run_set(source, "http://example.invalid", bearer, mode, 0, "local", path, commit=HEAD)
+                saved = run_set(source, "http://example.invalid", bearer, mode, 0, "local", path, commit=HEAD,
+                                set_issue="ACME-1")
             files[mode] = path
             frames.append({"kind": "saved_run", "build": "local", "mode": mode,
                            "lines": [{"saved_run": saved.header}, *saved.lines]})
