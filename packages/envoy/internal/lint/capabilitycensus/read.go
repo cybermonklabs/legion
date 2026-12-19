@@ -265,8 +265,7 @@ func (r *reader) declare(files []*ast.File) {
 	for _, file := range files {
 		base := r.pass.Fset.File(file.Pos()).Name()
 		base = base[strings.LastIndex(base, "/")+1:]
-		var literals func(root ast.Node, declaring *node, where string)
-		literals = func(root ast.Node, declaring *node, where string) {
+		literals := func(root ast.Node, declaring *node, where string) {
 			ast.Inspect(root, func(visited ast.Node) bool {
 				lit, ok := visited.(*ast.FuncLit)
 				if !ok {

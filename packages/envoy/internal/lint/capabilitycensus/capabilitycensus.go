@@ -273,18 +273,12 @@ func (c *checker) findingAt(n *node, message string) finding {
 
 // report reports each finding once, at its place.
 func (c *checker) report(findings []finding) {
-	type key struct {
-		at      token.Pos
-		site    report.Site
-		message string
-	}
-	seen := map[key]bool{}
+	seen := map[finding]bool{}
 	for _, each := range findings {
-		k := key{each.at, each.site, each.message}
-		if seen[k] {
+		if seen[each] {
 			continue
 		}
-		seen[k] = true
+		seen[each] = true
 		switch {
 		case each.at.IsValid():
 			report.Reportf(c.pass, each.at, "%s", each.message)
