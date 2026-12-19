@@ -1612,6 +1612,30 @@ for bazel_exit in 1 3; do
   check "names the failed target" "$(contains "$err" "//:flaky_test: FAIL, complete true: .*attempt 1 reports FAILED")"
 done
 
+# The real reader's judgment of a mixed build/test failure has two failed targets. Stand it in here
+# to hold the leg's reporting of both reasons independently of the reader's BEP parsing tests.
+cat > "$work/mixed-reader" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' '{"outcome":"FAIL","complete":true,"reasons":[],"targets":[{"label":"//:build_failure_test","outcome":"FAIL","complete":true,"reasons":["target build failed"],"configurations":[]},{"label":"//:execution_failure_test","outcome":"FAIL","complete":true,"reasons":["test failed"],"configurations":[]}]}'
+STUB
+chmod +x "$work/mixed-reader"
+original_reader=$reader
+reader="$work/mixed-reader"
+for bazel_exit in 1 3; do
+  new_case "a Bazel exit $bazel_exit names both failed targets"
+  select_leg test-arm64 2 '["//:build_failure_test", "//:execution_failure_test"]'
+  leg validate test-arm64 2
+  leg service test-arm64 2
+  export STUB_ORDINARY_BEP="$shapes/flaky/bep.json" STUB_ORDINARY_EXIT="$bazel_exit"
+  leg ordinary test-arm64 2
+  check "records Bazel's exit" "$(is "$(cat "$temp/leg/ordinary/status")" "$bazel_exit")"
+  leg verdict test-arm64 2
+  check "verdict exits 1" "$(is "$status" 1)"
+  check "names the build failure" "$(contains "$err" "//:build_failure_test: FAIL, complete true: target build failed")"
+  check "names the test failure" "$(contains "$err" "//:execution_failure_test: FAIL, complete true: test failed")"
+done
+reader=$original_reader
+
 # ---------------------------------------------------------------------------- the daily pair
 
 ready() {
