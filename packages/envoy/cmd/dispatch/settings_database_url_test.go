@@ -36,6 +36,7 @@ var databaseURLNonReaders = []string{
 	"mounted-paths",
 	"operating-limits",
 	"openapi",
+	"database-gauge", // reads DISPATCH_DATABASE_GAUGE and Cloud Monitoring, never DATABASE_URL
 }
 
 // commandName is a backquoted word of the DATABASE_URL description that names a command, as every
