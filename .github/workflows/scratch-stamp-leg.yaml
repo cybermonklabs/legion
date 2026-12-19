@@ -1,0 +1,60 @@
+# Never merged: the listener image's digest with and without the stamp flags of a test leg that
+# .github/scripts/ci-leg.sh's stamp_leg stamps (INFRA-8857, plan v56, t-smoke's loop). stamp_leg
+# writes `test:ci --stamp=true` and `test:ci --workspace_status_command=bazel/go/contract-order-status.sh`
+# into such a leg's runtime.bazelrc, and the image tests' legs are test-x86_64's, so one x86-64 job
+# builds //packages/envoy/image:listener with --config=ci, then again with those two flags, and the
+# two digests must be equal: that status holds no STABLE_LEGION_COMMIT, so the stamped build is the
+# unstamped one. A push to the branch below runs it.
+name: Scratch stamp leg
+
+on:
+  push:
+    branches: [scratch/smoke-stamp-leg]
+
+permissions:
+  contents: read
+
+jobs:
+  digest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # contract-order-status.sh runs scripts/daemon-contract-order.sh over HEAD's and main's
+      # history, as a stamped leg's does after this same step.
+      - name: Fetch HEAD's and main's history, without their files
+        timeout-minutes: 2
+        run: .github/scripts/fetch-main-history.sh
+      # No remote-cache input: the job reads no secret.
+      - uses: ./.github/actions/setup-bazel
+      - name: Build the listener image without and with the leg's stamp
+        shell: bash
+        run: |
+          leg_stamp=(--stamp=true --workspace_status_command=bazel/go/contract-order-status.sh)
+          digest() {
+            local layout root
+            layout=$(bazel cquery --config=ci "$@" --output=files //packages/envoy/image:listener)
+            root=$(bazel info --config=ci "$@" execution_root)
+            jq -r 'if (.manifests | length) == 1 then .manifests[0].digest else "" end' "$root/$layout/index.json"
+          }
+          bazel build --config=ci //packages/envoy/image:listener
+          plain=$(digest)
+          bazel build --config=ci "${leg_stamp[@]}" //packages/envoy/image:listener
+          stamped=$(digest "${leg_stamp[@]}")
+          root=$(bazel info --config=ci "${leg_stamp[@]}" execution_root)
+          echo "the stamp the second build read ($root/bazel-out/stable-status.txt):"
+          cat "$root/bazel-out/stable-status.txt"
+          if ! grep -q '^STABLE_DAEMON_CONTRACT_ORDER ' "$root/bazel-out/stable-status.txt"; then
+            echo "::error::the second build did not read the leg's status command: stable-status.txt holds no STABLE_DAEMON_CONTRACT_ORDER"
+            exit 1
+          fi
+          echo "listener without the leg's stamp: $plain"
+          echo "listener with the leg's stamp:    $stamped"
+          if [[ ! $plain =~ ^sha256:[0-9a-f]{64}$ ]] || [ "$plain" != "$stamped" ]; then
+            echo "::error::the leg's stamp changed the listener image: $plain without it, $stamped with it"
+            exit 1
+          fi
