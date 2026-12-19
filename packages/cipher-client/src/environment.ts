@@ -338,9 +338,11 @@ function goDurationMs(text: string): number | undefined {
   return Number.isFinite(total) ? sign * total : undefined;
 }
 
-/** The marker a box's launcher keeps in the key dir while it sets the box up (Go's
- *  `pendingMarker`, `packages/envoy/cmd/cipher/identity.go`). */
+/** The marker a box's launcher keeps in the key dir while it sets the box up, and the file it
+ *  writes last, the enrollment's id (Go's `pendingMarker` and `enrollmentFile`,
+ *  `packages/envoy/cmd/cipher/identity.go`). */
 const PENDING_MARKER = "enrollment.pending";
+const ENROLLMENT_FILE = "enrollment";
 /** How long a marker is trusted by its mtime, how long a client waits on a fresh one where
  *  {@link ENROLL_WAIT_VAR} is unset (Go's `pendingMarkerLife` and `defaultEnrollWait`), and how
  *  often it looks again meanwhile. */
@@ -351,27 +353,46 @@ const ENROLL_POLL_MS = 100;
 /**
  * A box's key, the text of the {@link ROLE_KEY_FILE} in `dir`, or undefined where the box holds
  * none and its launcher is not setting it up. The launcher starts the box before it copies the
- * session's key in, and marks that window with a fresh {@link PENDING_MARKER}: while the marker is
- * there and the key is not, this waits for the key, for `waitMs` at most ({@link ENROLL_WAIT_VAR}),
- * as Go's key-dir source does. A wait that runs out with the marker still fresh throws, naming the
- * directory by {@link KEY_DIR_VAR}, so the caller keeps no client proving a key of its own, which
- * the broker would refuse under the session's name for the life of the process; its next call
- * asks again. A marker gone or stale ends the wait with one last read.
+ * session's key in and enrols it, and marks that window with a fresh {@link PENDING_MARKER}: it
+ * copies the key first and writes {@link ENROLLMENT_FILE} once the broker has made the
+ * enrollment, which binds the session's name to its person. While the marker is fresh and either
+ * file is missing, this waits, for `waitMs` at most ({@link ENROLL_WAIT_VAR}), as Go's
+ * `awaitEnrollment` does: a trade made with the key before the enrollment exists would claim the
+ * still unheld name for the machine's fleet, and the launcher's enrollment would then be refused
+ * it. A wait that runs out with the marker still fresh throws, naming what is missing and the
+ * directory by {@link KEY_DIR_VAR}, never its path, so the caller keeps no client that would trade
+ * too early or with a key of its own; its next call asks again. A marker gone or stale ends the
+ * wait with one last read of the key. A box enrolled again keeps its earlier enrollment file, so
+ * it does not wait, as in Go.
  */
 async function launcherKey(dir: string, waitMs: number): Promise<string | undefined> {
   const deadline = Date.now() + waitMs;
   for (;;) {
-    const pending = await freshMarker(dir);
-    const pem = await readKeyFile(dir);
-    if (pem !== undefined || !pending) return pem;
+    const missing = (await freshMarker(dir)) ? await missingSessionFiles(dir) : "";
+    if (missing === "") return await readKeyFile(dir);
     if (Date.now() >= deadline) {
       throw new Error(
-        `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${ROLE_KEY_FILE} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
+        `wait for ${ROLE_KEY_NAMED}: its launcher's ${PENDING_MARKER} is still there and no ${missing} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
       );
     }
     // A wait the trade awaits to go on, so its timer holds the process open (sleep's holdsProcess).
     await sleep(ENROLL_POLL_MS, undefined, true);
   }
+}
+
+/** The files of {@link ROLE_KEY_FILE} and {@link ENROLLMENT_FILE} that `dir` does not hold yet,
+ *  as "key.pem and enrollment", "key.pem" or "enrollment", and "" when it holds both (Go's
+ *  `missingSessionFiles`). */
+async function missingSessionFiles(dir: string): Promise<string> {
+  const missing: string[] = [];
+  for (const name of [ROLE_KEY_FILE, ENROLLMENT_FILE]) {
+    try {
+      await stat(join(dir, name));
+    } catch {
+      missing.push(name);
+    }
+  }
+  return missing.join(" and ");
 }
 
 /** Whether `dir` holds a {@link PENDING_MARKER} younger than {@link PENDING_MARKER_LIFE_MS}. */

@@ -36,6 +36,8 @@ const makeDirectory = temporaryDirectories("box-key");
 /** The marker a box's launcher keeps in the key dir while it sets the box up (agentbox's
  *  `enroll_when_up`, Go's `pendingMarker`). */
 const PENDING_MARKER = "enrollment.pending";
+/** The file the launcher writes once the broker made the box's enrollment (Go's `enrollmentFile`). */
+const ENROLLMENT_FILE = "enrollment";
 
 /** A box's environment: the machine's metadata identity, its key directory, and nobody signed in. */
 function box(brokerUrl: string, keyDir: string): Record<string, string> {
@@ -98,20 +100,28 @@ describe("an agent box's machine trade", () => {
     }
   });
 
-  test("while its launcher's enrollment.pending is fresh, waits for the key.pem the launcher copies in", async () => {
-    // The launcher starts the box, marks the window with enrollment.pending, and copies the
-    // session's key in afterwards: a client made in that window proves the key, not one of its own.
+  test("while its launcher's enrollment.pending is fresh, waits for the key.pem and the enrollment the launcher writes", async () => {
+    // The launcher starts the box, marks the window with enrollment.pending, copies the session's
+    // key in, and writes the enrollment once the broker has made it, which binds the session's
+    // name to its person. A client made in that window trades only once both are there: with the
+    // key alone, its trade would claim the still unheld name for the machine's fleet first.
     const keyDir = makeDirectory();
     await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
       const making = brokerTokenClient(box(broker.url, keyDir), "box-session");
-      // A real delay on purpose: the factory polls the real file system and compares the marker's
-      // real mtime with the clock, and exposes no signal that it has looked once, so only a wait
-      // shows it was still waiting when the key arrived. Without the wait it would have made its
-      // own key long before 300 ms, and the trade would prove that key instead.
+      // Real delays on purpose: the factory polls the real file system and compares the marker's
+      // real mtime with the clock, and exposes no signal that it has looked, so only waits show
+      // it was still waiting when each file arrived. Without its wait it would have made its own
+      // key at once, and with a wait for the key alone it would have resolved once the key came.
       await Bun.sleep(300);
       const enrolled = await writeRoleKey(keyDir);
+      const early = await Promise.race([
+        making.then(() => "made"),
+        Bun.sleep(300).then(() => "waiting"),
+      ]);
+      expect(early).toBe("waiting");
+      await writeFile(join(keyDir, ENROLLMENT_FILE), "enrollment-of-the-box\n", { mode: 0o600 });
       const made = await making;
       if (made === undefined) throw new Error("the factory made no client for a box");
       await made.client.token();
@@ -146,11 +156,12 @@ describe("an agent box's machine trade", () => {
     }
   });
 
-  test("a wait that runs out with enrollment.pending still fresh refuses the client, naming the variables", async () => {
-    // A fresh key in its place would be refused under the session's name for the life of the
-    // process; the refusal leaves the next call to ask again.
+  test("a wait that runs out with enrollment.pending still fresh refuses the client, naming what is missing", async () => {
+    // A key with no enrollment yet: a trade now would claim the session's name before the
+    // launcher's enrollment does. The refusal leaves the next call to ask again.
     const keyDir = makeDirectory();
     await writeFile(join(keyDir, PENDING_MARKER), "", { mode: 0o600 });
+    await writeRoleKey(keyDir);
     const broker = stubBroker(() => ({ body: accepted("box-access-token", 600) }));
     try {
       const refusal = await refusalOf(async () =>
@@ -158,7 +169,7 @@ describe("an agent box's machine trade", () => {
       );
       expect(refusal).toBeInstanceOf(Error);
       expect(refusal?.message).toBe(
-        `wait for this role's agent-secrets key in the directory ${KEY_DIR_VAR} names: its launcher's ${PENDING_MARKER} is still there and no ${ROLE_KEY_FILE} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
+        `wait for this role's agent-secrets key in the directory ${KEY_DIR_VAR} names: its launcher's ${PENDING_MARKER} is still there and no ${ENROLLMENT_FILE} within ${ENROLL_WAIT_VAR}; try again once the launcher has enrolled this box`
       );
       expect(refusal?.message).not.toContain(keyDir);
       expect(broker.trades).toHaveLength(0);
