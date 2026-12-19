@@ -32,6 +32,7 @@ import ts from "typescript";
 
 import type { CensusGroup, CensusHit } from "../census";
 import { git } from "../git";
+import { covers } from "../paths";
 
 const ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"];
 const STYLESHEET = "packages/dispatch/web/src/styles.css";
@@ -52,10 +53,6 @@ const NOTHING_READ = `fix: a --paths prefix names files under the roots the grou
 const SOURCE = /\.([cm]?[jt]sx?|css)$/;
 const TEST_NAME = /\.(test|spec|e2e|coverage)\.|fixture|-in-build/;
 const TEST_DIRECTORIES = new Set(["__tests__", "fixtures", "__fixtures__"]);
-
-/** Whether `entry`, a directory ending in `/` or a path, covers `path`. */
-const covers = (entry: string, path: string) =>
-  entry.endsWith("/") ? path.startsWith(entry) : path === entry || path.startsWith(`${entry}/`);
 
 /** Whether `path` is a source file the group reads, not a test's. */
 function isSource(path: string): boolean {

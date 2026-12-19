@@ -79,8 +79,10 @@ interface RunOptions {
   early?: boolean;
   /** How many declarations each heavy source holds, the last of the 5,000 that end at the
    *  `value4999` it exports: all of them by default, whose transform the transform-cache rows read,
-   *  or one for a run whose rows read no transform and so need not wait for one. */
-  declarations?: number;
+   *  or one for a run whose rows read no transform and so need not wait for one. Only the run that
+   *  first writes `sourceRoot`'s heavy sources reads it; a later run there takes the sources that
+   *  run wrote. */
+  declarations?: 1 | typeof heavyDeclarations;
 }
 interface FixtureRuns {
   run(name: string, options?: RunOptions): Promise<FixtureRun>;

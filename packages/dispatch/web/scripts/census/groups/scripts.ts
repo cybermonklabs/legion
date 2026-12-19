@@ -50,6 +50,7 @@ import { join, posix } from "node:path";
 import ts from "typescript";
 import { BAZEL_PACKAGES, bazelSteps } from "../bazel-steps";
 import type { CensusGroup, CensusHit } from "../census";
+import { covers, escapeRegExp, namesOneOf, specifierName, unescaped } from "../paths";
 
 const PACKAGES = ["packages/dispatch", "packages/proof-editor"];
 const TEST_DIRECTORIES = [
@@ -589,56 +590,6 @@ function scriptItem(pkg: string, name: string): string {
   return `${pkg}/package.json script ${name}`;
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** The name a specifier, a built path or a literal names `path` by: its file name, less the `.ts`
- *  or `.tsx` a specifier may leave out. */
-function specifierName(path: string): string {
-  return posix.basename(path).replace(/\.tsx?$/, "");
-}
-
-/** A backslash escape a string or template literal can hold: `\x` and two hex digits, `\u` with
- *  braces or four hex digits, a legacy octal escape, a line continuation, or any other character
- *  escaped. */
-const STRING_ESCAPE =
-  /\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|([0-3][0-7]{0,2}|[4-7][0-7]?)|(\r\n|[\n\r\u2028\u2029])|([\s\S]))/g;
-const SINGLE_ESCAPES: Readonly<Record<string, string>> = {
-  b: "\b",
-  f: "\f",
-  n: "\n",
-  r: "\r",
-  t: "\t",
-  v: "\v",
-};
-
-/** `text` with each escape of `STRING_ESCAPE` decoded as TypeScript decodes it in a literal. */
-function unescaped(text: string): string {
-  return text.replace(STRING_ESCAPE, (raw, hex, braced, unicode, octal, continuation, other) => {
-    if (hex !== undefined) return String.fromCharCode(Number.parseInt(hex, 16));
-    if (unicode !== undefined) return String.fromCharCode(Number.parseInt(unicode, 16));
-    if (braced !== undefined) {
-      const point = Number.parseInt(braced, 16);
-      return point <= 0x10ffff ? String.fromCodePoint(point) : raw;
-    }
-    if (octal !== undefined) return String.fromCharCode(Number.parseInt(octal, 8));
-    if (continuation !== undefined) return "";
-    return SINGLE_ESCAPES[other] ?? other;
-  });
-}
-
-/** Whether one of a file's spellings names one of `names` where a specifier, a built path or a
- *  literal would: right after a `/`, a quote or a backtick. */
-function namesOneOf(
-  names: ReadonlySet<string>,
-  spelled: (path: string) => readonly string[]
-): (path: string) => boolean {
-  if (names.size === 0) return () => false;
-  const pattern = new RegExp(`[/"'\`](?:${[...names].map(escapeRegExp).join("|")})`);
-  return (path) => spelled(path).some((spelling) => pattern.test(spelling));
-}
-
 /** `bun run <name>` as whole words. */
 function bunRunPattern(name: string): RegExp {
   return new RegExp(`\\bbun\\s+run\\s+${escapeRegExp(name)}(?![\\w:-])`);
@@ -676,6 +627,72 @@ function shellWord(word: string): string {
   return /^[A-Za-z0-9_@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 }
 
+/** What kind 3 reads under `--paths`: the tests that can place a reported item or an item that
+ *  runs one, and the support modules to follow from them. */
+function scopedKindThree({
+  reported,
+  runs,
+  fileItemSet,
+  tests,
+  supports,
+  read,
+  supportOf,
+}: {
+  reported: readonly string[];
+  runs: ReadonlyMap<string, ReadonlySet<string>>;
+  fileItemSet: ReadonlySet<string>;
+  tests: readonly string[];
+  supports: readonly string[];
+  read: (path: string) => string;
+  supportOf: (path: string) => TypeScriptReads;
+}): { placing: readonly string[]; follows: (path: string) => boolean } {
+  // Kind 2 places a reported item from each item that runs it, so those need kind 3 too.
+  const needed = new Set(reported);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [runner, targets] of runs) {
+      if (needed.has(runner) || ![...targets].some((target) => needed.has(target))) continue;
+      needed.add(runner);
+      grew = true;
+    }
+  }
+  const placed = new Set([...needed].filter((item) => fileItemSet.has(item)));
+  const names = new Set([...placed].map(specifierName));
+  // A file's path counts, since a specifier of `..` alone names a file by a directory of the
+  // path it is written in. A literal spells a path with its characters or with escapes, and
+  // the parse reads the path the escapes spell, so a text with a backslash counts decoded too.
+  const spellings = new Map<string, readonly string[]>();
+  const spelled = (path: string): readonly string[] => {
+    const found = spellings.get(path);
+    if (found !== undefined) return found;
+    const text = read(path);
+    const spelling = text.includes("\\") ? [path, text, unescaped(text)] : [path, text];
+    spellings.set(path, spelling);
+    return spelling;
+  };
+  const relevant = new Set<string>();
+  for (let grew = true; grew; ) {
+    grew = false;
+    const naming = namesOneOf(names, spelled);
+    for (const path of supports) {
+      if (relevant.has(path) || !naming(path)) continue;
+      const support = supportOf(path);
+      if (
+        support.runtimeLoaded.some((target) => placed.has(target)) ||
+        support.runtimeImports.some((target) => relevant.has(target))
+      ) {
+        relevant.add(path);
+        names.add(specifierName(path));
+        grew = true;
+      }
+    }
+  }
+  return {
+    placing: tests.filter(namesOneOf(names, spelled)),
+    follows: (path) => relevant.has(path),
+  };
+}
+
 const group: CensusGroup = {
   name: "scripts",
   scoped: true,
@@ -710,19 +727,14 @@ const group: CensusGroup = {
         scripts.set(scriptItem(pkg, name), { pkg, name, commands: shellCommands(command) });
       }
     }
-    const items = [...fileItems, ...scripts.keys()];
-    const reported = items.filter((item) => {
+    const fileOf = (item: string): string => {
       const script = scripts.get(item);
-      const path = script === undefined ? item : `${script.pkg}/package.json`;
-      return (
-        paths.length === 0 ||
-        paths.some((prefix) =>
-          prefix.endsWith("/")
-            ? path.startsWith(prefix)
-            : path === prefix || path.startsWith(`${prefix}/`)
-        )
-      );
-    });
+      return script === undefined ? item : `${script.pkg}/package.json`;
+    };
+    const items = [...fileItems, ...scripts.keys()];
+    const reported = items.filter(
+      (item) => paths.length === 0 || paths.some((prefix) => covers(prefix, fileOf(item)))
+    );
     if (paths.length > 0 && reported.length === 0) {
       throw new Error(`no item is under --paths ${paths.join(" ")}`);
     }
@@ -898,56 +910,18 @@ const group: CensusGroup = {
       supportReads.set(path, support);
       return support;
     };
-    let placing = tests;
-    let follows = isSupport;
-    if (paths.length > 0) {
-      // Kind 2 places a reported item from each item that runs it, so those need kind 3 too.
-      const needed = new Set(reported);
-      for (let grew = true; grew; ) {
-        grew = false;
-        for (const [runner, targets] of runs) {
-          if (needed.has(runner) || ![...targets].some((target) => needed.has(target))) continue;
-          needed.add(runner);
-          grew = true;
-        }
-      }
-      const placed = new Set([...needed].filter((item) => fileItemSet.has(item)));
-      const names = new Set([...placed].map(specifierName));
-      // A file's path counts, since a specifier of `..` alone names a file by a directory of the
-      // path it is written in. A literal spells a path with its characters or with escapes, and
-      // the parse reads the path the escapes spell, so a text with a backslash counts decoded too.
-      const spellings = new Map<string, readonly string[]>();
-      const spelled = (path: string): readonly string[] => {
-        const found = spellings.get(path);
-        if (found !== undefined) return found;
-        const text = read(path);
-        const spelling = text.includes("\\") ? [path, text, unescaped(text)] : [path, text];
-        spellings.set(path, spelling);
-        return spelling;
-      };
-      // A support module counts once its parse shows it loads a placed file or imports a support
-      // module that counts.
-      const relevant = new Set<string>();
-      const supports = tracked.filter(isSupport);
-      let naming = namesOneOf(names, spelled);
-      for (let grew = true; grew; naming = namesOneOf(names, spelled)) {
-        grew = false;
-        for (const path of supports) {
-          if (relevant.has(path) || !naming(path)) continue;
-          const support = supportOf(path);
-          if (
-            support.runtimeLoaded.some((target) => placed.has(target)) ||
-            support.runtimeImports.some((target) => relevant.has(target))
-          ) {
-            relevant.add(path);
-            names.add(specifierName(path));
-            grew = true;
-          }
-        }
-      }
-      placing = tests.filter(naming);
-      follows = (path) => relevant.has(path);
-    }
+    const { placing, follows } =
+      paths.length === 0
+        ? { placing: tests, follows: isSupport }
+        : scopedKindThree({
+            reported,
+            runs,
+            fileItemSet,
+            tests,
+            supports: tracked.filter(isSupport),
+            read,
+            supportOf,
+          });
     for (const test of placing) {
       const pkg = packageOf(test);
       const reads = readTypeScript(test, read(test));
@@ -1009,14 +983,8 @@ const group: CensusGroup = {
       console.log(`${item}: ${found.length > 0 ? found.join("; ") : "none"}`);
       if (found.length > 0) continue;
       const script = scripts.get(item);
-      hits.push(
-        script === undefined
-          ? { path: item, detail: `has no place: ${NO_PLACE}` }
-          : {
-              path: `${script.pkg}/package.json`,
-              detail: `script ${script.name} has no place: ${NO_PLACE}`,
-            }
-      );
+      const detail = script === undefined ? "has no place" : `script ${script.name} has no place`;
+      hits.push({ path: fileOf(item), detail: `${detail}: ${NO_PLACE}` });
     }
     return {
       filesRead: texts.size,
