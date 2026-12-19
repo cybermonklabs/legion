@@ -13,7 +13,6 @@ import { stackIndex } from "./harness-ports";
 import {
   dropSnapshots,
   restoredKeptTables,
-  restoredVacuum,
   restoreStatements,
   snapshotBlock,
 } from "./harness-postgres";
@@ -1099,7 +1098,6 @@ export function blockStates(harness: BlockStateHarness): BlockStates {
  *  `heard` is given each warning as it is raised (`sqlHeard`, e2e/psql.ts). */
 export async function restoreBlock(schema: string, heard?: (line: string) => void): Promise<void> {
   const parts = restoreStatements(schema, elapsedMs);
-  const vacuum = await restoredVacuum(schema);
   await sqlHeard(
     heard,
     exclusiveBlock("restore", {
@@ -1107,8 +1105,7 @@ export async function restoreBlock(schema: string, heard?: (line: string) => voi
       body: `${parts.body}
         RAISE LOG 'restore: the block % ms',
           round(1000 * extract(epoch FROM clock_timestamp() - reset_start));`,
-    }),
-    ...vacuum
+    })
   );
 }
 
