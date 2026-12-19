@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -47,8 +48,8 @@ func (g *Guard) readParent(ctx context.Context, req PushRequest, slug string) (p
 		p.readErr = fmt.Errorf("git rev-parse of the clone's object format: %w", err)
 		return p
 	}
-	if format = strings.TrimSpace(format); format != "sha1" {
-		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not sha1", format)
+	if format = strings.TrimSpace(format); format != commitid.SHA1.Name() {
+		p.readErr = fmt.Errorf("git rev-parse reports the clone's object format as %q, not %s", format, commitid.SHA1.Name())
 		return p
 	}
 	out, err := g.parentAdvertisement(ctx, url)
@@ -155,7 +156,7 @@ func (g *Guard) parentScratch(ctx context.Context, url string) (string, error) {
 	}
 	gitDir := "--git-dir=" + scratch
 	if _, err := g.runParentGit(ctx, url, "git init of the scratch repository", nil, gitDir,
-		"init", "--bare", "--quiet", "--object-format=sha1"); err != nil {
+		"init", "--bare", "--quiet", "--object-format="+commitid.SHA1.Name()); err != nil {
 		return scratch, err
 	}
 	config, err := os.OpenFile(filepath.Join(scratch, "config"), os.O_APPEND|os.O_WRONLY, 0)

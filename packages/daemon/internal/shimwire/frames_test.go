@@ -644,15 +644,15 @@ func TestAnAdoptionFrameRefusesABranchThatIsNoTasks(t *testing.T) {
 
 // The daemon is the one sender of a start at the branch, and the shim the one writer of its answer,
 // so a malformed one is a bug to name. The answer's two commits come from the role's jj, and the
-// daemon reads each as a commit id of either format and nothing else (runtime.StartedAt).
+// daemon reads each as a commit id and nothing else (runtime.StartedAt); a SHA-256 repository's
+// 64-digit frames are TestAStartAtBranchFrameCarriesSHA256Heads's.
 func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 	commit, sha256 := strings.Repeat("c", 40), strings.Repeat("d", 64)
 	for _, good := range []StartAtBranch{
 		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit, TimeoutMs: 1},
-		{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: sha256, TimeoutMs: 1},
 	} {
 		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranch.Validate %+v: %v", good, err)
+			t.Errorf("StartAtBranch.Validate %+v: %v", good, err)
 		}
 	}
 	for _, tc := range []struct {
@@ -669,16 +669,15 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{"no timeout", StartAtBranch{ID: "s1", Bookmark: "legion/ACME-1", Base: "main", MergedHead: commit}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
 	for _, good := range []StartAtBranchResult{
 		{ID: "s1", OK: true, Moved: true, From: commit, At: commit},
-		{ID: "s1", OK: true, Moved: true, From: sha256, At: sha256},
 		{ID: "s1", Error: "Bookmark legion/ACME-1 is conflicted."},
 	} {
 		if err := good.Validate(); err != nil {
-			t.Fatalf("StartAtBranchResult %+v: Validate = %v", good, err)
+			t.Errorf("StartAtBranchResult %+v: Validate = %v", good, err)
 		}
 	}
 	for _, tc := range []struct {
@@ -693,7 +692,7 @@ func TestStartAtBranchFramesRefuseTheirMalformedForms(t *testing.T) {
 		{"a commit after of 65 digits", StartAtBranchResult{ID: "s1", OK: true, From: sha256, At: sha256 + "d"}},
 	} {
 		if err := tc.frame.Validate(); !errors.Is(err, ErrMalformedFrame) {
-			t.Fatalf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame", tc.name, err)
 		}
 	}
 }

@@ -128,8 +128,8 @@ func TestEveryFormatHasItsHash(t *testing.T) {
 			continue
 		}
 		h := newHash()
-		if got := h.Size(); got != f.HexLength()/2 {
-			t.Errorf("%s's Hash() digests to %d bytes, want %d", f.Name(), got, f.HexLength()/2)
+		if got := h.Size(); got != f.Size() {
+			t.Errorf("%s's Hash() digests to %d bytes, and its Size() is %d", f.Name(), got, f.Size())
 		}
 		h.Write([]byte("tree 0\x00"))
 		if got := hex.EncodeToString(h.Sum(nil)); got != want {
@@ -138,6 +138,35 @@ func TestEveryFormatHasItsHash(t *testing.T) {
 	}
 	if seen != len(emptyTrees) {
 		t.Errorf("Formats() gave %d formats, want the %d this test writes out", seen, len(emptyTrees))
+	}
+}
+
+func TestFormatOfSizeNamesEachSizesFormat(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		size int
+		want string
+	}{
+		{20, "sha1"},
+		{32, "sha256"},
+	} {
+		f, ok := FormatOfSize(row.size)
+		if !ok || f.Name() != row.want || f.Size() != row.size {
+			t.Errorf("FormatOfSize(%d) = %q of %d bytes, %v; want %q of %d bytes, true", row.size, f.Name(), f.Size(), ok, row.want, row.size)
+		}
+	}
+	for _, size := range []int{0, 19, 21, 31, 33, 64} {
+		if f, ok := FormatOfSize(size); ok || f != (Format{}) {
+			t.Errorf("FormatOfSize(%d) = %+v, %v; want no format", size, f, ok)
+		}
+	}
+}
+
+func TestSHA1IsTheFormatOf40Digits(t *testing.T) {
+	t.Parallel()
+	if SHA1.Name() != "sha1" || SHA1.HexLength() != 40 || SHA1.Size() != 20 || SHA1.EmptyTree() != sha1ID {
+		t.Errorf("SHA1 = %q of %d digits, %d bytes, empty tree %q; want sha1 of 40 digits, 20 bytes, empty tree %s",
+			SHA1.Name(), SHA1.HexLength(), SHA1.Size(), SHA1.EmptyTree(), sha1ID)
 	}
 }
 

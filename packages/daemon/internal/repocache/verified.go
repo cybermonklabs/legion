@@ -49,26 +49,27 @@ type verifiedHistory struct {
 }
 
 // check is why v, read back from verifiedHistoryFile, is not a record keepVerified writes, or nil
-// when it is: a hash size of 20 or 32, a "sha256:" digest of 64 hex digits, each tip an object name
-// of that hash, and each pack "<pack name> <its checksum>".
+// when it is: the hash size of an object format (commitid.FormatOfSize), a "sha256:" digest of 64
+// hex digits, each tip an object name of that format, and each pack "<pack name> <its checksum>".
 func (v verifiedHistory) check() error {
-	hexOf := func(text string, size int) bool {
-		return len(text) == 2*size && strings.Trim(text, "0123456789abcdef") == ""
+	hexOf := func(text string, digits int) bool {
+		return len(text) == digits && strings.Trim(text, "0123456789abcdef") == ""
 	}
-	if v.HashSize != 20 && v.HashSize != 32 {
+	format, ok := commitid.FormatOfSize(v.HashSize)
+	if !ok {
 		return fmt.Errorf("it names the hash size %d", v.HashSize)
 	}
-	if digest, ok := strings.CutPrefix(v.Digest, "sha256:"); !ok || !hexOf(digest, 32) {
+	if digest, ok := strings.CutPrefix(v.Digest, "sha256:"); !ok || !hexOf(digest, 64) {
 		return fmt.Errorf("it names the digest %q", v.Digest)
 	}
 	for _, tip := range v.Tips {
-		if !hexOf(tip, v.HashSize) {
+		if !hexOf(tip, format.HexLength()) {
 			return fmt.Errorf("it names the tip %q", tip)
 		}
 	}
 	for _, pack := range v.Packs {
 		name, sum, ok := strings.Cut(pack, " ")
-		if !ok || !strings.HasSuffix(name, ".pack") || !workspace.CacheEntry(name, false) || !hexOf(sum, v.HashSize) {
+		if !ok || !strings.HasSuffix(name, ".pack") || !workspace.CacheEntry(name, false) || !hexOf(sum, format.HexLength()) {
 			return fmt.Errorf("it names the pack %q", pack)
 		}
 	}
@@ -281,13 +282,8 @@ func refNames(gitDir string) ([]string, error) {
 // changes once written. It answers that directory, which the caller removes, and the repository in
 // it, in the object format whose names are hashSize bytes long.
 func (c *cache) streamedRepository(ctx context.Context, hashSize int) (string, string, error) {
-	var format commitid.Format
-	for f := range commitid.Formats() {
-		if f.HexLength() == 2*hashSize {
-			format = f
-		}
-	}
-	if format.Name() == "" {
+	format, ok := commitid.FormatOfSize(hashSize)
+	if !ok {
 		return "", "", fmt.Errorf("no object format names its objects in %d bytes", hashSize)
 	}
 	dir, err := os.MkdirTemp(c.opts.Root, historyCheckPrefix)
