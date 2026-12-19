@@ -45,10 +45,11 @@ schema="$root/schema"
 mkdir -p "$compose" "$backups" "$bin" "$tools"
 # The deployer reads Dispatch's settings from Compose's own resolution (`docker compose config`), so
 # the fake docker below hands `compose version` and `compose ... config` to the real binary, run on
-# the real compose file. A run without it fails here, by name: it never skips.
-real_docker=$(command -v docker || true)
-[[ -n "$real_docker" ]] || { printf 'autodeploy_test: docker is not on PATH; this test reads the resolution of docker compose config\n' >&2; exit 1; }
-"$real_docker" compose version >&2 || { printf 'autodeploy_test: docker compose version failed with %s; this test needs Docker Compose\n' "$real_docker" >&2; exit 1; }
+# the real compose file: the Compose plugin DOCKER_COMPOSE names, the docker_compose tool of
+# bazel/tools/defs.bzl, a release .github/ci-tools.yaml pins of the plugin production's hosts
+# install (install-docker-debian.sh). A run without it fails here, by name: it never skips.
+[[ -x "${DOCKER_COMPOSE:-}" ]] || { printf 'autodeploy_test: DOCKER_COMPOSE names no executable (%s); this test reads the resolution of docker compose config\n' "${DOCKER_COMPOSE:-unset}" >&2; exit 1; }
+"$DOCKER_COMPOSE" version >&2 || { printf 'autodeploy_test: %s version failed; this test needs Docker Compose\n' "$DOCKER_COMPOSE" >&2; exit 1; }
 # Each `docker compose` start runs the docker CLI and then its Compose plugin, and the cases make
 # about 235 Compose reads. The INFRA-6360 probe (CI run 46134562966, job 140947658045) ran each read
 # the cases make three ways on the runner: `docker compose`, the plugin straight (`docker-compose
@@ -60,32 +61,16 @@ real_docker=$(command -v docker || true)
 # A read through the CLI took 0.066 s of wall time at the median, the plugin straight 0.035 s, and
 # with no daemon 0.029 s: Compose asks the daemon for /_ping and /info before each command, and with
 # nothing on DOCKER_HOST that ask fails at once, which Compose's config reads do not need. So the
-# test takes the first docker-compose in the docker CLI's default plugin directories (its config
-# directory's cli-plugins, then the four system directories); it must answer the version
-# `docker compose` answers, or the fixture fails by name. docker_direct below is a `docker` that
-# runs it straight, with that DOCKER_HOST, for `compose ...`, and the docker CLI for anything else:
-# run_deployer hands it to the fake docker as the real binary, and compose_resolves calls it.
-# Production still calls Compose through the docker CLI. A run without the plugin fails here, by
-# name: it never skips.
-plugin_dirs=("${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins" /usr/local/lib/docker/cli-plugins
-  /usr/local/libexec/docker/cli-plugins /usr/lib/docker/cli-plugins /usr/libexec/docker/cli-plugins)
-compose_plugin=
-for plugin_dir in "${plugin_dirs[@]}"; do
-  if [[ -f "$plugin_dir/docker-compose" && -x "$plugin_dir/docker-compose" ]]; then
-    compose_plugin="$plugin_dir/docker-compose"
-    break
-  fi
-done
-[[ -n "$compose_plugin" ]] || { printf 'autodeploy_test: no executable docker-compose in %s; this test runs the config reads on the Compose plugin straight\n' "${plugin_dirs[*]}" >&2; exit 1; }
-compose_version=$("$real_docker" compose version --short) || true
-plugin_version=$("$compose_plugin" version --short) || true
-[[ -n "$plugin_version" && "$plugin_version" == "$compose_version" ]] || { printf 'autodeploy_test: the Compose plugin %s answers version --short with "%s", and %s compose with "%s"; this test needs the plugin docker compose runs\n' "$compose_plugin" "$plugin_version" "$real_docker" "$compose_version" >&2; exit 1; }
+# test runs the plugin straight: docker_direct below is a `docker` that runs it, with that
+# DOCKER_HOST, for `compose ...`, and refuses any other command: run_deployer hands it to the fake
+# docker as the real binary, and compose_resolves calls it. Production still calls Compose through
+# the docker CLI.
 docker_direct="$root/docker-direct"
 cat >"$docker_direct" <<EOF
 #!/usr/bin/env bash
-[[ "\$1" == compose ]] || exec "$real_docker" "\$@"
+[[ "\$1" == compose ]] || { printf 'docker-direct runs compose alone, not: %s\n' "\$*" >&2; exit 1; }
 shift
-DOCKER_HOST="unix://$root/no-daemon.sock" exec "$compose_plugin" "\$@"
+DOCKER_HOST="unix://$root/no-daemon.sock" exec "$DOCKER_COMPOSE" "\$@"
 EOF
 chmod +x "$docker_direct"
 cp "$(dirname "$0")/../compose/dispatch.compose.yml" "$compose/dispatch.compose.yml"
