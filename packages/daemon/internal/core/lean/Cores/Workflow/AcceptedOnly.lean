@@ -653,6 +653,37 @@ theorem AccIn.rejectedAttestation {x : Stepping} {t : Task} {row : Row} (h : Acc
   acc_unfold [Workflow.rejectedAttestation]
   repeat' acc_step
 
+theorem AccIn.tellReviewerOnce {x : Stepping} {t : Task} {row : Row} {other : Nat} {kind : String}
+    {words : String → String → String} (h : AccIn s x) : AccIn s (tellReviewerOnce x t row other kind words) := by
+  acc_unfold [Workflow.tellReviewerOnce]
+  repeat' acc_step
+
+theorem AccIn.tellRejection {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : AccIn s x) :
+    AccIn s (tellRejection x t row other) := by
+  acc_unfold [Workflow.tellRejection]
+  repeat' acc_step
+
+theorem AccIn.openRound {x : Stepping} {ti : Nat} {w : StepRecord} (h : AccIn s x) : AccIn s (openRound x ti w) := by
+  acc_unfold [Workflow.openRound]
+  repeat' acc_step
+
+theorem AccIn.stuckRound {x : Stepping} {t : Task} {row : Row} {before r : Round} (h : AccIn s x) :
+    AccIn s (stuckRound x t row before r) := by
+  acc_unfold [Workflow.stuckRound]
+  repeat' acc_step
+
+/-- The end of a hold as a refusal (`endHold`): the task written, entered again at its place, and a word emitted. -/
+theorem AccIn.endHold {x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : AccIn s x) :
+    AccIn s (endHold x ti reason w) := by
+  acc_unfold [Workflow.endHold]
+  repeat' acc_step
+
+/-- The end of a hold as work on main (`applyOnMain`): a move on, then the moved task's passed head written. -/
+theorem AccIn.applyOnMain {x : Stepping} {at' : Core.Time} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    {head : String} (h : AccIn s x) : AccIn s (applyOnMain x at' ti c n w head) := by
+  acc_unfold [Workflow.applyOnMain]
+  repeat' acc_step
+
 theorem AccIn.settleRound {x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time} {c : Handoff}
     {n : Notice} {w : StepRecord} (h : AccIn s x) : AccIn s (settleRound x ti row before at' c n w) := by
   acc_unfold [Workflow.settleRound]
@@ -696,6 +727,11 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
   dsimp only [Id.run, pure, bind]
   split
   · exact h
+  rename_i hg
+  have hxa : x.s.attests = false := by
+    cases ha : x.s.attests
+    · rfl
+    · simp [ha] at hg
   refine (forIn_range_inv (fun b : Stepping => AccIn s b ∧ KeepsDone x b) ⟨h, KeepsDone.refl x hN⟩
     fun ti b hb => ?_).1
   obtain ⟨hb, hk⟩ := hb
@@ -715,7 +751,8 @@ theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map
   obtain ⟨_, worked⟩ := q
   dsimp only
   try dsimp only [ForInStep.value]
-  exact ⟨AccIn.acceptedMove (AccIn.moveOn hb) hT (fun e => e), KeepsDone.acceptedMove (KeepsDone.moveOn hk)⟩
+  exact ⟨AccIn.acceptedMove (AccIn.moveOn hb) hT (fun e => e),
+    KeepsDone.acceptedMove (KeepsDone.moveOn hk fun _ => Or.inr (Or.inr hxa))⟩
 
 /-- The settle of the attestations, from a stepping whose tasks have the input's shapes: each task it moves out of an
 owner's acceptance is one of the tasks the rounds leave, of the input's line. -/
@@ -785,22 +822,14 @@ theorem accOut_refuseSpent {X : Stepping} {r : Report} {code w : String} (h : Ac
 
 theorem accOut_report (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) : AccOut s (report s t r) := by
   have ha : AccIn s { s, effects := [], «at» := t } := acc_nil
-  rcases report_cases s r with h | h | h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact accOut_refuse ha
-  · rw [report_appliedSame h]
-    exact accOut_nil
-  · rw [report_changedRetry h]
-    exact accOut_refuse ha
-  · rw [report_writeFailed h]
-    exact accOut_refuse ha
   · rw [report_noRun h]
-    rcases servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
-      with h1 | ⟨code, w, h1⟩
-    · rw [h1]
-      exact accOut_nil
-    · rw [h1]
-      exact accOut_refuse ha
+    obtain ⟨code, w, h1⟩ :=
+      servesNoRun_shape (s := s) (t := t) (T := s.tasks.getD (taskIndex s.tasks r.task).1 default) (r := r)
+    rw [h1]
+    exact accOut_refuse ha
   · obtain ⟨w, hw⟩ := report_stale (t := t) h
     rw [hw]
     exact accOut_refuseSpent ha
@@ -825,8 +854,9 @@ theorem accOut_report (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).N
     have hti : Case.index s r < s.tasks.length :=
       (taskIndex_found_proof (OfTask.bools h.1.1.1).2.1).1
     rw [hout]
-    have hD := reachAt_doneSince hN hti hR
-    exact accOut_of (AccIn.settleAttestations (reachAt_acc hR) (by rw [ids_of_shape hD.2.1]; exact hN) hD.2.1)
+    obtain ⟨a, hA, hk⟩ := reachAt_reached hN hti hR
+    have hsh : st.s.tasks.map shape = s.tasks.map shape := hk.shapes.trans hA.2.2.1
+    exact accOut_of (AccIn.settleAttestations (reachAt_acc hR) (by rw [ids_of_shape hsh]; exact hN) hsh)
 
 theorem accOut_pullRequestEvent (t : Core.Time) (p : PullRequestEvent) : AccOut s (pullRequestEvent s t p) := by
   have ha : AccIn s { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } := acc_nil

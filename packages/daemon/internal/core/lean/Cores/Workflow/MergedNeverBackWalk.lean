@@ -1472,7 +1472,7 @@ theorem MergedNeverBack.RejoinRef.lines {a r : List Task} (h : MergedNeverBack.R
   rw [← e1]
   rcases h.2 i with e | ⟨-, e⟩ <;> rw [e]
   · exact hL _ (Rows.getD_mem hia)
-  · exact hL _ (Rows.getD_mem hia)
+  · exact hL (a.getD i default) (Rows.getD_mem hia)
 
 theorem MergedNeverBack.taskOK_set_ne {a : State} {r : List Task} {i k : Nat} {T U : Task} (hik : i ≠ k)
     (h : TaskOK { a with tasks := r } i T) : TaskOK { a with tasks := r.set k U } i T := by
