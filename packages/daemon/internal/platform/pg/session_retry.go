@@ -23,9 +23,7 @@ const (
 // SessionStep is what one stage of a session-store try met: its error, nil for none, and the state
 // the stage left.
 type SessionStep struct {
-	At SessionStage
-	// Try is the try's number, 1 for the first, up to SessionStoreTries.
-	Try int
+	At  SessionStage
 	Err error
 	// Ended is the error of the call's context where it ended, nil while it runs.
 	Ended error
@@ -54,10 +52,8 @@ const (
 	// SessionRollBack sends ROLLBACK and returns the error.
 	SessionRollBack
 	// SessionTryAgain closes the connection with no ROLLBACK and runs the transaction again from its
-	// start.
+	// start, up to SessionStoreTries tries (UntilCommitted's RetrySessionStore).
 	SessionTryAgain
-	// SessionGiveUp closes the connection with no ROLLBACK and returns the bound.
-	SessionGiveUp
 	// SessionCloseAndReturn closes the connection and returns the error; nothing runs again.
 	SessionCloseAndReturn
 )
@@ -77,7 +73,7 @@ const SessionStoreTries = 4
 // After a stage that met no error the try goes on, but for the read-only default, which rolls back.
 // After one that failed: a context that ended closes the connection; a refused reopen is returned;
 // an error once COMMIT was sent closes the connection and is returned; a failure on a connection the
-// client cannot repair is tried again, and on the last try given up; and any other error rolls back.
+// client cannot repair is tried again; and any other error rolls back.
 func DecideSessionStep(s SessionStep) SessionVerdict {
 	if s.At == SessionStart {
 		switch {
@@ -103,8 +99,6 @@ func DecideSessionStep(s SessionStep) SessionVerdict {
 		return SessionCloseAndReturn
 	case s.At != SessionOpening && !s.Closed && !fault.SessionConnectionUnusable(s.Err):
 		return SessionRollBack
-	case s.Try >= SessionStoreTries:
-		return SessionGiveUp
 	}
 	return SessionTryAgain
 }

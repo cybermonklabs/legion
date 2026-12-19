@@ -5,43 +5,30 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// rawSession is a test's own pgx connection in a Conn, which tracedConn and the other test
-// constructors open with a tracer or a dial of their own. A test reads that connection's backend
-// with statements of its own outside the client's transactions (raw). Reopen opens the next one
-// from its configuration, as pg.SessionStoreConn's does, so the Conn keeps the rawSession.
-type rawSession struct{ *pgx.Conn }
-
-func (s *rawSession) TxStatus() byte        { return s.PgConn().TxStatus() }
-func (s *rawSession) ServerVersion() string { return s.PgConn().ParameterStatus("server_version") }
-
-func (s *rawSession) Reopen(ctx context.Context) error {
-	config := s.Config()
-	config.OnNotification = nil
-	next, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		return err
+// raw is the pgx connection a Conn dialled with a tracer (tracedConn) holds now, for a test's own
+// statements outside the client's transactions: the connection that tracer saw open last, which a
+// reopen replaces.
+func raw(conn *Conn) *pgx.Conn {
+	trace, ok := conn.c.Config().Tracer.(*tracer)
+	if !ok || trace.current() == nil {
+		panic("raw: the Conn was not dialled with a tracer that saw it open")
 	}
-	s.Conn = next
-	return nil
+	return trace.current()
 }
 
-// rawConn is a Conn over a pgx connection a test opened.
-func rawConn(conn *pgx.Conn) *Conn { return &Conn{c: &rawSession{conn}} }
-
-// raw is the pgx connection that a Conn a test built over its own connection (rawConn) holds now.
-func raw(conn *Conn) *pgx.Conn { return conn.c.(*rawSession).Conn }
-
 // backendPID is the backend process ID of the connection conn holds now.
-func backendPID(conn *Conn) uint32 { return conn.c.(interface{ PID() uint32 }).PID() }
+func backendPID(conn *Conn) uint32 { return conn.c.PID() }
 
 // testSession runs a test's own statements on conn's connection, each in a transaction of its own,
 // so a Conn that ConnectURL opened, whose pgx connection the test cannot reach, takes them too. A
 // session SET, one without LOCAL, stays on the connection after the transaction.
 func testSession(conn *Conn) sessionFixture { return sessionFixture{conn.c} }
 
-type sessionFixture struct{ conn sessionConnection }
+type sessionFixture struct{ conn *pg.SessionStoreConn }
 
 func (c sessionFixture) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	tx, err := c.conn.BeginTx(ctx, pgx.TxOptions{})

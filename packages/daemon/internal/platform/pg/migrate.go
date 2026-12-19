@@ -29,12 +29,16 @@ import (
 func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, error) {
 	ctx = InClass(ctx, ClassBoot)
 	var recorded map[int]bool
+	var readErr error
 	err := TransactRaw(ctx, begins{p}, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		recorded, err = recordedVersions(ctx, tx)
-		return err
+		recorded, readErr = recordedVersions(ctx, tx)
+		return readErr
 	})
-	if err != nil {
+	switch {
+	case readErr != nil:
+		// recordedVersions names the step that failed; only the transaction's own errors get one.
+		return 0, readErr
+	case err != nil:
 		return 0, fmt.Errorf("read schema_version: %w", err)
 	}
 	applied := 0

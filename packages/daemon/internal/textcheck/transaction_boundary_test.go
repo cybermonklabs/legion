@@ -79,9 +79,9 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Conn).BeginTx", "R2", 1},
 	{"internal/platform/pg", "(*Conn).Exec", "R3", 1},
 	{"internal/platform/pg", "(*SessionStoreConn).BeginTx", "R2", 1},
-	// A pooled session's transaction begins on the session's connection, or, for the outcome read
-	// after a commit whose reply was lost closed it, on the pool.
-	{"internal/platform/pg", "(sessionBegin).BeginTx", "R2", 2},
+	// A pooled session's transaction begins on the session's connection, once; each later begin is
+	// an outcome read of a commit whose reply was lost, on the pool.
+	{"internal/platform/pg", "(*sessionBegin).BeginTx", "R2", 2},
 	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
 	{"internal/store", "(*Pool).QueryRow", "R3", 1},

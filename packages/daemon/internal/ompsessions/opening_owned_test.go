@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
 func seedOwnedSession(t *testing.T, server leftServer) {
@@ -55,12 +57,13 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, address)
 	}
-	first, err := pgx.ConnectConfig(ctx, config)
+	dialled, err := pg.DialSessionStore(ctx, config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := rawConn(first)
+	conn := &Conn{c: dialled}
 	t.Cleanup(func() { _ = conn.Close(ctx) })
+	first := raw(conn)
 	if conn.openingVersion != openingUnread {
 		t.Fatal("a fresh Conn did not start unread")
 	}
@@ -127,12 +130,13 @@ func TestOpeningSelectionFollowsAReopenedConnection(t *testing.T) {
 				}
 				return (&net.Dialer{}).DialContext(ctx, network, address)
 			}
-			first, err := pgx.ConnectConfig(ctx, config)
+			dialled, err := pg.DialSessionStore(ctx, config, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn := rawConn(first)
+			conn := &Conn{c: dialled}
 			t.Cleanup(func() { _ = conn.Close(ctx) })
+			first := raw(conn)
 			admin := connectFor(t, legacy.admin)
 			trace.take()
 			trace.hook(func(c *pgx.Conn, sql string) {

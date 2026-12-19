@@ -205,8 +205,8 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 		_ = conn.c.Close(closing)
 	}
 	var last error
-	err := pg.UntilCommitted(ctx, pg.RetrySessionStore, nil, func(ctx context.Context, try int) error {
-		start := pg.SessionStep{At: pg.SessionStart, Try: try, Held: conn.closed, Closed: conn.c.IsClosed(), Ended: ctx.Err()}
+	err := pg.UntilCommitted(ctx, pg.RetrySessionStore, nil, func(ctx context.Context, _ int) error {
+		start := pg.SessionStep{At: pg.SessionStart, Held: conn.closed, Closed: conn.c.IsClosed(), Ended: ctx.Err()}
 		start.Busy = !start.Closed && conn.c.TxStatus() != 'I'
 		switch pg.DecideSessionStep(start) {
 		case pg.SessionRefuse:
@@ -220,7 +220,7 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 			return failed("the call's context ended "+stageNames[pg.SessionStart], start.Ended, start.Ended)
 		case pg.SessionReopenConnection:
 			err := conn.c.Reopen(ctx)
-			s := pg.SessionStep{At: pg.SessionReopen, Try: try, Err: err, Ended: ctx.Err()}
+			s := pg.SessionStep{At: pg.SessionReopen, Err: err, Ended: ctx.Err()}
 			switch pg.DecideSessionStep(s) {
 			case pg.SessionCloseAndReturn:
 				return failed("the call's context ended "+stageNames[pg.SessionReopen], err, s.Ended)
@@ -246,7 +246,7 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 		} else if readOnly {
 			opening = OpenRead16
 		}
-		s := pg.SessionStep{At: pg.SessionOpening, Try: try}
+		s := pg.SessionStep{At: pg.SessionOpening}
 		tx, err := conn.c.BeginTx(ctx, pgx.TxOptions{BeginQuery: opening})
 		if err == nil && !readOnly {
 			s.At = pg.SessionCheck
@@ -436,31 +436,19 @@ func ReadDSN(file string) (string, error) {
 }
 
 // Conn is a connection to the session database, which Connect and ConnectURL open and its caller
-// closes. It holds its connection unexported, and inTransaction alone runs statements on it, so
-// code outside the package can neither run a statement on it nor hand it to code that would: no
-// other package's interface or function takes a Conn (TestNoStatementRunsOutsideTheHelper holds
-// the package to this). inTransaction puts a new connection, opened from the old one's
-// configuration, in place of one that ended or that it could not repair, so a caller keeps the
-// *Conn it holds across the close. closed is its holder's Close, which is final.
-// openingVersion is the opening this physical connection selects, read once from its startup
-// server_version (openingUnread until then) and cleared when inTransaction replaces the connection.
+// closes. It holds its connection (pg.SessionStoreConn) unexported, and inTransaction alone runs
+// statements on it, so code outside the package can neither run a statement on it nor hand it to
+// code that would: no other package's interface or function takes a Conn
+// (TestNoStatementRunsOutsideTheHelper holds the package to this). inTransaction puts a new
+// connection, opened from the old one's configuration, in place of one that ended or that it could
+// not repair, so a caller keeps the *Conn it holds across the close. closed is its holder's Close,
+// which is final. openingVersion is the opening this physical connection selects, read once from
+// its startup server_version (openingUnread until then) and cleared when inTransaction replaces the
+// connection.
 type Conn struct {
-	c              sessionConnection
+	c              *pg.SessionStoreConn
 	closed         bool
 	openingVersion openingVersion
-}
-
-// sessionConnection is what a Conn holds: the counted connection platform/pg dials
-// (pg.SessionStoreConn), which ConnectURL opens. A test holds a pgx connection of its own there,
-// to read its backend with statements of its own outside the client's transactions.
-type sessionConnection interface {
-	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
-	TxStatus() byte
-	ServerVersion() string
-	IsClosed() bool
-	Config() *pgx.ConnConfig
-	Reopen(ctx context.Context) error
-	Close(ctx context.Context) error
 }
 
 // Close closes the connection, its caller's to call once it has done with it. It is final: a call

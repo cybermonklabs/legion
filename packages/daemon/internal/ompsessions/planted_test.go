@@ -262,19 +262,21 @@ func TestNoStatementRunsAnObjectAnotherLoginPlanted(t *testing.T) {
 				t.Fatalf("%s: %v", statement, err)
 			}
 		}
-		// The reader's Conn is built as ConnectURL builds one, in the query mode ConnectURL gave
-		// db.conn, so it sends as the client sends whatever mode ConnectURL sets.
+		// The reader's Conn is opened as ConnectURL opens one (pg.DialSessionStore), in the query
+		// mode ConnectURL gave db.conn, so it sends as the client sends whatever mode ConnectURL sets,
+		// and each connection it opens in place of one is the client's own reopen.
 		config := db.admin.Config().Copy()
 		config.User, config.Password = reader, password
 		trace := &tracer{}
 		config.Tracer = trace
 		config.DefaultQueryExecMode = raw(db.conn).Config().DefaultQueryExecMode
-		conn, err := pgx.ConnectConfig(ctx, config)
+		dialled, err := pg.DialSessionStore(ctx, config, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		reading := rawConn(conn)
+		reading := &Conn{c: dialled}
 		t.Cleanup(func() { _ = reading.Close(context.Background()) })
+		conn := raw(reading)
 
 		live := t.Run("control: a read opened without its row_security line runs the policy", func(t *testing.T) {
 			opening := openingWithout(t, openingFor(conn, true), "SET LOCAL row_security = off")

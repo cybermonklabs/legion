@@ -104,15 +104,17 @@ func TestEachErrorOfTheHelpersOwnStepsSaysWhatIsKnown(t *testing.T) {
 // tracer is a pgx QueryTracer and ConnectTracer on the client's connection configuration, which
 // every connection the helper opens in place of one keeps (Conn.Config answers a copy that holds
 // it): it records each statement the client sends with the backend pid it went to, the connection
-// it went on and how it ended, counts the connections opened, runs its hook, where one is set,
-// before a statement is sent, and its end hook, where one is set, once the statement answered or
-// failed.
+// it went on and how it ended, counts the connections opened and keeps the last one opened (raw),
+// runs its hook, where one is set, before a statement is sent, and its end hook, where one is set,
+// once the statement answered or failed.
 type tracer struct {
 	mu       sync.Mutex
 	sent     []sentTo
 	connects int
-	before   func(conn *pgx.Conn, sql string)
-	after    func(sql string, err error)
+	// latest is the connection opened last, which the client holds now.
+	latest *pgx.Conn
+	before func(conn *pgx.Conn, sql string)
+	after  func(sql string, err error)
 	// running is the statement sent last, which the end hook is told of: pgx runs one statement at
 	// a time on a connection, and the test's client uses one connection at a time.
 	running string
@@ -159,7 +161,21 @@ func (r *tracer) TraceConnectStart(ctx context.Context, _ pgx.TraceConnectStartD
 	return ctx
 }
 
-func (r *tracer) TraceConnectEnd(context.Context, pgx.TraceConnectEndData) {}
+func (r *tracer) TraceConnectEnd(_ context.Context, data pgx.TraceConnectEndData) {
+	if data.Err != nil || data.Conn == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.latest = data.Conn
+}
+
+// current is the connection the tracer saw open last.
+func (r *tracer) current() *pgx.Conn {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.latest
+}
 
 // hook sets what runs before each statement the client sends, nil for nothing.
 func (r *tracer) hook(before func(conn *pgx.Conn, sql string)) {
@@ -288,11 +304,13 @@ func repairDatabase(t *testing.T, prefix string) (string, *pgx.Conn) {
 	return dsn, admin
 }
 
-// tracedConn is a Conn around one pgx connection of the test's own (rawConn), opened from dsn as
-// ConnectURL opens one, with trace as its tracer, and closed when the test ends. It sends in the
-// query mode ConnectURL gives a connection (clientMode), not one written here again, so it sends
-// as the client does whatever mode ConnectURL sets, and the pooled cases of
-// TestTheClientHoldsUnderEveryLeftSetting fail where ConnectURL stops setting that mode.
+// tracedConn is a Conn opened from dsn as ConnectURL opens one (pg.DialSessionStore), with trace as
+// its tracer, and closed when the test ends, so each connection the client opens in place of one is
+// the client's own reopen (pg.SessionStoreConn.Reopen) and carries the tracer too. It sends in the
+// query mode ConnectURL gives a connection (clientMode), not one written here again, so it sends as
+// the client does whatever mode ConnectURL sets, and the pooled cases of
+// TestTheClientHoldsUnderEveryLeftSetting fail where ConnectURL stops setting that mode. A test
+// reaches the connection it holds now through raw.
 func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	t.Helper()
 	mode := clientMode(t, dsn)
@@ -302,11 +320,11 @@ func tracedConn(t *testing.T, dsn string, trace *tracer) *Conn {
 	}
 	config.Tracer = trace
 	config.DefaultQueryExecMode = mode
-	c, err := pgx.ConnectConfig(context.Background(), config)
+	c, err := pg.DialSessionStore(context.Background(), config, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := rawConn(c)
+	conn := &Conn{c: c}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
 }

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 )
@@ -108,11 +109,11 @@ func startupPinned(ctx context.Context, dsn string) (*Conn, error) {
 		return nil, err
 	}
 	config.RuntimeParams["search_path"] = pinnedPath
-	conn, err := pgx.ConnectConfig(ctx, config)
+	conn, err := pg.DialSessionStore(ctx, config, nil)
 	if err != nil {
 		return nil, err
 	}
-	return rawConn(conn), nil
+	return &Conn{c: conn}, nil
 }
 
 // pinFailure is what is wrong with a client's pin on the database dsn names, "" for nothing. The

@@ -20,19 +20,16 @@ import (
 func TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the connection cannot be repaired")
-	tries, reopens := 0, 0
+	tries := 0
 	err := UntilCommitted(context.Background(), RetrySessionStore, nil, func(_ context.Context, try int) error {
 		tries++
-		if try > 1 {
-			reopens++
-		}
 		if try < SessionStoreTries {
 			return &TryAgainError{Err: failure}
 		}
 		return nil
 	})
-	if err != nil || tries != 4 || reopens != 3 {
-		t.Fatalf("a try that passes after three repairs: %v, %d tries, %d reopens; want nil, 4, 3", err, tries, reopens)
+	if err != nil || tries != 4 {
+		t.Fatalf("a try that passes after three repairs: %v, %d tries; want nil, 4", err, tries)
 	}
 
 	tries = 0
@@ -52,7 +49,7 @@ func TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries(t *testing.T) {
 	if !errors.Is(err, failure) || errors.Is(err, ErrTriesSpent) || tries != 1 {
 		t.Fatalf("an error that is no TryAgainError: %v, %d tries; want it returned after 1", err, tries)
 	}
-	if got := DecideSessionStep(SessionStep{At: SessionCommit, Try: 1, Err: failure, Closed: true}); got != SessionCloseAndReturn {
+	if got := DecideSessionStep(SessionStep{At: SessionCommit, Err: failure, Closed: true}); got != SessionCloseAndReturn {
 		t.Fatalf("a connection lost at COMMIT: the verdict is %d, want close and return, and no try again", got)
 	}
 
@@ -103,8 +100,7 @@ func TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries(t *testing.T) {
 // verdictNames is how the state table's test names what the client does next.
 var verdictNames = map[SessionVerdict]string{
 	SessionGoOn: "go on", SessionReopenConnection: "open a new connection", SessionRefuse: "refuse, closing nothing",
-	SessionRollBack: "roll back and return", SessionTryAgain: "close and try again", SessionGiveUp: "close and return the bound",
-	SessionCloseAndReturn: "close and return",
+	SessionRollBack: "roll back and return", SessionTryAgain: "close and try again", SessionCloseAndReturn: "close and return",
 }
 
 // ownError is an error of the transaction's own work, which is no fault of the connection.
@@ -118,11 +114,12 @@ func (ownError) Error() string { return "the session moved under the writer" }
 // closed; a connection pgx closed is opened again from its configuration, and a refused open ends
 // the call; a refused opening, any SQLSTATE, a 25006 or a 42501 of the read-only check or of the
 // work, and a connection that ended before COMMIT (no server error on a connection pgx closed, or a
-// FATAL or PANIC one) are closed with no ROLLBACK and tried again, and on the fourth try closed and
-// returned as the bound; the read-only default, any other SQLSTATE and the work's own error roll
-// back and return; a context that ended, and any error once COMMIT was sent, ErrTxCommitRollback
-// included, close and return. Each row's comment names the database test of the session store
-// (internal/ompsessions) that drives it on a real server, where one does.
+// FATAL or PANIC one) are closed with no ROLLBACK and tried again (the bound on the tries is the
+// retry loop's, which TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries holds); the
+// read-only default, any other SQLSTATE and the work's own error roll back and return; a context
+// that ended, and any error once COMMIT was sent, ErrTxCommitRollback included, close and return.
+// Each row's comment names the database test of the session store (internal/ompsessions) that
+// drives it on a real server, where one does.
 func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 	t.Parallel()
 	server := func(severity, code, message string) *pgconn.PgError {
@@ -141,95 +138,87 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 	}{
 		// planted_test.go's dead-connection subtest closes by its holder after; the bound test's last call.
 		{1, "start: the holder closed the Conn", []SessionStep{
-			{At: SessionStart, Try: 1, Held: true, Closed: true},
-			{At: SessionStart, Try: 2, Held: true, Closed: true, Ended: context.Canceled},
+			{At: SessionStart, Held: true, Closed: true},
+			{At: SessionStart, Held: true, Closed: true, Ended: context.Canceled},
 		}, SessionRefuse},
 		// planted_test.go's nested-call subtest.
 		{2, "start: a live connection already in a transaction", []SessionStep{
-			{At: SessionStart, Try: 1, Busy: true},
-			{At: SessionStart, Try: 1, Busy: true, Ended: context.Canceled},
+			{At: SessionStart, Busy: true},
+			{At: SessionStart, Busy: true, Ended: context.Canceled},
 		}, SessionRefuse},
 		// planted_test.go's dead-connection subtest; every retry of the bound test.
-		{3, "start: pgx closed the connection", []SessionStep{{At: SessionStart, Try: 1, Closed: true}, {At: SessionStart, Try: 4, Closed: true}}, SessionReopenConnection},
+		{3, "start: pgx closed the connection", []SessionStep{{At: SessionStart, Closed: true}}, SessionReopenConnection},
 		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, its login made NOLOGIN.
 		{4, "reopen: the open fails", []SessionStep{
-			{At: SessionReopen, Try: 2, Err: server("FATAL", "28000", `role "legion" is not permitted to log in`)},
-			{At: SessionReopen, Try: 4, Err: lost},
+			{At: SessionReopen, Err: server("FATAL", "28000", `role "legion" is not permitted to log in`)},
+			{At: SessionReopen, Err: lost},
 		}, SessionRefuse},
 		// Cloud SQL can refuse an opening under its locked read-only session
 		// (cloudsql_session_read_only = locked), and the protocol backend of
 		// TestOpeningMetadataRefusalAfterAReplacementSendsNoSQL refuses one with XX000.
 		{5, "opening: the server refuses it, any SQLSTATE", []SessionStep{
-			{At: SessionOpening, Try: 1, Err: server("ERROR", "42704", `unrecognized configuration parameter "restrict_nonsystem_relation_kind"`)},
-			{At: SessionOpening, Try: 2, Err: readOnly},
-			{At: SessionOpening, Try: 3, Err: server("ERROR", "0A000", "permission denied to set parameter")},
+			{At: SessionOpening, Err: server("ERROR", "42704", `unrecognized configuration parameter "restrict_nonsystem_relation_kind"`)},
+			{At: SessionOpening, Err: readOnly},
+			{At: SessionOpening, Err: server("ERROR", "0A000", "permission denied to set parameter")},
 		}, SessionTryAgain},
 		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, ended at the opening.
 		{6, "opening: the connection ends before the answer", []SessionStep{
-			{At: SessionOpening, Try: 1, Err: lost, Closed: true},
-			{At: SessionOpening, Try: 3, Err: ended, Closed: true},
+			{At: SessionOpening, Err: lost, Closed: true},
+			{At: SessionOpening, Err: ended, Closed: true},
 		}, SessionTryAgain},
 		// TestAWriteUnderAReadOnlyDefaultRefusesAndKeepsItsConnection.
-		{7, "read-only check: reset_val reads on", []SessionStep{{At: SessionCheck, Try: 1, ReadOnlyDefault: true}}, SessionRollBack},
+		{7, "read-only check: reset_val reads on", []SessionStep{{At: SessionCheck, ReadOnlyDefault: true}}, SessionRollBack},
 		// TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes (42501).
 		{8, "check or work: 25006 or 42501", []SessionStep{
-			{At: SessionWork, Try: 1, Err: refusedRole},
-			{At: SessionWork, Try: 3, Err: fmt.Errorf("look up session: %w", readOnly)},
-			{At: SessionCheck, Try: 2, Err: readOnly},
-			{At: SessionCheck, Try: 1, Err: refusedRole},
+			{At: SessionWork, Err: refusedRole},
+			{At: SessionWork, Err: fmt.Errorf("look up session: %w", readOnly)},
+			{At: SessionCheck, Err: readOnly},
+			{At: SessionCheck, Err: refusedRole},
 		}, SessionTryAgain},
 		// TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes and
 		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, ended before a work statement.
 		{9, "check or work: the connection ends", []SessionStep{
-			{At: SessionWork, Try: 1, Err: lost, Closed: true},
-			{At: SessionWork, Try: 2, Err: ended, Closed: true},
-			{At: SessionWork, Try: 2, Err: ended},
-			{At: SessionWork, Try: 3, Err: panicked},
-			{At: SessionCheck, Try: 1, Err: lost, Closed: true},
+			{At: SessionWork, Err: lost, Closed: true},
+			{At: SessionWork, Err: ended, Closed: true},
+			{At: SessionWork, Err: ended},
+			{At: SessionWork, Err: panicked},
+			{At: SessionCheck, Err: lost, Closed: true},
 		}, SessionTryAgain},
 		// ompsessions_test.go's TestImportRefusesContentNoTextValueHolds and TestWrittenFindsOnly….
 		{10, "work: another SQLSTATE", []SessionStep{
-			{At: SessionWork, Try: 1, Err: server("ERROR", "42P01", `relation "public.omp_session_files" does not exist`)},
-			{At: SessionWork, Try: 4, Err: server("ERROR", "22021", `invalid byte sequence for encoding "UTF8": 0x00`)},
-			{At: SessionWork, Try: 2, Err: server("ERROR", "23505", "duplicate key value violates unique constraint")},
-			{At: SessionWork, Try: 1, Err: server("ERROR", "55000", `access to non-system view "omp_session_files" is restricted`)},
-			{At: SessionCheck, Try: 1, Err: server("ERROR", "57014", "canceling statement due to statement timeout")},
+			{At: SessionWork, Err: server("ERROR", "42P01", `relation "public.omp_session_files" does not exist`)},
+			{At: SessionWork, Err: server("ERROR", "22021", `invalid byte sequence for encoding "UTF8": 0x00`)},
+			{At: SessionWork, Err: server("ERROR", "23505", "duplicate key value violates unique constraint")},
+			{At: SessionWork, Err: server("ERROR", "55000", `access to non-system view "omp_session_files" is restricted`)},
+			{At: SessionCheck, Err: server("ERROR", "57014", "canceling statement due to statement timeout")},
 		}, SessionRollBack},
 		// ompsessions_test.go's TestAClaudeSaveRefusesAStaleWriter; Written of a session the table lacks.
 		{11, "work: the work's own error", []SessionStep{
-			{At: SessionWork, Try: 1, Err: ownError{}},
-			{At: SessionWork, Try: 4, Err: pgx.ErrNoRows},
-			{At: SessionWork, Try: 1, Err: errors.New("public.omp_session_files is a view, not a table")},
+			{At: SessionWork, Err: ownError{}},
+			{At: SessionWork, Err: pgx.ErrNoRows},
+			{At: SessionWork, Err: errors.New("public.omp_session_files is a view, not a table")},
 		}, SessionRollBack},
 		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, its context cancelled inside a try.
 		{12, "any stage: the context ended", []SessionStep{
-			{At: SessionStart, Try: 1, Ended: context.Canceled},
-			{At: SessionStart, Try: 2, Closed: true, Ended: context.DeadlineExceeded},
-			{At: SessionReopen, Try: 2, Err: context.Canceled, Ended: context.Canceled},
-			{At: SessionOpening, Try: 1, Err: lost, Closed: true, Ended: context.DeadlineExceeded},
-			{At: SessionCheck, Try: 1, Err: context.Canceled, Ended: context.Canceled},
-			{At: SessionWork, Try: 4, Err: refusedRole, Ended: context.Canceled},
-			{At: SessionWork, Try: 1, Err: ownError{}, Ended: context.Canceled},
-			{At: SessionCommit, Try: 1, Err: lost, Closed: true, Ended: context.Canceled},
+			{At: SessionStart, Ended: context.Canceled},
+			{At: SessionStart, Closed: true, Ended: context.DeadlineExceeded},
+			{At: SessionReopen, Err: context.Canceled, Ended: context.Canceled},
+			{At: SessionOpening, Err: lost, Closed: true, Ended: context.DeadlineExceeded},
+			{At: SessionCheck, Err: context.Canceled, Ended: context.Canceled},
+			{At: SessionWork, Err: refusedRole, Ended: context.Canceled},
+			{At: SessionWork, Err: ownError{}, Ended: context.Canceled},
+			{At: SessionCommit, Err: lost, Closed: true, Ended: context.Canceled},
 		}, SessionCloseAndReturn},
 		// TestALostConnectionIsTriedAgainBeforeCommitAndNotAfter, ended at COMMIT.
 		{13, "commit: the connection ends, or any error after the mark", []SessionStep{
-			{At: SessionCommit, Try: 1, Err: lost, Closed: true},
-			{At: SessionCommit, Try: 2, Err: ended, Closed: true},
-			{At: SessionCommit, Try: 1, Err: refusedRole},
-			{At: SessionCommit, Try: 1, Err: server("ERROR", "40001", "could not serialize access")},
+			{At: SessionCommit, Err: lost, Closed: true},
+			{At: SessionCommit, Err: ended, Closed: true},
+			{At: SessionCommit, Err: refusedRole},
+			{At: SessionCommit, Err: server("ERROR", "40001", "could not serialize access")},
 		}, SessionCloseAndReturn},
-		{14, "commit: ErrTxCommitRollback", []SessionStep{{At: SessionCommit, Try: 1, Err: pgx.ErrTxCommitRollback}}, SessionCloseAndReturn},
-		// TestTheClientClosesEachConnectionItCannotRepairAndTriesATransactionAtMostFourTimes, its login without rights.
-		{15, "try 4: an unusable connection", []SessionStep{
-			{At: SessionOpening, Try: SessionStoreTries, Err: readOnly},
-			{At: SessionOpening, Try: SessionStoreTries, Err: lost, Closed: true},
-			{At: SessionCheck, Try: SessionStoreTries, Err: readOnly},
-			{At: SessionWork, Try: SessionStoreTries, Err: refusedRole},
-			{At: SessionWork, Try: SessionStoreTries, Err: ended, Closed: true},
-		}, SessionGiveUp},
+		{14, "commit: ErrTxCommitRollback", []SessionStep{{At: SessionCommit, Err: pgx.ErrTxCommitRollback}}, SessionCloseAndReturn},
 		// Every passing test.
-		{16, "commit: success", []SessionStep{{At: SessionCommit, Try: 1}, {At: SessionCommit, Try: SessionStoreTries}}, SessionGoOn},
+		{15, "commit: success", []SessionStep{{At: SessionCommit}}, SessionGoOn},
 	} {
 		for i, s := range row.steps {
 			if got := DecideSessionStep(s); got != row.want {
@@ -239,7 +228,7 @@ func TestEachFailureOfATransactionIsClosedRetriedOrReturned(t *testing.T) {
 	}
 
 	// A start on a live idle connection, and each stage that met no error, go on to the next.
-	for _, s := range []SessionStep{{At: SessionStart, Try: 1}, {At: SessionReopen, Try: 2}, {At: SessionOpening, Try: 1}, {At: SessionCheck, Try: 1}, {At: SessionWork, Try: 3}} {
+	for _, s := range []SessionStep{{At: SessionStart}, {At: SessionReopen}, {At: SessionOpening}, {At: SessionCheck}, {At: SessionWork}} {
 		if got := DecideSessionStep(s); got != SessionGoOn {
 			t.Errorf("%+v: the client would %s, want it to go on", s, verdictNames[got])
 		}

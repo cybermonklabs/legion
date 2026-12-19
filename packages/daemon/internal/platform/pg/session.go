@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -30,15 +31,12 @@ type Session struct {
 	handout *handout
 	once    sync.Once
 	// held is each session lock TryLock took and Unlock has not freed, which Release frees.
-	held []heldLock
+	held []Key
 	// reset is whether Migrate ran on the connection, so its session must be reset before the
 	// connection goes back to the pool.
 	reset bool
-}
-
-type heldLock struct {
-	key    Key
-	params []any
+	// ended is whether Release or Close has run: the connection is no longer the session's to use.
+	ended bool
 }
 
 // Session takes a pooled connection in the class ctx names, through the pool's one hand-out.
@@ -50,24 +48,22 @@ func (p *Pool) Session(ctx context.Context) (*Session, error) {
 	return &Session{pool: p, conn: conn, handout: handed}, nil
 }
 
-// TryLock takes a session lock of the registry on the session's connection, and never waits.
-func (s *Session) TryLock(ctx context.Context, key Key, params ...any) (bool, error) {
-	taken, err := TryLock(ctx, s.conn, key, params...)
+// TryLock takes a session lock of the registry, one that takes no arguments, on the session's
+// connection, and never waits.
+func (s *Session) TryLock(ctx context.Context, key Key) (bool, error) {
+	taken, err := TryLock(ctx, s.conn, key)
 	if err == nil && taken {
-		s.held = append(s.held, heldLock{key: key, params: params})
+		s.held = append(s.held, key)
 	}
 	return taken, err
 }
 
 // Unlock frees a session lock TryLock took on the session's connection.
-func (s *Session) Unlock(ctx context.Context, key Key, params ...any) (bool, error) {
-	unlocked, err := Unlock(ctx, s.conn, key, params...)
+func (s *Session) Unlock(ctx context.Context, key Key) (bool, error) {
+	unlocked, err := Unlock(ctx, s.conn, key)
 	if err == nil && unlocked {
-		for i, lock := range s.held {
-			if lock.key == key {
-				s.held = append(s.held[:i], s.held[i+1:]...)
-				break
-			}
+		if i := slices.Index(s.held, key); i >= 0 {
+			s.held = slices.Delete(s.held, i, i+1)
 		}
 	}
 	return unlocked, err
@@ -77,17 +73,32 @@ func (s *Session) Unlock(ctx context.Context, key Key, params ...any) (bool, err
 // commit machinery (TransactRaw), so write's hooks and bounds are those of every other transaction.
 // Its statements pass the argument rule, and it counts in the session's class.
 func (s *Session) Transact(ctx context.Context, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return TransactRaw(ctx, sessionBegin{s}, pgx.TxOptions{}, write)
+	return TransactRaw(ctx, &sessionBegin{session: s}, pgx.TxOptions{}, write)
 }
 
-// sessionBegin begins on the session's connection. A commit whose reply was lost closes that
-// connection, and the outcome read that follows (pollOutcome) begins again: that read takes a
-// connection of the pool's, since the session's no longer answers.
-type sessionBegin struct{ session *Session }
+// ErrSessionEnded is a session's Transact after its Release or Close: the connection is no longer
+// the session's, and a transaction on another one would not hold the session's lock.
+var ErrSessionEnded = errors.New("platform/pg: the session has ended")
 
-func (b sessionBegin) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
-	if b.session.conn.Conn().IsClosed() {
+// sessionBegin begins the session's transaction on the session's connection, once, and refuses
+// where the session has already ended (ErrSessionEnded). Every later begin through it is an
+// outcome read of a commit whose reply was lost (readOutcome, and the watcher's pollOutcome, which
+// runs after Transact returns and so after the caller may have given the session's connection
+// back), so it takes a connection of the pool's and never reads the session's. The first begin runs
+// on the session's caller, which serializes it with Release and Close; a later one may run on the
+// watcher, which reads only begun, set before the watcher starts.
+type sessionBegin struct {
+	session *Session
+	begun   bool
+}
+
+func (b *sessionBegin) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
+	if b.begun {
 		return b.session.pool.BeginRaw(ctx, options)
+	}
+	b.begun = true
+	if b.session.ended {
+		return nil, ErrSessionEnded
 	}
 	tx, err := b.session.conn.BeginTx(ctx, options)
 	if err != nil {
@@ -140,6 +151,7 @@ func (s *Session) Release(ctx context.Context) {
 // release is Release, with the name of the migration that ran on the session for its log.
 func (s *Session) release(ctx context.Context, migration string) {
 	s.once.Do(func() {
+		s.ended = true
 		defer s.handout.release()
 		if s.conn.Conn().IsClosed() {
 			s.conn.Release()
@@ -167,8 +179,8 @@ func (s *Session) release(ctx context.Context, migration string) {
 // connection as a startup parameter, and DISCARD ALL gives such a setting its startup value, not
 // the server's default.
 func (s *Session) end(ctx context.Context) error {
-	for _, lock := range s.held {
-		unlocked, err := Unlock(ctx, s.conn, lock.key, lock.params...)
+	for _, key := range s.held {
+		unlocked, err := Unlock(ctx, s.conn, key)
 		if err != nil {
 			return err
 		}
@@ -190,6 +202,7 @@ func (s *Session) end(ctx context.Context) error {
 // lock it held.
 func (s *Session) Close(ctx context.Context) {
 	s.once.Do(func() {
+		s.ended = true
 		defer s.handout.release()
 		s.close(ctx)
 	})
