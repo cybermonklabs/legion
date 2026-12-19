@@ -49,10 +49,6 @@ const (
 // stateMessageBytes).
 const stateFrameBytes = 64 << 10
 
-// answerDeadline bounds a read of one answer in the frame-shape rows. The counted chain row
-// instead uses the test binary's deadline less testwait's margin.
-const answerDeadline = 2 * time.Minute
-
 // roomFrame is one websocket frame a room sent, read far enough to say what it carries and
 // measured as it crossed the socket.
 type roomFrame struct {
@@ -104,23 +100,17 @@ func writeHocuspocusFrame(t *testing.T, connection *gws.Conn, artifactID string,
 // readToPong sends a Ping and returns every frame the room sent before its Pong. A peer's frames
 // are written in the order they were queued (peer.writeSeries), so the Pong follows everything
 // queued before the Ping arrived: a frame missing from what comes back is missing rather than
-// late, and a row does not wait out a deadline to learn that. An optional deadline replaces the
-// per-frame answerDeadline; a zero deadline leaves the read unbounded (-timeout 0).
-func readToPong(t *testing.T, connection *gws.Conn, artifactID string, deadline ...time.Time) []roomFrame {
+// late, and a row does not wait out a deadline to learn that. The read ends at the shared wait's
+// give-up (socketDeadline), and has no end under -timeout 0.
+func readToPong(t *testing.T, connection *gws.Conn, artifactID string) []roomFrame {
 	t.Helper()
 	writeHocuspocusFrame(t, connection, artifactID, hocuspocusPing, nil)
+	if err := connection.SetReadDeadline(socketDeadline(t)); err != nil {
+		t.Fatalf("set the read deadline on document %s's socket: %v", artifactID, err)
+	}
 
 	var frames []roomFrame
 	for {
-		var end time.Time
-		if len(deadline) != 0 {
-			end = deadline[0]
-		} else {
-			end = time.Now().Add(answerDeadline)
-		}
-		if err := connection.SetReadDeadline(end); err != nil {
-			t.Fatalf("set the read deadline on document %s's socket: %v", artifactID, err)
-		}
 		_, message, err := connection.ReadMessage()
 		if err != nil {
 			t.Fatalf("read frame %d from document %s's room: %v", len(frames)+1, artifactID, err)
@@ -138,10 +128,10 @@ func readToPong(t *testing.T, connection *gws.Conn, artifactID string, deadline 
 
 // askForTheDocument asks the room for everything it holds, as a browser's provider does as it
 // connects - a SyncStep1 naming no state - and returns the frames the room answers with.
-func askForTheDocument(t *testing.T, connection *gws.Conn, artifactID string, deadline ...time.Time) []roomFrame {
+func askForTheDocument(t *testing.T, connection *gws.Conn, artifactID string) []roomFrame {
 	t.Helper()
 	sendSyncStep1(t, connection, artifactID)
-	return readToPong(t, connection, artifactID, deadline...)
+	return readToPong(t, connection, artifactID)
 }
 
 // answerFrames is the frames of an answer that carry the room's state. The room's own SyncStep1,
@@ -370,8 +360,10 @@ const chainedClientsSlack = 3
 // Answering a browser's SyncStep1 makes readiness checks no more than linearly in the clients whose
 // structs chain, which is what a room where people append in turn looks like: the item of each
 // client names the item of the client before it as its left origin, so the structs depend on one
-// another in the order the clients arrived. The row counts the cut's readiness checks, the walk
-// the defect below was in, and nothing else of the answer.
+// another in the order the clients arrived. The row counts the readiness checks of the cut's walk,
+// the walk the defect below was in: each visit of placeReady that finds a struct, placed or
+// blocked. It counts nothing else of the answer: not the walk's queues of clients, not wake, not a
+// visit to a client with nothing left to place, and not the work before the walk.
 //
 // The cut walked the clients in the order the encoder writes them, which is the reverse of the
 // order such a chain runs in, and repeated whole passes until a pass placed nothing: each pass
@@ -382,17 +374,16 @@ const chainedClientsSlack = 3
 // alone took 56.5 ms at 1,000 chained clients, 227.5 ms at 2,000 and 1.015 s at 4,000 before the
 // fix, against about 5 ms, 26 ms and, at 40,000 clients, 290 ms after it.
 //
-// SetSplitWorkReport on the live room counts placeReady readiness attempts, including blocked
-// attempts, across the real socket answer: Service.ServeHTTP -> peer.answerSyncStep1 ->
-// sync.EncodeSyncStep2Split -> crdt.SplitStateAsUpdateV1 -> peer.sendSyncSeries -> readToPong.
-// The count catches the former full-pass quadratic walk; it does not observe holds map lookups,
-// packing or socket write loops. No clock decides the verdict. Both counted answers are kept
-// and replayed only after the readiness-count growth bound, so a quadratic walk fails that
-// assertion before any slower frame-replay assertions.
+// SetSplitWorkReport on the live room reports that count across the real socket answer:
+// Service.ServeHTTP -> peer.answerSyncStep1 -> sync.EncodeSyncStep2Split ->
+// crdt.SplitStateAsUpdateV1 -> peer.sendSyncSeries -> readToPong. The count catches the former
+// full-pass quadratic walk, each of whose passes visited every client that still held a struct; it
+// does not observe holds map lookups, packing or socket write loops. No clock decides the verdict.
+// Both counted answers are kept and replayed only after the readiness-count growth bound, so a
+// quadratic walk fails that assertion before any slower frame-replay assertions.
 func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	deadline, _ := testwait.GiveUpAt(t)
 	service, small := newTestService(t)
 	service.settle = time.Hour
 	large := createDocument(t, service.store, "# A room people append to")
@@ -426,7 +417,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 		writeHocuspocusFrame(t, injector, rung.room, hocuspocusSync, update)
 		// ygo's read loop handles a socket's frames in turn, so its Pong follows applySyncUpdate's
 		// relay of the update to the peers then in the room, and connection, dialed after, gets none.
-		readToPong(t, injector, rung.room, deadline)
+		readToPong(t, injector, rung.room)
 		testwait.Until(t, fmt.Sprintf("the room to hold %d chained clients", rung.clients), func() (int, bool) {
 			room := service.srv.GetDoc(rung.room)
 			if room == nil {
@@ -449,7 +440,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			t.Fatalf("open a reader's socket on the room of %d chained clients: response=%v err=%v", rung.clients, response, err)
 		}
 		testcleanup.Add(t, func() { _ = connection.Close() })
-		readToPong(t, connection, rung.room, deadline)
+		readToPong(t, connection, rung.room)
 
 		room := service.srv.GetDoc(rung.room)
 		var report struct {
@@ -464,7 +455,7 @@ func TestAnsweringASyncStep1CostsNoMoreThanLinearlyInTheRoomsChainedClients(t *t
 			report.checks = checks
 		})
 		testcleanup.Add(t, func() { room.SetSplitWorkReport(nil) })
-		rung.frames = askForTheDocument(t, connection, rung.room, deadline)
+		rung.frames = askForTheDocument(t, connection, rung.room)
 		room.SetSplitWorkReport(nil)
 		report.Lock()
 		calls, checks := report.calls, report.checks
