@@ -7,10 +7,9 @@
  *  line's leading `*`, join the lines, and replace runs of whitespace with one space.
  *  Doc text may stand before the tag.
  *
- *  The `.stub.e2e.ts` suffix is what routes a file to the stubbed layer's projects, `stub` and
- *  `stub-phone`, or `stub-layout` for the layout rows (e2e/playwright.config.ts), so the reader
- *  refuses a choice the name does not agree with, and a file cannot run in one layer while it
- *  declares the other.
+ *  The `.stub.e2e.ts` suffix is what routes a file to the stubbed layer's projects
+ *  (`stubProjectNames`, e2e/configurations.ts), so the reader refuses a choice the name does not
+ *  agree with, and a file cannot run in one layer while it declares the other.
  *
  *  `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON,
  *  each file named from `packages/dispatch`, as `git ls-files 'e2e/*.e2e.ts'` names it. */
@@ -21,10 +20,13 @@ import { stubProjectNames, stubSpecs } from "../configurations";
 import { sourceFiles } from "../source-files";
 
 type StackChoice = "real" | "stub";
-type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
+export type StackDeclaration = { readonly choice: StackChoice; readonly text: string };
 
 /** Read the stack choice and its text from the spec's opening JSDoc, or explain its fault. */
-function stackDeclaration(file: string, source: string): StackDeclaration | { fault: string } {
+export function stackDeclaration(
+  file: string,
+  source: string
+): StackDeclaration | { readonly fault: string } {
   const header = /^\/\*\*([\s\S]*?)\*\//.exec(source);
   if (header === null) {
     return { fault: "Start the file with a /** JSDoc comment at the first byte." };

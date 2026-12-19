@@ -204,8 +204,8 @@ const LATER_ROW = "a later row whose process runs on its own larger clock";
  * The child's earlier row times out while its callback waits for a release; the later row sets
  * its larger clock, releases that callback, waits for it to end, and runs a process longer than
  * the earlier row's file clock could leave it. The later callback must keep its own clock.
- * The child gets only PATH and HOME of this process's environment, as host-tools.test.ts's gated
- * child does, so Bun prints each row's own pass or fail line.
+ * The child gets only PATH and HOME of this process's environment, so Bun prints each row's own
+ * pass or fail line.
  */
 test("a timed-out row's callback that ends in a later row leaves that row's larger clock in place", () => {
   const work = makeDirectory("timed-out-row");

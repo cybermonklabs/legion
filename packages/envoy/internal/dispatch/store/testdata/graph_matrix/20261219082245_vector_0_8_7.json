@@ -1,0 +1,4 @@
+{
+  "basis": "One DO block: reads of pg_extension, pg_available_extensions and pg_extension_update_paths, then alter extension vector update to '0.8.7' where an older vector is installed and that path exists. It names no table of the schema as a touch, so nothing is required, first-locked or allowed.",
+  "mode": "transactional"
+}

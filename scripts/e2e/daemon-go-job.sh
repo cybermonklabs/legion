@@ -41,13 +41,14 @@ for pair in "${envs[@]}"; do
   esac
 done
 root=$(cd "$here/../.." && pwd)
-# daemon_go_tools_tar <tar>: the Job's tools.tar: the runner, the port reporter it sources, and the
-# nats-server fetch it runs beside itself. The Job checks out REF, which may predate
-# .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from REF. The three fetch
-# files keep their layout from the root, so ci-tools.sh's default manifest, ../ci-tools.yaml from
-# its own directory, resolves. lib/daemon-go-job.test.ts stages its runner with this function.
+# daemon_go_tools_tar <tar>: the Job's tools.tar: the checkout that makes REF's tree, the runner,
+# the port reporter it sources, and the nats-server fetch it runs beside itself. The Job checks out
+# REF, which may predate .github/scripts/fetch-ci-tool.sh, so the runner never takes the fetch from
+# REF. The three fetch files keep their layout from the root, so ci-tools.sh's default manifest,
+# ../ci-tools.yaml from its own directory, resolves. lib/daemon-go-job.test.ts stages its runner
+# and checkout with this function.
 daemon_go_tools_tar() {
-  tar -cf "$1" -C "$here/lib" daemon-go-job-run.sh report-port.sh \
+  tar -cf "$1" -C "$here/lib" daemon-go-job-checkout.sh daemon-go-job-run.sh report-port.sh \
     -C "$root" .github/scripts/fetch-ci-tool.sh .github/scripts/ci-tools.sh .github/ci-tools.yaml
 }
 ref=$(git -C "$root" rev-parse --verify "$ref^{commit}" 2>/dev/null) || refuse 'ref is not a commit'
@@ -68,7 +69,14 @@ for step in "${steps[@]}"; do
 done
 settings=${LEGION_BUILD_JOB_SETTINGS:-}
 [ -f "$settings" ] || refuse 'LEGION_BUILD_JOB_SETTINGS must name a JSON file'
-jq -e '(.bucket | type == "string" and length > 0) and (.labelDomain | type == "string" and length > 0) and (.managerKubeconfig | type == "string" and length > 0) and (.nodeSelector | type == "object" and length > 0) and (.owner | type == "string" and length > 0) and (.project | type == "string" and length > 0)' "$settings" >/dev/null || refuse 'settings need bucket, labelDomain, managerKubeconfig, nodeSelector, owner and project'
+jq -e '(.bucket | type == "string" and length > 0) and (.labelDomain | type == "string" and length > 0) and (.managerKubeconfig | type == "string" and length > 0) and (.nodeSelector | type == "object" and length > 0)' "$settings" >/dev/null || refuse 'settings need bucket, labelDomain, managerKubeconfig and nodeSelector'
+label_rule="a lower-case letter first, a lower-case letter or a digit last, and only lower-case letters, digits, _ and - between, at most 63 characters"
+for key in owner project; do
+  jq -e --arg key "$key" '
+    .[$key] | if type == "string" then test("^[a-z]([a-z0-9_-]{0,61}[a-z0-9])?\\z") else false end
+  ' "$settings" >/dev/null ||
+    refuse "settings $key is required and must follow the rule of a label value: $label_rule. Received: $(jq -c --arg key "$key" '.[$key]' "$settings")"
+done
 [ -n "$session" ] || refuse '--session or OMP_SESSION_ID is required'
 if [ -e "$out" ] || [ -L "$out" ]; then
   [ -d "$out" ] || refuse "--out is not a directory: $out"
@@ -238,14 +246,25 @@ jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and len
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
-result=0
+result=0 skipped=()
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
   case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
   printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
-  [ "$job_verdict" = PASS ] || result=1
+  case "$job_verdict" in
+    PASS) ;;
+    SKIP) [[ " ${skipped[*]} " == *" $name "* ]] || skipped+=("$name") ;;
+    *) result=1 ;;
+  esac
 done < "$out/verdict.tsv"
-if [ "$result" = 0 ]; then echo 'VERDICT pass'; else echo 'VERDICT fail'; fi
+# A requested test that skipped proves nothing, so it is no pass; it did not fail either, so the
+# verdict names it apart, with an exit of its own.
+if [ "$result" = 0 ] && [ "${#skipped[@]}" -gt 0 ]; then result=4; fi
+case "$result" in
+  0) echo 'VERDICT pass' ;;
+  4) echo "VERDICT skip tests=$(IFS=,; echo "${skipped[*]}")" ;;
+  *) echo 'VERDICT fail' ;;
+esac
 finished=true
 exit "$result"

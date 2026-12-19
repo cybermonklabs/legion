@@ -1,0 +1,7 @@
+{
+  "basis": "create constraint trigger … on comments, asks, messages, artifacts and graph_nodes, then alter table … enable always trigger on each: touches the first lock takes. The functions it creates write comment_watermarks and comment_list_marks, through comment_list_mark (20261213074229), only when a trigger fires, which this file never does; it writes no row.",
+  "mode": "transactional",
+  "allowed": ["artifacts", "asks", "comments", "graph_nodes", "messages"],
+  "required": ["artifacts", "asks", "comments", "graph_nodes", "messages"],
+  "first": ["artifacts", "asks", "comments", "graph_nodes", "messages"]
+}
