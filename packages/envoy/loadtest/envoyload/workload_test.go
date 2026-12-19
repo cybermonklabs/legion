@@ -512,20 +512,25 @@ func (n *workloadTestNodes) WaitStreamAccepts(ctx context.Context) error {
 	return err
 }
 
+// workloadTestPorts are four loopback ports the kernel chose, each held until the test ends by a
+// reservation (testport.Reserve): a socket bound with SO_REUSEADDR that never listens. The
+// in-process NATS server, a listener or a probe the test gives one of them binds it beside its
+// reservation, and the kernel gives none of them to a socket that asks it for a port, to listen or
+// to dial. A port closed again before its program bound it could be taken in that gap: a listener
+// then exited before readiness, and the in-process NATS server, whose log file a test sets, ended
+// this whole test process through its logger's Fatalf, with exit status 1 and no test output.
 func workloadTestPorts(t *testing.T) []int {
 	t.Helper()
-	var listeners []net.Listener
 	ports := make([]int, 4)
 	for i := range ports {
-		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("reserve a loopback port: %v", err)
 		}
-		listeners = append(listeners, listener)
-		ports[i] = listener.Addr().(*net.TCPAddr).Port
-	}
-	for _, listener := range listeners {
-		_ = listener.Close()
+		// Registered before the test starts a program on the port, so the program's cleanup runs
+		// first and the port is released only once nothing serves on it.
+		t.Cleanup(func() { _ = syscall.Close(reservation) })
+		ports[i] = port
 	}
 	return ports
 }
