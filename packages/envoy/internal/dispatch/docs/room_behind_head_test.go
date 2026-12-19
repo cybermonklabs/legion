@@ -1299,7 +1299,9 @@ func TestAnEditFromARoomBehindTheHeadTakesTheColdPathAndSucceeds(t *testing.T) {
 // store once for it, and not at all for a second write made once the room stands at the head.
 // What the room and its browser held back of the first write is logged (heldBack), and so is what
 // they held back of the same write made with the publish's catch-up switched off
-// (skipPublishCatchUp), which nothing judges.
+// (skipPublishCatchUp), which nothing judges. A structural write the room can take in without the
+// update it was built on is what the catch-up is for, and the subtests on a moved list item
+// (moveOverAMissedLetter) judge both modes.
 func TestAWriteFromARoomBehindTheHeadReachesItsBrowserAfterTheUpdateItWasBuiltOn(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -1364,6 +1366,73 @@ func TestAWriteFromARoomBehindTheHeadReachesItsBrowserAfterTheUpdateItWasBuiltOn
 		})
 		t.Logf("without the catch-up: %v", receipts.end(room))
 	})
+
+	t.Run("a moved list item with the catch-up", func(t *testing.T) {
+		held := moveOverAMissedLetter(t, false)
+		if held.writeFirst {
+			t.Fatalf("the browser on task A rendered the moved copy of Carol's item before her letter where she typed it, update by update %q: "+
+				"the copy reached it before the update it was built on", held.frames)
+		}
+		if held.room.Items > 0 || held.room.DeleteRanges > 0 {
+			t.Fatalf("task A's room held %d items and %d delete ranges pending once the publish returned: "+
+				"it applied the move before Carol's letter it was built on", held.room.Items, held.room.DeleteRanges)
+		}
+	})
+	t.Run("a moved list item without the catch-up", func(t *testing.T) {
+		held := moveOverAMissedLetter(t, true)
+		if !held.writeFirst {
+			t.Fatalf("with the publish's catch-up off, the browser on task A did not render the moved copy before Carol's letter "+
+				"(update by update %q; the room held %d items and %d delete ranges pending once the publish returned): "+
+				"nothing overtook her update, so the catch-up prevents nothing here", held.frames, held.room.Items, held.room.DeleteRanges)
+		}
+	})
+}
+
+// moveOverAMissedLetter makes the structural write the publish's catch-up is for, on a pair of its
+// own, with the catch-up switched off where skip says. Carol, a browser on task B, types a letter
+// into a list item, which leaves task A's room one row behind, and an agent then moves that item
+// through the API on task A. The move is made on the stored document (coldFork), which holds her
+// letter, and writes the item again as types of its own, her letter among their text, deleting the
+// item it copied (TestAPIMoveReplacesOnlyMovedYjsTypes). So the room can take the copy in without
+// her update, holding only the delete of her letter pending, and the publish broadcasts what the
+// room took in. A page's structural carry (packages/proof-editor) that meets the copy before her
+// letter can misread it. It answers what the write left the room and alice's browser on task A
+// holding back, recorded until the browser renders the stored document.
+func moveOverAMissedLetter(t *testing.T, skip bool) heldBack {
+	t.Helper()
+	pair := newSeededProcessPair(t, "Intro.\n\n- KFIRST\n- KTARGET\n- KLAST\n")
+	settleCurrentGeneration(t, pair.taskA, pair.artifactID)
+	pair.taskA.skipPublishCatchUp = skip
+	item := listItemBlockID(t, persistedProofTree(t, pair.database, pair.artifactID), "KTARGET")
+	browser := browserOnTaskA(t, pair)
+	carol := pair.openReader(t, pair.serverB, "carol")
+	text := xmlTextWithPrefix(t, carol.Doc.GetXmlFragment(fragmentName), "KTARGET")
+	if _, err := carol.Send(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "X", nil) }); err != nil {
+		t.Fatalf("Carol's letter on task B: %v", err)
+	}
+	waitFor(t, roomWait(t), "Carol's letter to be stored", func() bool {
+		return storedHoldsPeerEdit(t, pair.database, pair.artifactID, carol.Doc)
+	})
+	if behind := rowsBehind(t, pair.taskA, pair.artifactID); behind != 1 {
+		t.Fatalf("task A's room stands %d rows behind the head after Carol's letter, want 1", behind)
+	}
+	receipts := recordReceipts(browser, "- KTARGETX\n- KLAST", "- KLAST\n- KTARGETX")
+	if _, err := joinedApplyOps(pair.taskA, pair.artifactID, []model.EditOp{
+		{Op: "move", Block: item, After: "KLAST"},
+	}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+		t.Fatalf("an agent's move of Carol's list item on task A: %v", err)
+	}
+	room := roomPending(pair.taskA, pair.artifactID)
+	// The same stand-in for the follower's next catch-up as the insert's without the catch-up:
+	// once the browser renders the stored document it has applied whatever the publish sent it.
+	pair.taskA.catchUps.catchUp(context.Background(), pair.artifactID)
+	stored := storedMarkdown(t, pair.database, pair.artifactID)
+	waitFor(t, roomWait(t), "the browser on task A to render the stored document or to hold an update it cannot place", func() bool {
+		return peerMarkdown(browser) == stored || parks(browser.Doc)
+	})
+	held := receipts.end(room)
+	t.Logf("%v; the browser rendered, update by update: %q", held, held.frames)
+	return held
 }
 
 // browserOnTaskA loads task A's room, connects alice's browser to it and waits for the document.
@@ -1381,13 +1450,13 @@ func browserOnTaskA(t *testing.T, pair processPair) *docstest.Peer {
 
 // heldBack is what a write's publish left a room and the room's browser holding back. room is
 // what the room held pending once the publish returned. From just before the write until the
-// browser rendered the stored document, updates counts the updates that changed the browser's
-// copy, items and deletes are the most items and delete ranges the copy held pending after any
-// update it applied, and writeFirst says whether an update left the copy rendering the write's
-// paragraph without the paragraph the write was built on.
+// browser rendered the stored document, frames is the browser's rendering after each update that
+// changed its copy, items and deletes are the most items and delete ranges the copy held pending
+// after any update it applied, and writeFirst says whether an update left the copy rendering the
+// write before any update had left it rendering the update the write was built on.
 type heldBack struct {
 	room           crdt.PendingStats
-	updates        int
+	frames         []string
 	items, deletes int
 	writeFirst     bool
 }
@@ -1395,23 +1464,25 @@ type heldBack struct {
 func (h heldBack) String() string {
 	return fmt.Sprintf("the room held %d items and %d delete ranges pending once the publish returned; "+
 		"the browser applied %d updates that changed its copy, held at most %d items and %d delete ranges pending after any update it applied, "+
-		"and rendered the write before the paragraph it was built on: %t",
-		h.room.Items, h.room.DeleteRanges, h.updates, h.items, h.deletes, h.writeFirst)
+		"and rendered the write before the update it was built on: %t",
+		h.room.Items, h.room.DeleteRanges, len(h.frames), h.items, h.deletes, h.writeFirst)
 }
 
 // browserReceipts is the record recordReceipts keeps of one browser's copy.
 type browserReceipts struct {
-	mu   sync.Mutex
-	held heldBack
-	stop []func()
+	mu      sync.Mutex
+	held    heldBack
+	sawBase bool
+	stop    []func()
 }
 
 // recordReceipts records, from the call on, what browser's copy holds after each transaction that
 // applies an update the room sent it: the items and delete ranges it holds pending, where an update
-// that arrives before one it names waits, and, after each update that changes the copy, whether it
-// renders written, a write's paragraph, without base, the paragraph the write was built on. ygo
-// runs both observers once the transaction has released the copy's lock, so each may read the
-// copy; the copy's own reads (peerMarkdown) change nothing, so they reach only the first.
+// that arrives before one it names waits, and, after each update that changes the copy, its
+// rendering, and whether the copy renders written, the write, before any update has left it
+// rendering base, the update the write was built on. An update that brings both in one is in
+// order. ygo runs both observers once the transaction has released the copy's lock, so each may
+// read the copy; the copy's own reads (peerMarkdown) change nothing, so they reach only the first.
 func recordReceipts(browser *docstest.Peer, base, written string) *browserReceipts {
 	r := &browserReceipts{}
 	r.stop = append(r.stop,
@@ -1426,8 +1497,9 @@ func recordReceipts(browser *docstest.Peer, base, written string) *browserReceip
 			rendered := peerMarkdown(browser)
 			r.mu.Lock()
 			defer r.mu.Unlock()
-			r.held.updates++
-			r.held.writeFirst = r.held.writeFirst || strings.Contains(rendered, written) && !strings.Contains(rendered, base)
+			r.held.frames = append(r.held.frames, rendered)
+			r.sawBase = r.sawBase || strings.Contains(rendered, base)
+			r.held.writeFirst = r.held.writeFirst || strings.Contains(rendered, written) && !r.sawBase
 		}),
 	)
 	return r
