@@ -807,7 +807,7 @@ func alternatingShape() countedShape {
 			err := doc.TransactE(func(txn *crdt.Transaction) error {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					paragraph, err := createTypeFromElementNode(txn, want.Children[index])
+					paragraph, err := createTypeFromElementNode(fragmentEdits{txn: txn}, want.Children[index])
 					if err != nil {
 						return err
 					}

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"sync"
@@ -308,9 +309,11 @@ type mentionSender struct {
 // lifetime, writes its WARN and ERROR lines to the server's logger (Deps.Logger), the default
 // logger as it is at each line where that is nil (log), and drains for at most
 // mentionDrainTimeout once it ends. An attempt no sender reaches is the delivery sweep's
-// (resumeOwedDeliveries). Its parks and its claim refreshes run on the real clock.
+// (resumeOwedDeliveries). Its parks run on the real clock, and its claim refreshes on
+// Deps.MentionRefreshClock, the real clock unless a test set another.
 func (s *server) startMentionSender() *mentionSender {
-	return newMentionSender(s.lifetime, s.deps.Logger, mentionClaimRefresh,
+	refreshes := cmp.Or[clock.Clock](s.deps.MentionRefreshClock, clock.Real())
+	return newMentionSenderOn(s.lifetime, s.deps.Logger, mentionClaimRefresh, refreshes,
 		s.sendCommentMention, s.refreshMentionClaims, s.rereadMentionClaims, s.releaseMentionClaims)
 }
 
