@@ -8,12 +8,12 @@ func mapCheckRunCI(d githubDelivery) ([]CIObservation, error) {
 		return nil, err
 	}
 	c := e.CheckRun
-	numbers := ciNumbers(c.PullRequests, c.CheckSuite.HeadBranch)
-	if len(numbers) == 0 {
+	numbers, ok := d.ciPullRequests(c.PullRequests, c.CheckSuite.HeadBranch)
+	if !ok {
 		return nil, nil
 	}
 	o, r := e.Repository.names()
-	obs, ok := GithubCIObservation(c, o, r, numbers[0])
+	obs, ok := GithubCIObservation(c, o, r, "")
 	if !ok {
 		return nil, nil
 	}
