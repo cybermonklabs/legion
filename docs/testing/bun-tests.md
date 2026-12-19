@@ -30,7 +30,7 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   it reserves one root, and makes it and points `TMPDIR` at it in a `beforeAll` whose `afterAll` puts the name back and removes the root.
   Anything staged under that root is staged in a hook too, since the name holds the caller's value until that `beforeAll` has run.
   Both forms take `root`, the directory the temporary one is made in, for a test that needs another filesystem, such as `/dev/shm` for a rename that must cross one.
-  `memoryRoot({ need })` names `/dev/shm` where it is a tmpfs that allows exec, this process may write in and search it, and it has `need` bytes free (0 unless given), else `tmpdir()`:
+  `memoryRoot({ need })` (`@legion/test-fixtures/memory-root`, which Node also loads) names `/dev/shm` where it is a tmpfs that allows exec, this process may write in and search it, and it has `need` bytes free (0 unless given), else `tmpdir()`:
   a suite that makes or removes many entries inside one row's or hook's time takes it as `root`, so a busy shared disk does not set that time.
   A suite that holds much there gives `need`:
   the most one run holds at once, times the runs that may share the host, because a tmpfs is often small (a Kubernetes pod's is 64 MiB), keeps what a stopped run never removed, and fails a write past its end with ENOSPC.

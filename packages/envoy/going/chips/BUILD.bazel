@@ -24,10 +24,12 @@ go_test(
         "bare_test.go",
         "chips_test.go",
         "keep_test.go",
+        "links_test.go",
         "render_test.go",
     ],
     data = [
         "//packages/contracts:fixtures/rendered-answers.json",  # keep
     ],
     embed = [":chips"],
+    deps = ["//packages/envoy/internal/dispatch/text"],
 )

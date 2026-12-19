@@ -12,13 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
@@ -242,7 +242,7 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 	lookup := credential.publisher(cfg.EnvoyURL).RoleHolder
 	err = bootprobe.Run(ctx, "Envoy listener role lookup under the daemon's broker token", readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		_, _, err := lookup(ctx, string(claim.ControllerToken(project)))
-		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && refused.Status == listenerwire.FaultStatus {
+		if refused := (*notify.RoleLookupRefused)(nil); errors.As(err, &refused) && fault.EnvoyBootLookup(refused.Status) == nil {
 			return nil
 		}
 		return err
@@ -266,21 +266,21 @@ func listenerCredentialOf(ctx context.Context, cfg config.Config, envoyToken str
 // listener itself for a DPoP token presented too often (listenerwire.Outage). It asks again, too,
 // where the lookup's token transport traded again and that trade failed in any way but a refusal
 // no retry cures (tradeTransient), as the first trade does. Every other failure refuses the boot:
-// a refusal (notify.RoleLookupRefused), which the listener gives however often it is asked; every
-// other outage status, a 408, a 501, a 505, a 507, a 511 or any other 5xx but the listener's own
-// 500, an answer the listener's credential check did not pass; and a refusal of the secrets broker
-// that no retry cures, which the token transport answers inside the lookup's *url.Error.
+// a refusal (notify.RoleLookupRefused), which the listener gives however often it is asked; a 404
+// whose body gives no verdict (notify.UnreadableRoleLookup), which is a server at envoy_url that
+// is not the listener, though the controller's keeper waits one out; every other outage status, a
+// 408, a 501, a 505, a 507, a 511 or any other 5xx but the listener's own 500, an answer the
+// listener's credential check did not pass; and a refusal of the secrets broker that no retry
+// cures, which the token transport answers inside the lookup's *url.Error.
 func listenerUnanswered(err error) bool {
 	var outage *notify.RoleLookupOutage
 	if errors.As(err, &outage) {
-		switch outage.Status {
-		case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
-			return true
-		}
-		return false
+		f := fault.EnvoyBootLookup(outage.Status)
+		return f != nil && f.Class == fault.Transient
 	}
 	var refused *notify.RoleLookupRefused
-	return !errors.As(err, &refused) && tradeTransient(err)
+	var unreadable *notify.UnreadableRoleLookup
+	return !errors.As(err, &refused) && !errors.As(err, &unreadable) && tradeTransient(err)
 }
 
 // publisher is the daemon's client of the Envoy listener at envoyURL, presenting c.

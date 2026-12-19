@@ -1550,11 +1550,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	if intake := ownCounts(first)[intakeKind]; intake != 0 {
 		t.Errorf("the reading at start counts %v calls of the intakes, which have read nothing yet: %v", intake, first)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 	durables := []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable}
 	testwait.Until(t, "both intakes' durables bound", func() (string, bool) {
 		for _, durable := range durables {
