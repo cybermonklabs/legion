@@ -33,9 +33,9 @@
  *   - Every body the mod posts fits the most Claude Code's `$.http.fetch` sends
  *     (`MOD_POST_CHARS_MAX`), which refuses a longer one before it leaves the process. A step's
  *     snapshot carries each part of its text only as far as the live view shows it, and an
- *     event too long for a post crosses in pieces the server joins. A post Claude Code refuses
- *     all the same, and the events the queue drops past its cap, are told to the server, which
- *     says on its stderr what was lost.
+ *     event too long for a post crosses in pieces the server joins. A post that fails all the
+ *     same, as one does on a socket a plugin restart closed, and the events the queue drops past
+ *     its cap, are told to the server, which says on its stderr what was lost.
  *
  * It imports nothing but `./mod-protocol` and `./mod-writer`, which import nothing else at all:
  * a mod can import neither a `node:` builtin nor an npm package, and `$.http.fetch` is its only
@@ -226,7 +226,7 @@ function errorText(error: unknown): string {
   return message.slice(0, 500)
 }
 
-/** Two reports of refused posts as one: their posts and what those carried added up, the longer
+/** Two reports of failed posts as one: their posts and what those carried added up, the longer
  *  post's size, and the later report's error. */
 function joinedRefusals(
   earlier: ModPostRefusal | undefined,
@@ -339,7 +339,7 @@ function createLink(): SessionLink {
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
   let connecting: Promise<boolean> | undefined
-  /** The posts Claude Code refused that the server has not been told of yet. */
+  /** The failed posts the server has not been told of yet. */
   let refusal: ModPostRefusal | undefined
   /** The events the queue dropped that the server has not been told of yet. */
   let drop: ModQueueDrop | undefined
@@ -352,8 +352,8 @@ function createLink(): SessionLink {
     }
   }
 
-  /** Joins a post Claude Code refused, which carried `carried` events or answers, to the report
-   *  the next events post takes to the server, and wakes the worker that makes that post. */
+  /** Joins a post whose fetch threw, which carried `carried` events or answers, to the report the
+   *  next events post takes to the server, and wakes the worker that makes that post. */
   const refused = (chars: number, carried: number, error: unknown): void => {
     refusal = joinedRefusals(refusal, {
       posts: 1,
@@ -524,7 +524,7 @@ function createLink(): SessionLink {
   }
 
   /** One event too long for a post, as one post for each of its pieces, which the server joins
-   *  (`ModEventPiece`). A piece that fails ends the event, and `fetch` reports a refused one. */
+   *  (`ModEventPiece`). A piece that fails ends the event, and `fetch` reports one that threw. */
   const postPieces = async (text: string): Promise<void> => {
     for (let start = 0, index = 0; start < text.length; index += 1) {
       let end = Math.min(start + PIECE_CHARS, text.length)

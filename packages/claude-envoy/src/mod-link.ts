@@ -225,7 +225,7 @@ function eventOf(text: string): ModEvent | undefined {
   }
 }
 
-/** The report of refused posts a `POST /events` body carries (`ModPostRefusal`), or undefined. */
+/** The report of failed posts a `POST /events` body carries (`ModPostRefusal`), or undefined. */
 function readRefusal(body: unknown): ModPostRefusal | undefined {
   if (typeof body !== "object" || body === null || !("refused" in body)) return undefined
   const refused: unknown = body.refused
@@ -242,14 +242,17 @@ function readRefusal(body: unknown): ModPostRefusal | undefined {
     : undefined
 }
 
-/** What stderr says of the posts Claude Code refused the mod: their size, the most the mod
- *  posts, what was lost with them and Claude Code's own reason. */
+/** What stderr says of the mod's posts that failed: their size, what was lost with them and Claude
+ *  Code's error, and Claude Code's limit only where the longest was over it. The mod keeps every
+ *  post within that limit, so a post fails for another cause, such as a socket a plugin restart
+ *  closed. */
 function refusalLine({ posts, carried, chars, limit, error }: ModPostRefusal): string {
-  const refused =
+  const failed =
     posts === 1
-      ? `a post of ${chars} characters from this session's mod`
-      : `${posts} posts from this session's mod, the longest of ${chars} characters`
-  return `Claude Code refused ${refused} (the mod posts at most ${limit}), so the ${carried} events or answers ${posts === 1 ? "it" : "they"} carried are lost: ${error}`
+      ? `a post of ${chars} characters from this session's mod failed`
+      : `${posts} posts from this session's mod failed, the longest of ${chars} characters`
+  const over = chars > limit ? `, over Claude Code's limit of ${limit}` : ""
+  return `${failed}${over}, so the ${carried} events or answers ${posts === 1 ? "it" : "they"} carried are lost: ${error}`
 }
 
 /** The report of the events the mod's queue dropped a `POST /events` body carries
@@ -406,8 +409,8 @@ async function bind(server: Server, socketPath: string): Promise<void> {
  * the bridge left ending, whose mod reached the socket before this server's own.
  *
  * An event too long for one of Claude Code's posts arrives in pieces, and is handed over once its
- * last piece is joined to the rest (`ModEventPiece`). The mod's reports of the posts Claude Code
- * refused it and of the events its queue dropped are said through `warn`, with what was lost
+ * last piece is joined to the rest (`ModEventPiece`). The mod's reports of its posts that failed
+ * and of the events its queue dropped are said through `warn`, with what was lost
  * (`ModPostRefusal`, `ModQueueDrop`).
  *
  * Rejects when the session names no socket path or no private directory for it, when another
@@ -463,7 +466,7 @@ export async function startModLink(options: ModLinkOptions): Promise<ModLink> {
   }
 
   /** The event `piece` ends, or undefined while it ends none. A body with no piece, and a piece
-   *  that follows none, drop the pieces held: that event lost a piece to a refused post. */
+   *  that follows none, drop the pieces held: that event lost a piece to a failed post. */
   const joinPiece = (piece: ModEventPiece | undefined): ModEvent | undefined => {
     const held = pieces
     pieces = undefined

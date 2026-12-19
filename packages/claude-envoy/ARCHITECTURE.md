@@ -44,7 +44,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Each snapshot carries each text and reasoning part only as far as the live view shows it, the agent stream's own 16,000-character cut (`modStepPartText`), since that cut is all any reader of a snapshot takes.
   Every other event is read whole, a row by its words and a pane card by the digest of its text, so one too long for a post crosses in pieces, one post each, and the server joins them before any reader sees the event (`src/mod-link.ts`).
   An answer to a request too long for a post goes as the reason it cannot be posted, which the request's caller rejects with.
-  A post Claude Code refuses all the same is told to the server in the next post, since a mod has no surface of its own to say it on, and the server's stderr names the post's size, the limit, what was lost with it and Claude Code's error.
+  A post whose `$.http.fetch` throws all the same, as on a socket a plugin restart closed, is told to the server in the next post, since a mod has no surface of its own to say it on, and the server's stderr says the post failed, with its size, what was lost with it and Claude Code's error, and names the limit only where the post was over it.
   The mod's queue holds at most 2,048 events while it cannot post them and drops the oldest past that, since the live view rebuilds from the session; the next post tells the server how many went, by kind, and the server's stderr says so, so no event is dropped with no word.
 
 - A Send's native write is saved, and its write receipt posted, only once its transcript row is durable (`src/claude-transcript.ts`), since Claude Code never fsyncs its transcript.

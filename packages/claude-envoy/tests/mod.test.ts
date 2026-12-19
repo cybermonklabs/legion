@@ -220,6 +220,10 @@ const CLAUDE_CODE_POST_LIMIT = 4_194_304
  *  that refuses a body the mod takes to fit. */
 let hostPostLimit = CLAUDE_CODE_POST_LIMIT
 
+/** A post this file's `$.http.fetch` fails with `error` instead of sending: the first whose body
+ *  holds `marker`, as a socket a plugin restart closed fails a post that fits. */
+let failingPost: { readonly marker: string; readonly error: Error } | undefined
+
 /** The length of each body the mod handed `$.http.fetch`, a refused one included. */
 const postedChars: number[] = []
 
@@ -414,6 +418,11 @@ function engineOn(directory: string): EngineInterface {
         if (body !== undefined) {
           postedChars.push(body.length)
           if (body.length > hostPostLimit) throw refused(url, body, hostPostLimit)
+          const failing = failingPost
+          if (failing !== undefined && body.includes(failing.marker)) {
+            failingPost = undefined
+            throw failing.error
+          }
         }
         return await fetchFromContext(url, init)
       },
@@ -2428,8 +2437,9 @@ test("a 9 MiB row reaches the server whole, in posts under Claude Code's limit",
   expect(row?.message.content).toEqual([{ type: "text", text: whole }])
 })
 
-// What a refused post carried cannot reach the server, so the mod tells the server of the post,
-// and the server says on its stderr what was lost and why.
+// What a post whose fetch threw carried cannot reach the server, so the mod tells the server of
+// the post, and the server says on its stderr that it failed, what was lost and Claude Code's
+// error. The body fits the mod's limit, so the line names no limit but in Claude Code's error.
 test("a post Claude Code refuses is logged on the server's stderr with its size, the limit and Claude Code's reason", async () => {
   const first = postedChars.length
   const warned = linkWarnings.length
@@ -2446,8 +2456,30 @@ test("a post Claude Code refuses is logged on the server's stderr with its size,
   await until("the server's line of the refused post", () => linkWarnings.length > warned)
   const line = linkWarnings.slice(warned).join("\n")
   expect(line).toContain(`${size} characters`)
-  expect(line).toContain(`${CLAUDE_CODE_POST_LIMIT}`)
+  expect(line).toContain("from this session's mod failed")
   expect(line).toContain("over the 3000-character limit")
+  expect(line).not.toContain(`${CLAUDE_CODE_POST_LIMIT}`)
+})
+
+// A post that fits fails for another cause, such as a socket a plugin restart closed: the line
+// says it failed, with Claude Code's error, and names no limit the post was never over.
+test("a post that fits and fails is logged on the server's stderr with its size and Claude Code's error, and no limit", async () => {
+  const warned = linkWarnings.length
+  const closed = new Error(`${MOD_PLUGIN_NAME}: $.http.fetch: the socket closed`)
+  failingPost = { marker: "row-socket-closed", error: closed }
+  try {
+    await responseRow("row-socket-closed", "a row whose post meets a closed socket")
+    await until("the row's post to fail", () => failingPost === undefined)
+  } finally {
+    failingPost = undefined
+  }
+  await until("the server's line of the failed post", () => linkWarnings.length > warned)
+  const line = linkWarnings.slice(warned).join("\n")
+  expect(line).toMatch(
+    /^a post of \d+ characters from this session's mod failed, so the \d+ events or answers it carried are lost: /,
+  )
+  expect(line).toEndWith(closed.message)
+  expect(line).not.toContain("limit")
 })
 
 // An answer Claude Code refused to post would leave the server's request waiting out its bound

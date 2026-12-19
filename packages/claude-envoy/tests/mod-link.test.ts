@@ -517,8 +517,8 @@ test("events reach the owner in the order the mod posted them", async () => {
 })
 
 // An event too long for one of Claude Code's posts crosses in pieces, one post each, in order. A
-// piece that follows none the link holds belongs to an event whose earlier piece Claude Code
-// refused, so nothing of that event can be read.
+// piece that follows none the link holds belongs to an event that lost an earlier piece to a
+// failed post, so nothing of that event can be read.
 test("an event posted in pieces reaches the owner whole at its last piece, and a piece that follows none is dropped and said", async () => {
   const dir = await directory()
   const warned: string[] = []
@@ -543,6 +543,30 @@ test("an event posted in pieces reaches the owner whole at its last piece, and a
   const read = await Promise.race([readEvents(link, 2), Bun.sleep(5_000).then(() => "one event")])
   expect(read).toEqual([long, after])
   expect(warned).toEqual([expect.stringContaining("piece 1 of an event")])
+})
+
+// The mod keeps every post within Claude Code's limit, so a post of the mod's fails for another
+// cause, such as a socket a plugin restart closed: the line says the posts failed, with Claude
+// Code's error, and names the limit only where the longest of them was over it.
+test("a report of the mod's failed posts is said with Claude Code's error, naming the limit only where a post was over it", async () => {
+  const dir = await directory()
+  const warned: string[] = []
+  const link = await start(dir, "s-failed-posts", (text) => warned.push(text))
+  const closed = "claude-envoy: $.http.fetch: the socket closed"
+  const over = "claude-envoy: $.http.fetch: a request body of 5000 characters is over the limit"
+  for (const refused of [
+    { posts: 1, carried: 2, chars: 900, limit: 4_000, error: closed },
+    { posts: 3, carried: 7, chars: 5_000, limit: 4_000, error: over },
+  ]) {
+    expect(await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, { events: [], refused })).toEqual({
+      status: 200,
+      body: { ok: true },
+    })
+  }
+  expect(warned).toEqual([
+    `a post of 900 characters from this session's mod failed, so the 2 events or answers it carried are lost: ${closed}`,
+    `3 posts from this session's mod failed, the longest of 5000 characters, over Claude Code's limit of 4000, so the 7 events or answers they carried are lost: ${over}`,
+  ])
 })
 
 test("the owner reads the session id the mod reports and is told when a clear moves it", async () => {

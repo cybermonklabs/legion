@@ -340,7 +340,7 @@ export interface HandledSendRecovery {
   /** Records the attempt `key` names handled by a release before write receipts, as
    *  `handledBeforeReceipts` then answers, also after a restart, and resolves once the record is
    *  saved: Dispatch answered this session's accept or recovery of it with such a release's
-   *  acceptance naming a reply (`answersLegacyReply`), while the host's own record of that
+   *  acceptance naming a reply (`decidedByHostRecord`), while the host's own record of that
    *  release's handling is gone, as a new pod's is with the old pod's disk. */
   readonly recordBeforeReceipts: (key: string) => Promise<void>;
   /** What the host's own record holds of the person's words `body` of the message `messageId`,
@@ -403,15 +403,29 @@ function classifyUserTurnReceipt(
   return answer.write_receipt === "written" ? "written" : "unwritten";
 }
 
-/** Whether Dispatch's answer to an accept or a recovery is this session's acceptance of the attempt
- *  as a user turn, made without a write receipt, that names a reply. Every accept this module makes
- *  asks for a write receipt, so such an acceptance is one a release before write receipts made,
- *  which Dispatch answers a repeat accept with too, or one a Dispatch without write receipts made.
- *  Such a release's closing relay posts the moved-Send reply for a Send it never handed over, so
- *  the reply alone tells nothing of whether the host has the Send. */
-function answersLegacyReply(answer: AcceptedDeliveryAnswer): boolean {
+/** Whether Dispatch's answer to an accept or a recovery of the attempt `key` names leaves that
+ *  attempt to the host's record of what reached it (`HandledSendRecovery`): `answer` is this
+ *  session's acceptance of the attempt as a user turn, made without a write receipt, that names a
+ *  reply, and the attempt is one no Stop withdrew (`withdrawals`) and whose native write the host
+ *  holds no evidence of (`reservations`). Every accept this module makes asks for a write receipt,
+ *  so such an acceptance is one a release before write receipts made, which Dispatch answers a
+ *  repeat accept with too, or one a Dispatch without write receipts made. Such a release's closing
+ *  relay posts the moved-Send reply for a Send it never handed over, so the reply alone tells
+ *  nothing of whether the host has the Send. Both guards hold for a frame's accept and a recovery
+ *  pass alike: a Send a Stop withdrew never runs, and one the host wrote reached it, so either
+ *  settles as the answer says. */
+function decidedByHostRecord(
+  answer: AcceptedDeliveryAnswer,
+  key: string,
+  withdrawals: UserTurnWithdrawals | undefined,
+  reservations: Pick<UserTurnReservations, "nativeWritten"> | undefined
+): boolean {
   return (
-    answer.write_receipt == null && answer.accepted_as === "user_turn" && answer.reply_id != null
+    answer.write_receipt == null &&
+    answer.accepted_as === "user_turn" &&
+    answer.reply_id != null &&
+    !isWithdrawn(withdrawals, key) &&
+    reservations?.nativeWritten(key) !== true
   );
 }
 
@@ -811,12 +825,13 @@ export async function recoverOnAttempt(
  *  answer is not owed yet waits for a later step. Only a final refusal, of the recovery or of the
  *  unaccepted path's accept, retires a reservation, but for that stale refusal of a withdrawn
  *  attempt; configuration, persistence, confirmation and handoff failures leave it recoverable.
- *  Where the host records attempts handled before receipts (`recordBeforeReceipts`), a step that
- *  Dispatch answers with such a release's acceptance naming a reply (`answersLegacyReply`), of an
- *  attempt no Stop withdrew and whose native write the host holds no evidence of, also records the
- *  attempt so and retires its reservation: no step hands a Send to the host as the person's turn,
- *  so the attempt's frame decides it, which the record sends through Dispatch's thread and the
- *  host's record of the words (`handledTurn`). Every failure of a step goes to `warn`. */
+ *  Where the host records attempts handled before receipts (`recordBeforeReceipts`), a step whose
+ *  answer leaves the attempt to the host's record (`decidedByHostRecord`) records the attempt so,
+ *  retires its reservation and hands nothing over, also where the host asks for a handoff: the
+ *  attempt's frame decides it, which the record sends through Dispatch's thread and the host's
+ *  record of the words (`handledTurn`). Claude Code, the one host that keeps that record, hands no
+ *  Send over from a pass, and Codex, whose pass hands over a Send Dispatch holds accepted and
+ *  unwritten, keeps none. Every failure of a step goes to `warn`. */
 export async function recoverReservations(options: {
   readonly state: UserTurnReservations;
   readonly dispatch: () => Promise<DispatchClient | undefined>;
@@ -983,9 +998,7 @@ async function recoveryStep(
     }
     if (
       options.recordBeforeReceipts !== undefined &&
-      answersLegacyReply(answer) &&
-      !withdrawn() &&
-      !state.nativeWritten(key)
+      decidedByHostRecord(answer, key, withdrawals, state)
     ) {
       await options.recordBeforeReceipts(key);
       await state.retireReservation(key);
@@ -1645,12 +1658,13 @@ async function recoveredUserTurn(
 
 /** The turn an accept's or a recovery's 200, which `client` asked for, says to inject. An answer
  *  without the stored body leaves the frame unresolved; one from a server without write receipts
- *  retires the reservation, since no receipt of it can be recovered. One that names a reply on such
- *  an acceptance, of an attempt no Stop withdrew, is decided by Dispatch's thread and the host's
- *  record where the host reads that record (`legacyReplyTurn`), and the host records the attempt
- *  handled before receipts first (`recordBeforeReceipts`): a frame that comes back after the
- *  reservation is retired, in this process or after a restart, finds that record and is decided
- *  the same way (`handledTurn`). */
+ *  retires the reservation, since no receipt of it can be recovered. One that names a reply on
+ *  such an acceptance, of an attempt no Stop withdrew and whose native write the host holds no
+ *  evidence of (`decidedByHostRecord`), is decided by Dispatch's thread and the host's record where
+ *  the host reads that record (`legacyReplyTurn`), and the host records the attempt handled before
+ *  receipts first (`recordBeforeReceipts`): a frame that comes back after the reservation is
+ *  retired, in this process or after a restart, finds that record and is decided the same way
+ *  (`handledTurn`). */
 async function answeredTurn(
   options: UserTurnAcceptOptions,
   client: DispatchClient,
@@ -1669,8 +1683,7 @@ async function answeredTurn(
   const { handledSends } = options;
   const legacyReply =
     handledSends !== undefined &&
-    answersLegacyReply(answer) &&
-    !isWithdrawn(options.withdrawals, key);
+    decidedByHostRecord(answer, key, options.withdrawals, options.reservations);
   try {
     if (legacyReply) await handledSends.recordBeforeReceipts(key);
     if (answer.write_receipt == null) await options.retireReservation(key);
@@ -1682,15 +1695,15 @@ async function answeredTurn(
 
 /**
  * A frame's accept or recovery that Dispatch answered with this session's acceptance made without
- * a write receipt, naming a reply (`answersLegacyReply`), decided as a frame of an attempt a release
- * before write receipts handled is (`handledTurn`), from Dispatch's thread and the host's record of
- * the Send's words (`handledSendOutcome`): the host's record that such a release handled the
- * attempt can be gone, as a new pod's is with the old pod's disk, and the frame then makes a first
- * accept, which Dispatch answers with that acceptance. This session's own moved-Send reply and no
- * row of the words make the person's turn; a row of them makes one that cannot be told; a Send the
- * record can match nothing of keeps its card; a Send the host recorded delivered, and any other
- * answer, settle the attempt, as the accept's answer says (`accepted`). Where the thread or the
- * record cannot be read, the frame stays undecided (`UserTurnUndecidedError`), and each later
+ * a write receipt, naming a reply (`decidedByHostRecord`), decided as a frame of an attempt a
+ * release before write receipts handled is (`handledTurn`), from Dispatch's thread and the host's
+ * record of the Send's words (`handledSendOutcome`): the host's record that such a release handled
+ * the attempt can be gone, as a new pod's is with the old pod's disk, and the frame then makes a
+ * first accept, which Dispatch answers with that acceptance. This session's own moved-Send reply
+ * and no row of the words make the person's turn; a row of them makes one that cannot be told; a
+ * Send the record can match nothing of keeps its card; a Send the host recorded delivered, and any
+ * other answer, settle the attempt, as the accept's answer says (`accepted`). Where the thread or
+ * the record cannot be read, the frame stays undecided (`UserTurnUndecidedError`), and each later
  * frame of the attempt, which the host now holds handled before receipts, reads both again.
  */
 async function legacyReplyTurn(

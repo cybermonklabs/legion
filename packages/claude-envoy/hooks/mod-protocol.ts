@@ -867,7 +867,7 @@ export interface ModHealthBody {
 }
 
 /** The body of `POST /events`: whole events, in the order the mod queued them, with the reports of
- *  the posts Claude Code refused and of the events the mod's queue dropped since the server last
+ *  the posts that failed and of the events the mod's queue dropped since the server last
  *  took one, where there were any; or, with no events, one piece of an event too long for a post
  *  of its own. */
 export interface ModEventsBody {
@@ -880,16 +880,17 @@ export interface ModEventsBody {
 /** One piece of the JSON text of an event longer than a post holds. The mod posts an event's
  *  pieces one after another from 0, and the server joins them into the event at the piece marked
  *  `last`. A body with no piece, and a piece that follows none, end the pieces the server holds:
- *  that event lost a piece to a refused post. */
+ *  that event lost a piece to a failed post. */
 export interface ModEventPiece {
   readonly index: number
   readonly last: boolean
   readonly text: string
 }
 
-/** The posts Claude Code refused since the server last took a report of them: how many, the
- *  events and answers they carried, which are lost, the longest in characters, the most the mod
- *  posts (`MOD_POST_CHARS_MAX`), and Claude Code's error for the last of them. */
+/** The posts that failed since the server last took a report of them, each a post whose
+ *  `$.http.fetch` threw: how many, the events and answers they carried, which are lost, the longest
+ *  in characters, the most the mod posts (`MOD_POST_CHARS_MAX`), past which Claude Code refuses a
+ *  post, and Claude Code's error for the last of them. */
 export interface ModPostRefusal {
   readonly posts: number
   readonly carried: number
