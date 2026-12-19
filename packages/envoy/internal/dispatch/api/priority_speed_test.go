@@ -549,8 +549,8 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 // pages before and after the counts to show that nothing did (speedCorpusState), and holds the two
 // reads equal before it compares the counts, so that counts that differ because the corpus moved
 // say so. Before the tables were held still, two counts of the body's unplaced fault on a loaded
-// arm64 CI runner accessed 3,135 and then 3,069 buffers over the same rows (job 137443445998,
-// 2026-11-23). A plan that reads a table no settle holds still (speedCountedTables) could move
+// arm64 CI runner accessed 3,135 and then 3,069 buffers over the same rows. A plan that reads a
+// table no settle holds still (speedCountedTables) could move
 // the same way, so the test stops on one. A count of no rows or no scan buffer accesses is a plan
 // this read could not see into, so the test stops on that too.
 //
@@ -559,8 +559,7 @@ func countSpeedPage(t *testing.T, corpus speedCorpusShape, name, query string, a
 // catalogs only after a reset of those caches. Beside a leg's 900 other tests, which create and
 // drop databases and tables on the same server, a count read 4,465 and the next 4,456 over the
 // same plan: 9 more in two Sort nodes' own work, and the same in every scan node, with no counted
-// table changed (envoy-go-race-api's leg 1, build Job infra-7443-v7-diag-leg1-d8-qnlq4,
-// 2026-12-02).
+// table changed (a leg of envoy-go-race-api).
 func countSpeedStatement(t *testing.T, connection *pgx.Conn, name, query string, arguments []any, generic bool) speedWork {
 	t.Helper()
 	ctx := context.Background()
@@ -688,7 +687,7 @@ func nodeBuffers(reads []analyzedNode) string {
 // statistics, which can be seconds after its commit, so a read after the corpus's writes can find
 // them still moving. Two reads of 5 found components, issue_components and issue_component_members
 // at 0 inserts before the counts and 24, 2,658 and 2,724 after them, the rows the corpus wrote
-// before it settled (build Job infra-7443-v7-val-listing-head-delay-dbf9z, 2026-12-02). A vacuum
+// before it settled. A vacuum
 // and an analyze write their counts at their end.
 func speedCorpusState(t *testing.T, connection *pgx.Conn) string {
 	t.Helper()

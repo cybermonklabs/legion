@@ -252,7 +252,7 @@ var speedCountedTables = []string{
 // every seed, so from then on the only vacuum or analyze of those tables is the test's own. Left
 // on, autovacuum reaches a table once the counts of its writes reach the statistics, which can be
 // after the settle: the 5,000 events a COPY wrote had not reached them when the settle's vacuum
-// ended (n_tup_ins 0, 2026-12-02), so autovacuum would later vacuum and analyze events while the
+// ended (n_tup_ins 0), so autovacuum would later vacuum and analyze events while the
 // counts were read, and either can change what a read of events accesses: the vacuum the heap
 // pages an index-only scan fetches, the analyze the plan.
 func holdSpeedCorpusStill(t *testing.T, database *store.Store) {
@@ -343,7 +343,7 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // of the row's transaction, or of any transaction in that one's group of 32 in the commit log, is
 // not yet flushed: on the test servers (synchronous_commit=off) up to three of the WAL writer's
 // rounds after each commit, this test's and any other's on the server. One vacuum right after the
-// seed marked none of the 113 pages of events all-visible (2026-12-02). And a write's dead rows
+// seed marked none of the 113 pages of events all-visible. And a write's dead rows
 // reach pg_stat_all_tables only when the backend that wrote it flushes its counts, as it goes idle
 // and at most once a second (PostgreSQL's monitoring docs, "Viewing Statistics"), so they can land
 // after the vacuum has recorded none. So it waits until an index-only scan of each table reads no
@@ -357,7 +357,7 @@ func requirePriorityMembersRead(t testing.TB, s *server, members, fields bool, o
 // vacuum never marks such a page all-visible and truncates them only once they are a sixteenth of
 // the table or 1,000 pages (lazy_scan_new_or_empty and should_attempt_truncation, PostgreSQL's
 // vacuumlazy.c). The 5,000 rows of events lie on its pages 0 to 106 of 113, and after 32,511
-// vacuums 107 of its pages were all-visible (2026-12-02). No read reaches such a page through an
+// vacuums 107 of its pages were all-visible. No read reaches such a page through an
 // index, since it holds no row. A toast table is held to it all the same, since no index-only scan
 // of one can be read here (the test's role may not read the pg_toast schema), and its rows are
 // written one at a time (toast_save_datum), which extends it a page at a time while no other
