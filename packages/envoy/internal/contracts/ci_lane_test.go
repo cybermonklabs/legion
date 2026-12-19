@@ -225,12 +225,111 @@ func TestARunMarkerNamesTheRunAndLeavesTheBodyOut(t *testing.T) {
 	}
 }
 
-// IsCILaneEvent takes the two events the CI lane carries and no other.
-func TestTheCILaneCarriesWorkflowJobAndWorkflowRunAlone(t *testing.T) {
+// IsCILaneEvent takes the three events the CI lane carries and no other.
+func TestTheCILaneCarriesWorkflowJobWorkflowRunAndCheckRunAlone(t *testing.T) {
 	t.Parallel()
-	for event, want := range map[string]bool{"workflow_job": true, "workflow_run": true, "check_run": false, "check_suite": false, "status": false, "": false} {
+	for event, want := range map[string]bool{"workflow_job": true, "workflow_run": true, "check_run": true, "check_suite": false, "status": false, "repair": false, "": false} {
 		if got := IsCILaneEvent(event); got != want {
 			t.Errorf("IsCILaneEvent(%q) = %t, want %t", event, got, want)
 		}
+	}
+}
+
+// recordedCheckRun is GitHub's documented check_run example of action as the file holds it, and
+// the same body decoded as the webhook route decodes it.
+func recordedCheckRun(t *testing.T, action string) ([]byte, map[string]any) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", "recorded", "check_run-"+action+".json"))
+	if err != nil {
+		t.Fatalf("read the recorded check_run %s: %v", action, err)
+	}
+	body := map[string]any{}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode the recorded check_run %s: %v", action, err)
+	}
+	return raw, body
+}
+
+// A check_run of each action GitHub documents makes one valid envelope on its repository's
+// check_run subject, keyed on its delivery, whose payload is the body as GitHub sent it, every byte
+// of it, and whose summary names the action, the repository, the check run's name, its id and its
+// status with its conclusion. A name past 90 runes is cut there, and the summary at its 160 runes.
+func TestTheCheckRunEnvelopeCarriesTheBodyByteForByte(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		action, name, topic, summary string
+	}{
+		{"created", "", "notifications.ci.scrubbed-login-2.Hello-World.check_run",
+			"check_run created scrubbed-login-2/Hello-World: Octocoders-linter check run 1000001 queued"},
+		{"completed", "", "notifications.ci.scrubbed-login-2.Hello-World.check_run",
+			"check_run completed scrubbed-login-2/Hello-World: Octocoders-linter check run 1000001 completed/success"},
+		{"rerequested", "", "notifications.ci.scrubbed-login-1.hello-world.check_run",
+			"check_run rerequested scrubbed-login-1/hello-world: randscape check run 1000001 completed/neutral"},
+		{"completed", strings.Repeat("x", 100), "notifications.ci.scrubbed-login-2.Hello-World.check_run",
+			string([]rune("check_run completed scrubbed-login-2/Hello-World: " + strings.Repeat("x", 90) + "… check run 1000001 completed/success")[:159]) + "…"},
+	} {
+		t.Run(row.action+"/"+strconv.Itoa(len(row.name))+"-rune name", func(t *testing.T) {
+			t.Parallel()
+			raw, body := recordedCheckRun(t, row.action)
+			if row.name != "" {
+				body["check_run"].(map[string]any)["name"] = row.name
+			}
+			item := GithubCIEnvelope(GithubEnvelopeInput{Event: GithubCheckRun, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}, raw)
+			if err := item.Validate(); err != nil {
+				t.Fatalf("the envelope is not valid: %v", err)
+			}
+			if item.Topic != row.topic {
+				t.Errorf("topic = %q, want %q", item.Topic, row.topic)
+			}
+			if item.Source != "github" || item.SourceEventID != ciTestDelivery || item.DedupeKey != "github."+ciTestDelivery {
+				t.Errorf("source %q, source_event_id %q, dedupe_key %q: want github, the delivery and github.<delivery>", item.Source, item.SourceEventID, item.DedupeKey)
+			}
+			if item.PayloadSummary != row.summary {
+				t.Errorf("summary = %q, want %q", item.PayloadSummary, row.summary)
+			}
+			if item.Payload != string(raw) {
+				t.Errorf("the payload differs from the body GitHub sent")
+			}
+		})
+	}
+}
+
+// A check run's marker names the check run and leaves its body out: its payload names the event
+// check_run, the check run's id as the object and its head commit, and no attempt, which a check
+// run's body does not carry, on the check run's own subject and key.
+func TestACheckRunMarkerNamesTheCheckRunAndLeavesTheBodyOut(t *testing.T) {
+	t.Parallel()
+	raw, body := recordedCheckRun(t, "completed")
+	input := GithubEnvelopeInput{Event: GithubCheckRun, Delivery: ciTestDelivery, Body: body, EventID: "e", TraceID: "t"}
+	item := GithubCIMarkerEnvelope(input, len(raw), "past the hub's max payload of 1048576 bytes")
+	if err := item.Validate(); err != nil {
+		t.Fatalf("the marker is not valid: %v", err)
+	}
+	if whole := GithubCIEnvelope(input, raw); item.Topic != whole.Topic || item.DedupeKey != whole.DedupeKey || !strings.HasSuffix(item.Topic, ".check_run") {
+		t.Errorf("marker topic %q and dedupe_key %q: want the check run envelope's own, on its check_run subject", item.Topic, item.DedupeKey)
+	}
+	var marker map[string]any
+	if err := json.Unmarshal([]byte(item.Payload), &marker); err != nil {
+		t.Fatalf("the marker's payload is no JSON object: %v", err)
+	}
+	want := map[string]any{
+		"body_omitted": "past the hub's max payload of 1048576 bytes",
+		"body_bytes":   float64(len(raw)),
+		"event":        "check_run",
+		"action":       "completed",
+		"delivery":     ciTestDelivery,
+		"repository":   "scrubbed-login-2/Hello-World",
+		"object_id":    "1000001",
+		"run_attempt":  "",
+		"head_sha":     "ec26c3e57ca3a959ca5aad62de7213c562f8c821",
+	}
+	if !maps.Equal(marker, want) {
+		t.Errorf("marker = %v, want %v", marker, want)
+	}
+	if strings.Contains(item.Payload, nestedString(body, "check_run", "html_url")) {
+		t.Errorf("the marker's payload holds part of the body: %s", item.Payload)
+	}
+	if !strings.HasPrefix(item.PayloadSummary, "check_run completed scrubbed-login-2/Hello-World: body left out") {
+		t.Errorf("summary = %q, want it to begin with the event, the action and the repository and say the body is left out", item.PayloadSummary)
 	}
 }

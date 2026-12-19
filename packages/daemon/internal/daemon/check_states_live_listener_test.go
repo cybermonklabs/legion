@@ -14,11 +14,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
@@ -26,11 +26,13 @@ import (
 // The real Envoy listener of the check states proof (packages/envoy/cmd/listener), as a process
 // of its own over the run's broker, with its GitHub webhook route on: each check_run delivery a
 // case posts there is recorded in the CI record (the bucket envoy_ci_state) by the route itself,
-// and the listener's CI summary loop publishes the settlement of each head whose runs have all
-// ended (`notifications.github.<owner>.<name>.pr.<n>.checks`), which Dispatch's delivery intake
-// reads. Each pull_request delivery is published as the `pr` envelope that intake records the
-// pull request's head from. It serves on a loopback socket the driver holds for the whole run, so
-// a restart serves on the same port.
+// and then, with ENVOY_CI_LANE on, published on the CI lane (the stream ENVOY_CI_EVENTS, which
+// the run makes first: statesBus.makeCIEventsStream), as a deployment's listener does. The
+// listener's CI summary loop publishes the settlement of each head whose runs have all ended
+// (`notifications.github.<owner>.<name>.pr.<n>.checks`), which Dispatch's delivery intake reads.
+// Each pull_request delivery is published as the `pr` envelope that intake records the pull
+// request's head from. It serves on a loopback socket the driver holds for the whole run, so a
+// restart serves on the same port.
 
 // statesListenerBinEnv names a prebuilt envoy-listener of this checkout for the run to start; unset,
 // the driver builds ./cmd/listener itself (testbuild.EnvoyBinary).
@@ -51,8 +53,6 @@ type statesListener struct {
 	log     io.Writer
 	command *exec.Cmd
 	exited  chan error
-	// deliveries numbers the deliveries the run posts, so each carries an id of its own.
-	deliveries atomic.Int64
 }
 
 // startStatesListener starts the listener over natsURL, its output appended to listener.log in
@@ -87,6 +87,7 @@ func (l *statesListener) start() {
 		"ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_MACHINE_ID=check-states-proof",
 		"NATS_URLS=" + l.natsURL,
 		"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=" + statesWebhookSecret, "ENVOY_REVIEWER_APP_ID=1",
+		"ENVOY_CI_LANE=on",
 	}
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
@@ -172,7 +173,8 @@ func (l *statesListener) post(event string, body map[string]any) {
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-GitHub-Event", event)
-	request.Header.Set("X-GitHub-Delivery", "check-states-"+strconv.FormatInt(time.Now().UnixNano(), 36)+"-"+strconv.FormatInt(l.deliveries.Add(1), 10))
+	// GitHub names each delivery by a GUID, and the CI lane stores a check_run only under one.
+	request.Header.Set("X-GitHub-Delivery", uuid.NewString())
 	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {

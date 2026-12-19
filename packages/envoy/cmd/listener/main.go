@@ -1900,9 +1900,9 @@ func main() {
 				os.Exit(1)
 			}
 			ciLane = client
-			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
+			logger.Info(webhook.CILaneEnvVar+"=on: each workflow_job and workflow_run delivery, and each check_run after its CI record, is stored on "+topology.CIEventsStream, slog.String("stream", topology.CIEventsStream))
 		} else {
-			logger.Info(webhook.CILaneEnvVar + " unset: workflow_job is stored nowhere, and workflow_run only on the GitHub lane")
+			logger.Info(webhook.CILaneEnvVar + " unset: workflow_job is stored nowhere, workflow_run only on the GitHub lane, and check_run only in the CI record")
 		}
 	} else {
 		logger.Info("CI store not opened: no GitHub webhook route, so this listener records and settles no checks")
