@@ -7276,6 +7276,11 @@
       "test": "TestLean_Progress_HeldBridge_Twin_inv_two_held_starts"
     },
     {
+      "name": "Workflow.Progress.HeldBridge.loadContract_of_inv",
+      "module": "Cores.Workflow.ProgressHeldBridge",
+      "test": "TestLean_Progress_HeldBridge_loadContract_of_inv"
+    },
+    {
       "name": "Workflow.Progress.HeldChain.earlier_wf",
       "module": "Cores.Workflow.ProgressHeldChain",
       "test": "TestLean_Progress_HeldChain_earlier_wf"
