@@ -117,3 +117,41 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 		}
 	})
 }
+
+// A write can be committed by the hub even when its answer is lost. Apply must report the
+// unanswered request rather than waiting for the caller's much later deadline or sending it again.
+func TestApplyStopsWhenAWriteAnswerIsLost(t *testing.T) {
+	t.Parallel()
+	row := revisionsRow(t)
+	stores := []topology.Store{row}
+	for _, tc := range []struct {
+		name, prefix, contains string
+		prepare                func(*testing.T, *hub)
+	}{
+		{name: "stream create", prefix: "$JS.API.STREAM.CREATE." + row.Name()},
+		{name: "consumer create", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`},
+		{name: "stream update", prefix: "$JS.API.STREAM.UPDATE." + row.Name(), prepare: func(t *testing.T, h *hub) {
+			h.applied(t, stores)
+			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
+		}},
+		{name: "consumer update", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"update"`, prepare: func(t *testing.T, h *hub) {
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := startHub(t)
+			if tc.prepare != nil {
+				tc.prepare(t, h)
+			}
+			dropped := &lateAnswers{Requester: h.api, prefix: tc.prefix, contains: tc.contains, delay: time.Hour}
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Second)
+			defer cancel()
+			_, err := reconcile.Apply(ctx, dropped, stores, reconcile.FixedNames)
+			if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), tc.prefix) ||
+				!strings.Contains(err.Error(), "unanswered") || ctx.Err() != nil || dropped.held.Load() != 1 {
+				t.Fatalf("Apply: err=%v, caller context=%v, writes=%d; want one unanswered %s within the caller's deadline", err, ctx.Err(), dropped.held.Load(), tc.prefix)
+			}
+		})
+	}
+}
