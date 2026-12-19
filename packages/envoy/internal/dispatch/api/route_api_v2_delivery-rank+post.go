@@ -68,6 +68,13 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// The projects are read before the rank's snapshot opens, so a read of them never takes a
+	// second connection inside it.
+	readable, err := s.deliveryRankReadable(ctx, actor)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -77,11 +84,6 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 
 	var readAt time.Time
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&readAt); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	readable, err := s.deliveryRankReadable(ctx, actor)
-	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

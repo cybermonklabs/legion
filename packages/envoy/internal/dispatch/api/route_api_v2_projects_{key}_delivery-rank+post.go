@@ -122,17 +122,11 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-
 	// A project-scoped credential asks for its own project's line (checked above), which its list
 	// covers whatever its person sees (access.CredentialCovers, asked as of a private project, its
 	// strictest case), as the route's project check holds it: that line is read, as the project's
-	// writes are taken (R-33's open gap).
+	// writes are taken (R-33's open gap). The projects are read before the rank's snapshot opens,
+	// so a read of them never takes a second connection inside it.
 	var named []string
 	if scoped && access.CredentialCovers(listedCredential(ctx, caller), key, true) {
 		named = []string{key}
@@ -142,6 +136,12 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	defer tx.Rollback(ctx)
 	var readAt time.Time
 	err = tx.QueryRow(ctx, `select now() from projects where key = $1`, key).Scan(&readAt)
 	// A project that the caller may not see answers as a project that does not exist.
