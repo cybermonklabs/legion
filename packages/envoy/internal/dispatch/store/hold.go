@@ -1175,11 +1175,24 @@ func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy 
 				return ctx.Err()
 			}
 		}
-		tx, err := BeginTry(ctx, conn, name, RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
-		if err == nil {
-			_, err = conn.Exec(ctx, busy.statement, busy.args...)
-			err = EndTry(ctx, tx, false, err)
-		}
+		err := func() error {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				rollback, cancel := duty.LeaseCall()
+				defer cancel()
+				_ = tx.Rollback(rollback)
+			}()
+			batch := &pgx.Batch{}
+			batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+			if name != "" {
+				batch.Queue(sessionLockTryName, name)
+			}
+			batch.Queue(busy.statement, busy.args...)
+			return tx.SendBatch(ctx, batch).Close()
+		}()
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
