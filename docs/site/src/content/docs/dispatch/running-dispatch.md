@@ -902,11 +902,12 @@ one. Three things have to be true first; Dispatch checks the first for you.
 Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
 Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
-Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
+Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's connections for its callers.
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
+for its background work, for reading the live updates, for settling documents,
 for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
 for the background fill of documents' display trees, for the health check, for publishing notifications,
@@ -923,13 +924,26 @@ The [connection budgets for one server and for two servers](/legion/dispatch/ref
 Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
-Each Dispatch server process has a ceiling of 128 connections, including 36 lease connections and one direct HNSW freeze work connection.
+The server keeps these connections in separate pools. A page's and an agent's requests use the
+request connections. Most of the server's own loops, the steps at start that no request waits on,
+and the work a request leaves running after it has answered use the background ones, so that work
+never makes a request wait for a connection, and a burst of requests never holds it up. The live
+updates that open pages get are read through the live ones. The server still settles documents
+with request connections, so it opens none of those set aside for settling yet. Two of those for
+the work run once across the servers are spare, so a connection held a moment longer than its work
+does not hold up the next. Each pool's connections give Postgres the pool's name in
+`application_name`, such as `dispatch-requests` or `dispatch-background`, so `pg_stat_activity`
+shows what each pool holds. Nothing limits a wait for a connection yet: work that finds every
+connection of its pool in use waits until one is free. No pool limits a request's wait for a lock
+or for its commit either: such a wait ends at a time limit only where the statement carries one
+of its own, as a search's reads do, and otherwise lasts for as long as its client waits.
+
+Each Dispatch server process has a ceiling of 128 connections, including 38 lease connections (one for each of its 36 lease callers and two spare) and one direct HNSW freeze work connection.
 The HNSW freeze uses one lease reservation and one direct work connection.
 That direct connection remains unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll.
 A PostgreSQL instance with `max_connections=500` and `superuser_reserved_connections=3` permits three Dispatch processes at this ceiling, not four (`4 * 128 = 512 > 497`).
 A PostgreSQL instance with `max_connections=800` and `superuser_reserved_connections=3` permits six Dispatch processes (`6 * 128 = 768 <= 797`), not seven.
-
 What a reader sees while two servers are serving:
 
 - Nothing they write is lost, whichever server takes it. Every edit of a document is appended
@@ -1199,10 +1213,19 @@ the same list.
 `/api/v1` is deprecated. `GET /api/v1` and the
 [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
 answers they had but for a few fixes of this release (the `unsettled` member a document's text
-read adds among them), and from that release on an answer
+read adds among them) and the two answers below, and from that release on an answer
 carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
 naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
 browser's, so the access log does not name it.
+
+When the database cannot serve a request, both versions answer the same way. If the request's
+connection to the database ends before anything of it is saved, as when the database restarts,
+the answer is `503 DATABASE_BUSY` with `Retry-After: 1` and `Cache-Control: no-store`: send the
+request again after a second. If the connection ends after a write's commit was sent, Dispatch
+cannot tell whether the write was saved, and the answer is `500 COMMIT_OUTCOME_UNKNOWN` with no
+`Retry-After`: read what the write would have saved before you send it again, or send it again
+with the same `Idempotency-Key`. A read is never answered `COMMIT_OUTCOME_UNKNOWN`. The web app
+and the `dispatch` command wait out a read's `503 DATABASE_BUSY` and ask again.
 
 `/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
 as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`

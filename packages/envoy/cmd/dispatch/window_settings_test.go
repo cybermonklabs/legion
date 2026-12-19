@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // DISPATCH_MERGE_WINDOW_REPOS as the boot reads it: empty turns the window off; each name is
@@ -48,6 +52,43 @@ func TestMergeWindowRepositoriesSetting(t *testing.T) {
 				t.Fatalf("MergeWindowRepos of %q = %v, want %v", row.value, boot.MergeWindowRepos, row.want)
 			}
 		})
+	}
+}
+
+// windowBaseReadStatement is the first statement of the merge window reconcile's complete read of
+// a repository, as pg_stat_activity shows it: its read of the base the last complete read recorded
+// (delivery.WindowReconcile's repository), whose `select base_sha` no other reader of
+// merge_window_repositories sends.
+const windowBaseReadStatement = "select base_sha from merge_window_repositories where repo = $1"
+
+// The merge window reconcile (delivery.NewWindowReconcile) is background work: a woken loop under a
+// lease, whose first complete pass runs as it starts. Its statements belong on the background pool,
+// where every other loop's are, and take no connection of the request pool, which the requests are
+// served from.
+//
+// This reads the running process, as the Legion state intake's row does: merge_window_repositories
+// is held under an access exclusive lock from before the process starts, so the first pass's read
+// of the repository's recorded base queues behind that lock, and pg_stat_activity names the pool of
+// the connection it waits on. The pass makes that read before it calls GitHub, so the GitHub here
+// answers nothing it asks. Pointed back at database.Pool, the same wait answers dispatch-requests.
+func TestTheMergeWindowReconcileTakesNoRequestPoolConnection(t *testing.T) {
+	database := storetest.Open(t)
+	_, natsURL := testnats.Start(t)
+	github := notFoundGitHub(t)
+	gate := coverageHold(t, database, "merge_window_repositories")
+	env := githubAppEnv(t, github)
+	env["DISPATCH_MERGE_WINDOW_REPOS"] = "acme/widgets"
+	// The boot requires a conflict worker beside a repository; this one answers 404, as the
+	// GitHub here does, and the read this test watches comes before any call of it.
+	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = github
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	application := applicationBehind(t, database, gate, process, windowBaseReadStatement, time.Minute)
+	// Released as soon as the name is read, so the pass runs on and the process stops in order.
+	if err := gate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release merge_window_repositories: %v", err)
+	}
+	if want := backgroundApplication; application != want {
+		t.Fatalf("the merge window reconcile read its repository's base on a %s connection, want %s: a loop's statements belong on the background pool, not on the connections requests are served from", application, want)
 	}
 }
 

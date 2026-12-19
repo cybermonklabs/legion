@@ -90,7 +90,18 @@ func (startup *startupState) openDatabase() {
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (poolguard.WithTransactionTracking).
-	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
+	// Both the install and the drain below read on the background pool: neither is a request's
+	// work. The background pool is what the work no request waits on reads and writes through:
+	// these two, the parent status fix, the owner grants and the repair of issues' asks
+	// (buildAppContext), and the background loops started later. Taking it here opens no
+	// connection, since pgx dials none as the pool opens, so no step of the boot moves.
+	background, err := database.Pool.Background()
+	if err != nil {
+		slog.Error("dispatch: open the background pool for the background work", "error", err)
+		os.Exit(1)
+	}
+	startup.backgroundPool, startup.backgroundStore = background, &store.Store{Pool: background}
+	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), background); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
 	}
@@ -102,7 +113,7 @@ func (startup *startupState) openDatabase() {
 	// this boot is what moves them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
-	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
+	if moved, err := delivery.DrainPending(ctx, background); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
 	} else if moved > 0 {
 		slog.Info("dispatch: moved the delivery changes left pending into the change log", "moved", moved)

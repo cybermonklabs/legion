@@ -146,7 +146,7 @@ type serverSearchState struct {
 	// A nil barrier leaves their scheduling and the production path unchanged.
 	readWorkers *duty.Work
 	// relatedRecordRetrying is how many records being retried in the background (retryRecord:
-	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a pool
-	// connection right now, at most relatedRecordRetryLimit.
+	// related_checks and near_copy_checks rows, run as detached work) hold or wait on a
+	// background-pool connection right now, at most relatedRecordRetryLimit.
 	relatedRecordRetrying atomic.Int32
 }

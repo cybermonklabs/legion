@@ -157,12 +157,30 @@ func TestTheOwnerLockRowsDecideTheirCaseByThePreviousBuildsProtocol(t *testing.T
 	}
 }
 
-// The application_name each build's connections carry, so the test tells their backends apart
-// in pg_stat_activity.
+// The application_name each build's connection string names, so the test tells their backends
+// apart in pg_stat_activity (buildConnection).
 const (
 	previousApplication = "dispatch-previous-build"
 	currentApplication  = "dispatch-current-build"
 )
+
+// buildConnection is the SQL condition that name, an expression of a backend's application_name,
+// is a connection of a build whose connection string names one of applications, each written as
+// an SQL literal. A build carries its name in one of two forms: alone, as a build
+// before store's pool names does on every connection it does not name itself, or before a slash
+// and each pool's own name, <application>/dispatch-<pool>, as this tree does (store's
+// applicationName). The previous build is either kind: dispatch-two-builds pairs this tree with
+// the newest release, and dispatch-two-builds-same with its own build. A transaction-local name
+// (api.IssuePatchApplicationName) replaces the whole name, so it matches alone.
+// It holds no subquery, so a trigger's WHEN clause takes it as a query does.
+func buildConnection(name string, applications []string) string {
+	conditions := make([]string, 0, len(applications))
+	for _, application := range applications {
+		literal := store.QuoteLiterals([]string{application})
+		conditions = append(conditions, fmt.Sprintf("%[1]s = %[2]s or starts_with(%[1]s, %[2]s || '/')", name, literal))
+	}
+	return "(" + strings.Join(conditions, " or ") + ")"
+}
 
 // previousWriters and currentWriters are the application_names a write of each build shows:
 // its connections' startup name or, inside an issue write's transaction under the test hooks,
@@ -208,9 +226,10 @@ func (b *twoBuilds) startNamed(t *testing.T, previous bool, application string) 
 	return b.b
 }
 
-// queuedBackend waits up to within for a backend whose application_name is one of applications,
-// whose PID is not in except and whose current statement matches statement, to queue behind a
-// lock holder holds (storetest.QueuedBehind), and answers its process id and statement.
+// queuedBackend waits up to within for a backend of a build whose connections carry one of
+// applications (buildConnection), whose PID is not in except and whose current statement matches
+// statement, to queue behind a lock holder holds (storetest.QueuedBehind), and answers its process
+// id and statement.
 func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applications []string, statement *regexp.Regexp, within time.Duration, except ...uint32) (uint32, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -218,7 +237,7 @@ func queuedBackend(t *testing.T, database *store.Store, holder pgx.Tx, applicati
 	for {
 		rows, err := database.Pool.Query(ctx, `
 			select pid, query from pg_stat_activity
-			where datname = current_database() and application_name = any($1) and `+lockwaittest.Waiting, applications)
+			where datname = current_database() and `+buildConnection("application_name", applications)+` and `+lockwaittest.Waiting)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,7 +467,7 @@ func gateWaiter(t *testing.T, database *store.Store, blocker uint32) (uint32, st
 	err := database.Pool.QueryRow(context.Background(), `
 		select activity.pid, activity.query
 		from pg_stat_activity activity join pg_locks lock on lock.pid = activity.pid
-		where activity.datname = current_database() and activity.application_name = $1
+		where activity.datname = current_database() and `+buildConnection("activity.application_name", "$1")+`
 		  and lock.locktype = 'advisory' and not lock.granted and lock.mode = 'ExclusiveLock'
 		  and lock.classid::bigint = $2 and lock.objid::bigint = $3 and lock.objsubid = 2
 		  and $4::integer = any(pg_blocking_pids(activity.pid))`,
@@ -462,12 +481,12 @@ func gateWaiter(t *testing.T, database *store.Store, blocker uint32) (uint32, st
 	return pid, query
 }
 
-// pauseLabelWrites holds each write of an issue's labels by a backend whose application_name is
-// one of applications as that statement opens, before it reaches a row, until the transaction it
-// returns ends: a trigger has each UPDATE naming issues.labels on such a backend take a shared
-// hold on a key the returned transaction holds. The trigger reads current_setting('application_name'),
-// so a transaction-local name counts. Writers with other application names, including the test's,
-// pass through.
+// pauseLabelWrites holds each write of an issue's labels by a backend of a build whose connections
+// carry one of applications (buildConnection) as that statement opens, before it reaches a row,
+// until the transaction it returns ends: a trigger has each UPDATE naming issues.labels on such a
+// backend take a shared hold on a key the returned transaction holds. The trigger reads
+// current_setting('application_name'), so a transaction-local name counts. Writers with other
+// application names, including the test's, pass through.
 func pauseLabelWrites(t *testing.T, database *store.Store, applications []string) pgx.Tx {
 	t.Helper()
 	ctx := context.Background()
@@ -480,7 +499,7 @@ func pauseLabelWrites(t *testing.T, database *store.Store, applications []string
 		end;
 		$$`,
 		fmt.Sprintf(`create trigger dispatch_test_hold_labels before update of labels on issues for each statement
-			when (current_setting('application_name') in (%s)) execute function dispatch_test_hold_labels('%d')`, store.QuoteLiterals(applications), holdLabels),
+			when %s execute function dispatch_test_hold_labels('%d')`, buildConnection("current_setting('application_name')", applications), holdLabels),
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("hold the label writes of %v: %v", applications, err)

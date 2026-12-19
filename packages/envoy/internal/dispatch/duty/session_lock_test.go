@@ -53,7 +53,8 @@ func requireLockFree(t *testing.T, pool *store.Pool, key int64) {
 }
 
 // requireConnections waits for the pool to hold total connections, idle of them idle: a
-// connection released closed is destroyed by the pool on a goroutine of its own.
+// connection released closed is destroyed by the pool on a goroutine of its own. The pool is the
+// lease pool (leasesOf) or a pgx pool a test opens as one (stallingLeasePool).
 func requireConnections(t *testing.T, leases interface{ Stat() *pgxpool.Stat }, total, idle int32, why string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("the pool after FreeSessionLock to hold total %d, idle %d: %s", total, idle, why), func() (string, bool) {

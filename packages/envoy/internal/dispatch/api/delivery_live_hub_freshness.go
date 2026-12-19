@@ -65,12 +65,17 @@ func (h *deliveryHub) applyFreshness(g *hubGeneration, payload string) {
 // it. It applies its row only when g has heard none since it began (heard): every commit after
 // the LISTEN is notified, in commit order, so once a row has been heard the notifications alone
 // reach the newest, and the read's row, which may be older, would replace it. A read that fails
-// is tried again a second later; with no settings row there is nothing to hear.
+// is tried again a second later; with no settings row there is nothing to hear. It reads through
+// the live pool, as the hub's other reads do (liveRead).
 func (h *deliveryHub) readFreshness(g *hubGeneration) {
 	h.mu.Lock()
 	heard := g.heard
 	h.mu.Unlock()
-	settings, err := delivery.GetSettings(g.readContext(), h.server.deps.Store.Pool)
+	ctx, live, err := h.liveRead(g)
+	settings := delivery.DeliverySettings{}
+	if err == nil {
+		settings, err = delivery.GetSettings(ctx, live)
+	}
 	if errors.Is(err, delivery.ErrNoSettings) {
 		return
 	}

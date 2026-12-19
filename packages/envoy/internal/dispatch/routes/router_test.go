@@ -124,6 +124,12 @@ type memoryPeopleStore struct {
 	now      func() time.Time
 	// afterSignIn, when set, runs once after the next SignIn or SignInSubject returns.
 	afterSignIn func()
+	// recordFails, when set, is what Record answers instead of recording the person: the store's
+	// own error, for a test of how a route answers one.
+	recordFails error
+	// membershipFails, when set, is what Membership answers instead of reading the person's row,
+	// for the same kind of test.
+	membershipFails error
 }
 
 // memoryPerson is one person's row in memoryPeopleStore: ConfirmedAt is the store clock's time of
@@ -149,6 +155,9 @@ func (s *memoryPeopleStore) clock() time.Time {
 func (s *memoryPeopleStore) Record(_ context.Context, email string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.recordFails != nil {
+		return s.recordFails
+	}
 	if _, found := s.people[email]; !found {
 		s.people[email] = memoryPerson{}
 	}
@@ -198,6 +207,9 @@ func (s *memoryPeopleStore) SignInSubject(ctx context.Context, email, subject, r
 func (s *memoryPeopleStore) Membership(_ context.Context, email string) (auth.PersonMembership, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.membershipFails != nil {
+		return auth.PersonMembership{}, false, s.membershipFails
+	}
 	person, found := s.people[email]
 	membership := auth.PersonMembership{RefreshToken: person.RefreshToken, Subject: person.Subject}
 	if !person.ConfirmedAt.IsZero() {

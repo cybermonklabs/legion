@@ -437,10 +437,12 @@ type Registration struct {
 // (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
-// from the shared pool's configuration, sets its size from [store.RegistryPoolSize], and
-// Deregister closes it. A heartbeat queued behind requests waiting on a writer's lock can run
-// late, and missed heartbeats make a process that still serves look gone. Also, cmd/dispatch's
-// shutdown decides whether the database has stopped answering from the shared pool's
+// from the shared pool's configuration named as the registry's (store.NameRegistryPool:
+// dispatch-registry in application_name, counted in store.ConnectionsPerProcess), sets its size
+// from [store.RegistryPoolSize], and Deregister closes it. A heartbeat queued behind requests
+// waiting on a writer's lock can run late, and missed heartbeats make a process that still serves
+// look gone. Also, cmd/dispatch's shutdown decides whether the database has stopped answering from
+// the shared pool's
 // connections (store.Pool.Use): a heartbeat timing out there every few seconds hands a connection
 // back each time, which reads as a database still answering, and the process would never exit.
 func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Registration, error) {
@@ -448,6 +450,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 		return nil, errors.New("register this server process: it names no signing key")
 	}
 	config := pool.Config()
+	store.NameRegistryPool(config)
 	config.MaxConns = store.RegistryPoolSize()
 	config.MinConns = 0
 	config.MinIdleConns = 0

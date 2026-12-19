@@ -53,9 +53,11 @@ func withMount(served *mount, handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// requestAPIVersion is the version the mount put on r, and apiV1 for a request that carries none.
-// A nil r is the test hooks' fan-out, which another
-// process's notification reaches with no request at all (runTestHook).
+// requestAPIVersion is the version the mount put on r, and apiV1 for a request that carries none
+// and for a nil r. No error writer is handed a nil r: writeHandlerError reads r's context and
+// method (admission.WriteUnserved), so a caller with no request of its own - the test hooks'
+// fan-out (runTestHook), a Rewrite's run (handlerRefusalOf) - hands it a write's request on its
+// own context.
 func requestAPIVersion(r *http.Request) apiVersion {
 	if r == nil {
 		return apiV1

@@ -43,6 +43,8 @@ const architectureImportLease = "architecture-import"
 // a restart does not stampede GitHub, each later one comes at most SyncInterval after the pass
 // before it ended, and a server without App credentials logs once and stops: no sync can be
 // signed. Shares its jittered-ticker loop with delivery.Reconcile.Run via duty.RunJittered.
+// cmd/dispatch hands it the importer on the background pool (Importer.On), so a pass neither
+// waits for the requests' connections nor takes one.
 //
 // Each pass runs under architectureImportLease for one period of duty.LeasePeriod(SyncInterval),
 // so one process imports per period however many serve the database - the second process's tick,

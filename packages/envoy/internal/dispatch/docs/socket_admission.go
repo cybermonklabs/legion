@@ -295,7 +295,7 @@ func (s *Service) serveSocket(w http.ResponseWriter, r *http.Request, actor mode
 	}
 	room := socketRoom(r)
 	if signIn != nil {
-		refuseSignIn(w, signIn)
+		refuseSignIn(w, r, signIn)
 		return
 	}
 	id, err := uuid.Parse(room)
@@ -456,16 +456,16 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 // else 401, with the process header (ProcessHeader). The API calls it when its own read of the
 // sign-in, made for its check of the document's project (seenDocumentSocket), fails, so the service
 // never reads the sign-in a second time and admits a socket the check never judged.
-func (s *Service) RefuseSignIn(w http.ResponseWriter, err error) {
+func (s *Service) RefuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if s.hostname != "" {
 		w.Header().Set(ProcessHeader, s.hostname)
 	}
-	refuseSignIn(w, err)
+	refuseSignIn(w, r, err)
 }
 
-func refuseSignIn(w http.ResponseWriter, err error) {
+func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, identity.ErrSignInUnavailable) {
-		identity.WriteError(w, err)
+		identity.WriteError(w, r, err)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)

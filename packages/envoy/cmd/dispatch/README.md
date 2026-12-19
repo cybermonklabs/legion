@@ -694,7 +694,7 @@ No read writes `approval_check_asked`, so a read that stored a run still running
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
 An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
-The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
+The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once, and their reads and writes go through the background pool.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
 The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
@@ -1733,7 +1733,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   The columns the release before this one also filled — the GraphQL queries and points, the REST reads answered `304`, the heads read over REST and the cursor — belong to the open pull request listing that release walked, and this release leaves them null: the release before still writes them while the two serve side by side, and no answer reads them.
   The start and end writes both run on a bounded context of their own, never the pass's, exactly as a lease's own statements do (`duty.LeaseCall`): the pass's context is the thing that has just expired for the pass this record matters most for, a write made on it would land nowhere, and a shutdown that cancelled the start write's read of the row's id would part the pass from a row Postgres had already committed.
   A pass whose process is not registered yet writes no row at all, which is the first pass or two of a process: the loops start before `processes.Register` returns, since registration waits out a live peer whose signing keys do not match.
-  A pass whose start write gets no connection from the shared pool within `duty.LeaseCall`'s 5 seconds writes no row either and logs `ci reconcile pass recorded no start`.
+  A pass whose start write gets no connection from the background pool within `duty.LeaseCall`'s 5 seconds writes no row either and logs `ci reconcile pass recorded no start`.
   A pass its process's shutdown cancelled records `cancelled`, which its own line does not say (`deadline_reached` names the pass's own bound and nothing else): the row is read a day later, and a reader of it must not take an interrupted pass for a finished one.
   The pass that ends deletes every row older than 48 hours, so one pass every five minutes leaves about 576 rows and the prune needs no loop of its own.
   `GET /api/v1/ci-reconcile/passes` answers the last 24 hours of them, newest first (see the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
@@ -2402,6 +2402,7 @@ What the two processes share, and what each keeps to itself:
 - A delivery a process left behind is sent by another.
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
   An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
+  The sweep's statements run on the background pool, and it sends at most three owed attempts at once, so it holds at most half of that pool's connections (`resumeWorkers`).
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
   A Define's side question that a process left unsent, which has no attempt, is the sweep's too: it is sent once under the definition's key within its 60-second wait.
   The first delivery sweep pass after that wait clears a question still owed with no answer ("Rewrite and Define", below).
@@ -2435,6 +2436,7 @@ What the two processes share, and what each keeps to itself:
   GitHub budgets the App and each installation, not a process, and may ban an integration that keeps sending requests while limited.
   The REST transport records limits in `github_rate_limits` (migration `0160`) and checks the shared hold before it sends a request.
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
+  The read and the record run on the pool of the client that calls: the routes' client, which the architecture routes' syncs and the GitHub proxy call through, on the request pool, and the background loops' client (`AppContext.BackgroundGitHub`), which the architecture ticker, the delivery and merge window reconciles, the delivery intakes and the rate reading share, on the background pool, as the webhook redelivery sweep's and the CI reconcile's own clients do, so no loop takes a request-pool connection for a GitHub call.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
   The GitHub proxy answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
@@ -2477,6 +2479,7 @@ What the two processes share, and what each keeps to itself:
   One process takes the lease `parent-status-fix` and runs the fix: it unlinks each open issue from its `done` parent, then moves each not-started ancestor of an issue in work to `in_progress`, the highest first.
   Each change is one write through the `PATCH`'s write core with the rule on, as Dispatch's system actor (`parent-status-rule`), with a comment on the issue it changes.
   That process then writes the record of the fix, the one row of `parent_status_fix` (Database migrations, below).
+  Its statements - its read of every issue, each step's transaction and the record - run on the background pool, and only its lease is a connection of the lease pool.
   A process that finds the lease held waits for the record: it reads the record again every second, logs `msg="dispatch: the boot waits for the parent status fix, which another process runs under its lease"` at INFO every 15 seconds, and serves only once the record is there.
   A boot that finds the record runs nothing, also after the setting was off for a time, so turning the setting off and on again runs no second fix.
   A SIGTERM or Ctrl-C during the wait is a clean stop: the process logs `msg="dispatch: stopped while waiting for the parent status fix"` at INFO and exits 0.
@@ -2490,7 +2493,7 @@ What the two processes share, and what each keeps to itself:
 
 - The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
   Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production:
+  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the request pool in production:
   those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
@@ -2504,7 +2507,7 @@ What the two processes share, and what each keeps to itself:
   a hook call notifies every process, each acts on itself and acknowledges, and the call answers once every process that held a lock when it was sent has acknowledged or died, or `504 TEST_HOOK_TIMEOUT` after ten seconds naming the lock keys that never answered (`api/test_hooks_fanout.go`).
   `quiesce` therefore answers only once no process has a document open.
   A published frame larger than one notification's 8000 bytes travels in several, sent in one transaction.
-  That connection is one more per process outside the shared pool, under the test hooks alone.
+  That connection is one more per process outside the request pool, under the test hooks alone.
 
 - The registry of live server processes is shared.
   Each process stamps its `server_processes` row at the [registry heartbeat interval](https://cybermonklabs.github.io/legion/dispatch/reference/limits/), on a [registry pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of its own, and counts as live while that heartbeat is within the [live window](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) of the database's `now()`;
@@ -2691,6 +2694,9 @@ Before scaling or rolling, size `max_connections` for every process that can hol
 Include surge pods, terminating pods, PostgreSQL's reserved slots and other database clients.
 The [deployment component](../../infra/README.md#gcpdispatch) defines the rollout and shutdown controls.
 Increase database capacity before starting processes whose combined connection demand would exceed it.
+
+No pool bounds its wait for a connection, no pool's connection sets `lock_timeout` or `idle_in_transaction_session_timeout`, and a commit has no time bound of its own: a caller that finds every connection of its pool in use waits for one, a statement waits for a lock and a commit for its answer, each for as long as the caller's own context and the database's own settings let it (`store`'s `defaultAcquireBound`).
+Each bound comes with the later change that makes the callers it would refuse handle that refusal.
 
 Those sizes are every deployment's.
 Only a test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, runs smaller ones: it opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
@@ -3086,6 +3092,15 @@ Dispatch's background loops use notifications and due times to avoid unnecessary
 The classes below describe when passes run.
 Each worker's package documents periodic coordination and other idle database work.
 
+**The pools they run on.**
+Most of the loops below read and write through the background pool (`store.Pool.Background`), apart from the request pool, so a request never queues behind one of their statements for a connection, nor they behind the requests:
+the embedding queue and its coverage counts, the block schema's reinstall, the embeddings `project_key` fill, the search table's worker and fill, the suggestion outcome sweep, the term-statistics refresh, the repair of closed and reopened issues' asks, the record of GitHub reads and its copy's loads, the webhook redelivery sweep, the CI reconcile, the architecture import's ticker, the delivery and merge window reconciles, the delivery intakes, the Legion state intake, the Legion facts consumer, the startup announcer, the keyed writes' maintenance sweep and the prune of the registry of live server processes.
+So do the boot's install of the block schema, its move of the change log's pending rows (`delivery.DrainPending`), its parent status fix, its owner grants (`store.EnsureProjectOwners`), its repair of issues' asks and the row counts it logs while the keyword fill is off (`searchFillTableRows`).
+These boot passes stay on the request pool: the read of the repository renames, the fills of `document_search` and `session_titles`, the count of the asks outside the anchor index, the dashboard's publish, the review content hashes' fill and the repository rename pass.
+The document service's own loops (the reference excerpts, the edit notices, the settlement resumption, the block index and reference forms reconciliations, the compaction sweep, the task progress reconciliation and the schema admission) read and write through the request pool and the document pools (rooms, room appends, compaction), and the display tree fill through a pool of its own (`Pool.TextTrees`).
+Each leased loop holds its lease, and each intake and the keyword fill hold their holds, on the lease pool, and the events outbox works on its own pool (Running more than one process, above).
+No pool bounds its wait for a connection yet, so a loop that finds every connection of the background pool in use waits for one.
+
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 These wakes avoid polling for new work.
 The loops that run passes (`duty.RunWoken`) start two passes no closer together than a gap of their own: for the four that replaced a ticker (the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes) the period of that ticker, so under load each runs no more often than it did; the Legion facts consumer, which replaced none, states its own below and in its package.
@@ -3407,6 +3422,7 @@ It runs as the server's detached work, so shutdown waits for the build in flight
 A list it could not build is logged at WARN and left to its first read.
 
 **The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
+No request waits on either, so both read and write through the background pool, and the fill's lease is on the lease pool.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
@@ -7326,7 +7342,7 @@ Each row also holds how long the create waited on the gate's read, its transacti
 both are null on a row written before Dispatch recorded them (`20261125005337_near_copy_checks_read_time`).
 A refusal is answered only once its row is known to be written, so every `409 POSSIBLE_DUPLICATE` has its row;
 otherwise the refusal refuses nothing, and the create goes in as `not_made`, reason `unrecorded`, its row written in its own transaction under the id the refusal used, so it replaces a refused row whose insert landed unseen.
-Every other create's row is written after the commit, bounded to one second (`nearCopyRecordTimeout`), and tried once more in the background for up to 30 s (`retryRecord`) when a timeout or a lock stopped it, as a `related_checks` row is;
+Every other create's row is written after the commit, bounded to one second (`nearCopyRecordTimeout`), and tried once more in the background, on the background pool, for up to 30 s (`retryRecord`) when a timeout or a lock stopped it, as a `related_checks` row is;
 a row that still cannot be written is logged, and the create stands.
 
 `POST /api/v1/issues`, `POST /api/v1/issues/{key}/asks` and `POST /api/v1/artifacts/{id}/asks` run the related-item check once the write has committed, and so does each ask block a document edit (`POST /api/v1/artifacts/{id}/edits`) adds, on the block's question (the check replaced LEGION-550's 300 ms keyword suggestions).
@@ -8105,8 +8121,8 @@ On a route of kind answers it reads the database's `now()` once, and refuses a c
 It resolves the caller before it puts the cut on the context, because a resolution can write the caller's own bookkeeping.
 The route then runs its present statements under the cut (`asof.WithCut`), and the store binds each statement to the cut (`store.Pool` and `asof.Bind`, `internal/dispatch/store/README.md`).
 So a read at a cut applies the filters, the joins, the order and the pages of the read at the present, and the `person` scope holds it in the same way.
-Each statement that the shared pool binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
-The database holds each of them to reading too: the shared pool runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
+Each statement that the request pool, or a pool it wraps (the background, live, settlements, outbox and display tree fill's pools), binds at a cut must be a read: `asof.Bind` refuses any other statement, and the pool refuses at a cut each connection that it hands out and each copy (`RefusedAtCutError`).
+The database holds each of them to reading too: each of those pools runs every statement at a cut in a read-only transaction, so PostgreSQL refuses a read that calls a function that writes, such as `nextval`, which `asof.Bind` passes.
 That costs a statement of `Query`, `QueryRow` or `Exec` two round trips more, and a batch one round trip for each of its statements (`internal/dispatch/store/README.md`).
 The separate pools `Rooms`, `RoomAppends`, `Compaction` and `Horizon` check no cut, and send their SQL as the caller wrote it (`internal/dispatch/store/README.md`).
 A read at a cut reads a table outside the shadows only where that table is a base table that a shadow reads, or where `asof.MachineryTables` or `asof.CutReadTables` lists it with its reason: `TestAPastTimeStatementReadsNoShadowedTableDirectly` fails on any other table.
@@ -8118,7 +8134,7 @@ Where that newest version stores no markdown, no bytes and no hash, its row name
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
 A version that stores the empty markdown reads as the empty document it is.
 At a cut, `GET /api/v1/issues/{key}/results` also reads nothing from GitHub, and writes no pull request head, no branch commit and no event.
-A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the shared pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
+A search at a cut still stores its record (Search, above), on the server's context with the cut taken off (`asof.WithoutCut`), since the request pool refuses every write at a cut, and the record names the cut as its `as_of` filter.
 On a `/api/v2` row of kind answers, whose query the decoder reads, `asOfGate` reads `as_of` before the decoder, which would refuse an `as_of` sent twice, or a query whose `as_of` pair does not decode, with `400 INVALID_QUERY`; the decoder then reads the `as_of` that is left, a cut the gate has read.
 Under a read-only token that carries a cut, the gate takes each pair that names `as_of` out of the query, so the decoder reads no `as_of` of that request.
 The layer just behind the decoder (`refuseCutElements`) refuses a request at a cut whose decoded query, its defaults applied, names an element of its query that the row refuses at a cut (`readEntry.Refuses`), with `400 AS_OF_NOT_SERVED`, before the handler runs (The `/api/v2` reads at a cut, below).
@@ -8447,6 +8463,27 @@ What each node type weighs:
 | `image` | an image; its alt text's nodes weigh 1 each | 3 | source, alt, title |
 | `html` | a piece of inline HTML | 2 | the HTML |
 | `footnote_reference` | a footnote reference | 2 | label |
+
+## Database errors
+
+Each item below names a status and code, then its meaning.
+Each is answered on `/api/v1` and `/api/v2` alike, under the same name and status, and by the caller lookup, the sign-in routes and a file version's download, ahead of whatever the route answers its own failures with (`admission.WriteUnserved`, which `api.writeHandlerError`, `identity.WriteError`, the routes package's `writeUnservedOr500` and `serveFileVersion` ask first).
+
+- `503 DATABASE_BUSY`
+
+  The database did not serve one of this request's calls, and nothing of the request can have committed.
+  The connection the call ran on ended under it before its `COMMIT`, as a restart of the database or an administrator's `pg_terminate_backend` ends it (`store.ConnectionLost`), the database stopped answering on the connection while the request was still live (`store.DatabaseStalled`), or one of the server's bounds ended the call before the database answered it (`store.IsPoolBusy`); no pool bounds its wait for a connection yet, so no acquire ends that way in a deployment.
+  A request that wrote nothing, and whose call the database never answered, is answered this way too, its own unanswered `COMMIT` included, since what a read runs commits nothing: a `GET` or a `HEAD` is such a request, but for a sign-in route's call that writes (below).
+  It carries `Retry-After: 1` and `Cache-Control: no-store`, and is logged at DEBUG: send the request again after a second.
+  The web app and the `dispatch` command wait out its `Retry-After` on a read and ask again.
+
+- `500 COMMIT_OUTCOME_UNKNOWN`
+
+  The database did not answer a write this request had already sent, and may have run it: the `COMMIT` of its transaction, which reached the database before its connection ended under it or its socket timed out (`store.ErrCommitTimeout`), or a statement it ran outside any transaction, which commits itself (`store.ErrStatementOutcomeUnknown`).
+  The server cannot tell whether the write landed, so the answer carries neither `Retry-After` nor `Cache-Control: no-store`, and the server logs it at ERROR.
+  Read what the write would have written before you send it again, or send it again under the same `Idempotency-Key`, which answers what the first write did rather than writing twice.
+  Only a sign-in route answers a `GET` this way: every other caller of `admission.WriteUnserved` reads off the request's method whether it wrote (`admission.Reads`), so none of them answers a `GET` or a `HEAD` this way, and the sign-in routes, which write on a `GET`, say for each of their calls whether it writes (`writeUnservedOr500`).
+
 ## Input errors
 
 Each item below names a status and code, then its meaning.

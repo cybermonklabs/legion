@@ -67,11 +67,11 @@ const bootProbeTimeout = 30 * time.Second
 // before the process counts as live once more; beside a live process whose keys it does not share
 // it refuses (Registration.Lost), and serving stops as at a signal and ends the process with 1
 // once drained (serveUntilStopped). The prune loop deletes what processes that died without
-// deregistering left behind, once overall under its lease. The announcer starts only now, so its
-// first pass counts this process among the live ones and never announces a build the fleet is
-// rolling away from.
-func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance, leases duty.Leases,
-	announcer *startup.Announcer) (*processes.Registration, error) {
+// deregistering left behind, once overall under its lease, reading through background like every
+// background loop. The announcer starts only now, so its first pass counts this process among the
+// live ones and never announces a build the fleet is rolling away from.
+func joinRegistry(ctx context.Context, database *store.Store, background *store.Pool, instance processes.Instance,
+	leases duty.Leases, announcer *startup.Announcer) (*processes.Registration, error) {
 	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
 		return nil, fmt.Errorf("probe the database: %w", err)
 	}
@@ -80,7 +80,7 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		return nil, err
 	}
 	slog.Info("dispatch: registered this server process", "instance", registration.ID)
-	go processes.RunPrune(ctx, database.Pool, leases)
+	go processes.RunPrune(ctx, background, leases)
 	go announcer.Run(ctx)
 	return registration, nil
 }

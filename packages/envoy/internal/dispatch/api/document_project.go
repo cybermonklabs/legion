@@ -175,7 +175,7 @@ type documentSocket interface {
 	ServeHTTP(http.ResponseWriter, *http.Request)
 	ServeSignedIn(http.ResponseWriter, *http.Request, string)
 	RefuseHiddenDocument(http.ResponseWriter)
-	RefuseSignIn(http.ResponseWriter, error)
+	RefuseSignIn(http.ResponseWriter, *http.Request, error)
 }
 
 // seenDocumentSocket holds the document socket to the rule withinSeenDocument holds the document
@@ -201,7 +201,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			login, err = s.deps.Identity.Login(r)
 		}
 		if err != nil {
-			socket.RefuseSignIn(w, err)
+			socket.RefuseSignIn(w, r, err)
 			return
 		}
 		accesslog.Note(r.Context(), accesslog.KindUser, login)

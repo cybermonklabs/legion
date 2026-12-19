@@ -349,6 +349,29 @@ func TestTheDownloadAddressNamesAFileAndAsksAgainOnEveryRoute(t *testing.T) {
 	}
 }
 
+// A file's download on a full request pool is refused as every read the database did not serve is:
+// 503 DATABASE_BUSY with Retry-After: 1 and Cache-Control: no-store, which its client may send
+// again, never a 500. The same download answers the file's bytes from the file store
+// (serveFileVersion) while the pool has room; with every connection of the pool held, the route's
+// read of the artifact, which comes first, is refused. No pool has an acquire bound in production
+// yet, so the test puts one on the request pool (store.BoundAcquires).
+func TestAFileDownloadOnAFullPoolAnswersDatabaseBusy(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{
+		files: filestest.NewMemory(), requestPoolSize: 4, acquireBound: partitionAcquireBound,
+	})
+	issue := createInteractionIssue(t, handler, "FILES", "A file to download", "A spec")
+	content := []byte("%PDF-1.7\nreport, version 1")
+	report := uploadVersions(t, handler, "/api/v1/issues/"+issue.Key, "report.pdf", "application/pdf", content)
+	address := fmt.Sprintf("/api/v1/artifacts/%s/versions/1?download=true", report.ID)
+	requireFileVersion(t, handler, fileVersionRead{
+		address, "application/pdf", content, `attachment; filename="report.pdf"; filename*=UTF-8''report.pdf`,
+	}, downloadAddressCache)
+
+	holdEveryConnection(t, database.Pool)
+	assertDatabaseBusy(t, sessionRequest(t, handler, http.MethodGet, address, nil).Result())
+}
+
 // At its download address a document's version is its Markdown file, on each of the three routes
 // that reach a document (a conversation holds files and images alone): the text the JSON answer's
 // markdown member holds, an older version's own, saved under the name the document holds at the

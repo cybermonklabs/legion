@@ -128,7 +128,8 @@ const (
 
 // dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
 // store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
-// counted pools, permanent listeners and the direct HNSW freeze connection. The listener's and the front door's pods open none.
+// counted pools, the listener connections it may hold at once and the direct HNSW freeze
+// connection. The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.
 const dispatchConnectionsPerPod = 128

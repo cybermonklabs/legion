@@ -6,7 +6,10 @@ import (
 )
 
 func (state *startupState) startLateBackgroundLoops() {
-	ctx, database, boot := state.ctx, state.database, state.boot
+	ctx, boot := state.ctx, state.boot
+	// The suggestion sweep, the Legion facts and the maintenance sweep read and write through the
+	// background pool, so no request queues behind a pass for a connection.
+	backgroundPool := state.backgroundPool
 	background := state.background
 	wakes, leases := state.wakes, state.leases
 	eventsWake, checkStatesWake := wakes.events, wakes.checkStates
@@ -21,7 +24,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// does, since event ids are not commit order; it takes no lease: each of its pages holds the
 	// suggestion_outcome_cursor row for update, which is what keeps two processes from judging one
 	// page twice.
-	go api.RunSuggestionOutcomeSweep(ctx, database.Pool, background.EventHorizon(), eventsWake)
+	go api.RunSuggestionOutcomeSweep(ctx, backgroundPool, background.EventHorizon(), eventsWake)
 	// Each change of the state of a `before_merge` check at an open pull request head, or at a
 	// head an open pull request left, is stored by this process's settler, which appends no
 	// check.state_changed for it in this release (api/check_states.go): the triggers of the tables
@@ -41,7 +44,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	// event log up to the safe horizon of the same events.Horizon the suggestion sweep above
 	// reads, for the same reason.
 	go legionfacts.Run(ctx, legionfacts.Deps{
-		Pool:         database.Pool,
+		Pool:         backgroundPool,
 		Build:        processBuild(),
 		Horizon:      background.EventHorizon(),
 		Leases:       legionFactsLeases,
@@ -59,7 +62,7 @@ func (state *startupState) startLateBackgroundLoops() {
 	if boot.MaintenanceSweepInterval > 0 {
 		maintenanceInterval = boot.MaintenanceSweepInterval
 	}
-	go api.RunMaintenanceSweep(ctx, database.Pool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
+	go api.RunMaintenanceSweep(ctx, backgroundPool, maintenanceInterval, maintenanceSweepLeases, background.ResumeDeliveries)
 	// Shutdown joins the warm-up before closing the pool it reads.
 	background.WarmCommentLists()
 }

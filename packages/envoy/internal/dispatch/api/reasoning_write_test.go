@@ -126,7 +126,7 @@ func TestTheReasoningWriteStatesTheWriterItsRecordNames(t *testing.T) {
 			t.Fatalf("the write was taken, want %d %s", status, code)
 		}
 		recorder := httptest.NewRecorder()
-		served.writeHandlerError(recorder, nil, err)
+		served.writeHandlerError(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", nil), err)
 		body := decodeBody[errorBody](t, recorder)
 		if recorder.Code != status || body.Code != code || !graphstoretest.NamesAsAWord(body.Error, names...) {
 			t.Errorf("the refusal answers %d %s %q, want %d %s naming %q", recorder.Code, body.Code, body.Error, status, code, names)

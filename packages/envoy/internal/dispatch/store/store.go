@@ -199,7 +199,13 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
+	// The request timer and the argument release go in before configurePool, so they are the
+	// tracer the acquire tracer is composed with (acquireTracer.inner), which every separate pool's
+	// configurePool composes its own acquire tracer with again. The request pool's connections
+	// carry dispatch-requests in application_name, after the connection string's own name where it
+	// names one (applicationName), and its acquire tracer bounds none (defaultAcquireBound).
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	acquire := configurePool(config, RequestsPool, defaultAcquireBound(RequestsPool))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -208,7 +214,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	return &Store{Pool: &Pool{pool: pool, name: RequestsPool, acquire: acquire, sizes: sizes}}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in

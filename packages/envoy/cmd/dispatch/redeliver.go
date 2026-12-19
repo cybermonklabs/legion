@@ -33,10 +33,14 @@ const redeliveryPace = time.Second
 // that finds the client connected, not here: the client connects in the background (serverBus),
 // and a bus that is down at boot must not stop the boot. A sweep before then is skipped and logged
 // as failed. Its App client and its own backoff obey the GitHub rate limits every process shares,
-// in the database's github_rate_limits: under the process's primary App scope when appID is zero,
-// as the server's sweep is, and under that App's own (githubapp.AppIDScope) otherwise, as
-// redeliver-webhooks is when DISPATCH_APP_ID names its App, since it can run for another App than
-// the server's own and that App's limits must hold neither the server's calls nor its sweep.
+// in the database's github_rate_limits, read and written on the pool of the store it is given
+// here: under the process's primary App scope when appID is zero, as the server's sweep is, and
+// under that App's own (githubapp.AppIDScope) otherwise, as redeliver-webhooks is when
+// DISPATCH_APP_ID names its App, since it can run for another App than the server's own and that
+// App's limits must hold neither the server's calls nor its sweep. The server gives it the
+// background pool's store: the sweep is a periodic loop under a lease, so its statements belong
+// where every other loop's are and no request may queue behind one of them for a connection. The
+// operator command has the one pool it opened for itself, which serves nothing else.
 // counted is the process's one count of its calls to GitHub, which the sweep's client counts on
 // (nil counts none): the server passes it, and it counts every call of the sweep under the App,
 // since each is the App's JWT's, and under the caller kind webhook_redelivery its pass tags it

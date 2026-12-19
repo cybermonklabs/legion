@@ -3,7 +3,10 @@ package store
 import "github.com/sjawhar/envoy/oplimit"
 
 var _ = oplimit.Declare(
-	oplimit.Count("sharedPoolSize", sharedPoolSize, "Maximum number of connections one Dispatch process opens in the shared Postgres pool that serves requests."),
+	oplimit.Count("SharedPoolSize", SharedPoolSize, "Maximum number of connections one Dispatch process opens in the request pool (application_name=dispatch-requests) that serves requests."),
+	oplimit.Count("backgroundPoolSize", backgroundPoolSize, "Maximum number of connections in the pool for background loops and the work a request leaves running after its answer (application_name=dispatch-background)."),
+	oplimit.Count("livePoolSize", livePoolSize, "Maximum number of connections in the pool for the live-update readers: the event relay and the delivery hub (application_name=dispatch-live)."),
+	oplimit.Count("settlementsPoolSize", settlementsPoolSize, "Maximum number of connections in the pool set aside for document settlements (application_name=dispatch-settlements)."),
 	oplimit.Count("RoomsPoolSize", RoomsPoolSize, "Maximum number of connections in the pool that loads documents into rooms."),
 	oplimit.Count("roomAppendsPoolSize", roomAppendsPoolSize, "Maximum number of connections in the pool that saves document edits from browsers."),
 	oplimit.Count("healthPoolSize", healthPoolSize, "Maximum number of connections in the pool for the boot and /healthz probes (application_name=dispatch-health), which check whether Postgres answers and which schema it has."),

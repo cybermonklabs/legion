@@ -18,6 +18,11 @@ const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; t
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
+	// The block schema's reinstall, the embeddings project_key fill, the search items worker and
+	// fill, the term-statistics refresh and the ask repair read and write through the background
+	// pool, so a request never queues behind a loop's statement for a connection, nor a loop
+	// behind the requests. Each leased loop takes its lease on its reservation of the lease pool.
+	backgroundPool, backgroundStore := startup.backgroundPool, startup.backgroundStore
 	boot, decisionStep, appCtx := startup.boot, startup.decisionStep, startup.appCtx
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema
@@ -39,7 +44,7 @@ func (startup *startupState) startStoreLoops() {
 	// listener, so the installer reaches it through registered.
 	registered := &startup.registered
 	go (&schemanodes.Installer{
-		Store: database.Pool,
+		Store: backgroundPool,
 		Wake:  schemaWake,
 		OnSwitch: func() {
 			if registration := registered.Load(); registration != nil {
@@ -72,7 +77,7 @@ func (startup *startupState) startStoreLoops() {
 	// search items fill below make their passes through, says why the retry is written there and
 	// not taken from duty's loops). Each fill stops of its own accord, so its goroutine and lease
 	// connection go back for good once its pass is over.
-	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
+	go api.RunEmbeddingProjectKeyFill(ctx, backgroundStore, embeddingProjectKeyFillLeases)
 	// The meaning vector fill holds its own lease, independently of the embeddings fill; it may
 	// remain paused for the backup even after the embeddings fill has completed.
 	go api.RunMeaningVectorsFill(ctx, database, meaningVectorsFillLeases, boot.MeaningVectorsFillPacing)
@@ -90,14 +95,14 @@ func (startup *startupState) startStoreLoops() {
 	// triggers fill inside each person's write, at once again while a batch is full, and each of
 	// its batches takes the one transaction lock the fill's batches take, so two processes'
 	// workers and the fill write the table one batch at a time (api.RunSearchItemsWorker).
-	go api.RunSearchItemsWorker(ctx, database)
+	go api.RunSearchItemsWorker(ctx, backgroundStore)
 	// The fill writes the row of every item stored before the triggers, once, in the background
 	// like the embeddings fill above and for the same reasons: the boot does not wait for a pass
 	// over every item, and one process of a roll makes it under the lease search-items-fill while
 	// the other tries again every five minutes until the fill's record reads done. A database
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
-	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
+	go api.RunSearchItemsFill(ctx, backgroundStore, searchItemsFillLeases)
 	// The search indexes, where the boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index
@@ -148,7 +153,7 @@ func (startup *startupState) startStoreLoops() {
 	go documentService.RunSchemaAdmission(ctx)
 	// The related-item check's keyword statistics (each project's df and N), rebuilt at
 	// boot and every ten minutes.
-	go api.RunSearchTermStatsRefresh(ctx, database.Pool, api.SearchTermStatsInterval, searchTermStatsLeases)
+	go api.RunSearchTermStatsRefresh(ctx, backgroundPool, api.SearchTermStatsInterval, searchTermStatsLeases)
 	// Issues whose stored task count is not this build's count of their spec's latest version -
 	// every row the migration that added the count columns found, every count an earlier build
 	// wrote with no stamp of the rule it read by (issue_task_progress_rules), and any version such
@@ -214,7 +219,7 @@ func (startup *startupState) startStoreLoops() {
 	}
 	// The asks a process older than the withdrawal leaves on an issue it closes or
 	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
+	go api.RunIssueAskRepair(ctx, issueAskRepairDepsOf(appCtx, backgroundStore), issueAskRepairLeases)
 }
 
 // decisionsStepInterval is the pause startStoreLoops gives the decisions step between ticks:

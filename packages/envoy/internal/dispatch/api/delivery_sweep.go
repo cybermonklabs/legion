@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -90,13 +91,13 @@ import (
 // (12 s) from its first try, and the try that starts just inside that window is bounded by the
 // listener client's own five seconds, so one attempt is about 17 seconds at worst. A pass reads
 // four kinds - the owed message attempts, the keyed sends with no attempt, the owed mention
-// attempts and the owed side questions - deliverySweepBatch of each, and sends them
-// broadcastDeliveryWorkers (4) at a time. The 300 attempts of the first three kinds are 75 rounds
-// of about 17 seconds, some 21 minutes; a side question's send has no take-over wait, so its batch
-// adds at most 25 rounds of the client's five seconds, about two minutes. Some 23 minutes is the
-// worst case, and no other process runs a pass of that loop for the whole of it. It needs every
-// one of those 300 attempts to meet a take-over, and every side question a listener silent for
-// the whole of the client's window; a pass with nothing owed ends in six reads and one update.
+// attempts and the owed side questions - deliverySweepBatch of each, and sends them resumeWorkers
+// (3) at a time. The 300 attempts of the first three kinds are 100 rounds of about 17 seconds,
+// some 28 minutes; a side question's send has no take-over wait, so its batch adds at most 34
+// rounds of the client's five seconds, about three minutes. Some 31 minutes is the worst case,
+// and no other process runs a pass of that loop for the whole of it. It needs every one of those
+// 300 attempts to meet a take-over, and every side question a listener silent for the whole of
+// the client's window; a pass with nothing owed ends in six reads and one update.
 const deliverySweepBatch = 100
 
 // sweepBatchSize is the batch one pass of the delivery sweep reads of each kind: deliverySweepBatch
@@ -189,15 +190,26 @@ type owedDelivery struct {
 // resumeOwedDeliveries is one pass of the delivery sweep: it settles every owed attempt nothing can
 // send, every attempt a later attempt of its mention superseded and every owed side question
 // nothing sends any more (settleLapsedSideQuestions), then reads every other owed attempt and side
-// question and sends each, broadcastDeliveryWorkers at a time, returning once every one has
-// settled. The sends run on a context the pass's own cancellation does
-// not reach and are counted in the server's background wait, so a shutdown that cuts the pass short
-// lets the sends it started finish. Only a read of what is owed, or the update that settles side
-// questions, fails it; a send the listener refuses is recorded on its attempt, or clears its side
-// question, and an attempt it could not settle is logged and left to the next pass.
+// question and sends each, resumeWorkers at a time, returning once every one has settled. The
+// sends run on a context the pass's own cancellation does not reach and are counted in the
+// server's background wait, so a shutdown that cuts the pass short lets the sends it started
+// finish. Only a read of what is owed, or the update that settles side questions, fails it; a send
+// the listener refuses is recorded on its attempt, or clears its side question, and an attempt it
+// could not settle is logged and left to the next pass.
+//
+// The pass is background work - the maintenance loop runs it (RunMaintenanceSweep), and no client
+// waits on it - so every statement of it runs on the background pool, named here at its entry
+// (onBackgroundPool) for the whole send path below: the reads, the claims, the settles and the
+// display trees of the receipts it publishes. This server answers the requests too, so its own
+// store stays the request pool's. A pass that cannot open the background pool sends nothing and
+// fails, rather than reading on through the request pool.
 func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	if s.deps.Envoy == nil {
 		return nil
+	}
+	ctx, background, err := s.onBackgroundPool(ctx)
+	if err != nil {
+		return fmt.Errorf("resume owed deliveries: %w", err)
 	}
 	s.detached.Begin(1)
 	defer s.detached.Done()
@@ -221,7 +233,7 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	sending := context.WithoutCancel(ctx)
 	pending := make(chan owedDelivery)
 	var wait sync.WaitGroup
-	for range min(broadcastDeliveryWorkers, len(owed)) {
+	for range min(resumeWorkers(background), len(owed)) {
 		wait.Go(func() {
 			for delivery := range pending {
 				// A mark of this worker's own: workers sharing one would refuse each other a
@@ -246,6 +258,25 @@ func (s *server) resumeOwedDeliveries(ctx context.Context) error {
 	return nil
 }
 
+// resumeWorkers is how many owed attempts a pass sends at once: half the background pool's
+// connections (halfThePool), three of its six, and never more than a broadcast's workers. Each
+// worker holds one connection at a time (its own mark, poolguard.ForConcurrentRead) and none across a
+// listener call, so the pass holds at most half the pool. The cap is the pass's own and keeps no
+// share for anyone else: the display-tree stores take up to half the pool too (treeStores), the
+// record retries up to relatedRecordRetryLimit (retryRecord), and with the background loops they
+// can want more connections than the pool has. A worker that finds the pool busy waits for a
+// connection, as every caller of the pool does: no pool bounds that wait yet.
+func resumeWorkers(background *store.Pool) int {
+	return min(broadcastDeliveryWorkers, halfThePool(background))
+}
+
+// halfThePool is half of pool's connections, and one for a pool of fewer than two: the most of
+// the background pool that one kind of work beside the rest takes at once (resumeWorkers,
+// treeStores).
+func halfThePool(pool *store.Pool) int {
+	return max(1, int(pool.Stat().MaxConns())/2)
+}
+
 // resumeOwedDelivery sends one owed attempt, as a repeat under its write's key sends it, bound to
 // its number and holding no claim of its own: an attempt a live sender took in the meantime, or
 // that settled, is left as it is, and no attempt of the sweep's own is opened. A mention attempt
@@ -260,11 +291,11 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 		return s.resumeSideQuestion(ctx, owed.definitionID)
 	}
 	if owed.commentID != "" {
-		comment, err := s.loadComment(ctx, s.deps.Store.Pool, owed.commentID)
+		comment, err := s.loadComment(ctx, s.workStore(ctx).Pool, owed.commentID)
 		if err != nil {
 			return err
 		}
-		created, err := s.loadCommentCreatedEvent(ctx, s.deps.Store.Pool, comment)
+		created, err := s.loadCommentCreatedEvent(ctx, s.workStore(ctx).Pool, comment)
 		if err != nil {
 			return err
 		}
@@ -276,7 +307,7 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 		}
 		return err
 	}
-	message, err := s.loadMessage(ctx, s.deps.Store.Pool, "", owed.messageID)
+	message, err := s.loadMessage(ctx, s.workStore(ctx).Pool, "", owed.messageID)
 	if err != nil {
 		return err
 	}
@@ -298,7 +329,7 @@ func (s *server) resumeOwedDelivery(ctx context.Context, owed owedDelivery) erro
 func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	window := contracts.DeliveryDuplicateWindow.Seconds()
 	var owed []owedDelivery
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.workStore(ctx).Pool.Query(ctx, `
 		select d.message_id::text, d.attempt, d.delivery, d.requested_by
 		from message_deliveries d
 		where `+owedMessageAttempt+`
@@ -327,7 +358,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	}
 	owed = append(owed, messages...)
 
-	rows, err = s.deps.Store.Pool.Query(ctx, owedKeyedSendsQuery,
+	rows, err = s.workStore(ctx).Pool.Query(ctx, owedKeyedSendsQuery,
 		s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds(), s.sweepBatchSize())
 	if err != nil {
 		return nil, fmt.Errorf("read the keyed sends with no attempt: %w", err)
@@ -342,7 +373,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 	}
 	owed = append(owed, unattempted...)
 
-	rows, err = s.deps.Store.Pool.Query(ctx, `
+	rows, err = s.workStore(ctx).Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, d.delivery
 		from comment_deliveries d
 		where `+owedCommentAttempt+`
@@ -365,7 +396,7 @@ func (s *server) owedDeliveries(ctx context.Context) ([]owedDelivery, error) {
 
 	// A Define sends its side question right after its commit, within the listener client's
 	// window (dispatchenvoy.CallWindow), so a younger one may still be its own process's to send.
-	rows, err = s.deps.Store.Pool.Query(ctx, `
+	rows, err = s.workStore(ctx).Pool.Query(ctx, `
 		select id::text from definitions
 		where question_owed and agent_answer is null
 		  and created_at < now() - $1::interval and created_at + $2::interval > now()
@@ -440,7 +471,7 @@ func (s *server) settleUndeliverable(ctx context.Context) error {
 func (s *server) settleSupersededMentions(ctx context.Context) error {
 	total := 0
 	for {
-		rows, err := s.deps.Store.Pool.Query(ctx, `
+		rows, err := s.workStore(ctx).Pool.Query(ctx, `
 			select `+commentDeliveryColumns+`
 			from comment_deliveries d
 			where `+supersededCommentAttempt+`
@@ -483,7 +514,7 @@ func (s *server) settleSupersededMentions(ctx context.Context) error {
 // since, or that settled meanwhile, is left as it stands. The comment's author is the actor, as
 // it is for every other attempt this sweep settles (settleUndeliverableMention).
 func (s *server) settleSupersededMention(ctx context.Context, attempt model.CommentDelivery) (bool, error) {
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, attempt.CommentID)
+	comment, err := s.loadComment(ctx, s.workStore(ctx).Pool, attempt.CommentID)
 	if err != nil {
 		return false, err
 	}
@@ -516,7 +547,7 @@ const lapsedSideQuestion = `question_owed and (agent_answer is not null or creat
 func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 	var total int64
 	for {
-		settled, err := s.deps.Store.Pool.Exec(ctx, `
+		settled, err := s.workStore(ctx).Pool.Exec(ctx, `
 			update definitions set `+settleUnsentSideQuestionSet+`
 			where `+lapsedSideQuestion+` and id in (
 				select id from definitions
@@ -540,7 +571,7 @@ func (s *server) settleLapsedSideQuestions(ctx context.Context) error {
 // undeliverableDeliveries reads, oldest first, up to a batch (sweepBatchSize) of the owed comment
 // mention attempts nothing can send, and whether that read filled its batch.
 func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAttempt, bool, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.workStore(ctx).Pool.Query(ctx, `
 		select d.comment_id::text, d.target, d.attempt, `+commentAttemptMentionGone+`
 		from comment_deliveries d
 		where `+owedCommentAttempt+`
@@ -574,7 +605,7 @@ func (s *server) undeliverableDeliveries(ctx context.Context) ([]undeliverableAt
 // whether it did: one someone claimed or settled meanwhile, or whose cause no longer holds under
 // that lock - a comment that holds its mention again - is left as it is.
 func (s *server) settleUndeliverableMention(ctx context.Context, undeliverable undeliverableAttempt) (bool, error) {
-	comment, err := s.loadComment(ctx, s.deps.Store.Pool, undeliverable.commentID)
+	comment, err := s.loadComment(ctx, s.workStore(ctx).Pool, undeliverable.commentID)
 	if err != nil {
 		return false, err
 	}

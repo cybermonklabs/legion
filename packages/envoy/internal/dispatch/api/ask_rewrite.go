@@ -742,7 +742,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	// rewrite, as startAskRewrite refuses one. Each 410 ARTIFACT_DELETED is the run's reason
 	// (askRewriteRefusal), so the person reads who deleted the document and when.
 	refused := func(err error) (askRewriteWrite, string, error) {
-		if reason := s.askRewriteRefusal(err); reason != "" {
+		if reason := s.askRewriteRefusal(ctx, err); reason != "" {
 			return askRewriteWrite{}, reason, nil
 		}
 		return askRewriteWrite{}, "", err
@@ -780,7 +780,7 @@ func (s *server) writeRunRewrite(ctx context.Context, run askRewriteRun, rewrite
 	} else {
 		rewritten, _, event, err = s.writeAskEdit(documentCtx, tx, ledger, ask, scope, rewriteWording(rewrite), reviewerActor, &record)
 	}
-	if reason := s.askRewriteRefusal(err); reason != "" {
+	if reason := s.askRewriteRefusal(ctx, err); reason != "" {
 		return askRewriteWrite{}, reason, nil
 	}
 	if err != nil {
@@ -870,10 +870,13 @@ type handlerRefusal struct {
 // every route's answer is written from, read here by a caller that needs the status and the words
 // a route would answer an error with, without answering it (a Rewrite's run, askRewriteRefusal).
 // It writes the answer into an errorAnswer and reads it back, under /api/v1, as a caller with no
-// request is answered; the message is the same in both versions.
-func (s *server) handlerRefusalOf(err error) handlerRefusal {
+// mount on ctx is answered; the message is the same in both versions. writeHandlerError asks
+// admission.WriteUnserved first, which reads ctx and the request's method, so the request it is
+// handed is a write's (POST) on ctx: a Rewrite's run writes, so a call the database never answered
+// is an unknown outcome (500 COMMIT_OUTCOME_UNKNOWN) and not a busy read's 503.
+func (s *server) handlerRefusalOf(ctx context.Context, err error) handlerRefusal {
 	answer := &errorAnswer{header: http.Header{}, status: http.StatusOK}
-	s.writeHandlerError(answer, nil, err)
+	s.writeHandlerError(answer, (&http.Request{Method: http.MethodPost}).WithContext(ctx), err)
 	var body errorBody
 	if decodeErr := json.Unmarshal(answer.body.Bytes(), &body); decodeErr != nil {
 		return handlerRefusal{status: http.StatusInternalServerError, code: apicode.InternalError.V1Name(), message: err.Error()}
@@ -884,12 +887,12 @@ func (s *server) handlerRefusalOf(err error) handlerRefusal {
 // askRewriteRefusal is why the edit path refused to write a person's Rewrite into a decision block
 // or an ask, as the failed rewrite's reason; "" for an error that is no such refusal. A decision
 // block that cannot hold the rewrite says so. Any other refusal the edit route would answer below
-// 500 (handlerRefusalOf), a document's refusal as much as the handler's own, is refused with the
-// message that route would answer, one a later write could clear among them (a full queue of
-// conditional edits, a document a newer build wrote, a history that does not load): no later write
-// takes a person's Rewrite up again, so the person reads why it was not written rather than
-// Dispatch's own failure.
-func (s *server) askRewriteRefusal(err error) string {
+// 500 (handlerRefusalOf, on the run's ctx), a document's refusal as much as the handler's own, is
+// refused with the message that route would answer, one a later write could clear among them (a
+// full queue of conditional edits, a document a newer build wrote, a history that does not load):
+// no later write takes a person's Rewrite up again, so the person reads why it was not written
+// rather than Dispatch's own failure.
+func (s *server) askRewriteRefusal(ctx context.Context, err error) string {
 	if err == nil {
 		return ""
 	}
@@ -903,7 +906,7 @@ func (s *server) askRewriteRefusal(err error) string {
 	case errors.As(err, &invalid):
 		return "the decision block cannot hold the rewrite: " + invalid.Error()
 	}
-	if refusal := s.handlerRefusalOf(err); refusal.status < http.StatusInternalServerError {
+	if refusal := s.handlerRefusalOf(ctx, err); refusal.status < http.StatusInternalServerError {
 		return refusal.message
 	}
 	return ""

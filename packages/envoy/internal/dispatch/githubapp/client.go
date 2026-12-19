@@ -470,7 +470,10 @@ func WithAppIDScope(id int64) Option {
 // in the REST transport (githubrate.WithApp), so it is counted under the App and among the
 // App's calls, and each App JWT the client signs is registered as an App credential
 // (githubrate.Counter.RegisterApp), which the native cost receipts name it by. Every client of one
-// process that calls GitHub takes the one Counter, so each call is counted once and an
+// process that calls GitHub takes the one Counter, as Dispatch's three do (the API's, which the
+// routes and their architecture importer call through; the background one, which the
+// architecture ticker, the delivery intakes and reconciles and the rate reading share
+// (api.Deps.BackgroundGitHub); and the CI reconcile's), so each call is counted once and an
 // installation's counts hold the calls every client made with its tokens. A nil counter counts
 // nothing, which is a client built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {

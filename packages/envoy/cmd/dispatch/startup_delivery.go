@@ -17,6 +17,10 @@ import (
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
+	// The delivery reconcile, its pull request closer and the intakes read and write through the
+	// background pool with the background loops' GitHub client, and the intakes hand pushes to the
+	// ticker's importer on that pool (startGitHubLoops).
+	background, backgroundGitHub, architectureTicker := state.backgroundPool, appCtx.BackgroundGitHub(), state.architectureTicker
 	broker, attributor, boot := state.broker, state.attributor, state.boot
 	natsClient, envoyConfig, env := state.natsClient, state.envoyConfig, state.env
 	recordGitHubRead := state.recordGitHubRead
@@ -36,8 +40,8 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// (it never touches it); the NATS consumer that catches events between reconcile passes needs
 	// a client, exactly like the outbox (startOutbox). Both take the event broker: each writes
 	// issue.deployed on a pull request's issue once its shipping run is known (LEGION-781).
-	reconcile := delivery.NewReconcile(database.Pool, appCtx.GitHub(), broker, attributor).RecordGitHubReads(recordGitHubRead)
-	reconcile.ClosePullRequests(boot.pullRequestCloser(database.Pool, appCtx.GitHub(), broker, attributor, appCtx.APIDeps().Envoy))
+	reconcile := delivery.NewReconcile(background, backgroundGitHub, broker, attributor).RecordGitHubReads(recordGitHubRead)
+	reconcile.ClosePullRequests(boot.pullRequestCloser(background, backgroundGitHub, broker, attributor, appCtx.APIDeps().Envoy))
 	slog.Info("dispatch: automatic pull request close", "enabled", boot.ClosePullRequests)
 	if boot.ReconcileAtStart {
 		reconcile.FirstPassAtStart()
@@ -85,7 +89,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// The intake records each merge group event of a repository DISPATCH_MERGE_GROUP_CANCELS
 		// lists, apart from the merge window's list, before it acknowledges the message, for the
 		// merge-group cancel (mergecancel.RecordEvent).
-		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, database.Pool, intakeLeases, appCtx.GitHub(), broker, settingsWake, appCtx.Architecture(), attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
+		stopIntakes, err := delivery.StartIntakes(ctx, connectIntake, background, intakeLeases, backgroundGitHub, broker, settingsWake, architectureTicker, attributor, boot.MergeWindowRepos, boot.MergeGroupCancels)
 		if err != nil {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
@@ -98,7 +102,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// reads one. A connect that fails stops the delivery intakes before the exit, since they
 		// may hold their durables already.
 		readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
-		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake, readers)
+		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, background, legionIntakeLeases, legionSettingsWake, readers)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
 			cancel()

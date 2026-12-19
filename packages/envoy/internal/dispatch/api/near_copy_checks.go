@@ -203,8 +203,8 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 	return nil
 }
 
-// writeNearCopyCheckApart writes the row of check for row in a transaction of the shared pool of its
-// own, outside every transaction of the create: a refusal's row, before the 409 it answers
+// writeNearCopyCheckApart writes the row of check for row in a transaction of its own on pool,
+// outside every transaction of the create: a refusal's row, before the 409 it answers
 // (recordNearCopyRefusal), and the row of a create that went in, after the create's commit
 // (recordNearCopyCheck). The row is the gate's record of a create and no part of the create, so its
 // transaction takes no commit step a keyed request's context carries (store.WithoutBeforeCommit),
@@ -213,8 +213,8 @@ func (s *server) writeNearCopyCheck(ctx context.Context, q queryer, row nearCopy
 // answered 409 KEY_COMMITTED, a create that landed and lost its answer, for a create that was
 // refused and made nothing; unmarked, the repeat runs the gate again and is answered as the gate
 // answers then. A create's row follows the create's own commit, which has marked the key already.
-func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) error {
-	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+func (s *server) writeNearCopyCheckApart(ctx context.Context, pool *store.Pool, row nearCopyCheckRow, check *nearCopyCheck) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
 	if err != nil {
 		return fmt.Errorf("begin the near_copy_checks row %s: %w", row.id, err)
 	}
@@ -234,7 +234,7 @@ func (s *server) writeNearCopyCheckApart(ctx context.Context, row nearCopyCheckR
 func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) bool {
 	ctx, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
 	defer cancel()
-	if err := s.writeNearCopyCheckApart(ctx, row, check); err != nil {
+	if err := s.writeNearCopyCheckApart(ctx, s.deps.Store.Pool, row, check); err != nil {
 		slog.Warn("dispatch: the near-copy refusal's record was not written, so the create goes in unrecorded",
 			"project", row.project, "id", row.id, "error", err)
 		return false
@@ -244,17 +244,20 @@ func (s *server) recordNearCopyRefusal(ctx context.Context, row nearCopyCheckRow
 
 // recordNearCopyCheck writes the row of a create that went in, after its commit, in a transaction of
 // its own (writeNearCopyCheckApart) on a bounded context of its own; a create the gate never ran for
-// (check nil) has no row. The create is written by then and its answer waits for this write, so a
-// first attempt that cannot land in nearCopyRecordTimeout for a reason a retry can cure, such as a
-// migration's lock on a table its foreign keys name, is tried once more in the background
+// (check nil) has no row. The create is written by then and its answer waits for this write, which
+// runs on the request pool as one of the request's own statements. A first attempt that cannot
+// land in nearCopyRecordTimeout for a reason a retry can cure, such as a migration's lock on a
+// table its foreign keys name, is tried once more in the background, on the background pool
 // (retryRecord), and a row that still cannot be written is only logged.
 func (s *server) recordNearCopyCheck(ctx context.Context, row nearCopyCheckRow, check *nearCopyCheck) {
 	if check == nil {
 		return
 	}
-	write := func(ctx context.Context) error { return s.writeNearCopyCheckApart(ctx, row, check) }
+	write := func(ctx context.Context, pool *store.Pool) error {
+		return s.writeNearCopyCheckApart(ctx, pool, row, check)
+	}
 	first, cancel := s.clock().WithTimeout(context.WithoutCancel(ctx), nearCopyRecordTimeout)
-	err := write(first)
+	err := write(first, s.deps.Store.Pool)
 	cancel()
 	if err == nil {
 		return

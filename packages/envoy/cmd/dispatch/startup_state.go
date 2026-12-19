@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -56,7 +57,14 @@ type startupState struct {
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database           *store.Store
+	database *store.Store
+	// backgroundPool is the background pool (store.Pool.Background) the work no request waits on
+	// reads and writes through, and backgroundStore a store on it; openDatabase opens it.
+	backgroundPool  *store.Pool
+	backgroundStore *store.Store
+	// architectureTicker is the architecture importer the ticker and the push intakes import
+	// through, derived from the routes' importer on the background pool (startGitHubLoops).
+	architectureTicker *architecture.Importer
 	mergeWindow        []string
 	approvalCheck      mergewindow.ApprovalCheck
 	mergeableReadSince time.Time

@@ -1449,7 +1449,10 @@ func (s *server) mentionCopyHolder(ctx context.Context, created model.Event, tar
 // the holder - the lane tries again a moment later (mentionOrderRetry). A role the send is
 // published for (keptRole) is keyed on the role's topic, as the outbox keys a copy kept for the
 // role's next holder (fallbackCopyKey in internal/dispatch/outbox), and asks no role's holder, as
-// that pass asks none: the role publish pins no session. No recipient waits for nothing.
+// that pass asks none: the role publish pins no session. No recipient waits for nothing. The read
+// runs on the store ctx names (workStore): the request pool for a request's send, the background
+// pool for the delivery sweep's (resumeOwedDeliveries), whose whole send path takes no request
+// connection.
 func (s *server) mentionCopyHolderFor(
 	ctx context.Context, created model.Event, recipient mentionCopyRecipient,
 ) (*model.MentionCopyHolder, error) {
@@ -1467,7 +1470,7 @@ func (s *server) mentionCopyHolderFor(
 	default:
 		return nil, nil
 	}
-	return copyrule.Holder(ctx, s.deps.Store.Pool, created.ID, key, holds)
+	return copyrule.Holder(ctx, s.workStore(ctx).Pool, created.ID, key, holds)
 }
 
 // roleHolderMayBe is whether sessionID holds role now, or may. Only two answers are a no: the
@@ -1512,7 +1515,7 @@ func (s *server) supersedeOvertakenAttempts(
 	if !model.DeliveryTaken(sent.State) || sent.Attempt < 2 {
 		return nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, `
+	rows, err := s.workStore(ctx).Pool.Query(ctx, `
 		select `+commentDeliveryColumns+`
 		from comment_deliveries
 		where comment_id = $1 and target = $2 and attempt < $3

@@ -38,6 +38,9 @@ type serverDeliveryState struct {
 	// Only a test sets it, before its first request, to read what a write answers while the
 	// write's trees are not stored yet.
 	beforeTreeStore func()
+	// treeStores bounds the stores of display trees this server's reads leave running behind
+	// them, and starts one store for each set of texts at a time (displayTreeReader.storeOf).
+	treeStores treeStores
 	// warnedUnmatchedRuns holds a warnedProductionRun for each deploy run productionApplies has
 	// asked about - one with no production job or no configured apply step - so this process asks
 	// delivery_run_warnings, which decides which process logs the warning (firstToWarn), once per

@@ -1627,7 +1627,10 @@ func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 // handler's own. One a later write could clear is among them, since no later write takes a
 // person's Rewrite up again: a full queue of conditional edits, a document a newer build wrote
 // and a history that does not load each give the person that refusal's own message. A server
-// fault, the handler's own 500 among them, is no refusal.
+// fault, the handler's own 500 among them, is no refusal, and neither is a call the database did
+// not serve: the run is answered as a write is (admission.WriteUnserved), a pool that refused it
+// 503 DATABASE_BUSY and a COMMIT nobody heard back from 500 COMMIT_OUTCOME_UNKNOWN, on the run's
+// own context, which no request carries.
 func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	t.Parallel()
 	busy := fmt.Errorf("edit the block: %w", docs.ErrPreconditionBusy)
@@ -1637,7 +1640,7 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 	anchorGone := fmt.Errorf("edit the block: %w", docs.ErrAnchorMissing)
 	unrepresentable := fmt.Errorf("edit the block: %w", &docs.ErrAskBlockUnrepresentable{Field: "question", Reason: "it drops the picture"})
 	invalid := fmt.Errorf("edit the block: %w", &docs.ErrInvalidAskBlock{Reason: errors.New("the block holds no question")})
-	s := &server{}
+	s, ctx := &server{}, t.Context()
 	for name, test := range map[string]struct {
 		err    error
 		code   string
@@ -1654,13 +1657,15 @@ func TestARewriteRefusalIsDecidedAsItsRouteWouldAnswerIt(t *testing.T) {
 		"a history that does not load": {unloadable, apicode.DocumentUnloadable.V1Name(), docs.ErrDocumentUnloadable.Error()},
 		"the handler's own 500":        {errorf(apicode.InternalError, "internal server error"), "", ""},
 		"a server fault":               {errors.New("connection reset by peer"), "", ""},
+		"a pool that refused the run":  {fmt.Errorf("edit the block: %w", store.ErrPoolBusy), apicode.DatabaseBusy.V1Name(), ""},
+		"a commit nobody answered":     {fmt.Errorf("commit the rewrite: %w", store.ErrCommitTimeout), apicode.CommitOutcomeUnknown.V1Name(), ""},
 	} {
 		if test.code != "" {
-			if refusal := s.handlerRefusalOf(test.err); refusal.code != test.code {
+			if refusal := s.handlerRefusalOf(ctx, test.err); refusal.code != test.code {
 				t.Errorf("%s: the edit route answers %s, want %s", name, refusal.code, test.code)
 			}
 		}
-		if got := s.askRewriteRefusal(test.err); got != test.reason {
+		if got := s.askRewriteRefusal(ctx, test.err); got != test.reason {
 			t.Errorf("%s: the failed rewrite's reason is %q, want %q", name, got, test.reason)
 		}
 	}

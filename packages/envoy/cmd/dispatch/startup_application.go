@@ -20,6 +20,10 @@ import (
 // parent status fix's wait, which comes before the watch is made, and closeWatch is then nil.
 func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
+	// The boot's parent status fix, its owner grants, its CI reconcile and its repair of issues'
+	// asks are no request's work, so their statements run on the background pool
+	// (backgroundStore); only the fix's lease is a connection of the lease pool.
+	backgroundStore := startup.backgroundStore
 	broker, boot, built := startup.broker, startup.boot, startup.built
 	appCfg, natsClient, gitHubCalls := startup.appCfg, startup.natsClient, startup.gitHubCalls
 	parentStatusFixLeases := startup.leases.parentStatusFix
@@ -32,7 +36,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// as one during the registry's admission wait in serve is; a step that fails ends the boot with
 	// no record, and the next boot plans again from what stands.
 	parentStatusRule, err := api.RunParentStatusFixAtBoot(poolguard.WithTransactionTracking(ctx),
-		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
+		api.Deps{Store: backgroundStore, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 			slog.Info("dispatch: stopped while waiting for the parent status fix")
@@ -48,7 +52,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
 	// just before it), and before the outbox, every loop and the listen, so the server serves no
 	// project without an owner.
-	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), backgroundStore.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
@@ -77,7 +81,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 			closeWatch()
 		}
 	}()
-	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
+	reconciler, err := ciReconciler(natsClient, backgroundStore, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
 		os.Exit(1)
@@ -112,11 +116,12 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	}
 	// The asks a close or a reopen by a release older than the withdrawal left: at boot, then on an
 	// interval (api.RunIssueAskRepair, in startStoreLoops). The pass restores an approval request as
-	// a reopen does, so it runs on the API's own dependencies (appCtx.APIDeps), which the routes run
-	// on, and never on a set built here beside them that could leave a field out. It appends events
+	// a reopen does, so it runs on issueAskRepairDepsOf's dependencies: the API's own
+	// (appCtx.APIDeps), which the routes run on, with only the store changed to the background
+	// pool's, and never on a set built here beside them that could leave a field out. It appends events
 	// and takes no copy lock, so it runs after restoreDecidedWordings, which takes the copy lock
 	// (see above), and after the parent status fix, before which nothing writes.
-	repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
+	repairIssueAsks(ctx, issueAskRepairDepsOf(appCtx, backgroundStore), issueAskRepairBootTimeout)
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = ciInstance

@@ -22,7 +22,7 @@ import (
 )
 
 func (state *startupState) prepareServer() {
-	ctx, database, appCtx := state.ctx, state.database, state.appCtx
+	ctx, appCtx := state.ctx, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
 	cancel := state.cancel
 	postSystemMessage := &state.postSystemMessage
@@ -41,7 +41,7 @@ func (state *startupState) prepareServer() {
 		announcements = natsClient
 	}
 	announcer := startup.New(startup.Deps{
-		Pool: database.Pool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
+		Pool: state.backgroundPool, Publisher: announcements, Commit: buildCommit, TupleKinds: refs.TupleKinds,
 	})
 
 	routesHandler, background := routes.New(appCtx)
@@ -80,7 +80,7 @@ func (state *startupState) prepareServer() {
 			bounds.client = boot.SearchFillReadTimeout
 		}
 		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
-			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
+			searchFillTableRows(ctx, state.backgroundPool, clock.Real(), bounds)...)...)
 	} else {
 		go func() {
 			defer close(fillStopped)
@@ -128,7 +128,7 @@ func (state *startupState) prepareServer() {
 	countsStopped := make(chan struct{})
 	go func() {
 		defer close(countsStopped)
-		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
+		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: state.backgroundStore, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
@@ -209,7 +209,7 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
-	registration, err := joinRegistry(ctx, database, processes.Instance{
+	registration, err := joinRegistry(ctx, database, state.backgroundPool, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
 		SigningKeys:        signingKey.Fingerprints(),
@@ -300,7 +300,7 @@ func (state *startupState) startEmbeddingQueue() {
 	if state.embedder != nil {
 		slog.Info("dispatch: starting embedding queue")
 	}
-	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.database, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
+	go embedqueue.Run(state.ctx, embedqueue.Deps{Store: state.backgroundStore, Embedder: state.embedder, Wake: state.wakes.embeddings}.Paced())
 }
 
 const (

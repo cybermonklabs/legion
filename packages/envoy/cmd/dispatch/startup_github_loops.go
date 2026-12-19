@@ -24,6 +24,10 @@ import (
 
 func (startup *startupState) startGitHubLoops() {
 	ctx, database, appCfg := startup.ctx, startup.database, startup.appCfg
+	// The record of GitHub reads, the webhook redelivery sweep, the merge window reconcile, the
+	// architecture ticker and the rate reading are background work: their statements, the shared
+	// GitHub rate limits their client reads included, run on the background pool.
+	background, backgroundStore, backgroundGitHub := startup.backgroundPool, startup.backgroundStore, startup.appCtx.BackgroundGitHub()
 	boot, natsClient, gitHubCalls := startup.boot, startup.natsClient, startup.gitHubCalls
 	reconciler, ciReconcileInterval, windowRecords := startup.reconciler, startup.ciReconcileInterval, startup.windowRecords
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
@@ -46,13 +50,13 @@ func (startup *startupState) startGitHubLoops() {
 		gitHubReadCopy   *githubreads.Copy
 	)
 	if appCfg != nil {
-		attempts := store.NewGitHubReadAttempts(database.Pool)
+		attempts := store.NewGitHubReadAttempts(background)
 		recordGitHubRead = attempts.Record
 		gitHubReadCopy = &githubreads.Copy{}
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
+	sweeper, err := webhookSweeper(natsClient, backgroundStore, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, boot.RedeliveryHook, 0, gitHubCalls)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		os.Exit(1)
@@ -126,7 +130,7 @@ func (startup *startupState) startGitHubLoops() {
 	}
 	switch {
 	case len(mergeWindow) > 0:
-		window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), windowRecords, mergeWindow, slog.Default()).
+		window := delivery.NewWindowReconcile(background, backgroundGitHub, windowRecords, mergeWindow, slog.Default()).
 			WithHeads(attributor, broker).WithApprovalCheck(approvalCheck).WithMergeableReadSince(startup.mergeableReadSince, processes.LiveWindow)
 		// The reconcile's runner alone takes the refresh wake (delivery.MergeWindowRefreshChannel),
 		// which asks for reads of GitHub; the evaluator below is woken by the facts those reads write
@@ -189,20 +193,28 @@ func (startup *startupState) startGitHubLoops() {
 	// waitCancel waits for the merge-group cancel's worker to stop; only a cancelled ctx stops it.
 	startup.waitCancel = func() { <-cancelStopped }
 
-	appCtx.Architecture().GitHubReads = recordGitHubRead
+	// The ticker's importer is derived from the routes' one on the background pool, with the
+	// background loops' GitHub client: it keeps its own flights apart from the routes' importer so
+	// a Refresh or sync route never waits on a background flight, while appCtx.Architecture().Close
+	// ends both importers' flights and push workers. It alone records its passes in the record of
+	// GitHub reads; a Refresh records nothing.
+	architectureTicker := appCtx.Architecture().On(backgroundStore, backgroundGitHub)
+	architectureTicker.GitHubReads = recordGitHubRead
 	// Set with NATS or without: the hold's row in the database, whichever process holds it, decides
 	// whether a pass may skip a synced source (architecture.Importer.ListDue).
-	appCtx.Architecture().PushIntakeHold = delivery.PushIntakeHold()
-	go architecture.Run(ctx, appCtx.Architecture(), architectureImportLeases, boot.ArchitectureImportAtStart)
+	architectureTicker.PushIntakeHold = delivery.PushIntakeHold()
+	startup.architectureTicker = architectureTicker
+	go architecture.Run(ctx, architectureTicker, architectureImportLeases, boot.ArchitectureImportAtStart)
 
 	// The GitHub rate reading: every 10 minutes, and once in the last minute before each counter
 	// resets, one github_rate_reading line for each installation of the App, through a JSON logger
 	// of its own, so a log store reads the line's fields where the rest of the log is text. It reads
-	// with the API's client, which counts on gitHubCalls with the CI reconcile's, and needs the
+	// with the background loops' client (backgroundGitHub), which counts on gitHubCalls with the
+	// API's and the CI reconcile's, reads its rate limits on the background pool, and needs the
 	// App's private key.
-	if gitHub := appCtx.GitHub(); gitHub != nil {
+	if backgroundGitHub != nil {
 		slog.Info("dispatch: reading the GitHub rate counters of each installation of the App", "client_id", appCfg.ClientID, "interval", githubrate.Interval)
-		go runRateReading(ctx, gitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+		go runRateReading(ctx, backgroundGitHub, slog.New(slog.NewJSONHandler(os.Stderr, nil)),
 			cmp.Or(boot.RateReadingBeforeReset, githubrate.BeforeReset))
 	} else {
 		slog.Info("dispatch: GitHub rate reading off: it needs the GitHub App private key")

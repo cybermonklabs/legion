@@ -396,3 +396,14 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.RUM = boot.RUM
 	return built
 }
+
+// issueAskRepairDepsOf is what the boot's repair of issues' asks (repairIssueAsks) and the
+// periodic one (api.RunIssueAskRepair) run on: the API's own dependencies (appCtx.APIDeps), which
+// the routes run on, so a pass restores an approval request as a reopen does, and never a set
+// built beside them that could leave a field out; only the store is background, the background
+// pool's, since neither pass is a request's work.
+func issueAskRepairDepsOf(appCtx *routes.AppContext, background *store.Store) api.Deps {
+	deps := appCtx.APIDeps()
+	deps.Store = background
+	return deps
+}
