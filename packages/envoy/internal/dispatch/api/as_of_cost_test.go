@@ -40,7 +40,7 @@ const asOfCorpusURLEnv = "DISPATCH_ASOF_CORPUS_URL"
 // copy of the event log, in the order it writes them.
 var asOfCorpusDerived = []string{
 	"projects", "issues", "artifacts", "artifact_versions", "document_search", "events", "issue_sessions",
-	"asks", "comments", "messages", "agent_activity", "user_agent_unread",
+	"asks", "comments", "messages", "agent_activity", "user_agent_unread", "comment_anchor_artifacts",
 }
 
 // asOfCostCuts are the two fixed cuts that the plan names. The third cut is the copy's newest
@@ -515,8 +515,8 @@ func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string
 // derived holds its events and no (issue, session) pair, and the Migrate that brought it to this
 // head found those events and wrote the fill's progress row (20261204124952), so issue_sessions
 // answers main's group by over the events only once store.FillIssueSessions has run; such a copy
-// likewise owes agent_activity, user_agent_unread and comments.anchor_artifact_id
-// (20261218171501 through 20261218171515). On a copy this head derived each fill finds no progress
+// likewise owes agent_activity, user_agent_unread and comment_anchor_artifacts (20261218171501
+// through 20261218171514). On a copy this head derived each fill finds no progress
 // row and writes nothing.
 func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 	t.Helper()
@@ -527,7 +527,7 @@ func fillReusedAsOfCorpus(t *testing.T, database *store.Store) {
 		{"issue_sessions", database.FillIssueSessions},
 		{"agent_activity", database.FillAgentProjection},
 		{"user_agent_unread", database.FillUserAgentUnread},
-		{"comments", database.FillCommentAnchorArtifacts},
+		{"comment_anchor_artifacts", database.FillCommentAnchorArtifacts},
 	} {
 		started := time.Now()
 		written, err := fill.run(t.Context())
@@ -672,27 +672,24 @@ func withoutAsOfCorpusPairsInsert(t *testing.T, statements string) string {
 	return asOfCorpusPairsInsert.ReplaceAllString(statements, "\n")
 }
 
-// asOfCorpusListsWrites is the derivation's block that writes agent_activity and user_agent_unread
-// and clears the three boot fills' cursor tables.
-var asOfCorpusListsWrites = regexp.MustCompile(`(?s)\n-- The agents projection's activity counts:.*?\ndelete from public\.comments_anchor_artifact_fill;\n`)
+// asOfCorpusListsWrites is the derivation's block that writes agent_activity, user_agent_unread
+// and comment_anchor_artifacts and clears the three boot fills' cursor tables.
+var asOfCorpusListsWrites = regexp.MustCompile(`(?s)\n-- The agents projection's activity counts:.*?\ndelete from public\.comment_anchor_artifacts_fill;\n`)
 
 // mainsAsOfCorpusDerivation is the derivation as a build before 20261204124950 ran it on its own
-// schema, which holds no issue_sessions, no comments.anchor_artifact_id and no agent_activity or
-// user_agent_unread (20261218171501 through 20261218171515 come after it): the file without its
-// insert into issue_sessions, the anchor's artifact column, the lists' block and those three
-// tables in its analyze.
+// schema, which holds no issue_sessions, no agent_activity, no user_agent_unread and no
+// comment_anchor_artifacts (20261218171501 through 20261218171514 come after it): the file without
+// its insert into issue_sessions, the kept values' block and those four tables in its analyze.
 func mainsAsOfCorpusDerivation(t *testing.T) string {
 	t.Helper()
 	statements := withoutAsOfCorpusPairsInsert(t, asOfCorpusDerivation(t))
 	if found := len(asOfCorpusListsWrites.FindAllStringIndex(statements, -1)); found != 1 {
-		t.Fatalf("the derivation holds %d blocks writing agent_activity and user_agent_unread, want 1", found)
+		t.Fatalf("the derivation holds %d blocks writing the kept values, want 1", found)
 	}
 	statements = asOfCorpusListsWrites.ReplaceAllString(statements, "\n")
 	for _, cut := range []struct{ from, to string }{
 		{"public.issue_sessions, ", ""},
-		{", public.agent_activity, public.user_agent_unread;", ";"},
-		{"anchor, anchor_artifact_id, ", "anchor, "},
-		{"       an.anchor->>'artifact_id',\n", ""},
+		{", public.agent_activity, public.user_agent_unread,\n        public.comment_anchor_artifacts;", ";"},
 	} {
 		if found := strings.Count(statements, cut.from); found != 1 {
 			t.Fatalf("the derivation holds %q %d times beside the writes cut above, want once", cut.from, found)
@@ -946,7 +943,7 @@ const asOfCorpusDeriveRowName = "the as-of corpus derivation (testdata/asof_corp
 // corpus.events holding a session's comment, an open ask, an anchored comment, a direct message
 // with a session's reply and an unanswered direct message, and runs deriveAsOfCorpus
 // (testdata/asof_corpus_derive.test.sql) on it. The equality tests for agent_activity,
-// user_agent_unread and comments.anchor_artifact_id share it so the derivation, which turns user
+// user_agent_unread and comment_anchor_artifacts share it so the derivation, which turns user
 // triggers off while writing, is held to each kept value's live read.
 func deriveSmallAsOfCorpus(t *testing.T) *store.Store {
 	t.Helper()

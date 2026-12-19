@@ -1161,7 +1161,7 @@ go_test(
         "collaborators_parity_test.go",
         "comment_actions_id_input_test.go",
         "comment_address_bound_test.go",
-        "comment_anchor_column_test.go",
+        "comment_anchor_artifacts_test.go",
         "comment_answers_test.go",
         "comment_body_mentions_test.go",
         "comment_body_party_route_test.go",

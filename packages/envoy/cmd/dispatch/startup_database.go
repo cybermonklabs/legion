@@ -207,18 +207,17 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: filled user_agent_unread for the direct conversations stored before this release", "pairs", filled)
 	}
 
-	// comments.anchor_artifact_id (migration 20261218171513) holds the document each comment's
-	// anchor names, read by GET /api/v2/issues/{key}/comments?artifact= through
-	// comments_issue_anchor_artifact_created; its trigger keeps it on every write of an anchor from
-	// the deploy on, and this fills it for the comments stored before, in committed batches, for
-	// document_search's reason above. A failed fill exits this pod and leaves the old pods serving,
-	// which read the anchor itself: with the column unfilled, the list would answer none of the
-	// earlier comments.
+	// comment_anchor_artifacts (migration 20261218171513) holds the document each anchored comment
+	// of an issue is anchored in, read by GET /api/v2/issues/{key}/comments?artifact= through its
+	// index; its triggers keep it on every write of a comment from the deploy on, and this fills it
+	// for the comments stored before, in committed batches, for document_search's reason above. A
+	// failed fill exits this pod and leaves the old pods serving, which read the anchor itself: with
+	// the table unfilled, the list would answer none of the earlier comments.
 	if passed, err := database.FillCommentAnchorArtifacts(ctx); err != nil {
-		slog.Error("dispatch: fill comments.anchor_artifact_id for the comments stored before this release", "error", err)
+		slog.Error("dispatch: fill comment_anchor_artifacts for the comments stored before this release", "error", err)
 		os.Exit(1)
 	} else if passed > 0 {
-		slog.Info("dispatch: filled comments.anchor_artifact_id for the comments stored before this release", "comments", passed)
+		slog.Info("dispatch: filled comment_anchor_artifacts for the comments stored before this release", "comments", passed)
 	}
 
 	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the

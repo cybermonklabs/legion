@@ -476,7 +476,7 @@ const kept: Readonly<Record<string, string>> = {
   session_titles_backfill: keptFillOwed,
   agent_activity_fill: keptFillOwed,
   user_agent_unread_fill: keptFillOwed,
-  comments_anchor_artifact_fill: keptFillOwed,
+  comment_anchor_artifacts_fill: keptFillOwed,
   session_projects_filled: "marks a fill done",
   search_coverage_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",

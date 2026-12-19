@@ -691,32 +691,29 @@ func (s *server) listIssueCommentsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // commentPageQuery is the one statement of a page of a /api/v2 comment list: $1 of the comments
-// predicate keeps from $2, oldest first and then by id, as /api/v1 lists them whole
-// (readOwnerComments), each row commentColumns with the count of every comment predicate keeps in
-// one last column. predicate names the owner from $3. An empty page answers one row, whose
-// comment columns are null, with the count. One statement reads the page and its total in one
-// snapshot.
+// ids lists, from $2, each row commentColumns with the count of every comment ids lists in one
+// last column. ids is a select of the list's comment ids, oldest first and then by id, as /api/v1
+// lists them whole (readOwnerComments), naming the owner from $3. An empty page answers one row,
+// whose comment columns are null, with the count. One statement reads the page and its total in
+// one snapshot.
 //
-// The page's ids come from an index in the list's order (comments_issue_created, or the
-// migrations 20261218171512_comments_artifact_created and
-// 20261218171515_comments_issue_anchor_artifact_created), with the page's limit and offset, and
-// only those ids' rows are read, bound as an array to comments_pkey (`= any(array(...))`), which
-// keeps the planner off a join that reads the table whole, on the plan made for the binds and on
-// the generic one. The total counts the same predicate over the same index, its order named so
-// the planner reads the index rather than the table. Every column the predicate and the order
-// name is a key column of the index, so the ids and the total read index entries and no comment's
-// row, however deep the offset.
-func commentPageQuery(predicate string) string {
+// The page's ids come from an index in the list's order (comments_issue_created, the migration
+// 20261218171512_comments_artifact_created, or comment_anchor_artifacts' index of migration
+// 20261218171513), with the page's limit and offset, and only those ids' rows are read, bound as
+// an array to comments_pkey (`= any(array(...))`), which keeps the planner off a join that reads
+// the table whole, on the plan made for the binds and on the generic one. The total counts the
+// same select over the same index, its order named so the planner reads the index rather than the
+// table. Every column ids filters and orders by is a key column of its index, so the ids and the
+// total read index entries and no comment's row, however deep the offset.
+func commentPageQuery(ids string) string {
 	return `
 	select ` + commentColumns + `,
-	       (select count(*) from (select id from comments where ` + predicate + ` order by created_at, id) counted)
+	       (select count(*) from (` + ids + `) counted)
 	from (values (true)) as one (present)
 	left join lateral (
 		select ` + commentThreadColumns + `
 		from comments c
-		where c.id = any(array(
-			select id from comments where ` + predicate + ` order by created_at, id limit $1 offset $2
-		))
+		where c.id = any(array(` + ids + ` limit $1 offset $2))
 	) listed on true
 	order by listed.created_at, listed.id`
 }
@@ -725,13 +722,14 @@ func commentPageQuery(predicate string) string {
 // leaves out (`($n is null or ...)`), which would make the generic plan read every comment of the
 // owner: an issue's comments, an issue's comments anchored in one of its documents (artifact=),
 // and a project document's comments. The artifact= list keeps the comments whose
-// anchor->>'artifact_id' is the document's id, as /api/v1's does, through
-// comments.anchor_artifact_id, the column a trigger keeps equal to it (migration 20261218171513):
-// an index over the expression would read each anchored comment's row (that migration's comment).
+// anchor->>'artifact_id' is the document's id, as /api/v1's does, through comment_anchor_artifacts,
+// the table triggers keep with one row for each anchored comment of an issue (migration
+// 20261218171513): an index over the expression would read each anchored comment's row (that
+// migration's comment).
 var (
-	issueCommentPageQuery    = commentPageQuery(`issue_key = $3`)
-	anchorCommentPageQuery   = commentPageQuery(`issue_key = $3 and anchor_artifact_id = $4`)
-	documentCommentPageQuery = commentPageQuery(`artifact_id = $3`)
+	issueCommentPageQuery    = commentPageQuery(`select id from comments where issue_key = $3 order by created_at, id`)
+	anchorCommentPageQuery   = commentPageQuery(`select comment_id from comment_anchor_artifacts where issue_key = $3 and artifact_id = $4 order by created_at, comment_id`)
+	documentCommentPageQuery = commentPageQuery(`select id from comments where artifact_id = $3 order by created_at, id`)
 )
 
 // commentPageV2 is the page query asks for of owner's comments, oldest first, artifactFilter, which

@@ -29,7 +29,7 @@ import (
 // page of rows in SQL (dispatch://INFRA-7293, R1 and the Design, plan task 1, check c-pages). Each
 // test reads through the HTTP handler and SQL alone, and names the kept tables and indexes later
 // tasks build (agent_roster, agent_activity, user_agent_unread, comments_artifact_created,
-// comments_issue_anchor_artifact_created) only in SQL text and in the names it compares a plan's
+// comment_anchor_artifacts) only in SQL text and in the names it compares a plan's
 // with, so the same file runs on the base tree, where each of its tests of what the head changes
 // fails, naming the rows a page read, the table it lacks or the position it refuses, and at the
 // head, where all pass.
@@ -377,12 +377,14 @@ const (
 	agentUnreadTable      = "user_agent_unread"
 	agentRosterIndex      = "agent_roster_last_seen_session"
 	agentRosterIndexKey   = `last_seen desc, session_id collate "C"`
+	commentsTable         = "comments"
 	issueCommentsIndex    = "comments_issue_created"
 	issueCommentsKey      = "issue_key, created_at, id"
 	documentCommentsIndex = "comments_artifact_created"
 	documentCommentsKey   = "artifact_id, created_at, id"
-	anchorCommentsIndex   = "comments_issue_anchor_artifact_created"
-	anchorCommentsKey     = "issue_key, anchor_artifact_id, created_at, id"
+	anchorCommentsTable   = "comment_anchor_artifacts"
+	anchorCommentsIndex   = "comment_anchor_artifacts_issue_artifact_created"
+	anchorCommentsKey     = "issue_key, artifact_id, created_at, comment_id"
 )
 
 // requireAgentsPageRead holds what one page of GET /api/v2/agents read, named what, to its page of
@@ -1508,11 +1510,11 @@ func (page commentsPage) ids() []string {
 }
 
 // pagedCommentList is one of the comment lists the tests page: its path, its whole list as the
-// base reads it, and the index its page reads through, by name and key.
+// base reads it, and the table and index its page's ids and total read, by name and key.
 type pagedCommentList struct {
-	name, path string
-	ids        []string
-	index, key string
+	name, path        string
+	ids               []string
+	table, index, key string
 }
 
 // commentLists are the issue's list, the issue's list kept to its anchor document (artifact=),
@@ -1521,18 +1523,20 @@ func commentLists(t *testing.T, database *store.Store, corpus listseed.Corpus) [
 	t.Helper()
 	return []pagedCommentList{
 		{"the issue's comments", "/api/v2/issues/" + listseed.BigIssue + "/comments?",
-			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), issueCommentsIndex, issueCommentsKey},
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, ""), commentsTable, issueCommentsIndex, issueCommentsKey},
 		{"the issue's comments in its document", "/api/v2/issues/" + listseed.BigIssue + "/comments?artifact=" + corpus.AnchorDocument + "&",
-			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, corpus.AnchorDocument), anchorCommentsIndex, anchorCommentsKey},
+			frozenCommentIDs(t, database, "issue_key", listseed.BigIssue, corpus.AnchorDocument), anchorCommentsTable, anchorCommentsIndex, anchorCommentsKey},
 		{"the document's comments", "/api/v2/artifacts/" + corpus.BigDocument + "/comments?",
-			frozenCommentIDs(t, database, "artifact_id", corpus.BigDocument, ""), documentCommentsIndex, documentCommentsKey},
+			frozenCommentIDs(t, database, "artifact_id", corpus.BigDocument, ""), commentsTable, documentCommentsIndex, documentCommentsKey},
 	}
 }
 
 // TestTheV2CommentPageReadsAtMostItsPageOfRows: a page of the issue's 10,000 comments, of the
 // document's 10,000, and of the issue's kept to its document (artifact=) reads at most its page of
-// comment rows on both plans, through the index of its list's order (plan task 6), at its first
-// page, at offset 5000, at its last page and past its end, and answers the base's list's comments.
+// comment rows on both plans, its ids and total through the index of its list's order (plan task
+// 6; the artifact= list's on comment_anchor_artifacts, of whose rows it reads at most its page
+// too), at its first page, at offset 5000, at its last page and past its end, and answers the
+// base's list's comments.
 func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 	t.Parallel()
 	database, corpus := listPagesTemplate.open(t)
@@ -1555,14 +1559,17 @@ func TestTheV2CommentPageReadsAtMostItsPageOfRows(t *testing.T) {
 				t.Fatalf("%s answered %d comments of a total %d, want %d of %d: %v", what, len(got), page.Total, len(want), len(list.ids), firstItemDifference(got, want))
 			}
 			reads.log(t, what)
-			requireHeapAtMost(t, reads, what, "comments", limit)
+			requireHeapAtMost(t, reads, what, commentsTable, limit)
+			if list.table != commentsTable {
+				requireHeapAtMost(t, reads, what, list.table, limit)
+			}
 			for _, plan := range reads.plans() {
-				comments := plan.reads["comments"]
+				indexed := plan.reads[list.table]
 				switch {
-				case comments == nil:
-					t.Errorf("%s read no row of comments on its %s", what, plan.name)
-				case !readsThroughIndex(t, database, comments.indexes, list.index, list.key):
-					t.Errorf("%s read comments through no index %s (%s) on its %s, only %v", what, list.index, list.key, plan.name, slices.Sorted(maps.Keys(comments.indexes)))
+				case indexed == nil:
+					t.Errorf("%s read no row of %s on its %s", what, list.table, plan.name)
+				case !readsThroughIndex(t, database, indexed.indexes, list.index, list.key):
+					t.Errorf("%s read %s through no index %s (%s) on its %s, only %v", what, list.table, list.index, list.key, plan.name, slices.Sorted(maps.Keys(indexed.indexes)))
 				}
 			}
 		}
