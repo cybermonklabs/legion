@@ -367,8 +367,8 @@ export function bridgeWithdrewReply(reason: string): string {
 /** What stderr says where Dispatch's answer to an error reply carries no `reply_reason` for its
  *  `reason` and is not of an attempt settled before the reply (`settledBefore`): a Dispatch older
  *  than reply reasons ignored the reason and settled the attempt failed, as it settles every error
- *  reply, which the session takes as it always has (packages/envoy/cmd/dispatch/README.md, "Two
- *  builds at once"). */
+ *  reply, which the session takes as it always has
+ *  (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"). */
 export function replyReasonUnacknowledged(key: string, reason: string): string {
   return `Dispatch's answer to the error reply of attempt ${key} does not acknowledge its reason ${reason}: that Dispatch settled the attempt failed, as it settles every error reply`
 }

@@ -1372,8 +1372,8 @@ type messageReplyInput struct {
 	Occurrence     *int    `json:"occurrence"`
 	// Reason is the code of an error reply that says why (validReplyReason). Dispatch answers
 	// the attempt with it as reply_reason, the acknowledgement its caller requires: a build
-	// older than it ignores the member and settles the reply failed (cmd/dispatch/README.md,
-	// "Two builds at once").
+	// older than it ignores the member and settles the reply failed
+	// (docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once").
 	Reason *string `json:"reason,omitempty" enum:"transcript_unread" description:"Why an error reply says what it does. transcript_unread: whether the session has the message cannot be told, so the attempt keeps its state, its expiry and its held report, and a later receipt, reply or host refusal still decides it. Only with error, and never with command_outcome. The answer carries it as reply_reason."`
 }
 
