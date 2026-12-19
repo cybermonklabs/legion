@@ -928,15 +928,8 @@ func TestAnUploadKeepsAClosedAnchorsBlockIDWhileABlockHoldsIt(t *testing.T) {
 		name, table, insert string
 		kind                MarkKind
 	}{
-		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: `
-			insert into comments (id, issue_key, author, body, anchor, resolved, resolved_by, resolved_at)
-			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Resolved comment', $2, true,
-				'{"kind":"user","id":"alice"}', now())
-		`},
-		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: `
-			insert into asks (id, issue_key, author, question, anchor, state, answer)
-			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2, 'answered', '{"text":"Yes."}')
-		`},
+		{name: "a resolved comment", table: "comments", kind: MarkComment, insert: resolvedCommentInsert},
+		{name: "an answered ask", table: "asks", kind: MarkAsk, insert: answeredAskInsert},
 	} {
 		for _, mark := range []struct {
 			name   string
@@ -947,60 +940,19 @@ func TestAnUploadKeepsAClosedAnchorsBlockIDWhileABlockHoldsIt(t *testing.T) {
 		} {
 			t.Run(closed.name+", "+mark.name, func(t *testing.T) {
 				t.Parallel()
-				service, artifactID := newUploadOccurrenceService(t, "Same.\n\nSame.\n")
-				live := liveTree(t, service, artifactID)
-				first, second := live.Children[0].ID(), live.Children[1].ID()
-				if first == "" || first == second {
-					t.Fatalf("the two paragraphs hold the ids %q and %q, want an id of each one's own", first, second)
-				}
+				service, artifactID, first := newTwoEqualParagraphsService(t)
 				const id = "00000000-0000-4000-8000-0000000000d1"
 				if mark.marked {
-					anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
-						Kind: closed.kind, ID: id, By: model.Actor{Kind: "user", ID: "alice"},
-					}, "Same.", new(0))
-					if err != nil {
-						t.Fatalf("mark the first Same. with %s: %v", closed.name, err)
-					}
-					if anchored.BlockID != first {
-						t.Fatalf("the mark of %s lies in the block %q, want the first Same.'s %q", closed.name, anchored.BlockID, first)
-					}
+					markFirstSame(t, service, artifactID, closed.kind, id, first)
 				}
-				encoded, err := json.Marshal(map[string]any{
+				insertUploadRow(t, service, closed.table, closed.insert, id, map[string]any{
 					"artifact_id": artifactID, "mark_id": id, "version": 1,
 					"quote": "Same.", "orphaned": !mark.marked, "block_id": first,
 				})
-				if err != nil {
-					t.Fatalf("encode the anchor of %s: %v", closed.name, err)
-				}
-				ctx := context.Background()
-				tx, err := service.store.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin the insert of %s: %v", closed.name, err)
-				}
-				defer tx.Rollback(ctx)
-				if _, err := tx.Exec(ctx, closed.insert, id, encoded); err != nil {
-					t.Fatalf("insert %s: %v", closed.name, err)
-				}
-				if closed.table == "asks" {
-					// An ask's refresh builds its event from the event that opened it.
-					if _, err := service.events.Append(ctx, tx, model.Event{
-						IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
-						Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
-					}); err != nil {
-						t.Fatalf("append the event that opened %s: %v", closed.name, err)
-					}
-				}
-				if err := tx.Commit(ctx); err != nil {
-					t.Fatalf("commit %s: %v", closed.name, err)
-				}
 
 				uploadOver(t, service, artifactID, "Same.\n\nOther.\n")
 
-				after := liveTree(t, service, artifactID)
-				if ids := blockIDsOfTree(after); len(after.Children) != 2 || after.Children[0].ID() != first {
-					t.Fatalf("the upload left\n%s\nunder the ids %v, want the uploaded Same. first, holding the first live Same.'s id %q",
-						treeMarkdown(after), ids, first)
-				}
+				after := requireUploadedSameHolds(t, service, artifactID, first)
 				if _, _, found := pmdoc.FindMark(after, string(closed.kind), id); found {
 					t.Errorf("the upload wrote the mark of %s again, want no mark", closed.name)
 				}
@@ -1011,4 +963,144 @@ func TestAnUploadKeepsAClosedAnchorsBlockIDWhileABlockHoldsIt(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A closed row that names the mark an open row names takes the clear's rule all the same, never
+// the verdict the upload gives the open row: a browser-made mark's id is not its row's id, so two
+// rows can name one mark. The upload leaves the open row's mark no place, so the open row loses
+// its block id, while the uploaded Same. holds the id the closed row holds, which the closed row
+// keeps. A refresh reads what a write knows of a mark by its type and id, so only a closed row of
+// the open row's own kind reads the open row's verdict; a resolved comment beside an open ask on
+// one mark id reads none.
+func TestAClosedRowOnAnOpenRowsMarkKeepsItsBlockIDWhereTheUploadClearsTheOpenRows(t *testing.T) {
+	t.Parallel()
+	const (
+		markID   = "m1"
+		openID   = "00000000-0000-4000-8000-0000000000e1"
+		closedID = "00000000-0000-4000-8000-0000000000e2"
+	)
+	for _, open := range []struct {
+		name, table, insert string
+		kind                MarkKind
+	}{
+		{name: "an open comment", table: "comments", kind: MarkComment, insert: openCommentInsert},
+		{name: "an open ask", table: "asks", kind: MarkAsk, insert: openAskInsert},
+	} {
+		t.Run(open.name+" and a resolved comment on its mark", func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, first := newTwoEqualParagraphsService(t)
+			markFirstSame(t, service, artifactID, open.kind, markID, first)
+			anchor := map[string]any{
+				"artifact_id": artifactID, "mark_id": markID, "version": 1,
+				"quote": "Same.", "orphaned": false, "block_id": first,
+			}
+			insertUploadRow(t, service, open.table, open.insert, openID, anchor)
+			insertUploadRow(t, service, "comments", resolvedCommentInsert, closedID, anchor)
+
+			uploadOver(t, service, artifactID, "Same.\n\nOther.\n")
+
+			requireUploadedSameHolds(t, service, artifactID, first)
+			if stored := loadAnchor(t, service, open.table, openID); !stored.Orphaned {
+				t.Errorf("%s is not orphaned after the upload left its mark no place, want it orphaned", open.name)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, open.table, openID); block != "" || cleared != first {
+				t.Errorf("%s names the block %q and records cleared_block_id %q after the upload, want none and the clear of %q",
+					open.name, block, cleared, first)
+			}
+			if block, cleared := anchorBlockAndClear(t, service, "comments", closedID); block != first || cleared != "" {
+				t.Errorf("the resolved comment names the block %q and records cleared_block_id %q after the upload, want %q, which the uploaded Same. holds, and no clear",
+					block, cleared, first)
+			}
+		})
+	}
+}
+
+// The rows the closed-anchor upload tests insert, each taking its id ($1) and its anchor ($2).
+const (
+	openCommentInsert = `
+		insert into comments (id, issue_key, author, body, anchor)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Open comment', $2)
+	`
+	resolvedCommentInsert = `
+		insert into comments (id, issue_key, author, body, anchor, resolved, resolved_by, resolved_at)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Resolved comment', $2, true,
+			'{"kind":"user","id":"alice"}', now())
+	`
+	openAskInsert = `
+		insert into asks (id, issue_key, author, question, anchor, state)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Open ask', $2, 'open')
+	`
+	answeredAskInsert = `
+		insert into asks (id, issue_key, author, question, anchor, state, answer)
+		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Answered ask', $2, 'answered', '{"text":"Yes."}')
+	`
+)
+
+// newTwoEqualParagraphsService is a service holding one document of two paragraphs reading
+// Same., and the id the first of them holds.
+func newTwoEqualParagraphsService(t *testing.T) (*Service, string, string) {
+	t.Helper()
+	service, artifactID := newUploadOccurrenceService(t, "Same.\n\nSame.\n")
+	live := liveTree(t, service, artifactID)
+	first, second := live.Children[0].ID(), live.Children[1].ID()
+	if first == "" || first == second {
+		t.Fatalf("the two paragraphs hold the ids %q and %q, want an id of each one's own", first, second)
+	}
+	return service, artifactID, first
+}
+
+// markFirstSame marks the first Same. with a kind mark of id, which lies in the block first.
+func markFirstSame(t *testing.T, service *Service, artifactID string, kind MarkKind, id, first string) {
+	t.Helper()
+	anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
+		Kind: kind, ID: id, By: model.Actor{Kind: "user", ID: "alice"},
+	}, "Same.", new(0))
+	if err != nil {
+		t.Fatalf("mark the first Same. with the %s mark %s: %v", kind, id, err)
+	}
+	if anchored.BlockID != first {
+		t.Fatalf("the %s mark %s lies in the block %q, want the first Same.'s %q", kind, id, anchored.BlockID, first)
+	}
+}
+
+// insertUploadRow inserts the row insert writes into table under id with anchor, and gives an ask
+// the event that opened it, which an ask's refresh builds its own event from.
+func insertUploadRow(t *testing.T, service *Service, table, insert, id string, anchor map[string]any) {
+	t.Helper()
+	encoded, err := json.Marshal(anchor)
+	if err != nil {
+		t.Fatalf("encode the anchor of the %s row %s: %v", table, id, err)
+	}
+	ctx := context.Background()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the insert of the %s row %s: %v", table, id, err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, insert, id, encoded); err != nil {
+		t.Fatalf("insert the %s row %s: %v", table, id, err)
+	}
+	if table == "asks" {
+		if _, err := service.events.Append(ctx, tx, model.Event{
+			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
+		}); err != nil {
+			t.Fatalf("append the event that opened the ask %s: %v", id, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the %s row %s: %v", table, id, err)
+	}
+}
+
+// requireUploadedSameHolds holds an upload of Same. and Other. over newTwoEqualParagraphsService's
+// document to its uploaded Same. holding the first live Same.'s id, and answers the tree it left.
+func requireUploadedSameHolds(t *testing.T, service *Service, artifactID, first string) *pmdoc.Node {
+	t.Helper()
+	after := liveTree(t, service, artifactID)
+	if len(after.Children) != 2 || after.Children[0].ID() != first {
+		t.Fatalf("the upload left\n%s\nunder the ids %v, want the uploaded Same. first, holding the first live Same.'s id %q",
+			treeMarkdown(after), blockIDsOfTree(after), first)
+	}
+	return after
 }

@@ -245,11 +245,12 @@ const (
 //     on both halves until the settlement repairs it - and a block that carries no id yet give
 //     none, and the row takes none. A mark across top-level blocks lies in no block, and the
 //     candidate is the row's own id;
-//   - where an upload decided the row, its own id where the upload keeps its block standing for
-//     its own, and none where it does not;
-//   - otherwise the row's own id, which is all a closed row whose mark a write removed has: no
-//     refresh orphans a closed row, so where its mark is gone it keeps its block only as the
-//     clear allows.
+//   - where an upload decided an open row, its own id where the upload keeps its block standing
+//     for its own, and none where it does not;
+//   - otherwise the row's own id, which is all a closed row whose mark the tree does not hold
+//     has, whatever a write or an upload recorded of that mark - a record another row naming the
+//     same mark can have left: no refresh orphans a closed row, so where its mark is gone it
+//     keeps its block only as the clear allows.
 //
 // The row keeps the candidate while a block of the document holds it and takes none otherwise, so
 // it keeps no id that no block holds, which a block written later under that id would take. Where
@@ -257,7 +258,7 @@ const (
 // stood there. An empty id names no block, so where the candidate is a row's own empty id the row
 // keeps it: there is nothing to clear.
 func anchorBlockAfter(record markRecord, closed bool, held *string, ids map[string]struct{}) *string {
-	if closed && record.kind == markRemoved {
+	if closed && record.kind != markFound {
 		record.kind = markUnknown
 	}
 	var candidate *string
