@@ -18,7 +18,10 @@
 -- The lock is not needed here: on an insert of versions, artifact_versions' own key trigger has
 -- already taken that row `for key share` in the same statement, so no move of the document can
 -- run between the read and the commit; on a conflict, the update keeps the row's own key and
--- drops the one the trigger read.
+-- drops the one the trigger read. The boot's store.FillVersionCounts inserts a document's count
+-- where it has none: for a conversation file the unlocked function takes the session key shared
+-- first, and for an issue's document an issue's move holds artifact_version_counts in its lock
+-- list (20261218184402), the cover the revision tables have.
 -- The foreign key (artifact_id, project_key) to artifacts (id, subject_project) lands in flip
 -- slice 4, after its guard reads artifacts' fill done: added here, it would refuse a first version
 -- of a document the fill has not reached.
