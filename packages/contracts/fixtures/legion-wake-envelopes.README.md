@@ -26,3 +26,4 @@ go test -count=1 -run '^TestTheProjectWakeFixtureIsTheListenersEnvelope$' ./cmd/
 
 The command names its test with `-run` because the listener package's one `-update` flag also has `TestRecipientCountsEqualMainsOverOneThousandPublishes` write `packages/envoy/cmd/listener/testdata/recipient-counts-at-main.json`.
 That file holds main's counts, so it is written only at the baseline commit that `packages/envoy/cmd/listener/testdata/README.md` names.
+The same flag also has `TestTheTooLargeNoticeFixtureIsTheBuildersOwn` write `packages/contracts/fixtures/relay-too-large-notice.json` at the current tree, so the `-run` selection keeps that fixture unchanged too.

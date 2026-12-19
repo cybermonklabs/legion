@@ -221,7 +221,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		default:
 		}
 		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
-			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
+			return "frame of seq " + frame.Header.Get(bus.RelayHeaderStreamSeq), true
 		}
 		return "", false
 	})
@@ -258,7 +258,7 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		default:
 		}
 		if frame, err := frames.NextMsg(time.Millisecond); err == nil {
-			return "frame of seq " + frame.Header.Get(relayHeaderStreamSeq), true
+			return "frame of seq " + frame.Header.Get(bus.RelayHeaderStreamSeq), true
 		}
 		return "", false
 	})

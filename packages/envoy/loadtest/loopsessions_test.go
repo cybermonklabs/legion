@@ -117,10 +117,10 @@ func loopFrame(subject, seq string, stored time.Time, id int64) *fakeMsg {
 	payload, _ := json.Marshal(map[string]any{"id": id, "type": "comment.created"})
 	data, _ := json.Marshal(contracts.Envelope{EventID: "e", Topic: subject, Payload: string(payload)})
 	return &fakeMsg{body: data, headers: map[string]string{
-		relayHeaderSubject:   subject,
-		relayHeaderStreamSeq: seq,
-		relayHeaderStreamID:  "ST-1",
-		relayHeaderStoredAt:  stored.UTC().Format(time.RFC3339Nano),
+		bus.RelayHeaderSubject:   subject,
+		bus.RelayHeaderStreamSeq: seq,
+		bus.RelayHeaderStreamID:  "ST-1",
+		bus.RelayHeaderStoredAt:  stored.UTC().Format(time.RFC3339Nano),
 	}}
 }
 

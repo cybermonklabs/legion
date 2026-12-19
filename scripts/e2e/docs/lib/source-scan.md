@@ -23,7 +23,7 @@ The scan fetches its parser, `shfmt`, with `.github/scripts/fetch-ci-tool.sh shf
 A test file names its own `temporaryDirectory` to the scan in a `beforeAll` (`fetchShfmtIn`), and its `afterAll` removes it, since `bun test` runs no `exit` handler; any other caller gets a directory of the scan's own, which the process's exit removes, or the scan removes at once when the fetch fails.
 So `bun run test:e2e-lib` (`bun test --parallel=8 --timeout 200000 scripts/e2e/lib`), where `lib/source-scan.test.ts` and `lib/start-settings.test.ts` use the scan, needs `curl`, `python3` and GitHub's release assets, or the row's copy in `ghcr.io/cybermonklabs/legion/ci`, which the fetch reads when GitHub does not serve the bytes.
 Where it cannot fetch `shfmt`, the scan throws, naming that command and why it failed, and every row that scans fails by that name.
-In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox, holds `.github/scripts/fetch-ci-tool.sh` with the helper and the manifest it reads, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, and `packages/pi-envoy/scripts/role-takeover/clients.sh`.
+In the Bazel layout, `//scripts/e2e/lib:bun_test` runs outside the sandbox, holds `.github/scripts/fetch-ci-tool.sh` with the helper and the manifest it reads, and holds the shell libraries of other packages that the e2e scripts source: `packages/envoy/scripts/lib/exec-env.sh`, which `lib/rig.sh` sources at its first start with settings, `packages/pi-envoy/scripts/role-takeover/clients.sh`, and `packages/dispatch/e2e/acceptance/outside-agent-codex-install.sh`, which `envoy-session-delivery.sh` sources.
 
 ## The start scan
 
@@ -79,7 +79,7 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `exec_with_env K=V… -- COMMAND…` | each word before `--` is exported | `packages/envoy/scripts/lib/exec-env.sh:50-56`, the export at `:111` |
 | `start_held` and `start_kept NAME … --setting K=V… -- COMMAND…` | the word after each `--setting` before `--` is exported | `lib/rig.sh:222-225`, `:291-293`, `_held_exec` at `:238-247`, `:267` |
 | `setting_flags K=V…` | each word becomes a `--setting` value of the array `setting_flags` | `lib/rig.sh:190-194` |
-| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:607-617`, the export at `:614` |
+| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `envoy-session-delivery.sh:795-805`, the export at `:802` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `nats-callout-sessions.sh:559-568`, the export at `:563` |
 
 A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.

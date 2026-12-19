@@ -753,17 +753,17 @@ func (lp *loopSessions) frames(s *loopSession) func(busMsg) {
 		}
 		now := time.Now().UnixNano()
 		_ = m.respond(relayReplyReceived)
-		seq, _ := strconv.ParseUint(m.header(relayHeaderStreamSeq), 10, 64)
+		seq, _ := strconv.ParseUint(m.header(bus.RelayHeaderStreamSeq), 10, 64)
 		var stored int64
-		if at, err := time.Parse(time.RFC3339Nano, m.header(relayHeaderStoredAt)); err == nil {
+		if at, err := time.Parse(time.RFC3339Nano, m.header(bus.RelayHeaderStoredAt)); err == nil {
 			stored = at.UnixNano()
 		}
 		if id, _, ok := envelopeEvent(m.data()); ok && s.relay.take(seq) {
 			lp.receipts.add(receipt{EventID: id, Recv: now, Published: stored, Session: s.id,
-				Agent: m.header(relayHeaderSubject) == agentSubject})
+				Agent: m.header(bus.RelayHeaderSubject) == agentSubject})
 		}
 		_ = m.respond(relayReplyDone)
-		s.relay.wrote(m.header(relayHeaderStreamID), seq)
+		s.relay.wrote(m.header(bus.RelayHeaderStreamID), seq)
 	}
 }
 
