@@ -1,10 +1,9 @@
 diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
-index a6d0deffcf..2da75a3833 100644
 --- a/packages/daemon/internal/claudebridge/recovery.go
 +++ b/packages/daemon/internal/claudebridge/recovery.go
-@@ -1259,7 +1259,7 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
- // receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
- // (incompleteTake), which its cannot-tell answer and line carry.
+@@ -1263,7 +1263,7 @@
+ // (incompleteTake), which its cannot-tell answer and line carry; a take whose row read lacks is
+ // told so at once where its client holds its line (recordRowless).
  func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 -	why := b.replayBar(s, read)
 +	why := ""

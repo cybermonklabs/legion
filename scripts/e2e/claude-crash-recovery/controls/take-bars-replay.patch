@@ -1,9 +1,9 @@
 diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon/internal/claudebridge/recovery.go
 --- a/packages/daemon/internal/claudebridge/recovery.go
 +++ b/packages/daemon/internal/claudebridge/recovery.go
-@@ -803,7 +803,7 @@
- // receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
- // (incompleteTake), which its cannot-tell answer and line carry.
+@@ -1263,7 +1263,7 @@
+ // (incompleteTake), which its cannot-tell answer and line carry; a take whose row read lacks is
+ // told so at once where its client holds its line (recordRowless).
  func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
 -	why := b.replayBar(s, read)
 +	why := cmp.Or(b.replayBar(s, read), "the journal holds a take of it")
