@@ -266,7 +266,7 @@ var checkKinds = map[string]checkClass{
 	"issue_components.issue_components_check":                                         rowInvariant,
 	"issue_components.issue_components_mode_check":                                    onlySQL("the component write paths use SQL mode literals rather than a Go enum"),
 	"issue_continuation_keys.issue_continuation_keys_chunk_check":                     numericInvariant,
-	"issue_continuation_keys.issue_continuation_keys_keys_check":                      onlySQL("the key statement cuts each key row at continuation.ChunkSize keys in SQL; no Go code writes or rechecks a stored row's keys"),
+	"issue_continuation_keys.issue_continuation_keys_keys_check":                      onlySQL("issueContinuationWrite cuts each key row at continuation.ChunkSize keys in SQL, from the key statement's own list or from the kept keys a route_status page binds; no Go code rechecks a stored row's keys"),
 	"issue_continuations.issue_continuations_check":                                   rowInvariant,
 	"issue_continuations.issue_continuations_check1":                                  rowInvariant,
 	"issue_continuations.issue_continuations_filters_check":                           onlySQL("continuation.FilterDigest writes the 64 lowercase hex characters the check holds; a later page compares the digest as text and no Go predicate rechecks its form"),

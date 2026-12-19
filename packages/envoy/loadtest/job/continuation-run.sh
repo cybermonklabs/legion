@@ -244,7 +244,7 @@ render_mode() {
       # cpu: [placeholder] 4 requested and 8 at most, as INFRA-7548's check-stream: the compiles,
       # then the tests and the Job's Postgres.
       # memory: [placeholder] check-stream's 16 GiB: the internal/dispatch/api test binary's compile
-      # ([measured] killed near the issue pod's 8 GiB limit without -N -l; about 2.5 GiB with them),
+      # (killed near the issue pod's 8 GiB limit without -N -l; about 2.5 GiB with them),
       # the tests' servers and Postgres with gVisor's page cache.
       class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
       ;;

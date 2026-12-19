@@ -43,10 +43,10 @@
 # clone), and the bucket, those files' and the results', is reached with the namespace's own Google
 # account through the metadata server.
 #
-# Sizing (references/sizing.md), here and in the render's table of modes: no run of these kinds
-# (theorem.dev/kind infra-7641-continuation-<mode>) has been measured, so each number is
-# [placeholder], with the figures it was estimated from, and a figure measured elsewhere is
-# [measured], beside what it was read from. cost, negative-control and copy are timed: their
+# Sizing (references/sizing.md), here and in the render's table of modes: a number no run of its
+# kind (theorem.dev/kind infra-7641-continuation-<mode>) has measured is [placeholder], with the
+# figures it was estimated from, and a measured one is [measured], beside the run it was read
+# from. cost, negative-control and copy are timed: their
 # render sets the container's CPU request equal to its limit, gives the pod template the label
 # theorem.dev/cpu-qos "guaranteed", so the CPU-burst policy keeps that request, and deletes
 # runtimeClassName, so Postgres and Dispatch are timed without gVisor's syscall cost
