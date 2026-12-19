@@ -388,7 +388,7 @@ func (p *dispatchProcess) awaitLog(t *testing.T, parts ...string) {
 		return p.Output, p.logged(parts...)
 	})
 	if exited {
-		t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, p.Output.String())
+		t.Fatalf("Dispatch exited (%s) before logging a line holding %q:\n%s", p.Cmd.ProcessState, parts, printOutput(p))
 	}
 }
 

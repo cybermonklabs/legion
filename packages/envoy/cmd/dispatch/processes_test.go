@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,9 +72,6 @@ type dispatchPair struct {
 	natsServer *testnats.Server
 	nats       string
 	proxies    map[*dispatchProcess]*testnats.Proxy
-	// printed is set once a failure has printed both processes' whole output (buffers), so the
-	// row's dump at its end (logOutputsOnFailure) does not print it again.
-	printed atomic.Bool
 }
 
 // newPair opens the database and takes the NATS server the pair will share, and starts nothing:

@@ -1836,6 +1836,34 @@ type dispatchProcess struct {
 	// budget is the connection budget the start's guard answered (requireConnectionCeiling), for
 	// connectionRefusalCause.
 	budget int
+	// printed is the length of the output a failure last printed whole (printOutput), so a pair's
+	// dump at the row's end (dispatchPair.logOutputsOnFailure) prints only what came after it.
+	printed atomic.Int64
+}
+
+// printOutput is process's whole output, for a failure to print, or a note that it never started
+// (a row can fail in its setup, before both processes exist). It notes how much it printed
+// (dispatchProcess.printed).
+func printOutput(process *dispatchProcess) string {
+	if process == nil {
+		return "(not started)"
+	}
+	out := process.Output.String()
+	process.printed.Store(int64(len(out)))
+	return out
+}
+
+// unprinted is the part of process's output after what a failure last printed (printOutput), all
+// of it where none did, and nothing for a process that never started. It notes that part as
+// printed too.
+func unprinted(process *dispatchProcess) string {
+	if process == nil {
+		return ""
+	}
+	out := process.Output.String()
+	from := min(int(process.printed.Load()), len(out))
+	process.printed.Store(int64(len(out)))
+	return out[from:]
 }
 
 // outputs is the whole output of each of its processes under the label a failure gives it, read
