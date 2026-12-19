@@ -54,7 +54,9 @@
 # postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
 # (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
 # stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process is gone.
+# pg/data) exits 0, and that process is gone; with a psql that records what it is given, (v) `stack.sh
+# seed` on a root already seeded installs commit-trigger.sql (loadgen trigger-sql) on dispatch_seed,
+# and (w) `stack.sh reset` installs it on the step's dispatch, right after making it from the seed.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -758,3 +760,82 @@ if ((rc != 0)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres\n'
+
+# (v) and (w): a root seeded before commit-trigger.sql held its doc_updates trigger gets it on the
+# already-seeded path of `stack.sh seed` (on dispatch_seed) and on every `stack.sh reset` (on the
+# step's dispatch, made from dispatch_seed), so the editors' durable probe never refuses on an
+# older root. The root's postgres is (u)'s fake again, its psql a fake that records each call's
+# arguments and answers the two counts these paths read, and its loadgen prints a stand-in of
+# commit-trigger.sql. Each fake runs under stack.sh's `env -i`, so it names bash by its path.
+# Control: revert stack.sh's two installs, and both rows fail.
+printf '18\n' >"$native_root/pg/data/PG_VERSION"
+psql_calls="${native_bin%/*}/psql-calls"
+printf '#!%s\n' "$(type -P bash)" >"$native_bin/psql"
+cat >>"$native_bin/psql" <<'EOF'
+[ "${1:-}" = --version ] && { printf 'psql (PostgreSQL) 18.1\n'; exit 0; }
+printf '%s\n' "$*" >>"${0%/*}/../psql-calls"
+case "$*" in
+  *"from pg_database"*) printf '1\n' ;;
+  *"count(*) from events"*) printf '5\n' ;;
+esac
+EOF
+chmod +x "$native_bin/psql"
+mkdir -p "$native_root/bin"
+printf '#!%s\n' "$(type -P bash)" >"$native_root/bin/loadgen"
+cat >>"$native_root/bin/loadgen" <<'EOF'
+[ "${1:-}" = trigger-sql ] || exit 1
+printf 'select 1 -- commit-trigger.sql stand-in\n'
+EOF
+chmod +x "$native_root/bin/loadgen"
+printf '{"migration":1,"migrations":[1],"build_commit":"abc123"}\n' >"$native_root/seed.meta.json"
+mkfifo "${temporary_dir}/native-pg/seed-hold"
+(
+  trap - INT
+  # shellcheck disable=SC2016 # $$, $1 and $2 belong to the fake's bash, which expands them.
+  "$native_bin/postgres" -c 'printf "%s\n" "$$" >"$1" && read -r _ <"$2"' _ "$own_pidfile" \
+    "${temporary_dir}/native-pg/seed-hold" -D "$own_data"
+) &
+seed_parent=$!
+seed_pid=""
+for ((i = 0; i < 50; i++)); do
+  seed_pid=$(cat "$own_pidfile" 2>/dev/null || true)
+  [[ $seed_pid =~ ^[0-9]+$ ]] && break
+  sleep 0.1
+done
+# stop_seed_postgres ends (v)'s and (w)'s fake postgres and the subshell that waits on it.
+stop_seed_postgres() {
+  pkill -TERM -P "$seed_parent" 2>/dev/null || true
+  kill -TERM "$seed_parent" 2>/dev/null || true
+  wait "$seed_parent" 2>/dev/null || true
+}
+if ! [[ $seed_pid =~ ^[0-9]+$ ]]; then
+  stop_seed_postgres
+  printf 'FAIL: the fake postgres of (v) wrote no pid into %s within 5 s\n' "$own_pidfile" >&2
+  exit 1
+fi
+: >"$psql_calls"
+rc=0
+out=$("${native_stack[@]}" seed 2>&1) || rc=$?
+if ((rc != 0)) || [[ $out != *"already seeded"* ]] ||
+  ! grep -q -- '-d dispatch_seed -At -c select 1 -- commit-trigger.sql stand-in$' "$psql_calls"; then
+  stop_seed_postgres
+  printf '%s\n--- psql calls ---\n%s\n' "$out" "$(cat "$psql_calls")" >&2
+  printf 'FAIL: stack.sh seed on an already seeded root (exit %d) did not install commit-trigger.sql on dispatch_seed\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: stack.sh seed on an already seeded root installs commit-trigger.sql on dispatch_seed\n'
+# reset goes on to start NATS, which this root has no binary for, so it exits non-zero after the
+# install; the row reads what psql was given, in order.
+: >"$psql_calls"
+rc=0
+out=$("${native_stack[@]}" reset 2>&1) || rc=$?
+stop_seed_postgres
+# A grep that matches nothing exits 1, which set -e and pipefail would turn into a silent exit.
+made=$({ grep -n -- '-d postgres -At -c create database dispatch template dispatch_seed$' "$psql_calls" || true; } | head -n1 | cut -d: -f1)
+installed=$({ grep -n -- '-d dispatch -At -c select 1 -- commit-trigger.sql stand-in$' "$psql_calls" || true; } | head -n1 | cut -d: -f1)
+if [[ -z $made || -z $installed ]] || ((installed <= made)); then
+  printf '%s\n--- psql calls ---\n%s\n' "$out" "$(cat "$psql_calls")" >&2
+  printf 'FAIL: stack.sh reset (exit %d) did not install commit-trigger.sql on dispatch after making it from dispatch_seed\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: stack.sh reset installs commit-trigger.sql on the dispatch it makes from dispatch_seed\n'
