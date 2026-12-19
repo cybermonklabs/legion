@@ -109,7 +109,8 @@ const deliveryRankTablePause = 20 * time.Millisecond
 // transaction.
 func (h *deliveryRankCutoverHeld) WaitOutside(ctx context.Context) error {
 	if h.table != nil {
-		return waitForDeliveryRankTable(ctx, h.pool)
+		_, err := h.pool.WaitForRefusedTry(ctx, h.table)
+		return err
 	}
 	if len(h.locked) > 0 {
 		if err := h.pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{store.HoldOwners(h.locked...)}, func(pgx.Tx) error { return nil }); err != nil {
