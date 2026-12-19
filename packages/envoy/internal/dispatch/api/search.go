@@ -553,10 +553,8 @@ const (
 
 // searchPartsSelectSQL is the second headline and the text it is cut from, selected over the
 // finished page row rather than beside the first headline: a lateral with no from clause is
-// another relation of the page tail's join search, and three of them cost 80 to 115 ms of
-// planning on a search at a cut, which the reader waits for (the review of this change measured
-// 198 ms against 264 ms a statement). The outer select is planned over one subquery, so the page's
-// own planning is main's.
+// another relation of the page tail's join search, which the planner pays for on every search,
+// while the outer select is planned over one subquery, so the page's own planning stays as it was.
 //
 // headline_parts is cut only where the first headline marks nothing, the pair is free, the text
 // joins two letters or digits with a `.`, `:` or `/`, and the text holds a lexeme of the query
@@ -615,7 +613,7 @@ func searchPageAndTailReading(legsSource, texts, shown string, seen int) string 
 select p.total, p.reachable, p.kind, p.owner_kind,
        p.issue_key, p.issue_title, p.issue_status,
        p.owner_project, p.owner_slug, p.owner_artifact_id, p.owner_name,
-       p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score,
+       p.artifact_slug, p.artifact_name, p.artifact_is_primary, p.id, p.block_id, p.hit_block_id, p.score::float8,
        p.headline, p.text, p.start_sel, p.stop_sel, p.is_free,
        p.window_start, p.origin_text, p.origin_pieces,
        %[10]s, p.capped
@@ -624,7 +622,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
        r.issue_key, r.issue_title, r.issue_status,
        r.owner_project, r.owner_slug, r.owner_artifact_id::text as owner_artifact_id, r.owner_name,
        ar.slug as artifact_slug, ar.name as artifact_name, coalesce(ar.is_primary, false) as artifact_is_primary,
-       r.id, r.block_id, hit.block_id as hit_block_id, r.score::float8 as score,
+       r.id, r.block_id, hit.block_id as hit_block_id, r.score,
        %[6]s, t.capped,
        r.own_lead, r.updated_at
   from totals t cross join q
