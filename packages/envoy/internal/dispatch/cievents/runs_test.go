@@ -110,7 +110,7 @@ func TestACheckRunDeliveryIsStoredWhole(t *testing.T) {
 		{"first_delivery_at", timeText(got.FirstDeliveryAt), timeText(new(at(12)))},
 		{"last_delivery_at", timeText(got.LastDeliveryAt), timeText(new(at(12)))},
 		{"last_message_at", timeText(&got.LastMessageAt), timeText(new(at(12)))},
-		{"read facts", fmt.Sprint(deref(got.ReadAt), deref(got.ReadStatus), deref(got.ReadPhase), deref(got.ReadBoundary), deref(got.ReadBoundaryEpoch)), "null null null null null"},
+		{"read facts", fmt.Sprintf("%v %v %v %v %v", deref(got.ReadAt), deref(got.ReadStatus), deref(got.ReadPhase), deref(got.ReadBoundary), deref(got.ReadBoundaryEpoch)), "null null null null null"},
 		{"stream position", fmt.Sprint(got.StreamEpoch, got.StreamSeq), fmt.Sprint(testEpoch, 12)},
 		{"delivery", got.Delivery, "delivery-12"},
 	} {
