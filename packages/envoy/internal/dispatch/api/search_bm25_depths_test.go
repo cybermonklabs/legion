@@ -51,19 +51,29 @@ func TestTheReadsTheServerBuildsHoldEachDepthWhereItBelongs(t *testing.T) {
 
 // A search whose condition negates a word and requires others (`lantern keeper -harbour`, the
 // condition 'lantern' & 'keeper' & !'harbour') reads its required words first: the condition's
-// positive part (querytree) bounds every row the condition meets, so the words function reads the
-// rows that hold 'lantern' and 'keeper', and each kind's condition-first rows test the whole
-// condition, the negation with it. Its answer is the read's without condition-first rows, so the
-// comments that hold all three words stay out of it.
+// positive part (querytree) is met by every row the condition meets, so the words function reads
+// the rows that hold 'lantern' and 'keeper', and each kind's condition-first rows test the whole
+// condition, the negation with it. Its answer is the read's without condition-first rows, and the
+// two comments that hold all three words are in neither.
 //
-// Control: the read with the bound as it stood at 134c23d7, which let no condition that negates
-// through (`strpos(must, '!') = 0`), never runs the words function.
+// Controls: the read with the bound as it stood at 134c23d7, which let no condition that negates
+// through (`strpos(must, '!') = 0`), never runs the words function; and an answer that holds one
+// of the two comments fails the check that they stay out.
 func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDNOT", 3)
+	// Each excluded comment as bm25BodyList writes a candidate: its kind and id.
 	excluded := []string{
-		"comment/" + w.comment(t, "lantern keeper harbour "+bm25Padding(17)),
-		"comment/" + w.comment(t, "the harbour keeper lit a lantern"),
+		"comment " + w.comment(t, "lantern keeper harbour "+bm25Padding(17)),
+		"comment " + w.comment(t, "the harbour keeper lit a lantern"),
+	}
+	requireExcluded := func(tb testing.TB, name string, answer []string) {
+		tb.Helper()
+		for _, item := range excluded {
+			if slices.Contains(answer, item) {
+				tb.Errorf("%s answers %s, which holds harbour: %v", name, item, answer)
+			}
+		}
 	}
 	ctx := context.Background()
 	parameters := conditionSearch("lantern keeper -harbour")
@@ -84,10 +94,9 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	if len(want) < 23 {
 		t.Fatalf("the read without condition-first rows answers %d rows, want the 23 comments that hold the words and not harbour: %v", len(want), want)
 	}
-	for _, item := range excluded {
-		if slices.Contains(want, item) {
-			t.Fatalf("the read without condition-first rows answers %s, which holds harbour: %v", item, want)
-		}
+	requireExcluded(t, "the read without condition-first rows", want)
+	if t.Failed() {
+		t.FailNow()
 	}
 	var bound int
 	if err := w.database.Pool.QueryRow(ctx, `select count(*) from search_items where search @@ 'lantern & keeper'::tsquery`).Scan(&bound); err != nil {
@@ -99,9 +108,15 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	if got := bm25ConditionCandidatesRead(t, plan); got != float64(bound) {
 		t.Errorf("the read of a negation reads %v candidates of its words, want the %d rows that hold lantern and keeper", got, bound)
 	}
-	if got := answer(read); !slices.Equal(got, want) {
+	got := answer(read)
+	if !slices.Equal(got, want) {
 		t.Errorf("the read of a negation answers %v, want the read without condition-first rows' %v", got, want)
 	}
+	requireExcluded(t, "the read of a negation", got)
+	planted := append(slices.Clone(got), excluded[0])
+	explaintest.RequireControlFails(t, "an answer that holds an excluded comment", "the control",
+		"an answer that keeps the excluded comments out from one that holds one", json.RawMessage(strings.Join(planted, "\n")),
+		func(tb testing.TB) { requireExcluded(tb, "the control", planted) })
 
 	must := searchParam(searchBM25ReadParams(searchSince).must)
 	control := strings.ReplaceAll(read, searchBM25ConditionBounded(must), fmt.Sprintf(`%[1]s <> '' and strpos(%[1]s, '!') = 0`, must))
@@ -125,20 +140,13 @@ func TestAConditionWithNoRequiredWordRunsNoWordsScan(t *testing.T) {
 	ctx := context.Background()
 	must := store.QuoteLiteral(`'lantern' | !'harbour'`)
 	statement := "with " + searchBM25ConditionCandidates(must, 10) + "\nselect count(*) from " + searchBM25ConditionCandidatesName
-	explain := func(tb testing.TB, statement string) json.RawMessage {
-		tb.Helper()
-		var raw []byte
-		if err := database.Pool.QueryRow(ctx, "explain (analyze, format json) "+statement).Scan(&raw); err != nil {
-			tb.Fatalf("explain %s: %v", statement, err)
-		}
-		return explaintest.OnePlan(tb, raw)
-	}
-	requireNoWordsScan(t, "the bound of a condition with no required word", explain(t, statement))
+	requireNoWordsScan(t, "the bound of a condition with no required word",
+		explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, nil))
 	control := strings.Replace(statement, searchBM25ConditionBounded(must), must+" <> ''", 1)
 	if control == statement {
 		t.Fatalf("the candidates hold no bound %q to plant the control in:\n%s", searchBM25ConditionBounded(must), statement)
 	}
-	controlPlan := explain(t, control)
+	controlPlan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, control, nil)
 	explaintest.RequireControlFails(t, "the bound without its querytree test", "the control",
 		"a bound that runs no words scan of a condition with no required word from one that runs it", controlPlan,
 		func(tb testing.TB) { requireNoWordsScan(tb, "the control", controlPlan) })

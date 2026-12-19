@@ -631,8 +631,8 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
 // index holds exactly, so the candidates cost one GIN read and one heap fetch each, and stop at one
 // past limit however many rows hold the words; cmd/dispatch/README.md holds the gate's time on
-// production. A condition's negated parts bound nothing, so the words are its positive part's
-// (searchBM25ConditionWordsQuery), and a condition with none has no bound
+// production. The words query is the condition's positive part (searchBM25ConditionWordsQuery),
+// which every row the condition meets meets, and a condition with no positive part has no bound
 // (searchBM25ConditionBounded): for it the function is never called.
 //
 // The candidates are of every project and reader, so the gate counts rows its reader may not read,
@@ -683,18 +683,18 @@ var searchConditionWordsBudgetLiteral = fmt.Sprintf(`'%d milliseconds'::interval
 // result about 4.7 MB at 100,001 rows (cmd/dispatch/README.md).
 const searchConditionWordsFunction = "search_condition_words"
 
-// searchBM25ConditionWordsQuery is the tsquery of the words every row that meets the query's
-// condition, bound at must, holds: its positive part (searchBM25ConditionPositive) as a tsquery.
-// A row that meets the condition holds those words, so it meets this query.
+// searchBM25ConditionWordsQuery is the condition's positive part (searchBM25ConditionPositive), bound
+// at must, as a tsquery: every row that meets the condition meets it.
 func searchBM25ConditionWordsQuery(must string) string {
 	return searchBM25ConditionPositive(must) + `::tsquery`
 }
 
-// searchBM25ConditionPositive is the text of the positive part of the query's condition, bound at
-// must, with each phrase's words joined by AND: `'a' <-> 'b'` and `'a' <2> 'b'` read as
-// `'a' & 'b'`, and querytree leaves out each negated part (`'a' & !'b'` reads as `'a'`, and
-// `'a' & !('b' <-> 'c')` as `'a'`). querytree answers T where nothing but negated parts is left
-// (`'a' | !'b'`, `!'b'`), a condition no word bounds (searchBM25ConditionBounded).
+// searchBM25ConditionPositive is the text of a query weaker than the query's condition, bound at
+// must, that every row meeting the condition meets: the condition's AND and OR kept, each phrase's
+// distance operators read as AND (`'a' <-> 'b'` and `'a' <2> 'b'` as `'a' & 'b'`), and each
+// negated part left out by querytree, which reads it as true (`'a' & !'b'` reads as `'a'`, and
+// `'a' & !('b' <-> 'c')` as `'a'`). querytree answers T where no positive part is left (`'a' |
+// !'b'`, `!'b'`): such a condition has no bound (searchBM25ConditionBounded).
 func searchBM25ConditionPositive(must string) string {
 	return `querytree(regexp_replace(` + must + `, '<[0-9]*->|<[0-9]+>', '&', 'g')::tsquery)`
 }
@@ -715,13 +715,13 @@ func searchBM25ConditionGate(must string, limit int) string {
 		searchBM25ConditionBounded(must), searchBM25ConditionCandidatesName, limit)
 }
 
-// searchBM25ConditionBounded is the test that the query writes a condition, bound at must, whose
-// words bound the rows it meets: one whose positive part holds a word (searchBM25ConditionPositive),
-// which every row the condition meets holds, negated parts or none. A condition that negates and
-// requires a word (`lantern keeper -harbour`) reads its required words first, and each kind's
-// condition-first rows test the whole condition, the negation with it
-// (TestAConditionThatNegatesReadsItsRequiredWordsFirst); one with no required word (`'a' | !'b'`)
-// bounds nothing, and querytree answers T for it, the lexeme t were it read as a tsquery
+// searchBM25ConditionBounded is the test that the query writes a condition, bound at must, with a
+// bound on the rows it meets: a positive part (searchBM25ConditionPositive), which every row the
+// condition meets meets, negated parts or none. A condition that negates a word and requires others
+// (`lantern keeper -harbour`) reads its required words first, and each kind's condition-first rows
+// test the whole condition, the negation with it
+// (TestAConditionThatNegatesReadsItsRequiredWordsFirst); one with no positive part (`'a' | !'b'`)
+// has no bound, and querytree answers T for it, the lexeme t were it read as a tsquery
 // (TestAConditionWithNoRequiredWordRunsNoWordsScan). The words scan reads nothing
 // (searchBM25ConditionCandidates) and the gate fails (searchBM25ConditionGate) where it does not
 // hold; both take it from here, since were the gate to let through a condition the words scan
