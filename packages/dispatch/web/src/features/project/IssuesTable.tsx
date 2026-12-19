@@ -6,14 +6,15 @@ import { useOpenedGroups } from "../../components/CappedGroup";
 import {
   DataTable,
   type DataTableNames,
-  HAND_OFF_CONTAINER,
-  HAND_OFF_CONTAINER_ATTRIBUTE,
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
 import type { FilterChip } from "../../components/filter-chips";
 import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { IssueRow } from "../../components/list/IssueRow";
+import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
+import { OpenedLabelsContext } from "../../components/list/labels";
 import type { PagerOptions } from "../../components/Pager";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
@@ -82,9 +83,8 @@ import {
   IssueTableStatusWaiting,
   IssueTableToolbar,
 } from "./issues-table-page";
-import { GroupRow, IssueRow } from "./issues-table-rows";
+import { GroupRow } from "./issues-table-rows";
 import { useTableView } from "./issues-table-view";
-import { OpenedLabelsContext } from "./LabelsGroup";
 import { issueIsUnread } from "./UnreadDot";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
@@ -847,6 +847,7 @@ export function IssuesTable({
               )}
               renderRow={({ row, index, measure }) => (
                 <IssueRow
+                  allIn={issues.allIn}
                   busy={busy}
                   index={index}
                   measure={measure}

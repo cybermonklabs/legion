@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
+import { parsedImports, type WrittenImport } from "../../web/scripts/census/imports";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
@@ -331,3 +332,72 @@ test(
   },
   rowLimit("short")
 );
+
+// The two rows below read the module-specifier reader itself, which this group and the list-parts
+// group's reachability share (`parsedImports` parses a file and reads it with `importsOf`). It must
+// give each specifier with its form and the line its literal ends on.
+
+test("wrapped static call specifiers preserve forms and source lines", () => {
+  const text = [
+    'require(("./paren"));',
+    'require("./as" as string);',
+    'require("./non-null"!);',
+    'require("./satisfies" satisfies string);',
+    'async function loadRequire() { return require(await "./await"); }',
+    'void import(("./import-paren"));',
+    'void import("./import-as" as string);',
+    'void import("./import-non-null"!);',
+    'void import("./import-satisfies" satisfies string);',
+    'async function loadImport() { return import(await "./import-await"); }',
+    "require(((`./nested-template` as string)!) satisfies string);",
+    "void import(((`./import-nested-template` satisfies string)!));",
+    "require(",
+    "  (",
+    '    "./multiline"',
+    "  ) as string",
+    ");",
+    "",
+  ].join("\n");
+  const call = (form: string, line: number, specifier: string): WrittenImport => ({
+    specifier,
+    form,
+    line,
+  });
+  expect(parsedImports("probe.ts", text)).toEqual([
+    call("require()", 1, "./paren"),
+    call("require()", 2, "./as"),
+    call("require()", 3, "./non-null"),
+    call("require()", 4, "./satisfies"),
+    call("require()", 5, "./await"),
+    call("import()", 6, "./import-paren"),
+    call("import()", 7, "./import-as"),
+    call("import()", 8, "./import-non-null"),
+    call("import()", 9, "./import-satisfies"),
+    call("import()", 10, "./import-await"),
+    call("require()", 11, "./nested-template"),
+    call("import()", 12, "./import-nested-template"),
+    call("require()", 15, "./multiline"),
+  ]);
+});
+
+// The reader evaluates nothing: a name, even a `const` holding a string, a concatenation, a call,
+// a template with a substitution and an angle-bracket assertion stay computed, wrapped or not. A
+// parenthesized callee is no `require` either.
+test("computed call specifiers do not become import edges", () => {
+  const text = [
+    'const name = "./named";',
+    "require(name);",
+    "void import(name);",
+    'require(("./con" + "cat"));',
+    "require((name as string));",
+    "void import((name)!);",
+    'require(<string>"./angle");',
+    'void import(<string>"./import-angle");',
+    `require(\`./\${name}\`);`,
+    `void import((\`./\${name}\`));`,
+    'require(String("./call"));',
+    '(require)("./callee");',
+    "",
+  ].join("\n");
+  expect(parsedImports("probe.ts", text)).toEqual([]);
+});
