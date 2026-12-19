@@ -1223,7 +1223,10 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		// persistence can hand one of them on once the room is no longer failed. The gate refuses
 		// every run of a marked instance (gateAppend), and every later class of this drain is
 		// queued behind the mark.
-		instance.cursor.dropRefused()
+		// CONTROL c-unobserved/mark: the room fails without marking the instance, as before, so the
+		// class of a later update that the eviction hands over is stored. Gate:
+		// TestAStrandedUpdateOfAnInstanceThatLoggedAnUnobservedCommitIsNotStored, at its assertion
+		// that no stored row carries the later update's text.
 		s.failRoom(room, errUnobservedCommit)
 		return false, false, false
 	}
