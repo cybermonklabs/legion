@@ -602,9 +602,8 @@ theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
   have key : ∀ q : Stepping, q.s.rows = agentRows st.s.rows t step → rowOf q.s.rows x p r = rowOf st.s.rows x p r :=
     fun q hq => by rw [hq]; exact rowOf_agentRows _ _ _ hx p r
   have hemit : ∀ (q : Stepping) (e : Effect), (emit q e).2.s.rows = q.s.rows := fun _ _ => rfl
-  cases ht : (step.phase == Merging && takesMergeAtMove st.s)
-  · cases hmb : (step.phase == Merging && st.s.pullRequest.state == PullRequestMerged &&
-        st.s.pullRequest.mergedIntoIssueBase)
+  cases ht : (step.phase == Merging && takesMergeAtMove st.s t)
+  · cases hmb : (step.phase == Merging && t.pullState == PullRequestMerged && t.pullMergedIntoIssueBase)
     · rw [enterReady_agent_owe st t step claim mb c reason n failed ht hmb]
       dsimp only
       apply key
@@ -896,13 +895,16 @@ theorem agentAvailable_fields (s : State) (at_ : Core.Time) (g : Int64) :
 /-! ## Controls: the release is reached in both its forms, and a tree hold breaks the frame -/
 
 /-- `C5Witness.freed` (task `a` holds its implementer's start, episode 1, and its agent is free) with `a`'s implementing
-place made its merge, the held start's phase with it, and the issue's own pull request merged to main. -/
+place made its merge, the held start's phase with it, and `a`'s own pull request merged to main, as the move into a
+merge reads it since the take rule (`takesMergeAtMove`, LEGION 2026-12-18 01:51Z, which #10082 carries). -/
 def freedMerge : State :=
   { C5Witness.freed with
     tasks := C5Witness.freed.tasks.map fun t =>
-      if t.id == "a" then { t with line := t.line.set 1 { t.line.getD 1 default with phase := Merging } } else t
+      if t.id == "a" then
+        { t with line := t.line.set 1 { t.line.getD 1 default with phase := Merging }, pullState := PullRequestMerged,
+                 pullMergedIntoIssueBase := false }
+      else t
     agentWaiters := C5Witness.freed.agentWaiters.map fun w => { w with start := { w.start with phase := Merging } }
-    pullRequest := { C5Witness.freed.pullRequest with state := PullRequestMerged, mergedIntoIssueBase := false }
     closeHeld := false }
 
 /-- `freedMerge` with an open child: a merge on a line with no retro holds its start for its children. -/
