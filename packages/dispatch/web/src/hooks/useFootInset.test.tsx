@@ -30,8 +30,13 @@ let boxes: Record<string, { readonly top: number; readonly bottom: number }> = {
 /** The testid of the element under every point of the float. */
 let under = "";
 
-/** The testid of an element above the float at every point of it, where a row names one. */
+/** The testid of an element above the float, where a row names one: at every point of it, or only
+ *  at the points `overAt` lists. */
 let over: string | null = null;
+
+/** The points the element above the float covers, by their index among the nine a pass asks
+ *  about (0 to 2 the top row), or every point where this is null. */
+let overAt: readonly number[] | null = null;
 
 /** Whether the hit test passes through the corners of the float, the first, third, seventh and
  *  ninth of the nine points the hook asks about in a pass, as through the corners a button's
@@ -61,6 +66,7 @@ beforeEach(() => {
   boxes = {};
   under = "";
   over = null;
+  overAt = null;
   corners = false;
   points = 0;
   const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -79,8 +85,12 @@ beforeEach(() => {
     configurable: true,
     value: () => {
       points += 1;
-      const above = over === null ? [] : [screen.getByTestId(over)];
-      const corner = corners && [0, 2, 6, 8].includes((points - 1) % 9);
+      const index = (points - 1) % 9;
+      const above =
+        over !== null && (overAt === null || overAt.includes(index))
+          ? [screen.getByTestId(over)]
+          : [];
+      const corner = corners && [0, 2, 6, 8].includes(index);
       const float = corner ? [] : [screen.getByTestId("float")];
       return [...above, ...float, screen.getByTestId(under)];
     },
@@ -424,6 +434,7 @@ test("footPassNow runs a foot pass immediately, releases kept room once a box le
     // runs the pass in its place, cancels that frame, and takes the kept room away at once in the
     // same task.
     scrollBox(box, 1300);
+    expect(main.style.paddingBottom).toBe("80px");
     cancel.mockClear();
     expect(footPassNow()).toBe(true);
     expect(cancel).toHaveBeenCalledTimes(1);
@@ -624,9 +635,8 @@ test("a scroll that moves a page element and leaves every float where it stood h
 });
 
 // A `<textarea>` draws no `::after`, so the spacer never lands in it. Here the reply box's lines
-// overflow it by 2px under the float, as a reply 22 lines long overflows the last turn's Reply
-// box. The walk passes it by to `main`, which the document scrolls, and a pass with nothing
-// changed writes no mark.
+// overflow it by 2px under the float. The walk passes it by to `main`, which the document
+// scrolls, and a pass with nothing changed writes no mark.
 test("a float over a reply box whose lines overflow it marks no form control, gives main the end room, and a pass with nothing changed writes no mark", async () => {
   const height = window.innerHeight;
   boxes = { reply: { bottom: height, top: height - 517 } };
@@ -702,6 +712,38 @@ test("a float another layer covers wherever it is hit gives that layer no end ro
     under = "card";
     footPassNow();
     expect(sheet).toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A layer that covers only part of a float, as a tooltip over the top of `Jump to latest`: the
+// points it covers count for nothing, so the layer gets no room for the float, and the points it
+// leaves uncovered still give the scroller under them its room.
+test("a float another layer covers at some points gives no room for those points and keeps the room of the rest", () => {
+  boxes = { sheet: { bottom: window.innerHeight, top: 100 } };
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <p data-testid="line">The last line of the page.</p>
+      </main>
+      <aside
+        data-testid="sheet"
+        ref={sized(600, 2000)}
+        style={{ overflowY: "auto", position: "fixed" }}
+      >
+        <article data-testid="card">A comment of the margin.</article>
+      </aside>
+      <Float />
+    </>
+  );
+  try {
+    over = "card";
+    overAt = [0, 1, 2];
+    under = "line";
+    footPassNow();
+    expect(screen.getByTestId("main")).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    expect(screen.getByTestId("sheet")).not.toHaveAttribute(MARK_ATTRIBUTE);
   } finally {
     view.unmount();
   }
