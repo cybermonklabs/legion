@@ -137,12 +137,12 @@ func uniqueContents(blocks []replayBlock) map[string]string {
 	return ids
 }
 
-// heldInPlace pairs each repeated block of before with the block of after that R5 says keeps its
-// id: a block in a gap between two blocks unique in both texts that keep their places, where the
-// gap reads the same in both. An anchor keeps its place where no other block unique in both
-// texts crosses it, so every longest common subsequence of those blocks holds it. The gap is read
-// in document order, parents and children alike, so a gap that reads the same holds the same
-// blocks under the same parents.
+// heldInPlace pairs each block of before that is not unique in both texts with the block of after
+// that R5 says keeps its id: a block in a gap between two blocks unique in both texts that keep
+// their places, where the gap reads the same in both. An anchor keeps its place where no other
+// block unique in both texts crosses it, so every longest common subsequence of those blocks holds
+// it. The gap is read in document order, parents and children alike, so a gap that reads the same
+// holds the same blocks under the same parents.
 func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 	key := func(block replayBlock) string { return block.kind + "\x00" + block.markdown }
 	count := func(blocks []replayBlock) map[string]int {
@@ -190,10 +190,12 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 		if !same {
 			continue
 		}
+		// A block unique in both texts is an anchor, so every block between two consecutive
+		// anchors is repeated in one text or the other: one repeated before, and one unique
+		// before that the upload repeated, which uniqueContents leaves out of the texts' unique
+		// blocks.
 		for offset := 1; offset < q.before-p.before; offset++ {
-			if inBefore[key(before[p.before+offset])] > 1 {
-				pairs = append(pairs, [2]replayBlock{before[p.before+offset], after[p.after+offset]})
-			}
+			pairs = append(pairs, [2]replayBlock{before[p.before+offset], after[p.after+offset]})
 		}
 	}
 	return pairs
@@ -205,7 +207,7 @@ func heldInPlace(before, after []replayBlock) [][2]replayBlock {
 func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Minute)
-	testwait.Until(t, fmt.Sprintf("%s to owe no settlement", artifactID), func() (string, bool) {
+	testwait.UntilPolling(t, 2*oneAnswerSettleDelay, fmt.Sprintf("%s to owe no settlement", artifactID), func() (string, bool) {
 		// A server still settling a document of many thousands of blocks answers the quiesce hook
 		// after the hook's own wait, which then times out; the wait asks again until its deadline.
 		answer := p.send(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", asUser(dispatchTestLogin))

@@ -254,8 +254,10 @@ func TestAnUploadThatMovesABlockUnderAnotherParentKeepsItsIDAndItsComment(t *tes
 
 // An upload of a document's own text over an answered ask resets the ask's server state as an
 // upload takes it (asUploaded), so the uploaded ask differs from the one the parse aligned with
-// the live document; the anchor step still finds each stand-in in that tree, so a comment on one of
-// the ask's option paragraphs keeps its mark, its quote and its block, and the upload is taken.
+// the live document; the anchor step finds each stand-in in that tree all the same (StandIns.In),
+// so a comment on one of the ask's option paragraphs keeps its mark, its quote and its block, and
+// the upload is taken. The base keeps the comment too: the row guards that reading of the
+// stand-ins, which a stand-in dropped inside the ask would break.
 func TestAnUploadOverAnAnsweredAskKeepsTheCommentOnItsOption(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
