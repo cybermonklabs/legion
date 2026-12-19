@@ -113,8 +113,8 @@ oci.pull(
 )
 
 # The nats-2.15.4-alpine row: testnats.HubImage, the clustered hub's server, which the natslive
-# tests of packages/envoy start, and the daemon's image helper for the two daemon targets that start
-# nats-server 2.15.4 (testnats_container_test, daemon_nats_grant_servers_test).
+# tests of packages/envoy start, and the daemon's image helper for nats-server 2.15.4
+# (//packages/daemon/internal/testnats:testnats_container_test).
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",

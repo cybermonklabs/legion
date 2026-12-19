@@ -34,9 +34,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats/cmd/natsimage/helper"
 )
 
-// images is the image of each release a request may name, as .github/ci-images.yaml copies them
-// and CI pulls them before the tests run (testnats.Image's doc): 2.15.4 is the clustered hub's
-// image, HubImage.
+// images is the image of each release a request may name, as .github/ci-images.yaml copies them:
+// 2.15.4 is the clustered hub's image, HubImage. A requires-docker target loads each from its
+// loader of //bazel/images and names the loaded tag (imageOf).
 var images = map[string]string{
 	"2.10.29": testnats.LegacyImage,
 	"2.15.4":  testnats.HubImage,
@@ -44,17 +44,25 @@ var images = map[string]string{
 
 // imageOf is the image a start runs for release: the reference the variable
 // LEGION_TEST_NATS_IMAGE_<release, dots as underscores> holds when it is set, else images'. A
-// target whose images Bazel loads into Docker passes their loaded references there, so no start
-// pulls one, as Docker would for a digest reference it holds under a tag alone.
-func imageOf(release string) (string, bool) {
+// target whose images Bazel loads into Docker passes their loaded tags there, so no start pulls
+// one, as Docker would for a digest reference it holds under a tag alone. A loaded tag ends in the
+// first eight hex of its row's digest (bazel/images/tags.bzl); one that does not end in the
+// release's own image's is refused, since the target then loads another image than that one and
+// its pass says nothing of the release.
+func imageOf(release string) (string, error) {
 	image, ok := images[release]
 	if !ok {
-		return "", false
+		return "", fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29 and 2.15.4", release)
 	}
-	if given := os.Getenv("LEGION_TEST_NATS_IMAGE_" + strings.ReplaceAll(release, ".", "_")); given != "" {
-		return given, true
+	variable := "LEGION_TEST_NATS_IMAGE_" + strings.ReplaceAll(release, ".", "_")
+	given := os.Getenv(variable)
+	if given == "" {
+		return image, nil
 	}
-	return image, true
+	if want := "-" + image[strings.LastIndex(image, ":")+1:][:8]; !strings.HasSuffix(given, want) {
+		return "", fmt.Errorf("%s is %s, which does not end in %s, the start of the digest of %s: the target loads another image than nats-server %s's", variable, given, want, image, release)
+	}
+	return given, nil
 }
 
 // monitorPort is the container port of the server's monitoring endpoint, which the NATS module
@@ -66,9 +74,9 @@ func main() { os.Exit(helper.Run(startRelease)) }
 // startRelease runs a container of args' release through the Testcontainers NATS module, as the
 // package comment says, and answers once the server has logged that it is ready.
 func startRelease(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
-	image, ok := imageOf(args.Release)
-	if !ok {
-		return helper.StartReply{}, nil, fmt.Errorf("no image of nats-server %s is declared; the releases are 2.10.29 and 2.15.4", args.Release)
+	image, err := imageOf(args.Release)
+	if err != nil {
+		return helper.StartReply{}, nil, err
 	}
 	options := []testcontainers.ContainerCustomizer{
 		testcontainers.WithCmdArgs("-m", "8222"),

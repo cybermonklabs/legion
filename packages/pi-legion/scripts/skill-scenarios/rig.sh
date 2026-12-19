@@ -683,7 +683,15 @@ judge_thinking=high
 # pinned omp binary. Every image a CI job fetches is a copy in ghcr.io/cybermonklabs/legion/ci, named by
 # digest, which image-publish.yaml's ci-images job copies from .github/ci-images.yaml.
 judge_image=ghcr.io/cybermonklabs/legion/ci@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
-[ -z "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ] || judge_image=$SKILL_SCENARIOS_JUDGE_IMAGE
+# SKILL_SCENARIOS_JUDGE_IMAGE, a loaded tag, ends in the first eight hex of this digest
+# (bazel/images/tags.bzl): one that does not names another image than this one.
+if [ -n "${SKILL_SCENARIOS_JUDGE_IMAGE:-}" ]; then
+  judge_digest=${judge_image##*:}
+  case $SKILL_SCENARIOS_JUDGE_IMAGE in
+    *"-${judge_digest:0:8}") judge_image=$SKILL_SCENARIOS_JUDGE_IMAGE ;;
+    *) fail "SKILL_SCENARIOS_JUDGE_IMAGE is $SKILL_SCENARIOS_JUDGE_IMAGE, which does not end in -${judge_digest:0:8}, the start of the digest of $judge_image: it names another image than the judge's" ;;
+  esac
+fi
 # The superpowers skills a spec run's profile holds as its own user skills (cmd_profile).
 superpowers_skills=(writing-plans brainstorming)
 # The model stand-in's provider block and model, which install_standin_route writes into a

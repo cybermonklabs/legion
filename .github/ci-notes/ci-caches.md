@@ -651,8 +651,8 @@ deadline options are Bazel inputs. A caller comment or unrelated job edit change
 unless the target declares that file as data. Browser run identity is not a test action input.
 Linked NATS server code and its version are Go dependencies, not job containers.
 No key holds host Docker/kernel state, the host image's programs listed above, or every
-generated payload. Native browser/Postgres/SeaweedFS payloads, test-owned judge and other
-containers, bind-mounted configuration and retained direct browser callers still have coverage gaps;
+generated payload. Native browser/Postgres/SeaweedFS payloads, test-owned containers whose image no
+requires-docker loader gives, bind-mounted configuration and retained direct browser callers still have coverage gaps;
 their affected targets stay `external`. No identity change removes that protection or makes an
 uncovered runtime dependency eligible for caching.
 Use an executed test spawn's compact log or its observed environment to prove the values the real

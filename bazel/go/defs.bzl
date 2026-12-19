@@ -487,13 +487,15 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
     under a deadline wrapper of the part's own with the part's args (_shared_part), which runs the
-    part's tools and loads its images as any other part's wrapper does. That wrapper runs no check,
-    so a part given a check is refused shared."""
+    part's tools as any other part's wrapper does. That wrapper loads no images and runs no check,
+    so a part of a requires-docker test, or one given a check, is refused shared."""
     public, build = _of(name, of)
     if shared:
+        if images or _image_inheritance(public):
+            fail("%s: shared runs the binary of %s, a requires-docker test, under a deadline wrapper of its own, which loads no images: give it a part of its own (not shared), which takes them or images = []" % (name, of))
         if check:
             fail("%s: shared runs the binary of %s under a deadline wrapper of its own, which runs no check: give it a part of its own (not shared), which takes one" % (name, of))
-        _shared_part(name, of, public, build, args, data, deadline, tools, cacheable, services, job_services, _image_inheritance(public) if images == None else images, kwargs)
+        _shared_part(name, of, public, build, args, data, deadline, tools, cacheable, services, job_services, kwargs)
         return
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
@@ -545,7 +547,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 # The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
-def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable, services, job_services, images, attrs):
+def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable, services, job_services, attrs):
     """go_test_part's shared: a deadline wrapper, as _go_test_or_wrapper writes of's, that runs of's
     inner Go test with this part's args, so of and its shared parts take one compile and link of the
     package. of is a go_test with a deadline and shared_inner, whose inner keeps no args: an
@@ -553,11 +555,10 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     differ. The part takes of's data, env, env_inherit, size, timeout, tags and
     target_compatible_with unless it gives its own, its data in addition to of's inner's, and of's
     services and job_services unless it names its own, as go_test_part's other parts do; with
-    services, the wrapper is deadline_test's service owner. Its tools are its own, as every part's,
-    and its images are of's unless it names its own, as go_test_part's other parts' are: with tools
-    or images, with_tools_test is that wrapper, so with-tools.sh puts each tool first on PATH, sets
-    its variables and loads each image before it runs the inner, as the service owner's runner when
-    there are services."""
+    services, the wrapper is deadline_test's service owner. Its tools are its own, as every part's:
+    with tools, with_tools_test is that wrapper, so with-tools.sh puts each tool first on PATH and
+    sets its variables before it runs the inner, as the service owner's runner when there are
+    services."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
     if build.get("args"):
@@ -575,14 +576,11 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
     env = dict(attrs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
     env_inherit = attrs.pop("env_inherit", None) or []
     if "env_inherit" in inherited:
-        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT and (images or key not in DOCKER_ENV)]
+        env_inherit = [key for key in env_inherit if key not in EXTERNAL_INHERIT]
     tags = attrs.pop("tags", [])
-    if not images:
-        tags = without_docker(tags)
     of_services, of_job_services = _service_inheritance(public)
     given_services = part_services(services, tags, of_services)
     given_job_services = (of_job_services if job_services == None else job_services) if given_services else (job_services or [])
-    docker_images_check("go_test " + _label(name), tags, images, given_services)
     if not given_services and "external" in test_tags(tags, cacheable = cacheable):
         env_inherit = with_job_urls(
             [key for key in env_inherit if key not in env],
@@ -601,8 +599,8 @@ def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable
         job_services = given_job_services,
         **attrs
     )
-    if tools or images:
-        with_tools_test(test = ":" + build["name"], tools = tools, images = images, **run)
+    if tools:
+        with_tools_test(test = ":" + build["name"], tools = tools, **run)
     else:
         deadline_test(src = ":" + build["name"], **run)
 
