@@ -468,13 +468,15 @@ func TestOverlappingLaunchesAtOneCommitShareOneRead(t *testing.T) {
 	if asked != 1 {
 		t.Fatalf("3 overlapping launches asked GitHub for tester.md %d times, want once", asked)
 	}
+	// The log's own words, not the constants that hold them, so the words a launch logs are what is
+	// checked.
 	var reads, shared int
 	for _, line := range roleLogLines(&logs, "INFO") {
 		switch {
 		case !strings.Contains(line, "role=tester"):
-		case strings.Contains(line, string(roleFileAsked)):
+		case strings.Contains(line, "legion launch reads the repository role file at the commit its default branch stands at"):
 			reads++
-		case strings.Contains(line, string(roleFileShared)):
+		case strings.Contains(line, "legion launch takes the repository role file another launch's read gave at the commit its default branch stands at"):
 			shared++
 		}
 	}

@@ -176,10 +176,11 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 }
 
 // A request on http.DefaultTransport keeps its connection when another server of this process
-// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch,
-// broker and GitHub calls on http.DefaultTransport (daemon_credentials.go, rate_reading.go), and a
-// reply lost to another server's Close makes the outbox run its row again. TestMain's
-// testtransport.Install is what keeps the connection open.
+// closes. The daemons these tests boot, in parallel beside many test servers, send their Dispatch
+// and broker calls on http.DefaultTransport (daemon_credentials.go), and a reply lost to another
+// server's Close makes the outbox run its row again. TestMain's testtransport.Install is what keeps
+// the connection open. Their GitHub calls go on a copy of the process's transport
+// (rate_reading.go, githubTransport), which no test server's Close reaches.
 func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.T) {
 	t.Parallel()
 	testtransport.RequireCloseLeavesConnectionOpen(t)
