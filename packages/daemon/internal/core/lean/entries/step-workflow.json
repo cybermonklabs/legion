@@ -6820,46 +6820,6 @@
       "test": "TestLean_Progress_Close_post_heldBlocked"
     },
     {
-      "name": "Workflow.Progress.agentAvailable_blocked",
-      "module": "Cores.Workflow.ProgressHeldBlocked",
-      "test": "TestLean_Progress_agentAvailable_blocked"
-    },
-    {
-      "name": "Workflow.Progress.HeldChain.earlier_wf",
-      "module": "Cores.Workflow.ProgressHeldChain",
-      "test": "TestLean_Progress_HeldChain_earlier_wf"
-    },
-    {
-      "name": "Workflow.Progress.HeldChain.no_self_block",
-      "module": "Cores.Workflow.ProgressHeldChain",
-      "test": "TestLean_Progress_HeldChain_no_self_block"
-    },
-    {
-      "name": "Workflow.Progress.HeldChain.occupant_not_held",
-      "module": "Cores.Workflow.ProgressHeldChain",
-      "test": "TestLean_Progress_HeldChain_occupant_not_held"
-    },
-    {
-      "name": "Workflow.Progress.HeldChain.chain_ends",
-      "module": "Cores.Workflow.ProgressHeldChain",
-      "test": "TestLean_Progress_HeldChain_chain_ends"
-    },
-    {
-      "name": "Workflow.Progress.HeldChain.EH.route",
-      "module": "Cores.Workflow.ProgressHeldChain",
-      "test": "TestLean_Progress_HeldChain_EH_route"
-    },
-    {
-      "name": "Workflow.Progress.HeldChain.EH.t_moves_only_held",
-      "module": "Cores.Workflow.ProgressHeldChain",
-      "test": "TestLean_Progress_HeldChain_EH_t_moves_only_held"
-    },
-    {
-      "name": "Workflow.Progress.HeldChain.EH.blocker_moves",
-      "module": "Cores.Workflow.ProgressHeldChain",
-      "test": "TestLean_Progress_HeldChain_EH_blocker_moves"
-    },
-    {
       "name": "Workflow.ProgressEntry.Keeps.invAt",
       "module": "Cores.Workflow.ProgressEntry",
       "test": "TestLean_ProgressEntry_Keeps_invAt"
@@ -7293,6 +7253,46 @@
       "name": "Workflow.Progress.run_keeps_progress_of",
       "module": "Cores.Workflow.ProgressFact",
       "test": "TestLean_Progress_run_keeps_progress_of"
+    },
+    {
+      "name": "Workflow.Progress.agentAvailable_blocked",
+      "module": "Cores.Workflow.ProgressHeldBlocked",
+      "test": "TestLean_Progress_agentAvailable_blocked"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.earlier_wf",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_earlier_wf"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.no_self_block",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_no_self_block"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.occupant_not_held",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_occupant_not_held"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.chain_ends",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_chain_ends"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.EH.route",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_EH_route"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.EH.t_moves_only_held",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_EH_t_moves_only_held"
+    },
+    {
+      "name": "Workflow.Progress.HeldChain.EH.blocker_moves",
+      "module": "Cores.Workflow.ProgressHeldChain",
+      "test": "TestLean_Progress_HeldChain_EH_blocker_moves"
     },
     {
       "name": "Workflow.Progress.Holds.planning_impl_control",
