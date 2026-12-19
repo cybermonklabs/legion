@@ -109,9 +109,10 @@ const envoyModuleRoot = "../../.."
 //
 // Its reach is the statement as the scan can assemble it: a literal, or a chain of literals and
 // package-level constants (credentialStringConstants), read by table name. A statement whose table
-// a runtime value fills names no table and is outside it; the census of item-row writers refuses
-// that shape across the module (unspelledTableWrites in internal/dispatch/api), so such a write
-// reaches neither census unnamed. Migration SQL is not Go and is not read.
+// a runtime value fills names no table and is outside it; the census of item-row writers, the
+// code rule itemwriters (internal/lint/itemwriters, its unspelledTableWrites), refuses that shape
+// across the module, so such a write reaches neither census unnamed. Migration SQL is not Go and
+// is not read.
 func TestEveryStatementThatWritesACredentialIsListedWithItsClass(t *testing.T) {
 	unlisted, stale, err := credentialCensusFindings(credentialWriters,
 		filepath.Join(envoyModuleRoot, "internal", "dispatch"), filepath.Join(envoyModuleRoot, "cmd", "dispatch"))
@@ -460,10 +461,11 @@ func setItems(clause string) []string {
 // credentialStringConstants maps every package-level string constant of files - and every `var`
 // bound to the same shapes - to its value, keyed `<package>.<name>`, so a statement assembled from
 // a shared piece (`insert into agent_tokens ` + agentTokenInsert) is read with the piece in place.
-// It is the constant map of the item-row census (stringConstants in internal/dispatch/api), which
-// a test of this package cannot import: resolved to a fixpoint, since a constant is written from
-// another, and a key two packages of one name declare with different values is dropped, so it
-// renders as a gap rather than as either value.
+// The item-row census, the code rule itemwriters, reads a constant's value from go/types through
+// the fold of internal/lint/internal/sqltext; a test of this package parses files with no types,
+// so it resolves them itself: to a fixpoint, since a constant is written from another, and a key
+// two packages of one name declare with different values is dropped, so it renders as a gap
+// rather than as either value.
 func credentialStringConstants(files []*ast.File) (map[string]string, error) {
 	type declaration struct {
 		pkg   string
@@ -515,11 +517,12 @@ func credentialStringConstants(files []*ast.File) (map[string]string, error) {
 }
 
 // credentialLiteralText renders a string literal, or a `+` chain of literals and constants, as its
-// text, as the item-row census's literalText does. A bare identifier resolves in pkg, its own
-// package; a qualified one resolves in the package it names. Inside a `+` chain an operand that
-// resolves to nothing renders as the string literals it holds, padded with spaces, so a query
-// built around a runtime value is still read for the parts that are known; on its own it is not
-// text at all, so the expression holding it keeps being walked.
+// text, as sqltext's fold (Result.Text, internal/lint/internal/sqltext) does for the code rule
+// itemwriters. A bare identifier resolves in pkg, its own package; a qualified one resolves in the
+// package it names. Inside a `+` chain an operand that resolves to nothing renders as the string
+// literals it holds, padded with spaces, so a query built around a runtime value is still read for
+// the parts that are known; on its own it is not text at all, so the expression holding it keeps
+// being walked.
 func credentialLiteralText(expression ast.Expr, pkg string, constants map[string]string) (string, bool) {
 	switch node := expression.(type) {
 	case *ast.BasicLit:
