@@ -247,13 +247,15 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		// the step is sent once ctx has ended, though Bounded has stopped waiting for it.
 		// unread is whether a STREAM.CREATE of this call went out and its answer was never read:
 		// the send ended unanswered (unanswered: nats.ErrTimeout or a deadline) or on a connection
-		// that dropped under it. Such a create may have landed. A send the server answered, with
-		// the stream or with a refusal (an account's stream limit, say), was read, and a refusal
-		// made no stream, so it marks nothing. The flag is atomic: a send Bounded stopped waiting
-		// for runs on, on its own goroutine, after this call has read it.
+		// that dropped under it, or a member answered that JetStream had no leader (noLeader),
+		// while a leader another member had just become may have applied it. Such a create may
+		// have landed. A send the server answered otherwise, with the stream or with a refusal (an
+		// account's stream limit, say), was read, and a refusal made no stream, so it marks
+		// nothing. The flag is atomic: a send Bounded stopped waiting for runs on, on its own
+		// goroutine, after this call has read it.
 		var unread atomic.Bool
 		note := func(sent bool, err error) {
-			if sent && (unanswered(err) || errors.Is(err, nats.ErrConnectionClosed) ||
+			if sent && (unanswered(err) || noLeader(err) || errors.Is(err, nats.ErrConnectionClosed) ||
 				errors.Is(err, nats.ErrConnectionReconnecting) || errors.Is(err, nats.ErrDisconnected)) {
 				unread.Store(true)
 			}

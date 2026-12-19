@@ -1668,8 +1668,8 @@ type streamUpdate struct {
 // from info, the caller's own read, and succeeds when the server accepts it or when the stream,
 // read again, holds what the caller asked for (holds). change may decline a read (false), and the
 // call then sends nothing more and reports it declined (streamUpdate): the stream ensure and the
-// keeper decline a stream a newer build stamped (newerBuild). Two answers say nothing of whether
-// the update landed, and after either the stream is read again:
+// keeper decline a stream a newer build stamped (newerBuild). Three answers say nothing of whether
+// the update landed, and after each the stream is read again:
 //   - an answer that never came (unanswered): nats-server v2.15.1 drops an update with no answer
 //     when its metadata proposal fails because the term moved (jsClusteredStreamUpdateRequestLocked,
 //     server/jetstream_cluster.go), and v2.10.29 was seen to leave one of two replica changes
@@ -1682,6 +1682,13 @@ type streamUpdate struct {
 //     An update sent again while the one before it is still proposed is checked against that
 //     proposal (streamAssignmentOrInflight, v2.15.1), so a raise sent again stacks on the raise in
 //     flight rather than choosing another peer set;
+//   - a member's answer that the cluster's metadata group has no leader (10008, noLeader), which
+//     nats-server v2.15.4 gives an update at any member while it sees no leader
+//     (jsStreamUpdateRequest, server/jetstream_api.go:1678-1682): a cluster between two leaders,
+//     whose new leader answers the update, so it is sent again every noLeaderInterval for as long
+//     as ctx lasts. A leader another member just became can apply the send this member answered,
+//     so the read before each send again finds it if it landed. The first such answer logs the
+//     line sentAgain logs for it;
 //   - a refusal of the update's subjects as overlapping an existing stream (overlapRefused), which
 //     every nats-server before v2.12.5 can give the later of two updates of one stream: the server
 //     reads the stream's assignment, releases its lock to check the new configuration, and then
@@ -1697,9 +1704,9 @@ type streamUpdate struct {
 // changes only what the caller changes and never writes back what another writer changed since
 // the caller's read, and none is sent onto a stream that read finds change declines, such as one
 // a newer build wrote while this update went unanswered. It goes bucketAppliedInterval after that
-// read, as sentAgain pauses between two sends. Any other refusal is the update's own error. A
-// send in flight when ctx ends is abandoned, its answer dropped (Bounded), and the step ends
-// naming ctx's cause.
+// read, as sentAgain pauses between two sends, or noLeaderInterval after one that followed a 10008.
+// Any other refusal is the update's own error. A send in flight when ctx ends is abandoned, its
+// answer dropped (Bounded), and the step ends naming ctx's cause.
 //
 // The read after the update is a read of a stream's state, sent again while the server leaves it
 // unanswered, each send up to its read limit, for as long as ctx lasts (readAgain): an update
@@ -1713,6 +1720,8 @@ type streamUpdate struct {
 func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, info *nats.StreamInfo, change func(*nats.StreamInfo) (nats.StreamConfig, bool), holds func(*nats.StreamInfo) bool) (streamUpdate, error) {
 	name := info.Config.Name
 	result := streamUpdate{from: info}
+	// leaderless is whether a send of this update drew 10008, which logs its line once.
+	leaderless := false
 	for overlaps := 0; ; {
 		update, write := change(result.from)
 		if !write {
@@ -1721,11 +1730,20 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		}
 		result.sent = update
 		_, answered, err := Bounded(ctx, nil, func() (*nats.StreamInfo, error) { return js.UpdateStream(&update) })
+		interval := bucketAppliedInterval
 		switch {
 		case !answered:
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
 		case overlapRefused(err):
 			overlaps++
+		case noLeader(err):
+			if !leaderless {
+				logger.Warn("envoy nats stream request answered that JetStream has no leader yet; sending it again",
+					slog.String("request", name+" STREAM.UPDATE"), slog.String("error", err.Error()),
+					slog.String("retry_in", noLeaderInterval.String()))
+			}
+			leaderless = true
+			interval = noLeaderInterval
 		case !unanswered(err):
 			return result, err
 		}
@@ -1741,7 +1759,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 		case overlaps == overlapSends:
 			return result, err
 		}
-		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
+		if ended := pause(ctx, interval); ended != nil {
 			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
 		result.from = again
