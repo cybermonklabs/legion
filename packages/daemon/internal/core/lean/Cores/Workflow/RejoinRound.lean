@@ -118,6 +118,13 @@ theorem rowAt_missing {rows : List Row} {task : String} {place : Int64} {role : 
   · rfl
   · exact absurd rfl h
 
+/-- The row `rowAt` answers is of the role it was asked for. -/
+theorem rowAt_role (rows : List Row) (task : String) (place : Int64) (role : String) :
+    (rowAt rows task place role).role = role := by
+  by_cases h : (rowOf rows task place role).2 = true
+  · rw [rowAt_found h]; exact (rowOf_key h).2.2
+  · rw [rowAt_missing h]
+
 /-- The row of the entered step after the copy's rejoin: the `rejoinedRow` of the row found there, else the row of no
 completion `rowAt` answers. -/
 theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD ti default) = false)
@@ -166,7 +173,7 @@ theorem rejoin_clears : RejoinClears rejoinAttester := by
   · rw [if_pos h]
     exact ⟨rfl, rfl, rfl, rfl, rfl, hlinked⟩
   · rw [if_neg h, rowAt_missing h]
-    exact ⟨rfl, rfl, by first | rfl | decide | simp [heldDecision, unreported], rfl, rfl, hlinked⟩
+    exact ⟨rfl, rfl, by unfold heldDecision; split <;> rfl, rfl, rfl, hlinked⟩
 
 /-! ## The round on the row the rejoin left -/
 
@@ -225,10 +232,10 @@ of that step's role there as the rejoin leaves it:
 
 - the round: a person's approval recorded on `R` afterwards approves no round (`pullRound`, the round of doc.go:824-825,
   which the engine's round reads too: case (ii) through the engine);
-- the settle: in any later stepping `Z` in which the task (by its id and line) waits for attestation at that step, its
-  work standing and its join ready (`WaitsSettled`), its row there still holding `R`'s report (no report since the
-  rejoin) and a person's decision, the settle joins it again (`Rejoined`) rather than passing it (case (ii) through the
-  core's settle). -/
+- the settle: in any later stepping `Z` in which the task (by its id and line) waits for attestation at that step, a
+  reviewer's step, its work standing and its join ready (`WaitsSettled`), its row there still holding `R`'s report (no
+  report since the rejoin) and a person's decision, the settle joins it again (`Rejoined`) rather than passing it (case
+  (ii) through the core's settle). -/
 def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepping → Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
     implements (st.s.tasks.getD ti default) = false →
@@ -242,7 +249,7 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
     (∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true → Z.s.lingers = false →
       j < Z.s.tasks.length →
       (Z.s.tasks.getD j default).id = T.id → (Z.s.tasks.getD j default).line = T.line →
-      (Z.s.tasks.getD j default).«at» = place → WaitsSettled Z.s (Z.s.tasks.getD j default) →
+      (Z.s.tasks.getD j default).«at» = place → step.role = Reviewer → WaitsSettled Z.s (Z.s.tasks.getD j default) →
       (rowAt Z.s.rows T.id place step.role).commit = R.commit →
       (rowAt Z.s.rows T.id place step.role).record = R.record →
       (rowAt Z.s.rows T.id place step.role).decision.person = true →
@@ -256,7 +263,7 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settleAttesta
   dsimp only at hcl ⊢
   obtain ⟨hc, hr, -, -, -, -⟩ := hcl
   refine ⟨fun «at» d pr own hp => pullRound_unreported_person «at» _ d pr own hc hr hp, ?_⟩
-  intro Z j hN ha hl hj hid hline hat hw hzc hzr hzp
+  intro Z j hN ha hl hj hid hline hat hrole hw hzc hzr hzp
   have hrow : stepRow Z.s (Z.s.tasks.getD j default) =
       rowAt Z.s.rows (st.s.tasks.getD ti default).id (firstAttesting (st.s.tasks.getD ti default))
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role := by
@@ -274,8 +281,9 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settleAttesta
     · rw [hzp] at h; exact absurd h (by decide)
   have hu : WorkUnreported Z.s (Z.s.tasks.getD j default) := by
     unfold WorkUnreported unreported
-    rw [hrow, hzc.trans hc, hzr.trans hr, hzp]
-    simp only [beq_self_eq_true, Bool.and_true, Bool.not_true, Bool.and_false, Bool.not_false]
+    rw [hrow, hzc.trans hc, hzr.trans hr, hzp, rowAt_role, hrole]
+    simp only [beq_self_eq_true, Bool.true_and, Bool.and_true, Bool.not_true, Bool.and_false, Bool.not_false]
+    rw [hrole] at hcomp
     exact bne_iff_ne.mpr hcomp
   have hiZ : implements (Z.s.tasks.getD j default) = false := (implements_line hline).trans hi
   have hokZ : (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true := by

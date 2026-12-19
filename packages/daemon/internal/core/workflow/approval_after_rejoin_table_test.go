@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -74,6 +75,26 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 	}
 }
 
+// Ruling (A) reads a reviewer's row alone: a tester's row with a completion and no Commit or Record is no kept
+// completion, so the settle does not rejoin its task. The copy's Witnesses/GateUnreadable.lean readable_close_reads
+// holds the same state (m, a merge task at its test, waiting at its merge's gate, its tester's row completed with a pass
+// and no report): the settle asks the read of m's head and leaves it waiting there. A Go whose unreported reads any
+// role's row joins m again.
+func TestAnUnreportedTesterRowIsNotRejoined(t *testing.T) {
+	t.Parallel()
+	test := LineStep{Phase: Testing, Role: Tester, Claim: "t"}
+	merge := LineStep{Phase: Merging, Role: Merger, Claim: "m"}
+	s := State{Attests: true, Generation: 3, RunningAgentsKnown: true,
+		Tasks: []Task{{ID: "m", Line: []LineStep{test, merge}, At: 1, State: TaskRunning, Wait: WaitAttestation}},
+		Rows:  []Row{{Task: "m", Place: 1, Role: Tester, Completed: 5, Verdict: VerdictPass}},
+		Runs:  []Run{{Task: "m", Place: 1, Role: Tester, Claim: "t", Entry: 1, Given: true, Phase: Testing}}}
+	out, effects := Step(s, NewSettle(300))
+	if m := out.Tasks[0]; m.Wait == WaitJoin || m.JoinAttempt != 0 || slices.Contains(kindsOf(effects), EffectJoin) {
+		t.Errorf("the settle of m left it wait %q, attempt %d (%v); want it not joined again: a tester's row is no kept completion",
+			m.Wait, m.JoinAttempt, kindsOf(effects))
+	}
+}
+
 // Case (ii) through the settle: a maintainer requests changes again before c's join ends, which returns a and
 // puts c in its attestation wait over its join wait (the engine's rejectedAttestation and returnAttested,
 // written here as the record they leave); then a maintainer approves c1 (held by the engine while c waits);
@@ -81,7 +102,11 @@ func TestTheRejoinClearsItsStepsRound(t *testing.T) {
 // LEGION's ruling (A) of 2026-12-19 12:50:38Z joins c again, whatever the person decided, and the held
 // approval stays on the row (rejoinedRow). Its reviewer then reports on the new join, and the approval decides
 // the round on that report: c passes. The control is (2a)'s recovery: with the second request for changes as
-// c's decision, the settle joins c again on the kept completion, the request for changes cleared.
+// c's decision, the settle joins c again on the kept completion, the request for changes cleared. The other
+// control is the head check: the held approval decides only at the head it approved. Where c's new join moves its
+// pull request's head to c2, the reviewer's report at c2 meets an approval of c1, which approves nothing
+// (approvalStands, review.go; the settle's gate reads Decision.Head == PullHead, attest.go): c stays at its reviewer,
+// waiting for a new decision.
 func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) {
 	t.Parallel()
 	approval := ReviewDecision{State: DecisionApproved, Head: "c1", Body: "ok", Person: true}
@@ -89,8 +114,11 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 		name     string
 		decision ReviewDecision
 		held     ReviewDecision
+		moved    bool
 	}{
 		{name: "a person's approval on the report before the rejoin", decision: approval, held: approval},
+		{name: "control: the join moves c's head, and the held approval of c1 decides nothing", decision: approval,
+			held: approval, moved: true},
 		{name: "control: (2a), a request for changes after the rejoin joins c again",
 			decision: ReviewDecision{State: DecisionChangesRequested, Head: "c1", Body: "again", Person: true}},
 	} {
@@ -122,16 +150,33 @@ func TestAPersonsApprovalAfterTheRejoinWaitsForTheReviewersReport(t *testing.T) 
 			if tc.held.State == "" {
 				return
 			}
-			// The join ends and c's reviewer, started on the new join (entry 2), reports at c1: the held approval
-			// decides the round on that report.
+			// The join ends and c's reviewer, started on the new join (entry 2), reports at the head the join left:
+			// the held approval decides the round on that report where it approved that head, and nothing where the
+			// join moved it.
+			head := "c1"
+			if tc.moved {
+				head = "c2"
+				out.PullRequest.Head, out.Tasks[1].PullHead, out.Tasks[1].JoinedHead = head, head, head
+			}
 			out.Tasks[1].Wait = ""
 			out.Runs = putRun(out.Runs, Run{Task: "c", Place: 1, Role: Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
 			report := Report{Key: "c-review-2", Claim: "v", Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
-				Commit: "c1", Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
+				Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
 			passed, effects := Step(out, NewReport(400, report))
-			if c := passed.Tasks[1]; c.State != TaskPassed {
-				t.Errorf("after c's reviewer's report on the new join, c = state %s, place %d, wait %q (%v); want it passed on the held approval",
-					c.State, c.At, c.Wait, kindsOf(effects))
+			c = passed.Tasks[1]
+			end, _ = rowOf(passed.Rows, "c", 1, Reviewer)
+			t.Logf("after c's reviewer's report at %s: effects %v; c = state %s, place %d, wait %q, passed head %q; c's reviewer's row: commit %q, decision %+v",
+				head, kindsOf(effects), c.State, c.At, c.Wait, c.PassedHead, end.Commit, end.Decision)
+			if tc.moved {
+				if c.State != TaskRunning || c.At != 1 || c.Wait != "" {
+					t.Errorf("after c's reviewer's report at the moved head c2, c = state %s, place %d, wait %q (%v); want it running at its reviewer: the held approval of c1 approves nothing at c2",
+						c.State, c.At, c.Wait, kindsOf(effects))
+				}
+				return
+			}
+			if c.State != TaskPassed || c.PassedHead != "c1" {
+				t.Errorf("after c's reviewer's report on the new join, c = state %s, place %d, wait %q, passed head %q (%v); want it passed at c1 on the held approval",
+					c.State, c.At, c.Wait, c.PassedHead, kindsOf(effects))
 			}
 		})
 	}

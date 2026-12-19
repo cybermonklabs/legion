@@ -740,11 +740,13 @@ func rejoinedRow(row Row) Row {
 	return out
 }
 
-// unreported says whether row holds only the completion a rejoin kept (rejoinedRow): a completion and
-// no report (no Commit and no Record), and no reviewer's own approval to decide its round. A person's
-// approval on it waits for a report on the current join (LEGION's ruling (A), 2026-12-19 12:50:38Z).
+// unreported says whether row, a reviewer's row, holds only the completion a rejoin kept (rejoinedRow):
+// a completion and no report (no Commit and no Record), and no reviewer's own approval to decide its
+// round. A person's approval on it waits for a report on the current join (LEGION's ruling (A),
+// 2026-12-19 12:50:38Z: "its reviewer row holding only the completion the rejoin kept"). Another
+// role's row is never unreported: its completion stands as it did.
 func unreported(row Row) bool {
-	return row.Completed != 0 && row.Commit == "" && row.Record == "" &&
+	return row.Role == Reviewer && row.Completed != 0 && row.Commit == "" && row.Record == "" &&
 		!(row.Decision.State == DecisionApproved && !row.Decision.Person)
 }
 

@@ -176,9 +176,12 @@ var approvalAfterRejoin = leanlink.NewTheorems("../../lean", "Cores.Workflow.Fau
 	"Workflow.Faults.ApprovalAfterRejoin.refutes_ii", "Workflow.Faults.ApprovalAfterRejoin.control_2a",
 	"Workflow.Faults.ApprovalAfterRejoin.fires_stall", "Workflow.Faults.ApprovalAfterRejoin.refutes_stall",
 	"Workflow.Faults.ApprovalAfterRejoin.held_approval_decides", "Workflow.Faults.ApprovalAfterRejoin.fires_iv",
-	"Workflow.Faults.ApprovalAfterRejoin.refutes_iv", "Workflow.Faults.ApprovalAfterRejoin.control_iv")
+	"Workflow.Faults.ApprovalAfterRejoin.held_approval_moved_head", "Workflow.Faults.ApprovalAfterRejoin.refutes_iv",
+	"Workflow.Faults.ApprovalAfterRejoin.control_iv")
 
-func TestLean_RejoinRound_rowOf_map(t *testing.T) { rejoinRound.Check(t, "Workflow.RejoinRound.rowOf_map") }
+func TestLean_RejoinRound_rowOf_map(t *testing.T) {
+	rejoinRound.Check(t, "Workflow.RejoinRound.rowOf_map")
+}
 func TestLean_RejoinRound_rejoin_clears(t *testing.T) {
 	rejoinRound.Check(t, "Workflow.RejoinRound.rejoin_clears")
 }
@@ -211,6 +214,9 @@ func TestLean_Faults_ApprovalAfterRejoin_refutes_stall(t *testing.T) {
 }
 func TestLean_Faults_ApprovalAfterRejoin_held_approval_decides(t *testing.T) {
 	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.held_approval_decides")
+}
+func TestLean_Faults_ApprovalAfterRejoin_held_approval_moved_head(t *testing.T) {
+	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.held_approval_moved_head")
 }
 func TestLean_Faults_ApprovalAfterRejoin_fires_iv(t *testing.T) {
 	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.fires_iv")

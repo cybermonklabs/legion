@@ -5135,6 +5135,11 @@
       "test": "TestLean_Faults_ApprovalAfterRejoin_held_approval_decides"
     },
     {
+      "name": "Workflow.Faults.ApprovalAfterRejoin.held_approval_moved_head",
+      "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
+      "test": "TestLean_Faults_ApprovalAfterRejoin_held_approval_moved_head"
+    },
+    {
       "name": "Workflow.Faults.ApprovalAfterRejoin.fires_iv",
       "module": "Cores.Workflow.Faults.ApprovalAfterRejoin",
       "test": "TestLean_Faults_ApprovalAfterRejoin_fires_iv"

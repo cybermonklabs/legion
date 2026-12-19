@@ -25,7 +25,8 @@ reviewer's row completed at `c1` (record `c-review`) and holding that request fo
 - The stall: on that path `stalledSettle` leaves `c` waiting for its attestation with nothing asked (`fires_stall`, as
   main does); the copy joins `c` again at attempt 3, the approval held. `refutes_stall`: `UnreportedRejoins` refuses
   it. `held_approval_decides`: `c`'s join ends, its reviewer reports at `c1` on the new join, and the held approval
-  passes `c` on that report.
+  passes `c` on that report; its control `held_approval_moved_head` is the head check: where the join moved `c`'s head
+  to `c2`, the held approval of `c1` decides nothing on the report at `c2`.
 - Case (iv): `c`'s join ends and its reviewer, on the new join (entry 2), completes at `c1` with no new decision. On
   `oldRejoin`'s row the request for changes from before the rejoin rejects the round again and sends `a` back a second
   time (`fires_iv`); on the copy's the round is undecided and `a` stays passed. `refutes_iv`: `RejoinClears` refuses
@@ -243,7 +244,7 @@ theorem refutes_ii : ¬ ApprovalAfterRejoin oldRejoin oldSettle := by
   dsimp only at h1
   have h2 := h1.2 (reviewed approval oldRejoined) 1 (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact absurd (congrArg Task.state h2) (by decide +kernel)
 
 /-- The stall, LEGION's ruling (A): on the same path the copy without the ruling leaves `c` waiting for its attestation
@@ -277,6 +278,26 @@ theorem refutes_stall : ¬ UnreportedRejoins stalledSettle := by
 theorem held_approval_decides :
     ((Workflow.step (joined (settleAttestations (reviewed approval rejoined)).s) (NewReport 400 newReport)).1.tasks.getD
       1 default).state = TaskPassed := by
+  decide +kernel
+
+/-- `S` with `c`'s new join having moved its pull request's head to `c2`. -/
+def movedHead (S : State) : State :=
+  { S with
+    pullRequest := { S.pullRequest with head := "c2" },
+    tasks := S.tasks.map fun t => if t.id == "c" then { t with pullHead := "c2", joinedHead := "c2" } else t }
+
+/-- The control of `held_approval_decides`, the head check: the held approval decides only at the head it approved.
+Where `c`'s new join moved its head to `c2`, its reviewer's report at `c2` meets an approval of `c1`, which approves
+nothing (`pullRound` reads `approvalStands`, the approval's head the pull request's head; the settle's gate reads
+`decision.head == t.pullHead`): `c` stays at its reviewer, running, waiting for a new decision, the approval of `c1`
+still on its row. -/
+theorem held_approval_moved_head :
+    ((Workflow.step (movedHead (joined (settleAttestations (reviewed approval rejoined)).s))
+      (NewReport 400 { newReport with commit := "c2" })).1.tasks.getD 1 default).state = TaskRunning ∧
+    ((Workflow.step (movedHead (joined (settleAttestations (reviewed approval rejoined)).s))
+      (NewReport 400 { newReport with commit := "c2" })).1.tasks.getD 1 default).«at» = 1 ∧
+    ((Workflow.step (movedHead (joined (settleAttestations (reviewed approval rejoined)).s))
+      (NewReport 400 { newReport with commit := "c2" })).1.tasks.getD 1 default).wait = "" := by
   decide +kernel
 
 /-- Control of case (ii) and of the stall: (2a)'s recovery is unchanged. With the second request for changes as `c`'s

@@ -307,11 +307,12 @@ def enteredRow (s : State) (t : Task) (step : LineStep) : Row × Bool := Id.run 
     row := { row with reviewedHead := own.head }
   return (row, kept || row.reviewedHead != "" || row.reviews.length != 0)
 
-/-- Go's `unreported`: `row` holds only the completion a rejoin kept (`rejoinedRow`): a completion and no report (no
-Commit and no Record), and no reviewer's own approval to decide its round. A person's approval on it waits for a report
-on the current join (LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
+/-- Go's `unreported`: `row`, a reviewer's row, holds only the completion a rejoin kept (`rejoinedRow`): a completion and
+no report (no Commit and no Record), and no reviewer's own approval to decide its round. A person's approval on it waits
+for a report on the current join (LEGION's ruling (A), 2026-12-19 12:50:38Z: "its reviewer row holding only the
+completion the rejoin kept"). Another role's row is never unreported: its completion stands as it did. -/
 def unreported (row : Row) : Bool :=
-  row.completed != 0 && row.commit == "" && row.record == "" &&
+  row.role == Reviewer && row.completed != 0 && row.commit == "" && row.record == "" &&
     !(row.decision.state == DecisionApproved && !row.decision.person)
 
 /-- Go's `rejoinedRow`: `row`, the row of the step a rejoin enters (`rejoinAttester`), as the rejoin leaves it: as an

@@ -3874,11 +3874,23 @@ func stepCases() []stepCase {
 			// Ruling (A)'s end: after that rejoin c's join ended and its reviewer, on the new join (entry 2), reports at
 			// c1: the held approval decides the round on that report, and c passes.
 			name:   "rejoin_held_approval_decides",
-			start:  rejoinRoundHeld(),
+			start:  rejoinRoundHeld(false),
 			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReport())},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed {
 					t.Errorf("after c's reviewer's report on the new join c = state %s, wait %q; want it passed on the held approval", c.State, c.Wait)
+				}
+			},
+		},
+		{
+			// The head check, the control of rejoin_held_approval_decides: the new join moved c's head to c2, and its
+			// reviewer reports at c2. The held approval of c1 approves nothing there: c stays at its reviewer.
+			name:   "rejoin_held_approval_moved_head_control",
+			start:  rejoinRoundHeld(true),
+			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReportAt("c2"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.At != 1 || c.Wait != "" {
+					t.Errorf("after c's reviewer's report at the moved head c = state %s, place %d, wait %q; want it running at its reviewer", c.State, c.At, c.Wait)
 				}
 			},
 		},
@@ -4351,20 +4363,27 @@ func rejoinRoundJoined(d workflow.ReviewDecision) workflow.State {
 
 // rejoinRoundHeld is the state of rejoinRoundWaiting with a person's approval at c1, as the copy's settle leaves it (c
 // joined again at attempt 3, the approval held on its row: LEGION's ruling (A)), after c's join ended and its reviewer
-// started on the new join (entry 2). The state is the Go step's, as both copies start from it.
-func rejoinRoundHeld() workflow.State {
+// started on the new join (entry 2); moved, the join moved c's pull request's head to c2. The state is the Go step's,
+// as both copies start from it.
+func rejoinRoundHeld(moved bool) workflow.State {
 	s, _ := workflow.Step(rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
 		workflow.NewSettle(300))
 	s.Tasks = slices.Clone(s.Tasks)
 	s.Tasks[1].Wait = ""
+	if moved {
+		s.PullRequest.Head, s.Tasks[1].PullHead, s.Tasks[1].JoinedHead = "c2", "c2", "c2"
+	}
 	s.Runs = append(slices.Clone(s.Runs), workflow.Run{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
 	return s
 }
 
 // rejoinRoundReport is c's reviewer's report on the new join, at c1, bringing no decision of its own.
-func rejoinRoundReport() workflow.Report {
+func rejoinRoundReport() workflow.Report { return rejoinRoundReportAt("c1") }
+
+// rejoinRoundReportAt is rejoinRoundReport at head.
+func rejoinRoundReportAt(head string) workflow.Report {
 	return workflow.Report{Key: "c-review-2", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
-		Commit: "c1", Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
+		Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
 }
 
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.

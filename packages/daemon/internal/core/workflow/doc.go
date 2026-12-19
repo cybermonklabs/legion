@@ -723,7 +723,7 @@
 // 02:28:59Z: it implements nothing, so the rejoin sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes, or its row holds only the completion a rejoin kept (Completed, no
+// failed or requested changes, or its reviewer's row holds only the completion a rejoin kept (Completed, no
 // Commit and no Record) and no reviewer's own approval decides it, whatever a person decided
 // (LEGION's ruling (A), 2026-12-19 12:50:38Z), or its join is no longer current. The rejoin enters
 // that place, so its role's row there loses its round as an entry's does (Commit, Summary, Record,
