@@ -57,7 +57,7 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 
 // R is the newest `since` among elements this page may create, not the manifest's
 // version. Skills and docs make version 16 the page's creatable version. Size is read from 16
-// but created from 19; the task's issue, plan_role, ci_repo and branches are created from V+1.
+// and, like the task's issue, plan_role, ci_repo and branches, created from V+1.
 test("the compiled manifest stages task size and branch-scoped checks while creating skills and docs", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
@@ -71,7 +71,7 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(18);
+  expect(version).toBe(19);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -143,7 +143,7 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
   const withoutStagedElements = (schema: BlockSchema): BlockSchema =>
     withoutTaskIssue(withoutBranches(withoutCIRepo(withoutPlanRole(schema))));
   const taskMetadata: [string, BlockAttributeKind, number][] = [
-    ["size", "minutes", 19],
+    ["size", "minutes", version + 1],
     ["skills", "string[]", 16],
     ["docs", "string[]", 16],
   ];
@@ -160,12 +160,12 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
     since: 17,
     creatable_since: version + 1,
   });
-  // At versions 17 and 18, size cannot be created and does not raise R without skills and docs.
-  for (const reads of [17, 18]) {
+  // At versions 17 to 19, size cannot be created and does not raise R without skills and docs.
+  for (const reads of [17, 18, 19]) {
     const schema = { ...compiledBlockSchema, version: reads };
     expect(schemaCreatable(withoutAttributes(schema, "plan_task", ["skills", "docs"]))).toBe(12);
   }
-  // At 19, size becomes creatable. Without the newer branches and issue it raises R to 16;
+  // At V+1, size becomes creatable. Without the newer branches and issue it raises R to 16;
   // removing size too exposes ci_repo at 14.
   const nextWithoutBranchesAndTaskFields = withoutAttributes(
     withoutBranches(raisedByOne(compiledBlockSchema)),
@@ -221,12 +221,12 @@ test("the compiled manifest stages task size and branch-scoped checks while crea
     versionsOf(merges).since
   );
 
-  // At V+1, `branches` sets R to V, with or without task metadata; without `branches`, the task's
-  // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their original reader order.
+  // At V+1, `branches` sets R to its since, 18, with or without task metadata; without `branches`,
+  // the task's issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes
+  // ci_repo, then plan_role, then the decision group, in their original reader order.
   const next = raisedByOne(compiledBlockSchema);
-  expect(schemaCreatable(next)).toBe(version);
-  expect(schemaCreatable(withoutTaskMetadata(next))).toBe(version);
+  expect(schemaCreatable(next)).toBe(versionsOf(branches).since);
+  expect(schemaCreatable(withoutTaskMetadata(next))).toBe(versionsOf(branches).since);
   expect(schemaCreatable(withoutBranches(next))).toBe(17);
   expect(schemaCreatable(withoutTaskIssue(withoutBranches(next)))).toBe(16);
   expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(next))))).toBe(14);

@@ -330,9 +330,9 @@ test("no write of the editor creates a requirement holding a list, whose content
 
 /** The version from which an editor creates a task's size: the version that creates check's
  *  branches, above this manifest's. */
-const sizeCreatableSince = 19;
+const sizeCreatableSince = 20;
 
-test("task skills and docs are created at 16, size is read from 16 and created from 19, and a version-15 editor knows none of them", async () => {
+test("task skills and docs are created at 16, size is read from 16 and created from 20, and a version-15 editor knows none of them", async () => {
   const task = manifest.types.find((type) => type.name === "plan_task");
   if (task === undefined) throw new Error("the manifest declares no plan_task");
   for (const name of ["skills", "docs"]) {
@@ -385,10 +385,11 @@ test("task skills and docs are created at 16, size is read from 16 and created f
       )
     ).toThrow(`must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`);
   }
+  // A build of version 15 declares no content shape: each is read from 19.
   const older: BlockSchema = {
     ...manifest,
     version: 15,
-    types: manifest.types.map((type) =>
+    types: manifest.types.map(({ content_versions: _, ...type }) =>
       type.name === "plan_task"
         ? {
             ...type,
