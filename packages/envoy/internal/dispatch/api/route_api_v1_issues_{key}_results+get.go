@@ -69,7 +69,8 @@ var _ = declareRoute(routeDecl{
 		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
 		"Each subject carries its own CI read. state is pass, fail, no_result or unread. " +
 		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, no_head, not_derived_at, read_failed or github_unreadable. " +
-		"absent means the head has no run of that name. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head. Both read_failed and github_unreadable have state unread. " +
+		"absent means the head has no run of that name, or the run is ci-ok's (named ci-ok, or ci-ok (<why>)) and started at or after " + ciOKEvidenceEndText + " or carries no started_at: from then a pull request's run of ci.yaml runs no test job, so ci-ok proves no check there, whatever its conclusion. Of a head's runs of ci-ok's, the newest that started before then decides, whatever later run of the name the head holds, and derives as any other run. " +
+		"read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head. Both read_failed and github_unreadable have state unread. " +
 		"no_head means Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; ci then names no commit, and names that ci_repo as repo where the check carries one. " +
 		"detail names the case and includes GitHub's answer if GitHub could not be read. line is the pull-request body line for the check, with one … in place of each run of consecutive dropped words. " +
 		"commit and repo identify the head, and result names the derived result for a pass or fail. " +
