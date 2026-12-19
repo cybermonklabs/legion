@@ -1,0 +1,5 @@
+{
+  "entries": [
+    {"id": "r18-interrupts-turn-id", "row": 18, "method": "POST", "pattern": "/api/v1/agents/{session_id}/interrupts", "version": 1, "field": "turn_id", "branch": "json", "class": "refuses", "keyed": true, "testHook": false},
+  ]
+}

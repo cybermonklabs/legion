@@ -23,12 +23,17 @@ func TestEveryInventoryRefusalHasARow(t *testing.T) {
 	refusals := map[string]identifierEntry{}
 	unreachable := map[string]identifierEntry{}
 	for _, entry := range inventory.Entries {
-		switch {
-		case entry.Class != "refuses":
-		case entry.Unreachable:
-			unreachable[entry.ID] = entry
+		switch entry.Class {
+		case classRefuses:
+			if entry.Unreachable {
+				unreachable[entry.ID] = entry
+			} else {
+				refusals[entry.ID] = entry
+			}
+		case classCompat, classReads, classUnreadAtBase:
+			// None of these is a refusal the head build makes, so no table declares a row for it.
 		default:
-			refusals[entry.ID] = entry
+			t.Errorf("%s: class %q is one this test does not read", entry.named(), entry.Class)
 		}
 	}
 	declared := map[string]bool{}

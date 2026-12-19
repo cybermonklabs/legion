@@ -18,7 +18,18 @@ func TestEveryKeyedInventoryRouteHasALoneCRRule(t *testing.T) {
 		mounted[route.Method+" "+route.Pattern] = route
 	}
 	for _, entry := range inventory.Entries {
-		if entry.Class != "refuses" || !entry.Keyed {
+		switch entry.Class {
+		case classRefuses:
+		case classCompat, classReads, classUnreadAtBase:
+			// The keyed layer has no lone-CR refusal of these to make before it claims a key: a compat
+			// form meets the refusal it met before, a read takes no key, and the base build no longer
+			// reads an unread-at-base entry's field.
+			continue
+		default:
+			t.Errorf("%s: class %q is one this test does not read", entry.named(), entry.Class)
+			continue
+		}
+		if !entry.Keyed {
 			continue
 		}
 		name := entry.Method + " " + entry.Pattern
