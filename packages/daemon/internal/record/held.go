@@ -349,7 +349,7 @@ func HeldReasonOf(issue Issue, facts HeldFacts) (HeldReason, []string) {
 	case recorded && (root.Status == DoneStatus || Lingering(root, facts.Facts.Now) ||
 		(!claim.IsTreeRoot(issue.Key, issue.Tree) && reopensAtPromotion(root, facts.Facts))):
 		return HeldTreeClosed, []string{issue.Tree}
-	case recorded && (root.Status == "backlog" || root.Status == "icebox"):
+	case recorded && ParkedPastLinger(root, facts.Facts.Now):
 		return HeldTreeParked, []string{issue.Tree}
 	case claim.IsTreeRoot(issue.Key, issue.Tree) && !issue.HandedOver:
 		return HeldLabelOff, nil

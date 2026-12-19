@@ -1,4 +1,9 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
+load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+# gazelle:build_tags capture
 
 go_library(
     name = "bus",
@@ -8,6 +13,7 @@ go_library(
         "bucket_grant.go",
         "callback_lines.go",
         "ci_publish.go",
+        "clickhouse_durable.go",
         "close_settled.go",
         "confirm.go",
         "conn_lives.go",
@@ -17,6 +23,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "intake.go",
         "keeper.go",
         "kept_expiry.go",
         "kv.go",
@@ -84,11 +91,13 @@ go_library(
 
 go_test(
     name = "bus_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
         "adoption_test.go",
+        "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
         "bound_jetstream_places_test.go",
@@ -103,6 +112,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
         "ci_publish_test.go",
+        "clickhouse_durable_test.go",
         "clock_options_test.go",
         "close_answer_test.go",
         "close_core_publish_test.go",
@@ -135,6 +145,7 @@ go_test(
         "credential_test.go",
         "credential_wait_test.go",
         "default_logger_test.go",
+        "dial_reach_test.go",
         "dotted_machine_id_test.go",
         "drain_hook_edges_test.go",
         "drain_kv_watcher_test.go",
@@ -179,6 +190,7 @@ go_test(
         "kv_message_reads_test.go",
         "kv_read_limit_test.go",
         "kv_revision_leader_read_test.go",
+        "kv_stored_keys_capture_test.go",
         "kv_stored_keys_loss_test.go",
         "kv_stored_keys_test.go",
         "kv_unanswered_test.go",
@@ -186,6 +198,7 @@ go_test(
         "kv_watch_refusal_test.go",
         "kv_within_no_stream_test.go",
         "kv_within_test.go",
+        "late_drop_report_test.go",
         "legacy_subjects_test.go",
         "legion_wake_topic_test.go",
         "life_drop_test.go",
@@ -200,6 +213,7 @@ go_test(
         "marker_gate_test.go",
         "name_test.go",
         "narrowed_filter_cluster_test.go",
+        "native_subject_project_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
         "no_stream_lagging_test.go",
@@ -342,6 +356,8 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/goroutinetest",
@@ -357,6 +373,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsversion",
@@ -373,24 +390,31 @@ go_test(
     ],
 )
 
-# The tests of bus_test's //go:build natslive files, in its build with that tag.
+# The tests of bus_test's //go:build natslive files, in its build with that tag. They start the
+# hub's NATS image and the older one (testnats.HubImage and LegacyImage) from //bazel/images.
 # keep
 go_tagged_test(
     name = "bus_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "bus_test",
     deadline = 600,
-    env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
-    tag = "natslive",
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    env = {
+        "LEGION_TEST_TESTNATS_HUB_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
+        "LEGION_TEST_TESTNATS_LEGACY_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
+    },
+    images = [
+        "//bazel/images:ci_nats_2_10",
+        "//bazel/images:ci_nats_2_15_4_alpine",
     ],
+    tag = "natslive",
+    tags = ["requires-docker"],
 )
 
 # The one test the race build cannot run (//go:build !race), in the plain build.
 # keep
 go_test_part(
     name = "bus_norace_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "bus_test",
     args = [
         "-test.run",

@@ -12,6 +12,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/workflowstore",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/commitid",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -24,7 +25,7 @@ go_library(
 
 go_test(
     name = "workflowstore_test",
-    timeout = "long",  # keep
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 44.0 s
     srcs = [
         "commits_test.go",
         "plans_join_test.go",

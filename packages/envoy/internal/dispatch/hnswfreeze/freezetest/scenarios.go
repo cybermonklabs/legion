@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -42,6 +43,10 @@ type Harness struct {
 	// Threshold zero tests the production expression with the server's actual setting.
 	// A positive value is the absolute override used by small isolated Go fixtures.
 	Threshold int64
+	// CheckpointBeforePass runs a CHECKPOINT in case a after its tables are made and aged, just
+	// before its server starts: the window in which a timed or WAL-triggered checkpoint, or another
+	// session's CHECKPOINT on a shared server, can run. Only a test sets it.
+	CheckpointBeforePass bool
 }
 
 // Failure identifies the behavioral predicate, so a broken fixture cannot count as a successful
@@ -238,17 +243,6 @@ func (h Harness) xid(ctx context.Context, name string) (string, error) {
 	return value, err
 }
 
-// checkpoint performs a checkpoint, which needs superuser or pg_checkpoint, and returns the
-// count of checkpoints performed so far.
-func (h Harness) checkpoint(ctx context.Context) (int64, error) {
-	if err := h.exec(ctx, `checkpoint`); err != nil {
-		return 0, err
-	}
-	var done int64
-	err := h.DB.Pool.QueryRow(ctx, `select num_done from pg_stat_checkpointer`).Scan(&done)
-	return done, err
-}
-
 func (h Harness) completed(ctx context.Context, line, name string, requireNew bool) error {
 	if field(line, "index_scans") != "0" {
 		return failed("index_scans", "%s", line)
@@ -297,16 +291,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	if which == "f" {
 		return h.empty(ctx)
 	}
-	var checkpointsBefore int64
-	if which == "a" {
-		// PostgreSQL freezes a page even without FREEZE when the vacuum writes its first full-page
-		// image after a checkpoint (pruneheap.c). The no-FREEZE wrong build therefore fails (a) only
-		// when no checkpoint runs between the tables' creation and the pass: this case takes one now,
-		// which restarts the timed schedule, and refuses a run in which another one is performed.
-		if checkpointsBefore, err = h.checkpoint(ctx); err != nil {
-			return err
-		}
-	}
 	if err = h.makeTable(ctx, "first", true, 100); err != nil {
 		return err
 	}
@@ -334,10 +318,39 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	if which == "g" {
 		return h.two(ctx)
 	}
-	plainBefore := ""
+	plainBefore, holding := "", ""
+	var holder pgx.Tx
 	if which == "a" {
 		plainBefore, err = h.xid(ctx, "freeze_proof.plain")
 		if err != nil {
+			return err
+		}
+		// A VACUUM without FREEZE still freezes a page when it writes the page's first full-page
+		// image after a checkpoint, for its prune or for a hint bit under data checksums, and the
+		// page would then be all-frozen (pruneheap.c). After a checkpoint such a build can reach
+		// the removable cutoff. A row that an open transaction is deleting keeps its page from
+		// becoming all-visible, so no vacuum freezes that page on its own; only FREEZE freezes the
+		// row's committed xmin, which is older than the cutoff. The transaction stays open until
+		// the case ends; the case checks that it held through every run.
+		if holder, err = h.DB.Pool.Begin(ctx); err != nil {
+			return err
+		}
+		defer holder.Rollback(ctx)
+		for _, name := range []string{"freeze_proof.first", "freeze_proof.second"} {
+			tag, deleteErr := holder.Exec(ctx, `delete from `+name+` where id = 1`)
+			if deleteErr != nil {
+				return deleteErr
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("fixture: the open transaction deleted %d rows of %s, not 1", tag.RowsAffected(), name)
+			}
+		}
+		if err = holder.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&holding); err != nil {
+			return err
+		}
+	}
+	if which == "a" && h.CheckpointBeforePass {
+		if err = h.exec(ctx, `checkpoint`); err != nil {
 			return err
 		}
 	}
@@ -349,18 +362,6 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 	// The first barrier is bounded for the deliberate no-vacuum wrong-threshold build too.
 	if err = h.inventory(ctx, p); err != nil {
 		return err
-	}
-	if which == "a" {
-		var checkpointsAfter int64
-		if err = h.DB.Pool.QueryRow(ctx, `select num_done from pg_stat_checkpointer`).Scan(&checkpointsAfter); err != nil {
-			return err
-		}
-		if err = h.record("a-checkpoints", map[string]any{"before": checkpointsBefore, "after": checkpointsAfter}); err != nil {
-			return err
-		}
-		if checkpointsAfter != checkpointsBefore {
-			return failed("checkpoint", "%d checkpoints ran between the tables' creation and the pass", checkpointsAfter-checkpointsBefore)
-		}
 	}
 	if which == "b" {
 		// Each pass rereads the catalog, where freeze_proof.first, just frozen, is far below the
@@ -395,8 +396,28 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if err = h.completed(ctx, runs[0], name, true); err != nil {
 			return err
 		}
+		if which == "a" {
+			// The open transaction holds back the VACUUM's horizon, so the run's cutoff is at or
+			// before its xid; a later cutoff means the VACUUM ran after the transaction ended.
+			var held bool
+			if err = h.DB.Pool.QueryRow(ctx, `select age($1::xid) >= age($2::xid)`, field(runs[0], "cutoff"), holding).Scan(&held); err != nil {
+				return err
+			}
+			if !held {
+				return fmt.Errorf("fixture: %s's run has a removable cutoff after the open transaction %s: %s", name, holding, runs[0])
+			}
+		}
 	}
 	if which == "a" {
+		// The transaction began before the server started and is still open, as the same
+		// transaction, after every run is judged: its delete was in progress through each VACUUM.
+		var still string
+		if err = holder.QueryRow(ctx, `select (pg_current_xact_id()::text::bigint % 4294967296)::text`).Scan(&still); err != nil {
+			return fmt.Errorf("fixture: the open transaction %s ended before the case judged its runs: %w", holding, err)
+		}
+		if still != holding {
+			return fmt.Errorf("fixture: the open transaction %s is now %s", holding, still)
+		}
 		after, read := h.xid(ctx, "freeze_proof.plain")
 		if read != nil {
 			return read
@@ -404,7 +425,7 @@ func (h Harness) Scenario(ctx context.Context, which string) (err error) {
 		if after != plainBefore || len(lines(p.Logs(), runMessage, "freeze_proof.plain")) != 0 {
 			return failed("non_hnsw", "plain heap changed %s -> %s", plainBefore, after)
 		}
-		return h.record("a", map[string]any{"plain_before": plainBefore, "plain_after": after, "logs": p.Logs()})
+		return h.record("a", map[string]any{"plain_before": plainBefore, "plain_after": after, "holding_xid": holding, "logs": p.Logs()})
 	}
 	if which != "b" {
 		return fmt.Errorf("unknown scenario %q", which)
@@ -526,9 +547,48 @@ func (h Harness) quietHorizon(ctx context.Context, table string) error {
 	})
 }
 
+// pinPage pins one page of table from a cursor on a connection of its own, and returns what
+// unpins it; the second and later calls do nothing. An aggressive VACUUM freezes a page that holds
+// a tuple older than its freeze cutoff only under the page's cleanup lock, which a pin withholds, so
+// it waits there (wait event BufferPin) until the pin goes. A cancel still ends that wait, so a
+// worker held this way can still be cancelled. Call it after the heap's last write it must
+// freeze: the cursor's snapshot is part of the vacuum's horizon.
+func (h Harness) pinPage(ctx context.Context, table string) (func() error, error) {
+	conn, err := h.DB.Pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		conn.Release()
+		return nil, err
+	}
+	var page string
+	if _, err = tx.Exec(ctx, `declare pinned_page cursor for select ctid::text from `+table); err == nil {
+		err = tx.QueryRow(ctx, `fetch 1 from pinned_page`).Scan(&page)
+	}
+	if err != nil {
+		err = fmt.Errorf("pin a page of %s: %w", table, errors.Join(err, tx.Rollback(ctx)))
+		conn.Release()
+		return nil, err
+	}
+	var once sync.Once
+	var unpinned error
+	return func() error {
+		once.Do(func() {
+			unpinned = tx.Rollback(context.WithoutCancel(ctx))
+			conn.Release()
+		})
+		return unpinned
+	}, nil
+}
+
 func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) (err error) {
-	// About 4,000 heap pages. At cost limit 1 and 10 ms delay the worker stays observable
-	// beyond the real 30 s timeout. This table alone is slowed; no cluster flag is changed.
+	// About 4,000 heap pages. Case c's ordinary worker, at cost limit 1 and 10 ms delay, stays
+	// observable until the freeze backend queues behind it. Case d's wraparound worker is held by a
+	// pinned page instead (pinPage), not slowed: it must outlive the real 30 s timeout, and once the
+	// pin goes it finishes of its own accord at its normal pace. Only this table's settings change;
+	// no cluster flag is changed.
 	if err = h.exec(ctx, `drop table freeze_proof.first`); err != nil {
 		return err
 	}
@@ -538,9 +598,18 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if err = h.age(ctx, max(120000, threshold+1000)); err != nil {
 		return err
 	}
-	options := `autovacuum_enabled=true, autovacuum_vacuum_threshold=0, autovacuum_vacuum_scale_factor=0, autovacuum_vacuum_cost_delay=10, autovacuum_vacuum_cost_limit=1`
-	if which == "d" {
-		options += `, autovacuum_freeze_max_age=100000`
+	options := `autovacuum_enabled=true, autovacuum_vacuum_threshold=0, autovacuum_vacuum_scale_factor=0`
+	unpin := func() error { return nil }
+	if which == "c" {
+		options += `, autovacuum_vacuum_cost_delay=10, autovacuum_vacuum_cost_limit=1`
+	} else {
+		// A freeze table age of zero makes the forced worker aggressive and a freeze min age of
+		// zero makes it freeze every tuple, so it must wait for the pinned page's cleanup lock.
+		options += `, autovacuum_freeze_max_age=100000, autovacuum_freeze_table_age=0, autovacuum_freeze_min_age=0`
+		if unpin, err = h.pinPage(ctx, "freeze_proof.first"); err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, unpin()) }()
 	}
 	if err = h.exec(ctx, `alter table freeze_proof.first set (`+options+`)`, `select pg_stat_force_next_flush()`); err != nil {
 		return err
@@ -618,6 +687,10 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	if err = h.inventory(ctx, p); err != nil {
 		return err
 	}
+	// The assertion above is the worker's survival; now let it run to its end at its own pace.
+	if err = unpin(); err != nil {
+		return err
+	}
 	if err = h.wait(ctx, "wraparound autovacuum to finish of its own accord", func() (bool, error) {
 		var exists bool
 		err := h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where pid=$1)`, pid).Scan(&exists)
@@ -625,9 +698,9 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 	}); err != nil {
 		return err
 	}
-	// Autovacuum's own freeze made the heap young. Restore its normal freeze age and
+	// Autovacuum's own freeze made the heap young. Restore its normal freeze settings and
 	// age it again so the later pass is owed, without forcing a second wraparound worker.
-	if err = h.exec(ctx, `alter table freeze_proof.first reset (autovacuum_freeze_max_age)`); err != nil {
+	if err = h.exec(ctx, `alter table freeze_proof.first reset (autovacuum_freeze_max_age, autovacuum_freeze_table_age, autovacuum_freeze_min_age)`); err != nil {
 		return err
 	}
 	mark := len(p.Logs())
@@ -646,10 +719,7 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 
 func (h Harness) two(ctx context.Context) (err error) {
 	// The two homes serve one database, so both processes need the same signing key.
-	signingKey, err := auth.NewSigningKey()
-	if err != nil {
-		return fmt.Errorf("generate the two-process fixture's signing key: %w", err)
-	}
+	signingKey := auth.NewSigningKey()
 	start := h.Start
 	h.Start = func(label string, env map[string]string) (Process, error) {
 		env["DISPATCH_SIGNING_KEY"] = signingKey

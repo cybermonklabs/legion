@@ -62,6 +62,26 @@ func (s *server) requireAgentSecrets(w http.ResponseWriter, r *http.Request) (*c
 	return s.deps.AgentSecrets, true
 }
 
+func (s *server) decidingBrokerCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *cipher.Client, bool) {
+	return s.brokerCaller(w, r, true)
+}
+
+func (s *server) readingBrokerCaller(w http.ResponseWriter, r *http.Request) (model.Actor, *cipher.Client, bool) {
+	return s.brokerCaller(w, r, false)
+}
+
+func (s *server) brokerCaller(w http.ResponseWriter, r *http.Request, deciding bool) (model.Actor, *cipher.Client, bool) {
+	actor, ok := s.actingPerson(w, r)
+	if !ok {
+		return model.Actor{}, nil, false
+	}
+	if deciding {
+		noteActingAgent(r, actor)
+	}
+	client, ok := s.requireAgentSecrets(w, r)
+	return actor, client, ok
+}
+
 // relayBrokerResponse writes the broker's answer as /api/v1 relays it: its raw JSON body on
 // success, its exact status and body for a *cipher.Error (the browser must see the broker's own
 // status and code, e.g. 409 RECORD_TERMINAL — /api/v1 never re-wraps it), with a 503's
@@ -227,12 +247,7 @@ func brokerApproverAtBrowser(r *http.Request) bool {
 // answers either route for one 403 DECIDE_ON_BROKER_PAGE with its approve_url, relayed verbatim like
 // every answer.
 func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -245,12 +260,7 @@ func (s *server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -263,12 +273,7 @@ func (s *server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	_, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -289,12 +294,7 @@ func (s *server) lookupMachineCredential(w http.ResponseWriter, r *http.Request)
 // holds the record, and refuses a record that can still be decided with 409 RECORD_PENDING and
 // one that was decided, or cancelled before its deadline, with 409 RECORD_TERMINAL.
 func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -305,11 +305,7 @@ func (s *server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request)
 // --- GET /api/v1/credential-grants, POST .../{id}/revoke ---
 
 func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -327,12 +323,7 @@ func (s *server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
 // it; and, as an approver, only for a person Dispatch does not call a restricted member. The
 // browser's body carries nothing Dispatch reads.
 func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -348,11 +339,7 @@ func (s *server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
 // to the caller, each row's person naming them), an expired one whose sessions still run among
 // them. Dispatch names the caller, so no one lists another person's machines or pods.
 func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -367,12 +354,7 @@ func (s *server) listMachineLogins(w http.ResponseWriter, r *http.Request) {
 // BROKER_POD_OPERATORS maps the pod's account to. The browser's body carries nothing Dispatch
 // reads.
 func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -387,11 +369,7 @@ func (s *server) revokeMachineLogin(w http.ResponseWriter, r *http.Request) {
 // from the request, so nobody lists another person's sign-ins; the broker lists only that
 // person's.
 func (s *server) listSignIns(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.readingBrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -405,12 +383,7 @@ func (s *server) listSignIns(w http.ResponseWriter, r *http.Request) {
 // broker answers a sign-in of anyone else as an unknown id. The browser's body carries nothing
 // Dispatch reads.
 func (s *server) revokeSignIn(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
-	}
-	noteActingAgent(r, actor)
-	client, ok := s.requireAgentSecrets(w, r)
+	actor, client, ok := s.decidingBrokerCaller(w, r)
 	if !ok {
 		return
 	}

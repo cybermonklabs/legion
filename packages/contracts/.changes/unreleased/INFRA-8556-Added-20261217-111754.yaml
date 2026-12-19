@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `path`, optional, on `SearchStep`, which
+  `GET /api/v1/search-records` and `GET /api/v2/search-records` answer in each record's `steps`: on
+  the `bm25_read` step, the path the search's keyword read took, `wide` or `narrow`. Every other
+  step, a read that failed before it chose a path, and a record an older build stored leave it out.
+time: 2026-12-17T11:17:54Z
+custom:
+    Issue: INFRA-8556
