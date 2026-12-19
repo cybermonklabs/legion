@@ -34,6 +34,7 @@ import {
   typeInto,
   updateFrame,
 } from "./pending-fixture";
+import { storedRowsOf } from "./pending-raw";
 
 withFakeIndexedDB();
 
@@ -418,6 +419,10 @@ test("two tabs moving the same kept edits at once answer none unrecorded, and lo
 
   expect({ first: first.unrecorded, second: second.unrecorded }).toEqual({ first: [], second: [] });
   expect(await Promise.all(rows.map(recorded))).toEqual([true, true, true]);
+  // One row of each edit, not two: a record that meets a key the other tab took answers that
+  // row's number where it holds the same bytes, rather than writing the edit again above it
+  // (`openPendingEdits`, `heldSeq`).
+  expect(await storedRowsOf(artifact)).toHaveLength(3);
   expect(Object.keys(snapshot(storage))).toEqual([]);
 });
 

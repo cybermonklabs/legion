@@ -6,6 +6,7 @@
  */
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
+import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
 import {
@@ -24,7 +25,16 @@ import { withFakeIndexedDB } from "./fake-indexeddb";
 import { withMarksEditor } from "./marks-editor";
 import { before, typeOnThePage } from "./page-input";
 import { placeCaret, withDomGlobals } from "./paste";
-import { artifactId, closeStores, paragraphText, SERVER, storeFor } from "./pending-fixture";
+import {
+  artifactId,
+  closeStores,
+  paragraphText,
+  SERVER,
+  storeFor,
+  syncStatusFrame,
+  typeInto,
+  updateFrame,
+} from "./pending-fixture";
 
 withFakeIndexedDB();
 
@@ -211,6 +221,22 @@ function heldConnection(): SessionConnection & {
     unsavedRows: () => [],
   };
   return connection;
+}
+
+/** `heldConnection` that also tells its session of each change of what the store holds, as a
+ *  document's connection does (`DocumentConnection.onUnsavedChanged`): `changed()` tells it. */
+function reportingConnection(): ReturnType<typeof heldConnection> & { changed(): void } {
+  const held = heldConnection();
+  const listeners = new Set<() => void>();
+  return Object.assign(held, {
+    changed() {
+      for (const listener of [...listeners]) listener();
+    },
+    onUnsavedChanged(listener: () => void) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
 }
 
 const entry = (text: string) => ({ from: 1, text, to: 1 });
@@ -436,5 +462,114 @@ test("on pagehide the input a closed connection left as not saved is kept in loc
       ).toHaveLength(1);
     },
     store.wrap
+  );
+});
+
+// An edit the store refused shows as not saved until Dispatch acknowledges it: the page then holds
+// no copy of its own that anything could lose. The connection tells the session of each change of
+// what the store holds, and the session reads the answer again, so the notice goes with the
+// acknowledgement and no save has to be asked for it.
+test("an entry stops showing once the connection reports the edit was acknowledged", async () => {
+  const artifact = artifactId();
+  const connection = reportingConnection();
+  const session = createEditingSession(artifact);
+  session.open(connection);
+  cleanups.push(() => session.close());
+  const saving = session.saveUnreadInput();
+  connection.answer({ unsaved: [entry("refused, then acknowledged")] });
+  await saving;
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["refused, then acknowledged"]);
+
+  // Dispatch acknowledges the edit: the store holds no edit of this page that is not saved.
+  connection.changed();
+  await until("the session reads the connection's answer again", () => connection.asked === 2);
+  connection.answer({ unsaved: [] });
+
+  await until(
+    "the entry goes with the acknowledgement",
+    () => unsavedInputOf(artifact).length === 0
+  );
+});
+
+// A change that leaves the edit refused or unconfirmed changes nothing shown: the page still holds
+// the only copy, and its words stay until the edit is acknowledged or discarded.
+test("an entry stays while the connection reports the edit is still not saved", async () => {
+  const artifact = artifactId();
+  const connection = reportingConnection();
+  const session = createEditingSession(artifact);
+  session.open(connection);
+  cleanups.push(() => session.close());
+  const saving = session.saveUnreadInput();
+  connection.answer({ unsaved: [entry("still refused")] });
+  await saving;
+
+  connection.changed();
+  await until("the session reads the connection's answer again", () => connection.asked === 2);
+  connection.answer({ unsaved: [entry("still refused")] });
+  for (let turn = 0; turn < 30; turn += 1) await Promise.resolve();
+
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["still refused"]);
+});
+
+// The main case of a stale notice: an edit IndexedDB refused shows as not saved, and Dispatch then
+// acknowledges it. A refused write adds no row, so no count changes, and the acknowledgement
+// clears no row either: the sync reports the change of what no store holds (`report`,
+// `clearUpdate`), the connection tells the session, and the notice goes. Driven through a real
+// `PendingSync` and a real session, joined as `createDocumentConnection` joins them.
+test("an edit IndexedDB refused stops showing as not saved once Dispatch acknowledges it", async () => {
+  const artifact = artifactId();
+  const doc = new Y.Doc();
+  const listeners = new Set<() => void>();
+  const sync = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange: () => {
+      for (const listener of [...listeners]) listener();
+    },
+    remoteOrigin: SERVER,
+    send: () => {},
+    store: storeFor(artifact, doc.clientID),
+  });
+  cleanups.push(() => sync.destroy());
+  const session = createEditingSession(artifact);
+  session.open({
+    destroy() {},
+    onUnsavedChanged(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    saved: () => sync.saved(),
+    unsavedRows: () => [],
+  });
+  cleanups.push(() => session.close());
+  sync.socketOpened();
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+
+  let update: Uint8Array | undefined;
+  const capture = (emitted: Uint8Array) => {
+    update = emitted;
+  };
+  const refusing = spyOn(IDBObjectStore.prototype, "add").mockImplementation(() => {
+    throw new DOMException("The quota is spent.", "QuotaExceededError");
+  });
+  try {
+    doc.on("update", capture);
+    typeInto(doc, "typed, refused, then acknowledged");
+    doc.off("update", capture);
+    await session.saveUnreadInput();
+  } finally {
+    doc.off("update", capture);
+    refusing.mockRestore();
+  }
+  if (update === undefined) throw new Error("typing emits an update");
+  expect(textsOf(unsavedInputOf(artifact))).toEqual(["typed, refused, then acknowledged"]);
+
+  sync.frameWritten(updateFrame(update));
+  await sync.frameReceived(syncStatusFrame(true));
+
+  await until(
+    "the acknowledgement takes the notice away",
+    () => unsavedInputOf(artifact).length === 0
   );
 });

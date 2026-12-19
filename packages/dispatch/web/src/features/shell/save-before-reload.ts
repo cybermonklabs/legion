@@ -30,10 +30,15 @@ function afterSave<T>(then: () => T): Promise<T> {
  * Reloads the page once the input of every open document is a saved row, or the store refused it,
  * or once `SAVE_BOUND_MS` has passed: a reload the page cannot hold back (a chunk that failed to
  * download, a retired build's own reload), in place of `window.location.reload()`. With no
- * document open it reloads in the caller's task, as that call did.
+ * document open it reloads in the caller's task, as that call did. Where `stillNeeded` is given
+ * and answers false once the save has settled, nothing reloads: a caller whose reload the wait
+ * made moot - a reader who began leaving the page in it - says so there.
  */
-export function reloadAfterSave(): Promise<void> {
-  return afterSave(() => window.location.reload());
+export function reloadAfterSave(stillNeeded: () => boolean = () => true): Promise<void> {
+  return afterSave(() => {
+    if (!stillNeeded()) return;
+    window.location.reload();
+  });
 }
 
 /**

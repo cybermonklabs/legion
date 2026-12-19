@@ -134,12 +134,26 @@ export interface PendingTally {
   oldestAt: number | undefined;
 }
 
+/** Whether `error` is IndexedDB's refusal of a key a row already holds (`ConstraintError`): the
+ *  store took the key between this tab's read of the client's last number and its write. */
+export function keyTaken(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === "ConstraintError"
+  );
+}
+
 export interface PendingEdits {
   /** Appends `update` as this client's next row, recorded at `at` (now where it is not given: a
    * row the page kept elsewhere as it went keeps the time it was typed). The sequence number is
-   * assigned at once; `written` settles when the row is stored, and the tally counts the row from
-   * then on. */
-  record(update: Uint8Array, at?: number): { seq: number; written: Promise<void> };
+   * assigned at once, and `written` settles with the number the row holds when it is stored,
+   * from when the tally counts it. The two differ where another tab took the number first (a tab
+   * the back-forward cache brought back meets a move of kept input under its own client): the
+   * store reads the client's last number again and writes the row above it, so a caller that
+   * clears or parks the row by its number uses the number `written` answers. */
+  record(update: Uint8Array, at?: number): { seq: number; written: Promise<number> };
   /** Deletes this client's row at exactly `seq`. */
   clear(seq: number): Promise<void>;
   /** Deletes this client's rows at `seq` and below. */
@@ -396,16 +410,35 @@ export async function openPendingEdits(
     return undefined;
   }
   const storedId = NEW_FORM + artifactId;
-  const last = await settled(
-    database
-      .transaction(STORE, "readonly")
-      .objectStore(STORE)
-      .openKeyCursor(
-        IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]),
-        "prev"
-      )
-  );
-  let seq = last === null ? 0 : (last.primaryKey as PendingKey)[2];
+  /** The highest number this client's rows of the document hold now, or 0 where it holds none. */
+  const lastSeq = async (): Promise<number> => {
+    const last = await settled(
+      database
+        .transaction(STORE, "readonly")
+        .objectStore(STORE)
+        .openKeyCursor(
+          IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]),
+          "prev"
+        )
+    );
+    return last === null ? 0 : (last.primaryKey as PendingKey)[2];
+  };
+  let seq = await lastSeq();
+  /** The number of a row of this client that holds `update` byte for byte, if one does. */
+  const heldSeq = async (update: Uint8Array): Promise<number | undefined> => {
+    const rows = (await settled(
+      database
+        .transaction(STORE, "readonly")
+        .objectStore(STORE)
+        .getAll(IDBKeyRange.bound([storedId, clientId, 0], [storedId, clientId, Number.MAX_VALUE]))
+    )) as PendingRow[];
+    const same = rows.find(
+      (row) =>
+        row.update.length === update.length &&
+        row.update.every((byte, index) => byte === update[index])
+    );
+    return same?.seq;
+  };
 
   // A request that throws as it is made (a value IndexedDB cannot clone, say) aborts the whole
   // transaction, so the requests made before it are not committed without it. The transaction is
@@ -475,8 +508,12 @@ export async function openPendingEdits(
   // Tells the document's other stores of this write, and reads the document again where the
   // write fails, since the count may hold a change the store never made. A record's write changes
   // the count only once it commits, so its refusal leaves the count as it was (`record`).
-  const written = (done: Promise<void>, { forgetsOnRefusal = true } = {}): Promise<void> => {
-    announce(artifactId, follower, done);
+  const written = <T>(done: Promise<T>, { forgetsOnRefusal = true } = {}): Promise<T> => {
+    announce(
+      artifactId,
+      follower,
+      done.then(() => {})
+    );
     return done.catch((error: unknown) => {
       if (forgetsOnRefusal) forget();
       throw error;
@@ -523,11 +560,42 @@ export async function openPendingEdits(
   return {
     record(update, at = Date.now()) {
       const row = nextRow(update, undefined, at);
-      const key = keyText([storedId, clientId, row.seq]);
-      const stored = write((store) => store.add(row)).then(() =>
-        change((counted) => counted.add(key, { at: row.at, kept: keptUnsent(row, deleteCount) }))
-      );
-      return { seq: row.seq, written: written(stored, { forgetsOnRefusal: false }) };
+      const stored = (async (): Promise<number> => {
+        let writing = row;
+        // A number another tab took is no reason to drop the person's typing: the store reads the
+        // client's last number again and writes the row above it. A tab the back-forward cache
+        // brings back holds its store open with the number it read when it opened, and a move of
+        // the input a going page kept writes rows under that client (`./unload-fallback.ts`). The
+        // tries are bounded: each reads the store again, so a store whose keys keep being taken
+        // answers the refusal rather than writing for ever.
+        for (let tries = 0; ; tries += 1) {
+          try {
+            await write((store) => store.add(writing));
+            break;
+          } catch (error) {
+            if (tries >= 5 || !keyTaken(error)) {
+              throw error;
+            }
+            // The key may hold this very edit: another tab moved the input a going page kept under
+            // this client at the same time (`./unload-fallback.ts`). The edit is then stored, once.
+            const held = await heldSeq(update);
+            if (held !== undefined) return held;
+            seq = Math.max(seq, await lastSeq());
+            writing = nextRow(update, undefined, at);
+          }
+        }
+        change((counted) =>
+          counted.add(keyText([storedId, clientId, writing.seq]), {
+            at: writing.at,
+            kept: keptUnsent(writing, deleteCount),
+          })
+        );
+        return writing.seq;
+      })();
+      return {
+        seq: row.seq,
+        written: written(stored, { forgetsOnRefusal: false }),
+      };
     },
     clear(at) {
       change((counted) => counted.remove(keyText([storedId, clientId, at])));
@@ -857,7 +925,8 @@ export function memoryPendingEdits(
   return {
     record(update, at) {
       const recorded = append(update, undefined, at);
-      return { seq: recorded, written: changed() };
+      // No key of a store in memory is another tab's to take, so the row holds the number it took.
+      return { seq: recorded, written: changed().then(() => recorded) };
     },
     clear(at) {
       forgetMemoryRows(artifactId, (row) => own(row) && row.seq === at);

@@ -24,6 +24,12 @@ export interface SessionConnection {
   saved(): Promise<SaveOutcome>;
   /** The edits of the connection no store is known to hold, as a page being left keeps them. */
   unsavedRows(): readonly UnloadRow[];
+  /** Calls `listener` whenever what the store holds of this connection's edits changes - a write
+   *  the store took or refused, an acknowledgement that cleared a row - and answers a function
+   *  that stops it. The session reads the connection's answer again at each call, so the input it
+   *  shows as not saved follows those changes (`answered`) and no save has to be asked for it. A
+   *  connection without it is read only when a save is asked. */
+  onUnsavedChanged?(listener: () => void): () => void;
   destroy(): void;
 }
 
@@ -183,20 +189,26 @@ export function createEditingSession(artifactId: string): EditingSession {
   // recorded for it is stale, since a later save waited for every write the earlier one did.
   let saves = 0;
   const recordedSave = new Map<number, number>();
+  /** Records what `current` answers of its edits, under the save number `save`: an answer of a
+   *  save older than one already recorded for the connection is stale and is dropped. */
+  const record = async (current: { id: number; open: SessionConnection }, save: number) => {
+    const outcome = await current.open.saved();
+    if ((recordedSave.get(current.id) ?? 0) > save) return outcome;
+    recordedSave.set(current.id, save);
+    answered(artifactId, current.id, outcome.unsaved);
+    if (outcome.unsaved.length === 0) closedConnections.delete(current.id);
+    return outcome;
+  };
   const take = (): Promise<SaveOutcome> => {
     const current = connection;
     if (current === undefined) return Promise.resolve({ unsaved: [] });
     saves += 1;
     const save = saves;
     let outcome: SaveOutcome = { unsaved: [] };
-    const record = async () => {
-      outcome = await current.open.saved();
-      if ((recordedSave.get(current.id) ?? 0) > save) return;
-      recordedSave.set(current.id, save);
-      answered(artifactId, current.id, outcome.unsaved);
-      if (outcome.unsaved.length === 0) closedConnections.delete(current.id);
+    const taken = async () => {
+      outcome = await record(current, save);
     };
-    return (view === undefined ? record() : view.saveInputBeforeTeardown(record)).then(
+    return (view === undefined ? taken() : view.saveInputBeforeTeardown(taken)).then(
       () => outcome,
       (error: unknown) => {
         console.error("Could not save the editor's unread input before its teardown", error);
@@ -204,15 +216,30 @@ export function createEditingSession(artifactId: string): EditingSession {
       }
     );
   };
+  // Stops this session's reading of the open connection's changes (`SessionConnection`).
+  let stopReading: (() => void) | undefined;
   const registered: OpenSession = {
     save: take,
     unsavedRows: () => connection?.open.unsavedRows() ?? [],
   };
   return {
     open(next) {
+      stopReading?.();
       connectionsOpened += 1;
-      connection = { id: connectionsOpened, open: next };
+      const current = { id: connectionsOpened, open: next };
+      connection = current;
       openSessions.add(registered);
+      // What the store holds changes without a save being asked: a write it took or refused, and
+      // an acknowledgement that cleared a row. The input shown as not saved follows those, so an
+      // edit Dispatch acknowledged stops showing and nothing has to ask a save for it. The view's
+      // unread input is the save's own business and is not taken here.
+      stopReading = next.onUnsavedChanged?.(() => {
+        if (connection !== current) return;
+        saves += 1;
+        void record(current, saves).catch((error: unknown) => {
+          console.error("Could not read what the store holds of the document's edits", error);
+        });
+      });
     },
     mount(next) {
       view = next;
@@ -224,6 +251,8 @@ export function createEditingSession(artifactId: string): EditingSession {
     saveBeforeUnload: take,
     close() {
       void take();
+      stopReading?.();
+      stopReading = undefined;
       openSessions.delete(registered);
       const closing = { connection, view };
       connection = undefined;

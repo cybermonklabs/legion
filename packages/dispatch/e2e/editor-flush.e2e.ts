@@ -27,6 +27,7 @@ import {
   deleteDocument,
   restoreAnnounced,
 } from "./safe-delete";
+import { tabReloads } from "./shell";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -529,12 +530,18 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
   }
 });
 
-/** Every process of this build serves one build the page does not run, so the page offers its
- *  Reload once it checks (`deploymentChanged`, on a focus). */
-async function offerReload(page: Page): Promise<void> {
+/** Has every read of this build's live builds answer one build the page does not run, from before
+ *  the page loads: a route added to a page that has already loaded answers no read it made first,
+ *  and this page reads them as it starts. */
+async function serveNextBuild(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", (route) =>
     route.fulfill({ json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" } })
   );
+}
+
+/** Has the page check its build and offer its Reload (`deploymentChanged`, on a focus), with
+ *  `serveNextBuild` already answering the read. */
+async function offerReload(page: Page): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.getByRole("status", { name: "A new version is available" })).toBeVisible();
 }
@@ -549,11 +556,10 @@ for (const input of INPUTS) {
     const alice = await asUser(browser, "alice");
     try {
       const page = await alice.newPage();
+      await serveNextBuild(page);
       await logUnloadInput(page);
       await openWritable(page, notes);
       await caretInANewParagraph(page);
-      // Nothing is sent, the IndexedDB write the page starts in `pagehide` aborts, and no
-      // `localStorage` copy is written: only the save the press waits for can keep the input.
       await setPageHooks(page, {
         __dispatchAbortPagehideWrite: true,
         __dispatchHoldSocketSends: true,
@@ -655,9 +661,12 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
     });
     await page.keyboard.type(CHUNK_FAILURE_TEXT);
     await expect(documentEditor(page)).toContainText(CHUNK_FAILURE_TEXT.trim());
-    let loads = 0;
-    page.on("load", () => {
-      loads += 1;
+    // The page's own navigations, counted as each is asked for rather than as its load ends: a
+    // reload the page took but whose load a loaded machine has not finished is a reload all the
+    // same, and a row that counted `load` events would read it as none.
+    let navigations = 0;
+    page.on("request", (request) => {
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigations += 1;
     });
     const reloaded = page.waitForEvent("load");
     // A modulepreload of an asset this build's server never had: the browser fails it as it fails
@@ -672,11 +681,14 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
     // failed preload within milliseconds, and the held save keeps it back for up to 5 s, so a
     // second with no load shows the page waiting for the save, not a reload still on its way.
     await sleep(1_000);
-    expect(loads, "the page waits for the held save before it reloads").toBe(0);
+    expect(navigations, "the page asks for no navigation while the save is held").toBe(0);
     await page.evaluate(() => {
       window.__holdEditWrites = false;
     });
     await reloaded;
+    expect(navigations, "the save settled, and the page reloaded once").toBe(1);
+    // The reload the recovery took counts against the tab's budget of three in five minutes.
+    expect(await tabReloads(page), "the tab recorded the reload").toHaveLength(1);
     expect(await keptWithin(page, notes.id, CHUNK_FAILURE_TEXT.trim()), KEPT).toBe(true);
   } finally {
     await alice.close();
@@ -695,14 +707,19 @@ test("safe delete: flush: chunk failure: a chunk that fails to download while th
   try {
     const page = await alice.newPage();
     await openWritable(page, notes);
-    const reloaded = page.waitForEvent("load", { timeout: 3_000 });
+    // The navigation the reload asks for, not the load that ends it: the row reads what the page
+    // decided, which a loaded machine's slow load cannot hide.
+    const reloading = page.waitForRequest(
+      (request) => request.isNavigationRequest() && request.frame() === page.mainFrame(),
+      { timeout: 10_000 }
+    );
     await page.evaluate(() => {
       const link = document.createElement("link");
       link.rel = "modulepreload";
       link.href = `/assets/replaced-${Date.now()}.js`;
       document.head.append(link);
     });
-    await reloaded;
+    await reloading;
   } finally {
     await alice.close();
   }

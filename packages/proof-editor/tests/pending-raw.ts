@@ -59,6 +59,22 @@ export async function putOldFormRow(row: OldFormRow): Promise<void> {
   await inTransaction("readwrite", (store) => store.add(row));
 }
 
+/** Stores a row of this build's form straight in the store, as another tab of this build does,
+ *  under `artifactId`'s client `clientId` at `seq`: a store this tab holds open knows nothing of
+ *  it. */
+export async function putNewFormRow(row: {
+  artifactId: string;
+  at: number;
+  clientId: number;
+  seq: number;
+  update: Uint8Array;
+}): Promise<void> {
+  const [storedId, clientId, seq] = newFormKey(row.artifactId, row.clientId, row.seq);
+  await inTransaction("readwrite", (store) =>
+    store.add({ artifactId: storedId, at: row.at, clientId, seq, update: row.update })
+  );
+}
+
 /** What v36.7.0's page does to a document's rows when its admission read answers 404
  *  `ARTIFACT_NOT_FOUND` (`deletePendingEdits`): one delete of the document's range. */
 export async function deleteAsV36(artifactId: string): Promise<void> {

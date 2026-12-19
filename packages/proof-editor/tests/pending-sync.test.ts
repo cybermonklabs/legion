@@ -1150,9 +1150,10 @@ test("an edit recorded while a SyncStep2 acknowledgement is clearing stays track
       holdNextWrite = false;
       return {
         seq: row.seq,
-        written: row.written.then(() => {
+        written: row.written.then(async (seq) => {
           reachedHold();
-          return firstWriteHeld;
+          await firstWriteHeld;
+          return seq;
         }),
       };
     },
@@ -1206,7 +1207,13 @@ test("saved settles once the write of each edit recorded before it or while it w
       const row = edits.record(update);
       const write = Promise.withResolvers<void>();
       writes.push(write.resolve);
-      return { seq: row.seq, written: row.written.then(() => write.promise) };
+      return {
+        seq: row.seq,
+        written: row.written.then(async (seq) => {
+          await write.promise;
+          return seq;
+        }),
+      };
     },
   });
   const { artifact, doc, sync, type } = await scripted(artifactId(), undefined, wrapStore);

@@ -131,11 +131,23 @@ function markPageLeavingForAnotherDocument(event: NavigateEvent): void {
 }
 
 function markPageStaying(): void {
+  // A reload the reader turned down at a leave prompt - one an unconfirmed keyed send raises -
+  // leaves the tab's budget as it was: the page is plainly still theirs, so nothing is spent. Such
+  // a prompt follows `beforeunload`, so the page that was leaving is the one whose reload was
+  // refused. A page that was not leaving has a recovery reload still waiting for the open
+  // documents' save (`reloadAfterSave`), which the reader cannot stop and which will happen, so
+  // that reload's record stays and `pagehide` spends it: a reader typing through the wait is the
+  // case that wait exists for, and the reload it takes counts against the budget like any other.
+  if (leavingPage) {
+    chunkReloadAskedAt = undefined;
+  }
   leavingPage = false;
   lastDownloadUrl = undefined;
-  // A reload the reader turned down at a leave prompt - one an unconfirmed keyed send raises -
-  // leaves the tab's budget as it was: the page is plainly still theirs, so nothing is spent.
-  chunkReloadAskedAt = undefined;
+  // A reload given up for a navigation that did not happen after all is still owed.
+  if (chunkReloadOwed) {
+    chunkReloadOwed = false;
+    reloadForChunkFailure();
+  }
 }
 
 function markPageStayingWhenVisible(): void {
@@ -188,6 +200,10 @@ export function spendChunkReload(now: number): boolean {
 // something else stops - and a reload asked for and never taken would leave the budget one short
 // with the failed chunk still on the page.
 let chunkReloadAskedAt: number | undefined;
+
+// Whether a chunk failure's reload was given up for a navigation the reader began during the wait
+// for the save: asked again once the page is plainly still theirs (`markPageStaying`).
+let chunkReloadOwed = false;
 
 function spendAskedChunkReload(): void {
   const askedAt = chunkReloadAskedAt;
@@ -243,7 +259,20 @@ function reloadForChunkFailure(): void {
     return;
   }
   chunkReloadAskedAt = now;
-  void reloadAfterSave();
+  void reloadAfterSave(() => {
+    // The reader began leaving the page while the save settled - a link followed, a form sent, an
+    // address typed. Their navigation stands: this reload would replace it, and the page they come
+    // back to meets the same failure with the tab's budget as it was.
+    if (leavingPage) {
+      chunkReloadAskedAt = undefined;
+      chunkReloadOwed = true;
+      return false;
+    }
+    // A key press during the wait may have ended the ask (`markPageStaying`): the reload taken
+    // now is spent all the same.
+    chunkReloadAskedAt ??= now;
+    return true;
+  });
 }
 
 declare global {
@@ -290,6 +319,9 @@ export function installChunkFailureRecovery(): () => void {
     if (window.__dispatchChunkFailed === reloadForChunkFailure) {
       delete window.__dispatchChunkFailed;
     }
+    // Nothing of this recovery is left to spend a reload it asked for, so its record ends here.
+    chunkReloadAskedAt = undefined;
+    chunkReloadOwed = false;
     markPageStaying();
   };
 }
