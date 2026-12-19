@@ -7,6 +7,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/runtime",
     ],
 )

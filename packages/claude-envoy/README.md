@@ -5,7 +5,8 @@ and puts them into the current Claude Code session's own conversation, and takes
 message from Dispatch's Agents page as that person's own turn.
 
 Legion loads each built-in role's plugins under `legion/roles/<role>/`.
-A role the deployment defines loads only the implementer's Legion plugin, `legion/roles/implementer/legion/`.
+A role the deployment defines loads the plugins of the row of Legion's role of its type (`planning`, `implementation`, `testing` or `review`).
+A role of another type loads only the implementer's Legion plugin, `legion/roles/implementer/legion/`.
 Every role and ordinary install with Dispatch gets the dispatch-first startup text.
 
 ## Architecture
@@ -797,7 +798,8 @@ the deployment defines) on Claude Code when `legion.yaml` sets `worker_backends:
 under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/` (for a role the deployment defines,
-the implementer's Legion plugin alone), and a per-claim
+the three of the row of Legion's role of its type, or the implementer's Legion plugin alone for a
+type with no such row), and a per-claim
 `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
 - registers the session with the daemon once its transcript exists, claims the issue's Envoy role
@@ -831,8 +833,11 @@ prompts load whose release keeps it for a person's command (`MODEL_INVOKED` in
 `@legion/pi-shared/role-skills`, the policy pi-legion applies too: compound-engineering's
 `ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
 otherwise take to refuse it to the role.
-Built-in roles load their own row, and a role the deployment defines
-loads only the implementer's Legion plugin beside Claude Envoy, without a community skill row.
+Built-in roles load their own row. A role the deployment defines loads the row of Legion's role
+of its type, which the daemon tells it in `LEGION_ROLE_TYPE`: `planning` the planner's,
+`implementation` the implementer's, `testing` the tester's and `review` the reviewer's. A role of
+another type loads only the implementer's Legion plugin beside Claude Envoy, without a community
+skill row.
 The release builds `legion/` with the bundle and packs it into the published package.
 A standalone Claude Code session does not load it.
 

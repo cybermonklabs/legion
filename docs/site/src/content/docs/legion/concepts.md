@@ -153,7 +153,8 @@ Give the link with `--blocked-by <sibling>` on the `dispatch issue` that files t
 starts an architect on that child; no agent starts one. That architect owns the child to its close
 as the root's architect owns the root: it files the child's own children under the child, releases
 them, decides when a phase of the child gets stuck, and accepts the child. It registers no design
-gate and asks you nothing. The architect above it reviews each version of the child's spec, and a
+gate and asks you nothing. The architect above it reviews the child's spec until it approves a
+version, then only a version that changes its requirements, verification or scope, and a
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
@@ -624,8 +625,8 @@ A handoff's body is `head`, the commit the phase ended at, and, where the role h
 of at most 1,000 characters that tells the next role how to run the issue's checks in the worker
 pod or an order of work it must keep. The tester's body also keeps `implementerProof`, `failures`
 and `failed`. A worker writes its handoff once, when it completes its phase. What other records
-hold stays out of it: the diff, the pull request body, each check's result, the GitHub review,
-and `plan.md` with its plan checks and its departures from the spec.
+hold stays out of it: the diff, the pull request body, each check's result, the GitHub review, and
+`plan.md` with its plan checks and its departures from the spec.
 
 A completion that ends a phase with a handoff names its record, and the daemon reads that record back from Dispatch before
 it moves the issue: it refuses a record another session wrote, one of another issue, phase or
@@ -913,10 +914,11 @@ A design change that makes the head stale still sends it back under the design g
 
 The merger takes no entry out of the merge queue, as the rule below says, and never moves an entry to change its place in the queue: an entry taken out and entered again goes to the back, and a push to a queued head starts its checks again.
 The merger re-runs no merge group's checks; a re-run of a group's failed jobs on the same commit, GitHub's standard retry, can pass only a group the queue still holds.
-Once GitHub takes an entry out, the pull request is no longer queued, and the merger takes it through its steps again: it enqueues the same head again, unless what it reads needs a merge of the base or sends the issue back.
+Once GitHub takes an entry out, the pull request is no longer queued, and the merger takes it through its steps again: it enqueues the same head again, unless what it reads needs a merge of the base, sends the issue back, or waits for the merger's own fix of a check that also fails on the base.
 For a removal because checks failed, it reads the log of the job that failed on the merge group's commit, and the same check on the base.
 A failure of the change itself sends the issue back.
 A failure the base's newer code causes takes a merge of the base that adapts the change, since a merge whose tree is git's own merge of the head and the base's tip gives the tree that already failed.
+A check that fails on the base too is the merger's to fix in a separate pull request against the base, under that pull request's own review and checks, never in the issue's approved change, and linked on no issue; once that fix merges, the merger enters the head again.
 Outside the queue, a job that failed outside the repository keeps its one more run.
 
 A merge queue that takes the pull request out for a conflict says which conflict it was in the pull request's merge state, which GitHub computes once the entry is no longer queued.

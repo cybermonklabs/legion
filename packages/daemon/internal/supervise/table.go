@@ -515,9 +515,9 @@ If every role answers, the round can end before that moment. It then ends once e
 
 This message can arrive while you are in a turn. Do these five steps, in this order:
 
-1. Push every commit that you want to keep to this issue's branch.
+1. Push every commit that you want to keep to the branch of the working copy that holds it.
 2. Let each subagent and each background job that you started finish. Stop one that cannot finish before %[2]s. Then commit and push what it made.
-3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
+3. Put code and scripts on your task's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.
 4. Call the `+"`legion`"+` tool with op: "ready_for_update" and round: "%[1]s".
 5. End your turn.
 

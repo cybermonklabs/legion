@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `LegionPodUpdateRequest` and `LegionPodReleaseConfirmationRequest` say that the daemon takes the grant of the architect that owns the issue (daemon API entry architect-pod-acts), and name its refusals `ISSUE_NOT_OWNED` and `CONTROLLER_OR_ARCHITECT_REQUIRED`; `LegionClaimRequest` says the same of the resume.
+  The pod release records say that an observation leaves out `controllerNotice` where the daemon queued no controller notice for it.
+time: 2026-12-16T22:49:39Z
+custom:
+    Issue: INFRA-6331

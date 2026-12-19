@@ -1083,11 +1083,12 @@ func (r *dequeueRig) nothingPublished(t *testing.T, issue dequeueIssue) {
 }
 
 // told holds that issue's merger was delivered one message, the one record.MergeQueueRemoval
-// builds for the pull request at the issue's head, with unread saying no read of GitHub succeeded.
+// builds for the pull request at the issue's head, with unread saying no read of GitHub succeeded,
+// followed by the merger's rules before a merge (supervise.MergingTask).
 func (r *dequeueRig) told(t *testing.T, issue dequeueIssue, unread bool) {
 	t.Helper()
 	delivered := r.listener.accepted(issue.topic)
-	want := record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo)
+	want := supervise.MergingTask(record.MergeQueueRemoval{Number: issue.number, Head: issue.head, Unread: unread}.Message(issue.key, startedAgainRepo), issue.key, false)
 	if len(delivered) != 1 || delivered[0].Message != want {
 		t.Fatalf("the merger's topic was delivered %v, want exactly one message, %q", delivered, want)
 	}

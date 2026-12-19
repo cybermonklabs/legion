@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `subscribe` takes `roleTopics`, the topics of the registration the session follows only because
+  of a role it holds, and sends them as `role_topics`, in the wire forms `topics` takes less every
+  form another of its topics takes too. The key is left out when the host names none, so an older
+  listener sees an unchanged body, and an empty list is sent as one. The listener keeps a workflow
+  run's default-branch subject from a session that holds a Legion controller role only where this
+  list names it.
+time: 2026-12-17T07:32:45Z
+custom:
+  Issue: pr9118

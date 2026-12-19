@@ -302,7 +302,7 @@ func ConflictNotice(pr *PullRequest) string {
 // without moving the issue out of its phase: it asks the agent of the
 // task's implementation step (workflow's implementationAgent: the implementer of the default
 // steps), or in merging the merger, to merge Base
-// forward onto Head in the issue workspace and push (MergeForwardAsk), and tells the worker of the
+// forward onto Head in the task's working copy and push its branch (MergeForwardAsk), and tells the worker of the
 // phase the issue stays in, where that is another role, to stop writing that workspace while the
 // merge runs (MergeForwardHold). Once a new head lands it tells that worker so
 // (MergeForwardLanded). Where the merger is asked for a head the agent of the implementation step
@@ -408,8 +408,8 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 //
 // The ask names the pull request, the head, the base and the phase the issue stays in, gives why
 // the daemon acted, and tells the role asked (the agent of the task's implementation step, or in
-// merging the merger) to merge the base forward in the issue workspace every role of the issue
-// shares, as its role's text says for a forward merge, and to push the issue branch, with no
+// merging the merger) to merge the base forward in the task's working copy, the directory the
+// task's `Working copy:` line names, as its role's text says for a forward merge, and to push the task's branch, with no
 // handoff and no completion for the merge. Where the record holds that ask as made at the asked
 // agent's own step, in the phase the row names (implementing on today's steps), it also says that
 // the agent's own assignment there and its completion stand: the act starts no phase entry there.
@@ -471,21 +471,21 @@ func (p MergeForwardMessage) MessageOf(issue string, pr PullRequest, reviews boo
 		}
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
-			" Merge %s forward in the shared issue workspace, $LEGION_WORKSPACE."+
+			" Merge %s forward in your task's working copy, the directory its `Working copy:` line names."+
 			" Coordinate workspace writes with the active phase worker through its role topic before changing the working copy."+
 			" Preserve that worker's tracked and untracked local edits and evidence before the merge or a relaunch."+
 			" Do not remove or restore another role's files."+
-			" Merge as your role's text says for a forward merge, and push the issue branch."+
+			" Merge as your role's text says for a forward merge, and push your task's branch, the branch that line names."+
 			" Write no handoff and make no completion for this forward merge.%s",
 			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, own)
 	case MergeForwardHold:
-		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the issue workspace, $LEGION_WORKSPACE, which you share with it.", p.Base)
+		where := fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the task's working copy, the directory the task's `Working copy:` line names, which you share with it.", p.Base)
 		stop, merger, keep := " Stop writing the workspace now.", "", " Keep your session and the jobs of your turn."
 		switch {
 		case p.Role == claim.RoleMerger:
 			merger = " Do not merge the pull request, and do not put it in the merge queue."
 		case reviews:
-			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the shared issue workspace."+
+			where = fmt.Sprintf(" The agent of the task's implementation step is asked to merge %s forward in the task's working copy, which you share with it."+
 				" The daemon starts your process again at the new head, on this session, before it tells you that head.", p.Base)
 			stop = " Stop your review and workspace writes now, including your jobs' writes."
 			keep = " Preserve your tracked and untracked local edits and evidence before the merge or relaunch." +

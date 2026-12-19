@@ -24,10 +24,12 @@ The App configuration below uses `agent-secrets`; `provider_keys` can still read
 Every project uses the rebuilt role prompts, per-role skill rows, task agents and controller input policy.
 The loader refuses `projects.<KEY>.role_profile` as an unknown key of the project: remove it from each project before you upgrade.
 
-The controller keeps each person's request in an open Dispatch record on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.
-It closes a record by closing an issue filed for it, or by taking the label off an existing issue.
-After each compaction and each restart, its next model request gets its job, the labelled issues with their asks, and the records closed since its last read with their outcomes, read again from Dispatch: the labelled issues closed, the issues whose label came off, and the asks answered or resolved; the controller reads the tasks in their plans itself.
-It keeps no list of its own and writes no project document.
+Dispatch issues are the controller's durable work list.
+The controller keeps each person's request on one issue of its project, which carries the label `person-request`: an issue filed for new work, or the existing issue the request is about, with a task in that issue's plan or an ask on it where the request needs one.
+It closes a request by closing an issue filed for it, or by taking the label off an existing issue.
+After each compaction and each restart, a read-only projection restores context from existing issues with the label `person-request`, their asks, and the records closed since its last read with their outcomes: the labelled issues closed, the issues whose label came off, and the asks answered or resolved.
+That labelled subset is not the complete work list: the controller reads the project's issue board and relevant plans directly.
+The projection writes nothing to Dispatch and keeps no list of its own.
 
 Both tmux and Kubernetes launches carry `LEGION_ROLE_PROFILE=rebuilt`, including roles running on Claude Code.
 The operator-controller secret response retains `roleProfile: rebuilt` for existing clients.
@@ -37,7 +39,9 @@ Alerts and watched workflows' failed runs leave the controller.
 Set `LEGION_ALERT_TOPIC` to their destination; with the variable unset, the daemon logs each as undelivered.
 
 Each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
-The file's front matter says how it applies: with `mode: overlay`, or with no `mode`, it comes after Legion's own role text; with `mode: replace`, it takes the place of that text, and Legion keeps only the part that gives the role its task, its handoff and its `legion` operations.
+The file's front matter says how it applies: with `mode: overlay`, or with no `mode`, it comes after Legion's own role text; with `mode: replace`, it takes the place of the role's own files, and Legion keeps the parts the role shares, which give it its task rules, its handoff and its `legion` operations: `roles/pod.md` and `roles/common.md`, or for the controller `roles/common.md` and the part that says how it runs.
+A replace file therefore does not get the role's own notes on how it works with Legion, which stand in the role's own files.
+Legion's text for a role is its files joined whole, in a fixed order, with one blank line between two of them: the daemon reads no heading in them.
 The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
 The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
@@ -1087,43 +1091,6 @@ service under the project scope `person`, of a machine nobody has signed in on a
 lists, still reads and is refused every write `403 SIGN_IN_REQUIRED` (`docs/kubernetes.md`, "The
 Dispatch identity the broker can issue").
 
-## Replace a built-in step role's job text
-
-Set `role_prompt_files` in `legion.yaml` to replace the job text of `planner`, `implementer`, `tester` or `reviewer`.
-Give each role at most one path.
-Relative paths are relative to `legion.yaml`, as for `roles.<name>.prompt_file`.
-
-```yaml
-role_prompt_files:
-  planner: prompts/planner.md
-  reviewer: prompts/reviewer.md
-```
-
-The loader and `legion config check` reject other roles and empty paths.
-Each source must be a readable, nonblank regular file.
-The daemon's state shows the configured `settings.role_prompt_files` paths, not their contents.
-If a path looks like a credential, the state shows its setting key instead.
-
-A configured role reads `roles/pod.md`, the daemon's copy of the configured file, the role's Legion-specific part and `roles/core/common.md`, in that order (`Composer.ComposeStepWithPrompt`, `packages/daemon/internal/prompts`).
-The replacement omits `roles/core/<role>.md`.
-The planner's job principles share `roles/planner.md` with its protocol, so only its `Workflow` and `Working with Legion` sections remain.
-The implementer, tester and reviewer keep all of `roles/<role>.md`, because their phase protocol spans its principles, workflow and mechanics.
-So a replaced reviewer keeps the workspace and evidence instructions in `roles/reviewer.md`.
-It can use normal Git, jj, shell, file, build, test and debug tools in the ordinary writable issue workspace.
-Those instructions require the recorded head, base and range, and distinguish recorded-commit reads from locally edited runs.
-They also require coordination of shared writes and preservation of other roles' work.
-The backend's own prompt part, claim addressing and deployment instructions follow as usual.
-Where the issue's repository holds a role file whose front matter says `mode: replace`, that file takes the place of the configured file too: the launch keeps only the `Working with Legion` section of the role's default composition, then the repository's file.
-If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
-Roles without an entry keep their default prompts.
-This setting does not change sub-owner prompts or plan validation.
-
-At boot, the daemon copies each prompt file below its state directory.
-Once an edit is visible to the daemon, the next launch reads it without a restart.
-If the source is in a Kubernetes ConfigMap, mount the directory: Kubernetes does not refresh a file mounted with `subPath`.
-If the source becomes missing, unreadable, blank or not a regular file, the daemon keeps the last valid copy and warns once for the repeated refusal.
-Restart the daemon to change which files `legion.yaml` names.
-
 ## Roles the deployment defines
 
 `roles` defines roles of the deployment's own, and `role_types` the types such a role may have beside Legion's five.
@@ -1138,8 +1105,11 @@ Nor is the name one Legion gives a second or later agent of another role, that r
 The loader refuses such a name, naming it and the role whose agent it names, since an agent of each role would hold one claim token, and so one slot and one session: the daemon does not boot, and `legion config check` exits 1.
 Each value holds the role's `type` and `prompt_file`, and may hold its `model` and `github_app`.
 The `type` of its steps is one of `design`, `planning`, `implementation`, `testing` and `review`, or a type `role_types` adds.
+Each launch of the role tells it its type in `LEGION_ROLE_TYPE`.
+On Oh My Pi and on Claude Code, the role loads the skills of the row of Legion's role of that type: `planning` the planner's, `implementation` the implementer's, `testing` the tester's and `review` the reviewer's.
+A role of the `design` type or of a type `role_types` adds loads the implementer's Legion skills alone.
 The `prompt_file` is the deployment's own words for the role, resolved against the directory of the file that names it.
-The role part of the agent's prompt is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/core/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
+The role part of the agent's prompt is the daemon's `roles/pod.md`, the role's `prompt_file` and the daemon's `roles/common.md`, in that order (`Composer.ComposeStep`, `packages/daemon/internal/prompts`).
 The rest of the prompt follows as for Legion's roles: `claude-mechanics.md` on Claude Code, the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
 The `model` is a non-empty string.
 The loader refuses one that begins with `-` or holds white space, a control character or a format character (such as U+202E), naming its key alone, since a model is one argument of the agent's command line and is printed as written: a leading hyphen would make it an option, white space would split it, and a control or a format character would not print as written.
@@ -1161,8 +1131,8 @@ It writes no handoff record: it reports its step with `handoff_complete`, the ve
 Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
 An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
 Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
+Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the issue's architect is told once.
+Where no claim records the pod, no round opens, and the issue's architect is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
 
 ## Phase workers on Claude Code
 
@@ -1318,6 +1288,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |
 | `LEGION_ROLE` | sets | The role the pane runs. |
 | `LEGION_ROLE_PROFILE` | sets | `rebuilt` on every launch: the role catalog the daemon records for that launch, so a Claude Code claim whose recorded transcript ran another catalog starts a fresh session rather than keep its earlier system prompt. |
+| `LEGION_ROLE_TYPE` | sets | The type of the step of a role that is none of Legion's, a role the deployment defines or one the issue's plan defines, told only where the role has a type: the agent loads the skills of the row of Legion's role of that type (`planning` the planner's, `implementation` the implementer's, `testing` the tester's, `review` the reviewer's), and a role of another type loads the implementer's Legion skills alone. |
 | `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
@@ -1438,7 +1409,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   session it resumes), the git
   identity a launch sets (`JJ_USER`, `GIT_AUTHOR_NAME`, …), the identities of the issue's roles that
   every workflow launch sets for the push step (`LEGION_ROLE_IDENTITIES`), the catalog every launch
-  sets (`LEGION_ROLE_PROFILE`), the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
+  sets (`LEGION_ROLE_PROFILE`), the step type a launch of a deployment or plan role sets (`LEGION_ROLE_TYPE`),
+  the daemon's git base URL (`LEGION_GIT_BASE_URL`), the pointers to
   the secrets every launch gets as a file of its own (`ENVOY_TOKEN_FILE`,
   `LEGION_GIT_ORIGIN_CA_FILE`, `LEGION_PRIVATE_NAME_RULES_FILE`, `NATS_NKEY_SEED_FILE`), the variables that place
   the session a resume reads (`OMP_SESSION_STORAGE`, `OMP_SESSION_SQL_DSN`,
@@ -1699,7 +1671,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   Under tmux the loader, and so `legion config check`, refuses with the reason `pane_env` gives a
   key named for a variable that places the session a resume reads, one the runtime tells a Claude
   Code pane or a resumed Oh My Pi pane after the operator's variables, a launch secret's pointer,
-  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE` or `LEGION_GIT_BASE_URL`; the boot refuses those
+  `LEGION_ROLE_IDENTITIES`, `LEGION_ROLE_PROFILE`, `LEGION_ROLE_TYPE` or `LEGION_GIT_BASE_URL`; the
+  boot refuses those
   again, and also a key named for a variable every pane carries and a key whose `_FILE` pointer
   every pane carries.
   The shim exports every provider key into the environment of the agent it starts (Oh My Pi, or

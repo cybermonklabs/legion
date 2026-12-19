@@ -1474,15 +1474,10 @@ func (r PullRequestReview) Decides() bool {
 	return state == "approved" || state == "changes_requested"
 }
 
-// legionFooterMarker opens the Legion footer every Legion role appends to a pull-request review:
-// a JSON object naming the session and phase that wrote it and the head it read, and in the
-// reviewer's review the entry of the round it is of (the reviewer template and its footer,
-// prompts/roles/reviewer.md).
-const legionFooterMarker = "<!-- legion:"
-
-// legionFooter is what the daemon reads out of that JSON object: the session that submitted the
-// review (LegionSession), the head the review says it read (LegionHead) and the entry of the
-// round it says it is of (LegionEntry). A role writes its phase there too, which nothing here
+// legionFooter is what the daemon reads out of the JSON object of a review's Legion footer
+// (lastLegionFooter): the session that submitted the review (LegionSession), the head the review
+// says it read (LegionHead) and the entry of the round it says it is of (LegionEntry). A role
+// writes its phase there too, which nothing here
 // reads. The entry is kept raw and read on its own, so an entry of the wrong JSON type costs the
 // entry alone and never the session and head beside it, which decide the round.
 type legionFooter struct {
@@ -1491,18 +1486,20 @@ type legionFooter struct {
 	Entry   json.RawMessage `json:"entry"`
 }
 
-// lastLegionFooter decodes the last Legion footer in the review's body: the JSON object between
-// the last occurrence of legionFooterMarker and the next `-->`. Every field is empty when the
-// body carries no footer, no `-->` closes the last one, or its JSON cannot be parsed. The last
-// occurrence wins, since an earlier footer quoted in the body (a reply, a reviewer's own draft)
-// is not the one that closes it.
+// lastLegionFooter decodes the last Legion footer in the review's body, the footer every Legion
+// role appends to a pull-request review (the footer each prompt to the reviewer gives it for that
+// pull request, one for each pull request its task names, reviewround.Contract): the JSON object
+// between the last occurrence of reviewround.FooterMarker and the next reviewround.FooterEnd. Every
+// field is empty when the body carries no footer, no FooterEnd closes the last one, or its JSON
+// cannot be parsed. The last occurrence wins, since an earlier footer quoted in the body (a reply,
+// a reviewer's own draft) is not the one that closes it.
 func (r PullRequestReview) lastLegionFooter() legionFooter {
-	at := strings.LastIndex(r.Body, legionFooterMarker)
+	at := strings.LastIndex(r.Body, reviewround.FooterMarker)
 	if at < 0 {
 		return legionFooter{}
 	}
-	rest := r.Body[at+len(legionFooterMarker):]
-	end := strings.Index(rest, "-->")
+	rest := r.Body[at+len(reviewround.FooterMarker):]
+	end := strings.Index(rest, reviewround.FooterEnd)
 	if end < 0 {
 		return legionFooter{}
 	}

@@ -522,7 +522,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// Supervision's outbox writes use the workflow's transaction and project scope.
 		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
 		plan.ensureWorkspace = workflow.ensureWorkspace
-		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
+		plan.prepareReview, plan.reviewHead, plan.reviewLinked = workflow.ensureReviewObjects, workflow.reviewHead, workflow.reviewLinked
 		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
 		plan.reviewCommits = workflow.reviewCommits
 		plan.roleFile, plan.controllerRoleFile = workflow.roleFiles.read, workflow.roleFiles.controller

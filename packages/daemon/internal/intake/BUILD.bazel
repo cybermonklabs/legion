@@ -240,6 +240,7 @@ go_test(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
+        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",

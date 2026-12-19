@@ -397,14 +397,14 @@ func productionCheckLine(check claim.Role) string {
 
 // stepPromptPaths is the prompt of a step of a role of the deployment, as the paths of its parts:
 // the pod part every role in an issue is told (pod.md), then promptFile, the role's own prompt
-// (`roles.<name>.prompt_file`), then the common part every role ends with (core/common.md), the
+// (`roles.<name>.prompt_file`), then the common part every role ends with (common.md), the
 // two parts as composer snapshots them. It restates prompts.Composer.ComposeStep, since one
 // program runs against each label's checkout of the daemon module, and an older one lacks that
 // method. It is that method's paths at the commit this file is part of, which daemon-pane_test.go
 // holds it equal to. A checkout whose daemon composes a step otherwise is composed with that
 // checkout's own copy of this program.
 func stepPromptPaths(composer *prompts.Composer, promptFile string) []string {
-	return []string{composer.Part("pod.md"), promptFile, composer.Part("core/common.md")}
+	return []string{composer.Part("pod.md"), promptFile, composer.Part("common.md")}
 }
 
 // paneRequest is the claim a pane is launched for, and the rig's stand-ins for what the daemon

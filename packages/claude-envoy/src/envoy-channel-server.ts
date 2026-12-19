@@ -2346,6 +2346,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           clientInstanceID: options.clientInstanceID,
           plugin: { name: options.pluginName, version: options.pluginVersion },
           delivery: deliveryRequest,
+          // No `roleTopics`: at start this client adopts every topic of the stored entry as its own
+          // (`syncRegisteredInterests`), so it cannot tell one its session subscribed to itself from
+          // one an earlier process followed for a role, and the listener keeps its whole hold of a
+          // controller's default-branch run subjects for a registration that names none.
         })
         // Held as a promise that settles either way, so a deregistration waits for the call to
         // leave the wire without taking on its rejection.

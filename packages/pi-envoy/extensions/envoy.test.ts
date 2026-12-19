@@ -6767,6 +6767,8 @@ describe("envoy OMP extension", () => {
           self_subscribed: true,
           // Minted once per extension instance and sent on every registration.
           client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+          // The session follows none of its topics only for a role.
+          role_topics: [],
           capabilities: ["aside", "steer"],
           // The relay subject is open, so the registration asks for consumer delivery.
           delivery: { consumer: true, epoch: expect.any(String) },
@@ -9560,6 +9562,82 @@ describe("envoy OMP extension", () => {
     // role's followed topics as the bridge documents.
     await claimEnvoyRole("ses_role_bound", "legion-reviewer", context);
     expect(await followedTopics(fixture.tools, context)).not.toContain(notice);
+  });
+
+  // Each registration names, as `role_topics`, exactly the topics it carries that the session
+  // follows only for its held role (`registrationState.isRoleBound`): a notice subject a plugin
+  // marked for the role, as pi-legion of an earlier release marked a watched workflow's
+  // default-branch subject, and a topic the deployment names for the role (`ENVOY_ROLE_TOPICS`)
+  // that the session does not want itself. A subject the session subscribed to itself is never
+  // among them, one the role names too included, so the listener keeps it for a controller.
+  test("a registration names as role_topics exactly the topics the session follows only for its role", async () => {
+    const role = "legion-controller";
+    const session = "ses_role_topics";
+    const watched = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "nightly.yaml",
+      "completed",
+      "schedule"
+    );
+    const own = githubDefaultBranchWorkflowSubject(
+      "acme",
+      "widgets",
+      "release.yml",
+      "completed",
+      "push"
+    );
+    const alerts = "notifications.slack.*.C0ALERTS.message";
+    const registrations: { topics: string[]; roleTopics: unknown }[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      const body = init?.body == null ? undefined : JSON.parse(init.body.toString());
+      if (url.pathname === "/v1/roles/set") {
+        return response({
+          session_id: session,
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${role}`],
+        });
+      }
+      if (url.pathname === "/v1/interests/subscribe") {
+        registrations.push({
+          topics: Array.isArray(body?.topics) ? body.topics : [],
+          roleTopics: body?.role_topics,
+        });
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const previous = process.env.ENVOY_ROLE_TOPICS;
+    process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [alerts] });
+    try {
+      // A fresh module instance, as every row of this file takes one: the query keys the cache,
+      // and this instance must read the ENVOY_ROLE_TOPICS set above when it is created.
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-topics-named");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext(session);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await claimEnvoyRole(session, role, context);
+      await subscribeLegionNotice(session, watched, context, role);
+      const subscribe = fixture.tools.find((candidate) => candidate.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+
+      await subscribe.execute("", { topics: [own] });
+      const named = registrations.at(-1);
+      expect(named?.topics).toEqual(expect.arrayContaining([watched, own, alerts]));
+      expect(new Set(named?.roleTopics as string[] | undefined)).toEqual(
+        new Set([alerts, watched])
+      );
+
+      // The session subscribes to the role's alert topic itself: it is its own too now.
+      await subscribe.execute("", { topics: [alerts] });
+      expect(registrations.at(-1)?.roleTopics).toEqual([watched]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    } finally {
+      if (previous === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+      else process.env.ENVOY_ROLE_TOPICS = previous;
+    }
   });
 
   // A subject the deployment names for a role (`ENVOY_ROLE_TOPICS`) that the session also wants
@@ -16831,6 +16909,8 @@ describe("envoy OMP extension", () => {
         self_subscribed: true,
         // Minted once per extension instance and sent on every registration.
         client_instance_id: expect.stringMatching(/^[0-9a-f]{32}$/),
+        // The session follows none of its topics only for a role.
+        role_topics: [],
         capabilities: ["aside", "steer"],
         // The relay subject is open, so the registration asks for consumer delivery.
         delivery: { consumer: true, epoch: expect.any(String) },

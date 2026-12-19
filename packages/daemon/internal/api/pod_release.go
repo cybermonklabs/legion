@@ -20,9 +20,9 @@ import (
 // (the workspace-release-confirmation entry). An idle release, the close of a left pod and an
 // update round over a drift that does not break the pod each read the issue's workspace before they
 // delete the pod's disk. Where no path of the pod can make that read, the daemon keeps the pod,
-// records the observation and tells the issue's architect and the project's controller once
-// (store's recordNoReader). The pod then stays until a person confirms that its workspace may go:
-// the controller records that confirmation with the person's name and the reference to their answer
+// records the observation and tells the architect that owns the issue (store's recordNoReader). The
+// pod then stays until a person confirms that its workspace may go: that architect or the
+// controller records that confirmation with the person's name and the reference to their answer
 // (`POST /legion/v1/issues/pod-release-confirmation`, the `legion` tool's confirm_pod_release), and
 // the operator records it under the operator's bearer (`POST
 // /legion/v1/operator/issues/pod-release-confirmation`, `legion issue confirm-pod-release`). Both
@@ -41,10 +41,10 @@ type PodReleaseConfirmer interface {
 	ConfirmPodRelease(ctx context.Context, project string, request store.PodReleaseRequest) (confirmed store.PodReleaseConfirmation, recorded bool, err error)
 }
 
-// PodReleaseConfirmationRequest is the controller's POST /legion/v1/issues/pod-release-confirmation:
-// its grant, the issue, the exact uid of the pod a person lets go (podUid), why (reason), the person
-// (confirmedBy), and the reference to that person's word, such as the answered Dispatch ask
-// (source). Every field is required.
+// PodReleaseConfirmationRequest is the POST /legion/v1/issues/pod-release-confirmation of the
+// controller or of the architect that owns the issue: its grant, the issue, the exact uid of the
+// pod a person lets go (podUid), why (reason), the person (confirmedBy), and the reference to that
+// person's word, such as the answered Dispatch ask (source). Every field is required.
 type PodReleaseConfirmationRequest struct {
 	GrantID     string `json:"grantId"`
 	Issue       string `json:"issue"`
@@ -81,16 +81,18 @@ type PodReleaseRecordsView struct {
 // later read of the same pod that found no reader again (lastReadAt, when it began, and
 // lastEvidence, its reader evidence, each absent until a second read of the pod found no reader,
 // and lastEvidence absent too where that read named no reader), and the record of the architect's
-// notice and of the controller's.
+// notice and of the controller's. The controller's is absent where the observation names no
+// controller row: an observation this release writes queues the architect's notice alone, and only
+// one an earlier release wrote names a controller row.
 type NoReaderObservationView struct {
-	PodUID           string             `json:"podUid"`
-	Operation        string             `json:"operation"`
-	Evidence         []string           `json:"evidence"`
-	ObservedAt       time.Time          `json:"observedAt"`
-	LastReadAt       *time.Time         `json:"lastReadAt,omitempty"`
-	LastEvidence     []string           `json:"lastEvidence,omitempty"`
-	ArchitectNotice  NoReaderNoticeView `json:"architectNotice"`
-	ControllerNotice NoReaderNoticeView `json:"controllerNotice"`
+	PodUID           string              `json:"podUid"`
+	Operation        string              `json:"operation"`
+	Evidence         []string            `json:"evidence"`
+	ObservedAt       time.Time           `json:"observedAt"`
+	LastReadAt       *time.Time          `json:"lastReadAt,omitempty"`
+	LastEvidence     []string            `json:"lastEvidence,omitempty"`
+	ArchitectNotice  NoReaderNoticeView  `json:"architectNotice"`
+	ControllerNotice *NoReaderNoticeView `json:"controllerNotice,omitempty"`
 }
 
 // NoReaderNoticeView is the record of one notice of an observation (store.NoReaderDelivery): its
@@ -109,9 +111,10 @@ type NoReaderNoticeView struct {
 }
 
 // PodReleaseConfirmationView is one confirmation on record (store.PodReleaseConfirmation): its id,
-// the pod, who recorded it (caller, a pause's actor view: the controller with its session, or the
-// operator), the person who confirmed (confirmedBy), the reference to that person's word (source,
-// absent where the operator gave none), why, when the daemon took it, and the fence it was taken at:
+// the pod, who recorded it (caller, a pause's actor view: the controller or the architect that owns
+// the issue, each with its session, or the operator), the person who confirmed (confirmedBy), the
+// reference to that person's word (source, absent where the operator gave none), why, when the
+// daemon took it, and the fence it was taken at:
 // the newest start row of the issue's claims (startedRow) and their newest turn start (turnStart,
 // absent where no claim had a turn). usedAt and usedAct are the last act the confirmation let
 // through, recorded at that act's decision, absent where none was. They do not say that the act
@@ -142,9 +145,13 @@ func PodReleaseRecordsViewOf(records store.WorkspaceReleaseRecords) PodReleaseRe
 		if evidence == nil {
 			evidence = []string{}
 		}
-		view.Observations = append(view.Observations, NoReaderObservationView{PodUID: o.PodUID, Operation: string(o.Operation),
+		observation := NoReaderObservationView{PodUID: o.PodUID, Operation: string(o.Operation),
 			Evidence: evidence, ObservedAt: o.ObservedAt.UTC(), LastReadAt: record.KnownTime(o.LastReadAt), LastEvidence: o.LastEvidence,
-			ArchitectNotice: noReaderNoticeViewOf(o.Architect), ControllerNotice: noReaderNoticeViewOf(o.Controller)})
+			ArchitectNotice: noReaderNoticeViewOf(o.Architect)}
+		if o.Controller.OutboxID > 0 {
+			observation.ControllerNotice = new(noReaderNoticeViewOf(o.Controller))
+		}
+		view.Observations = append(view.Observations, observation)
 	}
 	for _, c := range records.Confirmations {
 		view.Confirmations = append(view.Confirmations, PodReleaseConfirmationView{ID: c.ID, PodUID: c.PodUID,
@@ -185,12 +192,17 @@ const (
 // podReleaseNothing ends every refusal of a confirmation: what the refusal leaves.
 const podReleaseNothing = " Nothing is recorded."
 
-// issuePodReleaseConfirmation is the controller's confirm_pod_release: a controller grant, the
-// controller session's or one the operator's bearer minted, records that the person confirmedBy
-// let the workspace of the issue's pod podUid go, with the reference to that person's word and
-// why. Every field is required (400 MISSING_FIELD), and a grant that is no controller grant is
-// refused 403 CONTROLLER_REQUIRED (controllerActor). The confirmation is the operator's where the
-// operator's bearer minted the grant. Its answer is a plugin's (AnswerPodReleaseRecords).
+// issuePodReleaseConfirmation is confirm_pod_release: a controller grant, the controller session's
+// or one the operator's bearer minted, or the grant of the architect that owns the issue
+// (podActorOf, podOwner), records that the person confirmedBy let the workspace of the issue's pod
+// podUid go, with the reference to that person's word and why. Every field is required (400
+// MISSING_FIELD), and a phase worker's grant is refused 403 CONTROLLER_OR_ARCHITECT_REQUIRED. An
+// architect's request is refused, as the controller's is, for an issue key the daemon cannot read
+// (400 INVALID_ISSUE) and an issue of another project (403 ISSUE_OF_ANOTHER_PROJECT), and then for
+// an issue it does not own now (403 ISSUE_NOT_OWNED) and one the daemon records nothing of (404
+// ISSUE_NOT_FOUND). The confirmation is the operator's where the operator's bearer minted the
+// grant, and names the architect and its session where the architect asked. Its answer is a
+// plugin's (AnswerPodReleaseRecords).
 func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Request) {
 	var req PodReleaseConfirmationRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
@@ -200,14 +212,23 @@ func (s *server) issuePodReleaseConfirmation(w http.ResponseWriter, r *http.Requ
 		field{"podUid", req.PodUID}, field{"reason", req.Reason}, field{"confirmedBy", req.ConfirmedBy}, field{"source", req.Source}) {
 		return
 	}
-	by, ok := s.controllerActor(w, r, req.GrantID, "a confirmation of the release of an issue pod requires a controller grant. Nothing is recorded.")
+	actor, ok := s.podActorOf(w, r, req.GrantID,
+		"A confirmation of the release of an issue pod requires a controller grant or the grant of the architect that owns the issue."+podReleaseNothing)
 	if !ok {
-		s.log.Info("api: refused a confirmation of the release of an issue pod: its grant is no controller grant that redeems",
+		s.log.Info("api: refused a confirmation of the release of an issue pod: its grant is no controller or architect grant that redeems",
 			"issue", req.Issue, "pod", req.PodUID)
 		return
 	}
+	if actor.architect != "" {
+		refuse := func(status int, code, message string, _ ...any) {
+			s.writeFailure(w, r, status, code, message+podReleaseNothing)
+		}
+		if !s.podReleaseIssue(req.Issue, refuse) || !s.podOwner(w, r, actor, req.Issue, "confirms the release of the pod", podReleaseNothing) {
+			return
+		}
+	}
 	s.confirmPodRelease(w, r, AnswerPodReleaseRecords, store.PodReleaseRequest{Issue: req.Issue, PodUID: req.PodUID,
-		By: by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
+		By: actor.by, ConfirmedBy: req.ConfirmedBy, Source: req.Source, Reason: req.Reason})
 }
 
 // operatorIssuePodReleaseConfirmation is `legion issue confirm-pod-release <issue> --pod-uid <uid>
@@ -303,7 +324,7 @@ func (s *server) confirmPodRelease(w http.ResponseWriter, r *http.Request, answe
 	switch {
 	case errors.Is(err, store.ErrPodReleaseConsentMissing):
 		refuse(http.StatusBadRequest, "MISSING_FIELD", fmt.Sprintf(
-			"The confirmation of %s's pod %s needs the pod and a reason, and from the controller the person and the reference to that person's word.",
+			"The confirmation of %s's pod %s needs the pod and a reason, and from the controller or the architect the person and the reference to that person's word.",
 			request.Issue, request.PodUID), "error", err)
 	case errors.Is(err, store.ErrPodReleaseOtherProject):
 		refuse(http.StatusForbidden, "ISSUE_OF_ANOTHER_PROJECT", fmt.Sprintf(

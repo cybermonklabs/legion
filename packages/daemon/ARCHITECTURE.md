@@ -104,7 +104,8 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A step run's task, generation, place and start count are fixed when the run is recorded, and so is its role; the run holds its own claim, entry, task text and pull request.
   A late report that names its entry keeps the run it was for, and an answer about a run reads that run: no reader infers a worker from the number of tasks or from a role's latest report.
 
-- A reviewer's review decides its round only when its Legion footer names the current head, since GitHub rewrites a review's `commit_id`.
+- A reviewer's review decides its round only when its Legion footer names the current head of the pull request it is on, since GitHub rewrites a review's `commit_id`.
+  The daemon writes that footer, one for each pull request the round names, into each task and held message of the reviewer, so a repository role file in `mode: replace` cannot drop it.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
 - A CI settlement relays conclusions to the workers and moves no issue.
@@ -171,14 +172,17 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A plan's role acts by its type, and a deployment's role as the App the deployment names.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
+- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend or compact an agent, or give it a fresh session, and it may resume any agent.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
+  The architect that owns an issue, the one its pod notices reach, holds `replace_pod` and `confirm_pod_release` for that issue's pod too, and `resume_agent` for that issue's agents, so it asks the controller for none of them.
 
 - A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 
-- A deployment may replace the job text of the planner, implementer, tester and reviewer alone (`role_prompt_files`); a repository's `.legion/roles/<role>.md` overlays or replaces the role prompt but keeps its `Working with Legion` section.
+- A role's text is whole files: its own file under `internal/prompts/roles`, joined whole with the parts it shares, `pod.md` and `common.md`, or for the controller `common.md` and the part of how it was launched; the daemon reads no heading in them.
+  A repository's `.legion/roles/<role>.md` overlays the role prompt, or under `mode: replace` takes the place of the role's own parts (for an architect, `architect.md` and its root or child part) and keeps the shared parts; `role_prompt_files` is retired and changes nothing.
+  A role's text can be replaced, so what the daemon reads from a role's work travels in its task or a refusal, never only in its role text: the reviewer's round rules and footers, and a merger's completion before a merge.
   A role file with an invalid mode falls back to its last good copy, and with no copy the launch fails; the controller reads its repository's skills at the same commit as its role files.
   A launch reads its role file at the commit the daemon holds for the default branch, learned from a head read that names the commit the newest push heard to the branch left it at, or comes an hour after that push, and then from each push that follows that commit.
   So launches before a push has been heard since a launch first read the branch read the head and the file, the first launch of each role after a following push reads the file once and the controller walks its skills again at the new commit, and launches between pushes read nothing.

@@ -326,7 +326,7 @@ test.skipIf(skip)(
   () => {
     const promptFile = path.join(rig, "checker.md");
     writeFileSync(promptFile, "You check doc comments.\n");
-    const parts = `${promptPart("roles/pod.md")}\nYou check doc comments.\n${promptPart("roles/core/common.md")}`;
+    const parts = `${promptPart("roles/pod.md")}\nYou check doc comments.\n${promptPart("roles/common.md")}`;
 
     const checker = composeStepPrompt(DAEMON_MODULE, promptFile);
     expect(checker.startsWith(`${parts}\n\nLegion addressing: your role topic is `)).toBe(true);

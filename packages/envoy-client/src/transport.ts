@@ -647,6 +647,17 @@ export type SubscribeInput = {
    * keep the place it last reported, must send that place again rather than leave this off
    * (`createTmuxPlaceCache` keeps the last reading for exactly that). */
   readonly place?: TmuxPlace;
+  /**
+   * The topics of `topics` the session follows only because of a role it holds: a notice subject
+   * a plugin opened for the role, a topic the deployment names for the role. Sent as
+   * `role_topics`, in the wire forms `topics` takes, less every form another topic of `topics`
+   * takes too, since a subject the session follows for itself as well is its own. The listener
+   * keeps a workflow run's default-branch subject from a session holding a Legion controller role
+   * only where this list names it, and from every such session that sends no list. Omitted from
+   * the wire when absent, so an older listener sees an unchanged body; an empty list is sent as
+   * one, and says the session follows none of its topics for a role.
+   */
+  readonly roleTopics?: readonly string[];
 };
 
 /**
@@ -708,6 +719,19 @@ export function expandSubscriptionTopics(topics: readonly string[]): readonly st
     expanded.add(topic);
   }
   return [...expanded];
+}
+
+/**
+ * The wire forms of a registration's role topics (`SubscribeInput.roleTopics`): each form
+ * `expandSubscriptionTopics` gives them that no other topic of the registration takes too, so the
+ * base of a role's `<base>.>` that the session follows itself stays its own.
+ */
+function roleWireTopics(input: SubscribeInput): readonly string[] {
+  const roleTopics = new Set(input.roleTopics);
+  const own = new Set(
+    expandSubscriptionTopics(input.topics.filter((topic) => !roleTopics.has(topic)))
+  );
+  return expandSubscriptionTopics(input.roleTopics ?? []).filter((form) => !own.has(form));
 }
 
 export type MessageSource = "agent" | "human";
@@ -1604,6 +1628,9 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // caller has none so an older listener sees an unchanged body. The listener stores it
     // on the registry entry, where a soft role claim and a deregistration compare it.
     ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
+    // The topics the session follows only for a role (`roleTopics`), omitted when the caller
+    // names none: a subject another of its topics expands to is its own too, so it leaves the list.
+    ...(input.roleTopics === undefined ? {} : { role_topics: roleWireTopics(input) }),
     // Where this session process actually runs (machineID(): ENVOY_MACHINE_ID, falling
     // back to the kernel hostname), sent on every subscribe and heartbeat (registerSession
     // re-subscribes on each tick). The listener stores it separately from the registering

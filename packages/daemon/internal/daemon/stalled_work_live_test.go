@@ -40,11 +40,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -159,9 +162,8 @@ func TestTheArchitectIsToldOfStalledWorkFromTheCapLive(t *testing.T) {
 // head conflicting before the reviewer completes, and the reviewer's completion then has the daemon
 // ask the implementer to merge forward. It then reads the pr-blocked notices the architect took
 // since the round began: one, naming the stalled-work skill and the counted and conflict rounds,
-// where notice says so, else none; and the implementer's phases row's count of rounds.
+// where notice says so, else none; and the issue's task's count of rounds (counts).
 func (r *stalledRounds) round(counted int, head string, conflict bool, wantCounted, wantConflicts int, notice bool) {
-	t := r.t
 	name := fmt.Sprintf("counted round %d", counted)
 	if conflict {
 		name = "the conflict round"
@@ -186,8 +188,8 @@ func (r *stalledRounds) round(counted int, head string, conflict bool, wantCount
 			r.told = append(r.told, stalledNotice{Round: name, Reason: each.Reason})
 		}
 	}
-	row := rolePhaseRow(t, r.st.Pool(), r.key, claim.RoleImplementer)
-	r.note("after %s at %s: the implementer's row counts %d rounds, %d of them conflict rounds; the architect took pr-blocked %q",
+	row := r.counts()
+	r.note("after %s at %s: the task counts %d rounds, %d of them conflict rounds; the architect took pr-blocked %q",
 		name, head, row.Rounds, row.ConflictRounds, blocked)
 	assertion := fmt.Sprintf("pr-blocked-at-%d", counted)
 	if conflict {
@@ -197,7 +199,7 @@ func (r *stalledRounds) round(counted int, head string, conflict bool, wantCount
 		assertion = fmt.Sprintf("notice-at-%d", counted)
 	}
 	if row.Rounds-row.ConflictRounds != wantCounted || row.ConflictRounds != wantConflicts {
-		r.fail(assertion, "after %s the row counts %d rounds with %d conflict rounds, want %d counted and %d conflict",
+		r.fail(assertion, "after %s the task counts %d rounds with %d conflict rounds, want %d counted and %d conflict",
 			name, row.Rounds, row.ConflictRounds, wantCounted, wantConflicts)
 	}
 	if !notice {
@@ -337,11 +339,45 @@ func (r *stalledRounds) reviewerAgain() *liveClaimant {
 }
 
 // keep notes the run's report: each pr-blocked notice the architect took, with the round it
-// followed, and the implementer's row's counts of rounds.
+// followed, and the issue's task's counts of rounds.
 func (r *stalledRounds) keep() {
 	encoded := fmt.Sprintf("%q", r.told)
 	r.note("every pr-blocked notice the architect took: %s", encoded)
-	row := rolePhaseRow(r.t, r.st.Pool(), r.key, claim.RoleImplementer)
+	counts := r.counts()
 	r.note("report: {\"check\": \"c-stalled-work part one\", \"rounds\": %d, \"conflict_rounds\": %d, \"cap_told\": %d, \"pr_blocked\": %d}",
-		row.Rounds, row.ConflictRounds, row.CapTold, len(r.told))
+		counts.Rounds, counts.ConflictRounds, counts.CapTold, len(r.told))
+}
+
+// counts is the counts of returns of the issue's one task, read where the record keeps them
+// (record.Postgres.ReturnCounts): on the task's plan row once the issue holds plan rows, else on
+// the implementer's phases row.
+func (r *stalledRounds) counts() record.ReturnCounts {
+	r.t.Helper()
+	var counts record.ReturnCounts
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, r.key)
+		if err != nil {
+			return err
+		}
+		if issue == nil {
+			return fmt.Errorf("the record holds no %s", r.key)
+		}
+		task := ""
+		stored, err := records.Plan(ctx, tx, r.key, issue.Generation)
+		if err != nil {
+			return err
+		}
+		if stored != nil {
+			if len(stored.Tasks) != 1 {
+				return fmt.Errorf("the plan of %s at generation %d holds %d tasks, want the one task part one feeds", r.key, issue.Generation, len(stored.Tasks))
+			}
+			task = stored.Tasks[0].Task
+		}
+		counts, err = records.ReturnCounts(ctx, tx, r.key, issue.Generation, task)
+		return err
+	}); err != nil {
+		r.t.Fatalf("read the counts of rounds of %s: %v", r.key, err)
+	}
+	return counts
 }

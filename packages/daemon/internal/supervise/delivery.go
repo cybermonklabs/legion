@@ -680,10 +680,25 @@ func (m *Machine) unmarkCarried(drop sentences) {
 // after the sentence of the commits a stale working copy's update left the edits in where the
 // prompt carries one, so the process a head move started knows the head it reviews.
 //
+// Each task of a reviewer carries, before that head and its two closing sentences, the rules of a
+// deciding round and a Legion footer for each pull request the task names (reviewround.Contract):
+// its own pull request's, filled in with the claim's session, that head and the round's entry
+// (the entry its sentences name, or, where they name none, the newest the claim was given,
+// Claim.GivenEntry), and one for each of linked, the pull requests the task names beside its own,
+// filled in with that pull request's head as the record held it when the send read it
+// (reviewLinked). The relaunch's record carries them too, filled in with the head the process was
+// started again at, so a reviewer whose head moved writes no footer of the old head: the record of
+// a let-go that left a head the record no longer holds (leftReviewHead), and that of the process
+// before a launch at another head (launchedAtAnotherHead). Each task of a merger ends with its
+// rules before a merge (MergingTask), unless the task is of a phase other than merging: a wake or
+// an operator's task names no phase (MergerRulesApply). Each is the daemon's because a repository
+// role file in `mode: replace` takes the place of the role's own text, and the daemon reads what
+// these rules produce.
+//
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
 // the mark, and a roll-forward sends the note for that end.
-func (d Delivery) message(c Claim) (string, sentences) {
+func (d Delivery) message(c Claim, linked []reviewround.Linked, comment bool) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
@@ -695,7 +710,17 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.Sentences("", 0)
 	}
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	switch {
+	case c.Role == claim.RoleReviewer && relaunch:
+		text += c.ReviewContract(linked, comment)
+	case c.Role == claim.RoleReviewer:
+		body, footer, _ := reviewround.Split(text)
+		entry := reviewround.Entry(footer)
+		if entry == 0 {
+			entry = c.GivenEntry
+		}
+		text = body + c.reviewContract(entry, linked, comment) + footer
+	case reviewround.IsHead(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
@@ -703,6 +728,9 @@ func (d Delivery) message(c Claim) (string, sentences) {
 			body, footer, _ := reviewround.Split(text)
 			text = body + recorded + footer
 		}
+	}
+	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
+		text = MergingTask(text, c.Issue, comment)
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -733,6 +761,58 @@ func (d Delivery) message(c Claim) (string, sentences) {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
 	return d.StartAt.note() + prefix + text, carried
+}
+
+// reviewContract is what each prompt of a reviewer carries before its closing sentences: the rules
+// of a deciding round with a Legion footer for each pull request its task names, filled in with
+// the claim's session and entry: its own pull request's with the head its process was launched at,
+// and each of linked's with its own head (reviewround.Contract, under the project's
+// `review_on_github` that comment names); then the launch head's line where it is a full commit ID.
+func (c Claim) reviewContract(entry int64, linked []reviewround.Linked, comment bool) string {
+	var head, recorded string
+	if reviewround.IsHead(c.ReviewLaunchHead) {
+		head = c.ReviewLaunchHead
+		recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
+	}
+	return reviewround.Contract(c.Session, head, entry, linked, comment) + recorded
+}
+
+// ReviewContract is reviewContract filled in with the newest entry the claim was given, linked
+// being the pull requests the reviewer's task names beside its own, at the heads the record holds
+// for them, and comment the project's `review_on_github: comment`. The relaunch's record ends with
+// it (message), and so does each message the daemon holds for a reviewer outside its tasks
+// (internal/daemon's deliverHeld), which a reviewer down while its head moved (a suspension, a
+// release, a pause) can read before the record its ready hands it (launchedAtAnotherHead).
+func (c Claim) ReviewContract(linked []reviewround.Linked, comment bool) string {
+	return c.reviewContract(c.GivenEntry, linked, comment)
+}
+
+// MergingTask is task as a merger is sent it while it merges (message): followed by its completion
+// before each merge or enqueue, whose receipt the daemon keeps (record.MarkMergerCompletion), and
+// a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names. The
+// daemon's deliverHeld appends it to each message it holds for the merger that leads it to merge or
+// enqueue (internal/daemon's heldMessage.mergeRules), and the tests of other packages hold what a
+// merger is sent to it.
+//
+// comment is the project's `review_on_github: comment` (Deps.CommentReviews): no review is asked
+// of a base merge, so the completion names the pull request and the head alone.
+func MergingTask(task, issue string, comment bool) string {
+	names := "the pull request, the head and any review that a base merge of yours asked for"
+	if comment {
+		names = "the pull request and the head"
+	}
+	return task + "\n\nBefore each merge or enqueue, call `handoff_complete` with a summary that names " + names + ": the call moves nothing. " +
+		"`HANDOFF_ALREADY_RECORDED` means Legion already answered your call at that head: where the phase reminder still comes, that answer was a refusal, so tell your architect. " +
+		"Then merge or enqueue the head you read and no other. On GitHub's merge queue, enqueue with `expectedHeadOid` set to that head, and where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the line `Dispatch: " + issue + "` in the pull request's body."
+}
+
+// MergerRulesApply says whether a message to role of phase at ends with the merger's rules before
+// a merge (MergingTask): one to the merger while it merges, or one that names no phase, a wake's or
+// an operator's task. It is the one statement of that condition: each task of a claim's send asks
+// it (Delivery.message), and so does the daemon of each message it holds for a role that leads it
+// to merge or enqueue (internal/daemon's heldMessage.mergeRules).
+func MergerRulesApply(role claim.Role, at phase.Phase) bool {
+	return role == claim.RoleMerger && (at == phase.Merging || at == "")
 }
 
 // HashBootToken is the one hash a boot token is stored and looked up by. A launch mints the token
@@ -2651,7 +2731,19 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // then, names none: that task's own, or whichever task the claim holds next.
 //
 // commits is the claim's role's answer to roleCommits, which sendPending read before it.
+//
+// A reviewer's prompt gives a Legion footer for each pull request its task names beside its own
+// (Delivery.message), at the head the record holds for it when the prompt is composed
+// (reviewLinked), so that read comes first here, after every check of sendPending that can leave
+// the task unsent. A record that does not answer holds the task: nothing is sent, and the next
+// decision asks again, as for the head the reviewer reads (reviewHeadHolds).
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool) error {
+	linked, err := m.reviewLinked(ctx)
+	if err != nil {
+		m.log.Warn("supervise: the record did not answer the heads of the pull requests the reviewer's task names beside its own; the task waits",
+			"delivery", pendingID(m.claim.Pending), "error", err)
+		return nil
+	}
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
@@ -2664,7 +2756,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	if d.StartAt.Set() {
 		holder = m.current()
 	}
-	prompt, carried := d.message(m.claim)
+	prompt, carried := d.message(m.claim, linked, m.deps.CommentReviews)
 	if p := m.claim.Pending; p != nil && p.ID == d.ID {
 		p.Prompted = true
 	}
@@ -2674,7 +2766,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn, commits bool
 	if at != "" && at != m.agentCopy {
 		m.agentCopy = ""
 	}
-	send := &sending{id: d.ID, generation: generation, carried: carried, copy: at}
+	send := &sending{id: d.ID, generation: generation, carried: carried, copy: at, linked: linked}
 	m.send, m.lastSend, m.helloDuringSend, m.heldSend, m.replaced = send, send, false, "", ""
 	m.shimCopy.wrote(d.ID, generation, d.News)
 	if seq := conn.Sequence(); seq > m.sentThrough {
@@ -3360,7 +3452,7 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 		send.carried = sentences{}
 		return next, "", leftEditsRewritten
 	}
-	prompt, send.carried = next.message(m.claim)
+	prompt, send.carried = next.message(m.claim, send.linked, m.deps.CommentReviews)
 	return next, prompt, leftEditsRewritten
 }
 

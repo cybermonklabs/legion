@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The daemon tells the issue's architect of its pod, where it told the project's controller: an update round something holds past its bound or that kept a held pod a launch waits on (`update-stalled`), a start or a claim that waits on the pod while the walk, a held suspension, an idle release that is off or a decline holds back what would end the wait (`pod-wait-held`), and a pod no path can read (`workspace-no-reader`), which now queues one notice instead of two.
+  Each reason says who lifts the hold: a person, on an ask the architect opens; the architect itself, which calls `replace_pod` for the pod's next update round, `resume_agent` where no role of the issue runs in the pod or the controller's suspension holds one and, after a person's `Done` that names the pod, `confirm_pod_release`; the architect's own tree; or the daemon itself.
+  No notice sends the architect to the controller for any of these acts.
+  Where the architect cannot take such a notice, the daemon writes the notice's words on the issue in Dispatch, with a person's steps, in place of the copy it sent the controller: the architect will not hold its role again, its own launch waits on the pod's update round, a suspension of the operator or the controller over it holds the pod, its session refuses the delivery mode, the listener's grant denies the forward, or the last copy was not delivered.
+  A later read of a pod no path can read tells the architect again where its evidence differs from what the last notice carried, also while that notice still waits.
+  A controller notice of these kinds that an earlier release queued still decodes and is delivered.
+time: 2026-12-16T07:03:30Z
+custom:
+    Issue: INFRA-6331

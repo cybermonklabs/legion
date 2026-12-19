@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -310,6 +312,113 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Snapshot: "head-6990-snapshot", CheckRuns: []record.AttemptRun{{Name: "build", ID: 1}}, Failing: []string{"build"}})
 		oneWake(t, rig.pool, claim.RoleImplementer, pods.WakeChecks, "head-6990", "build")
 	})
+}
+
+// footersGiven is each Legion footer text gives, as a review whose body ends with it carries it:
+// the text from the marker that opens each footer to the `-->` that closes it.
+func footersGiven(text string) []string {
+	var footers []string
+	for _, piece := range strings.SplitAfter(text, "-->") {
+		if at := strings.LastIndex(piece, "<!-- legion:"); at >= 0 && strings.HasSuffix(piece, "-->") {
+			footers = append(footers, piece[at:])
+		}
+	}
+	return footers
+}
+
+// The daemon gives the reviewer a Legion footer for each pull request its round names, its own
+// filled in with the head the reviewer's process was launched at, and each the issue links with
+// that pull request's head as the record holds it (supervise's Claim.ReviewContract, over
+// Engine.ReviewLinked, which the daemon reads for each prompt to the reviewer): a review that ends
+// with the footer given for the linked pull request names the linked head, as intake reads it, and
+// decides that pull request's review, and one that ends with the footer given for the issue's own
+// pull request decides its own, so the two approvals end the round.
+func TestTheFooterTheDaemonGivesForEachPullRequestDecidesItsReview(t *testing.T) {
+	t.Parallel()
+	pool, engine, apply, root := reviewingWithLink(t)
+	var linked []reviewround.Linked
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		linked, err = engine.ReviewLinked(t.Context(), tx, root.Key, claim.RoleReviewer, reviewClaim)
+		return err
+	})
+	given := supervise.Claim{Role: claim.RoleReviewer, Session: "ses-reviewer", ReviewLaunchHead: headOne}.ReviewContract(linked, false)
+	approve := func(repo string, number int, head string, id int64) intake.PullRequestReview {
+		t.Helper()
+		var heads []string
+		for _, footer := range footersGiven(given) {
+			read := intake.PullRequestReview{Body: footer}
+			if read.LegionHead() != head {
+				heads = append(heads, read.LegionHead())
+				continue
+			}
+			review := reviewerReview(repo, number, head, "approved", id)
+			review.Body = "Approved.\n\n" + footer
+			return review
+		}
+		t.Fatalf("the reviewer is given footers naming the heads %q, and none naming %s, the head of %s: %q", heads, head, prName(repo, number), given)
+		return intake.PullRequestReview{}
+	}
+	mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approve(deployLink.Repo, deployLink.Number, reviewLinkedHead, 1)))
+	decisionOf(t, pool, deployLink.Repo, deployLink.Number, "approved", reviewLinkedHead, "the approval of "+linkedPR+" that ends with the footer given for it")
+	mustSpend(t, "the approval of "+ownPR, apply("approve-own", approve("sjawhar/legion", 42, headOne, 2)))
+	stillOpen(t, pool, root.Key, phase.Accepting, "the approval of each pull request, each ending with the footer given for it")
+}
+
+// The footers the daemon gives a reviewer are of the linked pull requests its own task's round
+// judges (Engine.ReviewLinked, read for the reviewer's claim). The task that merges works the
+// issue's links (worksLinks), so its reviewer gets a footer for each ready linked pull request and
+// none for a linked draft, which its round skips (mergesInRound). The reviewer of a task that does
+// not merge judges its own pull request alone and gets none. The fault it catches is the read on
+// the task that merges for every reviewer, which tells another task's reviewer to review the
+// issue's links, drafts included.
+func TestAReviewerIsGivenFootersOfTheLinkedPullRequestsItsOwnTasksRoundJudges(t *testing.T) {
+	t.Parallel()
+	const draftHead = "7002700270027002700270027002700270027002"
+	draftLink := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7002}
+	for _, tc := range []struct {
+		name           string
+		aState, bState record.TaskState
+		running        string
+		agent          claim.Agent
+		want           []reviewround.Linked
+	}{
+		{name: "the reviewer of the task that merges", aState: record.TaskRunning, bState: record.TaskDone, running: "a", agent: "reviewer-2",
+			want: []reviewround.Linked{{Name: linkedPR, Head: reviewLinkedHead}}},
+		{name: "the reviewer of a task that does not merge", aState: record.TaskWaiting, bState: record.TaskRunning, running: "b", agent: "reviewer-3"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, engine := migratedPool(t), noCheckEngine()
+			root := stepRoot(t, pool, phase.Reviewing)
+			tasks := []planTask{
+				{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, needs: []string{"b"}, state: tc.aState},
+				{id: "b", steps: []string{"implementer:b", "reviewer:br"}, agents: []claim.Agent{"implementer-3", "reviewer-3"}, state: tc.bState},
+			}
+			for i := range tasks {
+				if tasks[i].id == tc.running {
+					tasks[i].place = stepPlace(2)
+				}
+			}
+			seedTasks(t, pool, root.Key, root.Generation, tasks...)
+			apply := applyFacts(t, pool, engine)
+			mustSpend(t, "the links of "+linkedPR+" and its draft", apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink, draftLink)))
+			read := linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")
+			read.HeadSHA = reviewLinkedHead
+			mustSpend(t, "the read of "+linkedPR, apply("read", read))
+			draft := linkRead(root.Key, draftLink.Repo, draftLink.Number, record.PullRequestOpen, "fix/draft")
+			draft.HeadSHA, draft.Draft = draftHead, true
+			mustSpend(t, "the read of the draft", apply("read-draft", draft))
+
+			var linked []reviewround.Linked
+			seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+				linked, err = engine.ReviewLinked(t.Context(), tx, root.Key, claim.RoleReviewer, agentClaim(t, root.Key, tc.agent))
+				return err
+			})
+			if !slices.Equal(linked, tc.want) {
+				t.Fatalf("the reviewer of task %s is given footers of %+v, want %+v", tc.running, linked, tc.want)
+			}
+		})
+	}
 }
 
 func TestSameHeadReviewUsesOriginRoundMembership(t *testing.T) {

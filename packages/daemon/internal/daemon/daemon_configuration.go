@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -407,6 +408,10 @@ type plan struct {
 	// including the preliminary-review and no-run cases (workflowRuntime.recordedReviewPR);
 	// nil without a workflow.
 	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
+	// reviewLinked is the pull requests a reviewer claim's task names beside its own, at the heads
+	// in the store, whose footers each prompt to the reviewer gives (workflowRuntime.reviewLinked);
+	// nil without a workflow.
+	reviewLinked func(ctx context.Context, issue string, role claim.Role, token claim.Token) ([]reviewround.Linked, error)
 	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one
 	// launch of a review claim raised at raised (workflowRuntime.reviewCommits); nil without a
 	// workflow.

@@ -67,6 +67,6 @@ When a step fails, because a read fails or Dispatch or GitHub refuses a write, d
 
 ## Before you complete
 
-- `jj -R "$LEGION_WORKSPACE" diff --from <head> --to @ --name-only` must succeed and list no paths.
+- `jj -R "<copy>" diff --from <head> --to @ --name-only` must succeed and list no paths. `<copy>` is the directory that your task's `Working copy:` line names, as "In an issue's pod" says, and `$LEGION_WORKSPACE` where it names none.
 - Each defect is reported, and the pull request's head is still the head that you found.
 - The comment is posted, or your summary says that it had nothing to record.

@@ -3,12 +3,14 @@ package intake
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // A Legion role appends a footer to a pull-request review it submits, naming the session that
@@ -182,6 +184,42 @@ func TestLegionEntryReadsTheEntryTheReviewSaysItIsOf(t *testing.T) {
 					tc.body, review.LegionSession(), review.LegionHead(), head)
 			}
 		})
+	}
+}
+
+// Each footer the reviewer is given (reviewround.Contract), its own pull request's and one for each
+// pull request its task names beside its own, copied as the task shows it into the end of a
+// review's body, reads back as the session, head and entry it was filled in with, so a review that
+// copies it decides its round and moves the commit its reviewer read.
+func TestTheFooterEachReviewerTaskGivesReadsBackAsItWasFilledIn(t *testing.T) {
+	t.Parallel()
+	const (
+		session = "01a11940-9d2f-723c-b7de-d65a2e3ce427"
+		head    = "8848896da05779c592221b1199ee55ddb11cc3f3"
+		linked  = "6990699069906990699069906990699069906990"
+	)
+	for _, entry := range []int64{7, 0} {
+		contract := reviewround.Contract(session, head, entry, []reviewround.Linked{{Name: "acme/deploy#6990", Head: linked}}, false)
+		var heads []string
+		for rest := contract; ; {
+			_, line, ok := strings.Cut(rest, "`<!-- legion:")
+			if !ok {
+				break
+			}
+			line, rest, ok = strings.Cut(line, "-->`")
+			if !ok {
+				t.Fatalf("the contract %q opens a footer line it does not close", contract)
+			}
+			review := PullRequestReview{Body: "Round 2: APPROVE.\n\n<!-- legion:" + line + "-->"}
+			if review.LegionSession() != session || review.LegionEntry() != entry {
+				t.Fatalf("the footer the contract gives, %q, reads the session %q and the entry %d, want %s and %d",
+					line, review.LegionSession(), review.LegionEntry(), session, entry)
+			}
+			heads = append(heads, review.LegionHead())
+		}
+		if want := []string{head, linked}; !slices.Equal(heads, want) {
+			t.Fatalf("the footers the contract gives read the heads %q, want %q: its own pull request's, then the linked one's: %q", heads, want, contract)
+		}
 	}
 }
 

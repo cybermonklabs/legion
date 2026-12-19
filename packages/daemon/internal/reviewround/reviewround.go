@@ -16,11 +16,24 @@
 // namingTheReviewRound); the claim's send writes none. One reads the reviewer's two or
 // CommitSentence's one back off a task's end, through Split: the daemon's render of a task that
 // carries news of the approved design, which puts that news before them so that they stay the
-// task's last. The package also holds the clause that ends the failure of a reviewer whose
-// assigned pull request moved (MovedHeadFix).
+// task's last; and the claim's send, which reads the entry the two name (Entry) for the footer.
+//
+// The package also writes the paragraph each prompt of a reviewer carries before those sentences
+// (Contract, which supervise's Delivery.message and the daemon's deliverHeld append): the rules of
+// a deciding round and the Legion footer, `<!-- legion: {...} -->`, that the reviewer ends each
+// deciding review with, one for each pull request the round names, the task's own and each it
+// links (Linked). The footer is the package's: FooterMarker and FooterEnd delimit it, and intake
+// reads its session, head and entry back off a review between them (intake.PullRequestReview's
+// LegionSession, LegionHead and LegionEntry), and the workflow decides a round only on a review
+// whose footer names the head of the pull request it is on.
+// IsHead is the one test of how a head is spelled, in the sentences and in the footer alike. The
+// package also holds the clause that ends the failure of a reviewer whose assigned pull request
+// moved (MovedHeadFix).
 package reviewround
 
 import (
+	"bytes"
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -153,6 +166,139 @@ func IsHead(commit string) bool {
 		}
 	}
 	return true
+}
+
+// Entry is the entry the reviewer's two sentences name, as Split returns them: 0 for `none`, for
+// the one sentence of a review step's commit, and for anything Sentences does not write.
+func Entry(sentences string) int64 {
+	_, named, ok := strings.Cut(sentences, " "+EntryLabel+": ")
+	if !ok {
+		return 0
+	}
+	entry, err := strconv.ParseInt(strings.TrimSuffix(named, "."), 10, 64)
+	if err != nil || entry < 1 {
+		return 0
+	}
+	return entry
+}
+
+// FooterMarker opens the Legion footer, the JSON object a Legion role ends a pull-request review
+// with, and FooterEnd closes it. footerLine writes the footer between them, and intake reads the
+// last footer of a review's body from its last FooterMarker to the next FooterEnd
+// (intake.PullRequestReview's LegionSession, LegionHead and LegionEntry): this is the one
+// definition of both.
+const (
+	FooterMarker = "<!-- legion:"
+	FooterEnd    = "-->"
+)
+
+// footer is the Legion footer a reviewer ends a deciding review with, in the field order its
+// readers expect: intake reads session, head and entry off it (intake.PullRequestReview's
+// LegionSession, LegionHead and LegionEntry), and the entry is a JSON string of digits.
+type footer struct {
+	Session string `json:"session"`
+	Phase   string `json:"phase"`
+	Head    string `json:"head"`
+	Entry   string `json:"entry,omitempty"`
+}
+
+// Linked is a pull request a reviewer's task names beside its own, one its issue links: Name as
+// the task names it, owner/name#number, and Head, the head the record holds for it. Contract gives
+// the reviewer a footer for each, since the round decides a review of a linked pull request only
+// where its footer names that pull request's head (workflow's refusesRound).
+type Linked struct {
+	Name string
+	Head string
+}
+
+// Contract is the paragraph each prompt of the reviewer carries (supervise's Delivery.message,
+// before a task's round sentences) and each message the daemon holds for it ends with (the
+// daemon's deliverHeld): what decides a round, the order of a round it decides, and a footer for
+// each pull request the round names, whose session and head decide its review. Each footer is
+// filled in with session, the reviewer claim's session, and entry, its round's entry (0 for none,
+// which leaves the field out): the task's own pull request's with head, the head the reviewer's
+// process was launched at (a full commit or ""), and the footer of each of linked with that pull
+// request's head, where the record holds a full commit for it. A value it is not given stands as a
+// placeholder that the paragraph names.
+//
+// Only a move of the own pull request's head ends the reviewer's turn undecided: the daemon starts
+// the reviewer again at that head alone (supervise's reviewHeadHolds), and its first prompt there
+// carries this paragraph for the new head (supervise's leftReviewHead and launchedAtAnotherHead).
+// A linked pull request's head can move during the round with no new process, so the paragraph
+// says to review the head it then has and to write that head into its footer: the round takes a
+// review only where its footer names the pull request's head when the review reaches the daemon.
+// A role's own text can replace the reviewer's, so the daemon's prompt, not the role's text,
+// carries what the daemon reads.
+//
+// comment is the project's `review_on_github: comment` (config's Project.CommentReviews): its
+// reviewer submits each review as a `COMMENT`, which decides nothing, and its completion's verdict,
+// at the head it names, decides the round (workflow's Config.CommentReviews). The paragraph then
+// says so, and asks for each footer still, which names whose review it is and the head it read.
+func Contract(session, head string, entry int64, linked []Linked, comment bool) string {
+	read := "the head you read"
+	if head != "" {
+		read = "`" + head + "`"
+	}
+	reviews, own, ofOwn := "the review", "the pull request's", ""
+	if len(linked) > 0 {
+		reviews, own, ofOwn = "the review of each pull request your task names", "your own pull request's", " of your own pull request"
+	}
+	rules := "\n\nOnly an `APPROVE` or a `REQUEST_CHANGES` review decides your round: a `COMMENT` decides nothing. " +
+		"In a round you decide, write your `review` handoff with " + read + " as its head, then submit " + reviews + ", then call `handoff_complete`. "
+	which := "which head and round it decides"
+	if comment {
+		rules = "\n\nSubmit each review as a `COMMENT`, which decides nothing: the verdict of your `handoff_complete` decides your round. " +
+			"In a round you decide, write your `review` handoff with " + read + " as its head, then submit " + reviews + ", then call `handoff_complete` with your verdict and `commit` set to " + read + ". "
+		which = "which head it read"
+	}
+	text := rules +
+		"Where " + own + " head is no longer " + read + ", end the turn with none of the three. " +
+		"End the body of the review" + ofOwn + " with this line, which tells Legion whose review it is and " + which + ": " +
+		footerLine(session, head, entry) + "."
+	unread := head == ""
+	for _, pr := range linked {
+		at := pr.Head
+		if !IsHead(at) {
+			at, unread = "", true
+		}
+		text += " End the body of the review of " + pr.Name + " with this line: " + footerLine(session, at, entry) + "."
+	}
+	if len(linked) > 0 {
+		text += " Legion does not start your process again when the head of a linked pull request moves. " +
+			"Where that head is no longer the one its line names, review the head it has now, and put that head's full 40-character SHA in its line in place of the named one"
+		if comment {
+			text += "."
+		} else {
+			text += ": Legion takes a review only where its line names the head of its pull request when the review reaches Legion."
+		}
+	}
+	if session == "" {
+		text += " Put your session's id in place of `<session>`."
+	}
+	if unread {
+		text += " Put the full 40-character SHA of the head you read in place of `<head>`."
+	}
+	return text + " Where Legion starts your process again at another head" + ofOwn + ", the line it gives you then names that head."
+}
+
+// footerLine is the Legion footer filled in with session, head and entry, in backticks, with
+// `<session>` and `<head>` in place of a session or a head it is not given (Contract).
+func footerLine(session, head string, entry int64) string {
+	fill := footer{Session: session, Phase: "review", Head: head}
+	if session == "" {
+		fill.Session = "<session>"
+	}
+	if head == "" {
+		fill.Head = "<head>"
+	}
+	if entry > 0 {
+		fill.Entry = strconv.FormatInt(entry, 10)
+	}
+	var line bytes.Buffer
+	encoder := json.NewEncoder(&line)
+	encoder.SetEscapeHTML(false)
+	_ = encoder.Encode(fill)
+	return "`" + FooterMarker + " " + strings.TrimSpace(line.String()) + " " + FooterEnd + "`"
 }
 
 // MovedHeadFix is the clause that ends the failure of a reviewer's launch refused, past the bound
