@@ -204,6 +204,26 @@ func readCodeRanges(text string, tail LinkTail) []CodeRange {
 	return appendCodeSpans(ranges, &html, at, len(text), breaks, tail)
 }
 
+// CodeBlockLines reports, for each line of body as strings.Split cuts it at its line feeds,
+// whether a fenced or an indented code block holds the line's start, as codeRanges reads body:
+// after the one byte order mark body may start with, which holds no line feed, so the lines are
+// body's. It is the reading of which lines are code for a reader that scans a body line by line,
+// the load test's replay scanners among them. It reads the body whole, a front matter's lines like
+// any other lines, and a fence's own lines are its block's.
+func CodeBlockLines(body string) []bool {
+	unmarked, _ := WithoutLeadingMark(body)
+	blocks, _, _ := codeBlocks(unmarked)
+	code := make([]bool, 0, strings.Count(unmarked, "\n")+1)
+	for start := 0; ; {
+		code = append(code, InCode(blocks, start))
+		end := strings.IndexByte(unmarked[start:], '\n')
+		if end < 0 {
+			return code
+		}
+		start += end + 1
+	}
+}
+
 // ByteOrderMark is U+FEFF, which a reader of a whole text drops where the text starts with it, as
 // the browser's reader does (micromark's preprocess) and pmdoc's parse does: one, before the
 // text's first line. A second after it, and one anywhere else, is text.
