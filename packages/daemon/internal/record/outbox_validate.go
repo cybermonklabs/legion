@@ -336,9 +336,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			(value.Phase == "") != (value.Role == claim.RoleArchitect)) {
 			return fmt.Errorf("a supervise start for news alone carries no task and no entry, and names the phase of the holder it tells, or none for an architect")
 		}
-		if value.ReleaseResume && (value.Op != "start" || value.Phase != "" || value.Entry != 0 || value.CheckLook != 0 || value.News) {
-			return fmt.Errorf("a supervise release resume names a start with no phase, no entry, no look and no news")
-		}
 		if value.Kept != nil {
 			if value.Op != "start" || value.Task == "" {
 				return fmt.Errorf("only a supervise start with a task names the decisions it kept")
@@ -347,15 +344,16 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 				return err
 			}
 		}
-		if value.Op == "pause_stop" && (value.Pause <= 0 || !claim.IsRole(value.Role)) {
+		// The controller's role is one an operator's pause stops (store.Pause.HoldsController).
+		if value.Op == "pause_stop" && (value.Pause <= 0 || !(claim.IsRole(value.Role) || value.Role == claim.RoleController)) {
 			return fmt.Errorf("a pause's stop names its pause and the role it stops; it names pause %d and role %q", value.Pause, value.Role)
 		}
 		if value.Issue != "" && (value.Op != "pause_stop" || !claim.IsIssueKey(value.Issue) || claim.IsIssueKey(issue)) {
 			return fmt.Errorf("a supervise %s names the issue %q on a row keyed by %q; only a pause's stop keyed by its project names its claim's issue, and that is an issue key",
 				value.Op, value.Issue, issue)
 		}
-		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) {
-			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops", issue)
+		if value.Op == "pause_stop" && value.Issue == "" && !claim.IsIssueKey(issue) && value.Role != claim.RoleController {
+			return fmt.Errorf("a pause's stop keyed by %q, which is no issue key, names the issue of the claim it stops, unless it stops the controller, whose claim has none", issue)
 		}
 		if value.Pause < 0 || (value.Pause != 0 && value.Op != "pause_stop" && value.Op != "start") {
 			return fmt.Errorf("a supervise %s names pause %d; only a pause's stop and a start name one", value.Op, value.Pause)
@@ -369,8 +367,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
-		if value.TurnStart != nil && value.Op != "suspend" {
-			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's suspend names one", value.Op)
+		if value.TurnStart != nil && value.Op != "end_session" {
+			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
 		}
 		if at := value.StartAt; at != nil && (value.Op != "start" || at.Bookmark == "" || at.Base == "") {
 			return fmt.Errorf("a supervise %s names where the working copy starts, and only a start names it, with the bookmark and the base", value.Op)
@@ -796,18 +794,18 @@ func namedClaim(named claim.Token, issue string) error {
 
 func validSuperviseOp(op SuperviseOp) bool {
 	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
+	case "start", "end_session", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
 		return true
 	default:
 		return false
 	}
 }
 
-// validWakeKind says whether kind is one of the pods wake kinds a resume records, the one
-// vocabulary a start's WakeKind is held to.
+// validWakeKind says whether kind is one of the pods wake kinds, the one vocabulary a start's
+// WakeKind is held to.
 func validWakeKind(kind string) bool {
 	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause,
+	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakePause,
 		pods.WakeWaitTime:
 		return true
 	default:

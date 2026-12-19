@@ -166,8 +166,8 @@ func TestAPromotionStartsBothOwnersOfAMemberOfTwoRunningSteps(t *testing.T) {
 	putIssue(t, pool, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 		Title: member, Tree: rmRoot, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
 		DispatchStatus: "in_progress", Rank: "B6", LastDispatchSeq: 1})
-	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "implementer-a"), claim.RoleImplementer, "suspended", "daemon")
-	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "reviewer-b"), claim.RoleReviewer, "suspended", "daemon")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "implementer-a"), claim.RoleImplementer, "queued")
+	seedStoredClaim(t, pool, rmRoot, member, agentToken(t, member, "reviewer-b"), claim.RoleReviewer, "queued")
 	root := issue(t, pool, rmRoot)
 	promoteMembers(t, pool, admission, root)
 	var runs []record.Run
@@ -228,11 +228,11 @@ func promoteMemberOfTasks(t *testing.T, pool *pgxpool.Pool, at phase.Phase, hold
 	for _, role := range roles {
 		named := tokens[role]
 		if len(named) == 0 {
-			putClaimRow(t, pool, rmRoot, member, "", role, 1, "suspended")
+			putClaimRow(t, pool, rmRoot, member, "", role, 1, "queued")
 			continue
 		}
 		for _, token := range named {
-			putClaimRow(t, pool, rmRoot, member, token, role, 1, "suspended")
+			putClaimRow(t, pool, rmRoot, member, token, role, 1, "queued")
 		}
 	}
 	promoteMembers(t, pool, admission, issue(t, pool, rmRoot))
@@ -382,7 +382,7 @@ func TestAPromotionStartsTheJoinedReviewerOnItsOwnClaim(t *testing.T) {
 	}
 	tester, reviewer := agentToken(t, member, "tester"), agentToken(t, member, "reviewer")
 	putClaimRow(t, pool, rmRoot, member, tester, claim.RoleTester, 1, "working")
-	putClaimRow(t, pool, rmRoot, member, reviewer, claim.RoleReviewer, 1, "suspended")
+	putClaimRow(t, pool, rmRoot, member, reviewer, claim.RoleReviewer, 1, "queued")
 	inTx(t, pool, func(tx pgx.Tx) {
 		current := issue(t, pool, member)
 		steps, err := admission.readSteps(t.Context(), tx, []record.Issue{current})

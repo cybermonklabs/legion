@@ -21,12 +21,14 @@ import (
 // it is logged, and the notices it would have released still go on their schedule.
 const readyReleaseTimeout = 30 * time.Second
 
-// sweptFact is one fact a sweep of supervision read and the id it is applied under. It is held
-// here, beside the two that use it, because the sweep that mints them and applySweepFacts are
-// both this package's (silence.go's tellSilentPhaseWorkers).
+// sweptFact is one fact a sweep of supervision read, the id it is applied under, and the claim it
+// was read off, whose silence deadline retries a fact that did not land (tellSilentPhaseWorkers).
+// It is held here, beside the two that use it, because the sweep that mints them and
+// applySweepFacts are both this package's (silence.go's tellSilentPhaseWorkers).
 type sweptFact struct {
-	ID   string
-	Fact intake.Fact
+	ID    string
+	Fact  intake.Fact
+	token claim.Token
 }
 
 // applySweepFacts applies each fact of one sweep of supervision that this daemon has not
@@ -47,51 +49,59 @@ type sweptFact struct {
 // one only to be told the fact was applied already.
 //
 // A failure of that read takes the whole sweep down with it, no fact of it applied, so it is
-// logged here in the register the failure of one apply below is logged in: its caller discards
-// the error (tellSilentPhaseWorkers) on the strength of every failure being logged where it
-// failed, and a sweep that vanished without a line would make that false.
-func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact) error {
+// logged here in the register the failure of one apply below is logged in.
+//
+// It answers the id of each fact that did not land: every fact where that read failed, each apply
+// that failed, and each fact its handler left unspent (intake.Result.Unspent). Its caller retries
+// the claim of each a minute later (tellSilentPhaseWorkers, wakeDueSilences), which is the retry
+// the handlers are written for. The error is the first failure.
+func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact) (map[string]bool, error) {
 	ids := make([]string, 0, len(facts))
 	for _, fact := range facts {
 		ids = append(ids, fact.ID)
 	}
+	unlanded := map[string]bool{}
 	applied, err := intake.Applied(ctx, w.pool, terminalSource, ids)
 	if err != nil {
-		w.log.Warn("the workflow could not read which facts of a sweep of supervision are applied already; none of the sweep is applied and it is read again at the next sweep",
+		w.log.Warn("the workflow could not read which facts of a sweep of supervision are applied already; none of the sweep is applied, and each is read again at its retry",
 			"facts", len(facts), "error", err)
-		return err
+		for _, id := range ids {
+			unlanded[id] = true
+		}
+		return unlanded, err
 	}
 	var first error
 	for _, fact := range facts {
 		if applied[fact.ID] {
 			continue
 		}
-		if _, err := intake.ApplyFact(ctx, w.pool, terminalSource, fact.ID, fact.Fact, w.handlers...); err != nil {
-			w.log.Warn("the workflow could not apply a fact a sweep of supervision read; it is read again at the next sweep",
+		result, err := intake.ApplyFact(ctx, w.pool, terminalSource, fact.ID, fact.Fact, w.handlers...)
+		if err != nil {
+			w.log.Warn("the workflow could not apply a fact a sweep of supervision read; it is read again at its retry",
 				"id", fact.ID, "error", err)
 			if first == nil {
 				first = err
 			}
 		}
+		if err != nil || result.Unspent {
+			unlanded[fact.ID] = true
+		}
 	}
-	return first
+	return unlanded, first
 }
 
-// openRuns is, for each of issues that holds one, the run of a step that started and has not
-// ended whose start wrote the latest moment, read in one read-only transaction: what the silence
-// sweep keys an idle owner's fact on (supervision.openRuns, ownersSilent).
-func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string]record.Run, error) {
-	open := make(map[string]record.Run, len(issues))
+// openRuns is, for each of issues that holds one, every run of a step that started and has not
+// ended, read in one read-only transaction: what the silence sweep keys an idle owner's facts on,
+// one for each run of the owner's (supervision.openRuns, ownersSilent).
+func (w *workflowRuntime) openRuns(ctx context.Context, issues []string) (map[string][]record.Run, error) {
+	open := make(map[string][]record.Run, len(issues))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		runs, err := w.records.OpenRuns(ctx, tx, issues)
 		if err != nil {
 			return err
 		}
 		for _, run := range runs {
-			issue := run.Ref.Issue()
-			if kept, ok := open[issue]; !ok || run.StartedAt.After(kept.StartedAt) {
-				open[issue] = run
-			}
+			open[run.Ref.Issue()] = append(open[run.Ref.Issue()], run)
 		}
 		return nil
 	})
@@ -151,11 +161,8 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 }
 
 // claimDurableState is the daemon's one durable-state callback, because a supervisor keeps one
-// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal), and
-// the same transitions measure a released pod's resume — its replacement pod is up at the first
-// ready, and the woken role took its work at the first turn (podResume).
+// (supervisor.OnDurableState): a claim's ready and its failure are workflow facts (terminal).
 func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.ClaimState) {
-	w.podResume(c, state)
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}
@@ -340,11 +347,14 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 //
 // The machine counts the run and decides when to tell, and this names the notice kind, since
 // supervise records nothing of internal/record. An architect is told in a notice row, which the
-// notice executor delivers, waking it where its pod was released (deliverNotice,
-// wakeForDelivery): narrowing the work the provider keeps refusing is the architect's. The
-// controller is told in a row of its own, since compacting the agent's session or starting that
-// agent in a fresh session is the controller's; admission's own check stops a second controller
-// notice while one still waits in the outbox (TellController). The two rows are one transaction.
+// notice executor delivers (deliverNotice): narrowing the work the provider keeps refusing is the
+// architect's. The controller is told in a row of its own, since compacting the agent's session
+// or starting that agent in a fresh session is the controller's, once for each outage: a run that
+// reaches the count while another claim of the project stands at it is the same outage, which the
+// controller has been told of (outageTold), so it tells the architect alone (design row 32 of
+// dispatch://INFRA-3570: a shared outage is one controller notice, not one per agent); and
+// admission's own check stops a second controller notice of the same claim while one still waits
+// in the outbox (TellController). The rows are one transaction.
 // The machine calls it inside its own decision, so the notices are queued on a goroutine of their
 // own, bounded by readyReleaseTimeout; a failure is logged and is not the daemon's end, since the
 // run goes on and the task is sent again either way.
@@ -364,6 +374,7 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	// The controller's notice is keyed by this claim, not by another agent of its role.
 	told := record.ControllerNotice(notice)
 	told.Claim = intake.NamedClaim(c)
+	tellsController := !w.outageTold(c.Token)
 	go func() {
 		// This goroutine runs beside the machine that started it and every other, so it takes a
 		// hold mark of its own (pg.Worker). The notices are their own transaction,
@@ -381,11 +392,33 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 					return err
 				}
 			}
+			if !tellsController {
+				return nil
+			}
 			return w.admission.TellController(ctx, tx, told, c.Issue)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect,
+				"tellsController", tellsController, "error", err)
 		}
 	}()
+}
+
+// outageTold is whether another claim the daemon supervises stands in a run of provider-error
+// turns that has reached the count at which the daemon tells of it (supervise.Claim's
+// ProviderErrorsTold): the controller has then been told of the outage that run is part of, and
+// a second claim's run is that same outage. Each claim's published view is read
+// (supervise.Machine.Published), which waits on no machine. A daemon whose outbox has no
+// supervisor yet supervises no other claim.
+func (w *workflowRuntime) outageTold(token claim.Token) bool {
+	if w.outbox == nil || w.outbox.supervisor == nil {
+		return false
+	}
+	for _, m := range w.outbox.supervisor.supervised() {
+		if c := m.Published(); c.Token != token && c.ProviderErrorsTold() {
+			return true
+		}
+	}
+	return false
 }
 
 // releaseReadied releases, until ctx ends, the waiting notices of the architects claimReady

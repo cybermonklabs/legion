@@ -182,11 +182,12 @@ type Store interface {
 	// lingers after its own close. The orphan sweep keeps a Sandbox whose home is the tree it is
 	// labelled with (sweep); the tree cleanup deletes every Sandbox of the tree it cleans.
 	IssueSandboxHome(ctx context.Context, project, issue string) (string, error)
-	// ClaimUnretired is whether the store holds token's claim in any state but retired: a claim the
-	// daemon's orphan sweep still knows, suspended and failed ones included. The sweep reads it under
-	// the controller's pod turn, since the known set it was handed was read before it listed.
-	ClaimUnretired(ctx context.Context, token claim.Token) (bool, error)
-	// IssueClaims is every stored claim of issue in project, in any state: retired claims whose
+	// ClaimLive is whether the store holds token's claim live (store.claimLive): a claim the
+	// daemon's orphan sweep still knows, queued and failed ones included, and never an over claim.
+	// The sweep reads it under the controller's pod turn, since the known set it was handed was
+	// read before it listed.
+	ClaimLive(ctx context.Context, token claim.Token) (bool, error)
+	// IssueClaims is every stored claim of issue in project, in any state: over claims whose
 	// session files can remain on a Sandbox-owned volume until its cleanup reaps it included
 	// (guardSessionVolumeReap).
 	IssueClaims(ctx context.Context, project, issue string) ([]supervise.Claim, error)
@@ -430,9 +431,8 @@ type Options struct {
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
-	// same working copy.
+	// over the issue's working copy (slow_command_timeout_seconds): the read of whether the
+	// workspace holds work that origin does not hold.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -482,8 +482,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for

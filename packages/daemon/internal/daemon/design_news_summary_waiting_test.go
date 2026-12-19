@@ -37,8 +37,8 @@ func TestTheRootArchitectsSummarySaysAMemberWaitsWhileItsSubArchitectHoldsAnUnta
 			r.told(reconcileRoot, record.AudienceArchitect, 4)
 			r.told(reconcileChild, record.AudienceHolder, 5)
 			r.told(reconcileGrandchild, record.AudienceHolder, 4)
-			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
-			sub := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, "", 0)
+			r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
+			sub := r.holder(reconcileChild, claim.RoleArchitect, supervise.StateWorking, 0)
 			r.inTx(func(tx pgx.Tx) error {
 				_, err := tx.Exec(r.ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase, confirmed_at)
 					values ($1, 'outbox:7', 'Accept the child.', now(), 1, '', case when $2 then now() end)`, string(sub), tc.confirmed)
@@ -66,7 +66,7 @@ func TestTheRootArchitectsSummarySaysAMemberWaitsWhileItsSubArchitectHoldsAnUnta
 				t.Fatalf("the news-only starts = %v, want the root architect's summary", startsTo(starts))
 			}
 
-			machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
+			machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
 			if err := r.runner.execute(r.ctx, summary.row); err != nil {
 				t.Fatalf("run the root architect's news-only start: %v", err)
 			}

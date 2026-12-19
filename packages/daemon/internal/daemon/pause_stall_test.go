@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -16,14 +15,14 @@ import (
 // leaves it alone — no relaunch, no report from its machine, and no notice to its owner.
 //
 // Two guards keep it so: the sweep posts the backstop only over a claim in StateWorking
-// (backstopStalledTurns), and the machine's table ignores the backstop over a suspended claim
+// (backstopStalledTurns), and the machine's table ignores the backstop over a queued claim
 // (supervise's onStallBackstop rows). The negative control undoes both: the backstop then ends
 // the stopped agent's "turn", brings its session back and tells its owner a worker-stalled notice.
 func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	t.Parallel()
 	rig := newBackstopRig(t)
 	stopped := rig.claim(claim.RoleImplementer, "LEGION-218", backstopBound+time.Hour, true)
-	stopped.State, stopped.SuspendedBy, stopped.Locator = supervise.StateSuspended, supervise.SuspendedByReleased, nil
+	stopped.State, stopped.Locator = supervise.StateQueued, nil
 	claims := rig.supervising(stopped)
 
 	rig.sweep(claims)
@@ -40,27 +39,28 @@ func TestTheStallBackstopTellsNobodyOfAnAgentThePauseStopped(t *testing.T) {
 	}
 }
 
-// A round over a pod a project's pause holds, whose one role the pause stopped (suspended as
-// released, its process let go), is no stalled round: past its bound it tells nobody — neither
-// the controller nor an architect — because the pause stopped the role on purpose and its resume
-// or the role's ready ends the hold (podlessRound, roundClock.held).
+// A round over a pod whose one role a project's pause stopped (its session ended, its process let
+// go) is no stalled round: past its bound it tells nobody — neither the controller nor
+// an architect — because the pause stopped the role on purpose and holds every round until its
+// resume (podlessRound, roundClock.held).
 //
 // The negative control is podlessRound's hold check undone: the sweep tells the controller, past
 // the bound, that no claim of the issue records a process in a pod.
 func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	flag := &orderPause{}
+	rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused}, readyWorker(claim.RoleImplementer))
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 
 	pause := openLegionPause(t, rig.pool, podUpdateStart.Add(time.Minute))
-	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(time.Minute))
-	rig.handle(claim.RoleImplementer, supervise.RequestSuspend{
-		Claim: rig.tokens[claim.RoleImplementer], By: supervise.SuspendedByReleased, Reason: "the project is paused",
+	flag.id.Store(pause)
+	rig.handle(claim.RoleImplementer, supervise.RequestEnd{
+		Claim: rig.tokens[claim.RoleImplementer], Pause: pause, Reason: "the project is paused",
 	})
 	rig.awaitClaim(claim.RoleImplementer, "the pause's stop to let its process go", func(c supervise.Claim) bool {
-		return c.State == supervise.StateSuspended && c.Locator == nil
+		return c.State == supervise.StateQueued && c.Locator == nil
 	})
 
 	rig.clockAt(podUpdateBound.Add(time.Hour))
@@ -78,44 +78,53 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	}
 }
 
-// After a project's pause ends, an update round left open over a pod whose one role, the
-// architect, the pause stopped goes on over that pod while the pause's hold still stands: the store
-// reads the pod as unused (store.PausePodHold.UnusedSince), so the hold no longer keeps the round
-// waiting (podHolds.held). The round replaces the pod by issue over the launcher's clean read of
-// every head of its disk, which ends the hold, and launches no role.
-func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing.T) {
+// A pause that begins after the sweep's read must still stop the replacement at its last word,
+// under the pod's launch turn. Exercise both the process and no-process replacement paths.
+func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
 	t.Parallel()
-	r := newPauseDaemonRig(t, nil)
-	r.o.orphanSweep = 200 * time.Millisecond
-	issue := r.issue(1)
-	architect := r.token(issue, claim.RoleArchitect)
-	running := inPodRound(r.running(issue, claim.RoleArchitect, supervise.StateIdle), r.clock.Now().Add(-time.Minute))
-	r.seed(r.root(issue, phase.Implementing), running)
-	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
-	r.boot()
-	r.pauseProject()
-	r.awaitState(architect, supervise.StateSuspended, "the pause stops the architect")
-	r.advance(pauseRigPodUpdateGrace + time.Minute)
-	if n := r.replacedPods(issue); n != 0 || !r.openPodHold(issue) {
-		t.Fatalf("paused pod: replacements=%d, held=%t; want none and a standing hold", n, r.openPodHold(issue))
-	}
-	before := len(r.rt.launchesOf(architect))
-	r.resumeProject()
-	r.advance(pauseRigPodUpdateGrace + time.Minute)
-	testwait.Eventually(t, "the architect-only pod's open round to replace its clean disk after the resume", func() bool {
-		return r.replacedPods(issue) == 1 && !r.openPodHold(issue)
+	t.Run("through a process", func(t *testing.T) {
+		flag := &orderPause{}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused}, readyWorker(claim.RoleImplementer))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.settleAll()
+		entered := false
+		rig.rt.HoldReplacePod(func() {
+			rig.rt.HoldReplacePod(nil)
+			entered = true
+			flag.id.Store(1)
+		})
+		testwait.Eventually(t, "the replacement to reach its last word", func() bool {
+			rig.tick()
+			return entered
+		})
+		if refused, made := len(rig.rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
+			t.Fatalf("the last word refused %d replacements and made %d, want one refusal and no replacement", refused, made)
+		}
+		rig.wantRefusedUnderTurn(backgroundNotDueLine, "a project's pause holds the pod")
 	})
-	if got := len(r.rt.launchesOf(architect)); got != before {
-		t.Fatalf("the resume or round launched the architect %d times, want none", got-before)
-	}
-	// The round's read before its replacement is the first read of the disk: no read is made while
-	// the pause stands, and the round on the claim keeps the unowned release from reading the pod
-	// until the round ends (workflow.UnownedPodRelease).
-	reads := r.rt.CallsOf("PodWorkspaceWork")
-	if len(reads) == 0 || !reads[0].AllHeads {
-		t.Fatalf("disk reads = %+v, want the round's read before its replacement to read every head", reads)
-	}
-	if c := r.claim(architect); c.UpdateRound != "" {
-		t.Fatalf("the architect still records round %q after the replacement", c.UpdateRound)
-	}
+
+	t.Run("by issue", func(t *testing.T) {
+		flag := &orderPause{}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused},
+			releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+		entered := false
+		rig.rt.HoldReplaceIssuePod(func() {
+			rig.rt.HoldReplaceIssuePod(nil)
+			entered = true
+			flag.id.Store(1)
+		})
+		testwait.Eventually(t, "the replacement by issue to reach its last word", func() bool {
+			rig.tick()
+			return entered
+		})
+		if refused, made := len(rig.rt.CallsOf("ReplaceIssuePodNotDue")), len(rig.issueReplacements()); refused != 1 || made != 0 {
+			t.Fatalf("the last word refused %d issue replacements and made %d, want one refusal and no replacement", refused, made)
+		}
+		rig.wantRefusedUnderTurn("supervise: this update round's replacement by issue was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
+			"a project's pause holds the pod")
+	})
 }

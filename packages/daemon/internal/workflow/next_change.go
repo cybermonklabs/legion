@@ -52,9 +52,9 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // StartRequestedChange, each of which decides place first.
 //
 // In order: each open production check of a run before the change is closed as not run
-// (closeOpenChecksBefore), with no claim retirement and no IssueSuspend, since the change's own
-// roles work in that pod. A closed check of the issue's merge that names no generation, as one that
-// closed under an older binary does, stays as it is: it counts for no generation
+// (closeOpenChecksBefore), with no end of a claim's session and no IssueSuspend, since the change's
+// own roles work in that pod. A closed check of the issue's merge that names no generation, as one
+// that closed under an older binary does, stays as it is: it counts for no generation
 // (record.ProductionCheck.CountsFor), so the change's end with no pull request still opens the
 // check of the change's own generation (endChange). Then the reasons are marked as carried by the
 // new generation, so the merge of this change ends them and no later reason starts a second change
@@ -909,14 +909,15 @@ func (e *Engine) mergerCompleted(ctx context.Context, tx pgx.Tx, key string) err
 // into (Issue.NextChangeStart, branchStartOf), or its recorded default branch where that merge
 // names none, and the final head that merge recorded, empty where it names only the pull request,
 // which the start's caller then reads from GitHub (the daemon's supervise). It is nil where the
-// issue stands on no next change (record.OnNextChange), and where it knows no base, since the
-// shim fetches both before it moves the working copy (workspace.StartAtBranch). It is nil as well
-// where the start merge names no merge (record.Merge.Merged), the run the change left having
-// merged nothing in the issue's own repository: nothing on the branch merged, so there is no head
-// to move the working copy past, and the change's roles start as any start does, on the branch the
-// branch row makes at the default branch where GitHub holds none and leaves where it stands
-// otherwise (record.IssueBranchOf, which names no From then). Every start of a phase worker reads
-// it until the start at the branch has run in the issue's generation (started).
+// issue stands on no next change (record.OnNextChange), and where it knows no base, since
+// `legion working-copy` fetches both before it moves the working copy (workspace.StartAtBranch).
+// It is nil as well where the start merge names no merge (record.Merge.Merged), the run the change
+// left having merged nothing in the issue's own repository: nothing on the branch merged, so there
+// is no head to move the working copy past, and the change's roles start as any start does, on the
+// branch the branch row makes at the default branch where GitHub holds none and leaves where it
+// stands otherwise (record.IssueBranchOf, which names no From then). Every start of a phase worker
+// on the issue's own branch reads it while the issue stands on the next change (startAtOf), since
+// each agent session starts a working copy of its own.
 func nextChangeStartAt(issue record.Issue) *record.StartAt {
 	if !record.OnNextChange(issue) || !issue.NextChangeStart.Merged() {
 		return nil

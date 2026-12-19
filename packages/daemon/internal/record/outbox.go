@@ -303,14 +303,12 @@ type pauseHold struct {
 }
 
 // pauseHolds is the one list of the rows a project's pause holds: every row that launches a role,
-// hands it a task or a message, or starts or ends a production check's look.
-// Those are a supervise row whose op is `start`, an architect's
-// notice (which resumes a released architect, the daemon's wakeForDelivery), the seven messages to
-// one role (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward, and
+// hands it a task or a message, or starts or ends a production check's look. Those are a
+// supervise row whose op is `start`, an architect's notice, the seven messages to one role
+// (phase_ended, hook_prompt, cap_prompt, role_message, update_ask, merge_forward, and
 // agent_message), the merger's merge-queue message, the three rows of a production check
 // (check_wake, check_look, check_bound), and the time of a worker's declared wait (wait_due), whose
-// fact hands the worker
-// the task of its wait's time or wakes its released pod for it: a wake of a role the pause stopped
+// fact hands the worker the task of its wait's time: a wake of a role the pause stopped
 // waits for the resume, as each task and notice of such a role does, and the wait stands until
 // then. Every other row runs while the project is paused: the stops (a supervise row of
 // any other op, issue_suspend, issue_release, and the bound of a retro after a close, retro_bound,
@@ -370,18 +368,9 @@ type PauseHeldRow struct {
 // lease has lapsed is still owed, and that repair must name the token the dead lane left to
 // finish it (Store.FinishOutbox).
 type OwedStart struct {
-	Issue     string
-	CreatedAt time.Time
-	ID        int64
-	// WriteMark is the number outbox_write_mark_seq handed the write that last put this payload
-	// in the row: the insert that queued it, which takes one through the column's own default,
-	// whether that insert is an issue's first start or the one written in place of the start it
-	// already owed (Store.EnqueueStart). It is the row's side of the stop rule, which weighs it
-	// against the mark a claim's retirement took (store's putClaim) to tell a start written
-	// after the stop from one the stop outlived (admit's stopOutlivedStart). The created_at
-	// cannot do that work: a start written in place of an owed one carries that row's
-	// created_at, which is how the issue keeps its place in the line.
-	WriteMark  int64
+	Issue      string
+	CreatedAt  time.Time
+	ID         int64
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64
@@ -460,11 +449,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // work to a claim behind it, or the phase's task again to a claim level with it (workflow's
 // repairSilence, workerSilentDid).
 //
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
-// Workflow's workerBackgroundStalled writes it when a worker waits on its own background
-// work. Daemon's adoptionBackgroundStalled writes it when a phase task waits to adopt. In
-// the adoption case Role names the waiting role and Reason names the holding claim. The
-// notice does not release either hold.
+// `worker-background-stalled` tells the issue's architect that a worker's own report of
+// background work has stood past `worker_background_hours` (workflow's workerBackgroundStalled).
+// It prompts nobody.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -546,9 +533,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // the merged head holds, and does not hold the base, which the daemon left where it stands
 // (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
 // of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
-// start at the branch ran, whose start of the working copy at the branch the shim refused
-// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// (internal/daemon's noStartMergedHead). No earlier release
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
@@ -581,7 +566,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // decodes it, so the way back of migration 20261207034849 deletes its unsent rows.
 //
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
-// that role handed it: the role's claim failed or was retired, or no session of it held the role
+// that role handed it: the role's claim failed, or no session of it held the role
 // within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
 // architect is told once for each message on the issue that names such prompts, when the first of
 // them opens that message (Store.NameUndeliveredHookPrompt), so a role that is not coming makes
@@ -765,9 +750,9 @@ type OutboxRow struct {
 	LeaseUntil *time.Time
 	// HeldByPause is the id of the project pause that held the row, and 0 for a row no pause
 	// held. The resume writes it, in its own transaction, on every row the pause it ends holds
-	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it:
-	// a row that runs after the resume carries it, so the wake the row takes of a released role
-	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
+	// (Postgres.MarkPauseHeldRows), whatever the row's kind or due time, and nothing else writes it.
+	// A row that runs after the resume carries it so the daemon can identify the held message
+	// (internal/daemon's heldMessageOwed).
 	HeldByPause int64
 	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
 	// the issue's pod, the moment the first try of that wait ended, and nil otherwise

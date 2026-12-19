@@ -380,7 +380,7 @@ func (r *claimCompactionLive) seed() {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, seeded.issue, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", seeded.issue, err)
 		}
-		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching, "")
+		r.seedClaim(ctx, seeded.issue, seeded.role, supervise.StateLaunching)
 		if seeded.role == claim.RoleArchitect {
 			continue
 		}
@@ -394,7 +394,7 @@ func (r *claimCompactionLive) seed() {
 			t.Fatalf("record the task %s's start left pending: %v", token, err)
 		}
 	}
-	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateRetired, "")
+	r.seedClaim(ctx, r.ladder, r.onClaude, supervise.StateQueued)
 	r.note("seeded %s (%s, %s), %s (%s, %s), %s (%s, %s) and %s (%s, %s), each with its worker mid-launch — every phase "+
 		"worker holding the task its start left pending, which is what admission's repair of a slotted worker passes "+
 		"over — and %s's %s stopped",
@@ -410,13 +410,13 @@ func startTask(role claim.Role) string {
 }
 
 // seedClaim records one claim of issue in state, with the prompt file every launch reads.
-func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState, by supervise.SuspendSource) {
+func (r *claimCompactionLive) seedClaim(ctx context.Context, issue string, role claim.Role, state supervise.ClaimState) {
 	t := r.t
 	t.Helper()
 	token := r.token(issue, role)
 	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
 		Token: token, Project: r.project, Tree: issue, Issue: issue, Role: role,
-		Generation: 1, State: state, SuspendedBy: by,
+		Generation: 1, State: state,
 		BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the claim %s: %v", token, err)
@@ -821,34 +821,18 @@ func (r *claimCompactionLive) everyRefusalGetsItsMessage() {
 	r.note("the operator's door answers the controller's own token %d %s: this deployment launches no controller claim, and the "+
 		"controller's own door cannot name the role at all", status, strings.TrimSpace(string(body)))
 
-	// A suspended, a stopped and a failed claim: each runs no Oh My Pi session, so each is told
-	// what starts it again instead. For the stopped and the failed claim that is the fresh session,
-	// through both doors. The suspended claim is the operator's own suspension (`legion claims
-	// suspend`), which the controller may not get past: the controller's door names the operator's
-	// resume and no fresh session, since its fresh_session of that agent is refused
-	// SUSPENDED_BY_OPERATOR (api's holdSentences; TestTheControllersCompactionIsNotRefusedTheOperatorsSuspension),
-	// while the operator's door names the fresh session.
-	implementer := r.token(r.notice, claim.RoleImplementer)
-	r.note("%s", r.legionClaims("suspend", "--claim", string(implementer)))
-	r.await(string(implementer)+" to be suspended", 2*time.Minute, func() bool {
-		return r.claim(implementer).State == string(supervise.StateSuspended)
-	})
-	r.refusedThroughEachDoor("a worker the operator suspended", compactDoors, implementer, r.notice, claim.RoleImplementer,
-		http.StatusConflict, "CLAIM_NOT_RUNNING",
-		[]string{string(supervise.StateSuspended), compactNamesFreshSession},
-		[]string{string(supervise.StateSuspended), "`legion claims resume --claim " + string(implementer) + "`"},
-		"fresh_session")
-
+	// A stopped and a failed claim: each runs no Oh My Pi session, so each is told what starts it
+	// again instead, the fresh session, through both doors.
 	// The ladder's planner is finished with: its kept task is answered first, so step 7 can read
 	// what its issue's phase owes a fresh session rather than the task the ladder held.
 	planner := r.token(r.ladder, claim.RolePlanner)
 	r.answeredTurn(planner, "CLEAR")
 	r.note("%s", r.legionClaims("stop", "--claim", string(planner)))
 	r.await(string(planner)+" to retire", 2*time.Minute, func() bool {
-		return r.claim(planner).State == string(supervise.StateRetired)
+		return r.claim(planner).State == string(supervise.StateQueued)
 	})
 	r.refusedThroughBothDoors("a worker an operator stopped", compactDoors, planner, r.ladder, claim.RolePlanner,
-		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateRetired), compactNamesFreshSession)
+		http.StatusConflict, "CLAIM_NOT_RUNNING", string(supervise.StateQueued), compactNamesFreshSession)
 
 	// A failed claim: an HTTP 400 is a client error that is none of 401, 403, 408 and 429, so the
 	// turn fails the claim rather than going again (supervise's classifyProviderError).
@@ -946,7 +930,7 @@ func (r *claimCompactionLive) freshSessionStartsAWorkerWhoseProcessIsGone() {
 // how a planner is handed that task (api's restartWorkedPhase), and the stand-in holds the turn
 // that task starts open. The recovery itself restarts no phase — the claim comes back owing the
 // task of its dead turn, taken back unconfirmed and marked interrupted (supervise's
-// suspendOverADeadProcess, interrupted), and a claim that owes a task is handed no other.
+// endOverADeadProcess, interrupted), and a claim that owes a task is handed no other.
 func (r *claimCompactionLive) plannerComesBackThroughTheOperatorsDoor() {
 	t := r.t
 	token := r.token(r.ladder, claim.RolePlanner)
@@ -1219,7 +1203,7 @@ func (r *claimCompactionLive) awaitErroredTurnFrom(token claim.Token, run, from 
 // daemon accepted ran, together with what that command printed.
 //
 // It asks again while the daemon refuses: the operation reaches a claim whose agent is
-// registered, ready or idle and one that is suspended, failed or retired, and refuses one it is
+// registered, ready or idle and one that is queued, failed or retired, and refuses one it is
 // in the middle of starting or one in a turn. A worker an operator stopped is one the daemon
 // starts again by itself — its issue holds a slot in a worker phase and its claim owes no task,
 // the state admission repairs (internal/admit/admit.go's resumeSlottedWorkers) — so the claim
@@ -1344,24 +1328,6 @@ func (r *claimCompactionLive) refusedThroughBothDoors(what string, doors doorPai
 			doors.operation, what, operator, controller)
 	}
 	r.note("%s at %s is refused %d %s through both doors, word for word: %q", doors.operation, what, status, code, operator)
-}
-
-// refusedThroughEachDoor drives one operation at one claim through both of its doors where the
-// two refusals differ by design: the same status and code through each, each door's own phrases,
-// and none of the controller's naming notToController, which is a door the operator's suspension
-// refuses the controller (api's holdSentences).
-func (r *claimCompactionLive) refusedThroughEachDoor(what string, doors doorPair, token claim.Token,
-	issue string, role claim.Role, status int, code string, operatorPhrases, controllerPhrases []string, notToController string) {
-	r.t.Helper()
-	operatorStatus, operatorBody := doors.operator(r, token)
-	operator := r.heldRefusal(doors.operation+" at "+what+", through the operator's door", operatorStatus, operatorBody, status, code, operatorPhrases...)
-	controllerStatus, controllerBody := doors.controller(r, issue, role)
-	controller := r.heldRefusal(doors.operation+" at "+what+", through the controller's door", controllerStatus, controllerBody, status, code, controllerPhrases...)
-	if strings.Contains(controller, notToController) {
-		r.t.Fatalf("%s at %s: the controller's door names %q, a door the operator's suspension refuses it: %q",
-			doors.operation, what, notToController, controller)
-	}
-	r.note("%s at %s is refused %d %s through each door: the operator's %q, the controller's %q", doors.operation, what, status, code, operator, controller)
 }
 
 // refusedByController drives one request only the controller's door can make and holds its

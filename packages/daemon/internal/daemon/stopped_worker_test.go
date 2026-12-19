@@ -154,8 +154,8 @@ func theOperatorStops(t *testing.T, d *daemon, token claim.Token) {
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil, true); status != http.StatusOK {
 		t.Fatalf("the operator's stop of %s = %d; body %s; want 200, the stop made", token, status, body)
 	}
-	if state := d.claim(token).State; state != string(supervise.StateRetired) {
-		t.Fatalf("%s reads %s straight after the stop, want %s: the stop route ends the claim", token, state, supervise.StateRetired)
+	if state := d.claim(token).State; state != string(supervise.StateQueued) {
+		t.Fatalf("%s reads %s straight after the stop, want %s: the stop route ends the claim", token, state, supervise.StateQueued)
 	}
 }
 
@@ -253,11 +253,11 @@ func TestAnOperatorsStopOfASlottedWorkerHolds(t *testing.T) {
 	passed(t, pool, "after the restart")
 	nothingStartedTheWorker(t, pool, rt, root, implementer, launches, "three passes after the restart")
 
-	if state := d.claim(implementer).State; state != string(supervise.StateRetired) {
-		t.Fatalf("the daemon serves %s as %s, want %s: nothing of a restart brings a stopped worker back", implementer, state, supervise.StateRetired)
+	if state := d.claim(implementer).State; state != string(supervise.StateQueued) {
+		t.Fatalf("the daemon serves %s as %s, want %s: nothing of a restart brings a stopped worker back", implementer, state, supervise.StateQueued)
 	}
-	if state := storedClaim(t, cfg, implementer).State; state != supervise.StateRetired {
-		t.Fatalf("the store holds %s as %s, want %s: the stop is what the next boot reads", implementer, state, supervise.StateRetired)
+	if state := storedClaim(t, cfg, implementer).State; state != supervise.StateQueued {
+		t.Fatalf("the store holds %s as %s, want %s: the stop is what the next boot reads", implementer, state, supervise.StateQueued)
 	}
 	state := d.state()
 	if stands := state.Issues[root].Phase; stands != phase.Implementing {

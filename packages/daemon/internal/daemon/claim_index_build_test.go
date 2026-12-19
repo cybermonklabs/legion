@@ -45,7 +45,7 @@ const claimBuildBaseStepAgents = `select token from claims where issue = $1 and 
 	order by token`
 
 const claimBuildInsert = `insert into claims (` + claimseed.ClaimColumns + `)
-	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0, '')`
+	values ($1, $2, $3, $3, 'tester', 1, '', '', $4, '', 0, 0, 0, 0)`
 
 type claimBuildRig struct {
 	t        *testing.T
@@ -87,8 +87,8 @@ func newClaimBuildRig(t *testing.T) *claimBuildRig {
 		t.Fatalf("seed INFRA's claims: %v", err)
 	}
 	if r.measured {
-		if _, err := st.Pool().Exec(r.ctx, claimseed.Retired(claimBuildBulk)); err != nil {
-			t.Fatalf("seed %d retired claims of bulk: %v", claimBuildBulk, err)
+		if _, err := st.Pool().Exec(r.ctx, claimseed.Over(claimBuildBulk)); err != nil {
+			t.Fatalf("seed %d over claims of bulk: %v", claimBuildBulk, err)
 		}
 		var bytes int64
 		if err := st.Pool().QueryRow(r.ctx, "select pg_relation_size('claims')").Scan(&bytes); err != nil {

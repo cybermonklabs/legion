@@ -21,8 +21,7 @@ import (
 // stale-plugin lane asks the worker nothing first, so ending a turn in flight where it stands
 // throws away whatever it had not pushed, which is the harm this issue exists to end. The wait
 // costs nothing: the claim holds no round open, nothing else of its pod is waiting on it, and the
-// turn ends on its own. The machine already waits out a turn this way for a held suspension
-// (TestAStalePluginWithAHeldSuspensionSuspendsTheClaimAtItsTurnsEndChargingNothing).
+// turn ends on its own.
 //
 // Observed live on 2026-10-30: after a daemon boot on a newer contract, an issue's claims came up
 // on the previous image at plugin contract 42, every `legion` tool call failed, and the daemon
@@ -130,7 +129,7 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 		t.Fatal("no relaunch is held for the turn")
 	}
 
-	h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 
 	if h.m.staleRelaunch != nil {
 		t.Errorf("the relaunch still waits for a turn of a process the claim no longer runs: %q", *h.m.staleRelaunch)

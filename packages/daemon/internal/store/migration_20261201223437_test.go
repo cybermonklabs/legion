@@ -21,6 +21,10 @@ import (
 // through everything before it whatever lands beside it.
 const doneByChecksVersion = 20261201223437
 
+// podReleasesIssueSuspendingVersion is the migration that adds the pod_releases index the way back
+// of doneByChecksVersion leaves in place, which the shape compared after that way back holds.
+const podReleasesIssueSuspendingVersion = 20261205224500
+
 // doneByChecksRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
 const doneByChecksRelease = "the release that closes an issue when its checks pass"
@@ -152,9 +156,8 @@ func execAll(t *testing.T, store *Store, statements ...string) {
 // After it a write of verifying is taken, and before it refused, and a hold from verifying is
 // refused after it as before, since no role works the phase. Each production check it finds reads
 // generation 0, which binds no generation, and relook 0. Each issue reads its tree's generation as
-// its own generation, none of the wait's columns, no merge snapshot and no start of its working
-// copy at its branch (branch_started_generation 0). A delivery it finds starts no working copy
-// anywhere.
+// its own generation, none of the wait's columns and no merge snapshot. A delivery it finds starts
+// no working copy anywhere.
 //
 // The negative control is the migration without verifying in issues_phase_check: the write of
 // verifying after it is refused, and this test fails at it.
@@ -229,12 +232,11 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 	}
 	const fresh = `select key || ' ' || (tree_generation = generation)::text || ' ' ||
 		num_nulls(merge_number, merge_head, merge_sha, merge_base, merge_repo, merged_at, close_wait_since, close_wait,
-			closed_on_checks_at, next_change, next_change_follows, standing_told_at) || ' ' || next_changes || ' ' || merger_completion_owed::text ||
-		' ' || branch_started_generation
+			closed_on_checks_at, next_change, next_change_follows, standing_told_at) || ' ' || next_changes || ' ' || merger_completion_owed::text
 		from issues where key <> 'LEGION-399' order by key`
 	for _, row := range rowsAsText(t, store, fresh) {
-		if !strings.HasSuffix(row, " true 12 0 false 0") {
-			t.Errorf("issue row %q after the migration, want its tree's generation at its own generation, none of the snapshot's or the wait's columns, no next change, no completion owed and no branch start", row)
+		if !strings.HasSuffix(row, " true 12 0 false") {
+			t.Errorf("issue row %q after the migration, want its tree's generation at its own generation, none of the snapshot's or the wait's columns, no next change and no completion owed", row)
 		}
 	}
 	if got := rowsAsText(t, store, `select coalesce(start_at::text, 'null') from pending_task_deliveries`); !reflect.DeepEqual(got, []string{"null"}) {

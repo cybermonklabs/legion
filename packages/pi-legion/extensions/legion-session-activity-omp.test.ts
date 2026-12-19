@@ -38,9 +38,9 @@ import {
 import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import { span, until } from "@legion/test-fixtures/wait";
 
-// What the pinned Oh My Pi reports of a role session's own background work (INFRA-945), which is
-// the whole input to the daemon's idle rule: a claim that reports background work keeps its pod,
-// and one that reports none is released once no turn is in progress and none is due. The report
+// What the pinned Oh My Pi reports of a role session's own background work, which the daemon's
+// pod rules read: a departed child's pod whose claim reports background work is not closed, and
+// an update round waits for that work until the round's bound. The report
 // is built from `ctx.getAsyncJobSnapshot()` (`asyncJobKinds` in packages/pi-shared/src/
 // session-activity.ts) and posted to `claims/activity`, so what reaches the daemon is decided by
 // the host's job manager and by nothing this repository owns — which is why only the real binary

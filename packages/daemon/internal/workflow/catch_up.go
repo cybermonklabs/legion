@@ -318,9 +318,7 @@ const (
 // session and assignment. A worker whose phase is over is given nothing: the issue has
 // left the phase for one its role does not work (the step's own task stands elsewhere), or the
 // phase's terminating fact has come (PhaseFinished). The ready does not read a phase row's
-// completion (record.PhaseRow.CompletedAt), which the silence repair reads (PhaseWorkerOwedTurn):
-// a merger that the boot relaunches with a READY completion still on its row is owed its merging
-// task at its ready (cutoverMergerRepair).
+// completion (record.PhaseRow.CompletedAt), which the silence repair reads (PhaseWorkerOwedTurn).
 //
 // The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), so a claim
 // that holds that alone is read as holding nothing. The phase's task that this queues takes that
@@ -715,7 +713,7 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 // the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk). So a
 // root's architect is not asked to accept an issue whose own architect, or an architect between
 // the two, holds its role, and is asked to accept one whose architects up to the root have all
-// failed, retired, never started, or been suspended by anyone but the idle release — the workflow,
+// failed, never started, or been suspended by anyone but the idle release — the workflow,
 // the operator or the controller alike — whose suspended claim still holds its role
 // (supervise.HoldsRole). An issue whose key makes no claim token has no architect, so the walk
 // makes it the tree root's to accept. No claim is read when nothing waits.

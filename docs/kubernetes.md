@@ -476,13 +476,17 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 
 Moved to [`docs/kubernetes/a-kept-volume-on-a-microvm-pod.md`](kubernetes/a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod).
 
-### Idle release
+### Releasing a pod nothing uses
 
-Moved to [`docs/kubernetes/idle-release.md`](kubernetes/idle-release.md#idle-release).
+Moved to [`docs/kubernetes/releasing-a-pod-nothing-uses.md`](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses).
 
 #### A pod no reader can read
 
 Moved to [`docs/kubernetes/a-pod-no-reader-can-read.md`](kubernetes/a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
+
+#### Rolling back the release with no idle pod release
+
+This section is a file of its own: [`docs/rollbacks/20261218150000_idle_release_removed.md`](rollbacks/20261218150000_idle_release_removed.md#rolling-back-the-release-with-no-idle-pod-release).
 
 #### Rolling back idle release
 
@@ -491,6 +495,10 @@ This section is a file of its own: [`docs/rollbacks/20261120210000_issue_release
 #### Rolling back the release that keeps no saved workspace
 
 This section is a file of its own: [`docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md`](rollbacks/20261123050533_idle_release_keeps_no_workspace.md#rolling-back-the-release-that-keeps-no-saved-workspace).
+
+### A message to a role no live session holds
+
+Moved to [`docs/kubernetes/a-message-to-a-role-no-live-session-holds.md`](kubernetes/a-message-to-a-role-no-live-session-holds.md#a-message-to-a-role-no-live-session-holds).
 
 ### Pausing a project
 

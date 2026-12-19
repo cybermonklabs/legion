@@ -139,7 +139,7 @@ func TestSuspendingAClaimThatRunsNothingIsDone(t *testing.T) {
 		t.Fatalf("implementer = %s, want failed", got)
 	}
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion", log: quietLogger(), now: time.Now}
-	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "suspend", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
+	suspend := mustOutboxRow(t, "LEGION-208", record.SuperviseRequest{Op: "end_session", Tree: "LEGION-208", Role: claim.RoleImplementer, Generation: 1}, time.Now())
 	if err := runner.execute(ctx, suspend); err != nil {
 		t.Fatalf("suspend a failed claim = %v, want done", err)
 	}
@@ -322,16 +322,16 @@ func TestAPhaseCompletionLeavesTheWorkerResidentUntilItsIssueCloses(t *testing.T
 	}
 	run("the close's suspends")
 	closed := machine.Claim()
-	if suspends, _, _ := stops(); closed.State != supervise.StateSuspended || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
+	if suspends, _, _ := stops(); closed.State != supervise.StateQueued || closed.Session != before.Session || closed.SessionFile != before.SessionFile || suspends != 1 {
 		t.Fatalf("after the close the planner is %+v with %d suspensions, want suspended once with its session kept", closed, suspends)
 	}
 }
 
-// An issue's close suspends its workers, and a worker the close finds in a turn is suspended once
-// that turn ends rather than in the middle of a tool call (LEGION-283): the suspend row runs, the
-// claim answers that the suspension is held, the row is retried and the worker stays working with
-// no stop; once the turn ends the worker is suspended once with its session kept, and the row's
-// retry finishes it.
+// An issue's close ends its workers' sessions, and a worker the close finds in a turn has its
+// session ended once that turn ends rather than in the middle of a tool call (LEGION-283): the
+// end_session row runs, the claim answers that it is in a turn (supervise.ErrInTurn), the row is
+// retried and the worker stays working with no stop; once the turn has ended, the row's retry ends
+// the session once, with the session kept, and finishes.
 func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -375,12 +375,12 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: issue.Key, Status: "done"}}, notices: &outboxPublisher{},
 		handlers: []intake.Handler{engine}, now: func() time.Time { return clock }, log: quietLogger(),
 	}
-	// suspendRow is the planner's suspend rows left unfinished, and the most attempts one has had.
+	// suspendRow is the planner's end_session rows left unfinished, and the most attempts one has had.
 	suspendRow := func() (rows, attempts int) {
 		t.Helper()
-		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'planner'").
+		if err := pool.QueryRow(ctx, "select count(*), coalesce(max(attempts), 0) from outbox where kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'planner'").
 			Scan(&rows, &attempts); err != nil {
-			t.Fatalf("read the planner's suspend rows: %v", err)
+			t.Fatalf("read the planner's end_session rows: %v", err)
 		}
 		return rows, attempts
 	}
@@ -390,24 +390,27 @@ func TestAnIssuesCloseWaitsForTheWorkersTurnToEnd(t *testing.T) {
 	}
 	clock = clock.Add(time.Second)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the close's suspends: %v", err)
+		t.Fatalf("run the close's end_session rows: %v", err)
 	}
 	if rows, attempts := suspendRow(); machine.Claim().State != supervise.StateWorking || rows != 1 || attempts != 1 || len(rt.CallsOf("Suspend")) != 0 {
-		t.Fatalf("while its turn runs the planner is %s with %d suspend rows run %d times and %d suspensions, want working, the row run once and waiting, none",
+		t.Fatalf("while its turn runs the planner is %s with %d end_session rows run %d times and %d stops, want working, the row run once and waiting, none",
 			machine.Claim().State, rows, attempts, len(rt.CallsOf("Suspend")))
 	}
 
 	endTurn(ctx, t, machine, planner)
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after its turn the planner is %s on %q with %d suspensions, want suspended once with its session kept", got.State, got.Session, len(rt.CallsOf("Suspend")))
+	if got := machine.Claim(); got.State == supervise.StateQueued || len(rt.CallsOf("Suspend")) != 0 {
+		t.Fatalf("at its turn's end the planner is %s with %d stops, want its session not yet ended: no end is held for the turn", got.State, len(rt.CallsOf("Suspend")))
 	}
 	clock = clock.Add(time.Hour)
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the waiting suspend: %v", err)
+		t.Fatalf("run the waiting end_session: %v", err)
 	}
-	if rows, _ := suspendRow(); rows != 0 || len(rt.CallsOf("Suspend")) != 1 {
-		t.Fatalf("after the retry the planner's suspend rows left = %d and suspensions %d, want the row finished and one suspension",
-			rows, len(rt.CallsOf("Suspend")))
+	machine.Wait()
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.Session != "ses-plan" || got.SessionFile != "/tmp/plan.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
+		t.Fatalf("after the row's retry the planner is %s on %q with %d stops, want its session ended once and kept", got.State, got.Session, len(rt.CallsOf("Suspend")))
+	}
+	if rows, _ := suspendRow(); rows != 0 {
+		t.Fatalf("after the retry the planner's end_session rows left = %d, want the row finished", rows)
 	}
 }
 
@@ -764,7 +767,7 @@ func TestAChildAHumanMovesOutOfTheWorkflowStopsAndKeepsTheHumansStatus(t *testin
 		t.Fatal(err)
 	}
 	var suspends int
-	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-209' and payload->>'op' = 'suspend'").Scan(&suspends); err != nil {
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = 'supervise' and issue = 'LEGION-209' and payload->>'op' = 'end_session'").Scan(&suspends); err != nil {
 		t.Fatal(err)
 	}
 	if suspends != len(claim.Roles) {
@@ -924,7 +927,7 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 		t.Fatalf("unfinished supervise rows = %d, want every row run to its end", left)
 	}
 	final := machine.Claim()
-	if final.State == supervise.StateSuspended || final.Pending == nil || final.Pending.Phase != phase.Implementing {
+	if final.State == supervise.StateQueued || final.Pending == nil || final.Pending.Phase != phase.Implementing {
 		t.Fatalf("implementer = %s holding %+v in implementing, want it running with the implementing task: a suspended worker holding no task is never resumed", final.State, final.Pending)
 	}
 }
@@ -970,7 +973,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 	// The re-entry's stop, refused by the runtime for as long as it likes, and then the start of
 	// the run that replaces it.
 	rt.FailSuspend(errors.New("the pane will not stop"))
-	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
+	stop := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: 2}, now)
 	stop.ID = 41
 	if err := runner.execute(ctx, stop); err == nil {
 		t.Fatal("the stop's first attempt succeeded, want the runtime's refusal")
@@ -987,7 +990,7 @@ func TestAStopSupersededByANewerStartNeverActs(t *testing.T) {
 		t.Fatalf("the retried stop = %v, want it finished as superseded", err)
 	}
 
-	if got := machine.Claim().State; got == supervise.StateSuspended {
+	if got := machine.Claim().State; got == supervise.StateQueued {
 		t.Error("the superseded stop suspended the run that replaced it")
 	}
 	if p := machine.Claim().Pending; p == nil || p.Task != "plan it again" {
@@ -1074,10 +1077,10 @@ func TestARootLeavingTheWorkflowSuspendsEveryWorkerOfItsTree(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if got := childWorker.Claim().State; got != supervise.StateSuspended {
+	if got := childWorker.Claim().State; got != supervise.StateQueued {
 		t.Errorf("child implementer = %s after its root moved to backlog, want suspended", got)
 	}
-	if got := rootWorker.Claim().State; got != supervise.StateSuspended {
+	if got := rootWorker.Claim().State; got != supervise.StateQueued {
 		t.Errorf("root implementer = %s after its root moved to backlog, want suspended", got)
 	}
 }
@@ -1209,9 +1212,9 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 		readyBeforeTask bool
 	}{
 		{"failed", supervise.StateFailed, false},
-		{"retired", supervise.StateRetired, false},
+		{"retired", supervise.StateQueued, false},
 		{"failed with ready before task handover", supervise.StateFailed, true},
-		{"retired with ready before task handover", supervise.StateRetired, true},
+		{"retired with ready before task handover", supervise.StateQueued, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, state := context.Background(), tc.state
@@ -1311,59 +1314,5 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				t.Fatalf("the %s claim after task handover was sent %+v, want the replacing start once", state, prompts)
 			}
 		})
-	}
-}
-
-// An operator's suspension keeps the claim's queued phase task, and a re-admission can restart
-// the issue in the phase it stood in. The operator's resume then must not send the run that is
-// over's task into the new run: it is dropped (stepStands compares the run), and the new run's
-// start gives the worker its own task.
-func TestAnOperatorResumeAfterAReadmissionDropsTheOldRunsTask(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	ctx := context.Background()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.StepStands = (&workflowRuntime{pool: pool, records: records}).stepStands // exactly what the daemon wires
-	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
-	machine, _ := sup.Machine(tester)
-
-	// Generation 1's task is sent and not yet started when the operator suspends the tester.
-	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester, Task: "Test generation 1.", ID: "outbox:7", Phase: phase.Testing, Generation: 1}); err != nil {
-		t.Fatalf("deliver generation 1's task: %v", err)
-	}
-	operatorSuspend(t, sup, tester)
-	if pending := machine.Claim().Pending; pending == nil || pending.Generation != 1 {
-		t.Fatalf("after the operator's suspend pending %+v, want generation 1's task kept", pending)
-	}
-
-	// The issue is re-admitted and restarts in testing at generation 2.
-	issue.Generation = 2
-	putOutboxIssue(t, pool, records, issue)
-	if err := machine.Handle(ctx, supervise.RequestResume{Claim: tester, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("the operator's resume: %v", err)
-	}
-	if resumes := resumesOf(rt, tester); len(resumes) != 1 {
-		t.Fatalf("the operator's resume relaunched the tester %d times, want once", len(resumes))
-	}
-	readyClaimOf(t, sup, tester, claim.RoleTester)
-	machine.Wait()
-	if pending := machine.Claim().Pending; pending != nil {
-		t.Fatalf("after the resume pending %+v, want generation 1's task dropped", pending)
-	}
-
-	clock := time.Now()
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
-		Generation: 2, Phase: phase.Testing, Task: "Test generation 2."}, clock))
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run generation 2's start: %v", err)
-	}
-	machine.Wait()
-	if pending := machine.Claim().Pending; outboxRows(t, pool) != 0 || pending == nil || pending.Generation != 2 || pending.Task != "Test generation 2." || pending.DeliveredAt.IsZero() {
-		t.Fatalf("after generation 2's start: %d rows, pending %+v; want the start run and its task sent", outboxRows(t, pool), pending)
 	}
 }

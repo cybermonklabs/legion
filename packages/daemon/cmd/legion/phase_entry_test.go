@@ -46,7 +46,7 @@ func TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor
 	now := time.Now().UTC()
 	at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"admission":{"cap":2,"active":[],"waiting":[]},"pendingStatusWrites":[],"strandedClaims":[]`
+		`"admission":{"cap":2,"active":[],"waiting":[]},"pendingStatusWrites":[]`
 	// LEGION-208's implementer, LEGION-210's reviewer and LEGION-212's checker, the role of its
 	// running step, are behind the entry their rows name, LEGION-209's tester holds the work its
 	// row names, and LEGION-211 and LEGION-213, held from step, are held, a phase that names no

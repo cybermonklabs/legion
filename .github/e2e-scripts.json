@@ -718,6 +718,19 @@
       "dispatch_only": true
     },
     {
+      "script": "pod-update-scheduling-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "POD_UPDATE_SCHEDULING_EVIDENCE_DIR",
+      "timeout_minutes": 350,
+      "why_hosted": "Requires privileged Docker on amd64 Linux for a throwaway kind cluster with Agent Sandbox and gVisor. Runs four sequential driver builds, three twenty-minute main and control cases and nine hold, restart and near-bound cases, each in its own database. Dispatch only: the existing head-worker-image route builds the checkout's exact commit before the proof; neither a merge-ref image nor a compatible older release is accepted.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
       "script": "shared-clone-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -824,18 +837,6 @@
       "bun": true,
       "omp": true,
       "evidence_variable": "FIRST_MESSAGE_LIFECYCLE_EVIDENCE_DIR",
-      "timeout_minutes": 35,
-      "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
-      "jj": false,
-      "dispatch_only": true
-    },
-    {
-      "script": "first-message-suspension.sh",
-      "go_version_file": "packages/daemon/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": true,
-      "evidence_variable": "FIRST_MESSAGE_SUSPENSION_EVIDENCE_DIR",
       "timeout_minutes": 35,
       "why_hosted": "The proof starts its own NATS and listener, uses the CI PostgreSQL service and a scripted model, and needs no external credential.",
       "jj": false,

@@ -109,18 +109,18 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 ### Agents, workspaces and pods
 
 - A claim keeps its session across restarts.
-  A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch or an idle release.
+  A notice goes to the nearest architect at or above its issue whose claim holds its role, else the tree root; child status and close notices start at the parent, and catch-ups and owner-step notices stay with the issue's own architect, in order across a relaunch.
 
 - A phase worker may declare a wait, only on its own current run, for one minute to 24 hours from when the daemon records it; the daemon checks the claim's own session and secret, and records nothing for an invalid text, time, session or run.
   While the wait stands, the daemon's owed answer names it, so the session's phase reminder sends no ordinary reminder (`packages/pi-shared/ARCHITECTURE.md`), and the daemon sends no silence repair or backstop wake.
-  The wait survives a restart of the same session, an idle release and a pod update.
-  News that reaches the session, by its own report or by a delivery, message, followed topic or CI result that wakes its released pod, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
+  The wait survives a restart of the same session and a pod update.
+  News that reaches the session, by its own report or by a delivery, message, followed topic or CI result, new work, its wake time, a later declaration or a fresh session ends it, and so does whatever ends the step it waits in: the run's end or completion, a hold or stop of its task, a new generation, the issue leaving the workflow or its tree closing.
   A pod-update message is no news.
   Each delayed end checks the declaration's id, so it never ends a later declaration.
   The lifecycle outbox delivers the time wake under tmux and Kubernetes alike.
   State, issue records and the CLI show each standing wait.
 
-- Every role of an issue, the reviewer included, shares the working copy of the branch its task names; the reviewer reads the head and base recorded at its launch, not the working copy's moving head.
+- Each agent session of an issue works in a working copy of its own, a jj workspace of the issue's shared clone, and work passes between sessions as pushed commits (`internal/workspace/session_copy.go`); the reviewer reads the head and base recorded at its launch, not its copy's moving head.
   It reviews its task's pull request while that is open; else, while the issue's own pull request is not open, the pull request and head an architect of its tree assigned it (`assign_review`), while the issue stands at the generation, its tree at the run and its own pull request at the one the assignment was written at; else its task's merged or closed pull request.
   The launch reads that choice in one snapshot, so the head that fences delivery is the head it reviews.
   An assigned pull request GitHub answers at another head holds the launch, charged nothing, until the architect's next assignment or three hours and five minutes from the launch, five minutes past the longest Envoy keeps a role message for an absent holder; then the launch fails, charged, under the cause `assigned_head_moved`.
@@ -137,15 +137,14 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - Under Kubernetes, one pod per issue runs every role in one container under one memory limit, in gVisor or a GKE Sandbox microVM; near the limit, a gVisor pod's launcher kills the processes `internal/memoryguard` chooses.
   The pod's volume holds the clones, workspaces, `$TMPDIR` and caches; home and `/tmp` go with the pod.
 
-- Idle release first checks that no unpushed work remains, then ends the role processes and keeps each claim's session, phase and pending task.
-  It deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch; the next wake resumes the claim.
+- An admitted issue keeps its pod until a person or the controller changes its status: no pod is released for idle time.
+  The daemon releases a pod no claim owns, and closes the pod of a child that left the workflow while its tree runs on, after a quiet period and only once a read of the workspace finds no unpushed work; each deletes the pod and, unless a microVM keeps it, the volume, so durable work belongs in pushed commits or Dispatch.
 
 - Before an update round suspends a pod, each member's claim durably records the replacement, its old incarnation and the pod's UID, because shutdown can report a turn's end before the runtime sees the pod displaced, and that end must not retire the task the resumed session still needs.
   The claim's state machine restores the record when it is built, before a timer or event can settle the task, even after a refused write; claim writes within the daemon's process keep it, and letting the held process go clears it.
   The sweep reconciles it apart from the replacement notices, which a success may already have deleted.
   An act that was not made releases it durably before work is sent or retired; a made or uncertain act keeps it until the pod is displaced.
   It reaches no API, tool or state projection.
-
 - `git_base_url` is a deployment's defence, not a boundary: a role can rewrite its clone's remotes.
   A `git_ca_file` bundle is trusted only for that base's scheme, host, port and path prefix.
 
@@ -161,10 +160,10 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   A plan's role acts by its type, and a deployment's role as the App the deployment names.
   The `gh` shim picks the credential for the owner a command names, so no agent supplies a token; the jj overlay and `legion git`, not roles, write commit attribution.
 
-- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry, suspend, resume or compact an agent, or give it a fresh session.
+- The controller is the one persistent session, and hears a parked tree's decisions; among agents, only its grant may stop, retry or compact an agent, or give it a fresh session.
   Its `set_status` is fenced to the Dispatch sequence it read, and its `replace_pod` replaces a pod only when no unpushed work remains.
 
-- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice, and the supervisor resumes a released claim on its next wake.
+- A failed role-lane delivery is the daemon's liveness signal, not a worker's recovery task: the outbox keeps and retries the notice.
 
 - Dispatch, not the daemon, delivers comment mentions to roles: a comment on no ask is no fact.
 

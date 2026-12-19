@@ -3,8 +3,7 @@ package daemon
 // podkeep_notice.go holds the words of the controller's pod-wait-held notice of a round something
 // holds back: how the notice opens (podWaitLead), what it says the pod was made without or before
 // (podMadeList), and what it says of each holder, a decline on record (podWaitDeclinedRoundWords,
-// declinedHold), the hold of a pause that has ended (podWaitPauseHeldWords) and the project's
-// round limits (podWaitLimitHeldWords).
+// declinedHold) and the project's round limits (podWaitLimitHeldWords).
 
 import (
 	"fmt"
@@ -106,23 +105,22 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 // of waiters, as podMade says it of the wait of one start: "without " the names of each wait whose
 // claim's slot the pod lacks (runtime.PodLack.Names); "before the deployment defined " the role of
 // each wait whose role alone of those two names the pod lacks, where the wait runs in its role's
-// own slot or a reading that asked the plan judged its role (podWaiter.unasked is false); "before
-// it could run the task branch " each task branch the pod cannot adopt, as
-// runtime.ErrAwaitsPodUpdate says it for the outbox's wait of a start on a task's branch
-// (taskBranchWaitsForItsPod); "before it could prepare the recorded review commits of " the role
-// of each wait for those commits (podWaiter.reviewCommits); and, where the runtime read no lack of
-// a wait (unownedPodWaiters), or
+// own slot or a reading that asked the plan judged its role (podWaiter.unasked is false); "without
+// `legion working-copy`" where the pod's `legion` lacks the command a wait's role runs, which the
+// outbox's wait of such a start waits for (workingCopyWaitsForItsPod); "before it could prepare
+// the recorded review commits of " the role of each wait for those commits
+// (podWaiter.reviewCommits); and, where the runtime read no lack of a wait, or
 // read the role alone of a wait the zero reading judged in a slot of another name
 // (podWaiter.unasked), whose role can be the plan's rather than the deployment's, "without a slot,
-// a role or a task branch this start needs", which names no cause the runtime or the reading
-// did not read. Each is named once, the slots first, then the roles, then the branches, then the
-// review roles, then that, joined by ", and ", so the words name something of every wait and are
-// never empty. Two names of slots are joined by "; ", since each holds commas of its own. Where the
-// pod lacks the roles of the waits alone, the words name those roles, as podMade names one.
+// a role or a command this start needs", which names no cause the runtime or the reading did not
+// read. Each is named once, the slots first, then the roles, then the command, then the review
+// roles, then that, joined by ", and ", so the words name something of every wait and are never
+// empty. Two names of slots are joined by "; ", since each holds commas of its own. Where the pod
+// lacks the roles of the waits alone, the words name those roles, as podMade names one.
 func podMadeList(waiters []podWaiter) string {
-	var slotMissing, branches []string
+	var slotMissing []string
 	var roleOnly, reviews []claim.Role
-	unnamed := false
+	workingCopy, unnamed := false, false
 	for _, w := range waiters {
 		if w.reviewCommits {
 			if !slices.Contains(reviews, w.role) {
@@ -142,9 +140,7 @@ func podMadeList(waiters []podWaiter) string {
 				roleOnly = append(roleOnly, w.role)
 			}
 		}
-		if w.lack.Branch && !slices.Contains(branches, w.branch) {
-			branches = append(branches, w.branch)
-		}
+		workingCopy = workingCopy || w.lack.WorkingCopy
 		unnamed = unnamed || !w.lack.Any()
 	}
 	var made []string
@@ -154,32 +150,16 @@ func podMadeList(waiters []podWaiter) string {
 	if len(roleOnly) > 0 {
 		made = append(made, "before the deployment defined "+runtime.JoinRoles(roleOnly))
 	}
-	if len(branches) == 1 {
-		made = append(made, "before it could run the task branch "+branches[0])
-	} else if len(branches) > 1 {
-		made = append(made, "before it could run the task branches "+strings.Join(branches, ", "))
+	if workingCopy {
+		made = append(made, "without `legion working-copy`")
 	}
 	if len(reviews) > 0 {
 		made = append(made, "before it could prepare the recorded review commits of "+runtime.JoinRoles(reviews))
 	}
 	if unnamed {
-		made = append(made, "without a slot, a role or a task branch this start needs")
+		made = append(made, "without a slot, a role or a command this start needs")
 	}
 	return strings.Join(made, ", and ")
-}
-
-// podWaitPauseHeldWords is what the controller is told of waiters, the waits on pod of issue, while
-// the hold of a pause that has ended keeps the pod (tellPauseHeldWait): who waits and why
-// (podWaitLead), what holds the round back, and what ends the hold. The controller agent reads it
-// in its session and people read it in its history, so it follows ASD-STE100.
-func podWaitPauseHeldWords(issue, pod string, waiters []podWaiter) string {
-	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
-		"The pause of the project ended, but its hold of the pod stands, because no role of the pod has become ready in it since then. "+
-		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
-		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
-		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
-		"You are told this once.",
-		podWaitLead(issue, pod, waiters))
 }
 
 // podWaitLimitHeldWords is what the controller is told of waiters, the waits on pod of issue, while

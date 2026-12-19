@@ -58,7 +58,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 				seedGate(t, pool, *tc.gate)
 			}
 			putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+			token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 			markGivenEntry(t, pool, token, seededEntry)
 
 			applyFact(t, pool, admission, "answer", tc.answer)
@@ -87,7 +87,7 @@ func TestTheArchitectSweepResendsWhatALostResumeCarried(t *testing.T) {
 						"the answer is the work this entry owes", resumed.Entry, sent, want, resumed.EntryTask)
 				}
 			}
-			for _, untrue := range []string{workflow.ArchitectDecompositionLabel, "no message is coming"} {
+			for _, untrue := range []string{workflow.ArchitectPlanLabel, "no message is coming"} {
 				if strings.Contains(sent, untrue) {
 					t.Errorf("the task sent again for entry %d is %q; it holds %q, which is false of a root whose architect has run "+
 						"and whose person's answer stands", resumed.Entry, sent, untrue)
@@ -118,7 +118,7 @@ func TestTheArchitectSweepResendsALostResumeOfARootTheAnswerPromotedPastAdmitted
 	admission := quiet(t, 1)
 	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 	markGivenEntry(t, pool, token, seededEntry)
 
 	applyFact(t, pool, admission, "approved", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",

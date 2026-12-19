@@ -7,7 +7,7 @@
 # check, and driven only as production drives it: GitHub's pull request, its merge and Dispatch's
 # moves on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP routes for each role's
 # registration, readiness, grants and reports — each report the raw JSON body the plugin's
-# handoff_complete sends — and for the operator's suspension and resume and the controller's fresh
+# handoff_complete sends — and for the controller's fresh
 # session, and its worker stream, which the driver speaks as `legion worker-shim` and Oh My Pi do, a
 # late answer, the busy answer (session_busy) and a refusal included. Every result is read
 # back from GET /legion/v1/state, from the record route read_record calls, from the operator's claim
@@ -44,10 +44,10 @@
 #                                  refused CHECK_LOOK_NOT_OPEN, while the same report with the next
 #                                  look's id is taken
 #   task ends with its look        c-task-ends: the task of a look the turn match fails for ends
-#                                  with its look — ended by its report, its bound, an operator's
-#                                  hold the next look's start meets, a claim failed once its prompt
-#                                  failures ran out, or the next change a todo on a merged child
-#                                  starts, whose next merge opens a check of its own (parts 1 to 5) —
+#                                  with its look — ended by its report, its bound, a claim failed
+#                                  once its prompt failures ran out, or the next change a todo on a
+#                                  merged child starts, whose next merge opens a check of its own
+#                                  (parts 1, 2, 4 and 5) —
 #                                  and the next look's task takes its place, also behind an
 #                                  acknowledged prompt whose turn starts late (part 6); a todo on a
 #                                  merged root inside its linger (part 7) and on a merged child under
@@ -58,7 +58,7 @@
 #                                  CHECK_NOT_OPEN and records nothing; the change's next merge (part
 #                                  9) and a move to backlog (part 10, a child and then a root) leave
 #                                  that check as the change closed it, the move queuing the issue
-#                                  close and suspension rows a twin with no check queues; and the
+#                                  close and end_session rows a twin with no check queues; and the
 #                                  ready after a fresh session sends nothing of a look that ended
 #                                  (fresh session)
 #   upgrade                        c-upgrade: each part writes into the store, with the daemon
@@ -68,16 +68,14 @@
 #                                  each part listed next, none of which has a look id of its own
 #                                  (workflow.Engine.RepairOpenChecks says which looks get one),
 #                                  keeping its number and the check open — an open look (part 1),
-#                                  the last look (part 2), a look whose tester the operator holds and
-#                                  resumes after the boot (part 3), an id made for the previous look,
+#                                  the last look (part 2), an id made for the previous look,
 #                                  which the release before's wake leaves in place when it starts the
 #                                  next look after a rollback (part 4), a look beside a start row
 #                                  of it that release queued, which runs after the boot's row and,
 #                                  in the reverse order, before it, and finishes without acting
 #                                  (part 6), an id made for the check a later merge replaced (part 7)
-#                                  and a task written with no check_opened_at (part 8) — and a look
-#                                  that ended at the operator's hold is left to its next look
-#                                  (part 5); no text that release left reaches a connection, the
+#                                  and a task written with no check_opened_at (part 8); no text
+#                                  that release left reaches a connection, the
 #                                  look's new task does once the tester registers on this change's
 #                                  contract, and a report with its look id is taken, one with a stale
 #                                  id refused 409. Parts 9 and 10 run on a root whose look id the way
@@ -135,9 +133,9 @@
 # part 3's report (409 CHECK_LOOK_NOT_SERVED, a claim that served its run takes no unconfirmed
 # look), testing turn behind the close at its first call (409 CHECK_LOOK_NOT_SERVED, the session
 # works no look), ended look at part 1's report (409 CHECK_LOOK_NOT_SERVED), and task ends with its
-# look at the next look of parts 2, 3 and 4 (the claim keeps the ended look's task and the start
+# look at the next look of parts 2 and 4 (the claim keeps the ended look's task and the start
 # row of the next look waits on `a delivery is already pending`), and
-# upgrade at the seeded text of parts 1, 2, 3, 5 and 8 and of each half of part 6 (the text the
+# upgrade at the seeded text of parts 1, 2 and 8 and of each half of part 6 (the text the
 # release before left reaches the tester's connection once its claim is ready, since the base's
 # boot gives no look an id and no new task); those two steps run no other part at the base, and
 # parts 4, 7, 9 and 10 of upgrade, which hold the boot to a look id the base's schema has no column
@@ -192,12 +190,9 @@ base_failures=(
   'testing turn behind the close|no-id-refusal|409 CHECK_LOOK_NOT_SERVED'
   'ended look|part 1 report|409 CHECK_LOOK_NOT_SERVED'
   'task ends with its look|part 2 next-look|a delivery is already pending'
-  'task ends with its look|part 3 next-look|a delivery is already pending'
   'task ends with its look|part 4 next-look|a delivery is already pending'
   'upgrade|part 1 seeded-text|reached the connection of the tester'
   'upgrade|part 2 seeded-text|reached the connection of the tester'
-  'upgrade|part 3 seeded-text|reached the connection of the tester'
-  'upgrade|part 5 seeded-text|reached the connection of the tester'
   'upgrade|part 6 older-row-after seeded-text|reached the connection of the tester'
   'upgrade|part 6 older-row-first seeded-text|reached the connection of the tester'
   'upgrade|part 8 seeded-text|reached the connection of the tester'

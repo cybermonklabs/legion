@@ -89,7 +89,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 	task := RequestDeliver{Claim: testToken, ID: "outbox:30", Task: workingCopyTask(leftDirectory), Phase: phase.Implementing, Generation: 1}
 	wantSentMoved := func(t *testing.T, h *harness, sent string) {
 		t.Helper()
-		if want := workingCopyTask(movedDirectory); sent != want {
+		if want := sentAs(workingCopyTask(movedDirectory)); sent != want {
 			t.Fatalf("the worker was sent %q, naming the directory the task was composed for; want %q", sent, want)
 		}
 		p := h.pending()
@@ -112,7 +112,7 @@ func TestEverySendOfAPhaseTaskNamesTheWorkingCopyTheAnswerGivesAtThatSend(t *tes
 		h := ready(t, answer)
 		h.conn.FailPrompt(errors.New("the stream to the shim closed"))
 		h.must(task)
-		if sent := h.wantPrompts(1)[0]; sent.Message != task.Task || sent.DeliveryID != task.ID {
+		if sent := h.wantPrompts(1)[0]; sent.Message != sentAs(task.Task) || sent.DeliveryID != task.ID {
 			t.Fatalf("the send before the move = %+v, want the task as it was queued: the case's own premise", sent)
 		}
 		h.wantBudgets(Budgets{})
@@ -249,15 +249,15 @@ func TestALaunchRecordsTheRepositoryItsProcessWorks(t *testing.T) {
 		h.reach(StateReady)
 		wantWorking(t, h, &acme)
 
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
+		h.must(RequestEnd{Claim: h.token})
+		h.wantState(StateQueued)
 		if loc := h.claim().Locator; loc != nil {
 			t.Fatalf("the suspended claim records the process %+v, want none: the case's own premise", loc)
 		}
 		wantWorking(t, h, nil)
 
 		h.specs.names(zeta)
-		h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		h.wantState(StateLaunching)
 		wantWorking(t, h, &zeta)
 	})

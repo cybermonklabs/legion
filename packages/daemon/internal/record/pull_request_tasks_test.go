@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
@@ -312,19 +311,16 @@ func TestThePullRequestOfABranchIsTheTaskThatHoldsIt(t *testing.T) {
 	every("a second pull request opened on a's branch", []string{"a#LEGION-208", "a#LEGION-208", "b#LEGION-208.b"})
 }
 
-// The idle view of an issue in merging reads the pull request of the task that merges
-// (MergePullRequestRow), not the pull request of another task of the issue. LEGION-208 stands in
+// The merge an issue in merging is judged by (MergeRunPullRequestRow, MergedInMerging) is the pull
+// request of the task that merges (MergePullRequestRow), not the pull request of another task of
+// the issue. The issue stands in
 // merging; its plan holds task a, which started first, so on the issue's own branch, and is done,
 // with its pull request #41 merged, and task b, which needs a and so is the task that merges, at
 // its merge on legion/LEGION-208.b with its pull request #42 open. The merger's claim is not merged
 // in merging (MergedInMerging): #41 is the work of a task that does not merge. Once #42 merges, it
 // is. An issue of one task, LEGION-209, whose one row is on its own branch, reads that row, as it
 // always did.
-//
-// The fault it catches is the idle view on the issue's first pull request in task order, or on the
-// issue's own branch (its control: FillIdleClaims on the first of TaskPullRequestRows, a's merged
-// #41, so the merger reads merged while #42 is open).
-func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
+func TestTheMergeRunReadsTheMergingTasksPullRequest(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -364,11 +360,13 @@ func TestTheIdleViewReadsTheMergingTasksPullRequest(t *testing.T) {
 	})
 	merged := func(issue Issue) bool {
 		t.Helper()
-		claims := []pods.IdleClaim{{Role: claim.RoleMerger}}
+		var pr *PullRequest
 		inTx(t, st, func(tx pgx.Tx) {
-			must(t, FillIdleClaims(ctx, records, tx, issue.Key, issue.Generation, pods.StepStanding{Phase: phase.Merging}, claims))
+			var err error
+			pr, err = records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			must(t, err)
 		})
-		return claims[0].MergedInMerging
+		return MergedInMerging(pr, phase.Merging)
 	}
 	if merged(issue) {
 		t.Fatalf("the merger of %s reads merged in merging while b's #%d is open, want not: a's merged #%d is the work of a task that does not merge",

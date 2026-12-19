@@ -640,7 +640,7 @@ func TestACanaryIssueOfAMicroVMProjectDriftsToGVisor(t *testing.T) {
 
 // The microvm block's storage class is in a microVM pod's shape, as its disk's class, so a change
 // of it drifts every microVM issue pod: the sandbox is drift that drains, so each such pod keeps
-// working until its idle release and the issue's next pod is on the new class; the gVisor pods of
+// working until it is next made and the issue's next pod is on the new class; the gVisor pods of
 // the same project are on runtime.kubernetes.storage_class, which the block's does not touch, and
 // read nothing. The block's metadata endpoint, its runtime class and its guest memory are the
 // other settings a microVM pod alone is built from (the launcher's flags and its projected token,

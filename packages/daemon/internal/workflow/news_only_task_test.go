@@ -16,9 +16,10 @@ import (
 //
 //   - the silence repair sees a worker up and between turns holding only the news task as silent
 //     (SilentPhaseWorker), so it sends the phase's task;
-//   - a claim whose launch is not yet known holding only the news task is one a start must bring
-//     back (StartFor);
 //   - an architect whose untaken task is news alone owes no work it was given (owed).
+//
+// A claim whose launch was not known was the third reader; that state is gone with the claim
+// words, and StartFor reads a claim's state alone.
 func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 	t.Parallel()
 	silent := aSilentImplementer()
@@ -40,11 +41,6 @@ func TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase(t *testing.T) {
 			worker.run.Claim.Pending = &tc.pending
 			if got := worker.answer(); got == tc.works {
 				t.Errorf("SilentPhaseWorker = %t holding %s, want %t: a worker holding no task of its phase is silent", got, tc.name, !tc.works)
-			}
-
-			uncertain := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateLaunchUncertain, Tree: silent.root.Key, Pending: &tc.pending}}
-			if got := StartFor(uncertain, silent.root, silent.issue.Generation, silent.issue.Phase); got == tc.works {
-				t.Errorf("StartFor of a claim whose launch is not known = %t holding %s, want %t: only its phase's task is work its launch carries", got, tc.name, !tc.works)
 			}
 
 			architect := record.RoleRun{Claim: &record.RoleClaim{State: supervise.StateIdle, Tree: silent.root.Key, Pending: &tc.pending}}

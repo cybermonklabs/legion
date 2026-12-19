@@ -63,7 +63,7 @@ func TestAReadGivenUpOnRecordsDispatchsErrorWithItsNULAsAFarSidesErrorAndLogsItW
 			r.runner.log = slog.New(slog.NewJSONHandler(logs, redact.HandlerOptions(nil)))
 			r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, tc.told)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 			tc.fail(r.client)
 
 			if err := r.reconcile(designChangesAttempts - 1); err != nil {

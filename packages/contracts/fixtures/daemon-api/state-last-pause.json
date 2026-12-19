@@ -60,7 +60,6 @@
   "issues": {},
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 0,
   "lastPause": {
@@ -281,10 +280,6 @@
             "ephemeral_storage": "2Gi",
             "ephemeral_storage_request": "1Gi"
           }
-        },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
         },
         "memory_guard": {
           "issue_pods": {

@@ -1159,10 +1159,10 @@ A dated model id, such as `claude-sonnet-4-5-20250929`, holds such a run (its ei
 A step of such a role runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
 Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion's.
-An issue pod built before such a role was defined runs it once the pod's update round or its release replaces the pod.
-Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
+An issue pod built before such a role was defined runs it once the pod's update round, or the release of a pod no claim owns, replaces the pod.
+Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and the project's controller is told once when the idle release is off, when the decline of the pod on record holds it against the idle release, or when a suspension the operator or the controller holds keeps the pod ([Kubernetes](kubernetes.md)).
+Where no claim records the pod, no round opens, and the release of a pod no claim owns replaces the pod after its quiet period; the project's controller is told once where the decline of the pod on record holds it against that release ([Releasing a pod nothing uses](kubernetes.md#releasing-a-pod-nothing-uses)).
 
 ## Phase workers on Claude Code
 
@@ -1322,7 +1322,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
 | `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
-| `LEGION_WORKSPACE` | sets | The pane's own jj workspace, the directory its agent works in. |
+| `LEGION_WORKSPACE` | sets | The issue's jj workspace, the directory the pane starts in, beside which each agent session's own working copies lie. |
+| `LEGION_AGENT` | sets | The agent session the pane is, the name its claim token ends in, by which `legion working-copy` names the session's own working copies. |
 | `LEGION_BOOT_TOKEN_FILE` | sets | The file holding the claim's boot token, by which the pane's shim says hello on the worker stream. |
 | `LEGION_GH_OWNERS_DIR` | sets | The root of the launch's gh bundle, one directory per GitHub owner. |
 | `LEGION_GH_PATH` | sets | The real gh the pane's `legion gh` wrapper runs, resolved by the daemon so that no wrapper answers in its place. |
@@ -1728,11 +1729,11 @@ A name in no row of this table is the pane's as the daemon holds it.
   from its id, may grow before a launch the daemon makes of it starts a fresh session instead of
   resuming it: every launch of the controller that no operator's request raised, a death's, a
   launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
-  its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among
-  them. The daemon stops no live controller for its age, and an operator's own resume, or a task
-  an operator delivers to a suspended controller, keeps the session. Each replacement writes one
-  Warn line naming the claim, the old session and the reason, and the fresh session's ready one
-  line naming both sessions; the fresh session's first
+  its bound, the keeper's start or retry, and the boot relaunch of an unfinished launch among
+  them. The daemon stops no live controller for its age. The operator's retry of a controller
+  held for failed launches keeps the session. Each replacement writes one Warn line naming the
+  claim, the old session and the
+  reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished
   a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its
@@ -2189,8 +2190,6 @@ The acts, the op each sends and its bound:
 
 - The outbox's provision or removal of a workspace, its preparation of a review's commits, and a launch's read of whether its workspace needs a provision (`workspace`, with `prepare-review` the review preparation's act): four hours, which holds the 3 h 20 min the daemon's own process lets the first provision of a repository run (22 commands under the slow-command budget of five minutes each, the clone under 30 minutes and the checkout under an hour) and the act's waits for the store lock, the lock of the shared clone and a checkout place.
 
-- The outbox's start of a provisioned workspace's codegraph build (`warm-codegraph`): one minute, since the act ends once the build has started and the build itself runs on in a session of its own.
-
 - The boot's fix-up of every shared clone's credential helper (`configure-credential`): ten minutes.
   The fix-up's own deadline, two minutes, comes first, and no other step of the boot shares it, so a fix-up its helper holds costs the boot those two minutes and the helper's end.
 
@@ -2213,10 +2212,6 @@ The acts, the op each sends and its bound:
 A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
 
 Every request the daemon sends on the worker stream waits on a process of the pane user's too, though none is an act of a helper: under a pane user the pane's own shim, through which each request is answered, and the Oh My Pi it runs, which answers some of them, are that user's.
-Among the requests that have the shim run commands before it answers, and so wait longer than the RPC timeout (`worker_rpc_timeout_seconds`), are these two.
-The adoption of a working copy, which gives the issue's working copy, or the working copy of a task on a branch of its own, the role's identity before the daemon sends the pane that task, waits for the shim's answer for `slow_command_timeout_seconds` and `worker_rpc_timeout_seconds` more.
-The start of a pane's working copy at the issue's branch, which each runtime offers and no step of the daemon asks for yet, waits for the shim's answer for two minutes and `worker_rpc_timeout_seconds` more.
-A shim that answers neither of these two in that time fails the request as one with no answer, and the daemon keeps its connection to that shim for the next request.
 
 What a helper logs during an act reaches the daemon's log as the act's own lines: a provision's and a review preparation's as warnings, and the boot gate's as the gate logs them where there is no pane user.
 No process of the pane user's can write on a helper's output through `/proc/<pid>/fd/1`: that output is a pipe the daemon's user made, which the kernel opens for no other user.
@@ -2224,7 +2219,7 @@ What the helper writes there carries what a process it starts for its act prints
 So the daemon relays the first 100 lines of one act, each cut to its first 4 KiB with the line's `cut_bytes` naming the bytes cut, and once the act is over logs one warning whose `dropped_lines` says how many more it dropped.
 A provision or review preparation the daemon makes in its own process, with no pane user, logs its lines within the same bound.
 A path a helper answers that the daemon logs, such as the copy a carry wrote or why a workspace needs a provision, is cut the same way, and a launch's warning of what its session search skipped names the first ten entries and counts the rest in `unnamed_entries`.
-The error each act of the list answers (`workspace`, `warm-codegraph`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so a pane that writes a long manifest version, path or reason makes no long line.
+The error each act of the list answers (`workspace`, `configure-credential`, `gate`, `self-test`, `can-read`, `run`, `find-session`, `carry-session` and `end`) reaches the daemon cut: an error within 4 KiB is whole, and a longer one keeps at most 4 KiB, its start and its end with ` [<n> bytes cut] ` between them, the count of the bytes left out, so a pane that writes a long manifest version, path or reason makes no long line.
 Either way, a URL's credentials and its query in such an error are taken out.
 An error keeps its end because a failed `jj` command ends its error with what to do about a git lock.
 What a pane's own shim sends on the worker stream is cut the same way: a refusal of a request, the reason a prompt ran no turn or failed and its error's provider, model and code, a malformed frame's error, the delivery id that a turn's start, a prompt's result or a replayed refusal names, a tool step's name and call id, the provider and model a message answered with, the command a response names, and each model a launch's totals name.
@@ -2287,7 +2282,7 @@ then `jj -R <clone> --ignore-working-copy config set --repo git.abandon-unreacha
 A directory there without `.jj` is removed and cloned again; one without `.git` is not a store.
 Boot rewrites every store's credential helper to `legion git-credential`.
 
-The reviewer's pane, and the pane of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in the ordinary writable issue workspace that `LEGION_WORKSPACE` names.
+The reviewer's pane, and the pane of each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define), starts in the ordinary issue workspace that `LEGION_WORKSPACE` names, and reviews in its own working copy of the branch its task names, which its task's `legion working-copy` line makes.
 Fresh and resumed review roles use the same workspace launch path as other issue roles.
 A resume uses the backend's ordinary session-resume path, with no reviewer-specific directory or flag check.
 A review role can inspect and edit tracked and untracked files, build, run tests and debug with normal tools.
@@ -2403,11 +2398,19 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    (an architect relaunches on its session, or on a new one once supervise's `forgetSession` has
    dropped it; a phase worker whose issue is held for its own role retries that phase).
 5. Remove `take_over` once no claim can still wake on a session a pod recorded: every claim that
-   was running has relaunched in a pane, and no claim the Kubernetes daemon suspended (a
+   was running has relaunched in a pane, and no claim whose session the Kubernetes daemon ended (a
    production check's checking role — the one the project's `production_check` names — waiting
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
    Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
+
+## Starting a project paused
+
+`start_paused: true`, a top-level key of `legion.yaml` (default `false`), makes the daemon open a pause by the operator at its boot, before its first admission pass and before it restores or launches any claim, where no pause is open.
+A daemon on an empty database then admits nothing and starts nothing until `legion project resume --operator-token-file <file>`.
+It is how a project moves to a new release paused: set the key, start the new release, read `legion state`, and resume.
+A pause holds on every runtime, tmux included: the operator's pause, which this key opens, stops each session with its conversation kept, the controller's included, and the resume starts again each queued owner of an open step whose issue is still in the workflow, never one in backlog.
+A deployment that leaves the key set pauses again at each boot, so take it out once the project runs.
 
 ## Rotating broker-held App keys
 

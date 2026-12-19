@@ -40,6 +40,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -339,7 +340,7 @@ func (j *joinedRun) initialAncestry() {
 		}
 	}
 	made, _ := j.copyOf(j.testStep.branch)
-	j.note("c's first joined head %s holds a's final commit %s and b's %s (GitHub holds %s at %s; the adoption made c's working copy at %s)",
+	j.note("c's first joined head %s holds a's final commit %s and b's %s (GitHub holds %s at %s; `legion working-copy` made c's working copy at %s)",
 		head, j.finalA, j.finalB, j.testStep.branch, j.repo.Head(j.t, j.testStep.branch), made.start)
 }
 
@@ -826,30 +827,31 @@ func (j *joinedRun) oldOneTask() {
 }
 
 // onTheOldIssuesCopy fails the check unless each step the walk took of the old issue told its agent
-// the issue's own working copy (issuesCopy), no adoption by a claim of that issue named a branch,
-// and the pod made no working copy of a branch of that issue's tasks: the check of
+// that session's own working copy of the issue's branch (issuesCopy), each `legion working-copy` a
+// claim of that issue ran named the issue's own branch, and the pod made no working copy of a
+// branch of that issue's tasks: the check of
 // TestAnIssueOfTheReleaseBeforeKeepsItsBranchAndItsCopy (onTheIssuesCopy) read for the one issue of
 // a run that also walks the joined issue's tasks, each on a branch of its own.
 func (j *joinedRun) onTheOldIssuesCopy() {
 	j.t.Helper()
-	want := j.left.issuesCopy()
 	for _, step := range j.walked {
-		if step.copy() != want {
+		if want := j.left.issuesCopy(step.agent); step.copy() != want {
 			j.t.Fatalf("the %s step %d of %s (%s) was told the working copy %s in %s, want the issue's %+v",
 				step.phase, step.place, j.old, step.token, step.branch, step.dir, want)
 		}
 	}
 	part := j.issuePart(j.old)
-	for _, call := range j.rt.CallsOf("AdoptWorkingCopy") {
-		if of, _, ok := call.Locator.Claim.Cut(); ok && of == part && call.Branch != "" {
-			j.t.Fatalf("an adoption of %s names the branch %s: want each of %s to name none, the issue's own", call.Locator.Claim, call.Branch, j.old)
-		}
-	}
 	j.pod.mu.Lock()
 	defer j.pod.mu.Unlock()
-	for branch := range j.pod.copies {
-		if strings.HasPrefix(branch, claim.IssueBranch(j.old)+".") {
-			j.t.Fatalf("the pod made a working copy of %s, a task's branch of %s: want none beside the issue's", branch, j.old)
+	for _, run := range j.pod.runs {
+		token, _, _ := strings.Cut(run, " ")
+		if of, _, ok := claim.Token(token).Cut(); ok && of == part && !strings.Contains(run, fmt.Sprintf(" %q -> ", claim.IssueBranch(j.old))) {
+			j.t.Fatalf("%s ran `legion working-copy` (%s): want each run of %s on the issue's own branch", token, run, j.old)
+		}
+	}
+	for dir := range j.pod.copies {
+		if strings.HasPrefix(filepath.Base(dir), strings.ToLower(j.old)+".") && !strings.HasPrefix(filepath.Base(dir), strings.ToLower(j.old)+".agent.") {
+			j.t.Fatalf("the pod made the working copy %s, of a task's branch of %s: want only sessions' copies of the issue's own branch", dir, j.old)
 		}
 	}
 }

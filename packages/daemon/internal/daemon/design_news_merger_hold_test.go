@@ -25,7 +25,7 @@ func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) 
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Merging)
 	r.told(reconcileRoot, record.AudienceHolder, 4)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 	const own = "Merge it."
 	row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleMerger,
 		Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())
@@ -65,7 +65,7 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Merging)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 	answers := false
 	r.client.before = func(string, int) (int, error) {
 		if !answers {
@@ -181,7 +181,7 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 	r := newNewsReconcileRig(t)
 	root := r.member(reconcileRoot, "", phase.Merging)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+	r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 	answers := false
 	r.client.before = func(string, int) (int, error) {
 		if !answers {
@@ -289,7 +289,7 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 			r.sup.deps.DesignNews = sends.designNews
 			r.member(reconcileRoot, "", phase.Merging)
 			r.told(reconcileRoot, record.AudienceHolder, -1)
-			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 			answers := false
 			r.client.before = func(string, int) (int, error) {
 				if !answers {
@@ -333,8 +333,12 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 				t.Fatalf("the merger's prompts = %+v, want its task, once", prompts)
 			}
 			message := prompts[0].Message
-			if !strings.HasPrefix(message, own+"\n\n") {
-				t.Fatalf("the merger's task sent = %q, want its own text and the news its start attached, never the bare text", message)
+			// Each task a session is sent opens with the line that makes its working copy (the
+			// session working copies of INFRA-3570), then the task's own text.
+			opening := "Make this task's working copy before you change a file: `legion working-copy --branch " +
+				claim.IssueBranch(reconcileRoot) + "`.\n\n" + own + "\n\n"
+			if !strings.HasPrefix(message, opening) {
+				t.Fatalf("the merger's task sent = %q, want its working-copy line, its own text and the news its start attached, never the bare text", message)
 			}
 			for _, want := range tc.says {
 				if !strings.Contains(message, want) {
@@ -371,7 +375,7 @@ func TestTheReconcileThatRecordsAnUnreadHistorySettlesOnItUnlessAnotherIsPending
 	r := newNewsReconcileRig(t)
 	r.member(reconcileRoot, "", phase.Reviewing)
 	r.told(reconcileRoot, record.AudienceHolder, -1)
-	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, "", 1)
+	r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 	r.client.before = func(string, int) (int, error) { return 0, errors.New("dispatch: 502 BAD_GATEWAY") }
 	question := record.DesignHistoryQuestion{ArtifactID: reconcileDoc, To: 5}
 

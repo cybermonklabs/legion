@@ -26,7 +26,7 @@ func TestHolderClaimsReadOnlyTheCurrentProcessAndStartLifetime(t *testing.T) {
 		{"an earlier writer advanced the generation", "generation = generation + 1", false, false},
 		{"an earlier writer replaced the locator at the same generation", "locator = jsonb_set(locator, '{incarnation}', '\"another-process\"')", false, true},
 		{"an earlier writer cleared the locator", "locator = null", false, true},
-		{"an earlier writer suspended the claim", "state = 'suspended'", true, false},
+		{"an earlier writer ended the claim's session", "state = 'queued'", true, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			// These rows share one claim and run in order, each overwriting it from the same seed.

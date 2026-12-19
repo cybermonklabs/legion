@@ -5,10 +5,10 @@ a container that passes its limit is stopped whole, `OOMKilled`, and every role'
 The memory guard in the pod's launcher, where the deployment runs it (it is on by default), acts before that point.
 When the pod's anonymous memory reaches the guard's mark, it sends `SIGKILL` to processes it may end.
 At a ranked decision, the largest CodeGraph warm-up set holding the floor goes first.
-A set is one warm-up and its descendants.
+A set is one session copy's CodeGraph build (its warm-up) and its descendants.
 The ordinary growth, newness and size tiers still rank the other processes.
 At or above the urgent share, the guard also ends eligible processes by the urgent rule ("What it ends", below).
-The daemon tells a role why its process ended, except for warm-up processes, which the role did not start.
+The daemon tells a role why its process ended, except for warm-up processes, whose end the role's agent does not wait on.
 The rest of the pod goes on: the guard never ends a role's shim or its `role-init`, and ends a role's agent only where it would otherwise give a rise up and that agent grew by the floor or more ("What it ends where it would give a rise up", below), so no role's turn ends for the kill of a command, and the command that was ended fails in the turn that ran it.
 After each scan of all the pod's processes the guard writes a `processes` line that names each large process with its role, its size and its executable ("The lines", below).
 The guard is `packages/daemon/internal/memoryguard`, and the launcher runs it with the issue pod's rules (`serveMemoryGuard` and `podClassifier`, `packages/daemon/internal/launcher/memoryguard.go`).
@@ -316,7 +316,7 @@ The first ends a role's agent, its Oh My Pi process (`rule=agent`, `endAgent`).
 The agent is the oldest direct child of the role's shim whose executable matches the one the launcher expects for that generation (`resolveAgentExecutable`, `roleAgent`).
 For a marked Oh My Pi installation wrapper, the expected executable is `omp.real`.
 So a start wrapper that has not run `exec` yet is no agent, and a Claude Code role has none: its shim's child is `legion claude-bridge`, a Legion process.
-Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, the CodeGraph warm-up, the agent-secrets renewer, the working copy's adoption, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
+Nothing else is an agent: no helper of Oh My Pi nor its eval kernel, a session copy's CodeGraph build, the agent-secrets renewer, a process the launcher holds, the test database, a `role-init`, a shim, or a command that runs the agent's executable.
 The agent stays protected ("What it protects, and why", below): the order of ends never chooses it, and this rule alone ends it.
 Its base is its size in the stay's base scan, the first scan of every process, of any trigger, that started in the stay and finished ("The lines", below), counted as that scan counts a size, its `smaps` with the memfds it holds by a descriptor and no process maps, whatever the `processes` line's floor and cap leave out.
 The stay begins at its first reading at or above the band's start and ends at its first reading below it, so neither a dip below the mark in the band nor a give-up ends it, and its bases go with it.
@@ -370,7 +370,7 @@ In each role it protects:
 
 - the role's shim, the oldest direct child of that `role-init` that is the launcher's own executable run as `worker-shim`;
 
-- every direct child of the shim but the CodeGraph warm-up: the agent, whether its start wrapper has run `exec` yet or not, the agent-secrets renewer and the jj of the working copy's adoption;
+- every direct child of the shim: the agent, whether its start wrapper has run `exec` yet or not, and the agent-secrets renewer;
 
 - Oh My Pi's helpers, each reached from the agent through a chain of helpers:
   a process that runs the agent's own executable with a first argument that starts `__omp_worker_`, except `__omp_worker_js_eval_process`, the kernel of Oh My Pi's JavaScript eval tool, which runs the code the agent writes, and whose parent is the agent or another such helper.
@@ -378,16 +378,13 @@ In each role it protects:
 
 - for a role that runs Claude Code, `claude`, the child of `legion claude-bridge`, and Claude Code's MCP server, the child of `claude` whose first argument ends with `/claude-envoy/dist/envoy-channel.js`.
 
-Every other process may be ended: a command the agent ran and what that command started, a helper's name under such a command, which no chain of helpers reaches, what a helper runs that is no helper (`gopls`), a Python kernel, the JavaScript eval kernel wherever it runs and what it starts, a shell that `kubectl exec` started with what it runs, and the CodeGraph warm-up with all it starts.
-The shim starts the warm-up during its agent's session load, and its end ends no session: the next start runs it again or finds the index its last build left.
-The classifier tells it from the agent by its command, the image's `codegraph` script under its shell, or the script's bundled `node` on `codegraph.js` once the script has run `exec` (`codegraphWarmUp`, `packages/daemon/internal/launcher/memoryguard.go`).
-It still counts the warm-up, like every direct child of the shim, as a session process.
+Every other process may be ended: a command the agent ran and what that command started, a helper's name under such a command, which no chain of helpers reaches, what a helper runs that is no helper (`gopls`), a Python kernel, the JavaScript eval kernel wherever it runs and what it starts, a shell that `kubectl exec` started with what it runs, and a session copy's CodeGraph build with all it starts.
+The agent's `legion working-copy` starts that build detached (`legion worker-shim host warm-codegraph-run <copy>`), so once the command exits the `role-init` adopts it, beside the shim, which is older; its end ends no session, and the next `legion working-copy` of the copy runs it again or finds the index its last build left.
 
-Each warm-up and its descendants get a set mark, with a separate set for every warm-up, including several under one shim.
+Each build and its descendants get a set mark, with a separate set for every build, including several of one role, and a build still under the `legion working-copy` that started it (`codegraphBuild`, `packages/daemon/internal/launcher/memoryguard.go`).
 The mark never includes a protected process or a `codegraph` command the agent runs.
 Once the leader ends, a surviving orphan loses set priority and the ordinary order ranks it.
 Its report remains suppressed, as "The report and the note" below explains.
-
 A process is a role's when that role's `role-init` is its ancestor by the parent chain, and otherwise when it shares that `role-init`'s PID namespace; any other process is no role's, `role=none` in a line.
 The ancestor comes first because a process can make a PID namespace of its own inside a role, as a sandboxed Chromium does.
 In a microVM pod, whose guest watch asks this classifier ([Memory in a microVM pod](memory-in-a-microvm-pod.md#memory-in-a-microvm-pod)), every `role-init` runs in the launcher's PID namespace, which the launcher's own processes, a `kubectl exec` shell and the orphans PID 1 adopts share with every role, so there no `role-init` names a role by its PID namespace and the ancestor alone decides: `role-init` is the child subreaper of its role's processes, so none leaves its subtree while it lives (`podClassifier.classify`, `packages/daemon/internal/launcher/memoryguard.go`).
@@ -485,7 +482,7 @@ At or above the urgent share, where the guard reads on after the first kill at t
 It uses each process's decision size, excludes earlier kills that have not exited, and is captured before the first successful signal.
 It names that total even below the floor, or `none` if the decision has no warm-up set.
 Every line of that decision shares the captured value, even if later reads no longer contain the victims.
-The `processes` line names a running warm-up by its executable, `node`, so `warm_up` is the only field that shows that a decision passed over a warm-up.
+The `processes` line names a running warm-up by its executables, `legion` for the build and `node` for its CodeGraph, so `warm_up` is the only field that shows that a decision passed over a warm-up.
 
 `first` is `yes` only for the decision's first successful signal and `no` for every other one.
 Suppressing a report does not change which line has `first=yes`.

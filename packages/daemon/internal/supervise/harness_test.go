@@ -488,10 +488,10 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 		c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
 		c.ActivityKinds, c.ActivityNextReminderAt = slices.Clone(held.ActivityKinds), held.ActivityNextReminderAt
 	}
-	// So is the message mark the store's own (markMessage), which a write never sets and a move
-	// into retired clears, as the store's putClaim keeps it.
+	// So is the message mark the store's own (markMessage), which a write never sets, as the store's
+	// putClaim keeps it.
 	c.MessageMarkAt = time.Time{}
-	if stored && c.State != StateRetired {
+	if stored {
 		c.MessageMarkAt = held.MessageMarkAt
 	}
 	s.claims[c.Token] = c
@@ -501,13 +501,13 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 
 // markMessage is the store's mark of token's claim for a message that has waited since at, by the
 // rule store.MarkClaimMessageTx keeps, and the mark it answers: the mark it wrote, or else the mark
-// that stands. A retired claim and a token of no claim take none, and at replaces a mark the role
+// that stands. A token of no claim takes none, and at replaces a mark the role
 // has worked past and never an earlier one that stands.
 func (s *memStore) markMessage(token claim.Token, at time.Time) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.claims[token]
-	if !ok || c.State == StateRetired {
+	if !ok {
 		return time.Time{}
 	}
 	if c.MessageMarked() && !(at.Before(c.MessageMarkAt) && at.After(c.LastTurnStart)) {
@@ -1058,6 +1058,27 @@ func rootClaim() Claim {
 	}
 }
 
+// controllerClaim is the project controller's claim, queued: the controller role, its token, and no
+// issue and no tree.
+func controllerClaim() Claim {
+	return Claim{Token: claim.ControllerToken("legion"), Project: "legion", Role: claim.RoleController, State: StateQueued}
+}
+
+// testerToken and testerClaim are the tester of the implementer's own issue (queuedClaim): two
+// roles of one issue, and so of the one jj workspace its roles share.
+const testerToken claim.Token = "legion-LEGION-209-tester"
+
+func testerClaim() Claim {
+	return Claim{
+		Token:   testerToken,
+		Project: "legion",
+		Tree:    "LEGION-208",
+		Issue:   "LEGION-209",
+		Role:    claim.RoleTester,
+		State:   StateQueued,
+	}
+}
+
 // newHarness is a machine over a queued claim the store already holds, as the spawn route would
 // leave it.
 func newHarness(t *testing.T) *harness {
@@ -1439,16 +1460,10 @@ func (h *harness) relaunched() {
 
 // reach walks the claim from where it is to state through the events that lead there. Working
 // and idle are reached through a delivered task, so they carry one: working holds it confirmed,
-// idle has retired it.
+// idle has retired it. A queued claim reaches queued by no step.
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
-	if state == StateSuspended {
-		h.reach(StateIdle)
-		h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator})
-		h.wantState(StateSuspended)
-		return
-	}
 	from, target := slices.Index(steps, h.state()), slices.Index(steps, state)
 	if from < 0 || target < from {
 		h.t.Fatalf("reach: no walk from %s to %s", h.state(), state)
@@ -1471,6 +1486,15 @@ func (h *harness) reach(state ClaimState) {
 		}
 		h.wantState(step)
 	}
+}
+
+// ended walks the claim to idle and has the daemon end its session (RequestEnd), which leaves it
+// queued with its session kept.
+func (h *harness) ended() {
+	h.t.Helper()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
 }
 
 // gatedConn holds every prompt at the door until the test lets it through, so a test can land a
@@ -1553,15 +1577,6 @@ func waitFor(t *testing.T, what string, ch <-chan string) string {
 }
 
 var errBoom = errors.New("boom")
-
-// adoptRefusal is the shim answering an adoption `ok: false`, as that answer reaches the machine
-// from the stream: an error that is runtime.ErrAdoptRefused (stream.RefusedError.Is) and carries
-// the shim's own words, which the refusal's log line names. The sentinel is passed in from here
-// rather than scripted on the runtime double, so what a test drives is the error the connection
-// really returns.
-func adoptRefusal(reason string) error {
-	return fmt.Errorf("worker-stream: %s refused adopt-working-copy: %s: %w", testToken, reason, runtime.ErrAdoptRefused)
-}
 
 // fakeEnroller is the broker as the machine sees it: it records every enrollment and revocation,
 // mints ids, and fails what the test told it to. It verifies the pod token's expiry against now

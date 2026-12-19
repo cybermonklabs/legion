@@ -155,7 +155,7 @@ func completionShapeRecords(state State, claims []supervise.Claim) (record.Store
 		records.issues[key] = record.Issue{Key: key, Tree: key, Phase: issue.Phase, Generation: issue.Generation}
 		c := supervise.Claim{
 			Token: completionShapeClaim(key), Project: "legion", Issue: key, Tree: key,
-			Role: claim.RoleArchitect, State: supervise.StateRetired,
+			Role: claim.RoleArchitect, State: supervise.StateQueued,
 		}
 		if issue.CompletionRetroReport != nil && *issue.CompletionRetroReport {
 			c.ServingRetroRun = 1
@@ -280,10 +280,10 @@ func TestTheClaimedRecordAcceptsOnlyAStoredClaimOfItsIssue(t *testing.T) {
 		want          string
 	}{
 		{name: "stored tester on implementer token", accepted: true},
-		{name: "retired reviewer", change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleReviewer, supervise.StateRetired }, accepted: true},
-		{name: "retired merger in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleMerger, supervise.StateRetired }, accepted: true},
+		{name: "retired reviewer", change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleReviewer, supervise.StateQueued }, accepted: true},
+		{name: "retired merger in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleMerger, supervise.StateQueued }, accepted: true},
 		{name: "stored architect on implementer token", change: func(c *supervise.Claim) { c.Role = claim.RoleArchitect }, accepted: true, want: "accepting"},
-		{name: "retired architect in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleArchitect, supervise.StateRetired }, accepted: true, want: "verifying"},
+		{name: "retired architect in verifying", at: phase.Verifying, change: func(c *supervise.Claim) { c.Role, c.State = claim.RoleArchitect, supervise.StateQueued }, accepted: true, want: "verifying"},
 		{name: "unknown token", query: "legion-legion-legion-208-reviewer"},
 		{name: "malformed unknown token", query: "not-a-claim"},
 		{name: "wrong issue in same tree", change: func(c *supervise.Claim) { c.Issue = "LEGION-209" }},

@@ -161,7 +161,7 @@ func (sweep *podUpdateSweep) reposts(issue, round string) (podUpdateOpening, boo
 }
 
 // held names every issue a limit held back at this sweep, with the limit that held it, for the
-// one line the sweep logs of them (reconcilePodUpdates).
+// one line the sweep logs of them (walkPodUpdates).
 func (sweep podUpdateSweep) held() []string {
 	named := make([]string, len(sweep.waiting))
 	for i, h := range sweep.waiting {
@@ -270,7 +270,7 @@ func (s *supervision) podUpdateSweepOf(now time.Time, byIssue map[string][]super
 // opening of its own, charged like any other.
 //
 // The second case is what keeps a lost opening from holding its slot for ever. The post that
-// carries a round to a machine is asynchronous, and a machine whose claim has failed or retired
+// carries a round to a machine is asynchronous, and a machine whose claim has failed
 // ignores it (supervise's table), so where every claim the round asked fails before its machine
 // takes the post, no claim of that issue ever records the round. Read only as "a claim records a
 // pod", a sibling claim running in the pod that replaced the round's own would hold the entry —
@@ -318,7 +318,7 @@ func (s *supervision) recordPodUpdateOpening(sweep *podUpdateSweep, issue, round
 		s.podUpdateOpened = map[string]podUpdateOpening{}
 	}
 	s.podUpdateOpened[issue] = podUpdateOpening{round: round, reasons: reasons}
-	s.podUpdateOpenedAt = now
+	s.podUpdateOpenedAt, s.quietOpenings = now, 0
 }
 
 // recordPodUpdateSweep writes what this sweep decided under the project's two limits, whole and

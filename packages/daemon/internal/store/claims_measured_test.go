@@ -198,13 +198,12 @@ func TestTheMeasuredPairReaderAcceptsMovedReads(t *testing.T) {
 // ALPHA-5001), each holding about 200 live issues and 890 closed ones, as a production tree holds
 // the retired claims of its closed children; a pending delivery for about every fifth live claim,
 // the issues rows of the live issues, 50 slots, and each claim's failure padded with 256 characters
-// of digests, so the rows
-// take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
-// blocks (a reference for the workload, not a measure of a row's width).
+// of digests, so the rows take about the room production's whole-table read of claims took,
+// 14,052 rows in 6,399 shared blocks (a reference for the workload, not a measure of a row's width).
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-	'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
+	'ses-l' || n, '', (array['working', 'idle', 'queued', 'launching', 'ready'])[n % 5 + 1],
 	md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 25199) as n,
@@ -231,7 +230,7 @@ select token, project, tree, issue, role, generation, session, session_file, sta
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation
 from (
 	select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
-		'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
+		'ses-l' || n, '', (array['working', 'idle', 'queued', 'launching', 'ready'])[n % 5 + 1],
 		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
 		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 25200
 	from generate_series(0, 25199) as n,
@@ -395,9 +394,9 @@ func claimsPages(t *testing.T, st *Store) int64 {
 }
 
 // liveReads are the reads of the project's live claims this change measures on both seeds, each by
-// its inventory line: IdlePods, which it moved into storetext.LiveRead's planner setting, and
-// LiveClaimsTx and RecordClaimsTx, which plan with storetext.LiveReadPageCost at the merge base too.
-var liveReads = []string{"internal/store Store.IdlePods 1", "internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
+// its inventory line: LiveClaimsTx and RecordClaimsTx, which plan with storetext.LiveReadPageCost
+// at the merge base too.
+var liveReads = []string{"internal/store Store.LiveClaimsTx 1", "internal/store Store.RecordClaimsTx 1"}
 
 // recentClaimIssues is the inventory line of RecentClaimIssues, the one measured read that plans
 // with its caller's planner setting and reads claims through claims_issue_lifecycle.
@@ -429,7 +428,6 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 		return func() error { return Transact(ctx, st.pool, body) }
 	}
 	return map[string]func() error{
-		"internal/store Store.IdlePods 1":     func() error { _, err := st.IdlePods(ctx, "alpha"); return err },
 		"internal/store Store.LiveClaimsTx 1": func() error { _, err := st.LiveClaims(ctx, "alpha"); return err },
 		"internal/store Store.RecordClaimsTx 1": tx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := st.RecordClaimsTx(ctx, tx, "alpha", "ALPHA", time.Now().UTC(), []string{"ALPHA-7", "ALPHA-1"})
@@ -998,16 +996,16 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 		pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatal(err)
 	}
-	const idle = "internal/store Store.IdlePods 1"
+	const live = "internal/store Store.LiveClaimsTx 1"
 	for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
-		control := counter.measure(t, "IdlePods token-ordered control", statements[idle], form, true, true)
+		control := counter.measure(t, "LiveClaimsTx token-ordered control", statements[live], form, true, true)
 		if !slices.ContainsFunc(pgplan.IndexScans(t, control.Plan, "claims"), func(node pgplan.Node) bool {
 			return node.Type == "Index Scan" && node.Index == "claims_live_token_order"
 		}) {
 			t.Fatalf("the control did not use its token-ordered plain index scan:\n%s", pgplan.Outline(t, control.Plan))
 		}
 		for _, row := range seed.rows {
-			if row.key != idle || row.control || row.read.Form != form {
+			if row.key != live || row.control || row.read.Form != form {
 				continue
 			}
 			failures := spreadFailures(t, control, row.alone, seed)
@@ -1015,7 +1013,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 				t.Errorf("the token-ordered %s control passes the heap bar: %v", form, failures)
 			}
 			t.Logf("token-ordered %s control rejected: %s", form, strings.Join(failures, "; "))
-			seed.rows = append(seed.rows, liveReadRow{key: idle, control: true, read: control, alone: row.alone})
+			seed.rows = append(seed.rows, liveReadRow{key: live, control: true, read: control, alone: row.alone})
 			break
 		}
 	}
@@ -1143,7 +1141,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			return err
 		}),
 		"internal/store readIdleView 2": tx(func(ctx context.Context, tx pgx.Tx) error {
-			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7", nil)
+			_, err := readIdleView(ctx, tx, "alpha", "ALPHA-7")
 			return err
 		}),
 		"internal/record Postgres.RoleHolders 1": tx(func(ctx context.Context, tx pgx.Tx) error {
@@ -1293,7 +1291,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		"and the online build of claims_architect %s (recorded, no duration bound). Heap pages main → head: %d → %d, growth %d.\n\n",
 		commit, time.Now().UTC().Format(time.RFC3339), counts[0], counts[1], took, buildTime, mainPages, migratedPages, growth)
 	table.WriteString(measuredProduction)
-	table.WriteString("\nOnly statements whose texts this change writes have a bar against main: StepAgentClaims below main; all other pairs, the moved IdlePods and the serial whole-project rows are recorded without that bar.\n\n")
+	table.WriteString("\nOnly statements whose texts this change writes have a bar against main: StepAgentClaims below main; all other pairs and the serial whole-project rows are recorded without that bar.\n\n")
 	table.WriteString("| Pair | Statement now (main's) | Plan | Hits main → new | Reads main → new | Rows read main → new | Heap rows main → new | Workers main → new | ms main → new |\n")
 	table.WriteString("| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
 	for _, row := range rows {

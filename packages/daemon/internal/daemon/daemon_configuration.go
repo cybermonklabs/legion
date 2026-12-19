@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -84,9 +85,9 @@ type overrides struct {
 	// minute's ticker: a whole-daemon test sends one to run a pass on the daemon's clock (clock).
 	// nil, in production, is the ticker.
 	keptSweepTicks <-chan time.Time
-	// idleTick is how often the daemon decides every pod of its project and fires the backstops
-	// that came due (workflowRuntime.idleTick, both ticks); zero is the production minute. A test
-	// of release and wake shortens it, so it waits out its own period rather than the daemon's.
+	// idleTick is how often the daemon decides every pod of its project (workflowRuntime.idleTick);
+	// zero is the production minute. A test of the pod pass shortens it, so it waits out its own
+	// period rather than the daemon's.
 	idleTick time.Duration
 	// mergeStateRetry is how long the merge-state ladder, the merge-queue read and the second read
 	// of a conflicting head wait between two reads of GitHub, and the unit the reads after a
@@ -134,9 +135,17 @@ type overrides struct {
 	// gate stands in for the plugin gate when runtime is replaced: nil is none, since a replaced
 	// runtime launches no Oh My Pi to gate. With the tmux runtime, the gate is always the real one.
 	gate func(ctx context.Context) error
-	// probe stands in for the worker image probe when runtime is replaced under kubernetes: nil is
-	// none. With the Agent Sandbox runtime, the probe is always the real one.
+	// probe stands in for the worker image probe under kubernetes. When runtime is replaced, nil is
+	// none. With the Agent Sandbox runtime, nil is the real probe, and a probe replaces it while
+	// boot still builds the real runtime and hands it to the probe.
 	probe func(ctx context.Context, rt runtime.Runtime) (bootprobe.ImageReport, error)
+	// sandboxOptions adjusts a test's configured Sandbox runtime before boot builds it. Nil
+	// leaves the production options unchanged, including its launch hooks.
+	sandboxOptions func(*sandbox.Options)
+	// wrapRuntime decorates a test's runtime after the worker-image probe of its concrete runtime,
+	// real or stood in for (probe), before any claim is restored. Nil keeps the configured runtime
+	// throughout supervision.
+	wrapRuntime func(runtime.Runtime) runtime.Runtime
 	// storeOpenRetry is the policy of the boot's attempts to open the store; nil is the production
 	// storeOpenRetry. A test of the ten attempts shortens the waits between them to milliseconds.
 	storeOpenRetry *bootprobe.Retry
@@ -199,12 +208,6 @@ type overrides struct {
 	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
 	// In production it is nil and does nothing.
 	fleetAlerts func(*fleetalert.Writer)
-	// strandedReported runs once the boot's report of the claims nothing will wake has finished,
-	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
-	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
-	strandedReported func()
-	// strandedReportContext tags the advisory report's context for tests; nil leaves it unchanged.
-	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched runs once the goroutine that serves the API has begun and before the
 	// daemon's readiness latch is set (serve, servingLatch), on a context that ends when serving
 	// does, so a hook that waits never outlives the daemon's stop; nil, in production, is nothing.
@@ -326,13 +329,10 @@ type overrides struct {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
-	// identity is the role's App bot identity on an issue, whose plan can define the role, for
-	// the owner whose installation holds the repository it works, from the workflow's token
-	// source (workflowRuntime.identity, which maps the record's repository to the one GitHub
-	// serves); nil without one.
-	identity func(ctx context.Context, issue string, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
-	// identityAs is identity for a launch that resolved the App its role acts as already
-	// (workflowRuntime.identityAs, specs.identity); nil without a workflow.
+	// identityAs is the bot identity of the App a launch resolved its role to act as, for the owner
+	// whose installation holds the repository it works, from the workflow's token source
+	// (workflowRuntime.identityAs, which maps the record's repository to the one GitHub serves,
+	// specs.identity); nil without a workflow.
 	identityAs func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	// knownIdentity is the bot identity of an App that the workflow's token source already holds,
 	// read with no mint (workflowRuntime.knownIdentity); nil without a workflow.
@@ -341,9 +341,8 @@ type plan struct {
 	// (workflowRuntime.issueRepository: its record's, or, for an issue the workflow does not
 	// record, the one Dispatch resolves it to, read at the first launch and kept while the issue
 	// holds its workspace); nil without a workflow. It is the narrow half of the read below, for
-	// the two consumers that want the repository and its branch alone: the runtime factory, whose
-	// tmux runtime reads a pane's repository through it (claimRepository), and a claim's adopted
-	// identity (adoptIdentity).
+	// the consumer that wants the repository and its branch alone: the runtime factory, whose tmux
+	// runtime reads a pane's repository through it (claimRepository).
 	repository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	// launchRepository is what one read of an issue's record tells a launch of its claims
 	// (workflowRuntime.issueLaunchRepository, which prepares a recorded issue's repository the
@@ -356,9 +355,8 @@ type plan struct {
 	// for an issue no record holds (recordedRepositoryOf, over workflowRuntime.recordedIssue);
 	// nil without a workflow, which records no issue's repository and so has nothing a pod could
 	// disagree with. It is the whole of the record the update-round sweep needs to read a pod
-	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift) and
-	// the idle rule's repository hold reads it through that same comparison
-	// (supervision.podRepositoryDrifted). A function for the reason enqueue is one: threading
+	// built from the repository the issue has left (supervision.repositoryDrift, groupDrift). A
+	// function for the reason enqueue is one: threading
 	// the workflow's record store into supervision to read one column would tie every claim
 	// decision to the workflow. A nil field adds no reason, as an issue the record does not hold
 	// adds none.
@@ -431,7 +429,7 @@ type plan struct {
 	// each runtime's bundle source (appauth.GitHubBundles, in tmuxRuntime and sandboxRuntime), the
 	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), a
 	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
-	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
+	// (specs.deployed).
 	deploymentApps appauth.DeploymentApps
 	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
@@ -486,15 +484,6 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// startAtRefused tells the owning architect that the shim refused to start a next change's
-	// working copy at its branch, and answers whether that notice is durable; nil without a
-	// workflow, where nobody is told.
-	startAtRefused func(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error
-	// branchStarted and markBranchStarted read and raise the issue's mark that its generation's
-	// start of the working copy at its branch ran, around a next change's task's send; nil without
-	// a workflow, where every start a task owes is made.
-	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
-	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
 	// roles its own doc comment names; nil without a workflow, where nobody is told.
 	providerErrorRunReached func(c supervise.Claim, reason string)
@@ -607,9 +596,6 @@ type plan struct {
 	// current status (source.State, cipher.Client.LoginStatus); nil when the deployment
 	// enrolls no pod.
 	secretsLogin *cipher.Client
-	// strandedReported is overrides.strandedReported; nil runs nothing.
-	strandedReported      func()
-	strandedReportContext func(context.Context) context.Context
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
 	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
@@ -618,16 +604,14 @@ type plan struct {
 	// enqueue writes outbox rows of an issue, all of them in one transaction, the workflow's own
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
-	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
-	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
+	// the workflow attaches. Supervision reads it through the plan it holds: the update-round walk's
+	// notices, asks and issue message (walkPodUpdates) and the stall backstop's owner notices
 	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
 	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
 	// answers whether it wrote them: it writes none of a claim of another project's issue, whose
 	// rows only that project's daemon runs, and each caller says so rather than report a row it
 	// did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
-	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite, dropConsumedEvent and failOutboxFinish are the overrides of those
 	// names; nil holds, runs, tells, drops and fails nothing.
@@ -753,10 +737,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
-		strandedReportContext: o.strandedReportContext,
-		beforeServingLatched:  o.beforeServingLatched,
-		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
+		beforeServingLatched: o.beforeServingLatched,
+		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
 		outboxLaneCount:         o.outboxLaneCount,
 		afterSignOffStatusWrite: o.afterSignOffStatusWrite, beforeOutboxStatusWrite: o.beforeOutboxStatusWrite, failOutboxFinish: o.failOutboxFinish,

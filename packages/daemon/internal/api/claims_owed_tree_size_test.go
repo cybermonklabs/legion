@@ -66,14 +66,14 @@ func serveOwedOver(h *harness, pool *store.Pool, records record.Store) {
 }
 
 // owedChain is a tree of size issues in one chain, each issue the parent of the next, with the
-// claims the owner walk weighs on it: the root's architect, which holds its role, an architect the
-// daemon retired on every issue below the root, as a child's architect is once the child closes,
-// and the planner of the issue at the chain's bottom, which asks what it owes.
+// claims the owner walk weighs on it: the root's architect, which holds its role, a failed
+// architect on every issue below the root, which holds none (supervise.HoldsRole), and the planner
+// of the issue at the chain's bottom, which asks what it owes.
 //
 // It is the shape on which the walk does the most (record.OwningIssue, which OwnerWalk.Architect
 // ends): the walk climbs one parent at a time from the asking issue and stops at the first
 // architect that holds its role, else at the root. From the bottom of a chain whose architects
-// below the root are all retired, it asks about every issue of the tree and passes each over, and
+// below the root have all failed, it asks about every issue of the tree and passes each over, and
 // the read of their claims (record.ArchitectRuns) answers a row for each. A wide tree of the same
 // size ends the walk after a few parents.
 type owedChain struct {
@@ -83,7 +83,7 @@ type owedChain struct {
 }
 
 // seedOwedChain records a chain of size issues numbered from LEGION-<first>, its root, with a
-// retired architect on each issue below the root, in one transaction, and launches the root's
+// failed architect on each issue below the root, in one transaction, and launches the root's
 // architect and the bottom issue's planner.
 func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 	t.Helper()
@@ -106,7 +106,7 @@ func seedOwedChain(t *testing.T, h *harness, first, size int) owedChain {
 					return err
 				}
 				if err := h.store.PutClaimTx(ctx, tx, supervise.Claim{
-					Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleArchitect, State: supervise.StateRetired,
+					Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleArchitect, State: supervise.StateFailed,
 				}); err != nil {
 					return err
 				}

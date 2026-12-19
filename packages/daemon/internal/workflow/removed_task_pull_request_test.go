@@ -205,13 +205,13 @@ func TestARemovedTasksPullRequestOnTheIssuesBranchIsNoWaitingTasks(t *testing.T)
 	}
 }
 
-// A version that replaces the stopped one task of a plan of one task keeps the issue's open pull
-// request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, runs on
-// the issue's branch, the one its start gave it as the one task of a plan of one
-// (record.Store.AssignTaskBranch), with its open pull request #42 there; its owner stops it, and
-// version 2 gives task y in its place. No row closes #42, #42's row stands, y starts on
-// that branch, and #42 is y's pull request and the issue's merge: the issue goes on on its
-// branch and its pull request, as an issue of one task does whose version replaces its task.
+// A version that replaces the one task of a plan of one task keeps the issue's open pull
+// request on legion/<KEY> open, and its row, as the task's own. Task x, an implementer's, waits
+// again on legion/LEGION-208, the branch its start gave it as the one task of a plan of one
+// (record.Store.AssignTaskBranch), with its open pull request #42 there, and version 2 gives task
+// y in its place. No row closes #42, #42's row stands, y starts on legion/LEGION-208, and #42 is
+// y's pull request and the issue's merge: the issue goes on on its branch and its pull request, as
+// an issue of one task does whose version replaces its task.
 //
 // The fault it catches is a replacement that closes the one pull request of an issue of one task
 // (its control: closeRemovedPullRequests closing the pull request of every removed task, so one

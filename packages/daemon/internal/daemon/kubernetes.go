@@ -219,6 +219,9 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 	// the plan by pointer as the three holders above are.
 	p.pauseFlag = &pauseFlag{}
 	opts := reads.opts
+	if o.sandboxOptions != nil {
+		o.sandboxOptions(&opts)
+	}
 	opts.RoundPodEnds = p.launchRounds.ends
 	opts.LaunchTakes = p.launchRounds.takes
 	opts.LaunchTook = p.launchRounds.took
@@ -242,6 +245,11 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 			return bootprobe.ImageReport{}, fmt.Errorf("the image probe needs the Agent Sandbox runtime, not %T", rt)
 		}
 		return sandboxed.ProbeImage(ctx, boot.probe)
+	}
+	// A live proof whose roles run a stub agent, never Oh My Pi, stands in for the image probe
+	// (overrides.probe); the runtime it is handed is still the one built above.
+	if o.probe != nil {
+		p.probe = o.probe
 	}
 	return nil
 }
@@ -476,8 +484,8 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // sandboxContracts is what the Sandbox runtime reads a pod's record of its maker against:
 //   - this daemon's contract, which each pod it makes records;
 //   - the floor and first floor of internal/api's version.go;
-//   - the number of the entry from which a pod's shim adopts a task's own branch
-//     (api.DaemonAPITaskBranchAdoption);
+//   - the number of the entry from which a pod tells each role its agent session and its
+//     `legion` makes that session's own working copies (api.DaemonAPISessionWorkingCopies);
 //   - the entry from which a pod's shim and launcher leave a workspace read's merged heads out
 //     (api.DaemonAPIWorkspaceMergedHeads);
 //   - the task-branch entry as the known-support threshold for --resume-in-cwd: its worker image
@@ -486,7 +494,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 //     deployment defines (api.DaemonAPIReviewRoles).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
+		WorkingCopy: api.DaemonAPISessionWorkingCopies(), MergedHeads: api.DaemonAPIWorkspaceMergedHeads(),
 		ResumeInCWD: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles()}
 }
 

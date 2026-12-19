@@ -1587,7 +1587,7 @@ func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testi
 // An architect's notice (record.Notice, deliverNotice) the listener refuses for the message itself,
 // its own 413 for a message past the max payload or its own 400 for a field it requires, ends at
 // that run (notify.ErrMessageRefused, permanentRefusal, finishRefused) whoever its architect is:
-// one that holds its role, and one whose claim retired, which will not hold the role again
+// one that holds its role, and one whose claim failed, which will not hold the role again
 // (architectEnded). The listener answers the same message the same way however often it is sent,
 // so no wait for the architect (noticeAnswered) and no copy (reholdNotice) can get it delivered.
 // Each notice is queued on Postgres as notice_exceptions_test.go queues one (queueNotice), claimed
@@ -1597,7 +1597,7 @@ func TestOutboxRoleMessageThatWaitsOnANoHolderEndsOnTheListenersRefusal(t *testi
 //
 // The controls are the listener's other answers, each keeping its own rule: its 404 for a role
 // nobody holds is a wait for an architect whose claim relaunches, which can hold the role again
-// (errNoticeWaits), and the row is kept; the same 404 for the architect whose claim retired
+// (errNoticeWaits), and the row is kept; the same 404 for the architect whose claim failed
 // finishes the row undelivered, the run returning nil; and its 504 receipt_timeout for the
 // architect that holds its role queues a copy of the notice and finishes the row it copies.
 func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
@@ -1617,13 +1617,13 @@ func TestOutboxNoticeTheListenerRefusesForItselfEnds(t *testing.T) {
 			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
 		{"an architect that holds its role, answered the listener's 400", supervise.StateWorking, "ses_live",
 			http.StatusBadRequest, listenerFieldRequired, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateRetired, "",
+		{"an architect that will not hold its role again, answered the listener's 413", supervise.StateFailed, "",
 			http.StatusRequestEntityTooLarge, listenerTooLarge, "refused"},
-		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateRetired, "",
+		{"an architect that will not hold its role again, answered the listener's 400", supervise.StateFailed, "",
 			http.StatusBadRequest, listenerFieldRequired, "refused"},
 		{"control: an architect that relaunches, answered the listener's 404", supervise.StateLaunching, "",
 			http.StatusNotFound, listenerNoHolder, "waits"},
-		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateRetired, "",
+		{"control: an architect that will not hold its role again, answered the listener's 404", supervise.StateFailed, "",
 			http.StatusNotFound, listenerNoHolder, "finished undelivered"},
 		{"control: an architect that holds its role, answered the listener's 504 receipt_timeout", supervise.StateWorking, "ses_live",
 			http.StatusGatewayTimeout, listenerReceiptTimeout, "copied"},
@@ -2111,8 +2111,8 @@ func queueMergeForward(t *testing.T, listener *listenerStandIn) (*outbox, int64,
 }
 
 // queueRoleMessage queues a role message to LEGION-208's implementer, whose claim the daemon
-// supervises and has not released (startedClaim), as TestOutboxRoleMessageToAClaimNotReleasedIsPublished
-// queues it, and answers the runner, the row's id and the implementer's topic.
+// supervises (startedClaim), as TestOutboxRoleMessageToASupervisedClaimIsPublished queues it, and
+// answers the runner, the row's id and the implementer's topic.
 func queueRoleMessage(t *testing.T, listener *listenerStandIn) (*outbox, int64, string) {
 	t.Helper()
 	runner, sup, pool := hookRunner(t, listener.publisher)
@@ -2362,41 +2362,6 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 	}
 }
 
-// A role message only informs - of a CI settlement, a design gate's move, an approved round stuck
-// on its merge state - so a role whose pod was released is told nothing and is not woken for it:
-// the row ends before any publish. Published, it would meet the listener's answer for a role
-// nobody holds, which raises the role's wake, and the pod would come back for a message the row
-// had already dropped.
-func TestOutboxRoleMessageToAReleasedRoleEndsWithoutAWake(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	publisher := &outboxPublisher{}
-	runner, sup, pool := hookRunner(t, publisher)
-	implementer := releasedClaim(t, sup, claim.RoleImplementer)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208",
-		record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute)))
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the role message: %v", err)
-	}
-
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("publishes = %#v, want none: the released role is not told", published)
-	}
-	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the message finished", left)
-	}
-	// The row ends without a wake as well as without a publish: a wake here would bring the pod
-	// back for a message the row has already dropped.
-	if held := implementer.Claim(); !held.Released() {
-		t.Fatalf("the implementer is %s by %s, want it still released: the message is no wake", held.State, held.SuspendedBy)
-	}
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 0 {
-		t.Fatalf("recorded wakes = %d, want none: the message is no wake", resumes)
-	}
-}
-
 // startedClaim creates role's claim on LEGION-208 as a launch that has not registered yet, so a
 // start queued for it finds it and hands it its task: what the claim then holds is what the start
 // delivered.
@@ -2410,9 +2375,9 @@ func startedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Mac
 	return machine
 }
 
-// A role whose claim this daemon supervises and has not released is published to as before: the
-// claim read stops only the message to a released pod.
-func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
+// A role message to a claim this daemon supervises is published on the role's topic, and the row
+// finishes.
+func TestOutboxRoleMessageToASupervisedClaimIsPublished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	publisher := &outboxPublisher{}
@@ -2435,146 +2400,10 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 	}
 }
 
-// A role message to a role whose wake is already coming is owed to that role. Its claim is
-// released with the wake's start queued, or launched under a resume that has had no first turn. A
-// second CI settlement of the head that woke the role is such a message: the wake's task carries
-// only the first. While the claim is released the row neither publishes, which would raise a wake
-// the queued start already brings, nor ends. Once the claim is launched, a publish the listener
-// answers with no holder waits for the session to hold its topic, and a publish that reaches it
-// ends the row: a session that said ready claims its role's topic only at its first turn, so a
-// ready session the listener answers with no holder is still owed the row while its resume stands
-// open. A role with no wake coming keeps the rules above: the row ends undelivered.
-func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	noHolder := fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)
-	for _, tc := range []struct {
-		name     string
-		released bool
-		// ready is a claim whose session said ready (supervise.SaidReady) before its first turn.
-		ready  bool
-		resume bool
-		answer error
-		wait   bool
-		// publishes is how many publishes the row's run makes.
-		publishes int
-	}{
-		{name: "released, its wake's start queued", released: true, resume: true, wait: true},
-		{name: "released, no wake coming", released: true},
-		{name: "launched under the wake, its session not holding the topic yet", resume: true, answer: noHolder, wait: true, publishes: 1},
-		{name: "launched under the wake, its session holding the topic", resume: true, publishes: 1},
-		{name: "launched with no wake, no holder", answer: noHolder, publishes: 1},
-		{name: "a session that said ready, no holder, a resume still open", ready: true, resume: true, answer: noHolder, wait: true, publishes: 1},
-		{name: "a session that said ready, no holder, no open resume", ready: true, answer: noHolder, publishes: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			publisher := &outboxPublisher{err: tc.answer}
-			runner, sup, pool := hookRunner(t, publisher)
-			switch {
-			case tc.released:
-				releasedClaim(t, sup, claim.RoleImplementer)
-			case tc.ready:
-				if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-					Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
-					t.Fatalf("create the working implementer: %v", err)
-				}
-			default:
-				startedClaim(t, sup, claim.RoleImplementer)
-			}
-			if tc.resume {
-				if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
-					values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now())`, string(token)); err != nil {
-					t.Fatalf("open the implementer's resume: %v", err)
-				}
-			}
-			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
-			row.ID = 63
-			err := runner.execute(ctx, row)
-			if waits := routineWait(err); waits != tc.wait || (!tc.wait && err != nil) {
-				t.Fatalf("the row's run = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.wait)
-			}
-			if published := publisher.publishes(); len(published) != tc.publishes {
-				t.Fatalf("publishes = %#v, want %d", published, tc.publishes)
-			}
-		})
-	}
-}
-
-// A woken role's session claims its role's topic in a call of its own after its first turn starts,
-// and makes that claim again, with no limit on its tries, while the listener answers it 503, so
-// the topic can stay unheld long after the first turn is recorded. A role message the listener
-// answers with no holder stays owed to a launched claim a wake brought back for as long as that
-// lasts: it waits, and it is delivered once the session holds its topic. A claim released since,
-// or gone, ends the row undelivered.
-func TestOutboxRoleMessageToAWokenRoleWaitsUntilItsSessionHoldsItsTopic(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	noHolder := fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)
-	for _, tc := range []struct {
-		name string
-		// released is a claim an idle release took again since its first turn; else the claim is
-		// in state.
-		released bool
-		state    supervise.ClaimState
-		// turned is how long before the row's run the woken role's first turn was recorded.
-		turned time.Duration
-		// held is that the row waits while the topic is unheld and is delivered once it is.
-		held bool
-		// publishes is how many publishes the row's one run makes where it is not held.
-		publishes int
-	}{
-		{name: "answered no holder 90 s after the first turn, then held", state: supervise.StateWorking, turned: 90 * time.Second, held: true},
-		{name: "answered no holder an hour after the first turn, then held", state: supervise.StateWorking, turned: time.Hour, held: true},
-		{name: "the claim released since its first turn", released: true, turned: 90 * time.Second},
-		{name: "the claim gone", state: supervise.StateFailed, turned: 90 * time.Second, publishes: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			publisher := &outboxPublisher{err: noHolder}
-			runner, sup, pool := hookRunner(t, publisher)
-			if tc.released {
-				releasedClaim(t, sup, claim.RoleImplementer)
-			} else if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
-				Role: claim.RoleImplementer, State: tc.state}, ""); err != nil {
-				t.Fatalf("create the implementer's claim: %v", err)
-			}
-			if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
-				values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', $2, $3)`,
-				string(token), time.Now().Add(-tc.turned-time.Minute), time.Now().Add(-tc.turned)); err != nil {
-				t.Fatalf("record the implementer's resume and its first turn: %v", err)
-			}
-			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
-			row.ID = 64
-			err := runner.execute(ctx, row)
-			if waits := routineWait(err); waits != tc.held || (!tc.held && err != nil) {
-				t.Fatalf("the row's run with no holder = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.held)
-			}
-			if !tc.held {
-				if published := publisher.publishes(); len(published) != tc.publishes {
-					t.Fatalf("publishes = %#v, want %d", published, tc.publishes)
-				}
-				return
-			}
-			// The session's claim lands: the row's next run reaches it, and that ends the row.
-			publisher.err = nil
-			if err := runner.execute(ctx, row); err != nil {
-				t.Fatalf("the row's run once the topic is held = %v, want it delivered", err)
-			}
-			if published := publisher.publishes(); len(published) != 2 {
-				t.Fatalf("publishes = %#v, want the held try and the delivery", published)
-			}
-		})
-	}
-}
-
 // Role messages reach one role in the order they were made: a role message waits while an older
-// role message to the same role is still in the outbox. Two CI messages owed to a role a wake
-// brought back wait on their own backoffs while its session claims its topic, and the newer one,
-// with fewer attempts, comes due first once the topic is held; it waits, the older one is
-// delivered, and the newer one arrives last. A role message to another role waits for none of
+// role message to the same role is still in the outbox. Two CI messages to one role wait on their
+// own backoffs, and the newer one, with fewer attempts, can come due first; it waits, the older one
+// is delivered, and the newer one arrives last. A role message to another role waits for none of
 // them.
 func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	t.Parallel()
@@ -2585,10 +2414,6 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
 		t.Fatalf("create the working implementer: %v", err)
-	}
-	if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
-		values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now() - interval '5 minutes', now() - interval '4 minutes')`, string(token)); err != nil {
-		t.Fatalf("record the implementer's resume and its first turn: %v", err)
 	}
 	queue := func(role claim.Token, body string) record.OutboxRow {
 		t.Helper()
@@ -2628,31 +2453,6 @@ func TestOutboxRoleMessagesToOneRoleArriveOldestFirst(t *testing.T) {
 	}
 	if want := []string{"CI settled at head: the tester's list", "CI settled at head: the older list", "CI settled at head: the newer list"}; !slices.Equal(bodies, want) {
 		t.Fatalf("published %q, want %q: the implementer's newest list last", bodies, want)
-	}
-}
-
-// A released role's debt is read from its resume first: a claim with no open resume ends the row
-// undelivered on that one read, and the reads of whether its issue can be woken, which can fail on
-// their own, are not made. The claim here is of an issue the daemon keeps no record of, so a read
-// of the issue would fail the row's run.
-func TestOutboxRoleMessageToAReleasedRoleReadsItsResumeFirst(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	publisher := &outboxPublisher{}
-	runner, sup, _ := hookRunner(t, publisher)
-	token := mustClaimToken(t, "LEGION-999", claim.RoleImplementer)
-	if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-999", Issue: "LEGION-999",
-		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-		Session: "ses-implementer", SessionFile: t.TempDir() + "/session.jsonl"}, ""); err != nil {
-		t.Fatalf("create the released implementer: %v", err)
-	}
-	row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
-	row.ID = 65
-	if err := runner.execute(ctx, row); err != nil {
-		t.Fatalf("the row's run = %v, want it to end undelivered on the resume read", err)
-	}
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Fatalf("publishes = %#v, want none to a released role with no wake coming", published)
 	}
 }
 
@@ -2914,10 +2714,10 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	if err := machine.Handle(context.Background(), supervise.RequestReady{Claim: token, Generation: 1, Session: "ses-plan"}); err != nil {
 		t.Fatalf("ready planner: %v", err)
 	}
-	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
+	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("suspend planner: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateSuspended {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("claim state after suspend = %s, want suspended", got)
 	}
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation}, time.Now())); err != nil {
@@ -2933,20 +2733,18 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "tree_close", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation, Linger: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("close the planner's tree: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("claim state after its tree's close = %s, want retired", got)
 	}
 }
 
-// The stop of a task stops the process of the step it ran with the session kept (workflow's
-// stopTask holds the issue, then writes the op step_stop): the executor suspends the claim as a
-// suspend row does, with the daemon as the source, so the session stays, the runtime's process is
-// suspended once, and an idle release that reaches the claim afterwards cannot take the
-// suspension over, since a release ranks below the daemon (supervise's suspendedAgain). The
-// suspend row is the twin: one body serves both ops.
-func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
+// The stop of a task ends the session of the step it ran with the session kept (workflow's
+// stopTask holds the issue, then writes the op step_stop): the executor ends the claim's session
+// as an end_session row does, so the runtime's process is stopped once and the claim stands queued
+// with its session kept. The end_session row is the twin: one body serves both ops.
+func TestAStepStopEndsTheClaimsSessionAndKeepsIt(t *testing.T) {
 	t.Parallel()
-	for _, op := range []record.SuperviseOp{"step_stop", "suspend"} {
+	for _, op := range []record.SuperviseOp{"step_stop", "end_session"} {
 		t.Run(string(op), func(t *testing.T) {
 			ctx := context.Background()
 			pool := isolatedOutboxPool(t)
@@ -2988,25 +2786,20 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 			if err := runner.execute(ctx, stop); err != nil {
 				t.Fatalf("run the %s row: %v", op, err)
 			}
-			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon ||
+			if got := machine.Claim(); got.State != supervise.StateQueued ||
 				got.Session != "ses-test" || got.SessionFile != "/tmp/test.jsonl" || len(rt.CallsOf("Suspend")) != 1 {
-				t.Fatalf("after the %s row the tester is %s by %q on %q (%q) after %d suspensions, want suspended once by the daemon with its session kept",
-					op, got.State, got.SuspendedBy, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
-			}
-			if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: "the pod is idle", By: supervise.SuspendedByReleased}); err != nil {
-				t.Fatalf("an idle release of the stopped tester: %v", err)
-			}
-			if got := machine.Claim(); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByDaemon || got.Session != "ses-test" {
-				t.Fatalf("after an idle release the tester is %s by %q on %q, want the daemon's suspension kept with its session", got.State, got.SuspendedBy, got.Session)
+				t.Fatalf("after the %s row the tester is %s on %q (%q) after %d stops, want its session ended once and kept",
+					op, got.State, got.Session, got.SessionFile, len(rt.CallsOf("Suspend")))
 			}
 		})
 	}
 }
 
-// A start queued before its tree closed, backing off, reaches its claim after the close's suspend.
-// Linger holds the member where it stood, so the start finishes without resuming the worker, and
-// records no start, so the close's suspend still applies if it runs later. Once re-admission ends
-// the linger, the same start resumes the worker.
+// A start queued before its tree closed, backing off, reaches its claim after the close ended its
+// session. Linger holds the member where it stood, so the start finishes without resuming the
+// worker, and records no start, so the close still applies if it runs later. Once re-admission
+// ends the linger, the same start provisions the workspace the linger may have removed and resumes
+// the worker.
 func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3024,28 +2817,35 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	machine, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key, Role: claim.RoleTester, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
+		State: supervise.StateQueued, Session: "ses_tester", SessionFile: "/sessions/tester.jsonl"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	provisioned := 0
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			provisioned++
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-209"}, nil
+		}},
+	}
 	start := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing, Task: "Carry on testing."}, time.Now())
 	start.ID = 57
 
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start on the lingering tree = %v, want finished without acting", err)
 	}
-	if got := machine.Claim(); got.State != supervise.StateSuspended || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("tester after a start on the lingering tree = %s with last start %d and %d resumes, want suspended, no start recorded, none",
-			got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+	if got := machine.Claim(); got.State != supervise.StateQueued || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 || provisioned != 0 {
+		t.Fatalf("tester after a start on the lingering tree = %s with last start %d, %d resumes and %d provisions, want queued, no start recorded, none and none",
+			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), provisioned)
 	}
 	root.LingerUntil = nil
 	putOutboxIssue(t, pool, records, root)
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start once the tree runs again: %v", err)
 	}
-	if got := machine.Claim(); got.LastStartRow != 57 || len(rt.CallsOf("Resume")) != 1 {
-		t.Fatalf("tester once the tree runs again = %s with last start %d and %d resumes, want resumed by row 57", got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+	if got := machine.Claim(); got.LastStartRow != 57 || len(rt.CallsOf("Resume")) != 1 || provisioned != 1 {
+		t.Fatalf("tester once the tree runs again = %s with last start %d, %d resumes and %d provisions, want resumed by row 57 after one provision",
+			got.State, got.LastStartRow, len(rt.CallsOf("Resume")), provisioned)
 	}
 }
 
@@ -3132,7 +2932,7 @@ func TestAResumeStartGivesAClaimHoldingThePhasesTaskThatTaskOnce(t *testing.T) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
 				}},
 			}
-			suspend := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1}, time.Now())
+			suspend := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1}, time.Now())
 			suspend.ID = 60
 			start := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Generation: 1, Phase: phase.Testing,
 				Task: "Carry on testing.", ResumeTask: true}, time.Now())
@@ -3180,7 +2980,7 @@ func TestAResumeStartDeliversItsTaskUnlessTheClaimHoldsTheOneItResumes(t *testin
 			Pending: &supervise.Delivery{ID: "outbox:30", Task: "Implement it.", Generation: 1, Phase: phase.Implementing}}},
 		{name: "a held task of an earlier generation", claim: supervise.Claim{State: supervise.StateQueued,
 			Pending: &supervise.Delivery{ID: "outbox:30", Task: "Run the retro.", Generation: 0, Phase: phase.Retro}}},
-		{name: "a confirmed task on an uncertain launch", claim: supervise.Claim{State: supervise.StateLaunchUncertain, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
+		{name: "a confirmed task on an uncertain launch", claim: supervise.Claim{State: supervise.StateLaunching, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl",
 			Pending: &supervise.Delivery{ID: "outbox:30", Task: "Run the retro.", Generation: 1, Phase: phase.Retro, ConfirmedAt: confirmed}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3387,7 +3187,7 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 			t.Fatalf("the second linger's %s row: %v", row.Kind, err)
 		}
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired || removals != 1 {
+	if got := machine.Claim().State; got != supervise.StateQueued || removals != 1 {
 		t.Fatalf("after the second linger's rows: tester %s, %d removals; want retired and the workspace removed", got, removals)
 	}
 }
@@ -3483,7 +3283,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	if err := runner.execute(ctx, closeRow); err != nil {
 		t.Fatalf("the reserved close retried after re-admission: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired {
+	if got := machine.Claim().State; got != supervise.StateQueued {
 		t.Fatalf("tester after the reserved close's retry = %s, want retired", got)
 	}
 	if opened, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil || opened.Epoch != 2 {
@@ -3919,7 +3719,9 @@ func TestTerminalReplayAfterPersistedFailureHoldsOnceAndEmitsOneWorkerDiedNotice
 }
 
 // A production check has no later wake after the role that works it exhausts a failed launch. The
-// architect receives the launch failure immediately instead of waiting for the look's bound.
+// architect receives the launch failure immediately instead of waiting for the look's bound. The
+// implementer's claim is queued over the session it kept, so the check start provisions its
+// workspace before it relaunches it (outbox's supervise), as every start of such a claim does.
 func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -3933,8 +3735,11 @@ func TestAProductionCheckLaunchFailureNotifiesTheArchitect(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: root.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 	active := &workflowRuntime{pool: pool, records: records, handlers: []intake.Handler{engine}, log: quietLogger()}
 	sup.OnDurableState(active.claimDurableState)
-	_, _ = suspendedImplementer(t, sup, root, supervise.SuspendedByDaemon)
-	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now}
+	_, _ = queuedImplementer(t, sup, root)
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), log: quietLogger(), now: time.Now,
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + root.Key}, nil
+		}}}
 
 	if err := runner.execute(context.Background(), checkStart(t, root, 1)); err == nil {
 		t.Fatal("check start succeeded after the implementer's launch failed")
@@ -4606,8 +4411,6 @@ func (a outboxActs) Unprovisioned(ctx context.Context, working workspace.Workspa
 	return a.unprovisioned(ctx, working)
 }
 
-func (outboxActs) WarmCodegraphIndex(context.Context, string, string) error { return nil }
-
 func (outboxActs) CloneLockAcross(clone string) sync.Locker {
 	return ownActs{}.CloneLockAcross(clone)
 }
@@ -4872,7 +4675,7 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the linger effects: %v", err)
 	}
-	if got := machine.Claim().State; got != supervise.StateRetired || removed != 1 {
+	if got := machine.Claim().State; got != supervise.StateQueued || removed != 1 {
 		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want retired and one", got, removed)
 	}
 
@@ -5149,7 +4952,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	// LEGION-2 has no sub-architect of its own running.
 	noticeTree(t, pool, records, true)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+	architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 	const body = "READY #42 at head\n\nthe rest of the packet"
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.MessagePost{Body: body}, now))
 	// The status write carries no reason, so it makes the one Dispatch call its status is. Every
@@ -5379,7 +5182,7 @@ func TestTheRoutersNotFoundEndsADispatchWriteAndAStepRecordWaitsOnIt(t *testing.
 			now := time.Now().UTC()
 			noticeTree(t, pool, records, true)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-			architectClaim(t, sup, "LEGION-1", supervise.StateSuspended)
+			architectClaim(t, sup, "LEGION-1", supervise.StateQueued)
 			started := now.Add(-time.Minute)
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", tc.payload, now))
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.StepRecord{ID: "1f2e3d4c-5b6a-5978-8a9b-0c1d2e3f4a5b",

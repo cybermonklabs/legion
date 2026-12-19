@@ -46,7 +46,7 @@ The flag picks the directory and nothing else: it grants no permission and adds 
 A fresh launch's `--session-id <id>` names an id the runtime chose just then, which no stored session holds, so it resumes nothing and carries no such flag.
 
 A pod this daemon makes runs the configured image, which the image probe held to `omp-resume-in-cwd=taken`.
-The known-support threshold is the `task-branch-adoption` entry (`api.DaemonAPITaskBranchAdoption`, already read as `Contracts.TaskBranch`).
+The known-support threshold is the `task-branch-adoption` entry (`api.DaemonAPITaskBranchAdoption`, read as `Contracts.ResumeInCWD`).
 Its worker image pins Oh My Pi `18.18.6-sami.20261203-095017`, which takes the option, and the image probe requires the image's plugin to declare the maker's own contract.
 Every later pin also takes the option.
 So a pod alive at rollout whose maker is recorded at or above that entry resumes with the flag, even on another image than the configured one.
@@ -57,7 +57,7 @@ That launch installs the current plugin pair into the kept pod, as a stale-plugi
 The issue and its architect are told in a `session-forgotten` notice that names the session and says why it was not resumed.
 The saved session stays in the session store, and the workspace's files stay where they are.
 Only the agent's conversation starts again, and any task the claim holds goes to the fresh agent.
-So each resume of an Oh My Pi role in such a pod starts a fresh session, until the pod's idle release or update round replaces the pod.
+So each resume of an Oh My Pi role in such a pod starts a fresh session, until an update round or another end of the pod replaces the pod ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 No launch waits for that replacement.
 
 ## Refusals

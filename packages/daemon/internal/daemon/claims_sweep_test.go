@@ -34,7 +34,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
 	retired := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
+		Generation: 1, State: supervise.StateQueued, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
 	if err := sup.store.PutClaim(ctx, retired); err != nil {
 		t.Fatalf("store the retired claim: %v", err)
 	}
@@ -51,7 +51,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		}}
 
 	mark := trace.mark()
-	claims, err := s.sweepClaims(ctx)
+	claims, _, err := s.sweepClaims(ctx)
 	if err != nil {
 		t.Fatalf("the sweep's read: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 		t.Errorf("the sweep read %v, want one read of the project's live claims", reads)
 	}
 	at := slices.IndexFunc(claims, func(c supervise.Claim) bool { return c.Token == token })
-	if at < 0 || claims[at].State != supervise.StateRetired || claims[at].Issue != retired.Issue {
+	if at < 0 || claims[at].State != supervise.StateQueued || claims[at].Issue != retired.Issue {
 		t.Fatalf("the sweep's list %v holds no entry of the retired claim's machine", claims)
 	}
 
@@ -111,7 +111,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	st := outboxTreeStore(t, pool)
 	token := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	if err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
+		Generation: 1, State: supervise.StateQueued, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}); err != nil {
 		t.Fatalf("store the retired implementer: %v", err)
 	}
 
@@ -150,7 +150,7 @@ func TestAStartOfARetiredRoleAfterARestartRetriesItsClaim(t *testing.T) {
 	if machine, _ := sup.Machine(token); machine != restored {
 		t.Errorf("the start made a machine of its own for %s, want the one the boot's read restored", token)
 	}
-	if got := restored.Claim(); got.State == supervise.StateRetired || got.Session != "ses-implementer" {
+	if got := restored.Claim(); got.State == supervise.StateQueued || got.Session != "ses-implementer" {
 		t.Errorf("the implementer after the start is %s on session %q, want it retried on its kept session", got.State, got.Session)
 	}
 	if resumed := resumesOf(rt, token); len(resumed) != 1 {

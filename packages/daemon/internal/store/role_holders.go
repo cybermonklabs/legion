@@ -14,8 +14,8 @@ import (
 
 // The publication of an issue's role sessions to Dispatch is an outbox row the daemon's board lane
 // runs (record.RoleHoldersPublish, PUT /api/v2/issues/{key}/role-holder-session-set), and it reads from the
-// claims when it runs the set of sessions whose claims hold their roles (supervise.HoldsRole): a
-// claim the idle release suspended is in it. Once the daemon has turned the publication on
+// claims when it runs the set of sessions whose claims hold their roles (supervise.HoldsRole).
+// Once the daemon has turned the publication on
 // (PublishRoleHolders), the claim write that changes the session holding a role queues it in that
 // write's own transaction (putClaim), where every write of a claim's state and session converges,
 // so the change and the obligation to publish it commit together or not at all: no change of a
@@ -61,12 +61,11 @@ func holdsIssueRole(c supervise.Claim) bool {
 }
 
 // roleHolder is the session a claims row names as the holder of its role: its session while its
-// state and suspension source hold the role (supervise.HoldsRole), "" otherwise. It is the row's
-// part of what a publication sends (record.Postgres.RoleHolders, which reads the same rule), so a
-// write that moves the claim between two states that both hold the role, such as the idle
-// release's suspension and the launch that resumes its session, changes no holder.
-func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session string) string {
-	if !supervise.HoldsRole(state, by) {
+// state holds the role (supervise.HoldsRole), "" otherwise. It is the row's part of what a
+// publication sends (record.Postgres.RoleHolders, which reads the same rule), so a write that moves
+// the claim between two states that both hold the role changes no holder.
+func roleHolder(state supervise.ClaimState, session string) string {
+	if !supervise.HoldsRole(state) {
 		return ""
 	}
 	return session

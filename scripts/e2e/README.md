@@ -85,6 +85,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [controller-sweep-kind.sh](docs/controller-sweep-kind.md)
 
+## [pod-update-scheduling-kind.sh](docs/pod-update-scheduling-kind.md)
+
+## [pod-update-scheduling-report.ts](docs/pod-update-scheduling-report.md)
+
 ## [controller-exchange.sh](docs/controller-exchange.md)
 
 ## [share-volumes-kind.sh](docs/share-volumes-kind.md)
@@ -218,8 +222,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [first-message-stopped.sh](docs/first-message-stopped.md)
 
 ## [first-message-lifecycle.sh](docs/first-message-lifecycle.md)
-
-## [first-message-suspension.sh](docs/first-message-suspension.md)
 
 ## [first-message-completion.sh](docs/first-message-completion.md)
 

@@ -22,9 +22,8 @@ import (
 // second live daemon of the project on the same database is refused.
 //
 // The key is hashtextextended('legion.daemon:' || project, 0), in the one-key space of the daemon's
-// advisory locks (pause_pod_holds.go lists them). The prefix and the seed are fixed and every later
-// release keeps them: a daemon is refused by another release's daemon only while both take the
-// same key.
+// advisory locks. The prefix and the seed are fixed and every later release keeps them: a daemon
+// is refused by another release's daemon only while both take the same key.
 
 // ErrProjectHeld is a take refused because another session holds the project's key: a live
 // daemon of the project, or of a project whose key collides with it (ProjectHeldError).

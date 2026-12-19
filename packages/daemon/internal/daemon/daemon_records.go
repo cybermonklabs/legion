@@ -69,7 +69,7 @@ import (
 // what Dispatch observes — wakes the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
-// route's reads, the stranded report and the project's pause (projectPause.stopped).
+// route's reads and the project's pause (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status
@@ -87,6 +87,9 @@ type projectRecords struct {
 	wake     func(issue string, kind record.OutboxKind)
 	live     func()
 	catchUps *catchUpPacing
+	// deadlines is the store whose silence deadlines a cleared wait mark makes due at once
+	// (ClearReleasedForWait, ReleaseTreeSlots); nil pulls none.
+	deadlines *store.Store
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -143,8 +146,26 @@ func (s projectRecords) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree st
 	if err != nil {
 		return nil, err
 	}
+	if s.deadlines != nil {
+		if err := s.deadlines.PullTreeSilences(ctx, tx, tree); err != nil {
+			return nil, err
+		}
+	}
 	s.liveOnCommit(ctx)
 	return released, nil
+}
+
+// ClearReleasedForWait clears issue's wait mark and makes the silence deadlines of its claims due
+// at once (store.Store.PullIssueSilences): their bound shrinks from workflow.WaitSilenceBound to the
+// deployment's, and no claim write says so.
+func (s projectRecords) ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error {
+	if err := s.Store.ClearReleasedForWait(ctx, tx, issue); err != nil {
+		return err
+	}
+	if s.deadlines == nil {
+		return nil
+	}
+	return s.deadlines.PullIssueSilences(ctx, tx, issue)
 }
 
 // liveOnCommit asks for a read of the live records once the transaction that wrote one commits

@@ -90,10 +90,6 @@
             "ephemeral_storage_request": "1Gi"
           }
         },
-        "idle_release": {
-          "idle_minutes": 10,
-          "backstop_minutes": 60
-        },
         "memory_guard": {
           "issue_pods": {
             "enabled": true,
@@ -389,7 +385,7 @@
         },
         "planner": {
           "claim": {
-            "state": "suspended"
+            "state": "queued"
           }
         }
       }
@@ -421,7 +417,7 @@
       "workers": {
         "implementer": {
           "claim": {
-            "state": "suspended"
+            "state": "queued"
           }
         }
       }
@@ -443,7 +439,7 @@
       "workers": {
         "tester": {
           "claim": {
-            "state": "retired"
+            "state": "queued"
           }
         }
       }
@@ -471,7 +467,7 @@
         "index": 3
       },
       "architect": {
-        "state": "suspended"
+        "state": "queued"
       },
       "workers": {
         "implementer": {
@@ -494,12 +490,12 @@
         "index": 4
       },
       "architect": {
-        "state": "retired"
+        "state": "queued"
       },
       "workers": {
         "implementer": {
           "claim": {
-            "state": "idle"
+            "state": "registered"
           }
         },
         "reviewer": {

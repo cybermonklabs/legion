@@ -29,7 +29,7 @@ import (
 // becomes of the child's claims is the status's: a child parked in backlog, icebox or triage has
 // every claim suspended with its session, for a later todo to resume; a child closed as done with
 // no merge of its set in hand (close_root, a human's done) is finished, so each of its claims is
-// closed (issue_close: retired, its session kept for a later todo). Its pod goes either way, and
+// closed (issue_close: queued, its session kept for a later todo). Its pod goes either way, and
 // the disk it ran on with it, so its Sandbox is deleted either way (record.IssueSuspend), while
 // its parent keeps running in a pod of its own. The one exception is a merged child parked while
 // its check runs, in verifying or at done: it keeps its checking role and its pod, so the look
@@ -242,7 +242,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	if err != nil {
 		return err
 	}
-	op := record.SuperviseOp("suspend")
+	op := record.SuperviseOp("end_session")
 	if status == "done" {
 		op = "issue_close"
 	}
@@ -566,7 +566,7 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 // checkPathsAtClose finds, for each merge of merges, merged pull requests of the issue's run
-// (mergesOfRun), what its check will use or wait for before the close retires claims: a merge into
+// (mergesOfRun), what its check will use or wait for before the close ends claims' sessions: a merge into
 // a base that is not another issue's branch carries itself, and a merge into another issue's
 // branch follows the later merges of that branch (stackedMergePath).
 func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*record.PullRequest) ([]stackedCheckPath, error) {
@@ -1050,7 +1050,7 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 				spared[member.Key] = spareClaim(spared[member.Key], worker)
 			}
 		}
-		if err := e.everyClaim(ctx, tx, member, "suspend", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
+		if err := e.everyClaim(ctx, tx, member, "end_session", fmt.Sprintf("the tree of %s lingers", root.Key), spared[member.Key]...); err != nil {
 			return err
 		}
 		if len(spared[member.Key]) > 0 {
@@ -1135,11 +1135,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 //
 // What the close does around the hand-over, for a member handed over under either rule: the same
 // expiry still queues a tree_close for every role of every member and a workspace removal for
-// every member, handed over or not (lingerExpired), so a handed member's claims are retired, their
-// sessions kept, and its workspace removed here with the rest of the tree. Its workspace comes
-// back when the first start of its new generation reaches one of those retired claims (the
-// promotion's start of its architect, or the start of its phase role): the outbox's start row
-// provisions the workspace in its supervise.StateRetired branch and then relaunches the claim
+// every member, handed over or not (lingerExpired), so a handed member's claims are ended to
+// queued, their sessions kept, and its workspace removed here with the rest of the tree. Its
+// workspace comes back when the first start of its new generation reaches one of those queued
+// claims (the promotion's start of its architect, or the start of its phase role): the outbox's
+// start row provisions the workspace of a queued claim that ran before and then spawns it
 // (internal/daemon/outbox.go). The phase it comes back in is the phase its record carries, and a
 // member carried in merging is merged by its own merger under its new tree, since the park
 // stopped the merge that tree's merger had not made. A member added to the handed set also takes
@@ -1230,7 +1230,7 @@ func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Iss
 // that retro keeps its agent and its pod. Nor is the tree's cleanup reserved while it is open
 // (store's ReserveWorkflowTreeCleanup), so the tree's lifecycle stays open for the retro's agent,
 // which an idle release takes and a message to its role topic wakes, and for the root architect a
-// finding of it wakes (retroWake), which the close retired. The end of the tree's last open retro
+// finding of it wakes (retroWake), whose session the close ended. The end of the tree's last open retro
 // writes the close of what is left once the hour Envoy keeps a finding's message has passed
 // (closeTreeAfterRetros): a fact naming RetrosEnded is that close coming due (closeAfterRetros). A
 // fact naming RetrosEnded while the linger still runs is the stop of the root architect that the

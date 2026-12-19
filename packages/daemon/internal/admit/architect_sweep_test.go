@@ -52,14 +52,13 @@ type architectSweepFixture struct {
 	// entry is the entry the architect's phases row names, 0 for a root whose architect holds no
 	// row at all, which was handed nothing and is owed nothing.
 	entry int64
-	// claimed records an architect claim in state, suspended by suspendedBy, given the entry
+	// claimed records an architect claim in state, given the entry
 	// given and holding a delivery of its own where holdsTask is set. A fixture without one is a
 	// tree whose architect claim does not exist, which the rule's own start creates. The delivery
 	// is of the root's run at no entry, at taskEntry where that is set, and of no run at all, an
 	// operator's own task, where taskOfNoRun is set.
 	claimed     bool
 	state       supervise.ClaimState
-	suspendedBy supervise.SuspendSource
 	given       int64
 	holdsTask   bool
 	confirmed   bool
@@ -120,7 +119,7 @@ func seedArchitectSweepRoot(t *testing.T, pool *pgxpool.Pool, f architectSweepFi
 	if !f.claimed {
 		return
 	}
-	token := putWorkerClaim(t, pool, tree, f.key, claim.RoleArchitect, architectSweepGeneration, f.state, f.suspendedBy)
+	token := putWorkerClaim(t, pool, tree, f.key, claim.RoleArchitect, architectSweepGeneration, f.state)
 	if f.given != 0 {
 		markGivenEntry(t, pool, token, f.given)
 	}
@@ -258,17 +257,6 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 			why: "the notice that moved it there is what tells its architect",
 		},
 		{
-			name: "a root whose architect claim an operator suspended",
-			change: func(f *architectSweepFixture) {
-				f.state, f.suspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
-			},
-			why: "`legion claims suspend` suspended that architect, and an operator's suspension holds against every rule of the daemon's (supervise's Claim.RuleHolds)",
-		},
-		{
-			name: "a root whose architect claim is retired", change: func(f *architectSweepFixture) { f.state = supervise.StateRetired },
-			why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped",
-		},
-		{
 			name: "a root whose architect holds a task of no run it has not confirmed",
 			change: func(f *architectSweepFixture) {
 				f.state, f.holdsTask, f.taskOfNoRun = supervise.StateReady, true, true
@@ -384,7 +372,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 			Phase: phase.Testing, Generation: architectSweepGeneration, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: member, HandedOver: true, LastDispatchSeq: 1})
 		takeSlot(t, pool, member)
-		putWorkerClaim(t, pool, root, member, claim.RoleTester, architectSweepGeneration, supervise.StateIdle, "")
+		putWorkerClaim(t, pool, root, member, claim.RoleTester, architectSweepGeneration, supervise.StateIdle)
 
 		applySweep(t, pool, admission, "worker-no-row")
 
@@ -401,7 +389,8 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 //
 // Three roots stand together: one whose architect claim does not exist at all, which is the row
 // the rule creates the claim with; one whose claim was given the entry before, which is sent the
-// work once; and one whose claim an operator stopped, which is left alone throughout.
+// work once; and one a person moved to backlog, which is how a person stops work, and which is
+// left alone throughout.
 func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -411,9 +400,9 @@ func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 	noClaim.claimed = false
 	seedArchitectSweepRoot(t, pool, noClaim)
 	seedArchitectSweepRoot(t, pool, architectSweepRoot(behind))
-	operatorStopped := architectSweepRoot(stopped)
-	operatorStopped.state, operatorStopped.suspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
-	seedArchitectSweepRoot(t, pool, operatorStopped)
+	movedToBacklog := architectSweepRoot(stopped)
+	movedToBacklog.status = "backlog"
+	seedArchitectSweepRoot(t, pool, movedToBacklog)
 
 	var first []convergeStart
 	for pass := range 10 {
@@ -433,7 +422,7 @@ func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 		}
 	}
 	if starts := architectSweepStarts(t, pool, stopped); len(starts) != 0 {
-		t.Fatalf("the architect starts of %s after ten passes = %+v, want none: a claim an operator stopped is left alone by every pass", stopped, starts)
+		t.Fatalf("the architect starts of %s after ten passes = %+v, want none: a root a person moved to backlog is left alone by every pass", stopped, starts)
 	}
 }
 
@@ -502,7 +491,7 @@ func TestTheArchitectSweepSendsTheEntryAResumeRaisedWhenItsStartWasLost(t *testi
 		admission := quiet(t, 1)
 		awaitingRoot(t, pool, record.Awaiting{Ask: "ask-q", Since: seqMark(10)})
 		putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-		token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+		token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 		markGivenEntry(t, pool, token, seededEntry)
 
 		applyFact(t, pool, admission, "answer", answeredBy("ask-q", 11))
@@ -598,7 +587,7 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 	admission := quiet(t, 1)
 	awaitingRoot(t, pool, record.Awaiting{GateVersion: 4, Since: seqMark(10)})
 	putArchitectRow(t, pool, root, seededEntry, handedBackAt)
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 	markGivenEntry(t, pool, token, seededEntry)
 
 	applyFact(t, pool, admission, "changes", intake.DispatchArtifact{Key: root, ArtifactID: "artifact-root",

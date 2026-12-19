@@ -414,15 +414,15 @@ func TestAnEndAfterARunningReadRecordsTheTurnItCutsOff(t *testing.T) {
 // (reportedProcess, Machine.cutTurnOf). The death took the task back from the turn the process
 // was in, and the mark of that take-back names the task under the id the take-back gave it; the
 // process ran on, so that task, sent again and confirmed by its next turn, is in no turn the
-// death cut off. A suspension held for that turn runs at its end (suspendHeldAtEnd), whose
-// let-go cuts off nothing: the turn is over, its result in, and the activity report says nothing
-// runs. So the suspension records nothing, the death's record stays told, and the resumed role
-// is told nothing.
+// death cut off. The daemon's end reaching that turn changes nothing (ErrInTurn); asked again at
+// its end, its let-go cuts off nothing: the turn is over, its result in, and the activity report
+// says nothing runs. So the end records nothing, the death's record stays told, and the started
+// role is told nothing.
 //
-// The negative control is reportedProcess leaving the mark: the suspension's let-go then records
-// the task's turn as cut off (EndedWork.TaskTurn), and the resumed role is told that the turn it
-// was in was interrupted.
-func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testing.T) {
+// The negative control is reportedProcess leaving the mark: the end's let-go then records the
+// task's turn as cut off (EndedWork.TaskTurn), and the started role is told that the turn it was
+// in was interrupted.
+func TestAnEndAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testing.T) {
 	t.Parallel()
 	h, _ := workingOverTheProcessItsRefusedRelaunchKept(t)
 	readRunning(t, h)
@@ -434,16 +434,17 @@ func TestASuspensionAtTheEndOfATurnAfterARunningReadRecordsNoTurnCutOff(t *testi
 	}
 	h.reportActivity()
 	h.must(StreamPromptResult{Claim: h.token, DeliveryID: p.ID, AgentInvoked: true})
-	if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the suspension answered %v, want it held for the turn", err)
+	if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, ErrInTurn) {
+		t.Fatalf("the end answered %v, want ErrInTurn", err)
 	}
 	h.must(StreamTurnEnd{Claim: h.token})
-	h.wantState(StateSuspended)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
 	if got := h.claim().EndedWork; got.Tells() {
 		t.Fatalf("the suspension at the turn's end left the record %+v telling, want nothing told of a turn no end cut off", got)
 	}
 	sent := len(h.prompts())
-	h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	if h.m.View().WakeWaiting != nil {
 		h.advanceToTurn(h.m)
 	}

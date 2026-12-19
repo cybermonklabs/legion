@@ -208,20 +208,17 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
-// A claim's step-suspension mark (claims.step_suspended) and the agent its pending task carries
-// (pending_task_deliveries.agent) round-trip as a restart reads them: a claim rebuilt without the
-// mark would have a start that names no agent resume it where it must wait for its step's own agent
-// (the daemon's outbox), and a delivery rebuilt without the agent would record none at the
-// acknowledgement of its task (supervise's acked). The claim and the delivery are compared whole (sameClaim), so a column
-// written under another's name is read back as the wrong field and fails by its field.
-func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
+// A queued claim's recorded session agent and the agent its pending task carries
+// (pending_task_deliveries.agent) round-trip as a restart reads them: a delivery rebuilt without
+// the agent would record none at the acknowledgement of its task (supervise's acked). The claim
+// and the delivery are compared whole (sameClaim), so a column written under another's name is
+// read back as the wrong field and fails by its field.
+func TestAQueuedClaimRoundTripsItsSessionAgentAndItsDeliverysAgent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
 	want := tmuxClaim("legion-LEGION-209-implementer")
-	want.State = supervise.StateSuspended
-	want.SuspendedBy = supervise.SuspendedByDaemon
-	want.StepSuspended = true
+	want.State = supervise.StateQueued
 	want.SessionAgent = "step:2:b"
 	want.Pending = &supervise.Delivery{
 		ID:         "delivery-1",
@@ -289,7 +286,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 	failing := supervise.Delivery{
 		ID: "delivery-1", Task: "implement the plan", Phase: phase.Implementing, Generation: 4, QueuedAt: at(1),
 		SendFailures: 4, LastSendFailureAt: at(5),
-		LastSendError: "worker-stream: legion-LEGION-209-implementer refused adopt-working-copy: " +
+		LastSendError: "worker-stream: legion-LEGION-209-implementer refused workspace-work: " +
 			"the git lock /legion/workspaces/acme/widgets/legion-209/.git/index.lock was last written 31m ago",
 	}
 	if err := store.PutDelivery(ctx, c.Token, failing); err != nil {
@@ -328,7 +325,7 @@ func TestADeliverysFailedSendsRoundTripAndItsConfirmationClearsThem(t *testing.T
 // text fit: the NUL is stored as U+FFFD, and every other character as it was written.
 //
 // Pinned here against the real server. A write of this text once failed, and that failure
-// returned before the refused adoption was charged, so the send was re-sent with no bound
+// returned before the refused send was charged, so the send was re-sent with no bound
 // (INFRA-1480). The raw text is taken now and reads back whole, with U+FFFD where the NUL was, so
 // the diagnosis an operator reads survives a restart.
 func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testing.T) {
@@ -339,8 +336,8 @@ func TestADeliverysSendErrorWithANULRoundTripsWithAReplacementCharacter(t *testi
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	const raw = "worker-stream: legion-LEGION-209-implementer refused adopt-working-copy: " +
-		"Command failed (exit 1): jj metaedit: the git lock " +
+	const raw = "worker-stream: legion-LEGION-209-implementer refused workspace-work: " +
+		"Command failed (exit 1): jj log: the git lock " +
 		"/legion/workspaces/acme/widgets/legion-209/.git/index.lock\x00 was last written 31m ago"
 	stored := strings.ReplaceAll(raw, "\x00", "\uFFFD")
 	d := supervise.Delivery{
@@ -422,12 +419,12 @@ func TestADeliveryCarriesTheFactThatItNamesItsReviewRound(t *testing.T) {
 	}
 }
 
-// Where a task of a next change written before the generation's start at the branch ran starts the
-// working copy (supervise.Delivery.StartAt) reaches the store with the delivery and comes back from
-// it: before the start, with what the start answered, and with the mark that the architect was told
-// of a refusal. A restart between the queue and the send reads the start back and makes it first. A
-// task that starts nothing reads back with none, also over a delivery that had one.
-func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
+// Where a task of a next change on the issue's own branch starts its working copy
+// (supervise.Delivery.StartAt) reaches the store with the delivery and
+// comes back from it, so a restart between the queue and the send reads the start back and the
+// send names it. A task that starts nothing reads back with none, also over a delivery that had
+// one.
+func TestADeliveryKeepsItsStartAtItsBranchThroughARestart(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
@@ -435,21 +432,17 @@ func TestADeliveryKeepsItsStartAtBranchThroughARestart(t *testing.T) {
 	if err := store.PutClaim(ctx, c); err != nil {
 		t.Fatalf("put claim: %v", err)
 	}
-	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main"}
-	started := runtime.StartedAt{Moved: true, From: strings.Repeat("a", 40), At: strings.Repeat("b", 40), BehindBase: true}
+	branch := runtime.StartAt{Bookmark: "legion/LEGION-213", Base: "main", MergedHead: strings.Repeat("a", 40)}
 	queued := at(1)
 	for _, put := range []supervise.Delivery{
 		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Told: true}},
-		{ID: "outbox:7", Task: "Implement the next change.", Phase: phase.Implementing, QueuedAt: queued, StartAt: supervise.StartAt{StartAt: branch, Started: &started, Told: true}},
 		{ID: "outbox:8", Task: "Continue. Phase: implementing.", Phase: phase.Implementing, QueuedAt: queued},
 	} {
 		if err := store.PutDelivery(ctx, c.Token, put); err != nil {
 			t.Fatalf("put the delivery %s: %v", put.ID, err)
 		}
 		got := onlyClaim(t, store).Pending
-		if got == nil || got.ID != put.ID || got.StartAt.StartAt != put.StartAt.StartAt || got.StartAt.Told != put.StartAt.Told ||
-			(got.StartAt.Started == nil) != (put.StartAt.Started == nil) || got.StartAt.Started != nil && *got.StartAt.Started != *put.StartAt.Started {
+		if got == nil || got.ID != put.ID || got.StartAt != put.StartAt {
 			t.Fatalf("the delivery read back = %+v, want %s with the start %+v", got, put.ID, put.StartAt)
 		}
 	}
@@ -639,7 +632,7 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 
 	second := first
 	second.Generation = 5
-	second.State = supervise.StateSuspended
+	second.State = supervise.StateQueued
 	second.Locator = nil
 	second.Budgets = supervise.Budgets{}
 	second.UncertainStreak = 0
@@ -1233,12 +1226,12 @@ func TestClaimsReadTheRepositoryAProcessWorksForTheIncarnationItWasRecordedForAl
 			got.Locator, got.WorkingRepository, relaunched)
 	}
 
-	if _, err := store.pool.Exec(ctx, `update claims set locator = null, state = 'suspended' where token = $1`,
+	if _, err := store.pool.Exec(ctx, `update claims set locator = null, state = 'queued' where token = $1`,
 		string(stored.Token)); err != nil {
-		t.Fatalf("write the suspension as the earlier release writes it: %v", err)
+		t.Fatalf("write the end of the session as the earlier release writes it: %v", err)
 	}
 	if got := onlyClaim(t, store); got.Locator != nil || got.WorkingRepository != nil {
-		t.Fatalf("the suspended claim reads the process %+v working %v, want neither", got.Locator, got.WorkingRepository)
+		t.Fatalf("the queued claim reads the process %+v working %v, want neither", got.Locator, got.WorkingRepository)
 	}
 }
 
@@ -1596,35 +1589,6 @@ func TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema(t *testing.T) {
 	}
 }
 
-// Who suspended a claim round-trips with it, and the schema refuses a source it does not know:
-// the daemon's resume by rule reads the column after a restart, and a value it cannot read would
-// be a claim nobody can say whether to resume.
-func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *testing.T) {
-	t.Parallel()
-	s := migratedStore(t)
-	ctx := context.Background()
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController,
-		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased, ""} {
-		c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-			Role: claim.RoleTester, Generation: 2, State: supervise.StateSuspended, Session: "ses_tester", SuspendedBy: by}
-		if err := s.PutClaim(ctx, c); err != nil {
-			t.Fatalf("put a claim suspended by %q: %v", by, err)
-		}
-		claims, err := everyStoredClaim(ctx, s)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(claims) != 1 || claims[0].SuspendedBy != by {
-			t.Fatalf("a claim suspended by %q read back as %+v", by, claims)
-		}
-	}
-	c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-		Role: claim.RoleTester, State: supervise.StateSuspended, SuspendedBy: "someone"}
-	if err := s.PutClaim(ctx, c); err == nil {
-		t.Fatal("a claim suspended by an unknown source was stored")
-	}
-}
-
 // The project controller's claim, which the daemon launches under `controller: daemon`, is a row
 // like any claim's: on the role `controller`, with no issue and no tree, so its boot token resolves
 // a shim's hello and a registration as any launch's does.
@@ -1669,7 +1633,7 @@ func TestTheSchemaRefusesAControllerClaimOnAnIssueAndAWorkflowClaimOnNone(t *tes
 // IssueRunsElsewhere names a claim of the issue in another tree that may hold a process: one in a
 // state supervise's RunsNothing does not hold, or one that still records a locator. Every claim
 // state is walked against RunsNothing, so the query and the machine read one set; a launch whose
-// outcome is uncertain and a suspended claim that still records a locator are named. A claim of the
+// outcome is uncertain and a queued claim that still records a locator are named. A claim of the
 // asking tree or of another issue is not.
 func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *testing.T) {
 	t.Parallel()
@@ -1707,8 +1671,8 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 		state       supervise.ClaimState
 		withLocator bool
 	}{
-		{"a launch whose outcome is uncertain", supervise.StateLaunchUncertain, false},
-		{"a suspended claim that still records a locator", supervise.StateSuspended, true},
+		{"a launch whose outcome is uncertain", supervise.StateLaunching, false},
+		{"a queued claim that still records a locator", supervise.StateQueued, true},
 		{"an idle claim with its locator", supervise.StateIdle, true},
 	} {
 		put(tc.state, tc.withLocator)
@@ -1721,7 +1685,7 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	}
 	other := tmuxClaim("legion-LEGION-210-implementer")
 	other.Issue = "LEGION-210"
-	put(supervise.StateSuspended, false)
+	put(supervise.StateQueued, false)
 	if err := store.PutClaim(ctx, other); err != nil {
 		t.Fatalf("put %s: %v", other.Token, err)
 	}
@@ -1730,33 +1694,61 @@ func TestIssueRunsElsewhereNamesOnlyAClaimOfAnotherTreeThatHoldsAProcess(t *test
 	}
 }
 
-// ClaimUnretired is true for a stored claim in every state but retired, the set the orphan sweep
-// is told of (the daemon's knownClaims), and false for a retired claim and for a token no claim
-// holds.
-func TestClaimUnretiredIsEveryStoredStateButRetired(t *testing.T) {
+// ClaimLive is true for a stored live claim (claimLive), the set the orphan sweep is told of (the
+// daemon's knownClaims): the controller's in every state, since it is of no issue, and an issue's
+// claim unless it is queued and its issue is done, in triage or in the icebox. It is false for a
+// token no claim holds.
+func TestClaimLiveIsEveryClaimTheDesiredStateCanStillWant(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := migratedStore(t)
-	controller := tmuxClaim(claim.ControllerToken("legion"))
-	controller.Tree, controller.Issue, controller.Role, controller.Locator = "", "", claim.RoleController, nil
-	unretired := func() bool {
+	live := func(token claim.Token) bool {
 		t.Helper()
-		got, err := store.ClaimUnretired(ctx, controller.Token)
+		got, err := store.ClaimLive(ctx, token)
 		if err != nil {
-			t.Fatalf("ClaimUnretired(%s): %v", controller.Token, err)
+			t.Fatalf("ClaimLive(%s): %v", token, err)
 		}
 		return got
 	}
-	if unretired() {
-		t.Fatalf("ClaimUnretired(%s) with no claim stored = true, want false", controller.Token)
+	controller := tmuxClaim(claim.ControllerToken("legion"))
+	controller.Tree, controller.Issue, controller.Role, controller.Locator = "", "", claim.RoleController, nil
+	if live(controller.Token) {
+		t.Fatalf("ClaimLive(%s) with no claim stored = true, want false", controller.Token)
 	}
 	for _, state := range supervise.States() {
 		controller.State = state
 		if err := store.PutClaim(ctx, controller); err != nil {
 			t.Fatalf("put %s %s: %v", controller.Token, state, err)
 		}
-		if got, want := unretired(), state != supervise.StateRetired; got != want {
-			t.Errorf("ClaimUnretired of a %s claim = %t, want %t", state, got, want)
+		if !live(controller.Token) {
+			t.Errorf("ClaimLive of a %s controller claim = false, want true", state)
+		}
+	}
+
+	execAll(t, store, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-208', 'LEGION-208', 'LEGION', 'root', 'implementing', 1, 'in_progress', 'A', 1)`)
+	worker := tmuxClaim("legion-legion-legion-208-implementer")
+	worker.Locator, worker.Issue, worker.Tree = nil, "LEGION-208", "LEGION-208"
+	for _, tc := range []struct {
+		status string
+		state  supervise.ClaimState
+		want   bool
+	}{
+		{"in_progress", supervise.StateQueued, true},
+		{"backlog", supervise.StateQueued, true},
+		{"done", supervise.StateQueued, false},
+		{"icebox", supervise.StateQueued, false},
+		{"triage", supervise.StateQueued, false},
+		{"done", supervise.StateFailed, true},
+		{"done", supervise.StateIdle, true},
+	} {
+		execAll(t, store, `update issues set status = '`+tc.status+`' where key = 'LEGION-208'`)
+		worker.State = tc.state
+		if err := store.PutClaim(ctx, worker); err != nil {
+			t.Fatalf("put %s %s: %v", worker.Token, tc.state, err)
+		}
+		if got := live(worker.Token); got != tc.want {
+			t.Errorf("ClaimLive of a %s claim of an issue %s = %t, want %t", tc.state, tc.status, got, tc.want)
 		}
 	}
 }
@@ -1934,12 +1926,13 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 	}
 
 	readers := []struct {
-		name  string
-		kinds bool
-		read  func(*testing.T) activityReport
+		name     string
+		kinds    bool
+		reminder bool
+		read     func(*testing.T) activityReport
 	}{
 		{
-			name: "the sweep's claim read", kinds: true,
+			name: "the sweep's claim read", kinds: true, reminder: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				held, err := everyStoredClaim(ctx, st)
@@ -1954,7 +1947,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			},
 		},
 		{
-			name: "the rules' role-claim read",
+			name: "the rules' role-claim read", reminder: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				var held *record.RoleClaim
@@ -1973,7 +1966,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 			},
 		},
 		{
-			name: "the idle release's claim read", kinds: true,
+			name: "the pod pass's claim read", kinds: true,
 			read: func(t *testing.T) activityReport {
 				t.Helper()
 				view := idleViewOf(t, st, rootIssue)
@@ -1981,8 +1974,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 					t.Fatalf("the idle view's claims = %+v, want the one worker's", view.Claims)
 				}
 				got := view.Claims[0]
-				return activityReport{at: got.ActivityAt, background: got.ActivityBackground,
-					kinds: got.ActivityKinds, reminder: got.ActivityNextReminderAt}
+				return activityReport{at: got.ActivityAt, background: got.ActivityBackground, kinds: got.ActivityKinds}
 			},
 		},
 	}
@@ -1990,7 +1982,7 @@ func TestAnActivityReportOfAnEarlierProcessIsNoReportToAnyReader(t *testing.T) {
 		t.Helper()
 		for _, reader := range readers {
 			got := reader.read(t)
-			if !got.at.Equal(want.at) || got.background != want.background || !got.reminder.Equal(want.reminder) {
+			if !got.at.Equal(want.at) || got.background != want.background || (reader.reminder && !got.reminder.Equal(want.reminder)) {
 				t.Errorf("%s reads %+v %s, want the whole report made at %s, background %t, with its reminder due at %s",
 					reader.name, got, when, want.at, want.background, want.reminder)
 			}
@@ -2426,8 +2418,10 @@ func TestAClaimWriteWithAProcessRecordsItsLaunchOnce(t *testing.T) {
 // A claim's message mark is written apart from the claim (MarkClaimMessage), so a machine's write
 // of the claim it holds in memory undoes no mark. Of the marks the role has taken no turn since,
 // the earliest is the one kept and the one every mark answers; a turn at or after the mark ends
-// it, and the next mark is a new one. A retired claim takes no mark, and a claim loses the one it
-// holds as it retires.
+// it, and the next mark is a new one. The end of a claim's session clears its mark, as the move
+// into retired did before the claim words: the start that brings it back marks afresh. A mark made
+// while the claim is queued, a wake's, stands through the claim's writes; the move into over clears
+// it, and a later wake, a retro's, marks it again.
 func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -2474,22 +2468,41 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	mark(at.Add(-time.Minute), next)
 	read(next, true)
 
-	c.State = supervise.StateRetired
+	// The end of the claim's session clears its mark.
+	c.State, c.Locator = supervise.StateQueued, nil
 	if err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	read(time.Time{}, false)
-	mark(next.Add(time.Minute), time.Time{})
+	// A wake of the queued claim marks it, and a write of the claim still queued keeps that mark.
+	woken := next.Add(time.Minute)
+	mark(woken, woken)
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	read(woken, true)
+	// Once its issue has left the workflow for good the claim is over, and loses its mark.
+	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('LEGION-209', 'LEGION-209', 'LEGION', 'a closed issue', 'done', 1, 'done', 'A', 1)`)
 	read(time.Time{}, false)
+	// A later wake of the over claim, a retro's, marks it again, and a write of the claim still
+	// over keeps that mark.
+	retro := next.Add(time.Hour)
+	mark(retro, retro)
+	if err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	read(retro, true)
 }
 
 // The claim store keeps when a claim's start began (claims.starting_since), and the slots
 // reading's own read reads it (record.Store.HolderClaims, record.HolderClaim.StartingSince). The
-// write that moves the claim into a state of a start that has not reached its agent's ready
-// (queued, launch_uncertain, launching, shim_connected or registered) from a state that is none of
+// write that moves the claim into a state of a launch under way that has not reached its agent's
+// ready (launch_uncertain, launching, shim_connected or registered) from a state that is none of
 // them stamps its own time; a move between two of them keeps the first, so a launch tried again
 // before ready is the one start it was; and a write in any other state clears it, so a claim
-// ready, in a turn, stopped or failed reads none. Each step writes the claim as a machine writes
+// queued (its session ended, or a launch stopped before it ran), ready, in a turn, stopped or
+// failed reads none. Each step writes the claim as a machine writes
 // it, in a transaction of its own, and reads it back through that read, which reads the claims of
 // slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
 // updated_at, which the same statement stamps with Postgres's now(). The read gives the start
@@ -2509,19 +2522,19 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 		want  string
 	}{
 		{supervise.StateIdle, "none"},
-		{supervise.StateQueued, "this write"},
+		{supervise.StateQueued, "none"},
+		{supervise.StateLaunching, "this write"},
 		{supervise.StateLaunching, "the first start"},
-		{supervise.StateLaunchUncertain, "the first start"},
 		{supervise.StateShimConnected, "the first start"},
 		{supervise.StateRegistered, "the first start"},
 		{supervise.StateReady, "none"},
 		{supervise.StateWorking, "none"},
-		{supervise.StateSuspended, "none"},
+		{supervise.StateQueued, "none"},
 		{supervise.StateLaunching, "this write"},
-		{supervise.StateQueued, "the first start"},
+		{supervise.StateQueued, "none"},
 		{supervise.StateFailed, "none"},
 		{supervise.StateShimConnected, "this write"},
-		{supervise.StateRetired, "none"},
+		{supervise.StateQueued, "none"},
 	} {
 		read, written := putSlotsReadingClaim(t, st, claim.RoleArchitect, step.state, nil)
 		var want time.Time
@@ -2540,7 +2553,7 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	// (record.HolderClaimFacts, record.HolderStateOf).
 	since := func(read record.HolderClaim) *time.Time {
 		facts := record.HolderFacts{Issue: record.Issue{Key: "ACME-1"}}
-		record.HolderClaimFacts(&facts, []record.HolderClaim{read}, nil)
+		record.HolderClaimFacts(&facts, []record.HolderClaim{read})
 		_, at := record.HolderStateOf(facts)
 		return at
 	}

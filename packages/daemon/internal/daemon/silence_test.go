@@ -10,8 +10,8 @@ package daemon
 // what carries the worker through the rest of its phase is a timer inside its own process, which
 // dies with that process (dispatch://INFRA-3163).
 //
-// One sweep is one call of tellSilentPhaseWorkers over the claims the store holds now, as the
-// orphan sweep's tick makes it (sweepForSilence). What the sweep writes is a fact, and what the
+// One sweep is one judgment of the silence deadlines due now, as the daemon's timer makes it
+// (sweepForSilence, wakeDueSilences). What the sweep writes is a fact, and what the
 // fact writes is a start row and a notice; the rig's own outbox runner then runs those rows, so
 // the prompt a test reads at the worker's connection is the one the daemon's lifecycle lane
 // really sends.
@@ -124,15 +124,17 @@ func (r *podUpdateRig) goesQuiet(role claim.Role) {
 	r.clock.advance(podUpdateSilence + time.Minute)
 }
 
-// sweepForSilence is one silence sweep over the claims the store holds now, exactly as the
-// orphan sweep's tick makes it (reconcileOrphans).
+// sweepForSilence is one judgment of this issue's silence deadlines, exactly as the daemon's
+// timer makes it (runSilenceDeadlines): each row of the issue's claims is made due at once, as a
+// claim write or a report makes it, and the judgment then reads the rows due (wakeDueSilences).
 func (r *podUpdateRig) sweepForSilence() {
 	r.t.Helper()
-	claims, err := r.sup.EveryClaimOfProject(r.ctx)
-	if err != nil {
-		r.t.Fatalf("read the claims for the sweep: %v", err)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.st.PullIssueSilences(ctx, tx, podUpdateIssue)
+	}); err != nil {
+		r.t.Fatalf("make the silence deadlines of %s due: %v", podUpdateIssue, err)
 	}
-	r.s.tellSilentPhaseWorkers(r.ctx, claims)
+	r.s.wakeDueSilences(r.ctx)
 }
 
 // appliesASilenceOf puts one intake.WorkerSilent to the workflow naming role's claim as it
@@ -146,7 +148,7 @@ func (r *podUpdateRig) appliesASilenceOf(role claim.Role) {
 	r.t.Helper()
 	c := r.claimOf(role)
 	last := r.lastStep(role)
-	if err := r.s.applySweepFacts(r.ctx, []sweptFact{{
+	if _, err := r.s.applySweepFacts(r.ctx, []sweptFact{{
 		ID: workerSilentEventID(c.Token, c.Generation, last),
 		Fact: intake.WorkerSilent{Issue: podUpdateIssue, Role: role, Generation: c.ServingRun(),
 			LastStep: last, Bound: podUpdateSilence},
@@ -238,10 +240,13 @@ func aSilentPhaseWorker(t *testing.T, beside ...podUpdateRole) *podUpdateRig {
 
 // assertPromptedWithItsPhasesTask waits for the task the repair sent to reach the worker's
 // connection and holds it to the task the record builds for the issue, the phase's resume task a
-// claim level with the entry its run names is sent, on the row that carried it.
+// claim level with the entry its run names is sent, on the row that carried it. Every send of a
+// phase's task opens with the command that makes the session's own working copy of the task's
+// branch (supervise's workingCopyLine), the issue's own branch here.
 func assertPromptedWithItsPhasesTask(t *testing.T, rig *podUpdateRig, conn *fake.Conn, before int) {
 	t.Helper()
-	want := resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
+	want := "Make this task's working copy before you change a file: `legion working-copy --branch " + claim.IssueBranch(podUpdateIssue) + "`.\n\n" +
+		resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue)
 	testwait.Eventually(t, "the silent worker to be prompted with its phase's task", func() bool {
 		return len(conn.Prompts()) > before
 	})
@@ -672,13 +677,13 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 			quiet: claim.RoleTester,
 		},
 		"the claim is suspended": {
-			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateSuspended)},
+			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateQueued)},
 		},
 		"the claim has failed": {
 			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateFailed)},
 		},
 		"the claim is retired": {
-			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateRetired)},
+			roles: []podUpdateRole{suspendedWorker(claim.RoleImplementer, supervise.StateQueued)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -717,24 +722,27 @@ func TestSilentPhaseWorkerExits(t *testing.T) {
 	}
 }
 
-// The pass is nothing unless the sweep calls it, so this test starts the sweep itself, with a
-// period a test can wait out, and holds one silent phase worker in front of it. It fails if the
-// pass is written and never reached from the loop that rides every claim read (reconcileOrphans).
-func TestReconcileOrphansSweepsForSilentPhaseWorkers(t *testing.T) {
+// The pass is nothing unless its timer calls it, so this test starts the silence deadlines' loop
+// itself and holds one silent phase worker in front of it. It fails if runSilenceDeadlines never
+// judges the rows due, or if the claim write of the worker's last turn never made its row due.
+func TestTheSilenceTimerTellsASilentPhaseWorker(t *testing.T) {
 	t.Parallel()
 	rig := aSilentPhaseWorker(t)
-	rig.goesQuiet(claim.RoleImplementer)
-	rig.s.plan.orphanSweep = 10 * time.Millisecond
+	rig.s.silenceWoken = make(chan struct{}, 1)
+	rig.st.TrackClaimEvents(rig.s.claimEvent)
+	t.Cleanup(func() { rig.st.TrackClaimEvents(nil) })
 	ctx, cancel := context.WithCancel(rig.ctx)
 	defer cancel()
-	go rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise))
+	go rig.s.runSilenceDeadlines(pg.Worker(ctx, pg.ClassSupervise))
+	rig.goesQuiet(claim.RoleImplementer)
+	rig.s.wakeSilences()
 
-	testwait.Eventually(t, "the orphan sweep to tell the workflow of the silent phase worker", func() bool {
+	testwait.Eventually(t, "the silence deadlines' timer to tell the workflow of the silent phase worker", func() bool {
 		return len(rig.starts()) > 0
 	})
 
 	if notices := rig.silenceNotices(); len(notices) != 1 {
-		t.Fatalf("the notices of %s = %+v, want the one the sweep's own fact wrote", podUpdateIssue, notices)
+		t.Fatalf("the notices of %s = %+v, want the one the timer's own fact wrote", podUpdateIssue, notices)
 	}
 }
 
@@ -743,11 +751,8 @@ func TestReconcileOrphansSweepsForSilentPhaseWorkers(t *testing.T) {
 func suspendedWorker(role claim.Role, state supervise.ClaimState) podUpdateRole {
 	worker := silentWorker(role)
 	worker.state = state
-	if state != supervise.StateSuspended {
+	if state != supervise.StateQueued {
 		worker.inPod = false
-	}
-	if state == supervise.StateSuspended {
-		worker.suspendedBy = supervise.SuspendedByOperator
 	}
 	return worker
 }

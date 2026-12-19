@@ -5,11 +5,9 @@ package supervise
 // These tests pin when the mark is set, kept and cleared, and the run a claim serves because of it.
 
 import (
-	"context"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -625,8 +623,8 @@ func TestAnOldProcessesRefusalLeavesTheNewSendsMark(t *testing.T) {
 	first, old := h.wantPrompts(base + 1)[base], h.conn.Sequence()
 	h.advance(2 * testRPC)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	h.reach(StateReady)
 	h.observe(runtime.Alive)
 	if p := h.pending(); p.DeliveredAt.IsZero() {
@@ -655,8 +653,8 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	h.advance(2 * testRPC)
 	h.wantBudgets(Budgets{PromptFailures: 1})
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestEnd{Claim: testToken})
+	h.must(RequestSpawn{Claim: testToken, Exempt: true})
 	gated := newGatedConn()
 	h.conns.Register(testToken, gated)
 	if err := h.m.Handle(h.ctx, StreamHello{Claim: testToken, Generation: h.generation()}); err != nil {
@@ -685,7 +683,7 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 	}
 }
 
-// A re-send can start and never be acknowledged: its adopt step fails, the transport loses it, or
+// A re-send can start and never be acknowledged: the transport loses it, or
 // the agent refuses it on arrival — also after its turn confirmed it while it was in flight, and
 // also as the first send of a relaunched process. None of those marks the task, so the mark still
 // standing is the one the given-up prompt's acknowledgement set — and that prompt's refusal,
@@ -701,17 +699,12 @@ func TestAnOldProcessesRefusalLeavesTheSendInFlightUnanswered(t *testing.T) {
 func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		identity bool
+		name string
 		// confirmed is the re-send's turn starting while it is in flight, which the given-up
 		// prompt still outstanding keeps confirmed until that prompt's refusal.
 		confirmed bool
 		resend    func(h *harness)
 	}{
-		{name: "the re-send's adopt step fails", identity: true, resend: func(h *harness) {
-			h.rt.FailAdoptWorkingCopy(errBoom)
-			h.observe(runtime.Alive)
-		}},
 		{name: "the transport loses the re-send", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
 			h.observe(runtime.Alive)
@@ -734,28 +727,18 @@ func TestAnUnacknowledgedResendLeavesTheGivenUpPromptsRefusalToClearTheMark(t *t
 			gated.release <- struct{}{}
 			h.m.Wait()
 		}},
-		{name: "a relaunch, then the new process's send is lost", resend: func(h *harness) {
+		{name: "a relaunch after a death, then the new process's send is lost", resend: func(h *harness) {
 			h.conn.FailPrompt(errBoom)
-			h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
-			h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
-			h.reach(StateReady)
+			h.observe(runtime.Gone)
+			h.relaunched()
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			if tc.identity {
-				// A send adopts the role's identity before it writes its frame; the first send's
-				// adopt succeeds and the re-send's fails.
-				h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-					return runtime.GitIdentity{Name: "legion-tester[bot]", Email: "t@example.invalid"}, nil
-				}
-				h.restart()
-			}
 			h.reach(StateReady)
 			base := len(h.prompts())
-			// A phase task, since one of these re-sends is its adoption of the working copy
-			// failing, and only a phase task adopts one (adopts).
-			h.must(RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7})
+			deliver := RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 7}
+			h.must(deliver)
 			first := h.wantPrompts(base + 1)[base]
 			h.advance(2 * testRPC)
 

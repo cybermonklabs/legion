@@ -115,8 +115,7 @@ func (e *Engine) reportedRun(ctx context.Context, tx pgx.Tx, s TaskScope, fact i
 // The entry's task is the durable start: enter writes it on the run with the entry, generation
 // clears remove it, and a carried run keeps it (record.RunEntry.Task). The entry alone survives a
 // clear, and a claim can exist only for a production check's look. Neither proves a started step.
-// A completion without a token reports no run. The first late report is recorded by leftItsPhase,
-// or refused and spent by lateReport when the task's stop ended that started step.
+// A completion without a token reports no run. The first late report is recorded by leftItsPhase.
 func (e *Engine) ranUnreported(issue record.Issue, row record.PhaseRow, entry record.Run, token claim.Token) bool {
 	if token == "" || row.Completed() {
 		return false
@@ -268,10 +267,9 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// a move back and the phase entered again, or a re-admission's promotion — would otherwise take
 	// the old turn's report as the new entry's: the transition below acts on the row as it stands
 	// now, a step, a retro and a merge end with no record that says which entry's work a completion
-	// is (HANDOFF_NOT_NEW holds only the phases with one), a completion of a phase the role has left
-	// since would be recorded on the row over the run it stands on (leftItsPhase), and one of a task
-	// stopped since would be refused as late with its record written as the row's last one
-	// (spendLateHandoff). So the route's one rule (intake.EntryFence) is judged again here, after
+	// is (HANDOFF_NOT_NEW holds only the phases with one), and a completion of a phase the role has
+	// left since would be recorded on the row over the run it stands on (leftItsPhase). So the
+	// route's one rule (intake.EntryFence) is judged again here, after
 	// the generation's and the architect's refusals, before any answer that writes, on the row and
 	// the pull request this transaction reads. A completion level with its row is none of the
 	// rule's (record.EntriesDiffer), and goes on as before.
@@ -322,10 +320,10 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	// reported is the phase this completion is of: the phase of the run its claim runs or last ran
 	// (reportedRun), which is the task's own where the run is open there and,
 	// for a run the task has moved on without, the phase of that run's place, which pastCompletion
-	// answers. At step, a completion is current only from the role of the running step
-	// (TaskScope.stepIsOf). At a join (Walk.joins), whose steps run together at the phase of its
-	// first step, it is current from the claim of each step of the join whose report the join has
-	// not taken, the running step of the task the completion's claim runs
+	// answers. At step, a completion is current only from the role of the running step or from the
+	// open run of the task's place (TaskScope.worksStep). At a join (Walk.joins), whose steps run
+	// together at the phase of its first step, it is current from the claim of each step of the join
+	// whose report the join has not taken, the running step of the task the completion's claim runs
 	// (TaskScope.stepOfClaimAgent of factAgent) being of its role at the phase the task stands at,
 	// and it reports the phase of that role's own step: the reviewer of tester+reviewer reports
 	// reviewing while the task stands in testing, and the tester's second report of one run is none

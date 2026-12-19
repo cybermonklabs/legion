@@ -54,7 +54,7 @@ func TestTheClaimedRecordKeepsClaimIssueRowsAndPlanInOneSnapshot(t *testing.T) {
 	const key = "LEGION-390"
 	const token claim.Token = "legion-legion-legion-390-implementer"
 	c := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-300", Issue: key,
-		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateRetired}
+		Role: claim.RoleImplementer, Generation: 1, State: supervise.StateQueued}
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := records.PutStanding(ctx, tx, observedIssue(key, "LEGION-300", "LEGION-300", "testing", phase.Testing),
 			record.PhaseCopy{Phase: phase.Testing}); err != nil {

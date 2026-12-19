@@ -896,8 +896,8 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 func (r *lateCompletionLive) commitAsTester() string {
 	t := r.t
 	t.Helper()
-	// The tester's testing task adopts the shared working copy, moving it to the branch head, before
-	// its turn starts; a commit made before that adoption is left off the working copy it moves.
+	// The tester commits once its pane is ready, within the turn its testing task began, as an
+	// agent commits.
 	r.testerCall.awaitReached(t, paneReady)
 	writeProofFile(t, filepath.Join(r.workspace, "test-notes.txt"), "The tester's notes on "+r.head+".\n")
 	r.workspaceJJ("commit", "-m", "test "+r.key+": notes on the head under test", "test-notes.txt")

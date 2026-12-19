@@ -365,35 +365,6 @@ func TestHealthGolden(t *testing.T) {
 	golden(t, "health.json", Health{Status: "ok", Project: "legion"})
 }
 
-// Every plugin parses the state with the schema of the contract it was built at, and a
-// Kubernetes deployment relaunches no stale session (INFRA-945 spec R10), so a session on the
-// contract before this one reads this daemon's state for as long as its pod lives: a key added
-// to a session-facing body refuses the whole of it at every plugin whose answer side predates
-// INFRA-1048, and is dropped at every plugin after it, which loses the field rather than the
-// state. `suspendedBy` is the key this change was tempted to add, and it belongs to the
-// operator claim routes and to four of the six agent actions alone
-// (AgentActionResponse), which no plugin below the contract that added them calls; the guard
-// beside `legion-api.test.ts`'s schema tests holds the same property on the schema side.
-func TestNoSessionFacingBodyCarriesSuspendedBy(t *testing.T) {
-	// The body where the key does live, so a guard over nothing cannot pass for a clean one.
-	operator, err := json.Marshal(OperatorClaims{Claims: []OperatorClaim{
-		{Issue: "LEGION-211", Role: claim.RoleImplementer, State: "suspended", SuspendedBy: "released"},
-	}})
-	if err != nil {
-		t.Fatalf("marshal the operator claim list: %v", err)
-	}
-	if !bytes.Contains(operator, []byte("suspendedBy")) {
-		t.Fatalf("the operator claim list does not carry suspendedBy either: %s", operator)
-	}
-	encoded, err := json.Marshal(populatedState(t))
-	if err != nil {
-		t.Fatalf("marshal the state: %v", err)
-	}
-	if bytes.Contains(encoded, []byte("suspendedBy")) {
-		t.Fatalf("the state body carries suspendedBy: %s", encoded)
-	}
-}
-
 // stubPauses is a pause service that answers what a golden asks of it: the pause routes are held
 // to the real service by TestPauseRoutes, and these goldens pin what the routes write of each
 // answer and each refusal, through the routes themselves.
@@ -455,10 +426,10 @@ func pauseRouteAnswer(t *testing.T, svc PauseService, target string, body any, w
 
 // Every answer and refusal of the pause routes has a fixture (dispatch://INFRA-3759), written
 // from what the route itself writes: the pause it began; the pause a resume ended, with how many
-// held rows it let out; a blank reason; a daemon whose configuration cannot hold a pause, naming
-// the setting; a daemon with no workflow, which names no setting; a second pause, naming the pause
-// that stands; a resume of a running project, naming the last pause; and a turn refused while the
-// project is paused (PROJECT_PAUSED, here the operator's spawn), naming the pause that stands.
+// held rows it let out; a blank reason; a daemon with no workflow, which cannot hold a pause; a
+// second pause, naming the pause that stands; a resume of a running project, naming the last
+// pause; and a turn refused while the project is paused (PROJECT_PAUSED, here the operator's
+// spawn), naming the pause that stands.
 func TestPauseRouteGoldens(t *testing.T) {
 	const pauseRoute, resumeRoute = "/legion/v1/operator/project/pause", "/legion/v1/operator/project/resume"
 	reason := OperatorPauseRequest{Reason: apifixture.Pause(false).Reason}
@@ -480,7 +451,6 @@ func TestPauseRouteGoldens(t *testing.T) {
 		target string
 		body   any
 	}{
-		"project-pause-unavailable.json": {stubPauses{pauseErr: &pause.UnavailableError{Setting: pause.SettingTmux}}, pauseRoute, reason},
 		"project-pause-no-workflow.json": {nil, pauseRoute, reason},
 		"project-pause-refused.json": {stubPauses{pauseErr: fmt.Errorf("pause LEGION: %w",
 			&store.AlreadyPausedError{Standing: apifixture.Pause(false)})}, pauseRoute, reason},
@@ -580,53 +550,6 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 		Round:      "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
 		Head:       "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
 	})
-}
-
-// The release records a pod reads of its deployment's idle release, built through
-// releaseRecordsBody from the store's own rows, so the fixture is what the route writes rather
-// than a literal. The store's `Project` is no field of the wire — the route answers one
-// project's records — so the rows carry only what is served.
-//
-// Two rows of each list, because one row of each pins less than the shape, and a third resume:
-//   - the releases are a release that suspended two roles and saved a bundle, and one whose
-//     stops suspended no claim and whose workspace the check read clean (recordPodRelease
-//     counts only the claims this release's own stops suspended, and the store reads an empty
-//     `roles` column back as none): `roles` is `[]` and never `null`, and `bundleBytes` is 0
-//     rather than absent;
-//   - the resumes are a wake whose pod was Ready and whose role took its first turn, which is
-//     the row that fills both optional stamps, and a wake of a pod with no release row recorded
-//     for it (`release` is 0) that went ten minutes with no turn, so it is `stuck` and its
-//     `firstTurnAt` is left out until something observes it; and a wake a project pause held
-//     (decision 15 of dispatch://INFRA-3759), which pairs with no release and names its pause in
-//     `pause`, the key every other resume leaves out;
-//   - the holds are a background-work streak over eleven passes with the kinds its session
-//     reported in `detail`, and a teardown's overtaken hold, which reads a hold and not the view
-//     behind it and so carries no detail at all (outbox.cancelRelease).
-func TestReleaseRecordsResponseGolden(t *testing.T) {
-	released := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
-	golden(t, "release-records.json", releaseRecordsBody(store.PodReleaseRecords{
-		Releases: []store.PodRelease{
-			{ID: 101, Issue: "LEGION-208", Generation: 3, Roles: []string{"implementer", "tester"},
-				At: released, BundleBytes: 4096},
-			{ID: 102, Issue: "LEGION-209", Generation: 1, At: released.Add(15 * time.Minute)},
-		},
-		Resumes: []store.PodResume{
-			{ID: 201, Release: 101, Issue: "LEGION-208", Role: "implementer", Kind: "delivery",
-				At: released.Add(30 * time.Minute), PodReadyAt: released.Add(31 * time.Minute),
-				FirstTurnAt: released.Add(32 * time.Minute)},
-			{ID: 202, Issue: "LEGION-207", Role: "architect", Kind: "backstop",
-				At: released.Add(45 * time.Minute), PodReadyAt: released.Add(46 * time.Minute), Stuck: true},
-			{ID: 203, Issue: "LEGION-210", Role: "implementer", Kind: "pause",
-				At: released.Add(50 * time.Minute), PodReadyAt: released.Add(80 * time.Minute),
-				FirstTurnAt: released.Add(81 * time.Minute), Pause: 7},
-		},
-		Holds: []store.PodHold{
-			{ID: 301, Issue: "LEGION-210", Reason: "background_work", Detail: "subagent,async-job",
-				FirstAt: released.Add(time.Hour), At: released.Add(70 * time.Minute), Passes: 11},
-			{ID: 302, Issue: "LEGION-211", Reason: "overtaken",
-				FirstAt: released.Add(65 * time.Minute), At: released.Add(65 * time.Minute), Passes: 1},
-		},
-	}))
 }
 
 // A session's report shows on its claim as the names it proved and the gaps it did not, each side
@@ -766,7 +689,6 @@ func operatorClaim() OperatorClaim {
 			LastSendFailureAt: &lastSendFailure,
 			LastSendError:     "prompt the agent: context deadline exceeded",
 		},
-		SuspensionHeld: true,
 		// A plugin round an earlier daemon opened over this claim, whose process speaks a plugin
 		// contract this daemon does not. This release opens none — the stale-plugin lane asks
 		// its worker nothing and relaunches instead — and a boot takes every claim out of one it
@@ -791,30 +713,29 @@ func operatorClaim() OperatorClaim {
 	}
 }
 
-// What the spawn, deliver, suspend, resume, and stop routes answer.
+// What the spawn, deliver and stop routes answer.
 func TestOperatorClaimGolden(t *testing.T) {
 	golden(t, "operator-claim.json", operatorClaim())
 }
 
-// What a successful forget-session answers: the failed claim whose session the operator
-// abandoned, carrying why it failed. This is the fixture that holds the operator wire's failure
-// record, because operatorClaim's is working and a working claim has none: the launch that ran
-// it again cleared it (supervise's launchNow), which is why the record stands on a failed claim
-// alone.
-func TestForgetSessionOperatorClaimGolden(t *testing.T) {
+// What the operator routes answer of a failed claim, carrying why it failed. This is the fixture
+// that holds the operator wire's failure record, because operatorClaim's is working and a working
+// claim has none: the launch that ran it again cleared it (supervise's launchNow), which is why the
+// record stands on a failed claim alone.
+func TestFailedOperatorClaimGolden(t *testing.T) {
 	failedAt := time.Date(2026, 9, 22, 9, 28, 41, 0, time.UTC)
-	golden(t, "operator-forget-session.json", OperatorClaim{
-		Token:                "legion-legion-legion-208-architect",
-		Tree:                 "LEGION-208",
-		Issue:                "LEGION-208",
-		Role:                 claim.RoleArchitect,
-		Generation:           4,
-		State:                "failed",
-		ForgottenSession:     "ses_architect",
-		ForgottenSessionFile: "/sessions/ses_architect.jsonl",
-		Budgets:              BudgetsView{LaunchFailures: 3},
-		UncertainStreak:      0,
-		PluginContract:       38,
+	golden(t, "operator-failed-claim.json", OperatorClaim{
+		Token:           "legion-legion-legion-208-architect",
+		Tree:            "LEGION-208",
+		Issue:           "LEGION-208",
+		Role:            claim.RoleArchitect,
+		Generation:      4,
+		State:           "failed",
+		Session:         "ses_architect",
+		SessionFile:     "/sessions/ses_architect.jsonl",
+		Budgets:         BudgetsView{LaunchFailures: 3},
+		UncertainStreak: 0,
+		PluginContract:  38,
 		Failure: &ClaimFailureView{
 			Cause:    supervise.CauseLaunchRefused,
 			Detail:   "launch failures ran out: resume the pane: the session table holds no such session",
@@ -899,17 +820,13 @@ func TestTask310RouteGoldens(t *testing.T) {
 	})
 	golden(t, "fresh-session.json", FreshSessionResponse{})
 	golden(t, "compact.json", CompactResponse{Reason: "Nothing to hand off (already compacted)"})
-	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateRetired)})
+	golden(t, "agent-stop.json", AgentActionResponse{State: string(supervise.StateQueued)})
 	// The controller's retry of a failed tester whose phase's start waits for its issue's slot
 	// (dispatch://INFRA-5649 R1): the claim stays failed, and the sentence names the wait.
 	golden(t, "agent-retry.json", AgentActionResponse{
 		State:             string(supervise.StateFailed),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-	golden(t, "agent-suspend.json", AgentActionResponse{
-		State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController),
-	})
-	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})

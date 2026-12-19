@@ -318,9 +318,9 @@ type Config struct {
 	// number of minutes rather than of hours because the bound is tens of minutes (readMinutes),
 	// and no deployment may set it under its floor (minWorkerSilence, checkWorkerSilence).
 	WorkerSilence time.Duration
-	// WorkerBackground is the age that triggers an architect notice for a running activity
-	// report or a working-copy adoption hold (`worker_background_hours`, default four hours).
-	// The notice does not prompt a worker or release the hold. The key must exceed WorkerSilence.
+	// WorkerBackground is how long a worker's own report of background work may stand before the
+	// daemon tells the issue's architect (`worker_background_hours`, default four hours). The notice
+	// prompts no worker. The key must exceed WorkerSilence.
 	WorkerBackground time.Duration
 	// PodUpdateMaxOpenRounds is how many issues may hold an open pod-update round at once
 	// (`pod_update_max_open_rounds`), and PodUpdateRoundsPerMinute how many rounds one sweep may
@@ -419,9 +419,14 @@ type Config struct {
 	// empty where it writes `hooks: []`, which runs none. A `prompt_file` is resolved against
 	// this file's directory and kept as a path: boot reads the words (ReadHookPrompt).
 	Hooks []Hook
+	// StartPaused is `start_paused`: whether the daemon opens a pause of its project by the operator
+	// at its boot, before its first admission pass and before any launch, where no pause is open.
+	// A project moves to a new release paused this way, and `legion project resume` starts it.
+	StartPaused bool
 	// Warnings are what the loader has to say to the operator and nothing the daemon runs on, in
 	// file order; empty for a file that raises none. One line names each key the file carries that
-	// this daemon accepts and reads nothing from (warnedKeys, readKeys), and one each place
+	// this daemon accepts and reads nothing from (warnedKeys, readKeys), one for each retired member
+	// of the Kubernetes block it carries (retiredKubernetesKeys), and one each place
 	// a project still sets such a key (readProject's `deploys`): the key is accepted and warned
 	// about rather than refused, since the deployment that writes it releases on its own schedule
 	// (docs/solutions/envoy/a-setting-another-repositorys-deployment-sets-is-removed-in-two-releases-pr2674.md).
@@ -461,12 +466,11 @@ const (
 	// timers are not so bounded; the bound is kept so a file one daemon accepts, the other
 	// accepts too.
 	maxTimerSeconds = 2_147_483
-	// maxTimerMinutes is that same bound for a key written in minutes
-	// (runtime.kubernetes.idle_release, worker_silence_minutes, pod_update_grace_minutes),
-	// computed from it so the two cannot drift. A key in minutes needs a bound of its own for a
-	// second reason: the daemon turns it into a time.Duration (IdleReleaseConfig.Idle, Backstop),
-	// and an unbounded number of minutes multiplied by time.Minute wraps negative, which is an
-	// idle period every pod has already passed.
+	// maxTimerMinutes is that same bound for a key written in minutes (worker_silence_minutes,
+	// pod_update_grace_minutes), computed from it so the two cannot drift. A key in minutes needs
+	// a bound of its own for a second reason: the daemon turns it into a time.Duration, and an
+	// unbounded number of minutes multiplied by time.Minute wraps negative, which is a wait that
+	// has always already passed.
 	maxTimerMinutes = maxTimerSeconds / 60
 
 	// defaultWorkerSilence is `worker_silence_minutes`'s default (Config.WorkerSilence): half an
@@ -522,7 +526,7 @@ const (
 // would.
 var tossedKeys = map[string]string{
 	"worker_cap":                 "the running-worker cap no longer exists (LEGION-208 Requirement 8)",
-	"worker_idle_retire_seconds": `an idle window retires no worker: it releases the worker's issue pod, and the key for it is runtime.kubernetes.idle_release (idle_minutes, backstop_minutes), which suspends every claim of the released pod with the source released and brings them back on the next wake (INFRA-945)`,
+	"worker_idle_retire_seconds": `an idle window retires no worker and releases no pod: an admitted issue keeps its pod and its workers until a person or the controller changes the issue's status`,
 	"resync_interval_seconds":    `the mirror of Dispatch and GitHub as truth, and resync's drift healing, no longer exist (LEGION-208 Design, "Ported, and tossed")`,
 	"max_recursion_depth":        "no agent starts a worker or an architect: the daemon starts every phase worker and every child's architect, one per issue, and the admission cap bounds how many issues run, so there is no spawn recursion to bound",
 }
@@ -627,6 +631,7 @@ type fileConfig struct {
 	ReviewRoundCap           *int
 	Controller               *string
 	ControllerP0             *bool
+	StartPaused              *bool
 	Capabilities             *Capabilities
 	Durations                map[string]int
 	Counts                   map[string]int
@@ -919,34 +924,38 @@ func memberField(key, name, place string) string {
 }
 
 // readRuntime reads `runtime`: the `tmux` scalar (no block), or a one-key mapping, `{kubernetes:
-// {...}}` or `{tmux: {...}}`, whose block it reads. A bare `kubernetes` scalar is refused: it
-// carries no block, and the block is the only source of what a pod needs.
-func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, error) {
+// {...}}` or `{tmux: {...}}`, whose block it reads, with the warnings the Kubernetes block's retired
+// members raise (readKubernetes). A bare `kubernetes` scalar is refused: it carries no block, and the
+// block is the only source of what a pod needs.
+func readRuntime(value *yaml.Node) (*Kubernetes, *Tmux, []string, error) {
 	if value.Tag == "!!null" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if value.Kind == yaml.ScalarNode {
 		switch value.Value {
 		case "tmux":
-			return nil, nil, nil
+			return nil, nil, nil, nil
 		case "kubernetes":
-			return nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
+			return nil, nil, nil, errors.New("runtime.kubernetes is required when runtime is kubernetes")
 		}
-		return nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
+		return nil, nil, nil, errors.New("runtime must be 'tmux' or 'kubernetes'")
 	}
 	shape := errors.New("runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux")
 	if value.Kind != yaml.MappingNode || len(value.Content) != 2 {
-		return nil, nil, shape
+		return nil, nil, nil, shape
 	}
 	switch value.Content[0].Value {
 	case "kubernetes":
 		k, err := readKubernetes(value.Content[1])
-		return k, nil, err
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return k, nil, retiredKubernetesWarnings(value.Content[1]), nil
 	case "tmux":
 		t, err := readTmux(value.Content[1])
-		return nil, t, err
+		return nil, t, nil, err
 	}
-	return nil, nil, shape
+	return nil, nil, nil, shape
 }
 
 // readString reads a string key; nil for an unset one (absent from its mapping, or null).
@@ -1641,6 +1650,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		// 0 among them, below.
 		ControllerTurnBound:     defaultControllerTurnBound,
 		ControllerSessionMaxAge: defaultControllerSessionMaxAge,
+		StartPaused:             file.StartPaused != nil && *file.StartPaused,
 		Warnings:                file.Warnings,
 	}
 	if file.Project == nil || strings.TrimSpace(*file.Project) == "" {
@@ -1849,16 +1859,14 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		if err := checkPodReachable(cfg); err != nil {
 			return Config{}, err
 		}
-		// The floor is the pod's lease release: a role's shim waits for its CodeGraph warm-up to
-		// release its lease on the issue volume inside the pod's terminationGracePeriodSeconds,
-		// which is this key (the launcher passes it the shim as --stop-grace), and the whole stop
-		// fits only from shim.MinStopGrace up; a smaller grace would have the launcher kill the
-		// shim with the lease held. Kubernetes-only: the tmux runtime passes its shims neither
-		// --stop-grace nor --warm-codegraph, and the daemon warms tmux workspaces itself.
+		// The floor is the pod's whole stop: a role's shim gives its agent shim.DefaultGrace to
+		// exit and drains its output for shim.DrainTimeout inside the pod's
+		// terminationGracePeriodSeconds, which is this key, after which the launcher kills the
+		// shim. Kubernetes-only: a tmux pane's shim is killed by nothing at a grace.
 		if cfg.WorkerStopTimeout < shim.MinStopGrace {
-			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit, drains its output for %s and waits %s for the CodeGraph warm-up to release its lease (%s + %s + %s = %s)",
-				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain,
-				shim.DefaultGrace, shim.DrainTimeout, shim.MinWarmUpDrain, shim.MinStopGrace)
+			return Config{}, fmt.Errorf("worker_stop_timeout_seconds must be at least %d when runtime is kubernetes: a role's stop gives its agent %s to exit and drains its output for %s (%s + %s = %s)",
+				int(shim.MinStopGrace/time.Second), shim.DefaultGrace, shim.DrainTimeout,
+				shim.DefaultGrace, shim.DrainTimeout, shim.MinStopGrace)
 		}
 	}
 	return cfg, nil

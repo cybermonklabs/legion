@@ -17,9 +17,9 @@ type deadlineReader struct {
 	bounded  bool
 }
 
-func (r *deadlineReader) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *deadlineReader) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.deadline, r.bounded = ctx.Deadline()
-	return r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
+	return r.Runtime.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
 // The daemon gives the read of a pod's workspace (readPodWorkspace) the deployment's
@@ -35,7 +35,7 @@ func TestAPodWorkspaceReadIsBoundedByTheSlowCommandBudget(t *testing.T) {
 	s := &supervision{cfg: config.Config{SlowCommandTimeout: slow}, plan: plan{project: "legion", orphanSweep: sweep}, runtime: reader,
 		supervisor: &supervisor{store: st}, log: quietLogger()}
 	start := time.Now()
-	s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, start, false)
+	s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, start)
 	if !reader.bounded {
 		t.Fatal("the daemon gave the read no deadline, want slow_command_timeout_seconds and a sweep interval")
 	}

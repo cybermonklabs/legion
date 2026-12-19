@@ -57,16 +57,11 @@ const (
 	// pane's own and no longer the daemon's to make. It answers what it logged and then the
 	// gate's refusal, or none (ActLine).
 	OpGate = "gate"
-	// OpWarmCodegraph starts the build of a freshly provisioned workspace's codegraph index as
-	// the pane user, that workspace's owner (WarmCodegraphRequest), and answers once the build
-	// has started: the build itself outlives the helper, in a process of its own
-	// (OpWarmCodegraphRun), because no launch waits on an index build.
-	OpWarmCodegraph = "warm-codegraph"
-	// OpWarmCodegraphRun is that build. The daemon sends it through no switch: the warm-codegraph
-	// helper starts it, as the same user, in a session and process group of its own with its
-	// input on /dev/null and its output in a log file, and it runs the whole build and exits.
-	// It reads no request, so the workspace it builds is the word after it in its own argv, and
-	// the daemon the request named (WarmCodegraphRequest.Repairer) the word after that.
+	// OpWarmCodegraphRun is the build of a session's working copy's codegraph index. The daemon
+	// sends it through no switch: a role's `legion working-copy` starts it for a copy it made, as
+	// its own user, in a session and process group of its own with its input on /dev/null and its
+	// output in a log file, and it runs the whole build and exits. It reads no request, so the
+	// copy it builds is the word after it in its own argv.
 	OpWarmCodegraphRun = "warm-codegraph-run"
 	// OpFindSession searches the sessions directories of a launch for the session it resumes, as
 	// the pane user (FindSessionRequest, FindSessionAnswer): those directories are that user's
@@ -129,9 +124,6 @@ var Bounds = map[string]*time.Duration{
 	// minutes; a longer budget's run is ended here. The round-trip's gate, over a stand-in Oh My
 	// Pi, passed in 0.51 s.
 	OpGate: new(time.Hour),
-	// A minute: the warm-up answers once the detached build has started, which took 0.84 s. The
-	// build runs in a session of its own and is bound by nothing here.
-	OpWarmCodegraph: new(time.Minute),
 	// Two minutes: the search of the round-trip's sessions directories took 0.63 s, and a launch
 	// waits on it.
 	OpFindSession: new(2 * time.Minute),
@@ -395,7 +387,12 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// (outputOf), so neither a helper that will not stop nor a process of the pane user's
 	// holding its output open holds this call. The bound is set before the input closes, so
 	// it is in place before anything the helper does once told to stop.
+	// toldToStop is when the context's end told the helper to stop, in Unix nanoseconds, or zero:
+	// from then the read gives the helper an orderly stop's whole span, which finish does not give
+	// it a second time.
+	var toldToStop atomic.Int64
 	stopWatching := context.AfterFunc(ctx, func() {
+		toldToStop.Store(time.Now().UnixNano())
 		_ = answers.SetReadDeadline(time.Now().Add(grace + delay))
 		closeInput()
 	})
@@ -456,7 +453,14 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	// of its input, and ended where it does not (finish). Whatever the caller holds for the act,
 	// a repository's store lock among them, it lets go of once this call has answered.
 	closeInput()
-	ended := s.finish(op, cmd, exited, reap, said, grace, delay)
+	// The wait for the helper's exit is the delay a child holding a pipe gets, and where the
+	// context's end told the helper to stop, no longer than what is left of the orderly stop's
+	// span from then: a read the helper held to its deadline has spent that span already.
+	wait := delay
+	if at := toldToStop.Load(); at != 0 {
+		wait = min(delay, max(0, time.Until(time.Unix(0, at).Add(grace+delay))))
+	}
+	ended := s.finish(op, cmd, exited, reap, said, grace, delay, wait)
 	var cause error
 	switch {
 	case ended == nil && answerErr == nil:
@@ -544,13 +548,14 @@ func Unanswered(err error) bool {
 
 // finish is the stop, the end and the reap of the helper of op that Host started as cmd, once
 // Host has told it to stop by the close of its input, under the stop's grace and delay Host read
-// as it started (stop). It waits for the helper to exit no longer than whatever still holds a
-// pipe of its own gets (delay): a helper that answered and went as its own deadline passed is a
-// helper that ended, so what the wait says outranks the end of that span wherever the two come
-// together. A helper still there then is ended with every process of its session (end). It
-// answers nil for a helper that exited when told to, with status 0, and otherwise how the helper
-// went: the status it exited with, followed by the first line of what it said on its standard
-// error, the end of its session (errEnded), or why it could not be ended (unendedError).
+// as it started (stop). It waits for the helper to exit for wait, no longer than whatever still
+// holds a pipe of its own gets (delay), and less where the helper's orderly stop has already had
+// most of its span (Host): a helper that answered and went as its own deadline passed is a helper
+// that ended, so what the wait says outranks the end of that span wherever the two come together.
+// A helper still there then is ended with every process of its session (end). It answers nil for
+// a helper that exited when told to, with status 0, and otherwise how the helper went: the status
+// it exited with, followed by the first line of what it said on its standard error, the end of its
+// session (errEnded), or why it could not be ended (unendedError).
 //
 // The process Host started — sudo, or the helper where this switch has no sudo — is the daemon's
 // own child, which the daemon's user may signal, unlike the pane user's processes under it. So
@@ -559,8 +564,8 @@ func Unanswered(err error) bool {
 // the end's own helper, as it may since that helper is the pane user's too, leaves no process of
 // the daemon's stopped for good and no wait of the daemon's on one. What the pane user started
 // under that child, and the end did not reach, may outlive the act.
-func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay time.Duration) error {
-	if within(exited, delay) {
+func (s *commandSwitch) finish(op string, cmd *exec.Cmd, exited <-chan struct{}, reap func() error, said *head, grace, delay, wait time.Duration) error {
+	if within(exited, wait) {
 		err := reap()
 		if err == nil || errors.Is(err, exec.ErrWaitDelay) {
 			// ErrWaitDelay: the helper exited and something it started held its standard error

@@ -11,15 +11,11 @@ import (
 )
 
 // SuperviseOp identifies a worker-session operation: "start" starts, resumes, or retries the role's
-// claim; "suspend" stops its process and keeps its session; "release" stops its process and keeps
-// its session too, as one role stop of an idle pod's release, and is its own op rather than a
-// second "suspend" because the open-issue invariant reads the op to say which act it is reading —
-// a suspend stops a role of an issue the workflow is taking out, a release stops a role whose
-// claim and session wait for its next wake; "step_stop" stops the process
-// of the step a stopped task ran and keeps its session, as a suspend does and from the same source
-// (the daemon), and is its own op for the same reason a release is: the stopped task's issue stays
-// in the workflow, held, until a later version of its plan starts the task again (workflow's
-// stopTask); "tree_close" is the tree's
+// claim; "end_session" ends its session, keeping it, and leaves the claim queued
+// (supervise.RequestEnd); "step_stop" ends the session of the step a stopped task ran in the same
+// way, and is its own op because the stopped task's issue stays in the workflow, held, until a
+// later version of its plan starts the task again (workflow's stopTask); "tree_close" is the
+// tree's
 // close — the request that ends the claim, the tree's root claim included; "issue_close" is a
 // child issue's close as done, which ends the claim as a tree close does and keeps its session, so
 // the issue's next run, should a person set it todo again, resumes each claim's session rather
@@ -31,7 +27,7 @@ import (
 // look has ended, and stops nothing either: the checking role keeps its process, its turn and its
 // session, and Reported says the look ended with the role's report; "pause_stop" is a
 // project pause's stop of one live role (store's Pause), which stops its process and keeps its
-// session, phase and task as an idle release's stop does, and is its own op because it is bound to
+// session, phase and task, and is its own op because it is bound to
 // its pause (Pause below) and does nothing once that pause has ended.
 // There is no plain stop: only a close ends a claim from the workflow, so the op states which.
 type SuperviseOp string
@@ -65,10 +61,10 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
-	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
-	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
-	// the issue's own branch.
+	// task of a phase start (workflow's nameStartBranch), whose working copy the role makes by the
+	// `legion working-copy` line its task opens with, or of the retro beside the merge (workflow's
+	// handRetroTask), a task of no phase whose delivery names it as the branch it works on
+	// (supervise.Delivery.BranchOf). Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
@@ -97,7 +93,7 @@ type SuperviseRequest struct {
 	// generation's worker.
 	// Three requests are not held to it. A production check's look start (CheckLook) is fenced on
 	// its check instead (the daemon outbox's checkLookHolds). A tree close of the issue's own tree
-	// whose cleanup is reserved still retires its claim and drives that cleanup, however stale its
+	// whose cleanup is reserved still ends its claim's session and drives that cleanup, however stale its
 	// generation (reservedTreeClose). And a suspend or a tree close of a tree the issue has since
 	// left (Tree is not the issue's tree) still stops a claim that stands in that tree, which no
 	// worker of the issue's new tree is until that tree's start re-points it (stopInLeftTree).
@@ -166,17 +162,10 @@ type SuperviseRequest struct {
 	// the way back of 20261116234034_phase_reviewed_head deletes the key from each row before that
 	// release boots.
 	RoundNamed bool `json:"roundNamed,omitempty"`
-	// RuleResume marks the boot's resume-by-rule start, and the boot's one-time start of a merger
-	// the `awaiting_merge` cutover left released (workflow's cutoverMergerRepair). If its resumed
+	// RuleResume marks the boot's resume-by-rule start. If its resumed
 	// claim spends its launch budget, the runner finishes this row rather than retrying it as
 	// RequestRetry with fresh budgets: the failed claim stays failed for the boot report to name.
 	RuleResume bool `json:"ruleResume,omitempty"`
-	// ReleaseResume marks the resume a cancelled idle release queues for each claim it suspended
-	// (the daemon's releaseResume): a start that brings a role back where it stands, naming no agent.
-	// A release before this field refuses a row that carries it (DisallowUnknownFields), so the way
-	// back of 20261203131223_step_suspension_and_delivery_agent takes the key off each queued
-	// supervise row.
-	ReleaseResume bool `json:"releaseResume,omitempty"`
 	// NeedsSlot marks a start whose phase holds one of the cap's slots (SlotRule.PhaseKeepsSlot)
 	// as one that waits for its issue's admission slot. The cap counts the issues the daemon has
 	// started whose change is still to write, so what it must bound is the start of a phase that
@@ -192,8 +181,7 @@ type SuperviseRequest struct {
 	// either way; what the mark decides is when the worker comes back with it. While the hold
 	// stands, the daemon's store reads the same rule (its slotWaitingStart, held to this one by
 	// TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot): the idle release does not keep
-	// the issue's pod for the start (idleWaitingRow). Whether such a start silences a backstop uses
-	// the same task/run fence as admission (Postgres.WaitsForItsSlot).
+	// the issue's pod for the start (idleWaitingRow).
 	NeedsSlot bool `json:"needsSlot,omitempty"`
 	// Relaunch is written by nothing. It marked the task-less half of the two rows a phase
 	// worker's start used to be, before a start became one row that carries its task
@@ -236,8 +224,8 @@ type SuperviseRequest struct {
 	// (ChildrenWait.Readmission, WaitedStart.Readmission). Such a start is a
 	// person's retry of its claim, and it starts the hour of the claim's failed launches over
 	// (supervise.Claim.LaunchFailureTimes): the outbox hands the
-	// re-admission to the decision that brings the claim back (supervise's RequestSpawn,
-	// RequestRuleResume and RequestRetry, which reaches a claim held for its failed launches too),
+	// re-admission to the decision that brings the claim back (supervise's RequestSpawn and
+	// RequestRetry, which reaches a claim held for its failed launches too),
 	// and the claim records it as taken with the reset, so it resets each claim once, however often
 	// the outbox attempts the row, however many of the re-admission's starts reach the claim and
 	// whatever re-admission of another issue the claim took between (supervise.Claim.Readmissions).
@@ -267,8 +255,7 @@ type SuperviseRequest struct {
 	// of the issue's claims in the view the pass queued the close from, as the close's workspace
 	// check carried it (IssueWorkspaceCheck.TurnStart), the zero moment where none had had a turn.
 	// The suspend of a claim whose last turn started after it finishes without acting (the daemon
-	// outbox's suspend), since that turn may have made work the check's read did not see, as a
-	// release's role stop is cancelled by a turn after its mark (issue_releases.turn_start). The
+	// outbox's suspend), since that turn may have made work the check's read did not see. The
 	// claim stays live, the close's Sandbox suspension carries the same fence and finishes without
 	// acting too (IssueSuspend.TurnStart), and the next idle pass decides the close again. Every
 	// other request carries none: nil is no
@@ -341,39 +328,32 @@ type SuperviseRequest struct {
 	// refuses a row that carries it (DisallowUnknownFields); the rollback deletes every
 	// `pause_stop` row (migrations/20261115194357_project_pause.up.sql).
 	Issue string `json:"issue,omitempty"`
-	// WakeKind marks a start that brings a released role back for a wake: the wake's kind, one of
-	// the pods wake kinds (validWakeKind), as the resume the wake took records it. The start
-	// finishes without acting when its claim is suspended by the daemon, since a park, a close or
-	// a moved phase took the role over while the row waited (decision 10).
+	// WakeKind marks a wake's start: the wake's kind, one of the pods wake kinds (validWakeKind). The
+	// start finishes without acting when its claim is suspended by the daemon, since a park, a close
+	// or a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before the
-	// task reaches its role: the machine asks the role's shim to start the working copy at the
-	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
-	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
-	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
-	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
+	// StartAt is where a phase worker's start of a next change starts the role's own working copy
+	// before its role changes a file: the task's first line names `legion working-copy`, which the
+	// role runs to start its copy at the branch the merge moved (supervise's workingCopyLine). Every
+	// start of a phase worker on a next change whose start merge names a merge
+	// (Issue.NextChangeStart) carries it (workflow's started), and a start that replaces a start
+	// carrying it in the outbox carries it too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
 	// run before merged nothing in the issue's own repository among them.
 	// A release before the field refuses a row that carries it (DisallowUnknownFields), so the way
 	// back of the done-by-checks migration deletes such rows.
 	StartAt *StartAt `json:"startAt,omitempty"`
 	// WakeDetail is the detail of the wake whose kind WakeKind names: the head and what its
-	// settlement came to, the role token or the session a message was sent to, or the backstop
-	// that came due. The task of the start is WakeTask of that kind and detail (workflow's
-	// wakeRow), so a cancel or a release's record that must tell the same wake in other words
-	// renders the task again from the two rather than cutting words out of it (workflow's
-	// retellWakeTask). Every wake the workflow takes names a detail that is not empty. A start
-	// that an earlier daemon queued carries no detail, and the payload of such a start still
-	// decodes, with WakeDetail empty: the store keeps the task of such a start as it is
-	// (store's retellStarts). A pause's owed launch carries no task and no detail. Every other
-	// request carries none. A release before this key refuses a row that carries it
+	// settlement came to, or the role token or the session a message was sent to. Every wake the
+	// workflow takes names a detail that is not empty. A start that an earlier daemon queued
+	// carries no detail, and the payload of such a start still decodes, with WakeDetail empty. Every
+	// other request carries none. A release before this key refuses a row that carries it
 	// (DisallowUnknownFields), so a rollback strips it from each queued start first
-	// (docs/kubernetes.md, "Rolling back idle release").
+	// (docs/rollbacks/20261120210000_issue_release_committed.md).
 	WakeDetail string `json:"wakeDetail,omitempty"`
 	// AfterSignOff marks the merger's start that the move into merging owes after the owner's
 	// sign-off of the issue's head (workflow's followsSignOff), and the launch a pause owed that
-	// start's claim when it stopped it with the mark standing (workflow.PauseWakeRow): the same
+	// start's claim when it stopped it with the mark standing: the same
 	// launch, carried on the pause's row. The outbox marks the merger's claim for this row before it
 	// runs it (store.MarkClaimSignOff), so the launch it raises waits in the wake pacing's first
 	// queue (supervise.Claim.SignOffMarked); the pause's row marks it only while the issue stands in

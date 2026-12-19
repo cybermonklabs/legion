@@ -520,7 +520,7 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 }
 
 // settlementReach resolves the task whose branch pr holds, with its running steps, for
-// tellChecks and settlementWakeRoles. selected is true where that task exists; callers read its
+// tellChecks. selected is true where that task exists; callers read its
 // standing from the returned scope and never rewrite the issue's aggregate standing. Otherwise
 // the settlement reaches the whole issue and its running steps, as a task-empty pull request or
 // a branch no one task holds does. A task-empty pull request needs no plan read.
@@ -557,7 +557,7 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 // ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
 // (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
 // (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
-// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
+// (queuedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
 // the resume for each running step of the issue it resumes, and the ready for the ask and
 // the hold too (claimReady).
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {

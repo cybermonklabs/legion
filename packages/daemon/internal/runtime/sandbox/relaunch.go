@@ -98,7 +98,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // the ServiceAccount it runs as, the role's overlays, the secrets broker's enrollment,
 // its leak check digest or the GitHub owners its gh volume projects a directory for
 // (PodDrift) — is kept, whatever its age, and this role is started in it. Such a pod keeps working
-// until a release of it where its drift only drains, and is replaced by an update round where the
+// until it is next made where its drift only drains (the daemon replaces one on an older image at
+// a quiet moment, internal/daemon's replaceQuietPod), and is replaced by an update round where the
 // drift is of a kind that breaks it; the round first asks every role in it to do the steps of its
 // update message (supervise.UpdateTask) and answer, and then ends the pod (ReplacePod): replacing
 // it at a launch would end every role's turn in it and delete the issue's disk with everything
@@ -135,8 +136,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 //
 // Such a pod is kept unless the update round over it is over by the daemon's rule for a round with
 // no process in its pod (Options.RoundPodEnds, dispatch://INFRA-4109 R7): no role process runs in
-// it, and nothing holds it — no suspension that holds (the operator's or the controller's), no
-// project pause, and, before the round's bound, no role that holds the round's ask it has not
+// it, and nothing holds it — no project pause, and, before the round's bound, no role that holds
+// the round's ask it has not
 // answered. The round would replace such a pod a moment later, so a role started
 // in it would have its first turn ended and be launched a second time, as INFRA-4455's tester was
 // on 2026-11-19. The daemon is asked under the pod's launch
@@ -632,8 +633,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return fail("wait for its role launcher", err)
 	}
-	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
-	defer cancel()
 	if ended {
 		// The pod this launch waited on has ended — gone, replaced, terminal, or its init container
 		// failed — so no role could start in it. Return its recorded pod: the supervisor's next
@@ -662,10 +661,22 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	// role never run side by side.
 	if state, connected := r.launchers.state(spec.Claim, string(pod.UID)); connected && state.Child != nil && state.Child.Generation < spec.Generation {
 		stale := state.Child.Generation
-		if err := r.launchers.stop(starting, spec.Claim, string(pod.UID), r.stopFrame(stale)); err != nil {
+		// The stop's answer can wait past the grace for role-init's removal of the session's
+		// copies (stopBound), which the start's own deadline does not hold. That wait is the
+		// stop's: the start's deadline moves later by what the stop took, so every step after it
+		// keeps its whole bound, and a start the launcher never answers still ends one grace past
+		// its own deadline.
+		began := r.clock.Now()
+		stopping, stopped := r.clock.WithDeadline(bounded, deadline.Add(r.stopBound()))
+		err := r.launchers.stop(stopping, spec.Claim, string(pod.UID), r.stopFrame(stale))
+		stopped()
+		if err != nil {
 			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
 		}
+		deadline = deadline.Add(r.clock.Now().Sub(began))
 	}
+	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
+	defer cancel()
 	// Whether the start carries a Dispatch token is the launch's own decision (prepare's bearer,
 	// dispatchCredential's transition token), recorded with the generation's addresses so a
 	// restarted daemon counts it too (Runtime.DispatchTokens), and so is the role profile the
@@ -809,7 +820,7 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 		taken.Err = errors.New("the pod is not live, so no process in it can read the workspace")
 		return taken
 	}
-	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), false, l.spec.MergedHeads)
+	taken.Work, taken.Err = r.launcherWorkspaceWork(ctx, l.spec.Issue, string(pod.UID), l.spec.MergedHeads)
 	return taken
 }
 
@@ -1163,7 +1174,7 @@ func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID
 	if errors.As(startErr, &refused) {
 		return nil
 	}
-	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
+	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.stopBound())
 	defer cancel()
 	if err := r.launchers.stop(stopping, token, podUID, r.stopFrame(generation)); err != nil {
 		return fmt.Errorf("stop generation %d, which its unanswered Start may have begun: %w", generation, err)

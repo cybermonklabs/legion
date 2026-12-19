@@ -114,7 +114,7 @@ A writer audience added, dropped or changed is a moved session store (`movedSess
 
 The Sandbox is the claim's alone, where an issue's is its tree's.
 A release of the claim (a switch back, or `legion claims stop`) deletes it, and its role Secret and volume with it.
-The orphan sweep keeps it while the controller's claim is not retired, running or suspended, so a suspended controller's session survives, and deletes it once the claim is retired.
+The orphan sweep keeps it while the controller's claim is not retired, and deletes it once the claim is retired.
 The sweep reads the claim from the store again under the pod's launch turn, so a controller launched after the sweep read the daemon's claims keeps its Sandbox.
 Either delete runs under the pod's launch turn and only at the version of the Sandbox it was decided on:
 a controller relaunched into the Sandbox since has written it, so the delete is refused, the daemon logs `sandbox runtime: kept a sandbox written since its

@@ -632,7 +632,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 	for _, c := range []supervise.Claim{
 		{Token: architect, Role: claim.RoleArchitect, State: supervise.StateIdle, Locator: inPod},
 		{Token: implementer, Role: claim.RoleImplementer, State: supervise.StateLaunching},
-		{Token: "legion-legion-legion-208-tester", Role: claim.RoleTester, State: supervise.StateRetired},
+		{Token: "legion-legion-legion-208-tester", Role: claim.RoleTester, State: supervise.StateQueued},
 		{Token: "legion-legion-legion-208-planner", Role: claim.RolePlanner, State: supervise.StateFailed},
 	} {
 		c.Project, c.Tree, c.Issue, c.TreeEpoch, c.Generation = "legion", rootIssue, rootIssue, 1, 1
@@ -640,7 +640,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = null where issue = $1 and state in ('retired', 'failed')`,
+	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = null where issue = $1 and state = 'failed'`,
 		rootIssue, at.Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -656,7 +656,7 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 		}
 	}
 
-	for _, inTurn := range []supervise.ClaimState{supervise.StateWorking, supervise.StateLaunchUncertain} {
+	for _, inTurn := range []supervise.ClaimState{supervise.StateWorking, supervise.StateLaunching} {
 		state(inTurn)
 		confirmed, _, err := st.ConfirmPodRelease(ctx, "legion", operator)
 		if !errors.Is(err, ErrPodReleaseInTurn) {

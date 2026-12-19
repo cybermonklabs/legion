@@ -607,7 +607,7 @@ func (r *handoffRecordsLive) completionHeadClaims(key string) map[claim.Role]sup
 			session := "ses_head_" + strings.ToLower(key) + "_" + string(role)
 			c := supervise.Claim{
 				Token: run.Claim, Project: r.project, Tree: key, Issue: key, Role: run.Role,
-				Generation: 1, State: supervise.StateRetired, Session: session, SessionFile: handoffSessionFile(session),
+				Generation: 1, State: supervise.StateQueued, Session: session, SessionFile: handoffSessionFile(session),
 				ServingGeneration: run.Ref.Generation(), GivenEntry: run.Entry.Entry, ServedEntry: run.Entry.Entry,
 				PluginContract: api.DaemonAPIVersion(),
 			}

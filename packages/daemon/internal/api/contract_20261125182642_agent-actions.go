@@ -20,7 +20,7 @@ import (
 // carry, since no plugin below this contract calls them (the state still names no suspender,
 // StrandedClaim); a suspension held for the agent's turn, and a retry whose start the issue's phase
 // queued, answer 202. The actions are the controller's alone. The controller's suspension is
-// recorded as its own, `controller`, a new supervise.SuspendSource that `claims.suspended_by`
+// recorded as its own, `controller`, a new suspension source that `claims.suspended_by`
 // admits from migration 20261115060739: it holds against the daemon's rules as the operator's does,
 // its own resume lifts it, and the operator's suspension outranks it. So the operator claim routes'
 // `suspendedBy` and `suspensionHeldBy` gain the value `controller`, which only the operator's
@@ -145,21 +145,21 @@ func init() {
 // agentActionStates is every value of the agent actions' `state` (AgentActionResponse,
 // AnswerAgentAction): the claim view's states, recorded at agentActionsContract, the
 // contract the answer arrived at with its four routes, since no reader below it parses that
-// answer at all.
+// answer at all. `launch_uncertain`, `suspended` and `retired` are literal: no claim is in any of
+// them any more, and its readers still admit the words.
 var agentActionStates = valuesFrom(agentActionsContract,
-	supervise.StateQueued, supervise.StateLaunchUncertain, supervise.StateLaunching,
+	supervise.StateQueued, supervise.ClaimState("launch_uncertain"), supervise.StateLaunching,
 	supervise.StateShimConnected, supervise.StateRegistered, supervise.StateReady,
-	supervise.StateWorking, supervise.StateIdle, supervise.StateSuspended, supervise.StateFailed,
-	supervise.StateRetired)
+	supervise.StateWorking, supervise.StateIdle, supervise.ClaimState("suspended"), supervise.StateFailed,
+	supervise.ClaimState("retired"))
 
-// suspendSources is every source a suspension can be recorded under (supervise.SuspendSource),
-// which the agent actions' `suspendedBy` and `suspensionHeldBy` share. Both arrived with that
-// answer at agentActionsContract, so the list is recorded there whole, `controller` among it. It
-// names each constant rather than reading a roster, as failureCauses does its causes, because a
-// source added later arrives at its own contract.
+// suspendSources is every source a suspension could be recorded under, which the agent actions'
+// `suspendedBy` and `suspensionHeldBy` shared. Both arrived with that answer at
+// agentActionsContract, so the list is recorded there whole. Every value is literal: the
+// claim-suspension-removed entry took both keys off the answer and no claim is suspended any
+// more, and the readers of the contracts below it still admit the six words.
 var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
-	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
+	"unknown", "operator", "controller", "daemon", "exit", "released")
 
 const AnswerAgentAction AnswerID = "agent-action"
 

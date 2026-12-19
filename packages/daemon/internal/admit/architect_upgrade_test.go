@@ -101,8 +101,8 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 	applySweep(t, pool, admission, eventID)
 }
 
-// storedClaims is every claim the record holds, as the daemon reads them for the state and for
-// its report of stranded claims (store.Store.EveryClaimOfProject, projection.Project's claims).
+// storedClaims is every claim the record holds, as the daemon reads them for the state
+// (store.Store.EveryClaimOfProject, projection.Project's claims).
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -132,7 +132,7 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 // up again.
 //
 // The passes cover ninety minutes of simulated time, which is the gate arm's own bound
-// (workflow.ArchitectGateWake): the arm reads a root standing at admitted with no design-gate step
+// (architectGateWake): the arm reads a root standing at admitted with no design-gate step
 // registered, which is what two of these three roots are, and the mark the fill wrote is what
 // keeps that reading from waking anybody.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {
@@ -153,7 +153,8 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	seedStandingEntry(t, pool, record.PhaseRow{Issue: working, Role: claim.RoleImplementer, Claim: "legion-" + working + "-implementer"},
 		seededEntry, seededEntryTask(working), fixedNow)
 	worker := putWorkerClaim(t, pool, working, working, claim.RoleImplementer, architectUpgradeGeneration,
-		supervise.StateWorking, "")
+		supervise.StateWorking)
+
 	markGivenEntry(t, pool, worker, seededEntry)
 	putWorkerTask(t, pool, worker, architectUpgradeGeneration, phase.Implementing, true)
 
@@ -206,22 +207,24 @@ func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testin
 	}
 }
 
-// A claim the fill settled that then fails, and one that is retired, each wake the project's
-// controller once. The fill marks the first and the third arm and leaves the second unmarked,
-// because the second reports a claim that is failed or retired with no start of its run queued to
-// relaunch it: the record states that plainly, no send of the sweep cures it, and the reason the
-// fill stands on does not cover it.
-func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T) {
+// A claim the fill settled that then fails wakes the project's controller once, and one whose
+// session then ends (queued, its session kept, still holding its role) wakes nobody: a message
+// to a queued claim, the start the daemon sends it, wakes it, so it is reachable. The fill marks the
+// first and the third arm and leaves the second unmarked, because the second reports a failed claim
+// with no start of its run queued to relaunch it: the record states that plainly, no send of the
+// sweep cures it, and the reason the fill stands on does not cover it.
+func TestTheArchitectUpgradeStillWakesForAClaimThatFailsAndNotForOneWhoseSessionEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
+		woken bool
 		why   string
 	}{
-		{name: "a claim that failed", state: supervise.StateFailed,
+		{name: "a claim that failed", state: supervise.StateFailed, woken: true,
 			why: "a failed architect claim of a running tree with no start of its run queued is a claim no start will reach"},
-		{name: "a claim that is retired", state: supervise.StateRetired,
-			why: "the sweep sends a retired claim nothing, and only a start that relaunches it, such as the controller's fresh_session, starts it again"},
+		{name: "a claim whose session ended", state: supervise.StateQueued,
+			why: "a message wakes a queued claim, which holds its role: only a wake that failed tells the controller"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -236,10 +239,14 @@ func TestTheArchitectUpgradeStillWakesForAClaimThatFailsOrIsRetired(t *testing.T
 				applySweep(t, pool, admission, pass)
 			}
 
-			assertArchitectWakes(t, pool, root, []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, tc.why)
-			marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration)
-			if len(marks) != 3 {
-				t.Fatalf("the arms %s is marked told for = %v, want the fill's two and this arm: %s", root, marks, tc.why)
+			var want []record.ArchitectStallArm
+			marked := 2
+			if tc.woken {
+				want, marked = []record.ArchitectStallArm{record.ArchitectClaimUnreachable}, 3
+			}
+			assertArchitectWakes(t, pool, root, want, tc.why)
+			if marks := architectWakeMarks(t, pool, root, architectUpgradeGeneration); len(marks) != marked {
+				t.Fatalf("the arms %s is marked told for = %v, want %d, the fill's two and any arm this pass raised: %s", root, marks, marked, tc.why)
 			}
 		})
 	}
@@ -356,7 +363,7 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle, "")
+	putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateIdle)
 	applyArchitectUpgrade(t, pool)
 	if row := architectRow(t, pool, root); row.Entry != 1 {
 		t.Fatalf("the architect row of the parked %s = entry %d, want the 1 the fill wrote", root, row.Entry)
@@ -417,7 +424,7 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true, LingerUntil: &until,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
-	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
+	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateQueued)
 	if _, err := pool.Exec(context.Background(), `update claims set serving_generation = 0 where token = $1`, string(token)); err != nil {
 		t.Fatalf("record the architect claim of %s as the release before left it, serving no run: %v", root, err)
 	}
@@ -444,7 +451,7 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 		t.Fatalf("the re-admission's architect task of %s = %q, want the shape of a tree that ran at an earlier generation, labelled %q",
 			root, start.Task, workflow.ArchitectReadmittedLabel)
 	}
-	for _, untrue := range []string{workflow.ArchitectFreshTreeLabel, workflow.ArchitectDecompositionLabel, "while nothing in it runs"} {
+	for _, untrue := range []string{workflow.ArchitectFreshTreeLabel, workflow.ArchitectPlanLabel, "while nothing in it runs"} {
 		if strings.Contains(start.Task, untrue) {
 			t.Fatalf("the re-admission's architect task of %s = %q; it holds %q, which is false of a tree whose architect ran and whose "+
 				"mid-phase child this promotion starts again", root, start.Task, untrue)

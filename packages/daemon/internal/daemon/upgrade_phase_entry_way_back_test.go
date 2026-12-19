@@ -119,7 +119,8 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_plan_run_generation_bounds.up.sql", "_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
+	// The claim suspension removal's way back runs first: the frozen claim read names suspended_by.
+	for _, suffix := range []string{"_claim_suspension_removed.up.sql", "_plan_run_generation_bounds.up.sql", "_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
 		var found string
 		for _, migration := range allMigrations {
 			if strings.HasSuffix(migration.Name, suffix) {
@@ -271,11 +272,12 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// Each of plan_run_generation_bounds, step_runs, task_held, claim_session_agent, reviewed_head
-	// and phase_entry deletes its own version, so the roll-forward must apply all six again.
-	if recorded != len(allMigrations)-6 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the six ways back each delete one version",
-			recorded, len(allMigrations)-6)
+	// Each of claim_suspension_removed, plan_run_generation_bounds, step_runs, task_held,
+	// claim_session_agent, reviewed_head and phase_entry deletes its own version, so the
+	// roll-forward must apply all seven again.
+	if recorded != len(allMigrations)-7 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the seven ways back each delete one version",
+			recorded, len(allMigrations)-7)
 	}
 }
 

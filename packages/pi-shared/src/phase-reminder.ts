@@ -46,8 +46,8 @@ import type { StallLimits } from "./stall-limits";
  *
  * The first reminder of a run is the `session_stop` continuation, which the host turns into one
  * more turn of the same session, and it is the only one of that run: every one after it is a
- * timer, so the run settles and the daemon sees the turn end, can deliver a queued task and can
- * land a held suspension. A turn the provider refused earns no continuation, since the worker
+ * timer, so the run settles and the daemon sees the turn end and can deliver a queued task.
+ * A turn the provider refused earns no continuation, since the worker
  * never read the last reminder and the next turn would be refused the same way; it earns one
  * timer instead, so a single transient refusal cannot leave the worker idle. The host's timer
  * cannot be cancelled (`SessionContext.setTimeout` returns void and there is no clearTimeout), so
@@ -441,14 +441,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * What this session's claim owes, asked of the daemon and bounded. The reminder is dropped when
    * the daemon answers that the claim owes nothing — a worker whose phase has finished, whether
    * through the tool, from the shell, or by a move of the issue it did not make. It is dropped too
-   * for a claim the daemon has failed or retired: its recorded session is told that it owes
-   * nothing (`claimOwed` in `packages/daemon/internal/api/owed.go`), so no reminder is sent. A
-   * claim the daemon failed runs no further turn in this process — its retry relaunches this
-   * session in a new process, or starts a new session once the daemon's `forgetSession` has
-   * dropped this one — and a reminder written now reaches nobody who can act on it. That ends
-   * the reminding of a session whose provider refuses a turn with a status that cannot clear; a
-   * refusal that can clear fails no claim, so its reminders keep their pace. An architect's claim
-   * owes nothing by the daemon's own rule, since it works no phase of its own (`claimOwed` in
+   * for a claim the daemon has failed: its recorded session is told that it owes nothing
+   * (`claimOwed` in `packages/daemon/internal/api/owed.go`), so no reminder is sent. A claim the
+   * daemon failed runs no further turn in this process — its retry relaunches this session in a
+   * new process, or starts a new session where the retry asks for one (`--fresh-session`) — and a
+   * reminder written now reaches nobody who can act on it. That ends the reminding of a session
+   * whose provider refuses a turn with a status that cannot clear; a refusal that can clear fails
+   * no claim, so its reminders keep their pace. An architect's claim owes nothing by the daemon's
+   * own rule, since it works no phase of its own (`claimOwed` in
    * `packages/daemon/internal/api/owed.go` answers it without a read), so that answer is given
    * here and nothing is asked. An answer that could not be read is `UNREAD_CHECK`:
    * it reminds no one, and its cause goes to the log (`logUnread`). The cause of a read past the
@@ -672,19 +672,13 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
    * read failed (`UNREAD_CHECK`) — sends nothing and arms nothing, and it clears the wake: it
    * bumps `generation`, so `phaseWake` answers `nextReminderAt: null`, and it asks the host to
    * report that (`wakeChanged`), as the host's own rules let it, since no turn starts whose
-   * settle would. No timer of this session is left to remind at that wake, and a reported wake
-   * that is due and past holds the issue's pod from its idle release while the claim owes its
-   * phase (`IdleHoldReminder`, `packages/daemon/internal/workflow/idle.go`), so a wake left
-   * reported after a read that failed would hold the pod with no reminder coming. The daemon holds
-   * no pod on a past-due wake of a claim that owes nothing either: its idle release holds a pod for
-   * a reminder only of a claim that owes its phase (`record.PhaseOwed`, read in `IdleRelease`),
-   * since no reminder comes to a claim that owes nothing and the silence sweep passes over a role
-   * whose completion the record holds (`PhaseWorkerOwedTurn`, `workflow/effects.go`). A cleared
-   * wake holds no pod, and `ReportExplainsQuiet` (`workflow/effects.go`) then answers false, so
-   * the sweep still sends a worker that owes its phase its task. A timer armed again on a failed
-   * read would report a wake in the future, which the sweep reads as a reason for the quiet (D3 of
-   * dispatch://INFRA-2746/artifact/plan-md). When a timer is armed does not change: a wake armed
-   * before any answer was read stands until its timer fires and reads one.
+   * settle would. No timer of this session is left to remind at that wake. A cleared wake makes
+   * `ReportExplainsQuiet` (`workflow/effects.go`) answer false, so the silence sweep still sends
+   * a worker that owes its phase its task; the sweep passes over a role whose completion the
+   * record holds (`PhaseWorkerOwedTurn`, `workflow/effects.go`). A timer armed again on a failed
+   * read would report a wake in the future, which the sweep reads as a reason for the quiet.
+   * When a timer is armed does not change: a wake armed before any answer was read stands until
+   * its timer fires and reads one.
    */
   const armReminder = (lastText: string, delayMs: number): void => {
     pendingContinuation = undefined;

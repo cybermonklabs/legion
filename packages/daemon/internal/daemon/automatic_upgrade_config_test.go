@@ -45,15 +45,9 @@ type upgradeFile struct {
 	GitBaseURL, GitCAFile                           string
 }
 
-// The proof's clocks: a pod quiet for a minute is released, a released worker whose phase is open
-// is brought back two minutes after its release, and an update round reads the pod's workspace a
-// minute after it opens. Each is the shortest the loader takes, so the run waits out minutes,
-// not the production ten, sixty and thirty.
-const (
-	upgradeIdleMinutes       = 1
-	upgradeBackstopMinutes   = 2
-	upgradeRoundGraceMinutes = 1
-)
+// The proof's clock: an update round reads the pod's workspace a minute after it opens, the
+// shortest the loader takes, so the run waits out a minute, not the production thirty.
+const upgradeRoundGraceMinutes = 1
 
 // writeUpgradeConfig writes f's legion.yaml under f.Dir and answers its path. The project's
 // controller is the operator's (`controller: operator`), and the proof starts none: no controller
@@ -103,9 +97,8 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 			"session_store":      "postgres",
 			"session_dsn_secret": "SESSION_DSN",
 			// controller: operator launches no controller pod, so the file sizes the issue pods alone.
-			"resources":    map[string]any{"issue": kindSmallResources},
-			"pod":          pod,
-			"idle_release": map[string]int{"idle_minutes": upgradeIdleMinutes, "backstop_minutes": upgradeBackstopMinutes},
+			"resources": map[string]any{"issue": kindSmallResources},
+			"pod":       pod,
 		}},
 	}
 	body, err := yaml.Marshal(file)
@@ -120,8 +113,8 @@ func writeUpgradeConfig(t testing.TB, f upgradeFile) string {
 }
 
 // The file each boot of the automatic-upgrade proof writes passes the loader `legion start` runs:
-// the boot's worker image, the operator's controller, the rebuilt roles, the proof's release
-// and round clocks, and the git server with its CA bundle.
+// the boot's worker image, the operator's controller, the rebuilt roles, the proof's round clock,
+// and the git server with its CA bundle.
 func TestTheAutomaticUpgradeProofsFilesLoad(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -157,8 +150,6 @@ func TestTheAutomaticUpgradeProofsFilesLoad(t *testing.T) {
 			t.Fatalf("the file of image %s loads no Kubernetes runtime", image)
 		case k.Image != image:
 			t.Errorf("the file of image %s loads the image %s", image, k.Image)
-		case k.IdleRelease.IdleMinutes != upgradeIdleMinutes || k.IdleRelease.BackstopMinutes != upgradeBackstopMinutes:
-			t.Errorf("the file of image %s loads the idle release %+v, want %d and %d minutes", image, k.IdleRelease, upgradeIdleMinutes, upgradeBackstopMinutes)
 		}
 		if cfg.PodUpdateGrace != upgradeRoundGraceMinutes*time.Minute {
 			t.Errorf("the file of image %s loads a round grace of %s, want %d minutes", image, cfg.PodUpdateGrace, upgradeRoundGraceMinutes)

@@ -303,7 +303,6 @@ export function makeStateBody(overrides: Record<string, unknown> = {}): string {
       },
     },
     pendingStatusWrites: [],
-    strandedClaims: [],
     capabilities: [],
     repositories: { live: [], withoutWebhookApp: [], caches: [] },
     ...overrides,

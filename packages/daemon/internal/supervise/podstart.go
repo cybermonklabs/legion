@@ -41,8 +41,8 @@ package supervise
 // carries the hold the machine recorded (Machine.unlock, endPodPark), as it reads the end of a
 // load, so a path added later that drops or replaces the wake takes the start out by ending its
 // decision. The cut names its end in the line of a launch cut short, read from what the decision
-// left of the claim: a suspension of any source, the pause's and the idle release's among them, as
-// a suspension; a retirement — a close of the issue or of the tree, an operator's close — as a
+// left of the claim: a suspension, including a pause's stop, as a suspension; a retirement —
+// a close of the issue or of the tree, an operator's close — as a
 // retirement; a failure of the claim as an end of its process; and a claim still live — a park
 // that replaced this one, the pause's gate holding the launch at its grant, a relaunch, the
 // daemon's stop — as a failed launch. A start still waiting leaves the queue; one granted and not
@@ -151,10 +151,8 @@ const (
 	// relaunched at a new generation, or its claim failed; and a start granted that a failure of
 	// its claim took out of the gate before it ran (endPodPark).
 	podProcessEnded podHoldEnd = "process end"
-	// podSuspension is the holder's claim suspended, its start or its load with it.
-	podSuspension podHoldEnd = "suspension"
-	// podRetirement is the holder's claim retired, its start or its load with it.
-	podRetirement podHoldEnd = "retirement"
+	// podEnded is the holder's claim's session ended, its start or its load with it.
+	podEnded podHoldEnd = "end"
 	// podBound is podLoadBound passing over a load whose agent had not registered.
 	podBound podHoldEnd = "bound"
 )
@@ -618,11 +616,11 @@ func (m *Machine) adoptPodLoad() {
 // refuses, or that the try's own context cuts short, leaves the try parked all the same, as every
 // caller of stopPrevious goes on: the refusal is recorded (stopUnconfirmed) and logged at Warn,
 // and launchTries returns no error at the park. The launch has not failed — it waits at the gate
-// to start as asked — and an error would fail the request that raised it: an operator's resume or
-// spawn answered as a failure (internal/api's operationFailure), and the decision logged at Error
-// as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what carries the
-// refusal to whoever must hear that the process may be running still: the owner of a stalled
-// worker.
+// to start as asked — and an error would fail the request that raised it: a fresh session's resume
+// or an operator's spawn answered as a failure (internal/api's operationFailure), and the decision
+// logged at Error as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what
+// carries the refusal to whoever must hear that the process may be running still: the owner of a
+// stalled worker.
 //
 // A parked try is a wake whose turn is the grant rather than a moment of the pacing's (wake.park):
 // it waits on the machine as a paced wake over no process does (waitOnMachine), holding the
@@ -657,8 +655,8 @@ func (m *Machine) adoptPodLoad() {
 //
 // A restart finds a claim whose launch was parked here stored launching with no process, as it
 // finds one the wake pacing parked over no process: internal/daemon's supervisor.restore writes
-// it launch_uncertain, and relaunchUnfinished, once the boot's reconciliation has proved that no
-// process of it runs, releases it to queued and spawns it again (launchUnfinished), which
+// it launching, and launchUnfinished, once the boot's reconciliation has proved that no process of
+// it runs, releases it to queued (ReleaseUnfinishedLaunch) and spawns it again, which
 // asks the new daemon's empty gate.
 func (m *Machine) askPod(ctx context.Context, l launchTry, token string) (*podHold, bool) {
 	if !m.gated() {
@@ -716,15 +714,13 @@ func (m *Machine) endPodPark() {
 }
 
 // podEndFor is the end a hold of a claim in state passes when its machine ends it (endPodPark,
-// endPodLoad): a suspension, a retirement, or an end of its process for a claim that failed; and
-// live, the caller's own end, for a claim still live — a failed launch for a parked start, an end
-// of its process for a load.
+// endPodLoad): an end of its session, or an end of its process for a claim that failed; and live,
+// the caller's own end, for a claim still live — a failed launch for a parked start, an end of its
+// process for a load.
 func podEndFor(state ClaimState, live podHoldEnd) podHoldEnd {
 	switch state {
-	case StateSuspended:
-		return podSuspension
-	case StateRetired:
-		return podRetirement
+	case StateQueued:
+		return podEnded
 	case StateFailed:
 		return podProcessEnded
 	}
@@ -811,15 +807,15 @@ func (m *Machine) podStarted(hold *podHold, loc runtime.Locator) {
 }
 
 // podStartFailed is hold's start failing before its process started: the pod's start goes to the
-// next start at once, and a retry of this launch asks again. A start a suspension cut short
-// (stopStart, startCutShort) is that suspension's end of the hold.
+// next start at once, and a retry of this launch asks again. A start an end cut short
+// (stopStart, startCutShort) is that end's end of the hold.
 func (m *Machine) podStartFailed(hold *podHold) {
 	if hold == nil {
 		return
 	}
 	why := podFailedLaunch
 	if m.startCutShort() {
-		why = podSuspension
+		why = podEnded
 	}
 	m.deps.PodStarts.end(hold, why)
 }
@@ -828,7 +824,7 @@ func (m *Machine) podStartFailed(hold *podHold) {
 // records. A claim still booting with that load's process is loading still. One registered or
 // later with it settles: its load ends podLoadSettle after the registration, at a timer of the
 // gate's own (PodStarts.settle), and the record is dropped once the gate says that settle ended
-// it, which writes nothing here. Anything else ends the load now: a claim suspended or retired,
+// it, which writes nothing here. Anything else ends the load now: a claim suspended or queued,
 // or one whose process ended — it died, its claim failed, or a relaunch moved the claim past it —
 // during its load or its settle alike. A process the runtime has reported gone ended its load
 // whatever state the claim still reads (processGone): a relaunch the wake pacing parks keeps the

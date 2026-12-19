@@ -119,23 +119,6 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			},
 		},
 		{
-			name:         "hold met by start",
-			issue:        "LEGION-209",
-			wantRole:     claim.RoleTester,
-			wantLook:     1,
-			wantReported: []bool{false},
-			run: func(t *testing.T) (*pgxpool.Pool, int, time.Time) {
-				rig := childCheckRig(t)
-				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
-				if res := rig.apply("operator-hold", intake.CheckLookEnded{
-					Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Cause: "operator hold",
-				}); res.Refusal != nil {
-					t.Fatalf("hold met by start refused: %+v", res.Refusal)
-				}
-				return rig.pool, before, checkOpened
-			},
-		},
-		{
 			name:         "failed claim",
 			issue:        "LEGION-209",
 			wantRole:     claim.RoleTester,
