@@ -148,13 +148,13 @@ func TestTheKeptLanesRequestsCountUnderKeptLaneAlone(t *testing.T) {
 		bus.JetStreamAPIAnswersMetric + `{family="STREAM.INFO",origin="sdk",caller="none",code="none"}`:        1,
 		bus.JetStreamOperationOutcomesMetric + `{caller="kept_lane",kind="api",outcome="success",code="none"}`: 1,
 	}, func(t *testing.T) {
-		if _, err := keptRoleLanes(ctx, cfg, role); err != nil {
+		if _, err := keptRoleLanes(ctx, cfg, role, &keptRoleGuard{}); err != nil {
 			t.Fatalf("discover the role's keep-time lanes: %v", err)
 		}
 	})
 	row("the sweep's lane-head read of a lane with no copy", keptLaneRead("STREAM.MSG.GET", "10037"), func(t *testing.T) {
 		var hold keptSweepHold
-		if laneHasCopiesLeft(ctx, cfg, lane, []walkedKeptCopy{{seq: 1}}, &hold) {
+		if laneHasCopiesLeft(ctx, cfg, lane, []walkedKeptCopy{{seq: 1}}, &hold, &keptRoleGuard{}) {
 			t.Fatalf("a lane with no copy reads as one with copies left")
 		}
 	})
