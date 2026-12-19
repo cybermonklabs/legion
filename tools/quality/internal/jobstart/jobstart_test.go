@@ -1,4 +1,4 @@
-package busy
+package jobstart
 
 import (
 	"context"
@@ -59,7 +59,7 @@ func query(srv *httptest.Server, runner string) Query {
 	return Query{API: srv.URL, Token: "secret", Repo: "acme/repo", RunID: "77", Attempt: "2", Runner: runner}
 }
 
-func TestBusyReadsThisRunnersJobStart(t *testing.T) {
+func TestReadFindsThisRunnersJobStart(t *testing.T) {
 	var asked []string
 	srv := fakeAPI(t, [][]fakeJob{
 		{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}},
@@ -77,7 +77,7 @@ func TestBusyReadsThisRunnersJobStart(t *testing.T) {
 	}
 }
 
-func TestBusyReadOfARefusedCallIsAnError(t *testing.T) {
+func TestReadOfARefusedCallIsAnError(t *testing.T) {
 	var asked []string
 	srv := fakeAPI(t, [][]fakeJob{{}}, &asked)
 	q := query(srv, "GitHub Actions 9")
@@ -88,7 +88,7 @@ func TestBusyReadOfARefusedCallIsAnError(t *testing.T) {
 	}
 }
 
-func TestBusyReadWithNoJobOfThisRunnerIsAnError(t *testing.T) {
+func TestReadWithNoJobOfThisRunnerIsAnError(t *testing.T) {
 	var asked []string
 	srv := fakeAPI(t, [][]fakeJob{{{Name: "changes", RunnerName: "GitHub Actions 1", CreatedAt: "2026-11-29T10:00:00Z", StartedAt: "2026-11-29T10:00:05Z"}}}, &asked)
 	_, err := Read(context.Background(), srv.Client(), query(srv, "GitHub Actions 9"))
