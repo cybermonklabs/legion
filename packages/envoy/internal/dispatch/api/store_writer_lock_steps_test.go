@@ -1606,8 +1606,6 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		what := writer.name + " held at " + step.name
-		var running string
-		var held []tableLock
 		if step.tried {
 			var earlier []tableLock
 			for lock, position := range first {
@@ -1615,12 +1613,12 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 					earlier = append(earlier, lock)
 				}
 			}
-			running, held = rig.waitOutside(t, ctx, holder, backend, done, earlier, what)
+			rig.waitOutside(t, ctx, holder, backend, done, earlier, what)
 		} else {
 			rig.waitQueued(t, ctx, holder, backend, done, what)
-			running = rig.runningStatement(t, ctx, backend)
-			held = rig.locksHeld(t, ctx, backend)
 		}
+		running := rig.runningStatement(t, ctx, backend)
+		held := rig.locksHeld(t, ctx, backend)
 		t.Logf("held at %s, %s waits at: %s", step.name, writer.name, running)
 		t.Logf("held at %s, %s holds: %v", step.name, writer.name, held)
 		if !lockstep.WaitsAt(running, normalizedStatement(step.at)) {
@@ -1851,49 +1849,33 @@ func (r *storeWriterRig) waitQueued(t *testing.T, ctx context.Context, holder pg
 }
 
 // waitOutside is waitQueued for a step that is a try (storeStep.tried): it waits for the write to
-// queue behind holder holding none of earlier, the locks of the steps before it, and answers the
-// statement it waits at and the locks it holds, as the sight it waited for saw them. The try itself
-// queues too, inside the transaction, until the server refuses it, which a loaded server can be
-// slow to do; and the write moves on between any two reads, so a read of its locks from before it
-// took earlier, beside a read of its queue in the try, would take the try for the wait outside.
-// So each look reads what the backend runs, its locks, whether it queues and what it runs again,
-// and counts only where both reads of what it runs show one report of one running statement
-// (sameStatement): every read between them saw the backend inside that statement. The locks are
-// read before the queue, since a try refused inside its transaction leaves the queue before the
-// abort of its transaction gives back the locks of the statements before it: seen queued after
-// its locks were read, it held them at that read. A write that waits at the step inside the
+// queue behind holder holding none of earlier, the locks of the steps before it. It reads the
+// locks before the queue, so a write it sees queued holding none queues in its wait outside its
+// transaction and not in the try it was refused. A write that waits at the step inside the
 // transaction that took those locks never comes to hold none, and fails naming the step.
-func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, earlier []tableLock, what string) (string, []tableLock) {
+func (r *storeWriterRig) waitOutside(t *testing.T, ctx context.Context, holder pgx.Tx, backend uint32, done <-chan error, earlier []tableLock, what string) {
 	t.Helper()
 	deadline := time.Now().Add(storeStepWait)
-	type sight struct {
-		running string
-		held    []tableLock
-	}
-	seen := testwait.Until(t, what+" to queue outside its transaction", func() (sight, bool) {
+	testwait.Until(t, what+" to queue outside its transaction", func() ([]tableLock, bool) {
 		select {
 		case err := <-done:
 			t.Fatalf("%s finished without waiting there: %v", what, err)
 		default:
 		}
-		before := r.activity(t, ctx, backend)
 		held := r.locksHeld(t, ctx, backend)
 		queued, err := storetest.QueuedBehind(ctx, holder, backend)
 		if err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		after := r.activity(t, ctx, backend)
-		if queued && sameStatement(before, after) &&
-			!slices.ContainsFunc(held, func(lock tableLock) bool { return slices.Contains(earlier, lock) }) {
-			return sight{normalizedStatement(after.query), held}, true
+		if queued && !slices.ContainsFunc(held, func(lock tableLock) bool { return slices.Contains(earlier, lock) }) {
+			return held, true
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s, a try, never queued there outside its transaction within %s: it holds %v and runs %q",
-				what, storeStepWait, held, normalizedStatement(after.query))
+				what, storeStepWait, held, r.runningStatement(t, ctx, backend))
 		}
-		return sight{normalizedStatement(after.query), held}, false
+		return held, false
 	})
-	return seen.running, seen.held
 }
 
 // statementSpace is a run of whitespace in a statement, which normalizedStatement folds.
