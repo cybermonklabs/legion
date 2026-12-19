@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"reflect"
@@ -1169,10 +1170,9 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 		}
 		releaseJudgement()
 		b.readToTheEnd("the refusal of page b's list")
-		b.requireRefusal()
-		if b.statuses[len(b.statuses)-1] != 0 {
-			t.Fatalf("page b's list was answered %v", b.statuses)
-		}
+		// The deletion can put a message on b's hold before the refusal. In that case the refusal
+		// passes the hold, but its 0 stays behind it and is dropped at the close.
+		b.requireRefusal(true)
 		for {
 			flag, status := pageFrameStatus(t, a.doc, testwait.Receive(t, "the room's answer to page a's deletion", frames))
 			if !status {
@@ -1209,6 +1209,81 @@ func TestConcurrentPageUpdatesAreEachJudgedUnderTheLock(t *testing.T) {
 		}
 		requireNoRequirementOrList(t, s, room, a.doc)
 	})
+}
+
+// pageCheckRoomHeld is pageCheckRoom with a store gate and a delivery limit longer than the hold.
+func pageCheckRoomHeld(t *testing.T) (*Service, string, *statusFramePage, *statusFramePage, *gatedAppends) {
+	t.Helper()
+	_, logger := testLogger(slog.LevelWarn)
+	database := storetest.Open(t)
+	room := createDocument(t, database, pageCheckSeed)
+	tree, err := pmdoc.Parse(pageCheckSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update, err := encodeDocumentTreeHolding(tree, tree, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendUpdates(t, NewPgVersioned(database), room, update)
+	gate := newGatedAppends(database, logger)
+	deps := testServiceDeps(database)
+	deps.Logger = logger
+	deps.Persistence = gate
+	deps.StoreDeliveryLimit = time.Hour
+	deps.Settle = time.Hour
+	s := New(deps)
+	s.SetFormGate(formKept)
+	testcleanup.Add(t, func() {
+		// An append may already be inside the gate, so release it before shutdown waits for it.
+		gate.release()
+		if err := s.Shutdown(context.Background()); err != nil {
+			t.Errorf("shutdown document service: %v", err)
+		}
+	})
+	server := newTestServer(t, s)
+	a := dialWritableStatusFramePage(t, server.URL, room)
+	a.handshake()
+	b := dialWritableStatusFramePage(t, server.URL, room)
+	b.handshake()
+	waitForLandedAppends(t, s, room)
+	return s, room, a, b, gate
+}
+
+// A refused page is told what was refused even while the room holds its messages for the store.
+// The refusal message names the refused items' clients and clocks alone (refusedClientClocks), so
+// it carries no document content and answers no frame. Before cybermonklabs/ygo v1.55.1-legion.28
+// it stayed behind held messages and the close dropped it, so the page could not mark its edits.
+func TestARefusedPageIsToldWhatWasRefusedWhileTheStoreHolds(t *testing.T) {
+	t.Parallel()
+	s, room, a, b, gate := pageCheckRoomHeld(t)
+	live := s.srv.GetDoc(room)
+	instance := s.instanceOf(live)
+	gate.hold()
+	held := typedParagraph(t, "held while the store waits")
+	a.sendSync(ygsync.EncodeUpdate(held))
+	testwait.Until(t, "the store to hold page a's paragraph and the room to hold its relay", func() (string, bool) {
+		instance.unstoredMu.Lock()
+		relaysHeld := len(instance.delivery.waiting)
+		instance.unstoredMu.Unlock()
+		atGate := gate.waiting.Load()
+		return fmt.Sprintf("%d appends at the gate, %d relays held", atGate, relaysHeld), atGate > 0 && relaysHeld > 0
+	})
+	if !pageHolds(t, live, held) {
+		t.Fatal("the room does not hold page a's paragraph")
+	}
+	// Page b sends a list inside a requirement, which the page check refuses.
+	list := pageChild("requirement", "bullet_list")(t, copyPageDocument(t, crdt.EncodeStateAsUpdateV1(a.doc, nil), 816))
+	b.refusing(list)
+	b.sendSync(ygsync.EncodeUpdate(list))
+	b.readToTheEnd("the refusal of page b's list")
+	b.requireRefusal(true)
+	if len(b.statuses)+1 != b.answered {
+		t.Fatalf("the refused list was answered %v while b held an unstored relay", b.statuses)
+	}
+	if pageHolds(t, b.doc, held) {
+		t.Fatal("page b received page a's paragraph, which the store does not hold")
+	}
 }
 
 func TestTwoConcurrentRowDeletionsBothApply(t *testing.T) {

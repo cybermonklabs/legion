@@ -645,17 +645,17 @@ func (s *statusFramePage) requireArranged(expect []string) {
 		s.t.Fatalf("the room closed the socket with %d and the reason %q, which a trace's end line cannot write: it takes one word of printable ASCII", closed.Code, closed.Text)
 	}
 	if s.refused != nil {
-		s.requireRefusal()
+		s.requireRefusal(false)
 	} else if len(s.stateless) > 0 {
 		s.t.Fatalf("the page read the stateless messages %q, and the row arranges none", s.stateless)
 	}
 }
 
-// requireRefusal fails the test unless the page read the room's refusal of the frame the row
-// named (refusing): one stateless message, the refusal message, whose pairs are the client and
-// clock the row named and no other; that message and then a SyncStatus as the last two messages
-// the page read; and the socket's end with the close 4413 DOC_UPDATE_REFUSED.
-func (s *statusFramePage) requireRefusal() {
+// requireRefusal checks the refusal's client and clock and the 4413 close. On an unheld socket the
+// one refusal message is followed by SyncStatus 0. If allowHeld is true, a socket with messages
+// already held may instead close immediately after the refusal: the 0 stays behind those messages
+// so it cannot be paired with an earlier frame, and the close drops it.
+func (s *statusFramePage) requireRefusal(allowHeld bool) {
 	s.t.Helper()
 	if len(s.stateless) != 1 {
 		s.t.Fatalf("the page read the stateless messages %q, and the row expects the refusal message alone", s.stateless)
@@ -666,12 +666,50 @@ func (s *statusFramePage) requireRefusal() {
 		s.t.Fatalf("the room's stateless message is %q, and the row expects %s[[%d,%d]], naming the refused edit's client and first clock alone",
 			s.stateless[0], contracts.DocumentUpdateRefusedMessagePrefix, s.refused[0], s.refused[1])
 	}
-	if last := len(s.reads) - 1; last < 1 || s.reads[last-1] != hocuspocusStatelessType || s.reads[last] != hocuspocusSyncStatusType {
-		s.t.Fatalf("the page read messages of the types %v, and the row expects the refusal message and then a SyncStatus last", s.reads)
+	if !s.refusalEnding(allowHeld) {
+		s.t.Fatalf("the page read messages of the types %v and SyncStatus flags %v, want the refusal followed by 0 (unanswered close allowed: %t)",
+			s.reads, s.statuses, allowHeld)
 	}
 	closed, framed := s.closeFrame()
 	if !framed || closed.Code != contracts.DocumentTooLargeCloseCode || closed.Text != contracts.DocumentUpdateRefusedCloseReason {
 		s.t.Fatalf("the socket ended with %v, and the row expects the close %d %s", s.ended, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)
+	}
+}
+
+// refusalEnding checks the message order and that no extra status answered a refused frame 1.
+func (s *statusFramePage) refusalEnding(allowHeld bool) bool {
+	last := len(s.reads) - 1
+	zeroFollows := last >= 1 && s.reads[last-1] == hocuspocusStatelessType &&
+		s.reads[last] == hocuspocusSyncStatusType && len(s.statuses) == s.answered &&
+		len(s.statuses) > 0 && s.statuses[len(s.statuses)-1] == 0
+	closedUnanswered := allowHeld && last >= 0 && s.reads[last] == hocuspocusStatelessType && len(s.statuses)+1 == s.answered
+	return zeroFollows || closedUnanswered
+}
+
+func TestARefusalEndingDoesNotAcceptAnExtraSuccess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		reads     []uint64
+		statuses  []uint64
+		answered  int
+		allowHeld bool
+		want      bool
+	}{
+		{name: "unheld refusal then zero", reads: []uint64{8, 5, 8}, statuses: []uint64{1, 0}, answered: 2, want: true},
+		{name: "held refusal without zero", reads: []uint64{8, 5}, statuses: []uint64{1}, answered: 2, allowHeld: true, want: true},
+		{name: "unheld refusal without zero", reads: []uint64{8, 5}, statuses: []uint64{1}, answered: 2},
+		{name: "success before refusal then zero", reads: []uint64{8, 8, 5, 8}, statuses: []uint64{1, 1, 0}, answered: 2, allowHeld: true},
+		{name: "success after refusal", reads: []uint64{8, 5, 8}, statuses: []uint64{1, 1}, answered: 2, allowHeld: true},
+		{name: "success before a held close", reads: []uint64{8, 8, 5}, statuses: []uint64{1, 1}, answered: 2, allowHeld: true},
+		{name: "zero before a held close", reads: []uint64{8, 8, 5}, statuses: []uint64{1, 0}, answered: 2, allowHeld: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := statusFramePage{reads: tc.reads, statuses: tc.statuses, answered: tc.answered}
+			if got := page.refusalEnding(tc.allowHeld); got != tc.want {
+				t.Fatalf("refusal ending = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 
