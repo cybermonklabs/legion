@@ -79,6 +79,7 @@ type famKeyedRecoverySeed struct {
 	Name        string
 	Method      string
 	Path        string
+	Pattern     string
 	Body        string
 	Headers     http.Header
 	Key         string
@@ -124,7 +125,7 @@ var (
 	famKeyedRecoveryNames = []string{"committed-broadcast", "committed-upload", "committed-status-change", "abandoned-status-change"}
 
 	famKeyedRefusedRunTables = []string{"going_requests", "going_events", "going_request_posts"}
-	famKeyedClientTables     = []string{"artifacts", "artifact_versions"}
+	famKeyedClientTables     = []string{"artifacts", "artifact_versions", "artifact_version_counts"}
 )
 
 const famKeyedRefusedRunEntry = "r05-patch-api-v1-issues-key-labels"
@@ -385,6 +386,20 @@ func famKeyedAssertPreClaimRefusal(t *testing.T, label string, wantStatus int, w
 	if rep := ans.header.Get(contracts.IdempotencyReplayedHeader); rep != "" {
 		t.Errorf("%s: pre-claim refusal set %s=%q", label, contracts.IdempotencyReplayedHeader, rep)
 	}
+	if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
+		CaseID: label,
+		Tokens: sideTokens,
+	}); len(findings) != 0 {
+		t.Errorf("%s: layered R4 scanner detected leak: %s", label, formatLeakFindingsSummary(findings))
+	}
+}
+
+// famKeyedAssertHeadRefusal holds ans, H's answer within window to a request of method it refuses
+// before its key claim, to want whole (identifierHeadRefusalDiffs), which names no key back and
+// marks no replay, and its answer and log lines to holding no side token.
+func famKeyedAssertHeadRefusal(t *testing.T, label string, want identifierHeadRefusal, method string, sideTokens []identifierSideTokenPair, ans httpAnswer, window identifierTimeWindow, logLines []string) {
+	t.Helper()
+	assertIdentifierHeadRefusal(t, label, want, method, ans, window)
 	if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
 		CaseID: label,
 		Tokens: sideTokens,
@@ -766,7 +781,7 @@ func (s *famKeyedSettler) awaitNodeBackfill(t *testing.T, label string, target *
 
 // identifierServerLiveWindow is the live window of each server process a stack starts: three of
 // its heartbeats (processes.LiveWindow = 3 * boot.ProcessHeartbeat, startup_preflight.go:42-44 at
-// W 6cece6d2, B b8d58194 and H), its heartbeat being identifierProcessHeartbeat under the quiet
+// W 6cece6d2, B 9021eea7 and H), its heartbeat being identifierProcessHeartbeat under the quiet
 // schedule (identifierQuietBackground). A test binary's processes.LiveWindow keeps its 15 s default,
 // inside which a server heartbeating every 5 minutes is seldom listed.
 const identifierServerLiveWindow = 3 * identifierProcessHeartbeat
@@ -1129,6 +1144,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Name:        "committed-broadcast",
 			Method:      http.MethodPost,
 			Path:        "/api/v1/broadcasts",
+			Pattern:     "/api/v1/broadcasts",
 			Body:        bcBody,
 			Headers:     bcHeaders,
 			Key:         bcKey,
@@ -1164,6 +1180,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Name:        "committed-upload",
 			Method:      http.MethodPost,
 			Path:        upPath,
+			Pattern:     "/api/v1/issues/{key}/artifacts",
 			Body:        upBody,
 			Headers:     upHeaders,
 			Key:         upKey,
@@ -1172,7 +1189,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			WantCode:    "INVALID_ARTIFACT",
 			WantField:   "name",
 			SideTokens:  []identifierSideTokenPair{{FieldID: "name", Left: upLeft, Right: upRight}},
-			ExtraTables: []string{"artifacts", "artifact_versions"},
+			ExtraTables: []string{"artifacts", "artifact_versions", "artifact_version_counts"},
 			RowDigest:   famKeyedKeyRowDigest(t, w.Pool, upLogin, upKey, true),
 		})
 	})
@@ -1200,6 +1217,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Name:        "committed-status-change",
 			Method:      http.MethodPost,
 			Path:        scPath,
+			Pattern:     "/api/v1/issues/{key}/status-change",
 			Body:        scBody,
 			Headers:     scHeaders,
 			Key:         scKey,
@@ -1322,6 +1340,7 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			Name:        "abandoned-status-change",
 			Method:      http.MethodPost,
 			Path:        abPath,
+			Pattern:     "/api/v1/issues/{key}/status-change",
 			Body:        abBody,
 			Headers:     abHeaders,
 			Key:         abKey,
@@ -1438,10 +1457,11 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				settler.settle(t, "keyed/"+entry.ID+"/fresh-key", target, famKeyedBuiltAuthorization(target, req), req.ExtraTables)
 
 				before := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
-				ans, _, logLines := target.sendBuilt(t, req)
+				ans, window, logLines := target.sendBuilt(t, req)
 				after := captureEffectSnapshot(t, context.Background(), target.Pool, target.Probes, req.ExtraTables)
 
-				famKeyedAssertPreClaimRefusal(t, "keyed/"+entry.ID+"/fresh-key", entry.Status, entry.Code, entry.Field, req.SideTokens, ans, logLines)
+				famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/fresh-key",
+					identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, req.Path, entry.Status, entry.Code, entry.Field), req.Method, req.SideTokens, ans, window, logLines)
 				if keys, steps, msgKeys := famKeyedKeyCount(t, target.Pool, key); keys != 0 || steps != 0 || msgKeys != 0 {
 					t.Errorf("keyed/%s/fresh-key: refused write left key rows (request_keys=%d steps=%d message_send_request_keys=%d)",
 						entry.ID, keys, steps, msgKeys)
@@ -1453,9 +1473,9 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 				cleanReq.IdempotencyKey = key
 				cleanReq.UserAgent = h.nextUserAgent("keyed-fresh-clean-" + entry.ID)
 				cleanAns, _, _ := target.sendBuilt(t, cleanReq)
-				if cleanAns.status != entry.Ordinary.Status {
-					t.Errorf("keyed/%s/fresh-key clean retry under same key: status=%d (code=%q), want %d",
-						entry.ID, cleanAns.status, cleanAns.code(), entry.Ordinary.Status)
+				if cleanAns.status != entry.Ordinary.Status || (entry.Ordinary.Code != "" && cleanAns.code() != entry.Ordinary.Code) {
+					t.Errorf("keyed/%s/fresh-key clean retry under same key: status=%d (code=%q), want %d %s",
+						entry.ID, cleanAns.status, cleanAns.code(), entry.Ordinary.Status, entry.Ordinary.Code)
 				}
 				if echoed := cleanAns.header.Get(contracts.IdempotencyKeyHeader); echoed != key {
 					t.Errorf("keyed/%s/fresh-key clean retry: %s=%q, want key echoed", entry.ID, contracts.IdempotencyKeyHeader, echoed)
@@ -1488,11 +1508,12 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 						settler.settle(t, "keyed/"+entry.ID+"/warning-key-finished", held, seed.Headers.Get("Authorization"), seed.ExtraTables)
 						beforeSnap := captureEffectSnapshot(t, context.Background(), held.Pool, held.Probes, seed.ExtraTables)
 						replayHeaders := famKeyedReplayHeaders(t, held, seed.Method, seed.Path, seed.Headers, seed.Key)
-						ans, logLines := famKeyedSendRaw(t, held, seed.Method, seed.Path, replayHeaders, seed.Body, h.nextUserAgent("keyed-wfin-"+entry.ID))
+						ans, observed, logLines := famKeyedSendObserved(t, held, seed.Method, seed.Path, replayHeaders, seed.Body, h.nextUserAgent("keyed-wfin-"+entry.ID))
 						afterSnap := captureEffectSnapshot(t, context.Background(), held.Pool, held.Probes, seed.ExtraTables)
 						afterRow := famKeyedKeyRowDigest(t, held.Pool, seed.Login, seed.Key, true)
 
-						famKeyedAssertPreClaimRefusal(t, "keyed/"+entry.ID+"/warning-key-finished", entry.Status, entry.Code, entry.Field, seed.SideTokens, ans, logLines)
+						famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/warning-key-finished",
+							identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, seed.Path, entry.Status, entry.Code, entry.Field), seed.Method, seed.SideTokens, ans, observed.Window, logLines)
 						if seed.StoredCode != "" {
 							t.Logf("keyed/%s/warning-key-finished held W's stored %d %s refusal, not an accepted control", entry.ID, seed.StoredStatus, seed.StoredCode)
 						}
@@ -1535,11 +1556,12 @@ func famKeyedRun(t *testing.T, h *identifierRefusalsHarness) {
 					beforeRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
 					beforeSnap := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
 					replayHeaders := famKeyedReplayHeaders(t, head, req.Method, req.Path, fullHeaders, key)
-					ans, logLines := famKeyedSendRaw(t, head, req.Method, req.Path, replayHeaders, req.Body, h.nextUserAgent("keyed-bfin-"+entry.ID))
+					ans, observed, logLines := famKeyedSendObserved(t, head, req.Method, req.Path, replayHeaders, req.Body, h.nextUserAgent("keyed-bfin-"+entry.ID))
 					afterSnap := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, req.ExtraTables)
 					afterRow := famKeyedKeyRowDigest(t, head.Pool, login, key, true)
 
-					famKeyedAssertPreClaimRefusal(t, "keyed/"+entry.ID+"/warning-key-finished", entry.Status, entry.Code, entry.Field, req.SideTokens, ans, logLines)
+					famKeyedAssertHeadRefusal(t, "keyed/"+entry.ID+"/warning-key-finished",
+						identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, req.Path, entry.Status, entry.Code, entry.Field), req.Method, req.SideTokens, ans, observed.Window, logLines)
 					if afterRow != beforeRow {
 						t.Errorf("keyed/%s/warning-key-finished: held B request_keys row changed", entry.ID)
 					}
@@ -1732,11 +1754,12 @@ func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgrad
 			upgraded.openWindow(t, "keyed/recovery-bearing/"+seed.Name)
 			beforeSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
 			headers := famKeyedReplayHeaders(t, upgraded, seed.Method, seed.Path, seed.Headers, seed.Key)
-			ans, logLines := famKeyedSendRaw(t, upgraded, seed.Method, seed.Path, headers, seed.Body, h.nextUserAgent("keyed-rec-"+seed.Name))
+			ans, observed, logLines := famKeyedSendObserved(t, upgraded, seed.Method, seed.Path, headers, seed.Body, h.nextUserAgent("keyed-rec-"+seed.Name))
 			afterSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
 			afterRow := famKeyedKeyRowDigest(t, upgraded.Pool, seed.Login, seed.Key, true)
 
-			famKeyedAssertPreClaimRefusal(t, "keyed/recovery-bearing/"+seed.Name, seed.WantStatus, seed.WantCode, seed.WantField, seed.SideTokens, ans, logLines)
+			famKeyedAssertHeadRefusal(t, "keyed/recovery-bearing/"+seed.Name,
+				identifierExpectedHeadRefusalOn(t, seed.Method, seed.Pattern, seed.Path, seed.WantStatus, seed.WantCode, seed.WantField), seed.Method, seed.SideTokens, ans, observed.Window, logLines)
 			if afterRow != beforeRow {
 				t.Errorf("keyed/recovery-bearing/%s: held key or recovery point changed", seed.Name)
 			}
@@ -2436,9 +2459,10 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 	guardHeaders.Set(contracts.IdempotencyKeyHeader, guardKey)
 	head.openWindow(t, label+"/guard")
 	before := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, tables)
-	guard, guardLogs := famKeyedSendRaw(t, head, http.MethodPost, uploadPath, guardHeaders, string(seedWire.RawBody), h.nextUserAgent("keyed-sdk-guard"))
+	guard, guardObserved, guardLogs := famKeyedSendObserved(t, head, http.MethodPost, uploadPath, guardHeaders, string(seedWire.RawBody), h.nextUserAgent("keyed-sdk-guard"))
 	after := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, tables)
-	famKeyedAssertPreClaimRefusal(t, label+"/guard", entry.Status, entry.Code, entry.Field, tokens, guard, guardLogs)
+	famKeyedAssertHeadRefusal(t, label+"/guard",
+		identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, uploadPath, entry.Status, entry.Code, entry.Field), http.MethodPost, tokens, guard, guardObserved.Window, guardLogs)
 	if keys, steps, msgKeys := famKeyedKeyCount(t, head.Pool, guardKey); keys != 0 || steps != 0 || msgKeys != 0 {
 		t.Errorf("%s/guard: refused write left key rows (request_keys=%d steps=%d message_send_request_keys=%d)", label, keys, steps, msgKeys)
 	}

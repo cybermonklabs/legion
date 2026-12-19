@@ -773,7 +773,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 		const label = "upload-clients/cli-json-name"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Upload CLI JSON lone-CR")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-		tables := []string{"artifacts", "artifact_versions"}
+		tables := []string{"artifacts", "artifact_versions", "artifact_version_counts"}
 		upload := newFamClientHandoff()
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, BeforeForward: upload.hook}})
 		newFamKeyedSettler(t).settle(t, label, head, "Bearer "+head.Creds.PersonalPersonToken, tables)
@@ -964,7 +964,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 					UserAgent:      h.nextUserAgent("upload-hc-" + tc.name),
 					IdempotencyKey: fieldRowDeterministicUUID("upload-hc-key-" + tc.name),
 					SideTokens:     []identifierSideTokenPair{{FieldID: "form:name", Left: left, Right: right}},
-					ExtraTables:    []string{"artifacts", "artifact_versions"},
+					ExtraTables:    []string{"artifacts", "artifact_versions", "artifact_version_counts"},
 				}, "INVALID_ARTIFACT", "name")
 			})
 		}
@@ -1002,7 +1002,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 					UserAgent:      h.nextUserAgent("upload-qname-" + owner.name),
 					IdempotencyKey: fieldRowDeterministicUUID("upload-qname-key-" + owner.name),
 					SideTokens:     []identifierSideTokenPair{{FieldID: "?name", Left: left, Right: right}},
-					ExtraTables:    []string{"artifacts", "artifact_versions"},
+					ExtraTables:    []string{"artifacts", "artifact_versions", "artifact_version_counts"},
 				}, "INVALID_ARTIFACT", "name")
 			})
 
@@ -1023,7 +1023,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 					UserAgent:      h.nextUserAgent("upload-qactor-" + owner.name),
 					IdempotencyKey: fieldRowDeterministicUUID("upload-qactor-key-" + owner.name),
 					SideTokens:     []identifierSideTokenPair{{FieldID: "actor.id", Left: left, Right: right}},
-					ExtraTables:    []string{"artifacts", "artifact_versions"},
+					ExtraTables:    []string{"artifacts", "artifact_versions", "artifact_version_counts"},
 				}, "ACTOR_KIND", "actor")
 			})
 		}
@@ -1070,7 +1070,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 				UserAgent:      h.nextUserAgent("upload-v1-dup-bad-first"),
 				IdempotencyKey: fieldRowDeterministicUUID("upload-v1-dup-bad-first"),
 				SideTokens:     []identifierSideTokenPair{{FieldID: "form:name", Left: left, Right: right}},
-				ExtraTables:    []string{"artifacts", "artifact_versions"},
+				ExtraTables:    []string{"artifacts", "artifact_versions", "artifact_version_counts"},
 			}, "INVALID_ARTIFACT", "name")
 		})
 	})
@@ -1095,7 +1095,7 @@ func famUploadRun(t *testing.T, h *identifierRefusalsHarness) {
 					UserAgent:      h.nextUserAgent("upload-filepart-name-" + ver),
 					IdempotencyKey: fieldRowDeterministicUUID("upload-filepart-name-" + ver),
 					SideTokens:     []identifierSideTokenPair{{FieldID: "form:name", Left: left, Right: right}},
-					ExtraTables:    []string{"artifacts", "artifact_versions"},
+					ExtraTables:    []string{"artifacts", "artifact_versions", "artifact_version_counts"},
 				}, "INVALID_ARTIFACT", "name")
 			})
 		}
@@ -1223,7 +1223,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		const leftTok, rightTok = "CLIFIRSTL", "CLIFIRSTR"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client first attempt refused")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-		tables := []string{"artifacts", "artifact_versions"}
+		tables := []string{"artifacts", "artifact_versions", "artifact_version_counts"}
 		upload := newFamClientHandoff()
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{{Target: head, BeforeForward: upload.hook}})
 		settler.settle(t, label, head, "Bearer "+head.Creds.PersonalPersonToken, tables, sharedBase)
@@ -1260,7 +1260,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		const leftTok, rightTok = "CLILOSTRL", "CLILOSTRR"
 		issueKey, _ := fieldRowCreateIssue(t, head, proj, "Client lost refusal")
 		uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-		tables := []string{"artifacts", "artifact_versions"}
+		tables := []string{"artifacts", "artifact_versions", "artifact_version_counts"}
 		upload := newFamClientHandoff()
 		proxy := famClientStartProxy(t, head, uploadPath, []famClientStep{
 			{Target: head, Drop: true, BeforeForward: upload.hook},
@@ -1324,7 +1324,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 		rowBefore := famKeyedKeyRowDigest(t, head.Pool, login, first.key, true)
 		versionsBefore, writeBefore := famKeyedArtifactWriteDigest(t, head.Pool, issueKey)
 		beforeLog := len(head.Process.Output.String())
-		beforeRetry := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		beforeRetry := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, []string{"artifacts", "artifact_versions", "artifact_version_counts"})
 		close(retry.resume)
 
 		res := testwait.Receive(t, label+": the CLI to end", cliDone)
@@ -1332,7 +1332,7 @@ func famClientRun(t *testing.T, h *identifierRefusalsHarness) {
 			t.Fatalf("%s: run dispatch CLI: %v", label, res.Err)
 		}
 		head.quiesce(t, label)
-		afterRetry := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, []string{"artifacts", "artifact_versions"})
+		afterRetry := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, []string{"artifacts", "artifact_versions", "artifact_version_counts"})
 		out, err := famClientOutcome(t, label, res)
 
 		attempts := proxy.recordedAttempts()

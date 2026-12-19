@@ -15,6 +15,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
 	"io"
 	"maps"
 	"net"
@@ -220,6 +224,9 @@ type identifierBuiltRequest struct {
 	// it needs longer than identifierWindowSpanBound (identifierWindowSpan); zero names none.
 	WindowBound      time.Duration
 	inventoryEffects *identifierRequestEffectDelta
+	// priorState, where set, receives the before snapshot of the request's inventory capture where
+	// the capture read one, which mixed-build holds to the other database's (famMiscPriorStateDiffs).
+	priorState *identifierEffectSnapshot
 }
 
 // identifierExchangeMoment is when sendBuiltWitnessed calls a request's exchange hook.
@@ -2295,6 +2302,10 @@ type identifierRoleStack struct {
 	// windowMu guards.
 	windowMu sync.Mutex
 	window   identifierWindowState
+	// startXact is the database's transaction snapshot, pg_current_snapshot(), as read before the
+	// stack's process first migrated or wrote it: a row whose xmin committed before it was written by
+	// what served the database earlier (famMiscPriorStateClass).
+	startXact string
 }
 
 func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, databaseURL string) *identifierRoleStack {
@@ -2310,7 +2321,7 @@ func startIdentifierRoleStack(t *testing.T, role string, input identifierRoleInp
 // identifierProcessHeartbeatSource is where each build reads the setting.
 const (
 	identifierProcessHeartbeat       = 5 * time.Minute
-	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B b8d58194 and at H, applied at startup_preflight.go:42-44 in each"
+	identifierProcessHeartbeatSource = "DISPATCH_TEST_PROCESS_HEARTBEAT read at cmd/dispatch/boot_config_testing.go:36 at W 6cece6d2, :40 at B 9021eea7 and at H, applied at startup_preflight.go:42-44 in each"
 )
 
 func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRoleInput, rig *identifierSharedRig, opts identifierStackOptions) *identifierRoleStack {
@@ -2412,6 +2423,15 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		listenerSessions: identifierListenerRegistrations{},
 		dispatchEnv:      env,
 		dispatchNATS:     dispatchNATSURL,
+	}
+	xactConn, err := pgx.Connect(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatalf("%s connect to read the transaction snapshot: %v", role, err)
+	}
+	err = xactConn.QueryRow(context.Background(), `SELECT pg_current_snapshot()::text`).Scan(&stack.startXact)
+	_ = xactConn.Close(context.Background())
+	if err != nil {
+		t.Fatalf("%s read the transaction snapshot: %v", role, err)
 	}
 	stack.launch(t, opts.GitHub)
 
@@ -3560,7 +3580,7 @@ func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierP
 // step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
 // The step this binary holds is the one B's process runs: the store package, the function
 // meaning_vectors_partition_name (migration 20261212052520:29-32) and go.mod are byte for byte the
-// same at B b8d58194 and H.
+// same at B 9021eea7 and H.
 func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
 	opened, err := store.Open(ctx, s.DatabaseURL)
 	if err != nil {
@@ -3895,12 +3915,12 @@ type identifierLapse struct {
 
 // identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
 // (identifierAwaitConsumer). The registration creates the consumer before it answers
-// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4037 at B b8d58194) and then
-// hands the session to its relay (:4228 at W, :4442 at B), whose restart deletes a consumer holding
+// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4048 at B 9021eea7) and then
+// hands the session to its relay (:4228 at W, :4454 at B), whose restart deletes a consumer holding
 // unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
-// then :702 at W, :766 then :785 at B) within one call budget of 5 s (relayRestartCallBudget,
-// cmd/listener/session_relay.go:1339 at W, :1485 at B; sessionConsumerCallTimeout,
-// session_delivery.go:88 at W, :89 at B). The fixture's sessions answer no frame, so their consumers
+// then :702 at W, :773 then :792 at B) within one call budget of 5 s (relayRestartCallBudget,
+// cmd/listener/session_relay.go:1339 at W, :2038 at B; sessionConsumerCallTimeout,
+// session_delivery.go:88 at W, :90 at B). The fixture's sessions answer no frame, so their consumers
 // hold such frames. A read can fall just after the delete, so the bound is twice that budget.
 const identifierConsumerRestartBound = 10 * time.Second
 
@@ -3938,17 +3958,17 @@ const (
 )
 
 // identifierReapWatch is what a wait for a lapsed session's reap has observed. The reaper deletes
-// the record (internal/session/reaper.go:239 at W 6cece6d2, :245 at B b8d58194) and then, in the
+// the record (internal/session/reaper.go:239 at W 6cece6d2, :245 at B 9021eea7) and then, in the
 // same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :329 at
 // B), records the consumer's resume floor before it deletes the consumer
-// (internal/bus/session_consumers.go:849 then :854 at W, :963 then :968 at B). The session's relay
+// (internal/bus/session_consumers.go:849 then :854 at W, :970 then :975 at B). The session's relay
 // deletes that consumer and creates it again under the same lock each time it restarts one holding
-// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :766 then :785 at B): at a registration
+// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :773 then :792 at B): at a registration
 // that wakes it, and after each pause, 2 s doubling to 30 s, that follows a frame unanswered for 3 s
-// (cmd/listener/session_relay.go:78,96-97 at W and B). So a delete advisory before the floor is a
-// restart's, and the consumer counts as deleted only where a read made at the floor or at a delete
-// advisory after it finds none: the reaper's delete drops the start a restart would create the
-// consumer at (:853 at W, :967 at B), so no restart brings it back after the floor.
+// (cmd/listener/session_relay.go:78,96-97 at W, :204,222-223 at B). So a delete advisory before the
+// floor is a restart's, and the consumer counts as deleted only where a read made at the floor or
+// at a delete advisory after it finds none: the reaper's delete drops the start a restart would
+// create the consumer at (:853 at W, :974 at B), so no restart brings it back after the floor.
 type identifierReapWatch struct {
 	deleted, floored, removed bool
 	restarts                  int
@@ -4333,7 +4353,7 @@ SELECT (SELECT event_id FROM suggestion_outcome_cursor) IS NOT NULL,
 // read of whether its cursor is set and of the events past it and suggestions not swept. A cursor
 // still unset owes the first pass on the database, which judges every suggestion and sets the
 // cursor whatever their ages (api/suggestion_outcomes.go judgeSuggestionPage, :348-360 at W
-// 6cece6d2, B b8d58194 and H).
+// 6cece6d2, :349-361 at B 9021eea7 and H).
 func identifierSuggestionOwed(cursorSet bool, events, suggestions int64) identifierOwed {
 	var unset int64
 	if !cursorSet {
@@ -4455,11 +4475,11 @@ const identifierSweepHoldBound = time.Minute
 // identifierSweepMark is what the suggestion outcome sweep has written on a database, as a hold
 // reads it: the cursor's event and, by id, what each suggestion holds of the sweep's judgment. Only
 // the sweep writes the cursor, sets swept or changes an outcome, and it deletes no row
-// (api/suggestion_outcomes.go :122-277 at W 6cece6d2, B b8d58194 and H); a request inserts its
-// suggestions 'ignored' and not swept (api/suggestions.go persistSuggestions, :1298 at W, :1311 at
-// B and H, under the defaults of migrations 0070 and 0155), and a delete of a suggestion's source
-// removes the row (0070's cascades). present is false on a database without the cursor table,
-// which no sweep writes.
+// (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :123-278 at B 9021eea7 and H); a request
+// inserts its suggestions 'ignored' and not swept (api/suggestions.go persistSuggestions, :1298 at
+// W, :1328 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
+// suggestion's source removes the row (0070's cascades). present is false on a database without
+// the cursor table, which no sweep writes.
 type identifierSweepMark struct {
 	present     bool
 	cursor      *int64
@@ -4973,11 +4993,10 @@ func (s *identifierRoleStack) logWindowSpan(t testing.TB, span identifierWindowS
 // a goroutine of its own (identifierDisplayTreeStoreBusy). It waits for the Legion facts loop's
 // events cursor to pass the newest event too (identifierLegionFactsBusy), as for the keyword
 // fill's: the table guard holds both cursors at or past every event a window wrote
-// (identifierCursorViolations). It waits too for the BM25 count fill a B or H process runs once on
-// a database W's seeds hold search items in (identifierBM25FillBusy), and for the check states
-// settler of B and H to settle each mark due (identifierCheckStatesOwedBusy). Once those have
-// settled it waits for the keyword spec vector pass to mark each issue version that a version the
-// keyword fill wrote replaced (identifierAwaitSpecVectors). It also waits for a listener_ready report
+// (identifierCursorViolations). It waits too for the check states settler of B and H to settle
+// each mark due (identifierCheckStatesOwedBusy). Once those have settled it waits for the keyword
+// spec vector pass to mark each issue version that a version the keyword fill wrote replaced
+// (identifierAwaitSpecVectors). It also waits for a listener_ready report
 // (identifierListenerReadyOwed), a document compaction the stack's serving process will make
 // (identifierCompactionOwed, over compactionReading) and the lapse of a hook stack's relay viewer's
 // sign-in confirmation (agentRelayConfirmationOwed) due within readyLead, which its caller takes
@@ -5026,12 +5045,12 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasFactsCursor, hasTermStats, hasTextTrees, hasBM25Fill, hasCheckStatesOwed, hasSpecMarks bool
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasFactsCursor, hasTermStats, hasTextTrees, hasCheckStatesOwed, hasSpecMarks bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
 		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.issue_facts_cursor') IS NOT NULL,
-		to_regclass('public.search_term_totals') IS NOT NULL, to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL,
+		to_regclass('public.search_term_totals') IS NOT NULL, to_regclass('public.text_trees') IS NOT NULL,
 		to_regclass('public.check_states_owed') IS NOT NULL, to_regclass('public.search_text_versions_spec') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasFactsCursor, &hasTermStats, &hasTextTrees, &hasBM25Fill, &hasCheckStatesOwed, &hasSpecMarks); err != nil {
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasFactsCursor, &hasTermStats, &hasTextTrees, &hasCheckStatesOwed, &hasSpecMarks); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -5259,18 +5278,6 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				mark("legion_facts", reason)
 			}
 		}
-		if hasBM25Fill {
-			var done bool
-			if err := s.Pool.QueryRow(ctx, `SELECT NOT EXISTS (SELECT FROM search_items_bm25_fill WHERE NOT done)`).Scan(&done); err != nil {
-				return fmt.Errorf("%s quiesce (%s) check the BM25 count fill: %w", s.Role, label, err)
-			}
-			if reason, owed := identifierBM25FillBusy(done); owed {
-				if fillDeadline := start.Add(identifierBM25FillBound); fillDeadline.After(deadline) {
-					deadline = fillDeadline
-				}
-				mark("bm25_fill", reason)
-			}
-		}
 		var dueMarks int
 		if hasCheckStatesOwed {
 			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM check_states_owed WHERE due_at <= now()`).Scan(&dueMarks); err != nil {
@@ -5386,16 +5393,17 @@ func identifierLegionFactsBusy(runs bool, position, newest int64) (string, bool)
 // (PassRetry, 10 s, and up to a tenth more) and its own pass, and over an event a write held back
 // within PassRetry of that write's end, inside the minute the loop allows a row to stand behind
 // its event (legionfacts.Freshness; legionfacts/consumer.go:29-58, :94, the same at W 6cece6d2, B
-// b8d58194 and H).
+// 9021eea7 and H).
 const identifierLegionFactsBound = time.Minute
 
 // identifierSpecVectorOwedSQL is whether the keyword spec vector pass has yet to mark the keyword
 // table's row k: an issue row with no mark in search_text_versions_spec and a later row of the same
-// issue, the pass's own candidates (textversions/specvectors.go:158-174 sweepCandidatesSQL), less a
-// row whose spec version holds markdown and no vector, which the pass leaves unmarked for a later
-// sweep (specVectorLeftSQL :138, sweepKeysQuery :202-209). The file is the same at W 6cece6d2, B
-// b8d58194 and H. The keyword fill's holder runs the pass after each fill pass that caught up
-// (textversions/run.go:157-170, :368), so the fill's cursor at the newest event says nothing of the
+// issue, the pass's own candidates (textversions/specvectors.go sweepCandidatesSQL), less a row
+// whose spec version holds markdown and no vector, which the pass leaves unmarked for a later sweep
+// (specVectorLeftSQL, sweepKeysQuery). Those statements are the same at W 6cece6d2, B 9021eea7 and
+// H, at :158-174, :138 and :202-209 at W and one line later at B and H. The keyword fill's holder
+// runs the pass after each fill pass that caught up (textversions/run.go:157-170 and :368 at W,
+// :156-164 and :379 at B and H), so the fill's cursor at the newest event says nothing of the
 // marks, and every row the condition holds is one the pass marks next. Each term is an EXISTS or a
 // comparison of columns no row holds null, so it is never null.
 const identifierSpecVectorOwedSQL = `k.kind = 'issue'
@@ -5454,35 +5462,16 @@ func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) 
 	}
 }
 
-// identifierBM25FillBusy is the settle's reading of the BM25 count fill (api.RunBM25CountsFill at B
-// and H; W has no such table): busy until its row records it done (search_items_bm25_fill.done).
-// The migration that adds it records it done on a database with no search items, and a B or H
-// process runs it once on a database W's seeds wrote search items in, each batch moving the fill's
-// row, a table outside every compared set.
-func identifierBM25FillBusy(done bool) (string, bool) {
-	if done {
-		return "", false
-	}
-	return "search_items_bm25_fill not done", true
-}
-
-// identifierBM25FillBound is how long a settle waits for the BM25 count fill: it starts once its
-// process serves, after the boot's search items fill on the same goroutine, takes the
-// search-items-fill lease and pauses before each batch while the process is slow to answer, as the
-// keyword fill does (sessionanswers.Pause), over the few search items a seeded database holds. A
-// fill whose lease another process holds tries again only after searchItemsFillRetry, 5 minutes,
-// which the settle does not wait out: it fails naming the fill.
-const identifierBM25FillBound = time.Minute
-
 // identifierCheckStatesOwedBusy is the settle's reading of the check states settler
 // (api.runCheckStates, which every B and H process runs; W has no such table): on a database that
 // has check_states_owed (present), busy while due marks (due_at <= now()) stand. A write to a
 // watched table inserts its mark in the writer's own transaction (check_states_owe, migration
-// 20261206090012), and the settler deletes it in the transaction that publishes its issue's
-// states, in a pass at most a second after the one before it (api/check_states.go:79-82,
-// :153-191 and :948 at b8d58194 and H), so a window closed before that pass holds the mark, a
-// table outside every compared set. A mark due later, which a settle leaves to read a CI record
-// again, is no settle's to wait for.
+// 20261206090012), whose notification wakes the settler: it deletes the mark in the transaction
+// that publishes its issue's states, in its next pass, which starts a second after the pass before
+// it at the soonest, or after the process's next LISTEN where the notification came while it was
+// not listening (api/check_states.go:73-77, :97-100, :147-183 and :1201 at B 9021eea7 and H), so a
+// window closed before that pass holds the mark, a table outside every compared set. A mark due
+// later, which a settle leaves to read a CI record again, is no settle's to wait for.
 func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
 	if !present || due == 0 {
 		return "", false
@@ -5515,13 +5504,12 @@ func identifierDisplayTreeStoreBusy(active int) (string, bool) {
 // TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
 // tables a case compares and to the two cursor workers the table guard holds to every event a
 // window wrote: a queued search index row, a keyword fill cursor or a Legion facts events cursor
-// before the newest event, a running term statistics query, a running display tree store, a BM25
-// count fill not done, a check state mark due and a replaced issue version the keyword spec vector
-// pass has not marked are each busy, and an empty queue, a cursor at or past the newest event, a
-// stack with no fill cursor or no facts events cursor, no running query, a fill done, no mark due,
-// a database with no check_states_owed (W's) and every replaced version marked are not. A fill
-// not done, the marks due and the unmarked versions are named by their tables, the marks and the
-// versions with their count, and a facts cursor behind by its table and both event ids.
+// before the newest event, a running term statistics query, a running display tree store, a check
+// state mark due and a replaced issue version the keyword spec vector pass has not marked are each
+// busy, and an empty queue, a cursor at or past the newest event, a stack with no fill cursor or no
+// facts events cursor, no running query, no mark due, a database with no check_states_owed (W's)
+// and every replaced version marked are not. The marks due and the unmarked versions are named by
+// their tables with their count, and a facts cursor behind by its table and both event ids.
 func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -5543,8 +5531,6 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 		{"no running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(0) }, false},
 		{"a running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(1) }, true},
 		{"no running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(0) }, false},
-		{"a BM25 count fill not done", func() (string, bool) { return identifierBM25FillBusy(false) }, true},
-		{"a BM25 count fill done", func() (string, bool) { return identifierBM25FillBusy(true) }, false},
 		{"check state marks due", func() (string, bool) { return identifierCheckStatesOwedBusy(true, 2) }, true},
 		{"no check state mark due", func() (string, bool) { return identifierCheckStatesOwedBusy(true, 0) }, false},
 		{"a database with no check_states_owed", func() (string, bool) { return identifierCheckStatesOwedBusy(false, 1) }, false},
@@ -5554,9 +5540,6 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 		if reason, busy := c.busy(); busy != c.want || (reason != "") != c.want {
 			t.Errorf("%s: busy=%t reason=%q, want busy=%t with a reason exactly when busy", c.name, busy, reason, c.want)
 		}
-	}
-	if reason, _ := identifierBM25FillBusy(false); !strings.Contains(reason, "search_items_bm25_fill") {
-		t.Errorf("a BM25 count fill not done is named %q, not by its table", reason)
 	}
 	if reason, _ := identifierCheckStatesOwedBusy(true, 2); !strings.Contains(reason, "check_states_owed") || !strings.Contains(reason, ": 2") {
 		t.Errorf("two check state marks due are named %q, not by their table and count", reason)
@@ -6120,7 +6103,7 @@ func TestIdentifierWindowsOpenUnderTheSweepHold(t *testing.T) {
 	t.Run("readying-a-window", func(t *testing.T) {
 		const label = "H-r4p POST"
 		readAt := began.Add(time.Minute)
-		settleFailed := errors.New("H-r4p quiesce (H-r4p POST) timed out after 1m0s; still busy: search_items_bm25_fill not done")
+		settleFailed := errors.New("H-r4p quiesce (H-r4p POST) timed out after 1m0s; still busy: Legion facts events cursor (issue_facts_cursor) at event 41, before the newest event 42")
 		holdFailed := errors.New("lock suggestion_outcome_cursor within 1m0s: context deadline exceeded")
 		readFailed := errors.New("read what the suggestion outcome sweep owes: connection reset")
 		taken := &identifierSweepHold{key: "127.0.0.1:5432/readied", label: label}
@@ -6511,6 +6494,9 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 		}
 		s.logPartitionSettle(t, "inventory before request", capture.partitions)
 		windowOpen = capture.before.At
+		if req.priorState != nil && capture.failure == nil {
+			*req.priorState = capture.before
+		}
 		defer func() {
 			finishAt := time.Now()
 			delta, guard, closedAt := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables, req.ReadTables)
@@ -6953,6 +6939,9 @@ type identifierRefusalsHarness struct {
 	tokenKeysOnce    sync.Once
 	tokenKeys        map[string]*rsa.PublicKey
 	tokenKeysErr     error
+	// upgradedReference is mixed-build's B-own database: a copy of UpgradedDB as W's seeding left
+	// it (famMiscReference), "" where the run holds no mixed-build.
+	upgradedReference string
 }
 
 func (h *identifierRefusalsHarness) nextUserAgent(prefix string) string {
@@ -7745,8 +7734,7 @@ type identifierWarningSeedGroup struct {
 // identifierWarningSeedGroups splits seeders, in registration order, into its runs of consecutive
 // seeders of one need. The seeders run in registration order across the groups too, so each meets
 // the rows the seeders before it wrote and none of those the seeders after it write, as on one
-// process: the read baselines list person-scoped rows the seeders before them wrote, and must not
-// list those the seeders after them write.
+// process.
 func identifierWarningSeedGroups(seeders []identifierWarningSeedHook) []identifierWarningSeedGroup {
 	var groups []identifierWarningSeedGroup
 	for _, seeder := range seeders {
@@ -7836,9 +7824,10 @@ func identifierSeedNeedFaults(group identifierWarningSeedGroup, routes map[strin
 }
 
 // identifierProcessHandover reads, from each process's own log, that role's process that stopped
-// deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2, B
-// b8d58194 and H) before role's process started on the same database registered (:82), so no two
-// of its processes served the database at once, and answers the record of it.
+// deregistered ("deregistered this server process", cmd/dispatch/registry.go:119 at W 6cece6d2,
+// :122 at B 9021eea7 and H) before role's process started on the same database registered (:82 at
+// W, :83 at B and H), so no two of its processes served the database at once, and answers the
+// record of it.
 func identifierProcessHandover(role, stopped, started string) (string, error) {
 	before, after := identifierStackProcessOf(stopped), identifierStackProcessOf(started)
 	switch {
@@ -8226,6 +8215,10 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 	// that omit a synthetic subtest name still seed before migrating to H-upgraded.
 	h.UpgradedDB = storetest.Empty(owner)
 	h.seedWarningOnce(t, owner, h.UpgradedDB)
+	// B-own's copy is taken here, the one point where W has stopped and H has not yet booted on it.
+	if h.Inputs.Mode == idRefModeComplete && h.Inputs.holdsFamily(famMiscMixedBuildFamily) {
+		h.upgradedReference = famMiscReference(owner, h.UpgradedDB)
+	}
 	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
 	return h.Upgraded
 }
@@ -8684,31 +8677,8 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								ans, headWindow, logLines := targetHead.sendBuilt(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
-								if ans.status != spec.HeadStatus {
-									t.Errorf("%s %s (%s, class=%s): status=%d, want refusal status %d", req.Method, req.Path, form, spec.Class, ans.status, spec.HeadStatus)
-								}
-								if strings.EqualFold(req.Method, http.MethodHead) {
-									if len(ans.body) != 0 {
-										t.Errorf("%s (%s): HEAD refusal carried %d body bytes, want 0", id, form, len(ans.body))
-									}
-								} else {
-									rb, parseErr := parseRefusalBody(ans.body)
-									if parseErr != nil {
-										t.Errorf("%s (%s): response is not a valid refusal body: %v", id, form, parseErr)
-									} else {
-										if rb.Code != spec.HeadCode {
-											t.Errorf("%s (%s): refusal code=%q, want %q", id, form, rb.Code, spec.HeadCode)
-										}
-										fieldWord := inventoryFieldWord(spec.RefusalField)
-										lowErr := strings.ToLower(rb.Error)
-										if !strings.Contains(lowErr, strings.ToLower(fieldWord)) || !strings.Contains(lowErr, "lone carriage return") || !strings.Contains(lowErr, "remove") {
-											t.Errorf("%s (%s): refusal error must name field %q, say 'lone carriage return' and say 'remove'", id, form, fieldWord)
-										}
-									}
-								}
-								if req.IdempotencyKey != "" && ans.header.Get("Idempotency-Key") != "" {
-									t.Errorf("%s (%s): new pre-claim refusal must not echo Idempotency-Key", id, form)
-								}
+								headWant := identifierExpectedHeadRefusalOn(t, entry.Method, entry.Pattern, req.Path, spec.HeadStatus, spec.HeadCode, spec.RefusalField)
+								assertIdentifierHeadRefusal(t, id+" ("+form+", class="+string(spec.Class)+")", headWant, req.Method, ans, headWindow)
 								if findings := scanIdentifierLeaks(ans.body, ans.header, logLines, identifierLeakScanConfig{
 									CaseID:               id + "/" + form,
 									Tokens:               req.SideTokens,
@@ -8735,6 +8705,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									if ansBase.status != spec.WarningStatus {
 										t.Errorf("B %s %s (%s, class=%s): status=%d, want warning baseline %d", baseReq.Method, baseReq.Path, form, spec.Class, ansBase.status, spec.WarningStatus)
 									}
+									identifierCheckBaseLinkBeforeHandler(t, "B "+id+" ("+form+")", headWant, ansBase)
 									if spec.WarningCode != "" {
 										if strings.EqualFold(baseReq.Method, http.MethodHead) {
 											if len(ansBase.body) != 0 {
@@ -9188,6 +9159,1068 @@ func inventoryFieldWord(field string) string {
 	return w
 }
 
+// identifierHeadRefusalWords is what a lone-CR refusal says after the field it names
+// (newLoneCRFieldError, api/line_feeds.go:46-48).
+const identifierHeadRefusalWords = " holds a lone carriage return; remove the lone carriage return"
+
+// identifierRefusalFieldNames are the inventory fields whose lone-CR refusal names a field other
+// than inventoryFieldWord's: a multipart upload's actor is refused as the body actor it is read as
+// (loneCRActorIDRefusal, api/line_feeds.go:75), and an external link's URL by its dotted path
+// (api/line_feeds.go:123).
+var identifierRefusalFieldNames = map[string]string{
+	"?actor":               "actor.id",
+	"form:actor":           "actor.id",
+	"external_links[].url": "external_links.url",
+}
+
+// identifierHeadRefusal is the whole answer the head gives a request it refuses for a lone CR
+// before any write, on the route Route names. Header holds every header but Content-Length and
+// Date, which identifierHeadRefusalDiffs checks by rule. LinkErr is why no /api/v1 Link is derived
+// for the request, whose Link then fails the check, naming it.
+type identifierHeadRefusal struct {
+	Route   string
+	Status  int
+	Body    []byte
+	Header  http.Header
+	LinkErr error
+}
+
+// identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
+// route pattern, for the lone CR in field: the field's refusal (newLoneCRFieldError) in the body
+// every refusal writes (errorBody, api/server.go:2857-2889, which json.Encoder ends with a line
+// feed), under the headers the route's chain sets on it: the JSON type, the Vary on Accept-Encoding
+// that compression adds before the Vary on Dispatch-Trees (api/server.go:1255, 1415), nosniff
+// (api/response_compression.go:56), and the version's: /api/v2's service-desc Link
+// (routes/service_desc.go), or /api/v1's Deprecation (routes/router.go:1576) and the Link of the
+// successor routes declares for the route (identifierV1RefusalLink).
+func identifierExpectedHeadRefusal(method, pattern, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
+	name, renamed := identifierRefusalFieldNames[field]
+	if !renamed {
+		name = inventoryFieldWord(field)
+	}
+	var body bytes.Buffer
+	_ = json.NewEncoder(&body).Encode(struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}{code, name + identifierHeadRefusalWords})
+	want := identifierHeadRefusal{Route: method + " " + pattern, Status: status, Body: body.Bytes(), Header: http.Header{
+		"Content-Type":           {"application/json"},
+		"Link":                   {wtobLinkV2ServiceDesc},
+		"Vary":                   slices.Clone(wtobVaryLines),
+		"X-Content-Type-Options": {"nosniff"},
+	}}
+	if strings.HasPrefix(pattern, "/api/v1/") {
+		want.Header.Set("Deprecation", wtobDeprecation)
+		want.Header.Del("Link")
+		route, declared := routes[want.Route]
+		if !declared {
+			want.LinkErr = fmt.Errorf("no route file or row of package api declares %s", want.Route)
+		} else if link, err := identifierV1RefusalLink(route, path); err != nil {
+			want.LinkErr = err
+		} else {
+			want.Header.Set("Link", link)
+		}
+	}
+	return want
+}
+
+// identifierExpectedHeadRefusalOn is identifierExpectedHeadRefusal under the successors the route
+// files of the tree the harness runs declare.
+func identifierExpectedHeadRefusalOn(t *testing.T, method, pattern, path string, status int, code, field string) identifierHeadRefusal {
+	t.Helper()
+	routes, err := identifierTreeV1Routes()
+	if err != nil {
+		t.Fatalf("read the /api/v1 routes' successors from %s: %v", identifierAPIDir, err)
+	}
+	return identifierExpectedHeadRefusal(method, pattern, path, status, code, field, routes)
+}
+
+// identifierV1Route is one /api/v1 route and the successor its declaration names, read as data
+// (successorIs, deletedFor and whenNone, api/routes_versions.go:106-135): Next and NextPattern
+// are the successor's method and version-free pattern, Next empty for a route that names none;
+// Query is the successor's query template, Bindings its path bindings, and None the list a
+// successful answer that resolved no value links, which no refusal reads.
+type identifierV1Route struct {
+	File, Method, Pattern          string
+	Next, NextPattern, Query, None string
+	Bindings                       map[string]string
+}
+
+// identifierV1Routes is each /api/v1 route by "<method> <pattern>".
+type identifierV1Routes map[string]identifierV1Route
+
+// identifierAPIDir is package api in the tree the harness runs.
+const identifierAPIDir = "../../internal/dispatch/api"
+
+// identifierTreeV1Routes is every /api/v1 route the route files and row files of identifierAPIDir
+// declare, with its successor.
+var identifierTreeV1Routes = sync.OnceValues(func() (identifierV1Routes, error) {
+	names, err := filepath.Glob(filepath.Join(identifierAPIDir, "route_api_v[12]*.go"))
+	if err != nil {
+		return nil, err
+	}
+	src := map[string][]byte{}
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		if src[filepath.Base(name)], err = os.ReadFile(name); err != nil {
+			return nil, err
+		}
+	}
+	if len(src) == 0 {
+		return nil, fmt.Errorf("no route file under %s", identifierAPIDir)
+	}
+	awaiting, err := fieldRowAwaitingV2()
+	if err != nil {
+		return nil, err
+	}
+	return identifierParseV1Routes(src, identifierAPIStringConstant, func(route string) bool { return awaiting[route] })
+})
+
+// identifierAPIStringConstant is the value of package api's string constant name.
+func identifierAPIStringConstant(name string) (string, error) {
+	names, err := filepath.Glob(filepath.Join(identifierAPIDir, "*.go"))
+	if err != nil {
+		return "", err
+	}
+	for _, path := range names {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return "", err
+		}
+		if strings.HasSuffix(path, "_test.go") || !bytes.Contains(src, []byte(name)) {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, src, parser.SkipObjectResolution)
+		if err != nil {
+			return "", err
+		}
+		for _, decl := range file.Decls {
+			gen, isGen := decl.(*ast.GenDecl)
+			if !isGen || gen.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				values := spec.(*ast.ValueSpec)
+				for i, id := range values.Names {
+					if id.Name != name {
+						continue
+					}
+					if i < len(values.Values) {
+						if lit, isLit := values.Values[i].(*ast.BasicLit); isLit && lit.Kind == token.STRING {
+							return strconv.Unquote(lit.Value)
+						}
+					}
+					return "", fmt.Errorf("constant %s in %s is no string literal", name, filepath.Base(path))
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("package api declares no constant %s", name)
+}
+
+// identifierParseV1Routes reads each /api/v1 route, and the successor it names, from src, package
+// api's route files and row files by file name: a route file's declareRoute with its Successor, or
+// for a test hook its own /api/v2/_test path, and a row file's declareRow served at both versions,
+// whose successor is the row itself (testHookRoutes and mountRow, api/routes_versions.go:650-680).
+// A value of a field it reads in a shape it does not know fails, naming the file, as does a route
+// file that names no successor and is no test hook or route awaitsV2 holds: a guessed successor
+// would hold the head to another route's Link. constant resolves a package-level string constant a
+// declaration names.
+func identifierParseV1Routes(src map[string][]byte, constant func(name string) (string, error), awaitsV2 func(route string) bool) (identifierV1Routes, error) {
+	routes := identifierV1Routes{}
+	var errs []error
+	fset := token.NewFileSet()
+	for _, name := range slices.Sorted(maps.Keys(src)) {
+		file, err := parser.ParseFile(fset, name, src[name], parser.SkipObjectResolution)
+		if err == nil {
+			var route identifierV1Route
+			var served bool
+			route, served, err = identifierV1RouteOf(file, constant, awaitsV2)
+			if key := route.Method + " " + route.Pattern; err == nil && served {
+				if earlier, taken := routes[key]; taken {
+					err = fmt.Errorf("declares %s, which %s declares too", key, earlier.File)
+				} else {
+					route.File = name
+					routes[key] = route
+				}
+			}
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", name, err))
+		}
+	}
+	return routes, errors.Join(errs...)
+}
+
+// identifierV1RouteOf is the /api/v1 route file declares, and false for a row /api/v2 alone serves.
+func identifierV1RouteOf(file *ast.File, constant func(string) (string, error), awaitsV2 func(string) bool) (identifierV1Route, bool, error) {
+	var calls []*ast.CallExpr
+	for _, decl := range file.Decls {
+		gen, isGen := decl.(*ast.GenDecl)
+		if !isGen || gen.Tok != token.VAR {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			for _, value := range spec.(*ast.ValueSpec).Values {
+				if call, isCall := value.(*ast.CallExpr); isCall && (identifierIsIdent(call.Fun, "declareRoute") || identifierIsIdent(call.Fun, "declareRow")) {
+					calls = append(calls, call)
+				}
+			}
+		}
+	}
+	if len(calls) != 1 || len(calls[0].Args) != 1 {
+		return identifierV1Route{}, false, fmt.Errorf("holds %d route declarations, want one of one argument", len(calls))
+	}
+	call := calls[0]
+	if identifierIsIdent(call.Fun, "declareRoute") {
+		lit, isLit := call.Args[0].(*ast.CompositeLit)
+		if !isLit || !identifierIsIdent(lit.Type, "routeDecl") {
+			return identifierV1Route{}, false, fmt.Errorf("declares %s, which is no routeDecl literal", identifierExprText(call.Args[0]))
+		}
+		return identifierRouteDeclOf(lit, constant, awaitsV2)
+	}
+	fn, isFunc := call.Args[0].(*ast.FuncLit)
+	if !isFunc {
+		return identifierV1Route{}, false, fmt.Errorf("declares a row by %s, which is no function literal", identifierExprText(call.Args[0]))
+	}
+	var returns []*ast.ReturnStmt
+	ast.Inspect(fn.Body, func(node ast.Node) bool {
+		switch n := node.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.ReturnStmt:
+			returns = append(returns, n)
+		}
+		return true
+	})
+	var row *ast.CompositeLit
+	if len(returns) == 1 && len(returns[0].Results) == 1 {
+		row, _ = returns[0].Results[0].(*ast.CompositeLit)
+	}
+	if row == nil || !identifierIsIdent(row.Type, "routeRow") {
+		return identifierV1Route{}, false, fmt.Errorf("declares a row whose function returns %d times, want one routeRow literal", len(returns))
+	}
+	fields, err := identifierLitFields(row)
+	if err != nil {
+		return identifierV1Route{}, false, err
+	}
+	if versions, set := fields["Versions"]; set {
+		if identifierIsIdent(versions, "onlyV2") {
+			return identifierV1Route{}, false, nil
+		}
+		return identifierV1Route{}, false, fmt.Errorf("serves a row at Versions %s, which this reader does not know", identifierExprText(versions))
+	}
+	method, err := identifierDeclMethod(fields["Method"])
+	if err != nil {
+		return identifierV1Route{}, false, err
+	}
+	pattern, err := identifierDeclString(fields["Pattern"], constant)
+	if err != nil {
+		return identifierV1Route{}, false, err
+	}
+	return identifierV1Route{Method: method, Pattern: "/api/v1" + pattern, Next: method, NextPattern: pattern}, true, nil
+}
+
+// identifierRouteDeclOf is the /api/v1 route a route file's routeDecl literal declares. A test
+// hook's successor is its /api/v2/_test path, the hook's path without /api/v1 and its /_test
+// segment under /_test (testHookV2Pattern, api/routes_versions.go:137-145).
+func identifierRouteDeclOf(lit *ast.CompositeLit, constant func(string) (string, error), awaitsV2 func(string) bool) (identifierV1Route, bool, error) {
+	fields, err := identifierLitFields(lit)
+	if err != nil {
+		return identifierV1Route{}, false, err
+	}
+	method, err := identifierDeclMethod(fields["Method"])
+	if err != nil {
+		return identifierV1Route{}, false, err
+	}
+	pattern, err := identifierDeclString(fields["Pattern"], constant)
+	if err != nil {
+		return identifierV1Route{}, false, err
+	}
+	if !strings.HasPrefix(pattern, "/api/v1") {
+		return identifierV1Route{}, false, fmt.Errorf("declares %s %s, which is no /api/v1 route", method, pattern)
+	}
+	route := identifierV1Route{Method: method, Pattern: pattern}
+	hook := false
+	if value, set := fields["TestHook"]; set {
+		if !identifierIsIdent(value, "true") && !identifierIsIdent(value, "false") {
+			return route, false, fmt.Errorf("states TestHook %s, which is no bool literal", identifierExprText(value))
+		}
+		hook = identifierIsIdent(value, "true")
+	}
+	next, named := fields["Successor"]
+	switch {
+	case hook && named:
+		return route, false, fmt.Errorf("is a test hook that names the successor %s, which its /api/v2/_test path replaces", identifierExprText(next))
+	case hook:
+		route.Next, route.NextPattern = method, "/_test"+strings.Replace(strings.TrimPrefix(pattern, "/api/v1"), "/_test", "", 1)
+	case named:
+		err = identifierSuccessorOf(next, constant, &route)
+	case !awaitsV2(method + " " + pattern):
+		err = fmt.Errorf("declares %s %s, which names no successor and is no test hook or route that awaits its /api/v2 route", method, pattern)
+	}
+	return route, true, err
+}
+
+// identifierSuccessorOf reads expr, a routeDecl's Successor, into route.
+func identifierSuccessorOf(expr ast.Expr, constant func(string) (string, error), route *identifierV1Route) error {
+	unknown := fmt.Errorf("names the successor %s, a shape this reader does not know", identifierExprText(expr))
+	call, isCall := expr.(*ast.CallExpr)
+	if !isCall {
+		return unknown
+	}
+	if sel, chained := call.Fun.(*ast.SelectorExpr); chained {
+		if sel.Sel.Name != "whenNone" || len(call.Args) != 1 || route.None != "" {
+			return unknown
+		}
+		none, err := identifierDeclString(call.Args[0], constant)
+		if err != nil {
+			return err
+		}
+		route.None = none
+		return identifierSuccessorOf(sel.X, constant, route)
+	}
+	if !identifierIsIdent(call.Fun, "successorIs") && !identifierIsIdent(call.Fun, "deletedFor") || len(call.Args) < 2 {
+		return unknown
+	}
+	method, err := identifierDeclMethod(call.Args[0])
+	if err != nil {
+		return err
+	}
+	target, err := identifierDeclString(call.Args[1], constant)
+	if err != nil {
+		return err
+	}
+	route.Next = method
+	route.NextPattern, route.Query, _ = strings.Cut(target, "?")
+	for _, arg := range call.Args[2:] {
+		binding, err := identifierDeclString(arg, constant)
+		if err != nil {
+			return err
+		}
+		name, value, bound := strings.Cut(binding, "=")
+		if !bound || name == "" {
+			return fmt.Errorf("names the successor binding %q, which is no <wildcard>=<value>", binding)
+		}
+		if route.Bindings == nil {
+			route.Bindings = map[string]string{}
+		}
+		route.Bindings[name] = value
+	}
+	return nil
+}
+
+// identifierLitFields is each field of lit by its name.
+func identifierLitFields(lit *ast.CompositeLit) (map[string]ast.Expr, error) {
+	fields := map[string]ast.Expr{}
+	for _, elt := range lit.Elts {
+		kv, keyed := elt.(*ast.KeyValueExpr)
+		if !keyed {
+			return nil, fmt.Errorf("holds the unkeyed field %s", identifierExprText(elt))
+		}
+		key, named := kv.Key.(*ast.Ident)
+		if !named {
+			return nil, fmt.Errorf("holds the field %s", identifierExprText(kv.Key))
+		}
+		fields[key.Name] = kv.Value
+	}
+	return fields, nil
+}
+
+// identifierDeclMethod is the method an http.Method constant names.
+func identifierDeclMethod(expr ast.Expr) (string, error) {
+	if sel, isSel := expr.(*ast.SelectorExpr); isSel && identifierIsIdent(sel.X, "http") {
+		if method, known := strings.CutPrefix(sel.Sel.Name, "Method"); known && method != "" {
+			return strings.ToUpper(method), nil
+		}
+	}
+	return "", fmt.Errorf("states the method %s, which is no http.Method constant", identifierExprText(expr))
+}
+
+// identifierDeclString is the string a literal or a package constant states.
+func identifierDeclString(expr ast.Expr, constant func(string) (string, error)) (string, error) {
+	switch e := expr.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			return strconv.Unquote(e.Value)
+		}
+	case *ast.Ident:
+		return constant(e.Name)
+	}
+	return "", fmt.Errorf("states %s, which is no string literal or constant", identifierExprText(expr))
+}
+
+func identifierIsIdent(expr ast.Expr, name string) bool {
+	id, isIdent := expr.(*ast.Ident)
+	return isIdent && id.Name == name
+}
+
+func identifierExprText(expr ast.Expr) string {
+	if expr == nil {
+		return "nothing"
+	}
+	return types.ExprString(expr)
+}
+
+// identifierV1RefusalLink is the Link of the head's refusal of route on path, or why none is
+// derived. The rule is the spec's, not a copy of the server's: the spec's Design (its
+// api/v1_successor.go item) says that on a refusal, "if filling the successor `Link` would use a
+// path or query value that holds a lone CR, return that route's existing unfilled successor
+// `Link`", checking "each raw value before escaping", and to keep "every unaffected refusal Link"
+// unchanged; the Verification document's R4 producer and replay cases assert a v1 follower
+// refusal's "existing unfilled successor Link" where the session path value holds a lone CR,
+// while "Clean, CRLF and literal-backslash-`r` controls retain B's filled Link". So a route that
+// names no successor links GET /api/v2; a lone CR in a value the fill would use gives the unfilled
+// Link, which names the successor's route in its title as B's does; and otherwise the declared
+// successor is filled from the request's path and query values. The routes
+// identifierRefusedBeforeHandler names take the unfilled Link too; any other fill that needs a
+// value the request does not carry is one the rule does not say, so no Link is derived for it.
+func identifierV1RefusalLink(route identifierV1Route, path string) (string, error) {
+	if route.Next == "" {
+		return wtobLinkV1Index, nil
+	}
+	rawPath, rawQuery, _ := strings.Cut(path, "?")
+	query, _ := url.ParseQuery(rawQuery)
+	carried := map[string]string{}
+	segments := strings.Split(rawPath, "/")
+	for i, segment := range strings.Split(route.Pattern, "/") {
+		name, wildcard := strings.CutPrefix(segment, "{")
+		if !wildcard || i >= len(segments) {
+			continue
+		}
+		name = strings.TrimSuffix(name, "}")
+		raw := segments[i]
+		if rest, isRest := strings.CutSuffix(name, "..."); isRest {
+			name, raw = rest, strings.Join(segments[i:], "/")
+		}
+		value, err := url.PathUnescape(raw)
+		if err != nil {
+			value = raw
+		}
+		carried[name] = value
+	}
+	var link strings.Builder
+	var loneCR bool
+	var needs []string
+	handlerNeeds := 0
+	put := func(name, value, from string, inQuery bool) {
+		switch {
+		case r4StringHoldsLoneCR(value):
+			loneCR = true
+		case value == "":
+			needs = append(needs, fmt.Sprintf("the %s value {%s}, which the request does not carry", from, name))
+		case inQuery:
+			link.WriteString(url.QueryEscape(value))
+		default:
+			link.WriteString(url.PathEscape(value))
+		}
+	}
+	fill := func(template string, each func(name string)) {
+		for {
+			text, rest, found := strings.Cut(template, "{")
+			link.WriteString(text)
+			if !found {
+				return
+			}
+			name, after, _ := strings.Cut(rest, "}")
+			each(name)
+			template = after
+		}
+	}
+	fromRequest := func(inQuery bool) func(string) {
+		return func(name string) {
+			if value, ok := carried[name]; ok {
+				put(name, value, "path", inQuery)
+			} else {
+				put(name, query.Get(name), "query", inQuery)
+			}
+		}
+	}
+	link.WriteString("</api/v2")
+	fill(route.NextPattern, func(name string) {
+		if binding, bound := route.Bindings[name]; bound {
+			fill(binding, fromRequest(false))
+		} else if value, ok := carried[name]; ok {
+			put(name, value, "path", false)
+		} else {
+			needs = append(needs, fmt.Sprintf("{%s}, a value only its handler resolves", name))
+			handlerNeeds++
+		}
+	})
+	if route.Query != "" {
+		link.WriteByte('?')
+		fill(route.Query, fromRequest(true))
+	}
+	link.WriteString(`>; rel="successor-version"`)
+	unfilled := wtobLinkV1Index + `; title="` + route.Next + " /api/v2" + route.NextPattern + `"`
+	switch {
+	case loneCR:
+		return unfilled, nil
+	case len(needs) > 0 && len(needs) == handlerNeeds && identifierRefusedBeforeHandler[route.Method+" "+route.Pattern]:
+		return unfilled, nil
+	case len(needs) > 0:
+		return "", fmt.Errorf("%s %s names the successor %s /api/v2%s, whose Link needs %s; the spec's rule fills a refusal's Link from the request's own values alone",
+			route.Method, route.Pattern, route.Next, route.NextPattern, strings.Join(needs, " and "))
+	}
+	return link.String(), nil
+}
+
+// identifierRefusedBeforeHandler are the /api/v1 routes, by name, whose lone-CR refusal carries the
+// route's existing unfilled successor Link though no value of the request holds a lone CR: each
+// successor needs a value only the route's handler resolves (the artifact's id from its slug, the
+// block's issue key), and the handler resolves it only after the refusal has answered, so B's own
+// refusal on these routes links the unfilled successor too. Every other route whose successor
+// needs a value the request does not carry still derives no Link.
+var identifierRefusedBeforeHandler = map[string]bool{
+	"POST /api/v1/issues/{key}/artifacts/{slug}/edits":      true,
+	"POST /api/v1/issues/{key}/artifacts/{slug}/versions":   true,
+	"POST /api/v1/projects/{key}/artifacts/{slug}/edits":    true,
+	"POST /api/v1/projects/{key}/artifacts/{slug}/versions": true,
+	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep":    true,
+}
+
+// identifierBaseLinkBeforeHandler judges B's answer to the form H refused under want, on a route
+// identifierRefusedBeforeHandler names: where B refuses the form too, both refusals answer before
+// the handler resolves the successor's value, so B's Link must be H's, and failure says how it is
+// not. An answer B accepted carries the success Link its handler filled, which no refusal rule
+// reads, so note says what it shows. Both are empty on any other route.
+func identifierBaseLinkBeforeHandler(want identifierHeadRefusal, base httpAnswer) (failure, note string) {
+	if !identifierRefusedBeforeHandler[want.Route] {
+		return "", ""
+	}
+	got, wantLink := base.header.Values("Link"), want.Header.Values("Link")
+	switch {
+	case base.status < http.StatusBadRequest:
+		return "", fmt.Sprintf("B accepted the form H refuses (status %d), with the success Link %q; H's refusal Link is %q", base.status, got, wantLink)
+	case !slices.Equal(got, wantLink):
+		return fmt.Sprintf("B refused the form (status %d) with Link %q on %s, want H's refusal Link %q", base.status, got, want.Route, wantLink), ""
+	}
+	return "", ""
+}
+
+// identifierCheckBaseLinkBeforeHandler fails t on identifierBaseLinkBeforeHandler's failure, and
+// logs its note.
+func identifierCheckBaseLinkBeforeHandler(t *testing.T, label string, want identifierHeadRefusal, base httpAnswer) {
+	t.Helper()
+	failure, note := identifierBaseLinkBeforeHandler(want, base)
+	if failure != "" {
+		t.Errorf("%s: %s", label, failure)
+	}
+	if note != "" {
+		t.Logf("%s: %s", label, note)
+	}
+}
+
+// identifierHeadRefusalDiffs is each way ans, the head's answer to method within window, is not
+// want: its status; its body, byte for byte, of which a HEAD answer carries none; each header want
+// names, with exactly its values, and no other header; one Content-Length, the length of the body
+// the refusal writes; and one HTTP-date within window (verifyHTTPDate). The answer's body is named
+// by its digest, since a leaked identifier would be in it.
+func identifierHeadRefusalDiffs(want identifierHeadRefusal, method string, ans httpAnswer, window identifierTimeWindow) []string {
+	var diffs []string
+	if ans.status != want.Status {
+		diffs = append(diffs, fmt.Sprintf("status=%d, want %d", ans.status, want.Status))
+	}
+	wantBody := want.Body
+	if strings.EqualFold(method, http.MethodHead) {
+		wantBody = nil
+	}
+	if !bytes.Equal(ans.body, wantBody) {
+		diffs = append(diffs, fmt.Sprintf("body (%d bytes, sha256=%s) is not the field's refusal %q", len(ans.body), sha256HexString(string(ans.body)), wantBody))
+	}
+	names := map[string]bool{"Content-Length": true, "Date": true}
+	for name := range ans.header {
+		names[http.CanonicalHeaderKey(name)] = true
+	}
+	for name := range want.Header {
+		names[http.CanonicalHeaderKey(name)] = true
+	}
+	if want.LinkErr != nil {
+		names["Link"] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		got, present := headerValuesCanonical(ans.header, name)
+		switch name {
+		case "Content-Length":
+			if length := strconv.Itoa(len(want.Body)); !slices.Equal(got, []string{length}) {
+				diffs = append(diffs, fmt.Sprintf("header Content-Length=%q on %s, want the refusal body's length %s", got, want.Route, length))
+			}
+		case "Date":
+			if !present {
+				diffs = append(diffs, "header Date is absent on "+want.Route)
+				continue
+			}
+			var res identifierComparisonResult
+			verifyHTTPDate("head", identifierObservedAnswer{Header: ans.header, Window: window}, &res)
+			diffs = append(diffs, res.Differences...)
+		default:
+			if name == "Link" && want.LinkErr != nil {
+				diffs = append(diffs, fmt.Sprintf("header Link=%q on %s is not derived: %v", got, want.Route, want.LinkErr))
+			} else if expected, _ := headerValuesCanonical(want.Header, name); !slices.Equal(got, expected) {
+				diffs = append(diffs, fmt.Sprintf("header %s=%q on %s, want %q", name, got, want.Route, expected))
+			}
+		}
+	}
+	return diffs
+}
+
+// assertIdentifierHeadRefusal fails t on each way ans is not want (identifierHeadRefusalDiffs).
+func assertIdentifierHeadRefusal(t *testing.T, label string, want identifierHeadRefusal, method string, ans httpAnswer, window identifierTimeWindow) {
+	t.Helper()
+	for _, diff := range identifierHeadRefusalDiffs(want, method, ans, window) {
+		t.Errorf("%s: %s", label, diff)
+	}
+}
+
+// TestIdentifierHeadRefusalIsTheFieldsWholeRefusal holds the head's expected lone-CR refusal to
+// the field's refusal written out in full, with every header its route's chain sets and the Link
+// of the successor its route declares, and the check to failing on each way an answer departs from
+// it: another status or body byte, a header added, dropped or written otherwise, a Content-Length
+// that is not the body's, a Date missing or outside the window, and each /api/v1 Link answered
+// with another branch's link, a lone-CR value filled in, or another route's successor. A route
+// whose Link the rule does not derive, or that no file declares, fails whatever Link it carries.
+func TestIdentifierHeadRefusalIsTheFieldsWholeRefusal(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	window := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	const (
+		deprecation   = "@1795824000"
+		serviceDesc   = `</api/v2/openapi>; rel="service-desc"`
+		askTitle      = `</api/v2>; rel="successor-version"; title="PUT /api/v2/asks/{id}/followers/{session_id}"`
+		editsUnfilled = `</api/v2>; rel="successor-version"; title="POST /api/v2/artifacts/{id}/edits"`
+	)
+	src := func(method, pattern, successor string) []byte {
+		return identifierRouteFileSource(method, strconv.Quote(pattern), successor)
+	}
+	routes, err := identifierParseV1Routes(map[string][]byte{
+		"upload.go":   src("http.MethodPost", "/api/v1/issues/{key}/artifacts", `Successor: successorIs(http.MethodPost, "/issues/{key}/artifacts"),`),
+		"patch.go":    src("http.MethodPatch", "/api/v1/issues/{key}", `Successor: successorIs(http.MethodPatch, "/issues/{key}"),`),
+		"follow.go":   src("http.MethodPut", "/api/v1/asks/{id}/followers/{session_id}", `Successor: successorIs(http.MethodPut, "/asks/{id}/followers/{session_id}"),`),
+		"comments.go": src("http.MethodPut", "/api/v1/comments/{id}/followers/{session_id}", ""),
+		"answer.go":   src("http.MethodPost", "/api/v1/asks/{id}/answer", `Successor: successorIs(http.MethodPut, "/asks/{id}/state"),`),
+		"edits.go":    src("http.MethodPost", "/api/v1/issues/{key}/artifacts/{slug}/edits", `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/edits"),`),
+		"restores.go": src("http.MethodPost", "/api/v1/issues/{key}/artifacts/{slug}/restores", `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/restores"),`),
+	}, identifierNoConstant, func(route string) bool { return route == "PUT /api/v1/comments/{id}/followers/{session_id}" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	type linkMutant struct{ name, link string }
+	for _, c := range []struct {
+		name, method, pattern, path, code, field string
+		body, link                               string
+		mutants                                  []linkMutant
+	}{
+		{
+			name: "v2", method: http.MethodPatch, pattern: "/api/v2/issues/{key}", path: "/api/v2/issues/K-1?session=s",
+			code: "LABELS_INPUT", field: "labels[]",
+			body: `{"code":"LABELS_INPUT","error":"labels holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link: serviceDesc, mutants: []linkMutant{{"successor-link-on-v2", `</api/v2/issues/K-1>; rel="successor-version"`}},
+		},
+		{
+			name: "v1-filled", method: http.MethodPost, pattern: "/api/v1/issues/{key}/artifacts", path: "/api/v1/issues/K-1/artifacts?actor=a",
+			code: "ACTOR_KIND", field: "form:actor",
+			body: `{"code":"ACTOR_KIND","error":"actor.id holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link: `</api/v2/issues/K-1/artifacts>; rel="successor-version"`,
+			mutants: []linkMutant{
+				{"unfilled-link-where-the-request-fills-it", `</api/v2>; rel="successor-version"; title="POST /api/v2/issues/{key}/artifacts"`},
+				{"another-path-value", `</api/v2/issues/K-2/artifacts>; rel="successor-version"`},
+				{"another-routes-successor", `</api/v2/issues/K-1/comments>; rel="successor-version"`},
+			},
+		},
+		{
+			name: "v1-filled-dotted-field", method: http.MethodPatch, pattern: "/api/v1/issues/{key}", path: "/api/v1/issues/K-1",
+			code: "INVALID_URL", field: "external_links[].url",
+			body:    `{"code":"INVALID_URL","error":"external_links.url holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link:    `</api/v2/issues/K-1>; rel="successor-version"`,
+			mutants: []linkMutant{{"generic-link", `</api/v2>; rel="successor-version"`}},
+		},
+		{
+			name: "v1-unfilled-by-lone-cr", method: http.MethodPut, pattern: "/api/v1/asks/{id}/followers/{session_id}", path: "/api/v1/asks/a-1/followers/LEFT%0DRIGHT",
+			code: "FOLLOWER_INPUT", field: "path:session_id",
+			body: `{"code":"FOLLOWER_INPUT","error":"session_id holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link: askTitle,
+			mutants: []linkMutant{
+				{"filled-with-the-lone-cr", `</api/v2/asks/a-1/followers/LEFT%0DRIGHT>; rel="successor-version"`},
+				{"wrong-title", `</api/v2>; rel="successor-version"; title="PUT /api/v2/comments/{id}/followers/{session_id}"`},
+				{"no-title", `</api/v2>; rel="successor-version"`},
+			},
+		},
+		{
+			name: "v1-awaiting-v2", method: http.MethodPut, pattern: "/api/v1/comments/{id}/followers/{session_id}", path: "/api/v1/comments/c-1/followers/LEFT%0DRIGHT",
+			code: "FOLLOWER_INPUT", field: "path:session_id",
+			body:    `{"code":"FOLLOWER_INPUT","error":"session_id holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link:    `</api/v2>; rel="successor-version"`,
+			mutants: []linkMutant{{"unfilled-title", `</api/v2>; rel="successor-version"; title="PUT /api/v2/comments/{id}/followers/{session_id}"`}},
+		},
+		{
+			name: "v1-successor-of-another-pattern", method: http.MethodPost, pattern: "/api/v1/asks/{id}/answer", path: "/api/v1/asks/a-1/answer",
+			code: "ACT_SESSION_INPUT", field: "actor.id",
+			body: `{"code":"ACT_SESSION_INPUT","error":"actor.id holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link: `</api/v2/asks/a-1/state>; rel="successor-version"`,
+			mutants: []linkMutant{
+				{"the-route's-own-pattern-at-v2", `</api/v2/asks/a-1/answer>; rel="successor-version"`},
+				{"another-routes-successor", `</api/v2/comments/a-1/state>; rel="successor-version"`},
+			},
+		},
+		{
+			name: "v1-refused-before-the-handler-resolves", method: http.MethodPost, pattern: "/api/v1/issues/{key}/artifacts/{slug}/edits", path: "/api/v1/issues/K-1/artifacts/doc/edits",
+			code: "ACTOR_KIND", field: "actor.id",
+			body: `{"code":"ACTOR_KIND","error":"actor.id holds a lone carriage return; remove the lone carriage return"}` + "\n",
+			link: editsUnfilled,
+			mutants: []linkMutant{
+				{"the-handler's-success-link", `</api/v2/artifacts/d-1/edits>; rel="successor-version"`},
+				{"no-title", `</api/v2>; rel="successor-version"`},
+				{"another-routes-unfilled-link", `</api/v2>; rel="successor-version"; title="POST /api/v2/artifacts/{id}/versions"`},
+			},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			v1 := strings.HasPrefix(c.pattern, "/api/v1/")
+			want := identifierExpectedHeadRefusal(c.method, c.pattern, c.path, http.StatusBadRequest, c.code, c.field, routes)
+			if string(want.Body) != c.body {
+				t.Errorf("expected body = %q, want the field's refusal %q", want.Body, c.body)
+			}
+			if got := want.Header.Values("Link"); !slices.Equal(got, []string{c.link}) {
+				t.Errorf("expected Link = %q, want exactly %q", got, c.link)
+			}
+			answer := func() httpAnswer {
+				header := http.Header{
+					"Content-Type":           {"application/json"},
+					"Content-Length":         {strconv.Itoa(len(c.body))},
+					"Date":                   {start.Add(time.Second).Format(http.TimeFormat)},
+					"Link":                   {c.link},
+					"Vary":                   {"Accept-Encoding", "Dispatch-Trees"},
+					"X-Content-Type-Options": {"nosniff"},
+				}
+				if v1 {
+					header.Set("Deprecation", deprecation)
+				}
+				return httpAnswer{status: http.StatusBadRequest, header: header, body: []byte(c.body)}
+			}
+			if diffs := identifierHeadRefusalDiffs(want, c.method, answer(), window); len(diffs) != 0 {
+				t.Fatalf("the field's whole refusal must pass: %v", diffs)
+			}
+			setBody := func(body string) func(*httpAnswer) {
+				return func(a *httpAnswer) { a.body = []byte(body) }
+			}
+			type mutant struct {
+				name, names string
+				apply       func(*httpAnswer)
+			}
+			mutants := []mutant{
+				{"another-status", "status=", func(a *httpAnswer) { a.status = http.StatusForbidden }},
+				{"another-field", "is not the field's refusal", setBody(strings.Replace(c.body, `"error":"`, `"error":"session `, 1))},
+				{"another-code", "is not the field's refusal", setBody(strings.Replace(c.body, c.code, "INVALID_INPUT", 1))},
+				{"no-trailing-line-feed", "is not the field's refusal", setBody(strings.TrimSuffix(c.body, "\n"))},
+				{"key-named-back", "header Idempotency-Key", func(a *httpAnswer) { a.header.Set("Idempotency-Key", "k-1") }},
+				{"no-nosniff", "header X-Content-Type-Options", func(a *httpAnswer) { a.header.Del("X-Content-Type-Options") }},
+				{"vary-in-one-line", "header Vary", func(a *httpAnswer) { a.header.Set("Vary", "Accept-Encoding, Dispatch-Trees") }},
+				{"another-type", "header Content-Type", func(a *httpAnswer) { a.header.Set("Content-Type", "text/plain; charset=utf-8") }},
+				{"length-not-the-body's", "header Content-Length", func(a *httpAnswer) { a.header.Set("Content-Length", strconv.Itoa(len(c.body)-1)) }},
+				{"no-length", "header Content-Length", func(a *httpAnswer) { a.header.Del("Content-Length") }},
+				{"no-date", "header Date is absent", func(a *httpAnswer) { a.header.Del("Date") }},
+				{"date-outside-the-window", "header:Date", func(a *httpAnswer) { a.header.Set("Date", start.Add(time.Hour).Format(http.TimeFormat)) }},
+				{"no-link", "header Link", func(a *httpAnswer) { a.header.Del("Link") }},
+			}
+			if v1 {
+				mutants = append(mutants, mutant{"no-deprecation", "header Deprecation", func(a *httpAnswer) { a.header.Del("Deprecation") }})
+			} else {
+				mutants = append(mutants, mutant{"deprecation-on-v2", "header Deprecation", func(a *httpAnswer) { a.header.Set("Deprecation", deprecation) }})
+			}
+			for _, m := range c.mutants {
+				mutants = append(mutants, mutant{"link-" + m.name, "header Link", func(a *httpAnswer) { a.header.Set("Link", m.link) }})
+			}
+			for _, m := range mutants {
+				ans := answer()
+				m.apply(&ans)
+				diffs := identifierHeadRefusalDiffs(want, c.method, ans, window)
+				if !slices.ContainsFunc(diffs, func(d string) bool { return strings.Contains(d, m.names) }) {
+					t.Errorf("%s: an answer with %s must fail naming %q: %v", c.name, m.name, m.names, diffs)
+				}
+				if strings.HasPrefix(m.names, "header Link") && !slices.ContainsFunc(diffs, func(d string) bool {
+					return strings.Contains(d, want.Route) && strings.Contains(d, strconv.Quote(c.link))
+				}) {
+					t.Errorf("%s: a wrong Link must fail naming the route %s and the expected %q: %v", m.name, want.Route, c.link, diffs)
+				}
+			}
+			head := answer()
+			head.body = nil
+			if diffs := identifierHeadRefusalDiffs(want, http.MethodHead, head, window); len(diffs) != 0 {
+				t.Errorf("a HEAD refusal carries the GET body's length and no body: %v", diffs)
+			}
+			if diffs := identifierHeadRefusalDiffs(want, http.MethodHead, answer(), window); len(diffs) == 0 {
+				t.Error("a HEAD refusal that carries body bytes must fail")
+			}
+		})
+	}
+	for _, c := range []struct{ name, pattern, path, reason string }{
+		{"successor-the-handler-resolves-on-a-route-no-ruling-names", "/api/v1/issues/{key}/artifacts/{slug}/restores", "/api/v1/issues/K-1/artifacts/doc/restores", "{id}, a value only its handler resolves"},
+		{"route-no-file-declares", "/api/v1/issues/{key}/risks", "/api/v1/issues/K-1/risks", "no route file or row of package api declares POST /api/v1/issues/{key}/risks"},
+	} {
+		want := identifierExpectedHeadRefusal(http.MethodPost, c.pattern, c.path, http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
+		if want.LinkErr == nil || !strings.Contains(want.LinkErr.Error(), c.reason) {
+			t.Errorf("%s: the Link must not be derived, saying %q: %v", c.name, c.reason, want.LinkErr)
+		}
+		body := string(want.Body)
+		for _, link := range []string{"", `</api/v2>; rel="successor-version"; title="POST /api/v2/artifacts/{id}/restores"`, `</api/v2>; rel="successor-version"`} {
+			header := http.Header{
+				"Content-Type":           {"application/json"},
+				"Content-Length":         {strconv.Itoa(len(body))},
+				"Date":                   {start.Add(time.Second).Format(http.TimeFormat)},
+				"Deprecation":            {deprecation},
+				"Vary":                   {"Accept-Encoding", "Dispatch-Trees"},
+				"X-Content-Type-Options": {"nosniff"},
+			}
+			if link != "" {
+				header.Set("Link", link)
+			}
+			diffs := identifierHeadRefusalDiffs(want, http.MethodPost, httpAnswer{status: http.StatusBadRequest, header: header, body: want.Body}, window)
+			if len(diffs) != 1 || !strings.Contains(diffs[0], "header Link=") || !strings.Contains(diffs[0], "is not derived") || !strings.Contains(diffs[0], "POST "+c.pattern) {
+				t.Errorf("%s: a refusal carrying Link %q must fail on its Link alone, naming the route and why it is not derived: %v", c.name, link, diffs)
+			}
+		}
+	}
+	edits := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/issues/{key}/artifacts/{slug}/edits", "/api/v1/issues/K-1/artifacts/doc/edits", http.StatusBadRequest, "ACTOR_KIND", "actor.id", routes)
+	answer := identifierExpectedHeadRefusal(http.MethodPost, "/api/v1/asks/{id}/answer", "/api/v1/asks/a-1/answer", http.StatusBadRequest, "ACT_SESSION_INPUT", "actor.id", routes)
+	base := func(status int, link string) httpAnswer {
+		return httpAnswer{status: status, header: http.Header{"Link": {link}}}
+	}
+	for _, c := range []struct {
+		name             string
+		want             identifierHeadRefusal
+		base             httpAnswer
+		failure, noted   bool
+		failureNamesLink string
+	}{
+		{"b-refuses-with-h's-link", edits, base(http.StatusBadRequest, editsUnfilled), false, false, ""},
+		{"b-refuses-with-the-success-link", edits, base(http.StatusBadRequest, `</api/v2/artifacts/d-1/edits>; rel="successor-version"`), true, false, editsUnfilled},
+		{"b-refuses-with-no-title", edits, base(http.StatusForbidden, `</api/v2>; rel="successor-version"`), true, false, editsUnfilled},
+		{"b-accepts-with-the-success-link", edits, base(http.StatusOK, `</api/v2/artifacts/d-1/edits>; rel="successor-version"`), false, true, ""},
+		{"route-no-ruling-names", answer, base(http.StatusBadRequest, `</api/v2>; rel="successor-version"`), false, false, ""},
+	} {
+		failure, note := identifierBaseLinkBeforeHandler(c.want, c.base)
+		if (failure != "") != c.failure || (note != "") != c.noted {
+			t.Errorf("%s: failure %q, note %q; want failure=%t note=%t", c.name, failure, note, c.failure, c.noted)
+		}
+		if c.failureNamesLink != "" && (!strings.Contains(failure, c.want.Route) || !strings.Contains(failure, strconv.Quote(c.failureNamesLink))) {
+			t.Errorf("%s: the failure must name %s and H's Link %q: %q", c.name, c.want.Route, c.failureNamesLink, failure)
+		}
+	}
+}
+
+// identifierRouteFileSource is a route file of package api declaring method, an expression, on
+// pattern, an expression, with the routeDecl fields extra states.
+func identifierRouteFileSource(method, pattern, extra string) []byte {
+	return []byte("package api\n\nvar _ = declareRoute(routeDecl{\n\tMethod: " + method + ",\n\tPattern: " + pattern + ",\n" + extra + "\n})\n")
+}
+
+// identifierRowFileSource is a row file of package api whose routeRow states fields after a
+// statement of its own.
+func identifierRowFileSource(fields string) []byte {
+	return []byte("package api\n\nvar _ = declareRow(func(s *server) routeRow {\n\tdescription := \"made up\"\n\treturn routeRow{" + fields + ", Description: description}\n})\n")
+}
+
+func identifierNoConstant(name string) (string, error) {
+	return "", fmt.Errorf("no constant %s", name)
+}
+
+// TestIdentifierV1SuccessorsFillByTheSpecsRule reads made-up declarations of each shape the route
+// files use and holds the Link of a refusal on each to the spec's rule: a binding's literal and its
+// path value; a successor of another pattern, such as a /state row; a query template and a
+// binding read from the query; a test hook's /api/v2/_test path; a row served at both versions; a
+// pattern a constant names; and whenNone, which no refusal reads. A lone CR in a path or query
+// value the fill uses gives the unfilled Link naming the successor, while one in a value the fill
+// does not use, a CRLF and a literal backslash-r keep the filled Link. A route that names no
+// successor links GET /api/v2. Each route identifierRefusedBeforeHandler names, whose successor
+// needs a value only its handler resolves, gives the unfilled Link; a route of the same shape that
+// it does not name, or one that needs a query value the request lacks, derives no Link.
+func TestIdentifierV1SuccessorsFillByTheSpecsRule(t *testing.T) {
+	t.Parallel()
+	src := func(method, pattern, extra string) []byte {
+		return identifierRouteFileSource(method, pattern, extra)
+	}
+	routes, err := identifierParseV1Routes(map[string][]byte{
+		"state.go":     src("http.MethodPut", `"/api/v1/me/issues/{key}/state"`, `Successor: successorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=issue", "id={key}"),`),
+		"answer.go":    src("http.MethodPost", `"/api/v1/asks/{id}/answer"`, `Successor: successorIs(http.MethodPut, "/asks/{id}/state"),`),
+		"reviews.go":   src("http.MethodPost", `"/api/v1/artifacts/{id}/versions/{number}/reviews"`, `Successor: successorIs(http.MethodPost, "/artifacts/{id}/reviews"),`),
+		"edits.go":     src("http.MethodPost", `"/api/v1/issues/{key}/artifacts/{slug}/edits"`, `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/edits"),`),
+		"versions.go":  src("http.MethodPost", `"/api/v1/issues/{key}/artifacts/{slug}/versions"`, `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/versions"),`),
+		"pedits.go":    src("http.MethodPost", `"/api/v1/projects/{key}/artifacts/{slug}/edits"`, `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/edits"),`),
+		"pversions.go": src("http.MethodPost", `"/api/v1/projects/{key}/artifacts/{slug}/versions"`, `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/versions"),`),
+		"keep.go":      src("http.MethodPost", `"/api/v1/artifacts/{id}/blocks/{block_id}/keep"`, `Successor: successorIs(http.MethodPut, "/issues/{key}/decisions/{block_id}/state"),`),
+		"restores.go":  src("http.MethodPost", `"/api/v1/issues/{key}/artifacts/{slug}/restores"`, `Successor: deletedFor(http.MethodPost, "/artifacts/{id}/restores"),`),
+		"slug.go":      src("http.MethodGet", `"/api/v1/issues/{key}/artifacts/{slug}"`, `Successor: deletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}"),`),
+		"sources.go":   src("http.MethodGet", `"/api/v1/architecture-sources"`, `Successor: deletedFor(http.MethodGet, "/projects/{key}/architecture-sources").whenNone("/projects"),`),
+		"copies.go":    src("http.MethodPost", `"/api/v1/near-copy-checks"`, `Successor: successorIs(http.MethodGet, "/projects/{key}/near-copy-checks", "key={project}"),`),
+		"follow.go":    src("http.MethodPut", `"/api/v1/comments/{id}/followers/{session_id}"`, ""),
+		"hook.go":      src("http.MethodPost", `"/api/v1/agents/{session_id}/stream/_test/publish"`, "TestHook: true,"),
+		"catalogue.go": src("http.MethodGet", "goingCataloguePath", `Successor: successorIs(http.MethodGet, "/going/catalogue"),`),
+		"interrupt.go": identifierRowFileSource(`Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts"`),
+		"agents.go":    identifierRowFileSource(`Method: http.MethodGet, Pattern: "/agents", Versions: onlyV2`),
+	}, func(name string) (string, error) {
+		if name == "goingCataloguePath" {
+			return "/api/v1/going/catalogue", nil
+		}
+		return identifierNoConstant(name)
+	}, func(route string) bool { return route == "PUT /api/v1/comments/{id}/followers/{session_id}" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, served := routes["GET /api/v1/agents"]; served {
+		t.Error("a row /api/v2 alone serves must declare no /api/v1 route")
+	}
+	if none := routes["GET /api/v1/architecture-sources"].None; none != "/projects" {
+		t.Errorf("whenNone read as %q, want /projects", none)
+	}
+	const rel = `>; rel="successor-version"`
+	unfilled := func(successor string) string { return `</api/v2>; rel="successor-version"; title="` + successor + `"` }
+	const (
+		state     = "PUT /api/v1/me/issues/{key}/state"
+		slug      = "GET /api/v1/issues/{key}/artifacts/{slug}"
+		edits     = "POST /api/v1/issues/{key}/artifacts/{slug}/edits"
+		copies    = "POST /api/v1/near-copy-checks"
+		handler   = "{id}, a value only its handler resolves"
+		noProject = "the query value {project}, which the request does not carry"
+	)
+	for _, c := range []struct{ route, path, want, err string }{
+		{state, "/api/v1/me/issues/K-1/state", "</api/v2/me/marks/issue/K-1" + rel, ""},
+		{state, "/api/v1/me/issues/K%0D1/state", unfilled("PATCH /api/v2/me/marks/{kind}/{id}"), ""},
+		{state, "/api/v1/me/issues/K%0D%0A1/state", "</api/v2/me/marks/issue/K%0D%0A1" + rel, ""},
+		{state, "/api/v1/me/issues/K%5Cr1/state", "</api/v2/me/marks/issue/K%5Cr1" + rel, ""},
+		{"POST /api/v1/asks/{id}/answer", "/api/v1/asks/a-1/answer", "</api/v2/asks/a-1/state" + rel, ""},
+		{"POST /api/v1/artifacts/{id}/versions/{number}/reviews", "/api/v1/artifacts/d-1/versions/2%0D/reviews", "</api/v2/artifacts/d-1/reviews" + rel, ""},
+		{edits, "/api/v1/issues/K-1/artifacts/doc/edits", unfilled("POST /api/v2/artifacts/{id}/edits"), ""},
+		{edits, "/api/v1/issues/K-1/artifacts/do%0Dc/edits", unfilled("POST /api/v2/artifacts/{id}/edits"), ""},
+		{"POST /api/v1/issues/{key}/artifacts/{slug}/versions", "/api/v1/issues/K-1/artifacts/doc/versions", unfilled("POST /api/v2/artifacts/{id}/versions"), ""},
+		{"POST /api/v1/projects/{key}/artifacts/{slug}/edits", "/api/v1/projects/P/artifacts/doc/edits", unfilled("POST /api/v2/artifacts/{id}/edits"), ""},
+		{"POST /api/v1/projects/{key}/artifacts/{slug}/versions", "/api/v1/projects/P/artifacts/doc/versions", unfilled("POST /api/v2/artifacts/{id}/versions"), ""},
+		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", "/api/v1/artifacts/d-1/blocks/b-1/keep?session=s%0D1", unfilled("PUT /api/v2/issues/{key}/decisions/{block_id}/state"), ""},
+		{"POST /api/v1/issues/{key}/artifacts/{slug}/restores", "/api/v1/issues/K-1/artifacts/doc/restores", "", handler},
+		{slug, "/api/v1/issues/K-1/artifacts/a%20b.md", "</api/v2/issues/K-1/artifacts?slug=a+b.md" + rel, ""},
+		{slug, "/api/v1/issues/K-1/artifacts/a%0Db.md", unfilled("GET /api/v2/issues/{key}/artifacts"), ""},
+		{"GET /api/v1/architecture-sources", "/api/v1/architecture-sources", "", "{key}, a value only its handler resolves"},
+		{copies, "/api/v1/near-copy-checks?project=P-1", "</api/v2/projects/P-1/near-copy-checks" + rel, ""},
+		{copies, "/api/v1/near-copy-checks?project=P%0D1", unfilled("GET /api/v2/projects/{key}/near-copy-checks"), ""},
+		{copies, "/api/v1/near-copy-checks", "", noProject},
+		{"PUT /api/v1/comments/{id}/followers/{session_id}", "/api/v1/comments/c-1/followers/s%0D1", `</api/v2>; rel="successor-version"`, ""},
+		{"POST /api/v1/agents/{session_id}/stream/_test/publish", "/api/v1/agents/s-1/stream/_test/publish?session=s%0D1", "</api/v2/_test/agents/s-1/stream/publish" + rel, ""},
+		{"POST /api/v1/agents/{session_id}/interrupts", "/api/v1/agents/s-1/interrupts", "</api/v2/agents/s-1/interrupts" + rel, ""},
+		{"GET /api/v1/going/catalogue", "/api/v1/going/catalogue", "</api/v2/going/catalogue" + rel, ""},
+	} {
+		route, declared := routes[c.route]
+		if !declared {
+			t.Errorf("%s is not declared", c.route)
+			continue
+		}
+		got, err := identifierV1RefusalLink(route, c.path)
+		switch {
+		case c.err != "":
+			if err == nil || !strings.Contains(err.Error(), c.err) || !strings.Contains(err.Error(), c.route) {
+				t.Errorf("%s on %s: Link %q, %v; want no Link, naming the route and %q", c.route, c.path, got, err, c.err)
+			}
+		case err != nil || got != c.want:
+			t.Errorf("%s on %s: Link %q, %v; want %q", c.route, c.path, got, err, c.want)
+		}
+	}
+}
+
+// TestIdentifierV1SuccessorReaderRefusesAShapeItDoesNotKnow holds the declaration reader to
+// failing, naming the file, on each value of a field it reads in a shape it does not know, rather
+// than taking a successor it guessed, and on a route file that names no successor and is neither a
+// test hook nor a route that awaits its /api/v2 route.
+func TestIdentifierV1SuccessorReaderRefusesAShapeItDoesNotKnow(t *testing.T) {
+	t.Parallel()
+	file := func(method, pattern, extra string) map[string][]byte {
+		return map[string][]byte{"route.go": identifierRouteFileSource(method, pattern, extra)}
+	}
+	const (
+		post    = "http.MethodPost"
+		pattern = `"/api/v1/things/{id}"`
+		next    = `Successor: successorIs(http.MethodPut, "/things/{id}/state"),`
+	)
+	if routes, err := identifierParseV1Routes(file(post, pattern, next), identifierNoConstant, func(string) bool { return false }); err != nil || len(routes) != 1 {
+		t.Fatalf("the well-formed declaration must read: %d routes, %v", len(routes), err)
+	}
+	twice := file(post, pattern, next)
+	twice["again.go"] = twice["route.go"]
+	for _, c := range []struct {
+		name  string
+		src   map[string][]byte
+		names string
+	}{
+		{"successor-variable", file(post, pattern, "Successor: thingSuccessor,"), "route.go"},
+		{"successor-of-another-function", file(post, pattern, `Successor: successorFor(http.MethodPut, "/things/{id}"),`), "route.go"},
+		{"successor-of-too-few-arguments", file(post, pattern, `Successor: successorIs(http.MethodPut),`), "route.go"},
+		{"binding-variable", file(post, pattern, `Successor: successorIs(http.MethodPut, "/things/{id}", binding),`), "route.go"},
+		{"binding-without-a-value", file(post, pattern, `Successor: successorIs(http.MethodPut, "/things/{id}", "id"),`), "route.go"},
+		{"when-none-variable", file(post, pattern, `Successor: deletedFor(http.MethodGet, "/things/{id}").whenNone(list),`), "route.go"},
+		{"chained-other-than-when-none", file(post, pattern, `Successor: deletedFor(http.MethodGet, "/things/{id}").also("/x"),`), "route.go"},
+		{"successor-method-variable", file(post, pattern, `Successor: successorIs(method, "/things/{id}"),`), "route.go"},
+		{"method-variable", file("method", pattern, next), "route.go"},
+		{"method-string", file(`"POST"`, pattern, next), "route.go"},
+		{"pattern-unknown-constant", file(post, "thingsPath", next), "route.go"},
+		{"pattern-built", file(post, `"/api/v1/" + "things"`, next), "route.go"},
+		{"not-an-api-v1-pattern", file(post, `"/things/{id}"`, next), "route.go"},
+		{"test-hook-naming-a-successor", file(post, pattern, "TestHook: true,\n"+next), "route.go"},
+		{"test-hook-variable", file(post, pattern, "TestHook: hook,"), "route.go"},
+		{"no-successor-and-not-awaiting", file(post, pattern, ""), "route.go"},
+		{"unkeyed-field", map[string][]byte{"route.go": []byte("package api\n\nvar _ = declareRoute(routeDecl{http.MethodPost, \"/api/v1/things\"})\n")}, "route.go"},
+		{"no-declaration", map[string][]byte{"route.go": []byte("package api\n\nvar thing = 1\n")}, "route.go"},
+		{"two-declarations", map[string][]byte{"route.go": append(identifierRouteFileSource(post, pattern, next), "var _ = declareRoute(routeDecl{})\n"...)}, "route.go"},
+		{"the-same-route-twice", twice, "route.go"},
+		{"row-of-unknown-versions", map[string][]byte{"row.go": identifierRowFileSource(`Method: http.MethodPost, Pattern: "/things", Versions: onlyV1`)}, "row.go"},
+		{"row-returning-twice", map[string][]byte{"row.go": []byte("package api\n\nvar _ = declareRow(func(s *server) routeRow {\n\tif s == nil {\n\t\treturn routeRow{Method: http.MethodPost, Pattern: \"/a\"}\n\t}\n\treturn routeRow{Method: http.MethodPost, Pattern: \"/b\"}\n})\n")}, "row.go"},
+		{"row-method-variable", map[string][]byte{"row.go": identifierRowFileSource(`Method: method, Pattern: "/things"`)}, "row.go"},
+	} {
+		_, err := identifierParseV1Routes(c.src, identifierNoConstant, func(string) bool { return false })
+		if err == nil || !strings.Contains(err.Error(), c.names) {
+			t.Errorf("%s: the reader must fail naming %s: %v", c.name, c.names, err)
+		}
+	}
+}
+
+// TestIdentifierControlEntriesV1RoutesAreDeclared reads the successor of every /api/v1 route a
+// control or answered-by entry of the identifier inventory names from the route files of the tree
+// the harness runs, so a declaration the reader does not know fails here rather than in a live
+// case. Each route whose refusal Link the spec's rule derives none for on a clean path is logged
+// with why; its live refusal fails on its Link.
+func TestIdentifierControlEntriesV1RoutesAreDeclared(t *testing.T) {
+	t.Parallel()
+	routes, err := identifierTreeV1Routes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, entry := range loadIdentifierInventory(t).Entries {
+		name := entry.Method + " " + entry.Pattern
+		refused := entry.Control != nil && !entry.Unreachable || len(entry.AnsweredBy) > 0
+		if !refused || !strings.HasPrefix(entry.Pattern, "/api/v1/") || seen[name] {
+			continue
+		}
+		seen[name] = true
+		route, declared := routes[name]
+		if !declared {
+			t.Errorf("%s (%s): no route file or row declares it", name, entry.ID)
+			continue
+		}
+		segments := strings.Split(route.Pattern, "/")
+		for i, segment := range segments {
+			if strings.HasPrefix(segment, "{") {
+				segments[i] = "x"
+			}
+		}
+		if _, err := identifierV1RefusalLink(route, strings.Join(segments, "/")); err != nil {
+			t.Logf("%s (%s): %v", name, route.File, err)
+		}
+	}
+	if len(seen) == 0 {
+		t.Fatal("the inventory names no /api/v1 route a control or answered-by form refuses")
+	}
+}
+
 func captureR4TableRows(t *testing.T, pool *pgxpool.Pool, table string, pkColumns, columns []string, whereSQL string, args ...any) []r4TableRow {
 	t.Helper()
 	identifierInventoryPhase(t, "snapshot")
@@ -9340,7 +10373,7 @@ const identifierWakeSettle = 300 * time.Millisecond
 // (awaitOwedWakes). The listener reports each off its send route's answer, on a goroutine of its
 // own, giving each publish attempt 2 s for the stream's acknowledgement and waiting 250 ms, then
 // 500 ms, between attempts (wakeReportAttempt, wakeReportRetry: cmd/listener/wake.go:78-79 at W
-// 6cece6d2, :101-102 at B b8d58194), so the bound covers three attempts with the waits between
+// 6cece6d2, :101-102 at B 9021eea7), so the bound covers three attempts with the waits between
 // them (6.75 s) and leaves the rest for B's read of the session's Legion entry before its first
 // (agentWakeProject). A window's wait takes no more than what is left of its span's bound.
 const identifierOwedWakeBound = 10 * time.Second

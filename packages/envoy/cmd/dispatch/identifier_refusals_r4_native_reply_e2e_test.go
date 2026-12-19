@@ -390,12 +390,12 @@ const (
 //     the connection down before the session read's send, which it then refused at once, the
 //     listener keeping no reconnect buffer. Only a holder the alphabet takes reaches that send, since
 //     nats.go refuses any other key first. The answer names no holder: Refresh hands on the error of
-//     a read it answered as it is (internal/session/registry.go:1586 and :1662-1663 at B b8d58194,
-//     :1587 and :1663-1664 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
-//     (internal/bus/kv.go:449-451 and internal/bus/reconnecting.go:26 and :41 at both), the
+//     a read it answered as it is (internal/session/registry.go:1613 and :1689-1690 at B 9021eea7,
+//     :1614 and :1690-1691 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
+//     (internal/bus/kv.go:550-552 and internal/bus/reconnecting.go:26 and :41 at both), the
 //     resolution prefixes "read role holder session: " (internal/roles/roles.go:167 at both), and the
 //     listener writes "%s: %s" of its bus-unanswered prefix and that error (writeBusUnavailable,
-//     cmd/listener/api.go:438 at B, :439 at H).
+//     cmd/listener/api.go:427 at B, :428 at H).
 //
 // It is "" for any other answer, which no order of these explains.
 func r4NativeRoleCaptureClass(role, holder, shown string, status int, errText string) string {

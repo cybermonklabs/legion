@@ -268,7 +268,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 	}
 	head := run(roles.Head)
 
-	// Tested main's copies of these values (b8d58194): delivery_settings.last_error and
+	// Tested main's copies of these values (9021eea7): delivery_settings.last_error and
 	// github_read_attempts.cause persist; delivery_settings_changed (migration 0156) logs a
 	// delivery_changes 'settings' row only for non-freshness columns, and its delivery_freshness
 	// notification and the hub frame derived from it (api/delivery_live_hub_freshness.go) are
@@ -738,10 +738,10 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	// These variants put the lone CR in a title. A delivery diagnostic's session-id slot has no
 	// producer: every message and mention target is read by model.ParseRoute, whose session pattern
 	// is ^session:([A-Za-z0-9_-]+)$ at the pre-stage build 02efb736 (model.go:4839), at W 6cece6d2
-	// (model.go:4846) and at B b8d58194 (model.go:5099). The message route refuses any other target
+	// (model.go:4846) and at B 9021eea7 (model.go:5225). The message route refuses any other target
 	// 400 MESSAGE_INPUT (validateMessageDelivery, messages.go:834, 825 and 828), a comment refuses it
 	// 400 MENTION_INPUT (checkMentionRoute, comment_create.go:138), and a mention's own resolve error
-	// is ParseRoute's "invalid route %q", which writes the CR escaped (model.go:4850, 4857, 5110). So
+	// is ParseRoute's "invalid route %q", which writes the CR escaped (model.go:4850, 4857, 5236). So
 	// historical/broadcast-id-slot covers the identifier slot through broadcast exclusions, which W
 	// and B do store.
 	for _, v := range []struct{ name, title string }{
@@ -1525,7 +1525,7 @@ const (
 	// r4PreparedCommentListLinesOld is commentListETag's lines at W 6cece6d2
 	// (api/comment_queries.go:203) and at the historical base seed b5d25026 (:205).
 	r4PreparedCommentListLinesOld = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
-	// r4PreparedCommentListLinesRaised is commentListETag's lines at B b8d58194 and H
+	// r4PreparedCommentListLinesRaised is commentListETag's lines at B 9021eea7 and H
 	// (api/comment_queries.go:242), which name the transaction that last raised the list and its
 	// storage.
 	r4PreparedCommentListLinesRaised = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n"
@@ -2123,7 +2123,7 @@ func r4PreparedRefreshTimes(t *testing.T, fixture *r4PreparedHistoryFixture) map
 // r4PreparedRefreshTimesOf is the created_at of each comment of comments and of each of its
 // delivery attempts as catalog holds them, by the catalog identity of the column
 // (r4PreparedSourceCatalog.identity), which names the same row in each fixture. A refresh event
-// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :308 at B b8d58194 and
+// carries its comment as stored (docs/anchor_refresh.go:303 at W 6cece6d2, :308 at B 9021eea7 and
 // H): the comment's created_at and each attempt's (:429 and :537 at W, :434 and :542 at B and H),
 // a resumed attempt's the fixture's backdated value.
 func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string) (map[string]time.Time, error) {
@@ -2156,10 +2156,10 @@ func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string
 // r4PreparedReadStoredTree reads, on s's database, the token encoding of artifactID's stored tree
 // where the one version row with a token that delta's window wrote of it was written. That row's
 // document_token is the token of the tree its markdown was rendered from (renderStampOf,
-// docs/render_stamp.go:53 at W 6cece6d2, B b8d58194 and H; versionInsert, docs/mutation.go:3408 at
-// W, :3441 at B, :3442 at H), and its head_version and doc_update_row are the head that write left
+// docs/render_stamp.go:53 at W 6cece6d2, B 9021eea7 and H; versionInsert, docs/mutation.go:3408 at
+// W, :3574 at B, :3575 at H), and its head_version and doc_update_row are the head that write left
 // and the transaction that wrote the doc_updates row standing there. Every writer of doc_updates
-// moves the head or rewrites the row standing there (DocumentStamp, docs/read_cache.go:40 at B and
+// moves the head or rewrites the row standing there (DocumentStamp, docs/read_cache.go:41 at B and
 // H), so a stamp that is that pair before and after the load names that tree. H's docs and pmdoc
 // read B's store as B does: their reading code and the store's migrations are the same at B and H.
 func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID string, delta *identifierRequestEffectDelta) r4PreparedStoredTree {
@@ -2214,7 +2214,7 @@ func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID strin
 
 // r4PreparedDocumentToken is the document token of a token encoding: "sha256:" and the lowercase
 // hex of its SHA-256, as docs' unexported tokenHash writes the hash nodeToken takes of pmdoc's
-// encoding (docs/edits.go:874-900 at W 6cece6d2, :876-902 at B b8d58194 and H).
+// encoding (docs/edits.go:874-900 at W 6cece6d2, :926-952 at B 9021eea7 and H).
 func r4PreparedDocumentToken(encoded []byte) string {
 	sum := sha256.Sum256(encoded)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -2391,8 +2391,8 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		}
 		refreshed.tree = r4PreparedReadStoredTree(t, head, fixture.artifactID, delta)
 		// The issue's coverage inputs carry the id of its spec's latest version row
-		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:195,
-		// issueSource, embedqueue/coverage.go:191, the same at B b8d58194 and H), which each fixture
+		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:198,
+		// issueSource, embedqueue/coverage.go:191, the same at B 9021eea7 and H), which each fixture
 		// drew itself, so each version row's id binds by the document and number it is.
 		r4PreparedObserveRows(t, obs, "versions|artifact_versions", []string{"artifact_id", "number"}, head, `
 			select row_to_json(v)::text from (select id, artifact_id, number from artifact_versions where artifact_id = $1) v

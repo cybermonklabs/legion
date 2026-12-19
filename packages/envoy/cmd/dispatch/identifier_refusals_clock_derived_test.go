@@ -1110,9 +1110,9 @@ func identifierStepSamples(f identifierWindowFragment, step identifierReconcileS
 // identifierBackfillPrints reports whether walkWindowed, reading a backfill window as [since,
 // until - 1s], asks for f's printed bounds: the window whole or, where halved is true, a window it
 // halves down to once the window's total passes githubResultCap (delivery/windowed.go
-// walkWindowed, :71 and :75 at W 6cece6d2, B b8d58194 and H): mid = lo + (hi - lo) / 2 in Go's
-// integer duration arithmetic, the first half [lo, mid] and the second [mid + 1s, hi], and a window
-// under two seconds wide halved no further.
+// walkWindowed, :71 and :75 at W 6cece6d2, :81 and :85 at B 9021eea7 and H): mid = lo +
+// (hi - lo) / 2 in Go's integer duration arithmetic, the first half [lo, mid] and the second
+// [mid + 1s, hi], and a window under two seconds wide halved no further.
 func identifierBackfillPrints(window identifierSampleInterval, f identifierWindowFragment, halved bool) bool {
 	printed := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var walk func(lo, hi time.Time) bool
@@ -2248,7 +2248,7 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 	}
 	target := func(since, until time.Time, page int) string {
 		return "/repos/acme/r4widgets/actions/workflows/" + url.PathEscape(runsPath) + "/runs?created=" +
-			url.QueryEscape(bound(since)+".."+bound(until)) + "&per_page=100&page=" + strconv.Itoa(page)
+			url.QueryEscape(bound(since)+".."+bound(until)) + "&page=" + strconv.Itoa(page) + "&per_page=10"
 	}
 	// diagnostic is the failing page's step error as runOnce records it: reconcileWorkflow's wrap of
 	// the walk's failure, which names its request's URL beside its window.
@@ -2930,9 +2930,9 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 		bound := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 		since := through.Add(-identifierReconcileOverlap)
 		listing := func(window string) map[string]any {
-			raw := "created=" + url.QueryEscape(window) + "&per_page=100&page=1"
+			raw := "created=" + url.QueryEscape(window) + "&page=1&per_page=10"
 			return identifierProbeCall(http.MethodGet, listingPath, http.StatusOK, &identifierCapturedRequest{Host: "h", EscapedPath: listingPath, RawQuery: raw,
-				RequestURI: listingPath + "?" + raw, Query: map[string]any{"created": []any{window}, "per_page": []any{"100"}, "page": []any{"1"}}, Header: map[string]any{}})
+				RequestURI: listingPath + "?" + raw, Query: map[string]any{"created": []any{window}, "page": []any{"1"}, "per_page": []any{"10"}}, Header: map[string]any{}})
 		}
 		window := func(p printed) *identifierRequestEffectDelta {
 			body := encode(map[string]any{"query": "search", "variables": map[string]any{"q": "repo:acme/deploy is:pr is:merged merged:" + bound(since) + ".." + bound(p.merged)}})

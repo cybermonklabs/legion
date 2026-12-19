@@ -445,6 +445,9 @@ func actRowBindExplicit(
 	case strings.Contains(pattern, "/asks/{id}/followers/"):
 		actRowBindAskFollowerRow(ctx, lPool, rPool, lRec.AskID, rRec.AskID, lRoot, rRoot, built)
 
+	case strings.HasSuffix(pattern, "/asks/{id}/agreement"):
+		actRowBindAnswerAgreementRow(ctx, lPool, rPool, lRec.AskID, rRec.AskID, lRoot, rRoot, built, binder)
+
 	case strings.Contains(pattern, "/asks/{id}") && !strings.Contains(pattern, "/me/asks/"):
 		preexistingOutcome := strings.Contains(entry.Branch, "/unchanged/")
 		actRowBindAskRow(ctx, lPool, rPool, lRec, rRec, preexistingOutcome, lRoot, rRoot, built, binder)
@@ -709,6 +712,29 @@ func actRowBindAskRewriteRow(
 		// ask's one ask_rewrites row holds it, so each copy of it binds to that row's on its side.
 		_ = binder.BindPair(lRun, rRun, "ask_rewrites.run")
 		actRowBindExactTS(built, lRoot, rRoot, "$.rewrite.at", "ask_rewrites.started_at", &lt, &rt, false)
+	}
+}
+
+// actRowBindAnswerAgreementRow binds the mark an agreement answers to its side's row of
+// answer_agreements: the ask, the answer event the mark endorses and when its maker marked it.
+func actRowBindAnswerAgreementRow(
+	ctx context.Context, lPool, rPool *pgxpool.Pool,
+	lAskID, rAskID string, lRoot, rRoot any,
+	built *identifierBuiltRequest, binder *identifierIDBinder,
+) {
+	if lAskID == "" || rAskID == "" {
+		return
+	}
+	actRowBindExactID(built, binder, lRoot, rRoot, "$.ask_id", "asks.id", lAskID, rAskID)
+	const mark = `SELECT answer_event_id, agreed_at FROM answer_agreements WHERE ask_id = $1::uuid`
+	var lEvent, rEvent int64
+	var lt, rt time.Time
+	lErr := lPool.QueryRow(ctx, mark, lAskID).Scan(&lEvent, &lt)
+	rErr := rPool.QueryRow(ctx, mark, rAskID).Scan(&rEvent, &rt)
+	if lErr == nil && rErr == nil {
+		actRowBindExactID(built, binder, lRoot, rRoot, "$.answer_event_id", "events.id",
+			strconv.FormatInt(lEvent, 10), strconv.FormatInt(rEvent, 10))
+		actRowBindExactTS(built, lRoot, rRoot, "$.agreed_at", "answer_agreements.agreed_at", &lt, &rt, false)
 	}
 }
 
@@ -1219,7 +1245,7 @@ type actRowTokenRows map[string]actRowTokenRow
 
 // actRowTokenRowsHook is the exchange hook of a read of the person's token list, which answers
 // each token's last_used_at: Dispatch stamps a token's use as it authenticates a request, at most
-// once a minute (api/agent_tokens.go agentTokenUse, the same at W 6cece6d2 and B b8d58194), so a
+// once a minute (api/agent_tokens.go agentTokenUse, the same at W 6cece6d2 and B 9021eea7), so a
 // later request with the person's token can move it after the answer, and each listed token binds
 // as that side's own exchange left it (actRowCaseRecord.TokenRows). Any other entry's hook reads
 // nothing.

@@ -23,32 +23,32 @@ import (
 //
 // No session that owns a delivery holds a lone CR (the inventory's noControl names the checks), so
 // a lone-CR actor.id that W's and B's request and credential checks admit - bearerSessionActor's
-// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :1987-1990 at B b8d58194 - is
+// unbound branch only warns, server.go:1864-1867 at W 6cece6d2 and :2063-2066 at B 9021eea7 - is
 // refused by the stored-data ownership check after the key layer claimed the key:
 //
 //   - POST /api/v1/messages/{id}/deliveries/{attempt}/accept. W: request_keys.go:546-547 names the
 //     key back and claims it; acceptDelivery's requireActor (message_delivery.go:209) admits the
 //     actor; acceptDeliveryAs (:214) reads the attempt (:257-271) and answers 403 ACCEPT_FORBIDDEN
-//     at :281-282, which settleRequestKey (request_keys.go:583) stores. B: request_keys.go:564-565,
-//     message_delivery.go:213, :218, :261-275 and :285-286, request_keys.go:601.
+//     at :281-282, which settleRequestKey (request_keys.go:583) stores. B: request_keys.go:562-563,
+//     message_delivery.go:213, :218, :261-275 and :285-286, request_keys.go:599.
 //   - PUT /api/v2/messages/{id}/deliveries/{attempt}/state, state accepted. The same claim, then
-//     putDeliveryStateV2's requireActor (v2_threads.go:838 at W, :831 at B) and acceptDeliveryAs
-//     (:856 at W, :849 at B) reach the same 403 (message_delivery.go:281-282 at W, :285-286 at B),
+//     putDeliveryStateV2's requireActor (v2_threads.go:838 at W, :832 at B) and acceptDeliveryAs
+//     (:856 at W, :850 at B) reach the same 403 (message_delivery.go:281-282 at W, :285-286 at B),
 //     stored at the same settle.
 //
-// An unkeyed request skips the claim (request_keys.go:476-481 at W, :494-499 at B) and reaches the
+// An unkeyed request skips the claim (request_keys.go:476-481 at W, :492-497 at B) and reaches the
 // same 403 with no key row.
 //
 // The guard-removal mutant is H with loneCRActorIDRefusal (line_feeds.go:68-76) refusing nothing.
-// A keyed request then passes the pre-claim rule (request_keys.go:554-559; lone_cr_keyed.go:684 for
-// v1, :670 and :116 for v2), has its key named back and claimed (request_keys.go:571-572), passes
-// bearerSessionActor (server.go:1990), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
-// message_delivery.go:286-287, which settleRequestKey (request_keys.go:608) stores; an unkeyed one
-// reaches the same 403 through request_keys.go:495-499. That is B's answer on this path, so
+// A keyed request then passes the pre-claim rule (request_keys.go:552-557; lone_cr_keyed.go:695 for
+// v1, :675 and :116 for v2), has its key named back and claimed (request_keys.go:569-570), passes
+// bearerSessionActor (server.go:2066-2068), and acceptDeliveryAs answers it 403 ACCEPT_FORBIDDEN at
+// message_delivery.go:286-287, which settleRequestKey (request_keys.go:606) stores; an unkeyed one
+// reaches the same 403 through request_keys.go:493-498. That is B's answer on this path, so
 // actorAcceptMutant states it, W's and B's answers must equal it, and H's must differ from it in
 // status and code and, keyed, in the key named back and the row stored. Removing only the
 // pre-claim call leaves a keyed 400 stored under a named-back key, and removing only the
-// server.go:1990 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
+// server.go:2066 call leaves an unkeyed 403: the keyed and the unkeyed fresh H cases fail them.
 
 const (
 	actorAcceptRoleW = "W-accept"
@@ -58,7 +58,7 @@ const (
 	// The commits the W and B lines above were read at; the qualification record says whether its
 	// stacks run them.
 	actorAcceptWLinesAt = "6cece6d2631cdcae657df24b08c873a9acc6e08d"
-	actorAcceptBLinesAt = "b8d5819464c5977c9f4d0c0fa59c2c2935afe957"
+	actorAcceptBLinesAt = "9021eea7d34e53091f1de9125acd68d006d6021e"
 )
 
 func init() {
