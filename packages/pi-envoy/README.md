@@ -628,7 +628,7 @@ From this directory:
 
 ```sh
 bun run test
-bun test extensions/envoy.test.ts -t "<name>"   # one test
+bun run test:main extensions/envoy.test.ts -t "<name>"   # one test, under the scripts' guard
 bun run typecheck   # renders the Dispatch API types from the documents first, then tsc --noEmit
 bun run lint
 bun run build
@@ -639,7 +639,7 @@ binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names
 GitHub Actions they never skip:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun test ./extensions/*-omp.test.ts
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun test --timeout 266000 ./extensions/*-omp.test.ts
 ```
 
 `bazel test //packages/pi-envoy:bun_test_answers_omp //packages/pi-envoy:bun_test_delivery_omp`
