@@ -12,17 +12,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ mergebot.LandStore = (*Store)(nil)
 
 // IntendMerge journals the merge of unit, bottom first, every layer a member at its head of a
 // staging that passed, is in flight and whose landing has not failed, with main, the commit main
-// stood at when the bot read it, and answers its row: the unit's open row where one is open. It
-// holds the repository's staging key and the staging's row from before its transaction begins
-// (stagingRowHold), and its insert is a try (store.TryRow), so a unit row another transaction
-// holds is waited for outside it.
+// stood at when the bot read it, and answers its row: the unit's open row where one is open.
 func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID, unit []mergebot.Member, main string) (int64, error) {
 	if repo == "" || staging == uuid.Nil || len(unit) == 0 || main == "" {
 		return 0, errors.New("invalid merge intent")
@@ -39,8 +35,7 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 		return 0, err
 	}
 	var id int64
-	_, err = s.runStaging(ctx, stagingRowHold(repo, staging), func(tx pgx.Tx) (bool, error) {
-		err := store.TryRow(ctx, tx, func(row pgx.Row) error { return row.Scan(&id) }, `with authority as (
+	err = s.pool.QueryRow(ctx, `with authority as (
 		select s.repo,s.id from merge_bot_stagings s
 		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.verdict in ('passed','lands')
 		and s.discarded_at is null and s.landing_failure=''
@@ -51,9 +46,7 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 		select $1,$2,'merge',$4,$3::jsonb from authority
 		on conflict (repo,staging,((layers->0->>'number')::integer)) where action in ('merge','success_posted') and confirmed_at is null
 		do update set main_before=excluded.main_before
-		returning id`, repo, staging, string(encoded), main)
-		return err == nil, err
-	})
+		returning id`, repo, staging, string(encoded), main).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, errors.New("merge does not name members of a passed staging whose landing is in flight")
 	}
@@ -63,7 +56,7 @@ func (s *Store) IntendMerge(ctx context.Context, repo string, staging uuid.UUID,
 // PostedSuccess records that merge-bot success went out on every head of row id, once the posts
 // returned: a row whose merge is confirmed or whose failure went out takes none.
 func (s *Store) PostedSuccess(ctx context.Context, id int64) error {
-	tag, err := s.tryMergeWrite(ctx, `update merge_bot_merges set action='success_posted',posted_at=clock_timestamp()
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set action='success_posted',posted_at=clock_timestamp()
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`, id)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }
@@ -73,7 +66,7 @@ func (s *Store) RecordStackMerge(ctx context.Context, id int64, request string) 
 	if request == "" {
 		return errors.New("a stack merge needs its request")
 	}
-	tag, err := s.tryMergeWrite(ctx, `update merge_bot_merges set stack_request=$2
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set stack_request=$2
 		where id=$1 and confirmed_at is null and jsonb_array_length(layers)>0 and (stack_request='' or stack_request=$2)`, id, request)
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or in another stack merge", id))
 }
@@ -106,22 +99,9 @@ func (s *Store) RefuseMerge(ctx context.Context, id int64, reason string) error 
 	if reason == "" {
 		return errors.New("a merge refusal needs a reason")
 	}
-	tag, err := s.tryMergeWrite(ctx, `update merge_bot_merges set refused_reason=$2
+	tag, err := s.pool.Exec(ctx, `update merge_bot_merges set refused_reason=$2
 		where id=$1 and confirmed_at is null and (refused_reason='' or refused_reason=$2)`, id, reason)
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot record this refusal", id))
-}
-
-// tryMergeWrite runs statement, one write of merge_bot_merges, as a try in a transaction of its
-// own (store.TryWrite): a row another transaction holds is waited for outside it, in tries that
-// roll back.
-func (s *Store) tryMergeWrite(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
-	var tag pgconn.CommandTag
-	err := s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
-		var err error
-		tag, err = store.TryWrite(ctx, tx, statement, args...)
-		return err
-	})
-	return tag, err
 }
 
 // PostedFailure records that merge-bot failure went out on each head of row id that did not
@@ -137,36 +117,36 @@ func (s *Store) PostedFailure(ctx context.Context, id int64, commits []string) e
 }
 
 // updateMerge runs update on unit row id, locked, with its layers carrying commits, one for each
-// layer, as JSON. Its lock of the row is a try (store.TryWriteRows), so a row another transaction
-// holds is waited for outside the transaction, in tries that roll back.
+// layer, as JSON.
 func (s *Store) updateMerge(ctx context.Context, id int64, commits []string, update func(pgx.Tx, mergebot.MergeAction, string) error) error {
-	return s.pool.RunHolding(ctx, pgx.TxOptions{}, nil, func(tx pgx.Tx) error {
-		var rows []mergebot.MergeAction
-		err := store.TryWriteRows(ctx, tx, func(result pgx.Rows) error {
-			var err error
-			rows, err = scanMerges(result, nil)
-			return err
-		}, `select `+mergeColumns+` from merge_bot_merges where id=$1 and staging is not null for update`, id)
-		if err != nil {
-			return err
-		}
-		if len(rows) != 1 {
-			return fmt.Errorf("merge %d is absent", id)
-		}
-		a := rows[0]
-		if len(a.Layers) != len(commits) {
-			return fmt.Errorf("merge %d has %d layers, not %d", id, len(a.Layers), len(commits))
-		}
-		layers := slices.Clone(a.Layers)
-		for i := range layers {
-			layers[i].Commit = commits[i]
-		}
-		encoded, err := json.Marshal(layers)
-		if err != nil {
-			return err
-		}
-		return update(tx, a, string(encoded))
-	})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := scanMerges(tx.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where id=$1 and staging is not null for update`, id))
+	if err != nil {
+		return err
+	}
+	if len(rows) != 1 {
+		return fmt.Errorf("merge %d is absent", id)
+	}
+	a := rows[0]
+	if len(a.Layers) != len(commits) {
+		return fmt.Errorf("merge %d has %d layers, not %d", id, len(a.Layers), len(commits))
+	}
+	layers := slices.Clone(a.Layers)
+	for i := range layers {
+		layers[i].Commit = commits[i]
+	}
+	encoded, err := json.Marshal(layers)
+	if err != nil {
+		return err
+	}
+	if err := update(tx, a, string(encoded)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func commitsOf(layers []mergebot.MergeLayer) []string {
@@ -273,58 +253,53 @@ func (s *Store) LandingFailure(ctx context.Context, repo string, staging uuid.UU
 }
 
 // FailLanding records why a landing in flight stops, once, and revokes its staging, so its
-// journal takes no new merge. It holds the repository's staging key and the staging's row from
-// before its transaction begins (stagingRowHold).
+// journal takes no new merge.
 func (s *Store) FailLanding(ctx context.Context, repo string, staging uuid.UUID, reason string) error {
 	if reason == "" {
 		return errors.New("landing failure needs a reason")
 	}
-	_, err := s.runStaging(ctx, stagingRowHold(repo, staging), func(tx pgx.Tx) (bool, error) {
-		var previous string
-		err := tx.QueryRow(ctx, `select landing_failure from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for update`, repo, staging).Scan(&previous)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false, errors.New("landing is no longer in flight")
-		}
-		if err != nil {
-			return false, err
-		}
-		stored := reason
-		if previous != "" {
-			stored = previous
-		}
-		if _, err := tx.Exec(ctx, `update merge_bot_stagings set landing_failure=$3 where repo=$1 and id=$2`, repo, staging, stored); err != nil {
-			return false, err
-		}
-		return true, revokeStagingTx(ctx, tx, repo, staging, stored)
-	})
-	return err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var previous string
+	err = tx.QueryRow(ctx, `select landing_failure from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for update`, repo, staging).Scan(&previous)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errors.New("landing is no longer in flight")
+	}
+	if err != nil {
+		return err
+	}
+	if previous != "" {
+		reason = previous
+	}
+	if _, err := tx.Exec(ctx, `update merge_bot_stagings set landing_failure=$3 where repo=$1 and id=$2`, repo, staging, reason); err != nil {
+		return err
+	}
+	if err := revokeStagingTx(ctx, tx, repo, staging, reason); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // RecordLandingDeparture records the departure of the member whose own change ends a landing still
-// in flight, once: the staging passed, so it holds no departure of that member already. It holds
-// the repository's staging key from before its transaction begins, and its insert is a try
-// (store.TryWrite), so a departure another transaction is writing is waited for outside it.
+// in flight, once: the staging passed, so it holds no departure of that member already.
 func (s *Store) RecordLandingDeparture(ctx context.Context, left mergebot.StagingLeft) error {
-	_, err := s.runStaging(ctx, store.HoldKeys(StagingKey(left.Repo)), func(tx pgx.Tx) (bool, error) {
-		_, err := store.TryWrite(ctx, tx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
+	_, err := s.pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test)
 		select $1,$2,$3,$4,$5,$6,$7,$8 where exists (select 1 from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null)
 		on conflict do nothing`, left.Repo, left.Staging, left.Number, left.Head, left.IssueKey, left.Reason, left.Run, left.Test)
-		return err == nil, err
-	})
 	return err
 }
 
 // FinishLanding ends a landing in flight as landed once its journal holds a confirmed unit for
-// every member, each layer at its tested head. It holds the repository's staging key and the
-// staging's row from before its transaction begins (stagingRowHold).
+// every member, each layer at its tested head.
 func (s *Store) FinishLanding(ctx context.Context, repo string, staging uuid.UUID) (bool, error) {
-	return s.runStaging(ctx, stagingRowHold(repo, staging), func(tx pgx.Tx) (bool, error) {
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp()
+	tag, err := s.pool.Exec(ctx, `update merge_bot_stagings s set ended_at=clock_timestamp()
 		where s.repo=$1 and s.id=$2 and s.ended_at is null and s.discarded_at is null and s.landing_failure=''
 		and s.verdict in ('passed','lands') and not exists (select 1 from jsonb_array_elements(s.members) m
 			where not exists (select 1 from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 				where a.repo=s.repo and a.staging=s.id and a.confirmed_at is not null
 				and (l->>'number')::integer=(m->>'number')::integer and l->>'head'=m->>'head'))`, repo, staging)
-		return err == nil && tag.RowsAffected() == 1, err
-	})
+	return tag.RowsAffected() == 1, err
 }
