@@ -199,6 +199,18 @@ check "exits 1" "$(is "$status" 1)"
 check "names the missing programs" "$(contains "$output" 'holds no executable initdb and pg_ctl files')"
 check "exports nothing" "$(is "$(cat "$GITHUB_ENV")" '')"
 
+for program in initdb pg_ctl; do
+  echo "case: a regular $program file without its execute bit is refused"
+  mkdir -p "$work/no-exec-$program"
+  cp "$pg_bin/initdb" "$pg_bin/pg_ctl" "$work/no-exec-$program/"
+  chmod -x "$work/no-exec-$program/$program"
+  export DISPATCH_E2E_PG_BIN="$work/no-exec-$program"
+  prepare '["//new:renamed_host_test"]' true true false
+  check "exits 1" "$(is "$status" 1)"
+  check "names the invalid programs" "$(contains "$output" 'holds no executable initdb and pg_ctl files')"
+  check "exports nothing" "$(is "$(cat "$GITHUB_ENV")" '')"
+done
+
 echo "case: a leg with no host target takes no installation, even where the runner names one"
 export DISPATCH_E2E_PG_BIN="$pg_bin" DISPATCH_E2E_PG_BIN_IMAGE=$pg_image
 prepare '["//packages/dispatch:e2e_multiprocess"]' true false false

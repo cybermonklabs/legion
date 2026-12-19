@@ -15,8 +15,9 @@
  *    and `alone` jobs' path and an issue pod's: those two jobs of that workflow run in a
  *    container that carries PostgreSQL 18 with `vector`, where there are Postgres binaries and
  *    no Docker socket, and they name that installation's directory. A runner with no Docker
- *    that sets a test-x86_64 leg up gives those host targets the pinned image's own installation
- *    this way instead (.github/scripts/dispatch-e2e-prepare.sh holds it to the pinned image).
+ *    that sets a test-x86_64 leg up gives its Dispatch host targets the pinned image's own
+ *    installation this way instead (.github/scripts/dispatch-e2e-prepare.sh takes it only where
+ *    the runner names the pinned image as its source).
  *
  *  Both keep the stack's data under the run's own temporary directory, which the pool makes and
  *  removes (`e2e/harness-pool.ts`), and both serve on a unix socket in a directory of the stack's
