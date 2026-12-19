@@ -14,7 +14,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { CSSProperties, ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, NavigationType, useNavigationType } from "react-router-dom";
 
 import { projectIssuesQuery, projectIssuesQueryKey, userStateQuery } from "../../api/queries";
 import type { IssueSummary, UserState } from "../../api/types";
@@ -28,6 +28,8 @@ import { MultiSelect } from "../../components/MultiSelect";
 import { Pill, StatusPill } from "../../components/Pill";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
+import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+import { usePageAddress } from "../../lib/page-address";
 import {
   cardHoverBorder,
   selectedCardBorder,
@@ -128,7 +130,17 @@ function columnAround(node: Element | null): HTMLElement | null {
  * last group that does not fit to the next line whole. Which cards' labels the reader opened is
  * the board's (`OpenedLabelsContext`), so a card drawn again in another column keeps them open.
  */
-function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }): ReactNode {
+function IssueCard({
+  firstScreen,
+  issue,
+  unread,
+}: {
+  /** Its column's first card: the first paint of a column's first card, empty body or rail is
+   *  the Board's first screen (`lib/first-load.ts`), and every column draws in one commit. */
+  firstScreen: boolean;
+  issue: IssueSummary;
+  unread: boolean;
+}): ReactNode {
   const {
     attributes,
     isDragging,
@@ -180,7 +192,10 @@ function IssueCard({ issue, unread }: { issue: IssueSummary; unread: boolean }):
         to={buildIssuePath({ key: issue.key, kind: "issue" })}
         {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
       >
-        <span className="max-w-full self-start font-semibold [overflow-wrap:anywhere]">
+        <span
+          className="max-w-full self-start font-semibold [overflow-wrap:anywhere]"
+          {...{ elementtiming: firstScreen ? "board-card" : undefined }}
+        >
           {issue.key}
         </span>
         <span
@@ -263,6 +278,7 @@ const BoardColumnView = memo(function BoardColumnView({
           className={`mt-3 min-h-40 rounded-xl border border-dashed px-3 py-6 text-center text-xs ${textMutedOnCanvas} ${
             isOver ? selectedCardBorder : borderStrong
           }`}
+          {...{ elementtiming: "board-empty" }}
         >
           Nothing here
         </div>
@@ -272,8 +288,9 @@ const BoardColumnView = memo(function BoardColumnView({
           strategy={verticalListSortingStrategy}
         >
           <div className="mt-3 space-y-3">
-            {column.issues.map((issue) => (
+            {column.issues.map((issue, index) => (
               <IssueCard
+                firstScreen={index === 0}
                 issue={issue}
                 key={issue.key}
                 unread={issueIsUnread(issue, userState?.[issue.key]?.last_read_seq ?? 0)}
@@ -381,10 +398,16 @@ function QuestionOpening({ tookFocusFrom }: { tookFocusFrom: RefObject<Element |
  * as the board is mounted.
  */
 export function IssueBoard({
+  openedBy,
   project,
   showEdges = false,
   lanes = false,
 }: {
+  /** The time of the press that opened the Board from the List on this page, by its button or
+   *  `v` (`pressNow`): it moved the view without moving the address, so the Board's first load
+   *  starts at it where no load has started since. A Board the page opened on starts at the
+   *  navigation, or at a press that moved the page to its address (`firstLoadTrigger`). */
+  openedBy?: number;
   project: string;
   /** Render Icebox and Done as full columns instead of collapsed rails. */
   showEdges?: boolean;
@@ -480,6 +503,17 @@ export function IssueBoard({
   // the page must keep working meanwhile.
   const boardRef = useRef<HTMLElement>(null);
   const clickBelongsToDrop = useRef(false);
+  const { pathname } = usePageAddress();
+  const pushed = useNavigationType() === NavigationType.Push;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the Board's mount is the trigger (`ProjectPage` keys it by its project); its lanes, opening press and address are read as they stand
+  useEffect(
+    () =>
+      startFirstLoad(
+        { kind: "board", lanes, project },
+        firstLoadTrigger(pathname, { opening: openedBy, pushed })
+      ),
+    []
+  );
   useEffect(() => {
     // `capture: true` on `window` is load-bearing, not decoration: the keymap listens for keys on
     // window's bubble phase (`shell/KeymapProvider.tsx`), and `o` and Enter open the focused card
@@ -557,7 +591,6 @@ export function IssueBoard({
     (status: IssueStatus) => !showEdges && (status === "icebox" || status === "done"),
     [showEdges]
   );
-
   // One `aria-live` sentence per keyboard move; `focusAfterMove` names the card focus follows
   // once the optimistic list has rendered (a status move remounts the article under its new
   // column, so the old node cannot keep focus; a card moved into a rail has no node, and focus
@@ -977,9 +1010,17 @@ export function IssueBoard({
         // The active query is the label-filtered list, so an empty answer under a label filter
         // means "nothing matches", not "empty project" - the same copy the List shows.
         labels.length === 0 ? (
-          <EmptyState label="Empty project board" message="No issues in this project." />
+          <EmptyState
+            elementTiming="board-empty"
+            label="Empty project board"
+            message="No issues in this project."
+          />
         ) : (
-          <EmptyState label="No matching project issues" message="No issues match these filters." />
+          <EmptyState
+            elementTiming="board-empty"
+            label="No matching project issues"
+            message="No issues match these filters."
+          />
         )
       ) : (
         <DndContext

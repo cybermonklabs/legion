@@ -4152,38 +4152,43 @@ async function labelGrid(
   return { states, failures, kinds };
 }
 
-async function expectLabelGrid(client: QueryClient) {
-  const sets = { one: ["api"], three: ["api", "web", "docs"], twenty: TWENTY_LABELS };
-  const wide = { wide: WIDE_FIRST_LABELS };
-  const failures: string[] = [];
-  for (const drive of ["stub", "depth"] as const) {
-    const grids = [
-      await labelGrid(client, drive, sets),
-      await labelGrid(client, drive, wide),
-      await labelGrid(client, drive, { ...sets, ...wide }, 40),
-    ];
-    let states = 0;
-    let failureCount = 0;
-    const kinds = new Map<string, number>();
-    for (const grid of grids) {
-      states += grid.states;
-      failureCount += grid.failures.length;
-      failures.push(...grid.failures);
-      for (const [kind, count] of grid.kinds) {
-        kinds.set(kind, (kinds.get(kind) ?? 0) + count);
-      }
-    }
-    console.log(
-      `GRID ${drive}: ${states} states, ${failureCount} failures: ${JSON.stringify(Object.fromEntries(kinds))}`
-    );
-  }
-  expect(
-    failures.length,
-    `${failures.length} grid failures\n${failures.slice(0, 20).join("\n")}`
-  ).toBe(0);
-}
+// The grid of label sets, rooms and drives, one row for each drive, set and drawn-only narrowing,
+// so that no row runs the whole grid, which took a minute alone and passed the five-minute limit
+// under the web suite's load. A row's drives share one client (`driveLabelGrid` says why).
+const LABEL_GRID_SETS: Record<string, readonly string[]> = {
+  one: ["api"],
+  three: ["api", "web", "docs"],
+  twenty: TWENTY_LABELS,
+  wide: WIDE_FIRST_LABELS,
+};
+const labelGridRows = (["stub", "depth"] as const).flatMap((drive) =>
+  [0, 40].flatMap((narrowWhenDrawn) =>
+    Object.keys(LABEL_GRID_SETS).map((name) => [drive, name, narrowWhenDrawn] as const)
+  )
+);
 
-async function expectWideMovedBox(client: QueryClient) {
+test.each(labelGridRows)(
+  "every fit of the labels' grid keeps the line's rules: %s drive, %s labels, %i px drawn-only narrowing",
+  async (drive, name, narrowWhenDrawn) => {
+    const grid = await labelGrid(
+      headerClient(),
+      drive,
+      { [name]: LABEL_GRID_SETS[name] ?? [] },
+      narrowWhenDrawn
+    );
+    console.log(
+      `GRID ${drive} ${name} ${narrowWhenDrawn}: ${grid.states} states, ${grid.failures.length} failures: ${JSON.stringify(Object.fromEntries(grid.kinds))}`
+    );
+    expect(
+      grid.failures.length,
+      `${grid.failures.length} grid failures\n${grid.failures.slice(0, 20).join("\n")}`
+    ).toBe(0);
+  }
+);
+
+test("with a wide first label the count sits under the moved box, and the fit takes one reading", async () => {
+  // One client for every drive, which each drive empties as it ends (`driveLabelGrid` says why).
+  const client = headerClient();
   for (const width of [30, 45, 60]) {
     const { read, settled, afterReading, final } = await driveLabelGrid(
       client,
@@ -4209,7 +4214,7 @@ async function expectWideMovedBox(client: QueryClient) {
     expect(afterReading, `the first fit at ${width} px takes one reading`).toBe(1);
     expect(settled, `the moved box should stay drawn at ${width} px`).toEqual(expected);
   }
-}
+});
 
 async function expectLabelsFitAfterInFrameChange() {
   performance.clearMeasures(LABELS_MEASURE);
@@ -4436,17 +4441,11 @@ async function expectLabelsFitAfterInFrameChange() {
     sizes.restore();
     performance.clearMeasures(LABELS_MEASURE);
   }
-  // One client for every drive of the grid, which each drive empties as it ends
-  // (`driveLabelGrid` says why).
-  const gridClient = headerClient();
-  await expectWideMovedBox(gridClient);
-  await expectLabelGrid(gridClient);
 }
 
 test(
   "a box that narrows in the frame of a reading draws no chip it hides, and its count names every chip left out",
-  expectLabelsFitAfterInFrameChange,
-  300_000
+  expectLabelsFitAfterInFrameChange
 );
 
 // Each full reading has one measure and reads each chip once. A notification in that frame can
