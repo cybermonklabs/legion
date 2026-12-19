@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // decisionEntry is one entry of the Decisions read's `entries`: the
@@ -72,22 +73,22 @@ type decisionEntry struct {
 	TextTree   displaymodel.DisplayTree `json:"text_tree,omitempty"`
 	TextSHA256 string                   `json:"text_sha256"`
 
-	Question    *string           `json:"question"`
-	Options     []model.AskOption `json:"options"`
-	Urgency     *string           `json:"urgency"`
-	Multiple    *bool             `json:"multiple"`
-	AnswerState *string           `json:"answer_state"`
-	Answer      *string           `json:"answer"`
+	Question    *string         `json:"question"`
+	Options     []askOptionRead `json:"options"`
+	Urgency     *string         `json:"urgency"`
+	Multiple    *bool           `json:"multiple"`
+	AnswerState *string         `json:"answer_state"`
+	Answer      *string         `json:"answer"`
 	// AnswerTree is Answer read as the tree a reader is shown, present only for a caller that
 	// sent `Dispatch-Trees: 1` and only where the ask holds an answer's text: the Decisions tab
 	// draws a person's decision by that text.
-	AnswerTree   displaymodel.DisplayTree `json:"answer_tree,omitempty"`
-	Selected     []string                 `json:"selected"`
-	AnsweredBy   *string                  `json:"answered_by"`
-	AnsweredAt   *time.Time               `json:"answered_at"`
-	Resolution   *model.AskResolution     `json:"resolution"`
-	Declined     bool                     `json:"declined"`
-	DeclinedNote *string                  `json:"declined_note"`
+	AnswerTree   displaymodel.DisplayTree            `json:"answer_tree,omitempty"`
+	Selected     []string                            `json:"selected"`
+	AnsweredBy   *string                             `json:"answered_by"`
+	AnsweredAt   *time.Time                          `json:"answered_at"`
+	Resolution   *displaymodel.AskResolutionWithTree `json:"resolution"`
+	Declined     bool                                `json:"declined"`
+	DeclinedNote *string                             `json:"declined_note"`
 
 	Uncertainty       *string          `json:"uncertainty"`
 	UncertaintyReason *string          `json:"uncertainty_reason"`
@@ -351,13 +352,17 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			if opened != nil {
 				entry.openedAt = *opened
 			}
-			entry.Options = []model.AskOption{}
+			var rawOptions []model.AskOption
 			if options != nil {
-				if err := json.Unmarshal(options, &entry.Options); err != nil {
+				if err := json.Unmarshal(options, &rawOptions); err != nil {
 					slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
 						"issue", key, "node", entry.Node.ID, "err", fmt.Errorf("the ask's options: %w", err))
 					continue
 				}
+			}
+			entry.Options = askOptionReads(rawOptions)
+			if entry.Options == nil {
+				entry.Options = []askOptionRead{}
 			}
 		} else {
 			entry.Kind = "agent"
@@ -436,11 +441,13 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	}
 	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
 	// question, read as every read of the question reads it, and a decision's is its block rendered
-	// alone (decisionread's ownWords), which opens with the block's own line.
+	// alone (decisionread's ownWords), which opens with the block's own line. Its ask's other texts
+	// go through the one walk of an ask's texts (registerAskTexts), as every ask read's do.
 	called := s.entryFootnotes(ctx, entries, reader)
 	for index := range entries {
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
-		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
+		entry := &entries[index]
+		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
+		registerAskTexts(reader, entry.askContent(), entry.treeField)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
@@ -584,7 +591,8 @@ func (entry *decisionEntry) readFacts(encoded []byte) error {
 		entry.AnsweredBy = &answer.AnsweredBy
 	}
 	entry.Answer, entry.Selected = answer.Answer, answer.Selected
-	entry.AnsweredAt, entry.Resolution = answer.AnsweredAt, answer.Resolution
+	entry.AnsweredAt = answer.AnsweredAt
+	entry.Resolution = askResolutionWithTree(answer.Resolution)
 	if entry.Resolution != nil && entry.Resolution.Kind == model.AskResolutionDeclined {
 		// D9: a declined ask is an entry of its own, with the person's note, and never an answer.
 		entry.Declined, entry.Kind = true, "declined"
@@ -653,4 +661,39 @@ func (entry *decisionEntry) readReadings(encoded []byte) error {
 		entry.Readings = append(entry.Readings, reading)
 	}
 	return nil
+}
+
+// askContent is the texts of the entry's ask as the one walk of an ask's texts names them
+// (texttrees.VisitAskTexts): its options, its answer's text and its resolution's reason. Its
+// question is the entry's own text, which the read registers with the footnotes its block calls.
+func (entry *decisionEntry) askContent() texttrees.AskContent {
+	content := texttrees.AskContent{Options: make([]model.AskOption, len(entry.Options))}
+	for index := range entry.Options {
+		content.Options[index] = entry.Options[index].AskOption
+	}
+	if entry.Answer != nil {
+		content.Answer = &model.AskAnswer{Text: entry.Answer}
+	}
+	if entry.Resolution != nil {
+		content.Resolution = &entry.Resolution.AskResolution
+	}
+	return content
+}
+
+// treeField is the field of the entry that carries the tree of text, and nil for its question,
+// whose tree is the entry's own (TextTree).
+func (entry *decisionEntry) treeField(text texttrees.AskText) *displaymodel.DisplayTree {
+	switch text.Field {
+	case texttrees.AskQuestionText:
+		return nil
+	case texttrees.AskAnswerText:
+		return &entry.AnswerTree
+	case texttrees.AskResolutionReasonText:
+		if entry.Resolution == nil {
+			return nil
+		}
+		return &entry.Resolution.ReasonTree
+	default:
+		return askOptionTreeField(entry.Options, text)
+	}
 }

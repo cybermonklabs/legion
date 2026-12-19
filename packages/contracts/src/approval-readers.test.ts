@@ -479,6 +479,7 @@ describe("the inventory is complete", () => {
     });
     expect(answering(V2, V2_SHAPES)).toEqual({
       wrappers: [
+        "ApprovalGateLine",
         "ApprovalRequestV2",
         "Artifact",
         "ArtifactReferenceV2",
@@ -489,6 +490,8 @@ describe("the inventory is complete", () => {
         "EditArtifactResponse",
         "EditArtifactResponseWithWriteAdviceOrDocumentWriteAdvice",
         "IssueReadV2",
+        "MyReplyRow",
+        "MyThreadsV2",
         "PageOfArtifactReferenceV2",
         "PageOfArtifactReviewRead",
         "PageOfArtifactV2",
@@ -506,6 +509,7 @@ describe("the inventory is complete", () => {
         "GET /api/v2/issues/{key} 200",
         "GET /api/v2/issues/{key}/artifacts 200",
         "GET /api/v2/issues/{key}/references 200",
+        "GET /api/v2/me/threads 200",
         "GET /api/v2/projects/{key}/artifacts 200",
         "PATCH /api/v2/artifacts/{id} 200",
         "POST /api/v2/_test/artifacts/{id}/stored-version 200",

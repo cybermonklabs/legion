@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var _ = declareRoute(routeDecl{
@@ -17,5 +17,5 @@ var _ = declareRoute(routeDecl{
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
 	// The history is a bare list, newest act first: the acts are the whole answer, and the
 	// priority they belong to is the id the path already names (priorities.go).
-	Shape: routeShape{Status: http.StatusOK, Response: []model.PriorityAct{}},
+	Shape: routeShape{Status: http.StatusOK, Response: []displaymodel.PriorityAct{}},
 })

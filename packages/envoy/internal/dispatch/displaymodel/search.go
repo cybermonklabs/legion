@@ -15,9 +15,9 @@ import (
 type SearchAsk struct {
 	// State is "open", "answered" or "resolved": it is the asks row's own state, which
 	// asks_state_check holds to those three (migration 0007_ask_resolution).
-	State      string               `json:"state" enum:"open,answered,resolved"`
-	Answer     *AskAnswerWithTree   `json:"answer,omitempty"`
-	Resolution *model.AskResolution `json:"resolution,omitempty"`
+	State      string                 `json:"state" enum:"open,answered,resolved"`
+	Answer     *AskAnswerWithTree     `json:"answer,omitempty"`
+	Resolution *AskResolutionWithTree `json:"resolution,omitempty"`
 }
 
 // AskAnswerWithTree is an answer a read gives with the trees of its texts: its own text, and the
@@ -34,6 +34,18 @@ type AskAnswerWithTree struct {
 	// holds a label. A label is the label of an option the ask held when it was answered, which
 	// the ask's write stored the tree of; it may be one the ask has since renamed or removed.
 	SelectedTrees []DisplayTree `json:"selected_trees,omitempty"`
+}
+
+// AskResolutionWithTree is why an ask no longer needs an answer, with the tree of that reason.
+// It is the read's own shape rather than fields on model.AskResolution itself, for the reason
+// AskAnswerWithTree gives: the resolution is part of an event payload's shape, and no payload
+// gains a tree field. Every read that answers a resolution answers it with this shape - an ask
+// read, a search hit's ask and a document's decision entry.
+type AskResolutionWithTree struct {
+	model.AskResolution
+	// ReasonTree is the ProseMirror tree Reason is shown as, present only for a caller that sent
+	// `Dispatch-Trees: 1`.
+	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
 }
 
 // SearchResult is one ranked Dispatch search hit.
