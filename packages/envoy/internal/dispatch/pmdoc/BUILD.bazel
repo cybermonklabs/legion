@@ -33,6 +33,7 @@ COUNTED = [
 go_library(
     name = "pmdoc",
     srcs = [
+        "alignment.go",
         "attribute_json.go",
         "attrs.go",
         "authored.go",
@@ -152,6 +153,11 @@ go_test(
     name = "pmdoc_test",
     timeout = "long",  # keep
     srcs = [
+        "alignment_cost_test.go",
+        "alignment_generated_test.go",
+        "alignment_reference_test.go",
+        "alignment_rows_test.go",
+        "alignment_subsequence_test.go",
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "autolink_backslash_test.go",

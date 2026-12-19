@@ -385,3 +385,117 @@ func blockIDsOfTree(node *pmdoc.Node) []string {
 func uploadThreadID(index int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", 900+index)
 }
+
+// A whole-document upload keeps each copy of a repeated block among the blocks it stood among: a
+// copy keeps its own id or takes a fresh one, never an equal copy's, however the upload moves a
+// unique block past the copies or writes another copy among them. A comment on the TBD of section
+// B stays on that paragraph when section A moves to the end.
+func TestAnUploadKeepsEqualCopiesAmongTheBlocksTheyStoodAmong(t *testing.T) {
+	t.Parallel()
+	sections := "## A\n\nTBD.\n\n## B\n\nTBD.\n\n## C\n\nTBD.\n"
+	for _, test := range []struct {
+		name, live, upload string
+		// kept is the live block, by its top-level index, whose id each top-level block of the
+		// upload keeps; every other block of the upload takes a fresh id.
+		kept map[int]int
+	}{
+		{
+			name: "section A moved to the end", live: sections,
+			upload: "## B\n\nTBD.\n\n## C\n\nTBD.\n\n## A\n\nTBD.\n",
+			kept:   map[int]int{0: 2, 1: 3, 2: 4, 3: 5, 4: 0},
+		},
+		{
+			name: "a copy written before the first unique block", live: "A.\n\nS.\n\nS.\n\nS.\n\nB.\n",
+			upload: "S.\n\nA.\n\nS.\n\nS.\n\nS.\n\nB.\n",
+			kept:   map[int]int{1: 0, 2: 1, 3: 2, 4: 3, 5: 4},
+		},
+		{
+			name: "the copies before and after two unique blocks", live: "S.\n\nA.\n\nS.\n\nB.\n",
+			upload: "A.\n\nS.\n\nB.\n\nS.\n",
+			kept:   map[int]int{0: 1, 1: 2, 2: 3},
+		},
+		{
+			name: "a second TBD under section A", live: sections,
+			upload: "## A\n\nTBD.\n\nTBD.\n\n## B\n\nTBD.\n\n## C\n\nTBD.\n",
+			kept:   map[int]int{0: 0, 1: 1, 3: 2, 4: 3, 5: 4, 6: 5},
+		},
+		{
+			name: "a rule between a heading and its paragraph, another rule further on", live: "# Head\n\nPara.\n\n---\n\nEnd.\n",
+			upload: "# Head\n\n---\n\nPara.\n\n---\n\nEnd.\n",
+			kept:   map[int]int{0: 0, 2: 1, 3: 2, 4: 3},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			seedServiceText(t, service, artifactID, test.live)
+			var thread string
+			if test.live == sections {
+				thread = uploadThreadID(0)
+				second := 1
+				anchored, err := joinedMarkQuote(service, artifactID, MarkSpec{
+					Kind: MarkComment, ID: thread, By: model.Actor{Kind: "user", ID: "alice"},
+				}, "TBD", &second)
+				if err != nil || anchored.BlockID == "" {
+					t.Fatalf("mark the TBD of section B = %+v, %v, want it in a block", anchored, err)
+				}
+				encoded, err := json.Marshal(map[string]any{
+					"artifact_id": artifactID, "mark_id": thread, "version": 1,
+					"quote": "TBD", "orphaned": false, "block_id": anchored.BlockID,
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := service.store.Pool.Exec(context.Background(), `
+					insert into comments (id, issue_key, author, body, anchor)
+					values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'On B', $2)
+				`, thread, encoded); err != nil {
+					t.Fatalf("insert the comment on B's TBD: %v", err)
+				}
+			}
+			live := liveTree(t, service, artifactID)
+			liveIDs := map[string]bool{}
+			for _, block := range live.Children {
+				liveIDs[block.ID()] = true
+			}
+
+			if _, err := joinedReplaceText(service, artifactID, test.upload, model.Actor{Kind: "user", ID: "alice"}); err != nil {
+				t.Fatalf("the upload = %v, want it taken", err)
+			}
+			settleCurrentGeneration(t, service, artifactID)
+
+			after := liveTree(t, service, artifactID)
+			for index, block := range after.Children {
+				from, keeps := test.kept[index]
+				switch {
+				case keeps && block.ID() != live.Children[from].ID():
+					t.Errorf("block %d (%s %q) has the id %q after the upload, want the %q of live block %d",
+						index, block.Type, pmdoc.TextContent(block), block.ID(), live.Children[from].ID(), from)
+				case !keeps && liveIDs[block.ID()]:
+					t.Errorf("block %d (%s %q) took the live id %q, want a fresh one: it is a copy the upload wrote or moved",
+						index, block.Type, pmdoc.TextContent(block), block.ID())
+				}
+			}
+			if thread == "" {
+				return
+			}
+			var block string
+			var orphaned bool
+			if err := service.store.Pool.QueryRow(context.Background(),
+				`select coalesce(anchor->>'block_id', ''), coalesce((anchor->>'orphaned')::boolean, false) from comments where id = $1`,
+				thread).Scan(&block, &orphaned); err != nil {
+				t.Fatalf("read the comment on B's TBD: %v", err)
+			}
+			var want string
+			for index, heading := range after.Children[:len(after.Children)-1] {
+				if heading.Type == "heading" && pmdoc.TextContent(heading) == "B" {
+					want = after.Children[index+1].ID()
+				}
+			}
+			if block != want || orphaned {
+				t.Errorf("the comment on B's TBD names the block %q, orphaned=%t, want B's TBD %q, not orphaned", block, orphaned, want)
+			}
+		})
+	}
+}
