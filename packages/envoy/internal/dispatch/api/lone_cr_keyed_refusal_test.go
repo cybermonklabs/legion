@@ -171,12 +171,11 @@ func (rig *keyedRefusalRig) quiet(t *testing.T) map[string]string {
 	awaitBackgroundWrites(t, rig.served)
 	awaitNoSettlementOwed(t, rig.database)
 	tables := databaseFingerprint(t, rig.database)
-	// Authentication records token use before routing and before any pre-claim refusal:
-	// decideBrokerToken/Verify (broker_token.go:44,215 -> store/dpop_proofs.go:44) inserts the
-	// spent DPoP proof into dpop_proofs, and personalTokenActor (agent_tokens.go:442-448)
-	// updates agent_tokens.last_used_at. As cmd/dispatch/README.md:160 states, a refused
-	// request writes nothing but the record of the token's use. Every other table and every
-	// other column of agent_tokens stays compared.
+	// Authentication records token use before routing and before any pre-claim refusal: a broker
+	// token's verify spends its DPoP proof into dpop_proofs (store/dpopreplay), and
+	// personalTokenActor updates agent_tokens.last_used_at (agentTokenUse). As the server guide
+	// "Credentials and scopes" states, a refused request writes nothing but the record of the
+	// token's use. Every other table and every other column of agent_tokens stays compared.
 	delete(tables, "dpop_proofs")
 	if _, present := tables["agent_tokens"]; present {
 		var digest string
