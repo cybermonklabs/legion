@@ -15,9 +15,9 @@ import (
 )
 
 // githubRateExample is INFRA-3663's example of a github_rate message, checked in as it is published
-// in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 7 (kinds.github_rate, which
-// version 8 leaves as it is): its subject, its Nats-Msg-Id, every envelope field and every payload
-// key. The one-record case publishes it as its message 14.
+// in dispatch://INFRA-3663/artifact/ci-lane-examples-json, file version 10 (kinds.github_rate): its
+// subject and the subjects of the other scopes, its Nats-Msg-Id, every envelope field and every
+// payload key. The one-record case publishes it as its message 14.
 var githubRateExample = filepath.Join("testdata", "ci_lane_examples", "github_rate.json")
 
 // githubRateNullable are the payload keys whose value may be JSON null where the example's is not:
@@ -238,5 +238,59 @@ func TestTheGithubRateCasePublishesTheExample(t *testing.T) {
 	delete(altered, "event_id")
 	if n := matches(altered); n != 0 {
 		t.Errorf("control: %d stored publishes match the example without its event_id, want none, so the check can fail", n)
+	}
+}
+
+// The github-rate route puts a message on the subject the example gives its scope, for each of
+// the three: the example's own installation message on its subject, and the same payload as an
+// App's and as a program's none scope on the subjects other_subjects names for them. Control: the
+// retired CI-lane subject of the example's scope, notifications.ci.<account>._.github_rate, is
+// not the route's.
+func TestTheGithubRateRouteGivesTheExamplesSubjects(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(githubRateExample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var example struct {
+		Subject       string         `json:"subject"`
+		Payload       map[string]any `json:"payload"`
+		OtherSubjects []string       `json:"other_subjects"`
+	}
+	if err := json.Unmarshal(data, &example); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"installation": example.Subject}
+	for _, other := range example.OtherSubjects {
+		subject, kind, ok := strings.Cut(strings.TrimSuffix(other, ")"), " (scope_kind ")
+		if !ok {
+			t.Fatalf("the example's other subject %q names no scope_kind", other)
+		}
+		want[kind] = subject
+	}
+	if len(want) != 3 {
+		t.Fatalf("the example gives subjects for %v, want installation, app and none", slices.Sorted(maps.Keys(want)))
+	}
+	subjectOf := func(scopeKind, scopeID string) string {
+		t.Helper()
+		payload := maps.Clone(example.Payload)
+		payload["scope_kind"], payload["scope_id"] = scopeKind, scopeID
+		body, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, err := (telemetrytest.Publish{Route: "github-rate", Payload: body}).Messages()
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("the route built %d messages of scope %s, %v; want one", len(messages), scopeKind, err)
+		}
+		return messages[0].Subject
+	}
+	for _, scope := range [][2]string{{"installation", "171974194"}, {"app", "5341305"}, {"none", "dispatch"}} {
+		if got := subjectOf(scope[0], scope[1]); got != want[scope[0]] {
+			t.Errorf("the route puts a message of scope %s on %s, want the example's %s", scope[0], got, want[scope[0]])
+		}
+	}
+	if retired := "notifications.ci." + example.Payload["account"].(string) + "._.github_rate"; subjectOf("installation", "171974194") == retired {
+		t.Errorf("control: the route puts the example's message on the retired subject %s", retired)
 	}
 }

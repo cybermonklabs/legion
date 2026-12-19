@@ -1,11 +1,11 @@
 {
   "route": "stored",
-  "subject": "notifications.ci.octo-org._.github_rate",
+  "subject": "notifications.envoy.github_rate.octo-org._",
   "body": {
     "event_id": "9f2c4e1a7b3d4f60a1c2e3f405162738",
     "source": "dispatch",
     "source_event_id": "github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157",
-    "topic": "notifications.ci.octo-org._.github_rate",
+    "topic": "notifications.envoy.github_rate.octo-org._",
     "dedupe_key": "github-rate.dispatch.dispatch-60a4923.dispatch-60a4923-7d9f8c6b5-x2x9q/1.1797642123456000000.installation.171974194.157",
     "issued_at": 1797651720000,
     "payload_summary": "github rate dispatch installation 171974194 seq 157: 57 calls, 1 hold",
