@@ -66,7 +66,7 @@ theorem rejoinAttester_mergerOwed (st : Stepping) (ti : Nat) :
   dsimp only [Id.run, pure, bind]
   split
   · rfl
-  · simp only [emit_eq, mootOwed_eq]
+  · simp only [emit_eq, mootOwed_eq, clearRejoinedRound_eq]
 
 theorem finishAttested_mergerOwed (st : Stepping) : (finishAttested st).s.mergerOwed = st.s.mergerOwed := by
   obtain ⟨_, _, _, _, h⟩ := finishRounds_held (st.s.tasks.length + 1) st
@@ -158,7 +158,9 @@ theorem refutes_rule : ¬ ValidReportAdvancesRule broken := fun h => refutes ((v
 /-- info: 'AccWf.AttestingStillDropsMergerOwed.forIn_yields_mem' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms forIn_yields_mem
 /--
-info: 'AccWf.AttestingStillDropsMergerOwed.rejoinAttester_mergerOwed' depends on axioms: [propext, Quot.sound]
+info: 'AccWf.AttestingStillDropsMergerOwed.rejoinAttester_mergerOwed' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms rejoinAttester_mergerOwed
 /--

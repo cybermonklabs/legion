@@ -540,7 +540,7 @@ func attestSequences() []sequence {
 		{
 			name: "an input's repaired pass records its head, and the attester its failure waits on reads the inputs again after a new join",
 			control: "the implementation pass records no passed head; or no settle runs after a taken report; or rejoinAttester rejoins nothing; " +
-				"or a rejoin keeps its join attempt",
+				"or a rejoin keeps its join attempt; or the rejoin keeps more of c's report than its completion's time and verdict",
 			start: repaired,
 			steps: []step{{NewReport(300, implA), with(repaired, func(s *State) {
 				s.Applied = []Applied{{Key: "a-impl", Report: implBody}}
@@ -549,6 +549,9 @@ func attestSequences() []sequence {
 				s.MovedAt = 300
 				s.Tasks[0].State, s.Tasks[0].PassedHead, s.Tasks[0].JoinedHead = TaskPassed, "a2", "a2"
 				s.Tasks[2].Wait, s.Tasks[2].Pass, s.Tasks[2].JoinAttempt = WaitJoin, 1, 2
+				// The rejoin enters c's step: its row keeps of its report the completion's time and verdict
+				// alone (rejoinedRow).
+				s.Rows[1] = Row{Task: "c", Place: 1, Role: Tester, Claim: cTester, Verdict: VerdictFail, Completed: 200}
 				s.Owed = nil
 				s.LastEffect = 8
 			}), []Effect{

@@ -198,10 +198,11 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+      !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+        (!row.decision.person || row.commit != "" || row.record != "")) then
     return .yield st
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
@@ -246,12 +247,20 @@ def WorkStandsDoc (s : State) (t : Task) : Prop :=
 def WorkRejected (s : State) (t : Task) : Prop :=
   (stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested
 
-/-- doc.go lines 659-660: at reviewing only on an approval of its pull request's head, unless the task's own pull
-request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570: such a task stands as on main and its gate opens on its
-own merge). -/
+/-- doc.go lines 726-728: that step's row holds only the completion a rejoin kept (a completion, no Commit and no
+Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/
+def WorkUnreported (s : State) (t : Task) : Prop := unreported (stepRow s t) = true
+
+/-- doc.go lines 733-736: at reviewing only on an approval of its pull request's head, and on a person's approval only
+where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
+approval (doc.go:824-825), unless the task's own pull request merged to main (LEGION 2026-12-17 22:52Z, INFRA-3570:
+such a task stands as on main and its gate opens on its own merge). The rejoin keeps of its step's report only the
+completion's time and verdict (`rejoinedRow`), so a report from before it passes nothing (LEGION 2026-12-19
+11:30:16Z). -/
 def ReviewLets (s : State) (t : Task) : Prop :=
   (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
-    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead
+    (stepRow s t).decision.state = DecisionApproved ∧ (stepRow s t).decision.head = t.pullHead ∧
+      ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
 
 /-- doc.go lines 654-657: a task that implements nothing, past its first step, its join ready and no longer current,
 passed or running with no wait and an unblocked join, whether or not its own work is on main: main's engine rejoins
@@ -268,24 +277,28 @@ stands, its join ready. -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
   t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
-/-- doc.go lines 657-658: such a task that implements nothing, its work failed or requested changes or its join no
-longer current, whether or not its own work is on main: main's engine rejoins such a task whose own pull request merged
-(`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none of its merged work back (LEGION 2026-12-19
-02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the skip of 2026-12-17 22:52Z here too;
-`MergedNeverBack.lean`). -/
+/-- doc.go lines 725-729: such a task that implements nothing, its work failed or requested changes, or its row holding
+only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z, whatever a person
+decided), or its join no longer current, whether or not its own work is on main: main's engine rejoins such a task
+whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none of its merged work
+back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the skip of 2026-12-17
+22:52Z here too; `MergedNeverBack.lean`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)
+  implements t = false ∧ WaitsSettled s t ∧
+    (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
 
-/-- doc.go lines 658-660: any other such task, at reviewing only on an approval of its pull request's head unless its
+/-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
-  WaitsSettled s t ∧ ¬ (implements t = false ∧ (WorkRejected s t ∨ joinedCurrent s.tasks t = false)) ∧
+  WaitsSettled s t ∧
+    ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
     ReviewLets s t
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStandsDoc s t) := by unfold WorkStandsDoc; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkRejected s t) := by unfold WorkRejected; infer_instance
+instance (s : State) (t : Task) : Decidable (WorkUnreported s t) := by unfold WorkUnreported; infer_instance
 instance (s : State) (t : Task) : Decidable (ReviewLets s t) := by unfold ReviewLets; infer_instance
 instance (s : State) (t : Task) : Decidable (RejoinsIdle s t) := by unfold RejoinsIdle; infer_instance
 instance (s : State) (t : Task) : Decidable (WaitsSettled s t) := by unfold WaitsSettled; infer_instance

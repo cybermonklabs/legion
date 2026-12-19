@@ -42,7 +42,6 @@ go_library(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/workerbin",
         "//packages/daemon/internal/workspace",
-        "//packages/envoy/cipheraddr",
     ],
 )
 

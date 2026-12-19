@@ -824,6 +824,11 @@ theorem KeepsMain.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsMain a x
     exact ⟨hT.1, hT.2.1, hT.2.2.1, hT.2.2.2.1, fun _ => hph, hT.2.2.2.2.2⟩
   · exact h
 
+theorem KeepsMain.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
+    (h : KeepsMain a x) : KeepsMain a (clearRejoinedRound x t place step) := by
+  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
+  rw [hr]; exact h
+
 theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
     KeepsMain a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]

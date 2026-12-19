@@ -733,11 +733,20 @@
 // sends none of its merged work back), where its
 // join is no longer current and it is passed or runs, started (At above 0), with no wait and an
 // unblocked join, or where it waits for attestation at a step whose work stands and that work
-// failed or requested changes or its join is no longer current. A running task not yet started is
-// not rejoined: its first start reads its inputs. Any other task that
-// waits for attestation at a step whose work stands moves on, carrying its row's report, at
-// reviewing only on an approval of its pull request's head unless its work is on main: the wait of
-// a task whose work is on main is not held for its review.
+// failed or requested changes, or its reviewer's row holds only the completion a rejoin kept
+// (Completed, no Commit and no Record) and no reviewer's own approval decides it, whatever a person
+// decided, or its join is no longer current. The rejoin enters that place, so its role's row there
+// loses its round as an entry's does (Commit, Summary, Record, Version, Report, Session,
+// FailedTasks, Decision, Rating, Reason) and keeps its Claim, ReviewedHead and Reviews, and of its
+// completion only Completed and Verdict, which this rule reads; a rejoin at a reviewer's step drops
+// every linked pull request's decision. So a decision from before the rejoin neither passes nor
+// rejects the new join, but for a person's approval on a row that held only a kept completion: it
+// waited for a report on the join the rejoin replaces, and stays held for the new join's. A running
+// task not yet started is not rejoined: its first start reads its inputs. Any other task that waits
+// for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
+// only on an approval of its pull request's head, and on a person's approval only where the row
+// holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
+// is on main is not held for its review.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
@@ -803,9 +812,10 @@
 //     state that implements nothing, passed or waiting for attestation at the merge's gate, and
 //     cannot be read, its work not on main, is rejoined as the attestation settle rejoins a task
 //     (rejoinAttester: back at its first attesting place, its owed tasks withdrawn as entry
-//     superseded, its Pass and JoinAttempt raised, its join asked). A task whose work is on main
-//     stays: passed, it stands as on main (below), and the checks at verifying raise the defect; at
-//     the merge's gate, it stands as merged and the gate lets it through.
+//     superseded, its Pass and JoinAttempt raised, its round cleared but for Completed and Verdict,
+//     its join asked). A task whose work is on main stays: passed, it stands as on main (below),
+//     and the checks at verifying raise the defect; at the merge's gate, it stands as merged and the
+//     gate lets it through.
 //
 // A settle reads no other issue: what the engine's settle of a fact decides of the tree's other
 // members (the end of their runs at a linger, their joins, and the release of a held parent above

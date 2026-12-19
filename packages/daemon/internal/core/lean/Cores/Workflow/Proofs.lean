@@ -5433,7 +5433,8 @@ theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st
   dsimp only [Id.run, pure, bind]
   split
   · exact KeepsAt.refl i st
-  · exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
+  · rw [clearRejoinedRound_eq]
+    exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
 
 theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
     KeepsAt i st (moveOn st ti c n w) := by
@@ -6135,6 +6136,11 @@ theorem Al.passAttested {st : Stepping} {ti : Nat} (h : Al L st) : Al L (passAtt
   show AlP L _
   ok_unfold [Workflow.passAttested]
   repeat' al_step
+
+theorem Al.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : Al L st) :
+    Al L (clearRejoinedRound st t place step) := by
+  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
+  rw [hr]; exact h
 
 theorem Al.rejoinAttester {st : Stepping} {ti : Nat} (h : Al L st) : Al L (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]

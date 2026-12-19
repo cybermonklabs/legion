@@ -3835,6 +3835,107 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// The copy's Faults/ApprovalAfterRejoin.lean: the settle joins c again at its reviewer, and the rejoin
+			// clears that step's round as an entry does, keeping of the row's report only the completion's time (and
+			// verdict), which the settle's rejoin reads; a linked pull request's decision goes too. A Go whose rejoin
+			// keeps the round keeps commit c1, record c-review and the request for changes.
+			name:   "rejoin_clears_round",
+			start:  rejoinRoundBefore(true),
+			events: []workflow.Event{workflow.NewSettle(200)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				want := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Completed: 50}
+				if got := states[0].Rows[0]; !reflect.DeepEqual(got, want) {
+					t.Errorf("c's reviewer's row after the rejoin = %+v, want %+v", got, want)
+				}
+				if d := states[0].Linked[0].Decision; !reflect.DeepEqual(d, workflow.ReviewDecision{}) {
+					t.Errorf("the linked pull request's decision after the rejoin = %+v, want none", d)
+				}
+			},
+		},
+		{
+			// A request for changes during the rejoin's join, then a held approval, through the settle: after the
+			// rejoin a maintainer requested changes again (a returned, c waiting for its attestation), then approved c1
+			// while c waited, and a passed again. c's row holds only the kept completion, no report on this join, so the
+			// settle joins c again at attempt 3, the person's approval held on its row. A Go whose settle passes a
+			// person's approval on the kept completion moves c on; one that does not rejoin on it leaves c waiting.
+			name:   "rejoin_unreported_person_approval_rejoins",
+			start:  rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.Wait != workflow.WaitJoin || c.JoinAttempt != 3 {
+					t.Errorf("after a passed again c = state %s, wait %q, attempt %d; want it joined again at attempt 3", c.State, c.Wait, c.JoinAttempt)
+				}
+				if d := states[0].Rows[0].Decision; d.State != workflow.DecisionApproved || !d.Person {
+					t.Errorf("c's reviewer's row's decision after the rejoin = %+v, want the person's approval held", d)
+				}
+			},
+		},
+		{
+			// The held approval's end: after that rejoin c's join ended and its reviewer, on the new join (entry 2),
+			// reports at c1: the held approval decides the round on that report, and c passes.
+			name:   "rejoin_held_approval_decides",
+			start:  rejoinRoundHeld(false),
+			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed {
+					t.Errorf("after c's reviewer's report on the new join c = state %s, wait %q; want it passed on the held approval", c.State, c.Wait)
+				}
+			},
+		},
+		{
+			// The head check, the control of rejoin_held_approval_decides: the new join moved c's head to c2, and its
+			// reviewer reports at c2. The held approval of c1 approves nothing there: c stays at its reviewer.
+			name:   "rejoin_held_approval_moved_head_control",
+			start:  rejoinRoundHeld(true),
+			events: []workflow.Event{workflow.NewReport(400, rejoinRoundReportAt("c2"))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if c := states[0].Tasks[1]; c.State != workflow.TaskRunning || c.At != 1 || c.Wait != "" {
+					t.Errorf("after c's reviewer's report at the moved head c = state %s, place %d, wait %q; want it running at its reviewer", c.State, c.At, c.Wait)
+				}
+			},
+		},
+		{
+			// The control of rejoin_unreported_person_approval_rejoins, the rejoin on a request for changes: with the
+			// second request for changes as c's decision the settle joins c again on the kept completion, at attempt 3,
+			// the request for changes cleared.
+			name:   "rejoin_2a_recovery_control",
+			start:  rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "again", Person: true}),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if c := states[0].Tasks[1]; c.Wait != workflow.WaitJoin || c.JoinAttempt != 3 {
+					t.Errorf("after a passed again c = wait %q, attempt %d; want it joined again at attempt 3", c.Wait, c.JoinAttempt)
+				}
+				if d := states[0].Rows[0].Decision; d.State != "" {
+					t.Errorf("c's reviewer's row's decision after the rejoin = %+v, want none", d)
+				}
+			},
+		},
+		{
+			// The rejoined reviewer's report, control: c's join ended and its reviewer, on the new join (entry 2),
+			// completes at c1 on the row the rejoin cleared: with no decision the round is undecided, a stays passed,
+			// c runs at its reviewer.
+			name:   "rejoined_report_undecided_control",
+			start:  rejoinRoundJoined(workflow.ReviewDecision{}),
+			events: []workflow.Event{workflow.NewReport(300, rejoinRoundReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a, c := states[0].Tasks[0], states[0].Tasks[1]; a.State != workflow.TaskPassed || a.Pass != 1 || c.State != workflow.TaskRunning {
+					t.Errorf("after c's reviewer's report a = state %s, pass %d, c = state %s; want a passed at pass 1 and c running", a.State, a.Pass, c.State)
+				}
+			},
+		},
+		{
+			// The rejoined reviewer's report, other control: the reviewer's own approval of c1, then its completion,
+			// passes c.
+			name:   "rejoined_own_approval_control",
+			start:  rejoinRoundJoined(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "lgtm"}),
+			events: []workflow.Event{workflow.NewReport(300, rejoinRoundReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if c := states[0].Tasks[1]; c.State != workflow.TaskPassed {
+					t.Errorf("after the reviewer's own approval and report c = state %s; want it passed", c.State)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -4198,6 +4299,93 @@ func lostRolePair(aEntry int64) workflow.State {
 func lostRoleReport() workflow.Report {
 	return workflow.Report{Key: "checker-b-1", Claim: genIssue + "/checker-b", Role: "checker", Task: "b", Generation: 3,
 		Serving: 3, Entry: 1, Commit: "h2", Verdict: workflow.VerdictPass, Record: "rec-b", Version: 1, Session: "s-b"}
+}
+
+// rejoinRoundBefore is the copy's Faults/ApprovalAfterRejoin.lean beforeState: a implements and passed again at a1 after
+// a maintainer's request for changes returned it; c reviews a and waits for its attestation, its reviewer's row
+// completed at c1 and holding that request for changes. linked adds a linked pull request with a request for changes.
+func rejoinRoundBefore(linked bool) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true, Type: workflow.TypeImplementation}
+	review := workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v", Attests: true, Type: workflow.TypeReview}
+	s := workflow.State{Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", Attests: true, MovedAt: 100,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "c1", Repo: "o/r", Number: 12, Task: "c", MergeState: workflow.MergeStateClean},
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskPassed, Pass: 1, PassedHead: "a1", JoinedHead: "a1",
+				JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}}, PullState: workflow.PullRequestOpen, PullHead: "a1"},
+			{ID: "c", Line: []workflow.LineStep{review}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"}, Wait: workflow.WaitAttestation,
+				JoinedHead: "c1", JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: workflow.PullRequestOpen, PullHead: "c1"},
+		},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 2, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Commit: "c1", Summary: "review", Record: "c-review",
+			Version: 1, Report: `{"review":1}`, Session: "s-rev", Completed: 50,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a", Person: true}}},
+		Evidence: []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1",
+			ReadHead: "c1", Verdict: workflow.VerdictFail, Report: "c-review"}},
+	}
+	if linked {
+		s.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "l1", Repo: "o/l", Number: 3,
+			Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "l1", Person: true}}}
+	}
+	return s
+}
+
+// rejoinRoundAfter is rejoinRoundBefore as the copy's settle leaves it: c joined again at attempt 2, its pass raised,
+// its reviewer's row cleared but for the completion's time (rejoinedRow).
+func rejoinRoundAfter() workflow.State {
+	s := rejoinRoundBefore(false)
+	s.Tasks[1].Wait, s.Tasks[1].Pass, s.Tasks[1].JoinAttempt = workflow.WaitJoin, 1, 2
+	s.Rows = []workflow.Row{{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Completed: 50}}
+	s.LastEffect = 1
+	return s
+}
+
+// rejoinRoundWaiting is rejoinRoundAfter after the engine's writes of a request for changes during the rejoin's
+// join: a second request for changes returned a and put c in its attestation wait over its join wait, a review
+// recorded d as c's decision, and a passed again at a1.
+func rejoinRoundWaiting(d workflow.ReviewDecision) workflow.State {
+	s := rejoinRoundAfter()
+	s.Tasks[0].Pass = 2
+	s.Tasks[1].Wait = workflow.WaitAttestation
+	s.Rows[0].Decision = d
+	s.Evidence = []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 2, SourceHead: "a1",
+		ReadHead: "c1", Verdict: workflow.VerdictFail}}
+	return s
+}
+
+// rejoinRoundJoined is rejoinRoundAfter after c's join ended and its reviewer started on the new join (entry 2), d
+// being c's decision then.
+func rejoinRoundJoined(d workflow.ReviewDecision) workflow.State {
+	s := rejoinRoundAfter()
+	s.Tasks[1].Wait = ""
+	s.Runs = append(s.Runs, workflow.Run{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
+	s.Rows[0].Decision = d
+	return s
+}
+
+// rejoinRoundHeld is the state of rejoinRoundWaiting with a person's approval at c1, as the copy's settle leaves it
+// (c joined again at attempt 3, the approval held on its row), after c's join ended and its reviewer started on
+// the new join (entry 2); moved, the join moved c's pull request's head to c2. The state is the Go step's, as both
+// copies start from it.
+func rejoinRoundHeld(moved bool) workflow.State {
+	s, _ := workflow.Step(rejoinRoundWaiting(workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "ok", Person: true}),
+		workflow.NewSettle(300))
+	s.Tasks = slices.Clone(s.Tasks)
+	s.Tasks[1].Wait = ""
+	if moved {
+		s.PullRequest.Head, s.Tasks[1].PullHead, s.Tasks[1].JoinedHead = "c2", "c2", "c2"
+	}
+	s.Runs = append(slices.Clone(s.Runs), workflow.Run{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Entry: 2, MovedBack: true, Given: true})
+	return s
+}
+
+// rejoinRoundReport is c's reviewer's report on the new join, at c1, bringing no decision of its own.
+func rejoinRoundReport() workflow.Report { return rejoinRoundReportAt("c1") }
+
+// rejoinRoundReportAt is rejoinRoundReport at head.
+func rejoinRoundReportAt(head string) workflow.Report {
+	return workflow.Report{Key: "c-review-2", Claim: "v", Role: workflow.Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 2,
+		Commit: head, Summary: "review", Body: `{"review":2}`, Record: "c-review-2", Version: 2, Session: "s-rev"}
 }
 
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.
