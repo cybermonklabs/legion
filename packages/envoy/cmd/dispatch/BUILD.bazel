@@ -39,14 +39,37 @@ CHECKOUT_BUILDS = [
 # and the person-order proof that runs the staging harness, merge_bot_person_order_runtime_test.go):
 # each builds the server and the merge window worker with -overlay in the checkout, stamps the
 # server with the checkout's HEAD, and runs the checkout's dispatch command under bun; the staging
-# proof's next-poll recovery case runs the same harness alone (not parallel).
-# dispatch_merge_bot_runtime_test runs them all.
+# proof's next-poll recovery case runs the same harness alone (not parallel). Each runs in a part
+# of its own (the four dispatch_merge_bot_runtime_*_test below), so CI's selection can place the
+# four on different legs: in one process the person-order proof and the recovery case, neither
+# parallel, ran one after the other, and the two parallel proofs waited for both.
 # keep
 MERGE_BOT_RUNTIME = [
     "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
     "TestMergeBotPersonOrderRuntime",
+]
+
+# What each part of MERGE_BOT_RUNTIME reads from the tree, the dispatch command's workspace
+# packages among it, in place of dispatch_test's data, and the tools it runs.
+# keep
+_MERGE_BOT_RUNTIME_DATA = [
+    ":commands_go_srcs",
+    "//:.github/workflows/ci.yaml",
+    "//packages/cipher-client:tree",
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:tree",
+    "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+    "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
+]
+
+# keep
+_MERGE_BOT_RUNTIME_TOOLS = [
+    "bun",
+    "bun_checkout",
+    "go",
+    "source_tree_git",
 ]
 
 # The stamped builds of envoy-dispatch that the tests of dispatch_test and of the targets that take
@@ -299,9 +322,8 @@ go_test(
     # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test and
-    # dispatch_merge_bot_runtime_test run, all untagged, so a tagged run's --test_filter still
-    # selects its tag's rows.
+    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test and the merge bot
+    # runtime parts run, all untagged, so a tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
         anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME),
@@ -556,38 +578,71 @@ go_test_part(
     ],
 )
 
-# MERGE_BOT_RUNTIME: it builds the server and the merge window worker with the declared go and
-# module proxy, runs the tree's dispatch command (packages/envoy-client/bin/dispatch.ts) with the
-# declared bun over the install bun_checkout publishes into the tree, and stamps the server with
-# `git rev-parse HEAD`, in the tree of the files declared here made a git repository of one commit
-# (source_tree_git). It takes no declared binary (its env is empty) and runs on dispatch_test's
-# Postgres, in the sandbox. Its data is what it reads from the tree, the command's workspace
-# packages among it.
+# MERGE_BOT_RUNTIME, one test a part: each builds the server and the merge window worker with the
+# declared go and module proxy, runs the tree's dispatch command
+# (packages/envoy-client/bin/dispatch.ts) with the declared bun over the install bun_checkout
+# publishes into the tree, and stamps the server with `git rev-parse HEAD`, in the tree of the
+# files declared here made a git repository of one commit (source_tree_git). It takes no declared
+# binary (its env is empty, so cmdtest builds each command from the tree) and runs on
+# dispatch_test's Postgres, in the sandbox. Its data is what it reads from the tree, the command's
+# workspace packages among it (_MERGE_BOT_RUNTIME_DATA). No part is shared: a shared part runs
+# dispatch_test's inner binary, whose env names the declared binaries this part must not take, and
+# holds that inner's data, those binaries among them.
 # keep
 go_test_part(
-    name = "dispatch_merge_bot_runtime_test",
+    name = "dispatch_merge_bot_runtime_results_test",
     of = "dispatch_test",
     args = [
         "-test.run",
-        anchored(MERGE_BOT_RUNTIME),
+        anchored(["TestMergeBotResultsReadsRuntime"]),
     ],
-    data = [
-        ":commands_go_srcs",
-        "//:.github/workflows/ci.yaml",
-        "//packages/cipher-client:tree",
-        "//packages/contracts:srcs",
-        "//packages/envoy-client:tree",
-        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
-        "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
-    ],
+    data = _MERGE_BOT_RUNTIME_DATA,
     env = {},
     tags = [],
-    tools = [
-        "bun",
-        "bun_checkout",
-        "go",
-        "source_tree_git",
+    tools = _MERGE_BOT_RUNTIME_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "dispatch_merge_bot_runtime_staging_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestMergeBotStagingRuntime"]),
     ],
+    data = _MERGE_BOT_RUNTIME_DATA,
+    env = {},
+    tags = [],
+    tools = _MERGE_BOT_RUNTIME_TOOLS,
+)
+
+# The next-poll recovery case, alone (not parallel) in its own process as before.
+# keep
+go_test_part(
+    name = "dispatch_merge_bot_runtime_recovery_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"]),
+    ],
+    data = _MERGE_BOT_RUNTIME_DATA,
+    env = {},
+    tags = [],
+    tools = _MERGE_BOT_RUNTIME_TOOLS,
+)
+
+# keep
+go_test_part(
+    name = "dispatch_merge_bot_runtime_person_order_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(["TestMergeBotPersonOrderRuntime"]),
+    ],
+    data = _MERGE_BOT_RUNTIME_DATA,
+    env = {},
+    tags = [],
+    tools = _MERGE_BOT_RUNTIME_TOOLS,
 )
 
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins.
