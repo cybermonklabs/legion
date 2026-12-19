@@ -4,7 +4,7 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Its one command:
 
-select --route <route> [--job <job>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
+select --route <route> [--job <job>] [--labels <labels>] --execution <file> [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs, without the tests tagged ci-step, which a leg runs
      as a step of its own and never in its part (the test Docker's canary, ci.yaml's "Check the
@@ -17,7 +17,8 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      targets on release and other named dispatches. This placement changes no test population.
      The repository-cache fill still fetches the audits. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request route (all of them, //...,
-     where it wrote that pattern), and //... on every other route: group (a merge group, the
+     where it wrote that pattern), the labels --labels names on the named route where it names
+     any (step 3), and //... on every other route: group (a merge group, the
      train or the merge bot's dispatch) requests every required test, and Bazel's test cache
      answers the ones the change did not touch (root R6), so bazel-diff serves pull requests alone.
      On the pull_request route an empty answer is a fault, not a pass: every tracked file is data
@@ -52,7 +53,12 @@ select --route <route> [--job <job>] --execution <file> [--impacted <file> --bas
      the tests tagged merge-group-excluded; full keeps every other test; release keeps only the tests tagged
      release-comparison, which must all be x86_64, since the route starts test-x86_64 alone; named
      keeps only the named job's class, slow and merge-group-placement included. A ci-step test is
-     kept or left out by the same rules, by its own tags.
+     kept or left out by the same rules, by its own tags. --labels, space-separated test labels,
+     makes the named route's population exactly those tests: each must be a label of this
+     repository written //<package>:<name>, no target pattern, of a test or a ci-step test the
+     route keeps (a test_suite is no test, and the tests it holds are not named by it). One that
+     is not refuses the selection, which names each such label and why. --labels on any other
+     route refuses too; an empty or blank one is no labels, so ci.yaml passes it on every route.
   4. The legs of each class and its partition across them, which decide only where a test runs,
      never whether. Each test's estimate: with .github/ci/test-times.json, its uncached_seconds; a
      test without a row runs, estimated at the nearest-rank 90th percentile of the job's selected
@@ -165,6 +171,8 @@ SHARED_IMAGE_TAG = "ci-shared-image"
 HELD_TAGS = ("ci-inner", "ci-service-inner")
 # The skill-scenario rig runs these executables with its own selection.
 RIG_RULE = "rig_binaries"
+# The target names that make a target pattern of a label: each stands for every target of its package.
+PATTERN_NAMES = ("all", "all-targets", "*")
 TIMES = Path(".github/ci/test-times.json")
 # The leg allows unprivileged user namespaces before running tests with this tag.
 USERNS_TAG = "requires-userns"
@@ -425,6 +433,62 @@ def read_impacted(path):
     return sorted(labels)
 
 
+def cannot_run(job, reasons):
+    return Refusal(f"--labels names what a dispatch of {job} cannot run: {'; '.join(reasons)}")
+
+
+def read_labels(words):
+    """The labels of --labels' words, as this repository's labels, sorted and each once, and why
+    each other word is none. A target pattern stands for many targets, and a package's shorthand
+    (//<package>) for a target the query names otherwise, so neither keeps the population exactly
+    the labels named."""
+    labels, refused = set(), []
+    for word in words:
+        label = main_repository_label(word)
+        if label is None:
+            refused.append(f"{word} is no label of this repository")
+        elif "..." in label or label.partition(":")[2] in PATTERN_NAMES:
+            refused.append(f"{word} is a target pattern, not one test's label")
+        elif ":" not in label:
+            refused.append(f"{word} is not written //<package>:<name>")
+        else:
+            labels.add(label)
+    return sorted(labels), refused
+
+
+def labelled(labels, tests, steps, job):
+    """The rules of tests and steps (population and step_tests over labels) that labels names, the
+    named route's population: a test_suite's tests are not named by it. Each label the route of job
+    cannot run refuses the selection, named with why: one it leaves out (another class's, a graph
+    audit, a shared image), one that is no test, a held inner and a rig's executable."""
+    tests = {label: rule for label, rule in tests.items() if label in labels}
+    steps = {label: rule for label, rule in steps.items() if label in labels}
+    why = {}
+    for label, rule in {**tests, **steps}.items():
+        reason = left_out(rule["tags"], "named", job)
+        if reason:
+            why[label] = f"{label} is left out of the route ({reason})"
+    missing = [label for label in labels if label not in tests and label not in steps]
+    rules = query_xml(quoted_set(missing)) if missing else {}
+    for label in missing:
+        rule = rules.get(label)
+        held = [tag for tag in HELD_TAGS if rule and tag in rule["tags"]]
+        if rule is None:
+            why[label] = f"{label} is no test, nor any rule"
+        elif held:
+            why[label] = f"{label} is tagged {held[0]}, so only the test that holds it runs it"
+        elif rule["kind"].endswith("_test"):
+            # population leaves a test out for a held tag, a ci-step tag (step_tests holds those) or
+            # a rig collector, and Bazel gives every test rule, and no other, a kind ending in _test.
+            why[label] = (f"{label} is an executable a {RIG_RULE} collector holds, which the skill-scenario rig runs "
+                          f"with its own selection")
+        else:
+            why[label] = f"{label} is no test but a {rule['kind']} rule"
+    if why:
+        raise cannot_run(job, [why[label] for label in labels if label in why])
+    return tests, steps
+
+
 def execution_inputs(path):
     """The shared Go closure's files/data and the source/build files of its Bazel-run tools."""
     try:
@@ -659,6 +723,10 @@ def select(args):
         raise Refusal(f"route {args.route!r} is none of {', '.join(ROUTES)}")
     if args.route == "named" and args.job not in JOBS:
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
+    words = args.labels.split()
+    if words and args.route != "named":
+        raise Refusal(f"--labels names {' '.join(words)}, but only a dispatch that names a job (the named route) "
+                      f"reads it, and this run's route is {args.route}")
     daily_pair = os.environ.get("CI_DAILY_PAIR", "")
     if daily_pair not in ("", "true", "false"):
         raise Refusal(f"CI_DAILY_PAIR is {daily_pair!r}; want true, false or empty")
@@ -678,12 +746,18 @@ def select(args):
             print("select: the change adds, removes or edits an option line of .bazelrc, which can change what "
                   "any test runs, so every test is selected", file=sys.stderr)
             universe = None
+    elif words:
+        universe, refused = read_labels(words)
+        if refused:
+            raise cannot_run(args.job, refused)
     else:
         # group (a merge group, the train or the merge bot's dispatch) requests every required
         # test, as full does, and Bazel's test cache answers the ones the change did not touch: root R6.
         universe = None
     tests = population(universe)
     steps = step_tests(universe)
+    if words:
+        tests, steps = labelled(universe, tests, steps, args.job)
     if args.route == "pull_request" and not tests and changed:
         # Every tracked file is data of a //:tree check (//.github/scripts:check_private_names among
         # them), so a change always reaches a test: an empty answer means bazel-diff saw less than
@@ -876,6 +950,7 @@ def main(argv):
     chooser = commands.add_parser("select")
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
+    chooser.add_argument("--labels", default="", help="space-separated test labels, the named route's whole population")
     chooser.add_argument("--impacted")
     chooser.add_argument("--base", help="the change's base, on the pull_request route")
     chooser.add_argument("--execution", required=True, help="the shared ci-executed command's JSON output")

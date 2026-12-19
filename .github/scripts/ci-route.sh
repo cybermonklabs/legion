@@ -29,7 +29,7 @@
 #                 release-envoy-listener.yaml makes): the targets tagged release-comparison, all
 #                 of them x86_64, so `targets` and test-x86_64 start.
 #   named         a workflow_dispatch naming one work job of ci.yaml: that job's whole class, slow
-#                 included. `targets` and that job start.
+#                 included, or only the tests its labels input names. `targets` and that job start.
 # Refused, with an ::error:: naming why, and exit 1:
 #   * an event ci.yaml does not run on;
 #   * a job no route starts (only the work jobs below can be named);

@@ -49,7 +49,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIXES` declara
 | `group` | Merge group, authorized train dispatch, or the merge bot's dispatch | Every required test, including `slow` and `merge-group-placement`, except `merge-group-excluded`; the test cache answers the tests the change did not touch |
 | `full` | Schedule or unnamed dispatch of main | Every eligible test; a dispatch, unlike the schedule, excludes `merge-group-excluded` |
 | `release` | Off-main dispatch naming only `two-builds-previous` | `release-comparison` tests, all in `test-x86_64` |
-| `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement` |
+| `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement`; with `labels`, exactly the tests it names, each of that class |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
 The ask-card exclusions use these existing routes; they add no route.
@@ -74,6 +74,10 @@ The run is a merge group of the bot's: `private-names (dispatch)` runs on its fi
 The queue's own merge group on `gh-readonly-queue/main/` still arrives as a `merge_group` event and routes as before.
 `gh workflow run ci.yaml --ref <branch> -f job=test-x86_64 -f fresh=true` runs that complete class with `--nocache_test_results`.
 This changes test-cache reuse, not selection or route.
+`gh workflow run ci.yaml --ref <branch> -f job=test-arm64 -f labels='//a:x_test //b:y_test'` runs exactly those tests, partitioned, prepared and limited by the same rules as the class's whole run, and with `-f daily-comparison=true` each leg's daily pair compares the part's labels not tagged `external` and not withheld, as on every route ([the daily run with no cache](ci-caches.md#the-daily-run-with-no-cache)).
+The test Docker's canary, a `ci-step` test, then runs only where the labels name it or a `requires-docker` test.
+`targets.py` refuses the selection, naming each label and why, where a label is a target pattern or not this repository's, is no test, is another class's, is an inner test that only its wrapper runs, or is left out by another rule of the route; it refuses `labels` on any other route too.
+An empty or blank `labels` leaves every route's selection as it is, since `ci.yaml` passes the input to `targets.py` on every route.
 A dispatch that names a job or release comparison has no aggregate `ci-ok` verdict.
 Release and named runs are evidence for that workload, not full CI passes; running the graph checks changes neither population.
 
@@ -302,7 +306,7 @@ So a run for one head never cancels a run for another, in whatever order GitHub 
 A cancelled run ends in about a minute: no job of it starts after the cancel, and a cancelled job skips its steps under `!cancelled()` (`ci-ok` and its judge step, off a merge group, and each test leg's evidence, upload and verdict).
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
-An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
+An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key, whatever labels either names.
 A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's dispatch (`ci-merge-bot-<run id>`), which is never cancelled, so a later copy of the bot's dispatch cannot cancel the run the bot bound.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 

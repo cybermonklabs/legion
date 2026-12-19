@@ -33,6 +33,10 @@
 # exists on every selection that holds a reader, while the other x86_64 tests pack into the legs
 # before it; with no such test there is no image leg; every selected label is in exactly one leg; and
 # a reader outside the x86_64 class refuses.
+# The named route's labels: a dispatch that names labels selects exactly them, partitioned as
+# usual; it refuses, naming each and why, a label of another class, one that is no test, a target
+# pattern, a held inner, a graph audit or a rig executable, and labels on any other route; an empty
+# or blank labels writes, on every route, the same files as no labels at all.
 # The slow tag alone keeps a test off pull requests: the table places no test.
 # impacted: bazel-diff's invocation over a worktree of the base, the worktree removed after, the
 # whole graph where the commits name different Bazel versions, and the head job's actual home rc
@@ -149,7 +153,7 @@ FAKE_BAZEL = textwrap.dedent(r'''
     print('<query version="2">')
     for label in sorted(set(labels)):
         rule = graph.get(label)
-        if rule is None:
+        if rule is None or rule["kind"] == "source file":
             print(f'    <source-file name={quoteattr(label)}/>')
             continue
         print(f'    <rule class={quoteattr(rule["kind"])} name={quoteattr(label)}>')
@@ -329,15 +333,29 @@ class Graph:
                 "GITHUB_OUTPUT": str(self.output), "GITHUB_RUN_ID": "46000000001", "GITHUB_RUN_ATTEMPT": "2",
                 "GITHUB_SHA": SHA, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref, "CI_DAILY_PAIR": daily_pair}
 
-    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair=""):
+    def select(self, route, *, job="", impacted=None, event="pull_request", ref="refs/pull/1/merge", daily_pair="",
+               labels=None):
         args = ["select", "--route", route, "--out", str(self.out)]
         if job:
             args += ["--job", job]
+        if labels is not None:
+            args += ["--labels", labels]
         if impacted is not None:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
             args += ["--impacted", str(path), "--base", self.base]
         return self.run(args, event=event, ref=ref, daily_pair=daily_pair)
+
+    def written(self):
+        """Every file select wrote under --out, by path, and what it appended to GITHUB_OUTPUT."""
+        files = {str(path.relative_to(self.out)): path.read_bytes()
+                 for path in sorted(self.out.rglob("*")) if path.is_file()}
+        files["$GITHUB_OUTPUT"] = self.output.read_bytes()
+        return files
+
+    def clear(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+        self.output.unlink(missing_ok=True)
 
     def run(self, args, **env):
         if args[0] == "select":
@@ -678,6 +696,138 @@ class Routes(unittest.TestCase):
         self.assertIn("pass --impacted", graph.stderr)
         self.assertEqual(graph.select("train").returncode, 1)
         self.assertIn("route 'train' is none of", graph.stderr)
+
+
+class Labels(unittest.TestCase):
+    """The named route's labels: a dispatch that names them runs exactly them, as it would run
+    them among its class, and an empty or blank one changes no route's selection."""
+
+    def named(self, graph, job, labels):
+        return graph.select("named", job=job, event="workflow_dispatch", ref="refs/heads/feature", labels=labels)
+
+    def test_labels_select_exactly_them_partitioned_as_usual(self):
+        # 1,150 s of work over LEG_SECONDS: two legs, the longest test first onto the least loaded.
+        # slow_test, which a named dispatch keeps, runs, and as an external test is in no daily set.
+        table = Partition().table(**{"//a:api_test": {"uncached_seconds": 500}, "//a:arm2_test": {"uncached_seconds": 300},
+                                     "//a:arm_test": {"uncached_seconds": 250}, "//a:slow_test": {"uncached_seconds": 100}})
+        graph = Graph(table=table)
+        result = self.named(graph, "test-arm64", "//a:arm_test //a:api_test\n//a:arm2_test  //a:slow_test")
+        self.assertEqual(result.returncode, 0, graph.stderr)
+        self.assertEqual(graph.leg_numbers(), {"test-arm64": [1, 2], "test-x86_64": [1], "test-browser": [1]})
+        legs = graph.selection()["legs"]
+        arm = legs["test-arm64"]
+        self.assertEqual(arm["1"]["labels"], ["//a:api_test", "//a:slow_test"])
+        self.assertEqual(arm["2"]["labels"], ["//a:arm2_test", "//a:arm_test"])
+        self.assertEqual([arm[n]["predicted_test_seconds"] for n in ("1", "2")], [600, 550])
+        self.assertEqual([arm[n]["bun_checkout"] for n in ("1", "2")], [True, False])
+        self.assertEqual(arm["1"]["daily"], ["//a:api_test"])
+        self.assertEqual(arm["2"]["daily"], ["//a:arm2_test", "//a:arm_test"])
+        for n in ("1", "2"):
+            self.assertEqual((graph.out / f"parts/test-arm64-{n}.txt").read_text().splitlines(), arm[n]["labels"])
+        for job in ("test-x86_64", "test-browser"):
+            self.assertEqual(legs[job]["1"]["labels"], [], job)
+        self.assertEqual(graph.selection()["started"], ["test-arm64"])
+        # A reader of the listener image goes to test-x86_64's image leg, its last, as on every route.
+        image = Graph()
+        result = self.named(image, "test-x86_64", "//packages/envoy/internal/smoke:smoke_test //x:x86_test")
+        self.assertEqual(result.returncode, 0, image.stderr)
+        x86 = image.selection()["legs"]["test-x86_64"]
+        self.assertEqual({n: entry["labels"] for n, entry in x86.items()},
+                         {"1": ["//x:x86_test"], "2": ["//packages/envoy/internal/smoke:smoke_test"]})
+        self.assertEqual(list(x86["2"]["daily_withheld"]), ["//packages/envoy/internal/smoke:smoke_test"])
+        # The main repository's label in its other spellings, and twice, is the one label.
+        spelled = Graph()
+        self.assertEqual(self.named(spelled, "test-arm64", "@//a:arm_test @@//a:arm_test").returncode, 0, spelled.stderr)
+        self.assertEqual(spelled.labels("test-arm64"), ["//a:arm_test"])
+
+    def test_a_label_the_named_route_cannot_run_is_refused_by_name(self):
+        fixture = dict(GRAPH)
+        fixture["//a:service_test_run"] = {"kind": "sh_test", "tags": ["manual", "ci-service-inner"]}
+        fixture["//a:rig_binary"] = {"kind": "go_test", "tags": ["manual"]}
+        fixture["//a:rig_test_binaries"] = {"kind": "rig_binaries", "binaries": ["//a:rig_binary"]}
+        fixture["//a:suite"] = {"kind": "test_suite"}
+        fixture["//a:fixture.json"] = {"kind": "source file"}
+        fixture["//packages/envoy:smoke_image"] = {"kind": "sh_test",
+                                                   "tags": ["x86_64", "release-comparison", "ci-shared-image"]}
+        for job, label, why in (
+            ("test-arm64", "//x:x86_test", "//x:x86_test is left out of the route (the x86_64 class, not test-arm64's)"),
+            ("test-x86_64", "//a:arm_test", "//a:arm_test is left out of the route (the arm64 class, not test-x86_64's)"),
+            ("test-arm64", "//a:lib", "//a:lib is no test but a go_library rule"),
+            ("test-arm64", "//a:suite", "//a:suite is no test but a test_suite rule"),
+            ("test-arm64", "//a:fixture.json", "//a:fixture.json is no test, nor any rule"),
+            ("test-arm64", "//a:gone_test", "no such target //a:gone_test"),
+            ("test-arm64", "//bazel/...", "//bazel/... is a target pattern, not one test's label"),
+            ("test-arm64", "//...", "//... is a target pattern, not one test's label"),
+            ("test-arm64", "//a:all", "//a:all is a target pattern, not one test's label"),
+            ("test-arm64", "//a:*", "//a:* is a target pattern, not one test's label"),
+            ("test-arm64", "//a", "//a is not written //<package>:<name>"),
+            ("test-arm64", "@rules_go//go:def", "@rules_go//go:def is no label of this repository"),
+            ("test-arm64", "//a:arm2_test_inner", "//a:arm2_test_inner is tagged ci-inner, so only the test that holds it runs it"),
+            ("test-arm64", "//a:service_test_run", "//a:service_test_run is tagged ci-service-inner, so only the test that holds it runs it"),
+            ("test-arm64", "//a:graph_audit_test", "//a:graph_audit_test is left out of the route (graph-audit)"),
+            ("test-x86_64", "//packages/envoy:smoke_image", "//packages/envoy:smoke_image is left out of the route (ci-shared-image)"),
+            ("test-arm64", "//a:rig_binary", "//a:rig_binary is an executable a rig_binaries collector holds"),
+        ):
+            with self.subTest(label=label):
+                graph = Graph(fixture)
+                # Beside a label the dispatch can run, one it cannot refuses the whole selection.
+                runnable = "//a:arm_test" if job == "test-arm64" else "//x:x86_test"
+                result = self.named(graph, job, f"{runnable} {label}")
+                self.assertEqual(result.returncode, 1, graph.stderr)
+                self.assertIn("::error::", graph.stderr)
+                self.assertIn(why, graph.stderr)
+                self.assertFalse((graph.out / "selection.json").exists())
+        # The one refusal names every label the dispatch cannot run, and no other.
+        both = Graph()
+        self.assertEqual(self.named(both, "test-arm64", "//x:x86_test //a:lib //a:arm_test").returncode, 1)
+        self.assertIn("//x:x86_test is left out of the route", both.stderr)
+        self.assertIn("//a:lib is no test", both.stderr)
+        self.assertNotIn("//a:arm_test is", both.stderr)
+
+    def test_labels_on_another_route_are_refused_by_name(self):
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}),
+                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"})):
+            with self.subTest(route=route, event=kwargs.get("event")):
+                graph = Graph()
+                result = graph.select(route, labels="//a:arm_test //x:x86_test", **kwargs)
+                self.assertEqual(result.returncode, 1, graph.stderr)
+                self.assertIn("::error::--labels names //a:arm_test //x:x86_test", graph.stderr)
+                self.assertIn(f"this run's route is {route}", graph.stderr)
+                self.assertFalse((graph.out / "selection.json").exists())
+
+    def test_an_empty_or_blank_labels_writes_the_same_files_as_none_on_every_route(self):
+        # ci.yaml passes the input on every route, empty where no dispatch names labels.
+        for route, kwargs in (("pull_request", {"impacted": EVERYTHING}),
+                              ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"}),
+                              ("full", {"event": "schedule", "ref": "refs/heads/main"}),
+                              ("full", {"event": "workflow_dispatch", "ref": "refs/heads/main"}),
+                              ("release", {"event": "workflow_dispatch", "ref": "refs/tags/v1"}),
+                              *[("named", {"job": job, "event": "workflow_dispatch", "ref": "refs/heads/feature"})
+                                for job in JOBS]):
+            with self.subTest(route=route, event=kwargs.get("event"), job=kwargs.get("job")):
+                graph = Graph(table=Partition().table())
+                self.assertEqual(graph.select(route, **kwargs).returncode, 0, graph.stderr)
+                today = graph.written()
+                self.assertIn("selection.json", today)
+                for labels in ("", " \t\n "):
+                    graph.clear()
+                    self.assertEqual(graph.select(route, labels=labels, **kwargs).returncode, 0, graph.stderr)
+                    self.assertEqual(graph.written(), today, repr(labels))
+
+    def test_a_labelled_dispatch_runs_the_docker_canary_only_where_labels_name_it(self):
+        # Without labels a named test-arm64 dispatch requests its whole class, the canary among it,
+        # so a leg starts the test Docker for the canary; with labels it requests exactly those.
+        fixture = {"//p:plain_test": {"kind": "sh_test"}, "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
+                   CANARY: {"kind": "go_test", "tags": CANARY_TAGS}}
+        for labels, want in ((None, ["1"]), ("//p:plain_test", []), (f"//p:plain_test {CANARY}", ["1"])):
+            with self.subTest(labels=labels):
+                graph = Graph(graph=fixture)
+                self.assertEqual(self.named(graph, "test-arm64", labels).returncode, 0, graph.stderr)
+                self.assertEqual(Legs().docker_legs(graph, "test-arm64"), want)
+                self.assertEqual(graph.labels("test-arm64"), ["//p:plain_test"])
 
 
 # Targets job 153098762465's query stderr, word for word (its log lines 745-747): the data walk's
