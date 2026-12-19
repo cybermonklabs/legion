@@ -30,7 +30,7 @@ const root = temporaryDirectory("module-timing-reader");
 const runs = fixtureRuns({ group: "reader", root, from: import.meta.url });
 let standardRun: Promise<FixtureRun> | undefined;
 function standard(): Promise<FixtureRun> {
-  standardRun ??= runs.run("standard", { env: { MODULE_TIMING_LIFECYCLE: "1" } });
+  standardRun ??= runs.run("standard", { env: { MODULE_TIMING_LIFECYCLE: "1" }, declarations: 1 });
   return standardRun;
 }
 function evidence(
@@ -533,7 +533,7 @@ describe("a job log of two invocations", () => {
   beforeAll(
     async () => {
       first = await standard();
-      second = await runs.run("second");
+      second = await runs.run("second", { declarations: 1 });
     },
     rowLimit("short", "short")
   );

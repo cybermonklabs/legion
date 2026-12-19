@@ -28,6 +28,7 @@ export const fixtureCI = {
   GITHUB_SHA: "0123456789abcdef",
 };
 const config = join(fixtures, "playwright.config.ts");
+const heavyDeclarations = 5000;
 interface Witness {
   name: string;
   pid: number;
@@ -76,6 +77,10 @@ interface RunOptions {
   args?: readonly string[];
   /** Whether the observer is preloaded, as the entry commands do, or left to the config import. */
   early?: boolean;
+  /** How many declarations each heavy source holds, the last of the 5,000 that end at the
+   *  `value4999` it exports: all of them by default, whose transform the transform-cache rows read,
+   *  or one for a run whose rows read no transform and so need not wait for one. */
+  declarations?: number;
 }
 interface FixtureRuns {
   run(name: string, options?: RunOptions): Promise<FixtureRun>;
@@ -122,7 +127,16 @@ export function fixtureRuns(options: { group: string; root: string; from: string
       retain(`${name}.result.json`, JSON.stringify({ group, name, argv, code: run.code }, null, 2));
       return run;
     },
-    async run(name, { sourceRoot = join(root, name), env = {}, args = [], early = true } = {}) {
+    async run(
+      name,
+      {
+        sourceRoot = join(root, name),
+        env = {},
+        args = [],
+        early = true,
+        declarations = heavyDeclarations,
+      } = {}
+    ) {
       claim(name);
       const directory = join(sourceRoot, `run-${name}`);
       const witnesses = join(directory, "witnesses");
@@ -132,7 +146,9 @@ export function fixtureRuns(options: { group: string; root: string; from: string
       if (!existsSync(heavy)) {
         // Runtime-selected paths give both processes a cold transform. A shared path instead
         // correctly transfers the runner's compiled entry to its worker.
-        const source = `${Array.from({ length: 5000 }, (_, i) => `const value${i}: { value: number } = { value: ${i} };`).join("\n")}\nexport const heavy = value4999.value;\n`;
+        const first = heavyDeclarations - declarations;
+        const values = Array.from({ length: declarations }, (_, index) => first + index);
+        const source = `${values.map((i) => `const value${i}: { value: number } = { value: ${i} };`).join("\n")}\nexport const heavy = value4999.value;\n`;
         writeFileSync(heavy, source);
         writeFileSync(workerHeavy, source);
       }
