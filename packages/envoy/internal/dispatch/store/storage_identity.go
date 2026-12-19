@@ -42,7 +42,7 @@ type StorageIdentity struct {
 	Definitions []string
 	// Parts are selects of one text column named part, each answering one row, hashed beside
 	// the catalog's rows: a value of the storage's own, such as an epoch a worker raises. A part
-	// that answers no row empties the identity, as a missing object does.
+	// that answers no row, or a null, empties the identity, as a missing object does.
 	Parts []string
 }
 
@@ -55,9 +55,13 @@ type StorageTrigger struct {
 func (s StorageIdentity) SQL() string {
 	arms := make([]string, 0, 4+len(s.Parts))
 	if len(s.Tables) > 0 {
-		arms = append(arms, `select concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) as part
+		// The file node is compared in the select list, not the join: a condition on pg_class
+		// alone is pushed into its scan, which would run pg_relation_filenode on every row of the
+		// catalog instead of the tables named here.
+		arms = append(arms, `select case when c.relfilenode = pg_relation_filenode(c.oid)
+			then concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) end as part
 		from unnest(array[`+QuoteLiterals(s.Tables)+`]) as kept(name)
-		join pg_class c on c.oid = to_regclass(kept.name) and c.relfilenode = pg_relation_filenode(c.oid)`)
+		join pg_class c on c.oid = to_regclass(kept.name)`)
 	}
 	if len(s.Triggers) > 0 {
 		values := make([]string, len(s.Triggers))
@@ -82,7 +86,7 @@ func (s StorageIdentity) SQL() string {
 	arms = append(arms, s.Parts...)
 	want := len(s.Tables) + len(s.Triggers) + len(s.Functions) + len(s.Definitions) + len(s.Parts)
 	return `coalesce((
-	select case when count(*) = ` + strconv.Itoa(want) + ` then md5(string_agg(part, ',' order by part)) end
+	select case when count(part) = ` + strconv.Itoa(want) + ` then md5(string_agg(part, ',' order by part)) end
 	from (
 		` + strings.Join(arms, "\n\t\tunion all\n\t\t") + `
 	) as storage
