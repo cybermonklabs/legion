@@ -525,12 +525,13 @@ func editIndexRows() []editIndexRow {
 			// R10775 M3 (dispatch://INFRA-7430/comment/1522889c-4185-47b2-8926-59fb1e2b792b):
 			// version 1's paragraph writes `#q-rollout` and CORE-120 while neither names anything,
 			// CORE-120 is created between the versions, and the edit makes q-rollout an ask and
-			// changes nothing else. The ask exists once settlement opens it, so each copy is settled
-			// after its edit (a whole insert of the ask would mint its children ids of its own in
-			// each copy, which the comparison cannot pair, so the ask is retyped from a callout,
-			// as the rows above do). Both mentions resolve only then, and neither the paragraph's
+			// changes nothing else (retyped from a callout, as the rows above do: a whole insert
+			// would mint the ask's children ids of their own in each copy, which the comparison
+			// cannot pair). CORE-120 resolves only at the new version, and neither the paragraph's
 			// text nor a link the index holds says so: the derived pass reads the paragraph again
-			// because it writes a reference at all.
+			// because it writes a reference at all, and holds the mention the whole pass holds.
+			// `#q-rollout` names an ask only once settlement opens one, after this version, so
+			// neither pass resolves it here, and the two passes are held to agreeing on that too.
 			name:     "an untouched paragraph whose mentions resolve only at the new version",
 			markdown: "Alpha paragraph stands first.\n\nSee #q-rollout and CORE-120.\n\n:::callout{#q-rollout kind=\"note\" title=\"\"}\nWhich rollout?\n:::\n",
 			before: func(t *testing.T, f *editIndexFixture, artifactID string) {
@@ -540,8 +541,7 @@ func editIndexRows() []editIndexRow {
 				return []model.EditOp{{Op: "retype", Block: "q-rollout", Type: "ask"}}
 			},
 			after: func(t *testing.T, f *editIndexFixture, artifactID string) {
-				settleNow(f.service, artifactID)
-				editIndexRequireMentions(t, f, artifactID, "See #q-rollout and CORE-120.", "ask", "issue CORE-120")
+				editIndexRequireMentions(t, f, artifactID, "See #q-rollout and CORE-120.", "issue CORE-120")
 			},
 		},
 		{
