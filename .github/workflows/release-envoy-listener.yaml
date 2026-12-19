@@ -12,6 +12,7 @@ on:
       - "packages/envoy/**"
       - "!packages/envoy/infra/**"
       - "packages/contracts/**"
+      - "packages/design/**"
       - "packages/dispatch/**"
       - "packages/proof-editor/**"
       - "package.json"

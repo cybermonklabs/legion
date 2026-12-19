@@ -747,15 +747,17 @@ go_source_tree(
 )
 
 # The previous release: every test the twobuild tag adds, this tree beside the release
-# PREVIOUS_RELEASE_COMMIT pins, with the first-rollout build for the one row that reads it and the
+# PREVIOUS_RELEASE_COMMIT pins, with the first-rollout build for the one row that reads it, the
 # keyed-write rollback build (RETRY_ROLLBACK_COMMIT) for the rollback rows of
-# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback.
+# TestKeyedWriteRepresentationsSurviveTwoBuildsAndRollback and the rank-first build
+# (RANK_FIRST_COMMIT) for the rows of twobuild_ranks_across_projects_test.go.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
     },
     data = _CURRENT_DATA,
@@ -785,6 +787,7 @@ dispatch_build_test(
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "//packages/envoy/scripts:dispatch_first_rollout_release",
         "DISPATCH_PREVIOUS_BUILD": "previous",
+        "DISPATCH_RANK_FIRST_BUILD": "//packages/envoy/scripts:dispatch_rank_first_release",
         "DISPATCH_RETRY_ROLLBACK_BUILD": "//packages/envoy/scripts:dispatch_retry_rollback_release",
     },
     data = _TWO_BUILD_DATA,
@@ -872,8 +875,8 @@ dispatch_build_test(
 # The same-build pairing: the twobuild tests again, with this tree's own build as the previous
 # build, so an assertion that holds only across a version boundary fails in the change that breaks
 # it rather than once a release carries that change. The first-rollout row skips here, since
-# DISPATCH_FIRST_ROLLOUT_BUILD is unset, and so do the two owner lock gate rows, by the protocol
-# this tree's build registers.
+# DISPATCH_FIRST_ROLLOUT_BUILD is unset, the rank-first rows too, since DISPATCH_RANK_FIRST_BUILD
+# is unset, and so do the two owner lock gate rows, by the protocol this tree's build registers.
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
