@@ -92,8 +92,7 @@ The earlier server's sweep can send any such pending attempt once its claim laps
 What the two processes share, and what each keeps to itself:
 
 - One process whose roles include `worker` publishes the events outbox at a time, and only with NATS on; a process without that role runs no outbox.
-  Each such process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while another holds it;
-  `/healthz` says which (`outbox_publisher`).
+  Each such process's outbox reads and sends events only while it holds the publisher hold `dispatch-outbox` (`duty.Hold`, migration `20261101143201_duty_holds`), renewed every second on the outbox's own pool, and stands by while another holds it; `/healthz` says which (`outbox_publisher`).
   A holder that stops sends nothing more, records what NATS already answered, releases the rest of each batch in flight and then the hold, which wakes the standby at once.
   Before closing the database pool, a graceful stop waits for the outbox until the serving exit deadline (25 seconds after shutdown starts).
   If the outbox is still stopping when Dispatch gives up waiting, the warning includes that deadline.
@@ -231,9 +230,8 @@ What the two processes share, and what each keeps to itself:
   `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
 
 - The delivery live hub and the event-stream relay run in each process whose roles include `api`, and the events outbox in each whose roles include `worker`, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the [document rooms' room sync](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/room_sync.go), which runs in every role, shares the process's listener hub with the [woken loops](/legion/dispatch/server/background-loops/).
-  Each process serves its own browser sockets - each page's `GET /ws/live` socket, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.listenerConnections`):
-  the ones of those three its roles open, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+  Each process serves its own browser sockets - a process whose roles include `api` each page's `GET /ws/live` socket and every SSE stream, and one whose roles include `rooms` every live document - so each needs the notifications and the recomputed views for the sockets it serves, and sharing them would need a cache across the processes.
+  The [Postgres listener connection limit](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) bounds the connections one process can hold at once outside the shared pool in production (`store.listenerConnections`): the ones of those three its roles open, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
 
 - A Delivery page configuration warning is logged once across the processes.
   Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
