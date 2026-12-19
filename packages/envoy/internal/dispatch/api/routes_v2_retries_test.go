@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestV2Retries is c-retry of dispatch://INFRA-4071: every /api/v2 write the rules of /api/v2 bind
@@ -226,5 +228,56 @@ func TestV2Retries(t *testing.T) {
 				t.Fatalf("the equal PUT again appended %d events, want none", after-events)
 			}
 		})
+	}
+}
+
+// The row above, "a delivery's accept by the session that accepted it", on an attempt that names
+// no session yet. Every write commits attempt 1 naming none and the relay names the session it
+// sent to when it sends (dispatch://INFRA-7343), so the no-op rule reads whose attempt it is by
+// the rule the accept itself reads it by (attemptIsFor): the session the attempt names, or,
+// while it names none, the session the message's target names. The session that accepted its own
+// pending attempt therefore repeats its PUT and is answered 200 with the attempt as it stands,
+// writing no second accept and no second event - the rule of dispatch://INFRA-4071/spec R8, as it
+// held when the write named the session on the attempt at once.
+func TestTheV2AcceptRepeatedWhileTheAttemptNamesNoSessionChangesNothing(t *testing.T) {
+	t.Parallel()
+	const recipient = "ses_v2_accept_pending"
+	// No relay beside the server (testServerOptions.noRelay), so attempt 1 stands as the write
+	// committed it: pending, naming no session.
+	listener := newRoleRouteListener(t)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.server.URL, noRelay: true})
+	created := postAgentMessage(t, handler, recipient, map[string]any{
+		"body": "Take this as your turn.", "delivery": "aside",
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("a direct message to %s: status=%d body=%s", recipient, created.Code, created.Body.String())
+	}
+	message := decodeBody[model.Message](t, created)
+	if got := message.Deliveries; len(got) != 1 || got[0].SessionID != "" || got[0].State != "pending" {
+		t.Fatalf("the direct message's deliveries = %#v, want attempt 1 pending and naming no session", got)
+	}
+
+	path := "/api/v2/messages/" + message.ID + "/deliveries/1/state"
+	accept := map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": recipient}}
+	first := bearerRequest(t, handler, http.MethodPut, path, accept)
+	if first.Code != http.StatusOK {
+		t.Fatalf("PUT %s: status=%d body=%s, want 200", path, first.Code, first.Body.String())
+	}
+	accepted := decodeBody[acceptedAttempt](t, first)
+	if accepted.AcceptedAt == nil || accepted.AcceptedAs == nil || *accepted.AcceptedAs != acceptedAsUserTurn {
+		t.Fatalf("the accepted attempt = %+v, want it accepted as the session's turn", accepted)
+	}
+	events := len(acceptedEvents(t, database, message.ID))
+
+	again := bearerRequest(t, handler, http.MethodPut, path, accept)
+	if again.Code != http.StatusOK {
+		t.Fatalf("the same PUT again: status=%d body=%s, want 200 with the attempt", again.Code, again.Body.String())
+	}
+	if repeated := decodeBody[acceptedAttempt](t, again); repeated.AcceptedAt == nil ||
+		!repeated.AcceptedAt.Equal(*accepted.AcceptedAt) {
+		t.Fatalf("the repeat answered accepted_at %v, want the first accept's %v, unwritten", repeated.AcceptedAt, accepted.AcceptedAt)
+	}
+	if after := len(acceptedEvents(t, database, message.ID)); after != events {
+		t.Fatalf("the repeat appended %d message.accepted events, want none", after-events)
 	}
 }

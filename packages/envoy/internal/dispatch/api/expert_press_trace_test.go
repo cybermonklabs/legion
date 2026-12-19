@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestExpertPressStatementCounts(t *testing.T) {
@@ -82,6 +83,10 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// The Send commits its attempt and its delivery intent and sends nothing itself: after its
+	// commit it reads its attempt once the outbox's relay has settled it (the rig's
+	// afterDeliveryCommit), then the receipt that settle appended (awaitRelayOutcome, relayReceipts),
+	// and the listener's send and its settle are the relay's, on no request (dispatch://INFRA-7343).
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             12,
 		"bearer-get-ask":             10,
@@ -89,7 +94,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         35,
 		"cookie-post-comment":        34,
-		expertPressSendName:          36,
+		expertPressSendName:          25,
 		expertPressBlockAnswer:       49,
 		expertPressBlockAnswerChange: 54,
 		expertPressAskReply:          36,
@@ -101,7 +106,7 @@ func TestExpertPressStatementCounts(t *testing.T) {
 		expertPressKeptComments:      8,
 		"cookie-post-answer":         11,
 		"cookie-post-comment":        10,
-		expertPressSendName:          21,
+		expertPressSendName:          11,
 		expertPressBlockAnswer:       16,
 		expertPressBlockAnswerChange: 20,
 		expertPressAskReply:          11,
@@ -399,13 +404,33 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	// so no settlement runs on its own timer during a test and the quiet wait counts none armed;
 	// a test settles a document when it needs it settled (settle).
 	var deps Deps
-	rig.handler, _, deps = newTestServer(t, testServerOptions{
+	var served *server
+	rig.handler, _, deps, served = newRegisteredTestServer(t, testServerOptions{
 		store:    database,
 		tracer:   tracer,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   xidFixtureSettlesNothing,
 	})
+	// A Send commits its delivery intent and sends nothing itself; its request then reads its
+	// attempt until the outbox's relay beside the server has settled it (awaitRelayOutcome): once
+	// where the relay settled first, twice where it settled while the request waited. The rig holds
+	// each such request between its commit and its wait until the relay has settled the attempt,
+	// read on a context no trace counts, so the request reads it once, settled, on every run.
+	served.afterDeliveryCommit = func(_ context.Context, write deliveryWrite) {
+		if write.PostKind != model.IntentPostMessage {
+			return
+		}
+		testwait.Until(t, "the relay to settle the send's attempt", func() (string, bool) {
+			var state string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select state from message_deliveries where message_id = $1 order by attempt desc limit 1
+			`, write.PostID).Scan(&state); err != nil {
+				t.Fatalf("read the send's attempt: %v", err)
+			}
+			return state, state != model.DeliveryStatePending
+		})
+	}
 	var ok bool
 	if rig.documents, ok = deps.Docs.(*docs.Service); !ok {
 		t.Fatalf("the test server's document service is a %T, want *docs.Service", deps.Docs)

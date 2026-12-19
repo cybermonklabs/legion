@@ -43,7 +43,7 @@ func TestTheQuietWaitWaitsForEachBackgroundWriter(t *testing.T) {
 		{"detached work held", quietWaitDetachedWork},
 		{"a keyed run held", quietWaitKeyedRun},
 		{"a read worker held", quietWaitReadWorker},
-		{"a mention send held", quietWaitMentionSend},
+		{"a mention's relayed send held", quietWaitMentionSend},
 		{"a statistics refresh held", quietWaitStatisticsRefresh},
 		{"a room's update held", quietWaitRoomUpdate},
 		{"a settlement owed", quietWaitSettlementOwed},
@@ -64,9 +64,12 @@ func TestTheQuietWaitWaitsForEachBackgroundWriter(t *testing.T) {
 }
 
 // quietWaitNothingRunning: a server whose boot mark has been taken runs nothing, so the wait
-// returns at its first read, and none of its reads finds anything busy.
+// returns at its first read, and none of its reads finds anything busy. The server runs no relay
+// beside it (noRelay): a relay is a writer of its own, whose publisher hold renews itself in a
+// statement of its own every second (outbox.publisherHoldOptions), so a read that lands on a
+// renewal finds that backend's xid busy, as it should (dispatch://INFRA-7343).
 func quietWaitNothingRunning(t *testing.T) {
-	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	_, database, _, served := newRegisteredTestServer(t, testServerOptions{noRelay: true})
 	testwait.Receive(t, "the server's boot mark", served.bootMark)
 	run := startQuietWait(t, database, true, nil)
 	run.returned(t)
@@ -153,8 +156,9 @@ func quietWaitReadWorker(t *testing.T) {
 }
 
 // quietWaitMentionSend: a comment that mentions a live session answers before its send, which the
-// mention sender makes after it; the listener (newBroadcastListener) holds the send's answer, and
-// the wait waits until the send is recorded sent.
+// outbox's relay beside the server makes after the commit, from the mention's delivery intent; the
+// listener (newBroadcastListener) holds the send's answer, so the intent stays due, and the wait
+// waits until the relay has recorded the attempt sent.
 func quietWaitMentionSend(t *testing.T) {
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["aside","btw","steer"]}]`
 	release, releaseOnce := heldUntilReleased(t)
@@ -190,7 +194,7 @@ func quietWaitMentionSend(t *testing.T) {
 		}
 		return nil
 	})
-	run.hears(t, "the mention sender busy", readBusy("the mention sender holds a send"))
+	run.hears(t, "the mention's intent due to the relay", readBusy("a delivery intent is due to the relay beside a server"))
 	run.stillWaiting(t, "the mention's send")
 	releaseOnce()
 	run.returned(t)

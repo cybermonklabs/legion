@@ -71,6 +71,9 @@ func TestACommentDeliveryReplyNamesABlockOfAnOwedComment(t *testing.T) {
 	mentioned := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
+	// A session may reply only to a delivery whose attempt names it, and the attempt names it
+	// when the relay sends the intent the write committed (dispatch://INFRA-7343).
+	awaitIntentsSettled(t, database, mentioned.ID)
 	oweCommentIndex(t, database, mentioned.ID)
 
 	answered := bearerRequest(t, handler, http.MethodPost, "/api/v1/comments/"+mentioned.ID+"/reply", map[string]any{

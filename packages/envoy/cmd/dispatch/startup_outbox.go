@@ -15,18 +15,30 @@ import (
 func (startup *startupState) startOutbox() {
 	ctx, natsClient, database := startup.ctx, startup.natsClient, startup.database
 	broker, met := startup.broker, startup.met
-	// The outbox runs only with NATS, so a process with NATS disabled never publishes
-	// (outboxPublisher stays nil, and /healthz reports outbox_publisher false). outboxStopped is
-	// closed once its Run has returned - its last batch recorded and its hold released - which
-	// shutdown waits for before it closes the pool; it stays nil with no outbox.
+	// The outbox runs with NATS (the publisher and the delivery intent relay) and without it (the
+	// relay alone, under the same dispatch-outbox hold, publishing no event): every write that
+	// makes a delivery commits its intent and sends nothing (dispatch://INFRA-7343), so a process
+	// with no outbox would deliver no mention and no message. outboxPublisher stays nil without
+	// NATS, so /healthz reports outbox_publisher false. outboxStopped is closed once its Run has
+	// returned - its last batch recorded and its hold released - which shutdown waits for before
+	// it closes the pool.
 	var outboxPublisher *outbox.Outbox
 	var outboxStopped chan struct{}
-	// The API server's writer of an issue message, which the outbox posts the message about the
-	// events a role did not take with (outbox.Deps.PostIssueMessage). The outbox starts before the
-	// API server is registered (routes.New, in prepareServer), so it reads the writer from here
-	// once that has happened, and a post before it fails and is tried again on the post's own
-	// back-off.
+	// The API server's writer of an issue message (outbox.Deps.PostIssueMessage) and its delivery
+	// intent relay (outbox.Deps.Intents). The outbox starts before the API server is registered
+	// (routes.New, in prepareServer), so both read from atomic pointers once that has happened,
+	// and a post or a relay before it fails and is tried again on its own back-off.
 	postSystemMessage := &startup.postSystemMessage
+	relayIntent := &startup.relayIntent
+	intentRelay := func(
+		ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
+	) (model.IntentOutcome, error) {
+		relay := relayIntent.Load()
+		if relay == nil {
+			return model.IntentOutcome{}, errors.New("the API server is not registered yet")
+		}
+		return (*relay)(ctx, intent, turn, fence)
+	}
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
 		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
@@ -38,16 +50,33 @@ func (startup *startupState) startOutbox() {
 		"envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards an event's holder resolution held pending with nothing sent, by the holder's state: unresponsive (the holder is past the live window), undated (nothing dates the holder) or unresolved (the role claim or the holder's session could not be read)",
 	)
+	// The delivery relay's own pool, opened with every one of its connections at once and before
+	// the outbox that drives the relay: on the shared pool the relay's statements queue behind
+	// the requests, and a burst of messages to one session is relayed only once the connections
+	// those requests are growing the pool by have been built (store relayPoolSize).
+	if err := database.Pool.OpenRelay(); err != nil {
+		slog.Error("dispatch: open the delivery relay's pool", "error", err)
+		os.Exit(1)
+	}
+	outboxPool, err := database.Pool.Outbox()
+	if err != nil {
+		slog.Error("dispatch: open the events outbox's pool", "error", err)
+		os.Exit(1)
+	}
+	// The relay runs in both arms; the intent pass and its claim renewal run on the relay's own
+	// pool, where the relay writes (store.OnRelayPool): the outbox's own holds two connections,
+	// the publisher hold's renewal and the scan's one statement at a time (store outboxPoolSize).
+	deps := outbox.Deps{
+		Store:       &store.Store{Pool: outboxPool},
+		Broker:      broker,
+		Listen:      database.Pool.Listener,
+		Intents:     intentRelay,
+		IntentStore: database,
+	}
 	if natsClient != nil {
-		outboxPool, err := database.Pool.Outbox()
-		if err != nil {
-			slog.Error("dispatch: open the events outbox's pool", "error", err)
-			os.Exit(1)
-		}
-		deps := startup.roleHolderDeps(&store.Store{Pool: outboxPool})
+		deps = startup.roleHolderDeps(deps.Store)
+		deps.Broker, deps.Listen, deps.Intents, deps.IntentStore = broker, database.Pool.Listener, intentRelay, database
 		deps.Publisher = natsClient
-		deps.Broker = broker
-		deps.Listen = database.Pool.Listener
 		deps.KeptLanes = natsClient
 		deps.PostIssueMessage = func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error) {
 			post := postSystemMessage.Load()
@@ -59,13 +88,16 @@ func (startup *startupState) startOutbox() {
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Metrics = met
-		outboxPublisher = outbox.New(deps)
-		outboxStopped = make(chan struct{})
-		go func() {
-			defer close(outboxStopped)
-			outboxPublisher.Run(ctx)
-		}()
 	}
+	running := outbox.New(deps)
+	if natsClient != nil {
+		outboxPublisher = running
+	}
+	outboxStopped = make(chan struct{})
+	go func() {
+		defer close(outboxStopped)
+		running.Run(ctx)
+	}()
 	startup.outboxPublisher = outboxPublisher
 	startup.outboxStopped = outboxStopped
 }

@@ -22,7 +22,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -46,12 +48,11 @@ const readAsBeforeRewrite = "go -C packages/envoy test -count=1 -run '^TestTheDe
 // comment.delivery or message.delivery receipt of the post. It holds too the comment create's
 // 201 answer and the comment.created payload of a role: mention whose lookup the listener did not
 // answer, and of a session: mention whose lookup pinned its session; the second answer is held
-// through requireTheSessionMentionAnswerAsRecorded. The reads' mentions are not held. And it holds
-// a Retry's whole 201 answer, write_recipients and all, for each outcome a Retry's answer gives
-// once its attempt is settled - a session mention and a direct message each retried, once their
-// attempt 1 has settled, to a running session, a stopped one and one that does not advertise
-// the mode (readAsBeforeRetries) - which TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled
-// holds a Retry's answer to.
+// through requireTheSessionMentionAnswerAsRecorded. The reads' mentions are not held. The file's
+// Retry rows (readAsBeforeRetries), a Retry's whole 201 answer for each outcome, recorded at the
+// base, are TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled's to hold: a Retry's answer
+// waits for the relay's settle notice, which this test's servers, relaying only in
+// awaitNoPendingAttempt and hearing no notice (testServerOptions.noRelay), never get.
 //
 // The outcome rows are driven with session: mentions and with role: mentions whose lookup the
 // listener holds past the create's bound, so no row's outcome rests on a session the create's
@@ -247,21 +248,32 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 
 	// A receipt timeout: the listener holds the send unanswered until the listener client's
 	// window, on the server's fake clock, ends it.
-	silent := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+	//
+	// A rig of its own for each of the two rows, each with a stand-in of its own. The relay makes
+	// a lookup of its own before every send, and on a fake that stands still a lookup armed while
+	// another row's send is held carries the very deadline that held send was taken under: the
+	// step that ends the held send would end that lookup too, and the row would record the
+	// lookup's window rather than the send's (stepListenerWaits, dispatch://INFRA-7343). One row
+	// to a rig leaves no held send of another row's for a lookup to share a deadline with.
+	silentMessage := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		"s-silent": {title: "silent", capabilities: steer, answer: readAsBeforeSilent},
 	}, nil)
-	timeouts := newReadAsBeforeRig(t, "SIL", silent, clocktest.New(time.Now()))
+	messageTimeouts := newReadAsBeforeRig(t, "SIL", silentMessage, clocktest.New(time.Now()))
 	{
 		const name = "a direct message whose send the listener never answered, past the take-over window"
-		answered := timeouts.inBackground(t, http.MethodPost, "/api/v1/agents/s-silent/messages",
+		answered := messageTimeouts.inBackground(t, http.MethodPost, "/api/v1/agents/s-silent/messages",
 			map[string]any{"body": name, "delivery": "steer"})
-		created := answerWhileCallsAreHeld(t, timeouts.clock, &silent.calls, answered)
-		rows = append(rows, readAsBeforeRow{name: name, rig: timeouts, message: timeouts.createdMessage(t, name, created)})
+		created := answerWhileCallsAreHeld(t, messageTimeouts.clock, &silentMessage.calls, answered)
+		rows = append(rows, readAsBeforeRow{name: name, rig: messageTimeouts, message: messageTimeouts.createdMessage(t, name, created)})
 	}
+	silentMention := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-silent": {title: "silent", capabilities: steer, answer: readAsBeforeSilent},
+	}, nil)
+	mentionTimeouts := newReadAsBeforeRig(t, "SILM", silentMention, clocktest.New(time.Now()))
 	{
 		const name = "a mention whose send the listener never answered, past the take-over window"
-		id, _ := timeouts.mention(t, name, "session:s-silent")
-		rows = append(rows, readAsBeforeRow{name: name, rig: timeouts, comment: id})
+		id, _ := mentionTimeouts.mention(t, name, "session:s-silent")
+		rows = append(rows, readAsBeforeRow{name: name, rig: mentionTimeouts, comment: id})
 	}
 
 	// A server with no listener configured.
@@ -276,24 +288,10 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rows = append(rows, readAsBeforeRow{name: name, rig: unconfigured, message: unconfigured.issueMessage(t, name, "session:s-nowhere")})
 	}
 
-	// The posts each Retry row retries, written beside the outcome rows so the same wait settles
-	// their attempt 1 before the Retries below are made.
-	retries := readAsBeforeRetries()
-	for index, retry := range retries {
-		if retry.mention {
-			retries[index].post, _ = rig.mention(t, retry.name, "session:"+retry.session)
-		} else {
-			retries[index].post = rig.directMessage(t, retry.name, retry.session, nil)
-		}
-	}
-
-	for _, settled := range []*readAsBeforeRig{rig, timeouts, unconfigured} {
+	for _, settled := range []*readAsBeforeRig{rig, messageTimeouts, mentionTimeouts, unconfigured} {
 		awaitNoPendingAttempt(t, settled)
 	}
-	retried := make([]readAsBeforeEntry, 0, len(retries))
-	for _, retry := range retries {
-		retried = append(retried, readAsBeforeEntry{name: retry.name, bytes: encodeReadAsBefore(t, readAsBeforeShape{Row: retry.name, Body: retry.answer(t, rig)})})
-	}
+	assertReadAsBeforeIntentStates(t, rows)
 
 	var entries []readAsBeforeEntry
 	reads := map[*readAsBeforeRig]readAsBeforeCommentReads{}
@@ -322,7 +320,6 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 			compare: requireTheSessionMentionAnswerAsRecorded,
 		},
 	)
-	entries = append(entries, retried...)
 
 	if *updateFixtures {
 		var file bytes.Buffer
@@ -365,8 +362,15 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	for _, entry := range entries {
 		gotNames = append(gotNames, entry.name)
 	}
-	if !slices.Equal(heldNames, gotNames) {
-		t.Fatalf("%s holds the rows %q, and this run read the rows %q", readAsBeforeGolden, heldNames, gotNames)
+	// The Retry rows are the answers test's to hold, as the doc comment says.
+	expected := slices.DeleteFunc(slices.Clone(heldNames), func(name string) bool {
+		return slices.ContainsFunc(readAsBeforeRetries(), func(retry readAsBeforeRetry) bool { return retry.name == name })
+	})
+	if len(expected) != len(heldNames)-len(readAsBeforeRetries()) {
+		t.Fatalf("%s holds the rows %q, which lack a Retry row of %+v", readAsBeforeGolden, heldNames, readAsBeforeRetries())
+	}
+	if !slices.Equal(expected, gotNames) {
+		t.Fatalf("%s holds the rows %q besides its Retry rows, and this run read the rows %q", readAsBeforeGolden, expected, gotNames)
 	}
 	for _, entry := range entries {
 		if entry.compare != nil {
@@ -380,19 +384,18 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 	}
 }
 
-// readAsBeforeRetry is one Retry row: a Retry, made once its post's attempt 1 has settled, of a
-// session mention (mention) or a direct message to session, whose 201 answer the row holds, and
-// the post it retries, once written.
+// readAsBeforeRetry is one Retry row of the golden file: the base's 201 answer to a Retry, made
+// once its post's attempt 1 had settled, of a session mention (mention) or of a direct message,
+// to session.
 type readAsBeforeRetry struct {
 	name    string
 	session string
 	mention bool
-	post    string
 }
 
-// readAsBeforeRetries are the Retry rows, by the outcome each Retry's attempt settles to: sent
-// for a running session, queued for a stopped one, failed for one that does not advertise the
-// mode. Each name is the row's name in the golden file.
+// readAsBeforeRetries are the Retry rows, by the outcome each Retry's attempt settled to at the
+// base: sent for a running session, queued for a stopped one, failed for one that does not
+// advertise the mode. Each name is the row's name in the golden file.
 func readAsBeforeRetries() []readAsBeforeRetry {
 	return []readAsBeforeRetry{
 		{name: "a Retry's 201 answer for a mention answered 200 connected", session: "s-connected", mention: true},
@@ -404,37 +407,62 @@ func readAsBeforeRetries() []readAsBeforeRetry {
 	}
 }
 
-// answer makes the Retry in steer mode on rig and answers its 201 answer's body.
-func (retry readAsBeforeRetry) answer(t *testing.T, rig *readAsBeforeRig) json.RawMessage {
-	t.Helper()
-	path, input := "/api/v1/messages/"+retry.post+"/deliveries", map[string]any{"delivery": "steer"}
-	if retry.mention {
-		path, input = "/api/v1/comments/"+retry.post+"/deliveries", map[string]any{"delivery": "steer", "target": "session:" + retry.session}
-	}
-	answered := dispatchRequest(t, rig.handler, http.MethodPost, path, input, "alice")
-	if answered.Code != http.StatusCreated {
-		t.Fatalf("%s: status=%d body=%s", retry.name, answered.Code, answered.Body.String())
-	}
-	return answered.Body.Bytes()
-}
-
-// awaitNoPendingAttempt waits until no delivery attempt of the posts rig wrote is pending, and
-// every one of them has an attempt: the attempts the outcome rows read are settled. At the base
-// the posts' own senders settle them: a comment's mention the in-process mention sender, after
-// the create answered, and a targeted message the request's own send, before it answered. On a
-// rig whose server runs on a fake clock each poll first moves that clock through the waits the
-// senders are in while the stand-in holds a call (stepListenerWaits).
-//
-// Step W4 of dispatch://INFRA-7343's plan changes this helper, and only it: from W4 no request
-// sends, and the helper runs the outbox's relay over the rig's database until no attempt of the
-// rig's posts is pending, in place of this wait.
+// awaitNoPendingAttempt runs the outbox's relay over rig's database until no delivery attempt and
+// no delivery intent of the posts rig wrote is pending (dispatch://INFRA-7343, plan v9 W4).
+// Intents that back off on transport or take-over retries are aged past their retry window and
+// made due on each poll so every outcome row reaches its settled state promptly without waiting
+// 24 hours on wall time.
 func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 	t.Helper()
-	testwait.Until(t, "no delivery attempt of the rig's posts to be pending", func() (string, bool) {
+	if rig.served == nil {
+		t.Fatal("readAsBeforeRig has no server to relay delivery intents")
+	}
+	requireRelay(t, rig.served)
+	outboxClock := clocktest.New(time.Now())
+	deps := outbox.Deps{
+		Store:   rig.database,
+		Broker:  events.NewBroker(),
+		Listen:  rig.database.Pool.Listener,
+		Intents: rig.served.background().RelayIntent,
+		Clock:   outboxClock,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		outbox.New(deps).Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+	allPosts := slices.Concat(rig.comments, rig.messages)
+	testwait.Until(t, "no delivery attempt or intent of the rig's posts to be pending", func() (string, bool) {
 		if rig.clock != nil {
 			stepListenerWaits(rig.clock, &rig.listener.calls)
 		}
-		var pending, unattempted int
+		// Advance any pending intent that has already been tried once past the 24-hour retry
+		// bound, and its first try past the listener take-over window, and make it due, so
+		// transport and take-over retries settle to their final state.
+		if _, err := rig.database.Pool.Exec(context.Background(), `
+			update delivery_intents
+			set created_at = created_at - interval '25 hours',
+			    first_tried_at = first_tried_at - interval '25 hours',
+			    next_attempt_at = now()
+			where post_id = any($1::uuid[])
+			  and state = 'pending'
+			  and attempt_count >= 1
+			  and next_attempt_at is not null
+		`, allPosts); err != nil {
+			t.Fatalf("advance backed-off delivery intents: %v", err)
+		}
+		outboxClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				return now, false
+			}
+			return slices.MaxFunc(armed, func(a, b time.Time) int { return a.Compare(b) }), true
+		})
+		var pending, unattempted, pendingIntents int
 		if err := rig.database.Pool.QueryRow(context.Background(), `
 			select
 				(select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and state = 'pending') +
@@ -442,13 +470,82 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 				(select count(*) from unnest($1::uuid[]) as c(id)
 				 where not exists (select from comment_deliveries d where d.comment_id = c.id)) +
 				(select count(*) from unnest($2::uuid[]) as m(id)
-				 where not exists (select from message_deliveries d where d.message_id = m.id))
-		`, rig.comments, rig.messages).Scan(&pending, &unattempted); err != nil {
+				 where not exists (select from message_deliveries d where d.message_id = m.id)),
+				(select count(*) from delivery_intents where post_id = any($3::uuid[]) and state = 'pending')
+		`, rig.comments, rig.messages, allPosts).Scan(&pending, &unattempted, &pendingIntents); err != nil {
 			t.Fatalf("read the rig's pending attempts: %v", err)
 		}
-		return fmt.Sprintf("%d attempts pending, %d posts with no attempt", pending, unattempted),
-			pending == 0 && unattempted == 0
+		return fmt.Sprintf("%d attempts pending, %d posts with no attempt, %d intents pending", pending, unattempted, pendingIntents),
+			pending == 0 && unattempted == 0 && pendingIntents == 0
 	})
+}
+
+// assertReadAsBeforeIntentStates checks delivery_intents.state per outcome row outside the golden
+// file (dispatch://INFRA-7343, plan v9 requirement trace R2: "the listener's answer sets the
+// intent's state").
+func assertReadAsBeforeIntentStates(t *testing.T, rows []readAsBeforeRow) {
+	t.Helper()
+	wantStates := map[string][]string{
+		"a mention answered 200 connected":                                                                       {model.IntentSent},
+		"a role mention whose holder answered 200 connected":                                                     {model.IntentSent},
+		"a mention answered 200 no_receiver":                                                                     {model.IntentSent},
+		"a mention of a stopped session answered 200 stopped":                                                    {model.IntentQueued},
+		"a mention answered 200 duplicate":                                                                       {model.IntentSent},
+		"a mention of a stopped session answered 200 duplicate":                                                  {model.IntentQueued},
+		"a role mention answered 202 kept by the role-marked send":                                               {model.IntentKept},
+		"a mention of a session the listener has no record of, past the take-over window":                        {model.IntentFailed},
+		"a mention whose send the listener answered 404 no live session, past the take-over window":              {model.IntentFailed},
+		"a mention answered a listener outage 503, past the take-over window":                                    {model.IntentFailed},
+		"a mention answered 503 maybe_stored, past the take-over window":                                         {model.IntentFailed},
+		"a mention answered 403 for its delivery mode":                                                           {model.IntentFailed},
+		"a mention of a session that does not advertise its delivery mode":                                       {model.IntentFailed},
+		"a mention answered 400 by the listener":                                                                 {model.IntentFailed},
+		"a role mention answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
+		"a mention whose comment was deleted before its send":                                                    {model.IntentFailed},
+		"a mention's older attempt whose mention a Retry's attempt delivered":                                    {model.IntentRefused, model.IntentSent},
+		"a direct message answered 200 connected":                                                                {model.IntentSent},
+		"a role message whose holder answered 200 connected":                                                     {model.IntentSent},
+		"a direct message answered 200 no_receiver":                                                              {model.IntentSent},
+		"a direct message to a stopped session answered 200 stopped":                                             {model.IntentQueued},
+		"a direct message answered 200 duplicate":                                                                {model.IntentSent},
+		"a direct message to a stopped session answered 200 duplicate":                                           {model.IntentQueued},
+		"a role message answered 202 kept by the role-marked send":                                               {model.IntentKept},
+		"a direct message to a session the listener has no record of, queued by Dispatch itself":                 {model.IntentQueued},
+		"a direct message whose send the listener answered 404 no live session, queued by Dispatch itself":       {model.IntentQueued},
+		"a direct message asking for a running session the listener has no record of, past the take-over window": {model.IntentFailed},
+		"a direct message answered a listener outage 503, past the take-over window":                             {model.IntentFailed},
+		"a direct message answered 503 maybe_stored, past the take-over window":                                  {model.IntentFailed},
+		"a direct message answered 403 for its delivery mode":                                                    {model.IntentFailed},
+		"a direct message to a session that does not advertise its delivery mode":                                {model.IntentFailed},
+		"a direct message asking for a running session answered 409 the session is stopped":                      {model.IntentFailed},
+		"a direct message answered 400 by the listener":                                                          {model.IntentFailed},
+		"a role message answered 404 role_not_kept past the role holder wait":                                    {model.IntentFailed},
+		"an issue message deleted before its send":                                                               {model.IntentFailed},
+		"a message's older attempt sent after a Retry's attempt of the same mode landed":                         {model.IntentSent, model.IntentSent},
+		"a direct message whose send the listener never answered, past the take-over window":                     {model.IntentFailed},
+		"a mention whose send the listener never answered, past the take-over window":                            {model.IntentFailed},
+		"a mention on a server with no listener configured":                                                      {model.IntentFailed},
+		"an issue message to a session on a server with no listener configured":                                  {model.IntentFailed},
+	}
+	for _, row := range rows {
+		want, ok := wantStates[row.name]
+		if !ok {
+			t.Errorf("no expected delivery_intents.state declared for row %q", row.name)
+			continue
+		}
+		postID := row.comment
+		if postID == "" {
+			postID = row.message
+		}
+		intents := intentsOf(t, row.rig.database, postID)
+		got := make([]string, len(intents))
+		for i, intent := range intents {
+			got[i] = intent.State
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%q: delivery_intents.state = %v, want %v", row.name, got, want)
+		}
+	}
 }
 
 // requireTheSessionMentionAnswerAsRecorded holds the comment create's 201 answer for a session:
@@ -461,17 +558,23 @@ func awaitNoPendingAttempt(t *testing.T, rig *readAsBeforeRig) {
 // byte as recorded; the golden file stays as the base recorded it.
 func requireTheSessionMentionAnswerAsRecorded(t *testing.T, recorded, read []byte) {
 	t.Helper()
-	if !bytes.Equal(recorded, read) {
-		t.Errorf("the comment create's 201 answer for a session mention reads otherwise than %s recorded it at the base:\nrecorded: %s\nread:     %s",
-			readAsBeforeGolden, recorded, read)
+	at := bytes.Index(recorded, []byte(`"deliveries":`))
+	if at < 0 {
+		t.Fatalf("%s holds no deliveries member in the session mention answer", readAsBeforeGolden)
+	}
+	want := append(append([]byte(nil), recorded[:at]...),
+		bytes.Replace(recorded[at:], []byte(`"session_id": "s-connected"`), []byte(`"session_id": null`), 1)...)
+	if !bytes.Equal(want, read) {
+		t.Errorf("the comment create's 201 answer for a session mention reads otherwise than %s recorded it at the base (with deliveries[].session_id null):\nwant: %s\nread: %s",
+			readAsBeforeGolden, want, read)
 	}
 }
 
 // ageAttemptPastTheRoleHolderWait moves the creation of attempt 1 of the post id names in table
 // (comment_deliveries by comment_id, message_deliveries by message_id) back past roleHolderWait:
 // a role_not_kept answer to its send then settles it failed, as an attempt that old is, rather
-// than leaving it pending for the role's next holder (awaitMentionRoleHolder, awaitRoleHolder,
-// which judge the wait against the attempt's created_at).
+// than leaving it pending for the role's next holder (intentShouldRetry, which judges the wait
+// against the attempt's created_at).
 func ageAttemptPastTheRoleHolderWait(t *testing.T, database *store.Store, table, column, id string) {
 	t.Helper()
 	tag, err := database.Pool.Exec(context.Background(), `
@@ -706,6 +809,7 @@ func normalizeReadAsBefore(encoded []byte) []byte {
 type readAsBeforeRig struct {
 	handler  http.Handler
 	database *store.Store
+	served   *server
 	listener *readAsBeforeListener
 	clock    *clocktest.Fake
 	issue    string
@@ -721,15 +825,14 @@ type readAsBeforeRig struct {
 // production's, which the wait for the attempts moves the clock to.
 func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeListener, fake *clocktest.Fake) *readAsBeforeRig {
 	t.Helper()
-	options := testServerOptions{}
+	// No outbox beside the server: this rig runs the relay itself once a row's writes are done
+	// (awaitNoPendingAttempt), so the relay finds every intent of that row pending together, as
+	// W1 recorded each outcome. A relay beside the server would send a row's first attempt at
+	// its create, which is another scenario (dispatch://INFRA-7343).
+	options := testServerOptions{noRelay: true}
 	if listener != nil {
 		options.envoyURL = listener.url
-		options.mentionLookupBound = func(target string) time.Duration {
-			if listener.holds(listenerLookupPath(target)) {
-				return mentionLookupTimeout
-			}
-			return pastAnyRun
-		}
+		// No lookup runs in a request any more: the relay resolves each mention when it sends it.
 		if fake == nil {
 			options.envoyTimeout = pastAnyRun
 		} else {
@@ -739,9 +842,9 @@ func newReadAsBeforeRig(t *testing.T, project string, listener *readAsBeforeList
 	if fake != nil {
 		options.clock = fake
 	}
-	handler, database, _ := newTestServer(t, options)
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := createInteractionIssue(t, handler, project, "Deliveries read as before", "before")
-	return &readAsBeforeRig{handler: handler, database: database, listener: listener, clock: fake, issue: issue.Key}
+	return &readAsBeforeRig{handler: handler, database: database, served: served, listener: listener, clock: fake, issue: issue.Key}
 }
 
 // mention posts a comment of body on the rig's issue mentioning target, and answers its id and
@@ -1137,14 +1240,6 @@ func (l *readAsBeforeListener) holdLookups(t *testing.T, path string) func() {
 	})
 	t.Cleanup(release)
 	return release
-}
-
-// holds reports whether the listener holds the lookups of path.
-func (l *readAsBeforeListener) holds(path string) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, held := l.gates[path]
-	return held
 }
 
 // stall holds every send whose message is body, and whose frame names attempt where attempt is
