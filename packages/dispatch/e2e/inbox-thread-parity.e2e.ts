@@ -46,6 +46,7 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { nextFrames } from "./frames";
 import { goFile, linesOf } from "./github-snippet-sources";
+import { PARITY_KINDS } from "./inbox-open-press-record";
 import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import {
   anchorToMissingBlock,
@@ -55,7 +56,6 @@ import {
   MISSING_BLOCK,
   moveDecisionBlock,
   orphanAnchor,
-  PARITY_KINDS,
   type ParityThread,
   type SeedKind,
   seedDecisionState,

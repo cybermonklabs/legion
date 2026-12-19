@@ -86,7 +86,7 @@ each figure carries into `seed.json` its label (`measured`, `reconstructed`, `lo
 each list's size in a unit with a known figure must be a number, an unknown size never meeting its figure;
 the spec and the project document each hold an anchored row within their first 2 and their last 2 sections, `seed.json` naming each anchored row's section;
 alice's read of her conversations with the session holds more than the 50 it keeps whatever their read state, and her older unread conversation stands outside those 50 (`seed.json`'s `agentWindow`), so neither a display fold nor a read capped at 50 covers the seed whole;
-a comment read that holds the selected thread holds nothing else, before the press too, and the report lists every `/api/` read the page made before each press with its wire and decoded bytes and its handler time from the access log, so an owner-wide preload shows on either build;
+a comment read that holds the selected thread holds nothing else, before the press too, and the report lists every `/api/` read the page made before each press with its wire and decoded bytes and its handler time from the access log, unknown where its line gives none, so an owner-wide preload shows on either build;
 each press landed on its row; no lab record's missing observation carries a reader's scroll, a reader's resize of the window or a scroll the page could not tell from its own, since the driver never scrolls or resizes during an open; and the 90th percentile is at most 200 ms, decided only over a gate run of the production seed and at least 20 presses.
 A missing observation whose hold kept part of the result from being shown past 200 ms (`missed_paint.lower_bound`, `kept_view`) counts above the target in that percentile and is never a measured time; the report gives how many opens were counted by their lower bound.
 The script exits 0 when each holds, 1 when one fails or the spec failed, 2 when the build failed, and 3 when nothing failed but a percentile was not decided, which is never a pass.
@@ -96,7 +96,7 @@ Each drawn turn must carry the read's ID and words at its place in the normal or
 Every undrawn turn needs a stand-in outside and below the viewport.
 No intersecting body may wait on Markdown or display raw Markdown.
 Missing read, row, view or required observations fail.
-Whole-drawn records retain the strict seed-order and fold judgement when every turn is accounted for and every observed stand-in, pending-body and raw-Markdown count is zero.
+Whole-drawn records retain the strict seed-order and fold judgement only where the page's thread view at the mark was read, every turn is accounted for and every observed stand-in, pending-body and raw-Markdown count is zero; a record with no thread view at the mark is not complete.
 Stored records retain their original marks; missing fields are not observations of zero.
 Required comment-response bodies must prove membership: unavailable bodies fail rather than becoming empty ID lists.
 The collector reads queued response bodies after the endpoint and profile stop, and drains them before another press.
@@ -104,10 +104,12 @@ The collector reads queued response bodies after the endpoint and profile stop, 
 it exits zero only when judgement fields are unchanged.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-press-report.test.ts` runs the report's gates over made-up runs.
 `bun scripts/inbox-open-causes.ts <out>/press...`, given gate and profile Jobs' `out/press` directories (`run.json`'s `mode` tells them apart), prints `c-causes`' tables: for each build and sequence, each layout and kind's presses with a figure, at the bound and without a figure, and the medians of the press to the open's own read, that read, its decoded bytes, the read to the mark and the mark.
-For a profile run it also prints each cell's attribution parts as the report ranks them, the own read's database wait and wire bytes, one row per read route for a cell none of whose presses made a read of its own, and the frame estimates counted by their page's `element_timing` support.
+For a profile run it also prints each cell's attribution parts as the report ranks them, the own read's database wait and wire bytes, one row per read route for a cell none of whose presses made a read of its own, and the frame estimates counted by their page's `element_timing` support; an access line that gives no elapsed time or database wait gives no figure of it.
 `cd packages/dispatch && bun run test:harness e2e/__tests__/inbox-open-causes.test.ts` runs it over made-up records.
-`bun scripts/inbox-open-cause-check.ts <record.md> <out>/press...` holds the cause record to those runs: the script's tables unchanged, each tagged figure recomputed, each press's parts summing to its time with the time its transfer and body read share counted once, a trace or profile run and a disposition for each cause, each over-target cell listed, and the historical marks and R2 records complete; it exits 0 with no offence, 1 naming each offence, and 2 on a directory it cannot read.
-`bun e2e/acceptance/artifact-leak-check.ts --forbidden <file outside the repository> <artifacts.tar.gz | parity.json | body file>...` fails a run's artifacts or the pull request body that hold a forbidden string, a credential form or a `production.md` or `production.err`, printing only counts; it exits 0 clean, 1 on a finding and 2 on an input it cannot read.
+`bun scripts/inbox-open-cause-check.ts <record.md> --historical-marks <n> --configured-login-marks <n> --part-sum-tolerance-ms <ms> --deferred-issue <issue key> <out>/press...` holds the cause record to those runs and to what it answers to of its issue: the production record's count of all-people marks over the bound and the configured login's among them, the part-sum tolerance posted before the runs, and the issue a cause row may defer to.
+It checks the script's tables unchanged, each tagged figure recomputed (a request aggregate over an access line with no elapsed time is no figure), each press's parts summing to its time within the tolerance with the time its transfer and body read share counted once, a trace or profile run and a disposition for each cause, each candidate cell listed whose 90th percentile can be over the target with each open of unknown time counted over the bound, and the historical marks and R2 records complete; runs with no candidate gate run, or a candidate gate run that judged no cell, are an offence.
+It exits 0 with no offence, 1 naming each offence, and 2 on a missing input or a directory it cannot read.
+`bun e2e/acceptance/artifact-leak-check.ts --forbidden <file outside the repository> <artifacts.tar.gz | parity.json | body file>...` fails a run's artifacts or the pull request body that hold a forbidden string, a credential form or a `production.md` or `production.err`, printing only counts; it reads a gzip attachment and a Playwright `trace.zip` inflated, each entry with its name, and exits 0 clean, 1 on a finding and 2 on an input or a compressed member it cannot read.
 
 `e2e/inbox-ask-view-moves.multiprocess.e2e.ts` runs three rows: an answered ask, issue comment thread and Agent conversation, each with 335 replies.
 Each opens beside the Inbox list at 1440 px and runs End, PageDown and one wheel turn, each from a fresh context.
@@ -400,13 +402,13 @@ The cells follow these rules:
 
 - In candidate/base or candidate/candidate it fails the candidate for that kind, since matching the base's content is required, and content that varies between two copies of the candidate depends on timing.
 
-- In the full-frame control, and in the seeded control's unchosen pairs, it leaves the count and counts toward that control's caps, as a pair with no usable answer does (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+- In the full-frame control, and in the seeded control's unchosen pairs, it leaves the count and counts toward that control's caps, as a pair with no usable answer does.
 
-- A chosen seeded pair is the control's evidence of power, so a chosen pair that is not a clean frame measurement makes the run no pass and carries no cap, whether it has no usable answer or its content differs (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+- A chosen seeded pair is the control's evidence of power, so a chosen pair that is not a clean frame measurement makes the run no pass and carries no cap, whether it has no usable answer or its content differs.
 
-- A crash or error before the drawn state was read leaves no record of the pair, so it is scored as no record: the harness records a pair's content only once its drawn state was read (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+- A crash or error before the drawn state was read leaves no record of the pair, so it is scored as no record: the harness records a pair's content only once its drawn state was read.
 
-- The hook's own count makes the delayed pairs exactly the posted list (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+- The hook's own count makes the delayed pairs exactly the posted list.
 
 - The judge reads it on both pages: a held draw on the selected page in each delay-control pair of its kind and each chosen pair, and none anywhere else, the partner page included.
 
@@ -414,14 +416,15 @@ The cells follow these rules:
 
 - A count the build and the seed do not explain is a build fault in the candidate's pairings, as a candidate bundle holding the hook's markers is, and a control that does not do what it claims in the controls' pairings.
 
-- One frame later and two or more frames later both count as later; the seeded control's chosen pairs keep the two apart for the exact-lag share and its record-only count (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+- One frame later and two or more frames later both count as later; the seeded control's chosen pairs keep the two apart for the exact-lag share and its record-only count.
 
 The witness safeguard keeps a difference that only lasts until the pages settle from hiding behind the settle.
 Each pair whose two pages both painted the change records whether they drew different content in the frame in which both had painted it, read before they settled; a pair with a page that never painted records no witness.
 For each kind, a one-sided Fisher exact test compares candidate/base's count of such pairs with base/base's, over every pair that recorded that frame, whatever its state.
-Holm's correction runs across the same fixed kind list, as a family of its own, at the witness family level of 0.01, while the frame tests stay at 0.05 (dispatch://LINUX-3826/comment/d8e5a1c2-82fd-4ef1-9e38-f49dd3345370).
+Holm's correction runs across the same fixed kind list, as a family of its own, at the witness family level of 0.01, while the frame tests stay at 0.05.
 Joining the frame tests' family would lower each of their thresholds after the list and the level were fixed, and the controls show the frame test's power at those thresholds.
 The candidate fails a kind whose witness test Holm's correction rejects; candidate/candidate's count decides nothing.
+A kind none of whose candidate/base pairs, or none of whose base/base pairs, recorded that frame gives its test nothing to read, so the run is no pass.
 
 The verdict is that of the first of these steps that finds anything, and the report lists every finding of every step (`VERDICT_STEPS`):
 
@@ -429,7 +432,7 @@ The verdict is that of the first of these steps that finds anything, and the rep
 
 2. **Content, fail:** a candidate/base or candidate/candidate pair whose content differs.
 
-3. **Instrument, no pass:** another pair count than the fixed one, a control that does not fail its kind, a control pair in a no-pass cell, an exact-lag share below the fixed floor, a cap exceeded, a block whose records the summary refused, a block that started but stored no `pairs.json`, a block its Job never started because the Job stopped after recording its builds, a block that exited non-zero with no failure recorded in its pairs, or a pair of a kind its arm does not run.
+3. **Instrument, no pass:** another pair count than the fixed one, a control that does not fail its kind, a control pair in a no-pass cell, an exact-lag share below the fixed floor, a cap exceeded, a block whose records the summary refused, a block that started but stored no `pairs.json`, a block its Job never started because the Job stopped after recording its builds, a block that exited non-zero with no failure recorded in its pairs, a pair of a kind its arm does not run, or a kind whose candidate/base or base/base pairs recorded no frame both pages had painted in.
 
 4. **Frames, fail:** a kind the candidate paints later than base/base beyond Holm's correction.
 
@@ -437,14 +440,14 @@ The verdict is that of the first of these steps that finds anything, and the rep
 
 6. **Seats, no pass:** a pairing not balanced by seat where base/base's position effect is beyond chance.
 
-The launch's own rules are these steps, not pair states, since none of them belongs to one pair (dispatch://LINUX-3826/comment/54f29768-d480-4d33-948d-8bf67a7bed05).
+The launch's own rules are these steps, not pair states, since none of them belongs to one pair.
 
 ### Recording each pair
 
 A pair's content result is recorded with the pair: the thread before and after the change, a retired document against its oracle in candidate/base and candidate/candidate, and the name drawn for a renamed session, each read once the pages settled.
 Each pair also records `settledMs`, how long after the release the reads settled, null where they did not within 15 seconds, and, where both pages painted, `witness`, each page's turns, or for a retention pair each page's drawn conversation and name, in the frame both had painted in.
 A retention pair records each page's registry poll answer as `registryAnswers`: when its request started and when it landed, or null where no answer requested after the release landed before the content read.
-For refresh, withdrawal and rename, the retention proof's stage after each update, read on both pages, writes where a page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` for the selected page and `controlMismatch` for its partner (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+For refresh, withdrawal and rename, the retention proof's stage after each update, read on both pages, writes where a page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` for the selected page and `controlMismatch` for its partner.
 A stage that disagrees with no drawn difference records the oracle's failure as `oracleFailure` instead, and the row goes on.
 A retention pair enters the record once its selected page's stage was read, and the row writes its record even when a later step fails, so the content result is never lost as a crash.
 In a retention row, a failure after its first pair was recorded (a later update's included), a failed cleanup of its pages, and a record written before the row finished are each a check of every recorded pair of the row, so none of them is scored as measured.
@@ -477,7 +480,7 @@ The launcher writes and prints the seed and the chosen pair indices before the J
 The hook counts each draw it holds in the page's `__dispatchE2EDelays`, and the harness records that count for every update.
 If fewer than three quarters of all the chosen pairs (the fixed `exactLagShare`, 0.75) are later by one frame, the hook did not produce the claimed lag, and the run is no pass.
 The report lists each chosen pair with the hook's count, its frame difference from the base and its state, and the share of chosen pairs that painted exactly one frame later.
-It also counts the chosen pairs later by two or more frames; that count decides nothing (dispatch://LINUX-3826/comment/92bd4342-0727-4fca-b763-695e6a2c9461).
+It also counts the chosen pairs later by two or more frames; that count decides nothing.
 If either control does not fail its kind, the run is no pass, and the pair count is not raised to get one.
 Each Job records each bundle's digest, the frozen base server's sha256, each hook's commit, sources and build settings, and which of the hook's marker strings each bundle holds.
 A candidate bundle holding a marker, a control bundle lacking its own, or Jobs that built different bundles make the run no pass.
@@ -561,6 +564,7 @@ bun run build:contracts && NODE_OPTIONS=--max-old-space-size=6144 bun run build:
 
 For the narrow capture check, add `--grep '(decision|document-comment|unanchored-document-comment):'`.
 Use the same filter in both builds, replacing `candidate` with `base` for the frozen base.
+The comparison of a narrow run names each kind the filter left out as one neither recording holds, so a narrow run never passes.
 The `R4:` row's base run also writes `r4-base-reopen.json`: the base checkout's commit (`git rev-parse HEAD`), the spec file's sha256, the Chromium version and the viewport at the sampled reopen, the turn at the column's top in the reopened thread's first placed frame, its distance below the column's top, the read marks after the thread's first open, and each of the thread's tables by its sideways offset once the reopen settled, which the candidate's must equal.
 The candidate's `R4:` row reads it from the directory that `DISPATCH_E2E_THREAD_PARITY_BASE_RESULTS` names, which must hold exactly one such file, and holds the record's commit to `DISPATCH_E2E_THREAD_PARITY_FROZEN_BASE`, which names the commit the base run's checkout stood at, and its spec file, Chromium and viewport to the candidate run's own; without either variable, or against a record that differs, the row cannot decide.
 
@@ -577,7 +581,7 @@ bun test e2e/__tests__/inbox-thread-parity.test.ts
 bun run test:harness e2e/__tests__/inbox-thread-parity-stages.test.ts
 ```
 
-The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, or a pair whose delivery or native paint evidence fails its checks.
+The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, a pair whose delivery or native paint evidence fails its checks, or a kind whose base completes an open that neither recording holds.
 Whether an update paints later is the two-build judge's question, below.
 It exits 2 on missing or malformed input.
 A base recording holding an intermediate mark-stage surface is rejected.
@@ -720,7 +724,8 @@ It then runs its blocks: in each round, every pairing and both controls, each wi
 A control's blocks run only the retention row, with A's web dist set to the control's build.
 Before each block the Job stores the block's `started.json` in the launch's store, and stops if it cannot; the judge names each block of a Job that recorded its builds and never started.
 After each block the Job writes the block's `pairs.json` and stores it in the launch's store.
-`e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in namespace `builds-linux`, each through the timing launch path (below) on the candidate's side, so no two timing Jobs of the issue share a node, and each Job writes its placement into its `builds.json` after its last block.
+`e2e/acceptance/inbox-thread-parity-launch.sh` starts the Jobs together in the namespace `TIMING_NAMESPACE` names, on the compute class `TIMING_CLASS` names, each through the timing launch path (below) on the candidate's side, so no two timing Jobs of the issue share a node, and each Job writes its placement into its `builds.json` after its last block.
+A decisive launch's timed Jobs go to the cluster `TIMING_CLUSTER` names; the launch refuses a missing input before it starts any Job.
 It waits until the store and the manager show every Job collected, partial or never admitted, gathers every `builds.json`, `started.json` and `pairs.json` and runs the judge.
 From the repository root of a checkout of the commit, first the seed and the chosen pairs to post, then the launch:
 
@@ -728,6 +733,7 @@ From the repository root of a checkout of the commit, first the seed and the cho
 packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --chosen --ref <commit> \
   --expect-sha256 <the fixed file's sha256> --out <new file>
 TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+  TIMING_NAMESPACE=<namespace> TIMING_CLASS=<compute class> TIMING_CLUSTER=<cluster> \
   packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh --ref <commit> \
     --expect-sha256 <the fixed file's sha256> --jobs <n> --rounds <r> --out <new dir>
 ```
@@ -757,7 +763,7 @@ Every Job of the Inbox open's issue is launched by `e2e/acceptance/timing-job-la
 It renders the Job with `legion-remote-test.sh --dry-run` and adds what the runner has no option for:
 the pod label `theorem.dev/timing-set`, whose one value for every Job of the issue is the one committed in `e2e/acceptance/timing-label`, which the launch script and the record check read and no launch can change; for a timed Job, a required pod anti-affinity on `kubernetes.io/hostname` against that label, so the scheduler places it on no node where another Job of the issue runs and no Job of the issue on its node, and a wait for a node is a wait, and `size.theorem.dev/held` with the reason the launch gives; and, from the downward API, the pod's node (`NODE_NAME`, `spec.nodeName`) and its CPU request after the admission policy (`TIMING_CPU_REQUEST_MILLIS`, `requests.cpu` with divisor `1m`).
 A timed Job, base and candidate, also runs on one machine type, the one committed in `e2e/acceptance/timing-instance-type`, since the build class alone lets the scheduler choose among several types.
-The launch pins it with a node selector on `node.kubernetes.io/instance-type` and gives the Job to `theorem-us-central1` alone with the annotation `theorem.dev/cluster`, since GKE Warden refuses that selector on `dispatch`, an Autopilot cluster, and the build class of `theorem-us-central1` has no Autopilot mode and holds that type; a Job with no free node of that type waits for one.
+The launch pins it with a node selector on `node.kubernetes.io/instance-type` and gives the Job to the cluster `TIMING_CLUSTER` names alone with the annotation `theorem.dev/cluster`: one whose build class takes that selector, which GKE Warden refuses on an Autopilot cluster, and holds that type; a Job with no free node of that type waits for one, and the launch refuses a timed Job with no `TIMING_CLUSTER`.
 The Job's command runs through `e2e/acceptance/timing-placement.sh`, which writes the Job's placement, one object of the names the record checker reads (`job`, `runId`, `label`, `node`, `cpuRequestMillis`, `instanceType`, `cpuModel`, `builtCommit`, `side`, `timed`, `calibration`, `startedAt`, `endedAt`, `pressure`), to `placement.json` in the Job's `--artifacts` directory and prints it on a `placement-start:` line before the command, with no end, and on a `placement:` line after it; `inbox-open-press.sh` puts the ended object in `run.json` and on the first line of `report.md`, and `inbox-thread-parity-job.sh` in `builds.json`, which it copies into its artifacts.
 `instanceType` is the type the Job's node selector names, since the pod cannot read its node's labels, and `cpuModel` is the processor's `model name` in the pod's `/proc/cpuinfo`, what the pod observes of its machine.
 A node of the pinned type can still run the same product at half the speed of another, so a timed Job also runs `e2e/acceptance/timing-calibration.mjs`, a fixed piece of single-threaded JavaScript work in node, five times before its command starts the browser and five times when its placement ends after the last press; `calibration` holds each point's runs and their median, `before` and `after`.
@@ -765,12 +771,12 @@ A node of the pinned type can still run the same product at half the speed of an
 `launch` creates the Job on the manager that `TIMING_KUBECONFIG` names, tries a create the quota refused or the network cut off again after looking the Job up by its run label, and starts a follower in a session of its own, which the end of the caller's shell does not end.
 `status` and `wait` decide a launch from the manager's record of the Job and the run's stored pod log and artifacts, never from a runner process: a launch is collected once its log has the exit line and its archive holds the record with an ended placement, so a build that failed or a spec that wrote no `run.json` is partial, and a step after `wait <dir>... &&` starts only once each launch is collected.
 `wait` keeps the last placement line of each launch's log as `<dir>/placement.json`; a placement whose command never ended takes the end of the manager's record of the Job (a `Failed` condition's `lastTransitionTime`, the `completionTime`, a `Complete` condition's `lastTransitionTime`, or the first read that found the Job gone), named in `endedFrom`, and only a launch the manager never showed keeps no end.
-`e2e/acceptance/timing-record-check.ts` holds each timed record to the run terms: the committed label value, a 6 CPU request, the committed machine type, the CPU model of every other timed record, both calibration medians inside the bound the terms post (`--calibration-bound <low>,<high>`, in ms), a start after 2026-12-16T04:14:04Z or a later `--after`, a command that ended, the commit its side builds, and no other Job of the record set on its node in an overlapping window, a run with no end at all holding its node from its start on; an untimed record is never of record.
+`e2e/acceptance/timing-record-check.ts` holds each timed record to the run terms: the committed label value, a 6 CPU request, the committed machine type, the CPU model of every other timed record, both calibration medians inside the bound the terms post (`--calibration-bound <low>,<high>`, in ms), a start after 2026-12-16T04:14:04Z or a later `--after`, a command that ended, the commit its side builds, and no other Job of the record set on its node in an overlapping window, a run with no end at all holding its node from its start on; an untimed record is never of record, so a set of records none of which is timed fails.
 A record whose calibration falls outside the bound is never judged, and its Job is launched once more at the same head and terms.
 From the repository root, a `c-open` gate at a head, then its record check:
 
 ```bash
-TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> \
+TIMING_KUBECONFIG=<manager kubeconfig> LEGION_REMOTE_TEST=<legion-remote-test.sh> TIMING_CLUSTER=<cluster> \
   packages/dispatch/e2e/acceptance/timing-job-launch.sh launch --ref <head> --side candidate \
     --held "<reason>" --record press/run.json --out <new dir> -- \
     --browser --namespace builds-linux --class build-nosandbox-spot --cpus 6 --cpu-request 6 \

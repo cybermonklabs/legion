@@ -162,7 +162,8 @@ function bodyEnd(row: string, at: number, generation = 1): MarkEndEntry {
 }
 
 /** One press of `kind` whose page marked `context` (null: no mark), with its receiver's copy. A
- *  mark ends on its body's paint unless `changes` names what the page kept at it. */
+ *  mark ends on its body's paint, and shows every turn it holds drawn with a closed fold over the
+ *  rest, unless `changes` names what the page kept at it. */
 function open(
   layout: Layout,
   kind: Kind,
@@ -178,13 +179,28 @@ function open(
       : `session-${layout}-${kind}-repeated`;
   const inputAt = 1_000 + index * 2_000;
   const ms = typeof context?.duration_ms === "number" ? context.duration_ms : 0;
-  const thread = members[row.row] ?? [];
+  const turns = (members[row.row] ?? []).slice(0, -1);
   const marked =
     changes.atMark !== undefined
       ? changes.atMark
       : context === null || context.over_bound_ms !== undefined
         ? null
-        : { at: inputAt + ms, folded: 1, turns: thread.slice(0, -1), visible: true };
+        : {
+            at: inputAt + ms,
+            folded: 1,
+            standIns: 0,
+            thread: drawnThread(
+              turns.length,
+              { folds: [{ count: 1, open: false }] },
+              turns.map((id) => ({
+                created_at: "2026-01-02T00:00:00Z",
+                id,
+                words: `Words of ${id}`,
+              }))
+            ),
+            turns,
+            visible: true,
+          };
   const press: PressRecord = {
     atBound: null,
     clickedAt: startedAt + inputAt,
@@ -1110,6 +1126,23 @@ test("the reads before each press show each read's wire and decoded bytes and it
   expect(
     prePressLines([open("desktop", "issue-comment", "first", 3, native(103)).press], log)
   ).toEqual([]);
+});
+
+test("a read whose access line gives no handler time shows that time unknown, never 0 ms", () => {
+  const inputAt = 1_000 + 2 * 2_000;
+  const { press } = open("desktop", "issue-comment", "first", 2, native(102), {
+    prePress: [resource(ownerList, inputAt, -800)],
+  });
+  const log = accessLine({
+    bytes: 600,
+    path: "/api/v1/issues/PRESS-1/comments",
+    time: new Date(press.clickedAt - 770).toISOString(),
+    user_agent: press.userAgent,
+  });
+
+  expect(prePressLines([press], log)).toEqual([
+    "- desktop/issue-comment/first-2: 1 read, wire 600 B, decoded 2000 B, handler unknown (1 of 1 joined): `/api/v1/issues/PRESS-1/comments` wire 600 B, decoded 2000 B, handler unknown",
+  ]);
 });
 
 test("an open that landed on another row is a driver error", () => {
@@ -2088,7 +2121,7 @@ for (const [what, view, changes, problem] of [
   });
 }
 
-test("a whole-drawn base-shaped comment record keeps its original strict turn and fold judgement", () => {
+test("a comment record with no thread view at its mark is not complete, whatever its turns and fold", () => {
   const opens = caseOf("desktop", "issue-comment").map(({ press, rum }) => {
     if (press.mark === null) throw new Error("the fixture has no mark");
     return {
@@ -2106,16 +2139,10 @@ test("a whole-drawn base-shaped comment record keeps its original strict turn an
     };
   });
   const judgement = judge(opens);
-  expect(pressOf(judgement, "desktop", "issue-comment", "first", 0)).toMatchObject({
-    completeness: [],
-    native: "ready",
-    thread: null,
-  });
-  expect(judgement.verdict).toBe("pass");
-  const missing = open("desktop", "issue-comment", "first", 0, native(120), {
-    atMark: { at: 1_120, folded: 0, turns: ["root-1", "reply-1"], visible: true },
-  });
-  expect(judge(replace(caseOf("desktop", "issue-comment"), missing)).exitCode).toBe(1);
+  const press = pressOf(judgement, "desktop", "issue-comment", "first", 0);
+  expect(press.native).toBe("mark before the complete result");
+  expect(press.completeness).toContain("no thread view at the mark");
+  expect(judgement.exitCode).toBe(1);
 });
 
 test("stored-report comparison preserves every gate, attempt time and original failure", () => {

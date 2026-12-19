@@ -3,7 +3,11 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { checkCauseRecord, type Offence } from "../../scripts/inbox-open-cause-check";
+import {
+  type CauseFacts,
+  checkCauseRecord,
+  type Offence,
+} from "../../scripts/inbox-open-cause-check";
 import { type Run, readRun } from "../../scripts/inbox-open-causes";
 
 const made: string[] = [];
@@ -18,6 +22,32 @@ const BASE_GATE = "20261217T080612Z-67cc136db84b-a7c2";
 const CANDIDATE_GATE = "20261217T080535Z-d2cef9db9d36-5993";
 const BASE_PROFILE = "20261217T092047Z-67cc136db84b-ba7a";
 const CANDIDATE_PROFILE = "20261217T092008Z-d2cef9db9d36-9d94";
+
+/** What the copied record answers to of its issue, which the check takes as inputs. */
+const FACTS: CauseFacts = {
+  configuredLoginMarks: 5,
+  deferredIssue: "LINUX-2465",
+  historicalMarks: 10,
+  partSumToleranceMs: 150,
+};
+const FACT_ARGUMENTS = [
+  "--historical-marks",
+  "10",
+  "--configured-login-marks",
+  "5",
+  "--part-sum-tolerance-ms",
+  "150",
+  "--deferred-issue",
+  "LINUX-2465",
+];
+
+/** A judged cell's percentiles as the judge writes them: `p90Range` holds the 90th percentile with
+ *  each open of unknown time taken as 0 and as over the bound. */
+interface CellFigures {
+  readonly p50: number;
+  readonly p90: number | string;
+  readonly p90Range?: readonly (number | string)[];
+}
 
 interface Press {
   readonly index: number;
@@ -96,13 +126,14 @@ function baseGate(outcomes: readonly string[] = ["completed", "completed", "comp
   return gateDirectory({ builtCommit: BASE, runId: BASE_GATE, side: "base" }, presses, {
     p50: 915.3999999985099,
     p90: 1078.5,
+    p90Range: [1078.5, 1078.5],
   });
 }
 
 /** Copies of desktop spec-comment first presses 1 to 3 of the candidate gate run of record. */
 function candidateGate(
   outcomes: readonly string[] = ["completed", "completed", "completed"],
-  p90: number | string = 76.5
+  figures: Omit<CellFigures, "p50"> = { p90: 76.5, p90Range: [76.5, 76.5] }
 ): string {
   const presses = [
     {
@@ -162,17 +193,14 @@ function candidateGate(
   return gateDirectory(
     { builtCommit: CANDIDATE, runId: CANDIDATE_GATE, side: "candidate" },
     presses,
-    {
-      p50: 69.90000000037253,
-      p90,
-    }
+    { p50: 69.90000000037253, ...figures }
   );
 }
 
 function gateDirectory(
   placement: { side: string; builtCommit: string; runId: string },
   presses: readonly Press[],
-  figures: { p50: number; p90: number | string }
+  figures: CellFigures
 ): string {
   return directory(
     placement,
@@ -581,7 +609,7 @@ const ruleAndPlace = (offences: readonly Offence[]): readonly { rule: string; wh
   offences.map(({ rule, where }) => ({ rule, where }));
 
 test("the corrected record's form over copies of the runs of record has no offence", () => {
-  expect(checkCauseRecord(RECORD, copiedRuns())).toEqual([]);
+  expect(checkCauseRecord(RECORD, copiedRuns(), FACTS)).toEqual([]);
 });
 
 const row188 = RECORD.split("\n").find((line) => line.startsWith("| 188 |")) ?? "";
@@ -789,13 +817,13 @@ test.each([
     want: [{ rule: "over-target", where: "step a8ec3ba9 phone decision first" }],
   },
 ])("the check refuses $form", ({ record, want }) => {
-  expect(ruleAndPlace(checkCauseRecord(record, copiedRuns()))).toEqual(want);
+  expect(ruleAndPlace(checkCauseRecord(record, copiedRuns(), FACTS))).toEqual(want);
 });
 
 test("the check refuses (j) a gate copy with a candidate bound run that no cause row names", () => {
   const runs = copiedRuns({ candidate: candidateGate(["completed", "bound", "completed"]) });
 
-  expect(ruleAndPlace(checkCauseRecord(RECORD, runs))).toContainEqual({
+  expect(ruleAndPlace(checkCauseRecord(RECORD, runs, FACTS))).toContainEqual({
     rule: "bound-link",
     where: `${CANDIDATE_GATE} desktop/spec-comment/first-2`,
   });
@@ -810,26 +838,99 @@ test("a candidate bound run of record linked to its cause row passes", () => {
   );
 
   expect(
-    ruleAndPlace(checkCauseRecord(record, runs)).filter((offence) => offence.rule === "bound-link")
+    ruleAndPlace(checkCauseRecord(record, runs, FACTS)).filter(
+      (offence) => offence.rule === "bound-link"
+    )
   ).toEqual([]);
 });
 
 test("the check refuses (b') a stored profile copy with one press's draw cut by 200 ms", () => {
   const runs = copiedRuns({}, { candidate: candidateProfile(200) });
 
-  expect(ruleAndPlace(checkCauseRecord(RECORD, runs))).toContainEqual({
+  expect(ruleAndPlace(checkCauseRecord(RECORD, runs, FACTS))).toContainEqual({
     rule: "part-sum",
     where: `${CANDIDATE_PROFILE} desktop/spec-comment/first-1`,
   });
 });
 
 test("a candidate cell over the target in the gates of record needs an over-target step", () => {
-  const runs = copiedRuns({ candidate: candidateGate(undefined, 230.5) });
+  const runs = copiedRuns({
+    candidate: candidateGate(undefined, { p90: 230.5, p90Range: [230.5, 230.5] }),
+  });
 
-  expect(ruleAndPlace(checkCauseRecord(RECORD, runs))).toContainEqual({
+  expect(ruleAndPlace(checkCauseRecord(RECORD, runs, FACTS))).toContainEqual({
     rule: "over-target",
     where: `${CANDIDATE_GATE} desktop spec-comment first`,
   });
+});
+
+test.each([
+  { unknown: "reaching the 90th percentile", p90Range: [76.5, "over the bound"] },
+  { unknown: "putting the 90th percentile at 230.5 ms", p90Range: [76.5, 230.5] },
+  { unknown: "of no stated count", p90Range: undefined },
+])(
+  "a candidate cell whose known times are under the target, with opens of unknown time $unknown, needs an over-target step",
+  ({ p90Range }) => {
+    const runs = copiedRuns({
+      candidate: candidateGate(
+        undefined,
+        p90Range === undefined ? { p90: 76.5 } : { p90: 76.5, p90Range }
+      ),
+    });
+
+    expect(ruleAndPlace(checkCauseRecord(RECORD, runs, FACTS))).toContainEqual({
+      rule: "over-target",
+      where: `${CANDIDATE_GATE} desktop spec-comment first`,
+    });
+  }
+);
+
+test("runs with no candidate gate run decide neither the bound links nor the over-target steps", () => {
+  const runs = [baseGate(), baseProfile(), candidateProfile()].map(readRun);
+
+  const offences = ruleAndPlace(checkCauseRecord(RECORD, runs, FACTS));
+  expect(offences).toContainEqual({ rule: "bound-link", where: "candidate gate runs" });
+  expect(offences).toContainEqual({ rule: "over-target", where: "candidate gate runs" });
+});
+
+test("a candidate gate run whose report judged no cell decides no over-target step", () => {
+  const gate = candidateGate();
+  const reportPath = join(gate, "report.json");
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as Record<string, unknown>;
+  writeFileSync(reportPath, JSON.stringify({ ...report, sequences: [] }));
+
+  expect(
+    ruleAndPlace(checkCauseRecord(RECORD, copiedRuns({ candidate: gate }), FACTS))
+  ).toContainEqual({ rule: "over-target", where: CANDIDATE_GATE });
+});
+
+test("a request aggregate over access lines with no elapsed time is no figure", () => {
+  const gate = candidateGate();
+  writeFileSync(
+    join(gate, "server.log"),
+    `time=2026-12-17T08:05:40.000Z level=INFO msg="dispatch: request" method=GET route=/api/v1/comments/{id} path=/api/v1/comments/c0 user_agent=inbox-open-press/desktop/spec-comment/first/1 status=200\n`
+  );
+  const record = `${RECORD}\nThe gates' slowest request: \`gate candidate all slowest-request = 0\`; over 100 ms: \`gate candidate all requests-over-100ms = 0\`.\n`;
+
+  expect(ruleAndPlace(checkCauseRecord(record, copiedRuns({ candidate: gate }), FACTS))).toEqual([
+    { rule: "figure", where: "`gate candidate all slowest-request = 0`" },
+    { rule: "figure", where: "`gate candidate all requests-over-100ms = 0`" },
+  ]);
+});
+
+test.each([
+  {
+    fact: "the production record's count of marks",
+    facts: { ...FACTS, historicalMarks: 9 },
+    want: { rule: "historical", where: "historical bound marks" },
+  },
+  {
+    fact: "the issue a cause row defers to",
+    facts: { ...FACTS, deferredIssue: "LINUX-9999" },
+    want: { rule: "disposition", where: "row 191" },
+  },
+])("$fact is the caller's", ({ facts, want }) => {
+  expect(ruleAndPlace(checkCauseRecord(RECORD, copiedRuns(), facts))).toContainEqual(want);
 });
 
 test("the command exits 0 on an agreeing record, 1 with each offence on a refused one, and 2 on a profile run with no attribution", () => {
@@ -843,6 +944,7 @@ test("the command exits 0 on an agreeing record, 1 with each offence on a refuse
         process.execPath,
         join(import.meta.dir, "../../scripts/inbox-open-cause-check.ts"),
         join(scratch, "record.md"),
+        ...FACT_ARGUMENTS,
         ...directories,
         ...extra,
       ],
@@ -857,6 +959,31 @@ test("the command exits 0 on an agreeing record, 1 with each offence on a refuse
   );
 
   expect(run(RECORD).exitCode).toBe(0);
+  for (const missing of [
+    "--historical-marks",
+    "--configured-login-marks",
+    "--part-sum-tolerance-ms",
+    "--deferred-issue",
+  ]) {
+    const at = FACT_ARGUMENTS.indexOf(missing);
+    const without = Bun.spawnSync(
+      [
+        process.execPath,
+        join(import.meta.dir, "../../scripts/inbox-open-cause-check.ts"),
+        join(scratch, "record.md"),
+        ...FACT_ARGUMENTS.filter((_, index) => index !== at && index !== at + 1),
+        ...directories,
+      ],
+      { stderr: "pipe", stdout: "pipe" }
+    );
+    expect(
+      { code: without.exitCode, usage: without.stderr.toString().startsWith("usage:") },
+      missing
+    ).toEqual({
+      code: 2,
+      usage: true,
+    });
+  }
   const refused = run(
     changed(RECORD, "Repaired: the press sends the row's own timed read (`adf14ed2`)", "None")
   );
@@ -883,7 +1010,7 @@ function candidateProfileWith(parts: Record<string, number>): string {
 }
 
 const partSums = (profile: string) =>
-  ruleAndPlace(checkCauseRecord(RECORD, copiedRuns({}, { candidate: profile }))).filter(
+  ruleAndPlace(checkCauseRecord(RECORD, copiedRuns({}, { candidate: profile }), FACTS)).filter(
     (offence) => offence.rule === "part-sum"
   );
 
@@ -908,4 +1035,18 @@ test("a body read that starts once the transfer has ended counts beside it in fu
   expect(
     partSums(candidateProfileWith({ bodyReadMs: 200, pressMs: 469.4, transferMs: 0 }))
   ).toEqual([{ rule: "part-sum", where: `${CANDIDATE_PROFILE} desktop/spec-comment/first-1` }]);
+});
+
+test("the part-sum tolerance is the caller's", () => {
+  // The press of the row above with no transfer leaves 200 ms of its time unheld.
+  const runs = copiedRuns(
+    {},
+    { candidate: candidateProfileWith({ bodyReadMs: 200, pressMs: 469.4, transferMs: 0 }) }
+  );
+  const unheld = { rule: "part-sum", where: `${CANDIDATE_PROFILE} desktop/spec-comment/first-1` };
+
+  expect(ruleAndPlace(checkCauseRecord(RECORD, runs, FACTS))).toContainEqual(unheld);
+  expect(
+    ruleAndPlace(checkCauseRecord(RECORD, runs, { ...FACTS, partSumToleranceMs: 250 }))
+  ).not.toContainEqual(unheld);
 });

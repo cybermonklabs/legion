@@ -9,10 +9,11 @@
  *
  *  The render rows check each rendered Job with jq: the committed timing label on the pod, the
  *  required pod anti-affinity against it, `size.theorem.dev/held`, the node selector on the
- *  committed machine type and the annotation that gives the Job to theorem-us-central1 (none of
- *  these four on an --untimed Job), and the two downward-API values; then they run the Job's
- *  command as its pod would, after Kubernetes's `$(NAME)` expansion and in an environment of its
- *  own, and hold the placement it writes, before the command and after it, to the record checker.
+ *  committed machine type and the annotation that gives the Job to the cluster `TIMING_CLUSTER`
+ *  names (none of these four on an --untimed Job), and the two downward-API values; then they run
+ *  the Job's command as its pod would, after Kubernetes's `$(NAME)` expansion and in an
+ *  environment of its own, and hold the placement it writes, before the command and after it, to
+ *  the record checker.
  *  The lifecycle rows decide a stored launch from stored manager and store answers, a run whose
  *  command ended before its record and a record with no ended placement among them, end the
  *  placement a partial launch keeps where the manager's record ended its Job, retry a create as the
@@ -56,6 +57,10 @@ const held =
   "cpu, memory, ephemeral-storage: a timed run keeps the shape its recorded runs were measured in";
 const fixture = (name: string) => readFileSync(join(fixtures, name), "utf8");
 const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+/** The inputs the launch takes of where its Jobs run, each a made-up name. */
+const cluster = "timing-cluster-example";
+const namespace = "timing-namespace-example";
+const computeClass = "timing-class-example";
 
 const standIns = {
   "legion-remote-test": `#!/usr/bin/env bash
@@ -233,7 +238,10 @@ async function rig({ parity = false } = {}): Promise<Rig> {
       PATH: `${bin}:${tools}:${process.env.PATH ?? "/usr/bin:/bin"}`,
       STUB_FIXTURES: fixtures,
       STUB_STATE: state,
+      TIMING_CLASS: computeClass,
+      TIMING_CLUSTER: cluster,
       TIMING_KUBECONFIG: join(dir, "manager-kubeconfig"),
+      TIMING_NAMESPACE: namespace,
       TIMING_POLL_SECONDS: "0.1",
       TMPDIR: join(dir, "tmp"),
     },
@@ -272,14 +280,15 @@ const run = (r: Rig, args: readonly string[]): Promise<Printed> =>
 
 const json = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 
-/** Each jq filter a rendered Job must answer true, given `$key`, `$value`, `$held` and `$type`. */
+/** Each jq filter a rendered Job must answer true, given `$key`, `$value`, `$held`, `$type` and
+ *  `$cluster`. */
 const renderedChecks = {
   label: ".spec.template.metadata.labels[$key] == $value",
   antiAffinity: `.spec.template.spec.affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution
     | any(.topologyKey == "kubernetes.io/hostname" and .labelSelector == {matchLabels: {($key): $value}})`,
   held: '.spec.template.metadata.annotations["size.theorem.dev/held"] == $held',
   machineType: '.spec.template.spec.nodeSelector["node.kubernetes.io/instance-type"] == $type',
-  cluster: '.spec.template.metadata.annotations["theorem.dev/cluster"] == "theorem-us-central1"',
+  cluster: '.spec.template.metadata.annotations["theorem.dev/cluster"] == $cluster',
   nodeName: `.spec.template.spec.containers[] | select(.name == "test") | .env
     | (map(.name) | index("NODE_NAME")) as $at
     | $at != null and .[$at].valueFrom == {fieldRef: {apiVersion: "v1", fieldPath: "spec.nodeName"}}
@@ -313,6 +322,9 @@ function checked(file: string): Record<string, boolean> {
         "--arg",
         "type",
         TIMING_INSTANCE_TYPE,
+        "--arg",
+        "cluster",
+        cluster,
         filter,
         file,
       ]).exitCode === 0,
@@ -787,6 +799,34 @@ test(
   rowLimit("short", "short", "short", "short", "short", "short", "short", "short", "short", "short")
 );
 
+test(
+  "render refuses a timed Job when TIMING_CLUSTER names no cluster, before any dry run, and renders an --untimed Job without it",
+  async () => {
+    const r = await rig();
+    const { TIMING_CLUSTER: _unset, ...env } = r.env;
+    const render = (args: readonly string[]) =>
+      runBounded({
+        argv: ["bash", r.script, "render", ...args],
+        bound: "short",
+        cwd: r.dir,
+        env,
+        from: import.meta.url,
+      }).then(printed);
+    const sh = ["--artifacts", "/work/out", "--sh", "true"];
+    const refused = await render(launchArgs(join(r.dir, "timed"), "candidate", r.head, sh));
+    expect(
+      { code: refused.code, names: refused.stderr.includes("TIMING_CLUSTER") },
+      said(refused)
+    ).toEqual({ code: 64, names: true });
+    expect(existsSync(join(r.state, "runner-calls"))).toBe(false);
+    const untimed = await render(
+      launchArgs(join(r.dir, "untimed"), "candidate", r.head, sh, { untimed: true })
+    );
+    expect(untimed.code, said(untimed)).toBe(0);
+  },
+  rowLimit("short", "short")
+);
+
 /** What the store holds of a run: a file's text, or for artifacts.tar.gz the files of the
  *  --artifacts directory, which the runner packs by its own name (`-C <parent> <name>`). */
 type Stored = Record<string, string | Record<string, string>>;
@@ -1186,24 +1226,85 @@ for (const [name, smoke, timed] of [
       const job = join(out, "job-1/launched.json");
       const terms = existsSync(job) ? json(join(out, "job-1/launch.json")) : {};
       const rendered = existsSync(job) ? checked(job) : {};
+      const calls = join(r.state, "runner-calls");
+      const runner = existsSync(calls) ? readFileSync(calls, "utf8") : "";
       expect(
         {
           label: rendered.label,
           antiAffinity: rendered.antiAffinity,
+          cluster: rendered.cluster,
           held: existsSync(job)
             ? (
                 json(job).spec.template.metadata.annotations["size.theorem.dev/held"] ?? ""
               ).startsWith("cpu, memory, ephemeral-storage: the thread comparison's decisive run")
             : undefined,
+          namespace: runner.includes(` --namespace ${namespace} `),
+          computeClass: runner.includes(` --class ${computeClass} `),
           timed: terms.timed,
           record: terms.record,
         },
         said(launched)
-      ).toEqual({ label: true, antiAffinity: timed, held: timed, timed, record: "builds.json" });
+      ).toEqual({
+        label: true,
+        antiAffinity: timed,
+        cluster: timed,
+        held: timed,
+        namespace: true,
+        computeClass: true,
+        timed,
+        record: "builds.json",
+      });
     },
     rowLimit("short")
   );
 }
+
+test(
+  "the thread comparison's launch refuses a missing namespace or compute class, and a decisive launch a missing cluster, before any Job",
+  async () => {
+    const r = await rig({ parity: true });
+    const sha = new Bun.CryptoHasher("sha256")
+      .update(parityTree["packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.json"])
+      .digest("hex");
+    const answers = [];
+    for (const [variable, smoke] of [
+      ["TIMING_NAMESPACE", ["--pairs", "2"]],
+      ["TIMING_CLASS", ["--pairs", "2"]],
+      ["TIMING_CLUSTER", []],
+    ] as const) {
+      const { [variable]: _unset, ...env } = r.env;
+      const refused = await runBounded({
+        argv: [
+          "bash",
+          join(r.repo, "packages/dispatch/e2e/acceptance/inbox-thread-parity-launch.sh"),
+          "--ref",
+          r.head,
+          "--expect-sha256",
+          sha,
+          "--jobs",
+          "1",
+          "--rounds",
+          "1",
+          "--out",
+          join(r.dir, `parity-${variable}`),
+          ...smoke,
+        ],
+        bound: "short",
+        cwd: r.repo,
+        env,
+        from: import.meta.url,
+      }).then(printed);
+      answers.push({ variable, code: refused.code, names: refused.stderr.includes(variable) });
+    }
+    expect(answers).toEqual([
+      { variable: "TIMING_NAMESPACE", code: 64, names: true },
+      { variable: "TIMING_CLASS", code: 64, names: true },
+      { variable: "TIMING_CLUSTER", code: 64, names: true },
+    ]);
+    expect(existsSync(join(r.state, "runner-calls"))).toBe(false);
+  },
+  rowLimit("short", "short", "short")
+);
 
 /** The process group and session of `pid`, and whether it is alive, from `/proc/<pid>/stat`. */
 function stat(pid: number): { alive: boolean; group: number; session: number } {

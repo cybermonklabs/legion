@@ -16,9 +16,8 @@ import { pgBinVariable, pgConnectionsVariable, stackPostgres } from "../harness-
 import { sqlAt } from "../psql";
 import { rowLimit } from "./bounded-subprocess";
 
-/** The production-seeded stack's database: the largest `pg_database_size` of six c-open gate runs
- *  (599 to 656 MiB; 656 MiB in 20261215T065839Z-08be8b340883-024c), which it reaches at the end of
- *  its seed and keeps through the presses. */
+/** The production-seeded stack's database size (`pg_database_size`), which it reaches at the end
+ *  of its seed and keeps through the presses. */
 const productionSeedDatabaseBytes = 688_142_015;
 /** The filler rows: each holds a 1,920-byte body, stored in line and uncompressed, so four fill
  *  an 8 kB page and the table is as large as the database it stands for. */

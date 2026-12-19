@@ -89,6 +89,9 @@ export interface JudgedCell {
   readonly sequence: string;
   readonly p50?: number | string | null;
   readonly p90?: number | string | null;
+  /** The 90th percentile with each open of unknown time taken as 0 and as over the bound, an
+   *  infinite figure written as its word. */
+  readonly p90Range?: readonly (number | string | null)[] | null;
   readonly gates?: Readonly<Record<string, string>>;
   readonly counts?: Readonly<Record<string, number>>;
 }
@@ -117,15 +120,15 @@ export interface Row {
   };
 }
 
-/** One line of the access log of a request. */
+/** One line of the access log of a request; a figure the line does not give is null. */
 export interface AccessLine {
   readonly time: string;
   readonly path: string;
   readonly route: string;
   readonly userAgent: string;
   readonly requestId: string | undefined;
-  readonly elapsedMs: number;
-  readonly dbWaitMs: number;
+  readonly elapsedMs: number | null;
+  readonly dbWaitMs: number | null;
 }
 
 /** The attribution of one profiled press, as the report wrote it, with what the access log and
@@ -273,6 +276,11 @@ function field(line: string, name: string): string | undefined {
   return match[1].startsWith('"') ? (JSON.parse(match[1]) as string) : match[1];
 }
 
+function figure(line: string, name: string): number | null {
+  const value = Number(field(line, name));
+  return Number.isFinite(value) ? value : null;
+}
+
 /** The access lines of the presses' requests in `directory`'s server log. */
 export function accessLines(directory: string): AccessLine[] {
   const path = join(directory, "server.log");
@@ -283,8 +291,8 @@ export function accessLines(directory: string): AccessLine[] {
       (line) => line.includes('msg="dispatch: request"') && line.includes("inbox-open-press/")
     )
     .map((line) => ({
-      dbWaitMs: Number(field(line, "db_wait_ms") ?? "0"),
-      elapsedMs: Number(field(line, "elapsed_ms") ?? "0"),
+      dbWaitMs: figure(line, "db_wait_ms"),
+      elapsedMs: figure(line, "elapsed_ms"),
       path: field(line, "path") ?? "",
       requestId: field(line, "request_id"),
       route: field(line, "route") ?? "",

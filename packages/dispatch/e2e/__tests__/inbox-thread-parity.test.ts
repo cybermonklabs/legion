@@ -33,6 +33,7 @@ import {
   type PaintedPair,
   type PaintImage,
   type PairRumState,
+  type ParityRecord,
   type ParitySnapshot,
   paintFramesFromRelease,
   paintWitnessGreen,
@@ -77,6 +78,7 @@ import {
   summarizeBlock,
 } from "../acceptance/inbox-thread-parity-judge";
 import type { StagedParityRecord } from "../acceptance/inbox-thread-parity-stages";
+import { PRESS_KINDS } from "../inbox-open-press-record";
 import {
   freshRegistryAnswer,
   observePairPage,
@@ -120,10 +122,25 @@ const nativePaintFixture = (paintedFrame = 2) => ({
   })),
   crop: { before: "before.png", after: "paint.png", changedPixels: true },
 });
+
+/** The kinds whose base completes an open, each of which a recording of the whole parity spec
+ *  holds records of. */
+const RECORDED_KINDS = PRESS_KINDS.filter((kind) => kind !== "retired-decision");
+
+/** `records` with a record of each recorded kind they hold none of. */
+function withEveryKind(records: ParityRecord[]): ParityRecord[] {
+  return [
+    ...records,
+    ...RECORDED_KINDS.filter(
+      (kind) => !records.some((record) => record.key.startsWith(`${kind}/`))
+    ).map((kind) => ({ key: `${kind}/first`, evidence: { recorded: true } })),
+  ];
+}
+
 const base: ParitySnapshot = {
   schema: 1,
   fixture: "inbox-thread-parity-1",
-  records: [
+  records: withEveryKind([
     {
       key: "issue-comment/open",
       surface: {
@@ -167,7 +184,7 @@ const base: ParitySnapshot = {
         sustained: [{ read_through: "2026-01-01T00:00:00Z" }],
       },
     },
-  ],
+  ]),
   updates: [{ key: "issue-comment/add", milliseconds: 250 }],
 };
 
@@ -191,6 +208,19 @@ describe("the Inbox parity comparison", () => {
   test("does not require the repair when comparing two base recordings", () => {
     expect(compareParity(base, structuredClone(base), "base")).toEqual([]);
   });
+
+  test.each(RECORDED_KINDS)(
+    "fails %s, a kind the comparison needs, where neither recording holds a record of it",
+    (kind) => {
+      const without = (snapshot: ParitySnapshot): ParitySnapshot => ({
+        ...snapshot,
+        records: snapshot.records.filter((record) => !record.key.startsWith(`${kind}/`)),
+      });
+      const missing = `${kind}: neither recording holds a record of this kind`;
+      expect(compareParity(without(base), without(candidate()))).toEqual([missing]);
+      expect(compareParity(without(base), without(base), "base")).toEqual([missing]);
+    }
+  );
 
   test("rejects a legacy reference that would change an already drawn New mark", () => {
     const incoherent = structuredClone(base);
@@ -3294,7 +3324,7 @@ describe("an anchored thread's placed open", () => {
   const snapshot = (anchoredOpen: AnchoredOpenGeometry): ParitySnapshot => ({
     schema: 1,
     fixture: "inbox-thread-parity-1",
-    records: [{ key: "spec-comment/anchored-open/desktop", anchoredOpen }],
+    records: withEveryKind([{ key: "spec-comment/anchored-open/desktop", anchoredOpen }]),
     updates: [],
   });
 

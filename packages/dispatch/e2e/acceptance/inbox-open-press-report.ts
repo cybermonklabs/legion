@@ -525,8 +525,8 @@ function readinessOf(
   return endedOn.header ? "mark ended on a header" : "mark ended on an untimed element";
 }
 
-/** A whole view keeps the original seed-order path only if it observed no deferred or incomplete
- *  content; stored base records predate those observations and keep their strict turn/fold proof. */
+/** A thread is complete at the mark by the seed-order path only where its view at the mark was
+ *  read and observed no deferred or incomplete content; a record with no view is not complete. */
 function threadAtMark(
   press: PressRecord,
   seed: RunInput["seed"]
@@ -552,29 +552,28 @@ function threadAtMark(
     atMark.turns.length + atMark.folded === members.length &&
     atMark.turns.every((turn) => members.includes(turn));
   const observedComplete =
-    view == null
-      ? atMark?.standIns === undefined || atMark.standIns === 0
-      : atMark !== null &&
-        members !== undefined &&
-        atMark.turns.every(
-          (turn, index) =>
-            index === 0 || members.indexOf(atMark.turns[index - 1] ?? "") < members.indexOf(turn)
-        ) &&
-        atMark.standIns === 0 &&
-        view.drawn === atMark.turns.length &&
-        view.replies.length === view.drawn &&
-        view.replies.every(
-          (reply, index) => reply.index === index && reply.id === atMark.turns[index]
-        ) &&
-        view.folds.every(
-          ({ count, open }) => !open && count !== null && Number.isSafeInteger(count) && count >= 0
-        ) &&
-        view.folds.reduce((sum, fold) => sum + (fold.count ?? 0), 0) === atMark.folded &&
-        view.standIns === 0 &&
-        view.standInsInView === 0 &&
-        view.pendingInView === 0 &&
-        view.rawInView === 0 &&
-        typeof view.tailInView === "boolean";
+    view != null &&
+    atMark !== null &&
+    members !== undefined &&
+    atMark.turns.every(
+      (turn, index) =>
+        index === 0 || members.indexOf(atMark.turns[index - 1] ?? "") < members.indexOf(turn)
+    ) &&
+    atMark.standIns === 0 &&
+    view.drawn === atMark.turns.length &&
+    view.replies.length === view.drawn &&
+    view.replies.every(
+      (reply, index) => reply.index === index && reply.id === atMark.turns[index]
+    ) &&
+    view.folds.every(
+      ({ count, open }) => !open && count !== null && Number.isSafeInteger(count) && count >= 0
+    ) &&
+    view.folds.reduce((sum, fold) => sum + (fold.count ?? 0), 0) === atMark.folded &&
+    view.standIns === 0 &&
+    view.standInsInView === 0 &&
+    view.pendingInView === 0 &&
+    view.rawInView === 0 &&
+    typeof view.tailInView === "boolean";
   if (press.kind !== "answered-ask" && accounted && observedComplete) {
     return { completeness: [], thread: null };
   }
@@ -1563,22 +1562,28 @@ function readRun(out: string): StoredRun {
 
 // --- the access log ----------------------------------------------------------------------------
 
+/** One access log line; a figure the line does not give is null. */
 interface AccessLine {
   readonly time: string;
   readonly path: string;
   readonly userAgent: string;
   readonly requestId: string | undefined;
-  readonly elapsedMs: number;
-  readonly dbMs: number;
-  readonly dbCalls: number;
-  readonly dbWaitMs: number;
-  readonly bytes: number;
+  readonly elapsedMs: number | null;
+  readonly dbMs: number | null;
+  readonly dbCalls: number | null;
+  readonly dbWaitMs: number | null;
+  readonly bytes: number | null;
 }
 
 function field(line: string, name: string): string | undefined {
   const match = new RegExp(`(?:^| )${name}=("(?:[^"\\\\]|\\\\.)*"|\\S+)`).exec(line);
   if (match?.[1] === undefined) return undefined;
   return match[1].startsWith('"') ? (JSON.parse(match[1]) as string) : match[1];
+}
+
+function figure(line: string, name: string): number | null {
+  const value = Number(field(line, name));
+  return Number.isFinite(value) ? value : null;
 }
 
 /** The access log's lines of the run's presses, from the text of `server.log`. */
@@ -1589,11 +1594,11 @@ function accessLinesOf(log: string): AccessLine[] {
       (line) => line.includes('msg="dispatch: request"') && line.includes("inbox-open-press/")
     )
     .map((line) => ({
-      bytes: Number(field(line, "bytes") ?? "0"),
-      dbCalls: Number(field(line, "db_calls") ?? "0"),
-      dbMs: Number(field(line, "db_ms") ?? "0"),
-      dbWaitMs: Number(field(line, "db_wait_ms") ?? "0"),
-      elapsedMs: Number(field(line, "elapsed_ms") ?? "0"),
+      bytes: figure(line, "bytes"),
+      dbCalls: figure(line, "db_calls"),
+      dbMs: figure(line, "db_ms"),
+      dbWaitMs: figure(line, "db_wait_ms"),
+      elapsedMs: figure(line, "elapsed_ms"),
       path: field(line, "path") ?? "",
       requestId: field(line, "request_id"),
       time: field(line, "time") ?? "",
@@ -1661,8 +1666,9 @@ interface PressUsage {
   readonly requests: number;
   readonly encodedBytes: number;
   readonly decodedBytes: number;
-  /** The handler time of the requests joined to an access line, `joined` of `requests`. */
-  readonly handlerMs: number;
+  /** The handler time of the requests joined to an access line, `joined` of `requests`; null
+   *  where a joined line gives none. */
+  readonly handlerMs: number | null;
   readonly joined: number;
 }
 
@@ -1675,10 +1681,11 @@ function usageOf(
 ): PressUsage {
   const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
   const joined = resources.flatMap((resource) => lines.get(resource) ?? []);
+  const handlerTimes = joined.flatMap((line) => (line.elapsedMs === null ? [] : [line.elapsedMs]));
   return {
     decodedBytes: sum(resources.map((resource) => resource.decodedBodySize)),
     encodedBytes: sum(resources.map((resource) => resource.encodedBodySize)),
-    handlerMs: sum(joined.map((line) => line.elapsedMs)),
+    handlerMs: handlerTimes.length < joined.length ? null : sum(handlerTimes),
     index: press.index,
     joined: joined.length,
     kind: press.kind,
@@ -2063,7 +2070,10 @@ function pressParts(
     kind: press.kind,
     layout: press.layout,
     nativeMs: probe.native === null ? null : probe.native - input,
-    networkMs: requestMs === null || line === undefined ? null : requestMs - line.elapsedMs,
+    networkMs:
+      requestMs === null || line === undefined || line.elapsedMs === null
+        ? null
+        : requestMs - line.elapsedMs,
     ownRead: ownPath,
     parseMs: json === undefined ? null : json.parsed - json.read,
     phases,
@@ -2351,7 +2361,7 @@ function attemptLines(
         ),
       ].join("; ");
       lines.push(
-        `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${content} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
+        `| ${press.sequence}-${press.index} | ${input} | ${outcome} | ${mark} | ${shown(press.ms)} | ${content} | ${used?.requests ?? "—"} | ${used?.encodedBytes ?? "—"} | ${used?.decodedBytes ?? "—"} | ${used === undefined ? "—" : `${used.handlerMs === null ? "unknown" : used.handlerMs.toFixed(0)} (${used.joined} of ${used.requests})`} |`
       );
     }
     lines.push("");
@@ -2477,10 +2487,10 @@ export function prePressLines(presses: readonly PressRecord[], log: string): str
     const reads = press.prePress.map((read) => {
       const url = new URL(read.name);
       const line = lines.get(read);
-      return `\`${url.pathname}${url.search}\` wire ${read.encodedBodySize} B, decoded ${read.decodedBodySize} B, handler ${line === undefined ? "not joined" : `${line.elapsedMs.toFixed(0)} ms`}`;
+      return `\`${url.pathname}${url.search}\` wire ${read.encodedBodySize} B, decoded ${read.decodedBodySize} B, handler ${line === undefined ? "not joined" : line.elapsedMs === null ? "unknown" : `${line.elapsedMs.toFixed(0)} ms`}`;
     });
     return [
-      `- ${press.layout}/${press.kind}/${press.sequence}-${press.index}: ${requests} ${requests === 1 ? "read" : "reads"}, wire ${encodedBytes} B, decoded ${decodedBytes} B, handler ${handlerMs.toFixed(0)} ms (${joined} of ${requests} joined): ${reads.join("; ")}`,
+      `- ${press.layout}/${press.kind}/${press.sequence}-${press.index}: ${requests} ${requests === 1 ? "read" : "reads"}, wire ${encodedBytes} B, decoded ${decodedBytes} B, handler ${handlerMs === null ? "unknown" : `${handlerMs.toFixed(0)} ms`} (${joined} of ${requests} joined): ${reads.join("; ")}`,
     ];
   });
 }

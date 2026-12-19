@@ -204,6 +204,11 @@ export const PRESS_KINDS = [
   "decision-reply",
 ] as const;
 export type PressKind = (typeof PRESS_KINDS)[number];
+/** The kinds whose base completes an open, so the thread comparison holds the candidate to it:
+ *  every kind but a retired question, whose open the base never completes. */
+export const PARITY_KINDS = PRESS_KINDS.filter(
+  (kind): kind is Exclude<PressKind, "retired-decision"> => kind !== "retired-decision"
+);
 
 /** Whether a kind's result is a comment thread, whose comment reads must hold no other thread's
  *  comments. */
