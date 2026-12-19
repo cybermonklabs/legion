@@ -252,9 +252,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		}
 		return model.Actor{}, false, refusal
 	}
-	if err := s.recordSessionToken(r.Context(), caller); err != nil {
-		return model.Actor{}, false, err
-	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
 	// own agent acting for them, so it reads, writes and answers their questions as they do.
 	// On a broker that serves no approve capability, a box sign-in approves only after its
