@@ -431,13 +431,12 @@ func (l *connLife) takeReport(reading *reportReading, status nats.Status, report
 // reconnect moved, the report of the drop is queued, or, when nats.go's listener was full, a place
 // in the queue the drain reads as a gap and ends the life at (reportReading). A drain the machine
 // schedules late can still hold that then, and a life taken in that lag is the one that report is
-// to end, which would end
-// what went out on the connection that came back. So each taker of a life for what it sends next
-// takes it once settle has returned (settled); a taker that reads the reconnect count reads it
-// before settle (watchConnection, watchUnowned, pinFirst), so no reconnect the count has seen
-// leaves its drop's report to end the life taken after it. It waits for the drain's goroutine,
-// which serves it between two reports and holds no lock of nats.go's, and costs a taker one
-// hand-off to that goroutine.
+// to end, which would end what went out on the connection that came back. So each taker of a life
+// for what it sends next takes it once settle has returned (settled); a taker that reads the
+// reconnect count reads it before settle (watchConnection, watchUnowned, pinFirst), so no reconnect
+// the count has seen leaves its drop's report to end the life taken after it. It waits for the
+// drain's goroutine, which serves it between two reports and holds no lock of nats.go's, and costs
+// a taker one hand-off to that goroutine.
 func (l *connLife) settle() {
 	taken := make(chan struct{})
 	select {
