@@ -570,6 +570,8 @@ go_test_part(
     args = [
         "-test.run",
         anchored(MERGE_BOT_RUNTIME),
+        "-control=missing-comment",
+        "-test.v",
     ],
     data = [
         ":commands_go_srcs",
