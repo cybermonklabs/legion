@@ -244,7 +244,11 @@ go_test(
     embed = [":testnats"],
     race = "on",  # keep
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",

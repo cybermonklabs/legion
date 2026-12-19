@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
 go_library(
     name = "catchup",
@@ -94,14 +94,6 @@ go_test(
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
     ],
     embed = [":catchup"],
-    # Its tests run one after another for longer than CI's 600 s test timeout; five shards keep the
-    # slowest shard, the one holding the thousand-cycle collection test, near 60% of it.
-    shard_count = 5,
-    # Under --config=natslive its live tests start an in-process NATS cluster and dial it.
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],  # keep
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
@@ -122,5 +114,22 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+# The tests of catchup_test's //go:build natslive files, in its build with that tag. Each starts an
+# in-process NATS cluster and dials it. They run one after another for longer than a 600 s deadline;
+# five shards keep the slowest shard, the one holding the thousand-cycle collection test, near 60%
+# of it.
+# keep
+go_tagged_test(
+    name = "catchup_natslive_test",
+    of = "catchup_test",
+    deadline = 600,
+    shard_count = 5,
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )

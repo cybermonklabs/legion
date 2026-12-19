@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -57,6 +57,20 @@ go_test(
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/testcheckout",
+    ],
+)
+
+# The tests of listenerwire_test's //go:build natslive files, in its build with that tag. Each
+# starts its NATS server in the test process (internal/testnats), on localhost, and dials it.
+# keep
+go_tagged_test(
+    name = "listenerwire_natslive_test",
+    of = "listenerwire_test",
+    deadline = 600,
+    tag = "natslive",
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 

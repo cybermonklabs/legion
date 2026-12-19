@@ -137,14 +137,12 @@ func Stores() []topology.Store {
 // leads before Create goes on (AwaitStreamApplied), then each of its consumers.
 //
 // The meta leader places a stream's copies only on members whose JetStream statistics it holds,
-// and a route's registration between two members forgets them until that member's next STATSZ
-// (testnats.Cluster.AwaitStatistics). A cluster's route pools are dialled again in its first
-// seconds, about a second after a pool closes as a duplicate, so a member can lose a peer's
-// statistics after the cluster's start, and after an earlier wait, has seen them held. So the
-// create goes once every member holds every member's statistics, and one that the meta leader
-// refuses all the same for a peer it holds offline (placementRefused), as a pool registered
-// between the wait and the create leaves it, goes again once they are held again: a refused
-// create made nothing.
+// and a route's registration between two members forgets them until that member's next STATSZ.
+// testnats.Cluster.AwaitReady waits until the meta leader holds every running member's statistics,
+// and the routes it settles keep them for a later create unless every pool connection between two
+// members drops. So the create goes once AwaitReady returns, and one that the meta leader refuses
+// all the same for a peer it holds offline (placementRefused) goes again once AwaitReady returns
+// again: a refused create made nothing.
 func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store) {
 	t.Helper()
 	admin, err := cluster.Connect(t, 0, cluster.Operator).JetStream(testnats.MaxWait(t))
@@ -153,7 +151,7 @@ func Create(t testing.TB, cluster *testnats.CatchupCluster, store topology.Store
 	}
 	config := store.Config()
 	testwait.Until(t, "the meta leader to place "+config.Name+" once every member holds every member's statistics", func() (error, bool) {
-		cluster.AwaitStatistics(t)
+		cluster.AwaitReady(t)
 		_, err := admin.AddStream(&config, natsgo.Context(testnats.Context(t)))
 		if placementRefused(err) {
 			return err, false

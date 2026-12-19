@@ -10,6 +10,15 @@ go_library(
 go_test(
     name = "softlimit_test",
     srcs = ["softlimit_live_test.go"],
+    deadline = 600,  # keep
+    # Its one test file is //go:build natslive, so the target is the natslive build of it (go_test's
+    # tagged): without the tag it holds no test.
+    tagged = "natslive",  # keep
+    # Its live test starts an in-process NATS server and dials it.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":softlimit",
         "//packages/envoy/internal/testnats",
