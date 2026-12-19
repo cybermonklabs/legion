@@ -51,6 +51,30 @@ func TestAnUnlistedWritersRefusalNamesOnlyWhatMakesItAGraphWriter(t *testing.T) 
 	}
 }
 
+// A file that drops an index of a graph data table is refused by the reader, below the foundation
+// with no receipt and above it, by the index's name, unqualified or in schema public: the store's
+// observer refuses it by comparing the tables' indexes, and the reader now names it without a
+// database (hardening ledger row 6 of INFRA-1098). The controls, an index of another table and one
+// of another schema by the same name, stay admitted.
+func TestTheGraphReaderRefusesTheRemovalOfAGraphDataIndex(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ sql, index, table string }{
+		{"drop index graph_tuples_once;", "graph_tuples_once", "graph_tuples"},
+		{"drop index concurrently if exists public.graph_nodes_hidden;", "graph_nodes_hidden", "graph_nodes"},
+	} {
+		want := "statement 1: S3: an index of a graph data table may not be removed: " + tc.index + " on " + tc.table
+		below, above := guardRefusals(tc.sql)
+		if !slices.Contains(below, want) || !slices.Contains(above, want) {
+			t.Errorf("%q: refusals below the foundation %q, above it %q; want each to hold %q", tc.sql, below, above, want)
+		}
+	}
+	for _, sql := range []string{"drop index issues_search_idx;", "drop index other.graph_tuples_once;"} {
+		if below, above := guardRefusals(sql); len(below) != 0 || len(above) != 0 {
+			t.Errorf("control %q: refusals below the foundation %q, above it %q; want none", sql, below, above)
+		}
+	}
+}
+
 // A GRANT of USAGE on schema public adds access and takes none from the migration file helper, so
 // it is no graph write: the row-security pull requests grant it to their roles (#9974's
 // 20261216193500_dispatch_app_role, #9824's 20261216054103). A REVOKE on schema public, and a GRANT
