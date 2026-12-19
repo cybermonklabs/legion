@@ -57,7 +57,7 @@ func AppendTo(t *testing.T, path, text string) {
 	}
 }
 
-// KubernetesCheckKeys are the same for a kubernetes legion.yaml: the keys every pod needs,
+// KubernetesCheckKeys are the top-level keys of a kubernetes legion.yaml: the keys every pod needs,
 // without `state_dir`, without `projects` and without the `runtime` block, which is
 // KubernetesCheckRuntime and is written last so a caller's own four-space line extends it.
 const KubernetesCheckKeys = `project: DEMO

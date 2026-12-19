@@ -138,6 +138,10 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// under the state directory but the probe's own directory, removed again on a refusal: the
 	// daemon mints a fresh capability on every request and revokes the incumbent controller's, so
 	// a failure found here never cuts the running controller off for nothing.
+	executable, err := controllerLegionExecutable()
+	if err != nil {
+		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
+	}
 	if cfg.EnvoyTokenFile != "" {
 		if _, err := config.ReadSecretPointer("envoy_token_file", cfg.EnvoyTokenFile); err != nil {
 			return 0, err
@@ -176,10 +180,6 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	invocation, err := omplaunch.ResolveInvocation(cfg.OmpInvocation, os.Getenv)
 	if err != nil {
 		return 0, err
-	}
-	executable, err := controllerLegionExecutable()
-	if err != nil {
-		return 0, fmt.Errorf("resolve the legion executable the controller's launcher runs: %w", err)
 	}
 	stateDir := cfg.StateDir
 	if stateDir == "" {

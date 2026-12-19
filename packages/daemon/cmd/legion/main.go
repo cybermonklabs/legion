@@ -176,12 +176,12 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	}
 	// Every state read presents a credential (the daemon's stateReader): the file
 	// --operator-token-file names, else the operator_token_file of the legion.yaml the command read
-	// the daemon's address from (clicmd.Operator.ConfiguredTokenFile), by the rule the daemon reads that key
+	// the daemon's address from (operatorCall.configuredTokenFile), by the rule the daemon reads that key
 	// with (config.ReadSecretPointer), so a pod's group-readable mounted Secret serves too. A command
 	// that read no legion.yaml, or one that names none, presents no bearer, and the daemon refuses
 	// the read saying what to present.
-	if op.Bearer == "" && op.ConfiguredTokenFile != "" {
-		bearer, err := config.ReadSecretPointer("operator_token_file", op.ConfiguredTokenFile)
+	if op.Bearer == "" && c.configuredTokenFile != "" {
+		bearer, err := config.ReadSecretPointer("operator_token_file", c.configuredTokenFile)
 		if err != nil {
 			redact.PrintRefusal(c.stderr, c.name(), err)
 			return 1

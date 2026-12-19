@@ -71,7 +71,7 @@ func controllerCredentialSuperseded(err error) bool {
 // a rename of it naming a repository GitHub could hold no name for included, is
 // an error. A failed request names the daemon URL, as fetchControllerSecret's does, and never
 // tries another address. A refusal is a *controllerCredentialFailure carrying the daemon's code
-// when the body parses as one (api.Failure), quoting its sentence through refusal otherwise.
+// when the body parses as one (api.Failure), quoting its sentence through clicmd.Refusal otherwise.
 func fetchControllerCredential(ctx context.Context, daemonURL, secret, defaultOwner string) (bundle ghconfig.Bundle, installed []string, err error) {
 	const route = "/legion/v1/controller/github-credential"
 	status, body, err := clicmd.Operator{Base: daemonURL}.Do(ctx, http.MethodPost, route, api.ControllerCredentialRequest{Secret: secret, Default: defaultOwner})

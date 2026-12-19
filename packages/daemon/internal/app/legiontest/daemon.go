@@ -184,7 +184,7 @@ func NewControllerDaemonWithTokens(t *testing.T, tokens appauth.Source) *Control
 }
 
 // ControllerDaemonOptions configures NewControllerDaemonWithOptions: the design-gate steps the
-// project gates, the workflows it watches, the repositories the project's live records name (for
+// project gates, the repositories the project's live records name (for
 // the state route), and, for the tests of the controller's GitHub credential route, a Tokens fake,
 // the repositories the daemon serves, which are also the project's repositories the controller's
 // bundle names (api.Options.ProjectRepositories), and the deployment's configured renames, which

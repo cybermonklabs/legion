@@ -20,7 +20,14 @@ import (
 )
 
 // TLSTimeoutCurl, TLSTimeoutStampDir and TLSTimeoutBound are the seams of every record of a TLS
-// handshake timeout (TLSTimeoutRecorder). A var, not a const, so a test's TestMain can set them.
+// handshake timeout (TLSTimeoutRecorder): its curl, the directory of its rate limit's stamps and the
+// bound of its probes. Each is zero in a released binary, where the record runs /usr/bin/curl,
+// keeps its stamps under the system's temporary directory and bounds each probe at 5 s
+// (tlstimeout.Recorder). Only tests set them: a test binary's TestMain (cmd/legion's own, and
+// legiontest.Hermetic for the others), and the `legion` a test builds, which
+// leakguardtest.LegionLinkFlags links with -X by this package's import path. The linker ignores a
+// -X name it does not find, so a rename or move of the first two changes LegionLinkFlags in the
+// same commit.
 var (
 	TLSTimeoutCurl     string
 	TLSTimeoutStampDir string
@@ -45,12 +52,11 @@ var DaemonClient = sync.OnceValue(func() *http.Client {
 	return &http.Client{Transport: tlstimeout.Transport(http.DefaultTransport, TLSTimeoutRecorder("legion", os.Stderr))}
 })
 
+// Operator is a daemon's API root, and the operator bearer that opens its operator routes: "" for
+// a request that authenticates otherwise (a grant in its body).
 type Operator struct {
 	Base   string
 	Bearer string
-	// ConfiguredTokenFile is the operator_token_file of the legion.yaml the command read Base from
-	// (legion's stateAddress): "" when it read none (a pane, or --port alone) or that file names none.
-	ConfiguredTokenFile string
 }
 
 // Do is one request to the daemon: body as JSON when it is not nil, the bearer as its

@@ -1016,16 +1016,22 @@ func TestControllerStartNeverMintsWhenTheRepositoryReadFails(t *testing.T) {
 }
 
 // A legiond with no legion beside it cannot install the controller's launcher, so the start is
-// refused before the mint, which would otherwise revoke the running controller for a replacement
-// that never starts.
+// refused before it mints anything: before the broker trade, which mints the controller's Dispatch
+// credential, and before the daemon's mint, which would otherwise revoke the running controller for
+// a replacement that never starts.
 func TestControllerStartNeverMintsWithoutTheSiblingLegion(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variables stdinIsTerminal (newControllerStart) and controllerLegionExecutable.
+	// Not parallel: it sets environment variables of the whole process (operatorMachine.provesAnIdentity); it sets the package variables stdinIsTerminal (newControllerStart) and controllerLegionExecutable.
 	d := legiontest.NewControllerDaemon(t)
-	c := newControllerStart(t, d, controllerOptions{})
+	c := newControllerStart(t, d, controllerOptions{dispatchBroker: true})
+	broker := legiontest.NewStubBroker(t, "")
+	c.provesAnIdentity(broker)
 	executable := controllerLegionExecutable
 	controllerLegionExecutable = func() (string, error) { return "", errors.New("no legion beside legiond") }
 	t.Cleanup(func() { controllerLegionExecutable = executable })
 	c.refused("no legion beside legiond")
+	if trades := broker.Trades.Load(); trades != 0 {
+		t.Errorf("the start traded at the broker %d time(s) before it found no legion beside legiond", trades)
+	}
 	c.wantNoMintRequest()
 	c.wantNothingLaunchedOrWritten(c.defaultDir)
 }

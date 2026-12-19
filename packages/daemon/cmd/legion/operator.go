@@ -40,6 +40,10 @@ type operatorCall struct {
 	wait   *time.Duration
 	waited time.Duration
 	until  time.Time
+	// configuredTokenFile is the operator_token_file of the legion.yaml connect read the daemon's
+	// address from (daemonAddress): "" when it read none (a pane, or --port alone) or that file
+	// names none. Only `legion state` presents it (runState).
+	configuredTokenFile string
 }
 
 // defaultWait is --wait's default, the bound of a call that names none: a minute. The call reads
@@ -113,7 +117,7 @@ func (c *operatorCall) check(required ...string) (code int, ok bool) {
 // config.ReadPrivateSecretPointer's rules — a file that cannot be read, holds nothing, or that its
 // group or others can read is refused, never naming its contents, and naming its path only once it
 // was opened — and finds the daemon the way `legion state` does (daemonAddress), keeping the
-// operator_token_file of the legion.yaml that named it (clicmd.Operator.ConfiguredTokenFile).
+// operator_token_file of the legion.yaml that named it (configuredTokenFile).
 func (c *operatorCall) connect() (clicmd.Operator, bool) {
 	var bearer string
 	if *c.tokenFile != "" {
@@ -130,16 +134,15 @@ func (c *operatorCall) connect() (clicmd.Operator, bool) {
 		redact.PrintRefusal(c.stderr, c.name(), err)
 		return clicmd.Operator{}, false
 	}
-	op := clicmd.Operator{Base: address, Bearer: bearer}
 	if cfg != nil {
-		op.ConfiguredTokenFile = cfg.OperatorTokenFile
+		c.configuredTokenFile = cfg.OperatorTokenFile
 	}
-	return op, true
+	return clicmd.Operator{Base: address, Bearer: bearer}, true
 }
 
 // send makes one request of the daemon and reports its answer: a 2xx is handed to print, and
 // anything else is the daemon's refusal, printed with its status, its code when it carries one,
-// and its sentence (refusal), and the command fails.
+// and its sentence (clicmd.Refusal), and the command fails.
 func (c *operatorCall) send(ctx context.Context, op clicmd.Operator, method, path string, body any, print func(io.Writer, []byte) error) int {
 	_, answer, ok := c.request(ctx, op, method, path, body)
 	if !ok {
@@ -150,7 +153,7 @@ func (c *operatorCall) send(ctx context.Context, op clicmd.Operator, method, pat
 
 // request makes one request of the daemon and answers its 2xx status and body. A request that got
 // no answer, or an answer outside 2xx — the daemon's refusal, with its status, its code when it
-// carries one, and its sentence (refusal) — is reported and answers false.
+// carries one, and its sentence (clicmd.Refusal) — is reported and answers false.
 //
 // It runs under the command's --wait, which bounds the whole call rather than this one request
 // (bound). What it asks for may wait on the runtime — a suspend or stop waits out the worker's
