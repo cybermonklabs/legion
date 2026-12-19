@@ -284,7 +284,7 @@ func TestALostRolesRefusedStartMakesNoRoleCurrentForAnotherTasksCompletion(t *te
 		firstStep(t, pool, engine, key)
 		starts := roleStartsOf(t, pool, key, deploymentChecker)
 		if len(starts) != 1 || starts[0].PlanTask != "c" {
-			t.Fatalf("the checker's starts = %+v, want one, c's: d's waits for the agent c's step runs", starts)
+			t.Fatalf("the checker's starts = %+v, want one, c's: d's waits while c's step runs that agent", starts)
 		}
 		tasks := tasksOf(t, pool, engine, key)
 		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
