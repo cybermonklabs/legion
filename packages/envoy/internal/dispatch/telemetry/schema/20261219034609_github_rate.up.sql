@@ -1,28 +1,20 @@
--- R37's GitHub API use (LINUX-2194): each program that calls GitHub (Dispatch, each Legion daemon
--- and the broker) publishes, every minute, one github_rate message for each scope it calls under
--- (an installation, an App's own key, or its none scope), on the CI lane, as INFRA-3663's intake
--- plan defines it (section W1-I: the subjects, I1; the payload and the message id, I3; the holds,
--- I4; completeness by seq, I6). events.github_rate keeps one row for each message, keyed by the
--- message id, with each field as published; R37's views read it. REFERENCE.md says what each
--- column holds.
+-- GitHub API use: each program that calls GitHub (Dispatch, each Legion daemon and the broker)
+-- publishes, every minute, one github_rate message for each scope it calls under (an
+-- installation, an App's own key, or its none scope), on the CI lane, as INFRA-3663's intake plan
+-- defines it (section W1-I: the subjects, I1; the payload and the message id, I3; the holds, I4;
+-- completeness by seq, I6). events.github_rate keeps one row for each message, keyed by the
+-- message id, with each field as published. REFERENCE.md says what each column holds.
 --
 -- A message the stream stores twice, a publish again past the CI stream's 2-minute duplicate
 -- window, is one row: its id, the envelope's source_event_id, is the key, and the envelope's
 -- event_id, which each publish mints anew, is not. A message lost from its sequence is no row, so
--- its seq is missing from its (program, deployment, process, process_started_at, scope_kind,
--- scope_id), and no row of zero calls stands in for it.
+-- its seq is missing, and no row of zero calls stands in for it.
 --
--- The contract is checked, not trusted. Each time field must be RFC 3339 in UTC with Z, as Go's
--- time.Time marshals after .UTC(): 0 to 9 fraction digits. A field in any other form, another
--- offset, a number, an empty string, a unix time as a string, is no time: the column holds null and
+-- The contract is checked, not trusted: a field out of it holds null, or its value as read, and
 -- the row names the field in malformed, so a change of encoding shows as malformed rows and never
--- as a time read some other way. previous_read_at is null on seq 1 and set on every later seq;
--- leaving is always a JSON boolean; each value of a closed set is one of that set; the source is
--- the program; and the message id is the one I3 builds from the payload. R37's views read no
--- malformed row; events.github_rate_malformed counts them.
---
--- As the first migration's typed tables: a ReplicatedReplacingMergeTree with fsync_after_insert,
--- fsync_part_directory and replicated_deduplication_window = 0, and a view that runs as its definer.
+-- as a value read some other way. A time is RFC 3339 in UTC with Z and 0 to 9 fraction digits.
+-- events.github_rate_malformed counts the malformed rows; has_malformed lets it read only the
+-- granules that hold one, so its read does not grow with the messages in the form.
 
 CREATE TABLE IF NOT EXISTS events.github_rate (
     message_id String,
@@ -48,7 +40,8 @@ CREATE TABLE IF NOT EXISTS events.github_rate (
     payload String,
     subject String,
     project_key String,
-    written_at DateTime64(3, 'UTC')
+    written_at DateTime64(3, 'UTC'),
+    INDEX has_malformed notEmpty(malformed) TYPE set(2) GRANULARITY 1
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY message_id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
@@ -109,7 +102,7 @@ SELECT
     arrayFilter(field -> field != '', [
         if(scope_kind IN ('installation', 'app', 'none'), '', 'scope_kind'),
         if(program IN ('dispatch', 'legion-daemon', 'broker'), '', 'program'),
-        if(JSONExtractString(body, 'source') = program, '', 'source'),
+        if(source = program, '', 'source'),
         if(JSONType(message, 'seq') IN ('Int64', 'UInt64') AND seq > 0, '', 'seq'),
         if(JSONHas(message, 'app_id') AND JSONType(message, 'app_id') IN ('Int64', 'UInt64', 'Null'), '', 'app_id'),
         if(JSONHas(message, 'installation_id') AND JSONType(message, 'installation_id') IN ('Int64', 'UInt64', 'Null'), '', 'installation_id'),
