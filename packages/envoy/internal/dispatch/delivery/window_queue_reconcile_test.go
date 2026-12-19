@@ -34,6 +34,7 @@ func windowQueueBasis(t *testing.T, r *WindowReconcile, n int) string {
 // (windowQueueBasis), the repository record the successor's checks (ReadWindow), and the queue
 // record the successor's #8 alone (LoadWindowSnapshot).
 func TestAMergeWindowQueueReadOfAHolderThatLostItsLeaseIsRefused(t *testing.T) {
+	t.Parallel()
 	for _, failed := range []bool{false, true} {
 		name := "late answer"
 		if failed {

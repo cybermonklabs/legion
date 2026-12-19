@@ -963,8 +963,8 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	const project = "SPLIT"
 	a.createProject(t, project, "Split serving")
 	issue, artifact := a.createIssueIn(t, project, "Before the kill", "Before either edit")
-	one := openRoleEditor(t, a, "A", artifact, "Before either edit\n")
-	two := openRoleEditor(t, b, "B", artifact, "Before either edit\n")
+	one := a.openEditorAs(t, dispatchTestLogin, artifact, "Before either edit\n")
+	two := b.openEditorAs(t, dispatchTestLogin, artifact, "Before either edit\n")
 	replaceText(t, one, "Before either edit", "A edited")
 	if err := two.WaitForText(markdown, "A edited\n", 10*time.Second); err != nil {
 		t.Fatal(err)
@@ -2984,7 +2984,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 
 	b.createProject(t, "SYNC", "Room sync across roles")
 	_, artifact := b.createIssueIn(t, "SYNC", "Editors across roles", "Before the API edit.")
-	editorB := openRoleEditor(t, b, "B", artifact, "Before the API edit.\n")
+	editorB := b.openEditorAs(t, dispatchTestLogin, artifact, "Before the API edit.\n")
 	watchCtx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
 	defer cancel()
 	observer, err := pgx.Connect(watchCtx, pair.databaseURL(t))
@@ -3014,7 +3014,7 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 	if err := editorB.WaitForText(markdown, "After the API edit.\n", 10*time.Second); err != nil {
 		t.Fatalf("the editor on B did not see A's API edit: %v", err)
 	}
-	editorA := openRoleEditor(t, a, "A", artifact, "After the API edit.\n")
+	editorA := a.openEditorAs(t, dispatchTestLogin, artifact, "After the API edit.\n")
 
 	// Browser appends do not stamp missing block IDs. Use an ask block,
 	// whose stamped ID changes the rendered Markdown, not just the Yjs tree.
@@ -3079,15 +3079,6 @@ func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
 			t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, strings.Join(lines, "\n"))
 		}
 	}
-}
-
-func openRoleEditor(t *testing.T, p *dispatchProcess, name, artifact, want string) *docstest.Peer {
-	t.Helper()
-	peer := docstest.Dial(t, p.documentURL(artifact), asUser(dispatchTestLogin), artifact, crdt.New())
-	if err := peer.WaitForText(markdown, want, 10*time.Second); err != nil {
-		t.Fatalf("the editor on %s did not receive its initial text: %v", name, err)
-	}
-	return peer
 }
 
 func peerHasUnstampedAsk(peer *docstest.Peer, question string) bool {

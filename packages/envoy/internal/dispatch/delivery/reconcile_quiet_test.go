@@ -16,8 +16,9 @@ import (
 )
 
 // timelineWrite is a statement that writes one of the timeline's tables directly. The bounded
-// attribution walk (AttributePullRequests) is not one: it is a `with` statement that re-resolves up
-// to AttributionResolveBatch stored rows every pass, and is held apart by the row comparison below.
+// attribution walk's last statement (writeStoredRows) is not one: on a quiet pass it moves only
+// each read row's attribution_checked_at, which timelineRows leaves out, so it is held apart by
+// its text and checked by the row comparison below.
 var timelineWrite = regexp.MustCompile(`(?is)^\s*(insert\s+into|update|delete\s+from)\s+delivery_(pull_requests|runs|run_jobs)\b`)
 
 // timelineRows is every stored pull request, run and job as one comparable text each, leaving out
@@ -109,7 +110,7 @@ func quietReconcilePass(t *testing.T, prs int) []string {
 	}
 	statements := recorder.Statements()
 	for _, sql := range statements {
-		if timelineWrite.MatchString(sql) {
+		if sql != writeStoredRows && timelineWrite.MatchString(sql) {
 			t.Errorf("a pass with nothing new wrote the timeline directly: %s", strings.TrimSpace(sql))
 		}
 	}
