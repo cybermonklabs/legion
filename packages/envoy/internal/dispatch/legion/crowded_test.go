@@ -74,12 +74,11 @@ func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *tes
 		}
 	}
 	last := rig.lastStreamSeq()
-	rig.waitFor(30*time.Second, func() bool {
+	testwait.Until(t, fmt.Sprintf("the slow projects' messages to reach the intake: every message through stream sequence %d delivered, one of each slow project's gone back to the stream (%d in all) and %d held of the window (the last read is the lines sent back and the consumer)",
+		last, slow, window), func() (string, bool) {
 		info := rig.consumerInfo()
-		return info.Delivered.Stream >= last && len(rig.logRecords(heldLine)) == slow && info.NumAckPending == window
-	}, func() string {
-		return fmt.Sprintf("the slow projects' messages did not reach the intake: want every message through stream sequence %d delivered, one of each slow project's gone back to the stream (%d in all, %d logged) and %d held of the window: %+v",
-			last, slow, len(rig.logRecords(heldLine)), window, rig.consumerInfo())
+		holds := len(rig.logRecords(heldLine))
+		return fmt.Sprintf("%d sent back, %+v", holds, info), info.Delivered.Stream >= last && holds == slow && info.NumAckPending == window
 	})
 
 	published := time.Now()
@@ -321,13 +320,12 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	}
 	last := rig.lastStreamSeq()
 	// JetStream can deliver the messages before Dispatch commits the hold and handles the drops.
-	rig.waitFor(20*time.Second, func() bool {
+	testwait.Until(t, fmt.Sprintf("INFRA to have every message through stream sequence %d delivered, %d messages waiting on its runner and one held, with a message gone back and a drop past the cap logged (the last read is the consumer, the lines sent back and the drops)",
+		last, stateMaxWaiting), func() (string, bool) {
 		info := rig.consumerInfo()
-		return info.Delivered.Stream >= last && info.NumAckPending == stateMaxWaiting+1 &&
-			len(rig.logRecords(heldLine)) >= 1 && len(rig.logRecords(crowdedLine)) >= 1
-	}, func() string {
-		return fmt.Sprintf("INFRA holds %+v, %d messages went back and %d drops past the cap were logged, want every message through stream sequence %d delivered, %d messages waiting on its runner and one held",
-			rig.consumerInfo(), len(rig.logRecords(heldLine)), len(rig.logRecords(crowdedLine)), last, stateMaxWaiting)
+		holds, drops := len(rig.logRecords(heldLine)), len(rig.logRecords(crowdedLine))
+		return fmt.Sprintf("%+v, %d sent back, %d drops", info, holds, drops),
+			info.Delivered.Stream >= last && info.NumAckPending == stateMaxWaiting+1 && holds >= 1 && drops >= 1
 	})
 	if served := daemon.served(); served != 1 {
 		t.Errorf("INFRA's daemon served %d reads while its starting read was held, want that read alone: a message past the cap made a read beside the runner", served)
