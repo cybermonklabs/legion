@@ -3,7 +3,7 @@
 [`.github/workflows/e2e.yaml`](../../../.github/workflows/e2e.yaml) runs one proof per job on `ubuntu-24.04`, against a Postgres service.
 Every script the `hosted` list of `.github/e2e-scripts.json` names runs there, and the `test-x86_64` job of `ci.yaml` also runs `stage1-skeleton.sh`, as the Bazel test `//scripts:stage1_skeleton_test`.
 A proof whose row sets `omp` gets the Oh My Pi `.omp-pin` names, installed by `.github/actions/install-omp` and named to the script as `LEGION_OMP_PATH`:
-`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `live-rig-smoke.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
+`role-prompt-rule.sh`, `late-completion.sh`, `claim-compaction.sh`, `provider-error-retry.sh`, `adoption-delivery.sh`, `turn-hold-delivery.sh`, `long-hold-told.sh`, `live-rig-smoke.sh`, `relaunch-plugin-contract.sh` and `message-refused-rig.sh` run their panes on it, each pane answered by a model stand-in of its driver's own, so they need no model route.
 `shared-review-kind.sh` also uses that pinned build for its reviewer sessions.
 `plan-guidance.sh` needs that installed build for the startup tool probe that `legion config check` runs.
 None of them needs a secret, and none there may:
@@ -36,6 +36,8 @@ gh run download <run id>    # every evidence directory the run uploaded
 
 Each job writes its evidence to one directory and uploads it as `e2e-<script>-<run id>-<run attempt>`, on a pass and on a failure.
 The job sets the evidence variable of the script it runs, as `.github/e2e-scripts.json` names each, so that script writes its transcript and its logs there:
+
+- `ADOPTION_DELIVERY_EVIDENCE_DIR`
 
 - `AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR`
 
@@ -83,6 +85,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `LIVE_RIG_SMOKE_EVIDENCE_DIR`
 
+- `LONG_HOLD_TOLD_EVIDENCE_DIR`
+
 - `LOOK_NAMES_ITS_CHECK_EVIDENCE_DIR`
 
 - `MERGE_WAIT_READABLE_EVIDENCE_DIR`
@@ -111,6 +115,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `REGISTER_GATE_BASIS_EVIDENCE_DIR`
 
+- `RELAUNCH_PLUGIN_CONTRACT_EVIDENCE_DIR`
+
 - `RESULTS_MANY_HEADS_EVIDENCE_DIR`
 
 - `RETRO_AFTER_CLOSE_EVIDENCE_DIR`
@@ -129,6 +135,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 
 - `SHARED_REVIEW_EVIDENCE_DIR`
 
+- `SILENT_WORKER_STOPPED_EVIDENCE_DIR`
+
 - `STEP_RECORDS_EVIDENCE_DIR`
 
 - `SUB_ARCHITECT_EVIDENCE_DIR`
@@ -138,6 +146,8 @@ The job sets the evidence variable of the script it runs, as `.github/e2e-script
 - `TASKS_EVIDENCE_DIR`
 
 - `TASK_COPIES_EVIDENCE_DIR`
+
+- `TURN_HOLD_DELIVERY_EVIDENCE_DIR`
 
 - `TYPED_BLOCK_PARITY_EVIDENCE_DIR`
 

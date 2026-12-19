@@ -48,9 +48,9 @@ type StreamTurnEnd struct{ Claim claim.Token }
 // IssueTurnEnded is a turn ending on another claim of this claim's issue, posted by the daemon to
 // every other claim of the issue once that turn's own machine has recorded its end. The roles of
 // an issue work one jj workspace, so a phase task this claim is holding rather than adopt that
-// working copy under an open turn (sendPending) may go now. It carries no fact of its own — the
-// send asks again which claims are in a turn — so one posted for a turn another role began
-// meanwhile simply holds again.
+// working copy, or start it at the issue's branch, under an open turn (sendPending) may go now. It
+// carries no fact of its own — the send asks again which claims are in a turn — so one posted for
+// a turn another role began meanwhile simply holds again.
 type IssueTurnEnded struct{ Claim claim.Token }
 
 // StreamToolStep is one tool call of the agent's turn beginning or ending, as the stream read
@@ -176,11 +176,13 @@ type StreamLateRefusal struct {
 // only an acknowledgement of the pending id (fenceOutcome), and the shim answers every prompt of
 // that id after the first from its record.
 // Started is what the runtime answered when this send started the working copy at its branch
-// first (Delivery.StartAt), nil for a send that started nothing; the fence keeps it on the pending
-// delivery (keepStarted). send is the attempt that posted it: a task keeps its delivery id across
-// its sends, so only the attempt tells a forgotten send's outcome from a newer one's (fenceOutcome).
-// Request is the request id the prompt went out under (runtime.Conn.Prompt), which a late refusal
-// of this prompt names (Machine.prompts).
+// first (Delivery.StartAt), nil for a send that started nothing. startRan keeps and carries the
+// answer as soon as the start runs. The fence also keeps it, but only for an outcome not made moot
+// by an earlier answer, at the claim's generation and pending id (fenceOutcome's first path,
+// keepStarted). send is the attempt that posted it: a task keeps its delivery id across its sends,
+// so only the attempt tells a forgotten send's outcome from a newer one's (fenceOutcome). Request
+// is the request id the prompt went out under (runtime.Conn.Prompt), which a late refusal of this
+// prompt names (Machine.prompts).
 type PromptAcked struct {
 	Claim      claim.Token
 	Generation uint64
@@ -234,10 +236,10 @@ const (
 	// session again (promptRetryDelay), armed on that task's own delivery id.
 	TimerPromptRetry TimerKind = "prompt_retry"
 	// TimerAdoptionRetry is the grace deadline of a hold that keeps a phase task from adopting its
-	// working copy while a claim of its issue owes the report of a turn that has just ended
-	// (AdoptionBackgroundHold.RetryAt, armAdoptionRetry), armed on the held task's own delivery id.
-	// The hold lapses then, and the firing decides the adoption again (adoptionRetryDue) rather
-	// than leave the task to the next sweep.
+	// working copy, or from starting it at the issue's branch, while a claim of its issue owes the
+	// report of a turn that has just ended (AdoptionBackgroundHold.RetryAt, armAdoptionRetry),
+	// armed on the held task's own delivery id. The hold lapses then, and the firing decides the
+	// hold again (adoptionRetryDue) rather than leave the task to the next sweep.
 	TimerAdoptionRetry TimerKind = "adoption_retry"
 	// TimerPause is the gate's own stop of a claim whose launch it held while the project is paused
 	// (pauseGate, pauseStopDue): armed at once by the decision that held the launch, so the stop is
@@ -1193,7 +1195,8 @@ const (
 	onWakeTimer     eventKind = timerPrefix + eventKind(TimerWake)
 	// The wait a turn that ended in a provider error arms (promptResulted).
 	onPromptRetryTimer eventKind = timerPrefix + eventKind(TimerPromptRetry)
-	// The grace deadline of an adoption hold that awaits a turn's report (armAdoptionRetry).
+	// The grace deadline of a hold that keeps a phase task from adopting the working copy or
+	// starting it at the issue's branch and awaits a turn's report (armAdoptionRetry).
 	onAdoptionRetryTimer eventKind = timerPrefix + eventKind(TimerAdoptionRetry)
 	// The gate's own stop of a launch it held while the project is paused (pauseGate).
 	onPauseTimer eventKind = timerPrefix + eventKind(TimerPause)
@@ -1523,7 +1526,7 @@ func fillTable(t *builder) {
 	t.ignore(onAcked, noSend, unready...)
 	t.ignore(onAcked, noSend, gone...)
 
-	t.row(onRefused, "the prompt was refused (charged, unless the agent is in a turn of its own, which records the claim working) or lost (not charged): re-queue it", refused,
+	t.row(onRefused, "the prompt was refused (an answer, charged nothing; a turn of the agent's own records the claim working) or lost: re-queue it", refused,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, StateReady, StateIdle, StateWorking)
 	t.ignore(onRefused, noSend, unready...)
 	t.ignore(onRefused, noSend, gone...)
@@ -1602,13 +1605,14 @@ func fillTable(t *builder) {
 	t.ignore(onPromptRetryTimer, noSend, unready...)
 	t.ignore(onPromptRetryTimer, noSend, gone...)
 
-	// The grace deadline of a hold that kept a phase task from adopting while a claim of its issue
-	// owed a turn's report. It decides the adoption again as a turn's end elsewhere on the issue
-	// does, and the probe of the agent it can make before the adoption can record the claim working
+	// The grace deadline of a hold that kept a phase task from adopting the working copy, or from
+	// starting it at the issue's branch, while a claim of its issue owed a turn's report. It
+	// decides the hold again as a turn's end elsewhere on the issue does, and the probe of the
+	// agent it can make before the adoption or the start can record the claim working
 	// (adoptionHeld). It is dropped with the task it is for (retirePending), once nothing holds the
 	// task or the hold names no deadline (adoptionHeld, armAdoptionRetry), and with the process it
 	// was armed under (letGo).
-	t.row(onAdoptionRetryTimer, "the grace for a turn's report that held a phase task's adoption is over: decide the adoption again", adoptionRetryDue,
+	t.row(onAdoptionRetryTimer, "the grace for a turn's report that held a phase task's adoption or start at the branch is over: decide the hold again", adoptionRetryDue,
 		[]ClaimState{StateWorking}, prompted...)
 	t.ignore(onAdoptionRetryTimer, "the claim is in a turn of its own; what it holds goes when that turn ends", StateWorking)
 	t.ignore(onAdoptionRetryTimer, noSend, unready...)
@@ -1967,8 +1971,8 @@ func (b *builder) ignore(kind eventKind, reason string, states ...ClaimState) {
 
 // observe is the runtime's sweep. A live process in a ready or idle claim is also the retry of a
 // delivery that is waiting — after a refusal, a prompt that started no turn, or a missing
-// connection — when nothing else will come: the retry is bounded by the sweep's interval and by
-// the prompt budget, never made on the spot. In a working claim it asks whether the turn is over
+// connection — when nothing else will come: at the sweep's interval, never on the spot, and for
+// silent prompts until the prompt budget ends. In a working claim it asks whether the turn is over
 // where a mark arms the question (askTurnOver): the turn an earlier daemon saw start, when the
 // last ask went unanswered, and a turn recorded from the agent's word (recordAgentTurn), at every
 // sweep until the agent says it is not streaming or the turn's own start is read.
@@ -2040,11 +2044,12 @@ const unansweredAsksWarn = 3
 // askTurnOver asks the agent of a working claim whether its turn is still running, and ends it
 // when the agent says it is not, where one of two marks arms the question: a restored claim's
 // (askFirst), whose turn an earlier daemon saw start, and busyTurn, whose turn the agent said it
-// was in — by a busy answer, or when asked before a phase task's adoption — and whose start no
-// frame has shown (recordAgentTurn). An ask the agent does not answer says nothing about the turn:
-// the claim stays working, the question stays armed, and the next sweep asks again. Taken as "not
-// streaming", it would end a turn still running and set the claim idle, and the sweep would then
-// send the task into the busy agent every interval.
+// was in — by a busy answer, or when asked before a phase task adopts the working copy or starts
+// it at the issue's branch — and whose start no frame has shown (recordAgentTurn). An ask the
+// agent does not answer says nothing about the turn: the claim stays working, the question stays
+// armed, and the next sweep asks again. Taken as "not streaming", it would end a turn still
+// running and set the claim idle, and the sweep would then send the task into the busy agent every
+// interval.
 //
 // An agent that says it is streaming answers askFirst's question for good: the agent is still in
 // the turn an earlier daemon saw start, and that turn's own end ends it (turnEnded). It does not
@@ -2207,9 +2212,9 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
 // (awaitResult) and its request as the one whose acknowledgement the machine took last
 // (Machine.prompts), and, for a phase task, records the agent working in that task's working copy
-// (agentCopy), since the agent took the prompt that puts it there. It records no news: what a turn
-// of the task is credited with is the one rule's (creditNews), read when the turn is credited. It
-// answers the pending delivery.
+// (agentCopy), since the agent took the prompt that puts it there. It records no news and no
+// sentence: what a turn of the task is credited with and tells is the copy of the shim's record's
+// (creditNews, creditSentences), read when the turn is credited. It answers the pending delivery.
 func (m *Machine) takeAck(ev Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
@@ -2251,96 +2256,110 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 
 // refused is a send that did not reach a turn from its own goroutine: the agent refused the prompt
 // (runtime.ErrPromptRefused), the shim refused to adopt the working copy ahead of it
-// (runtime.ErrAdoptRefused), or the transport lost the send. Either way a turn that confirmed the
-// send meanwhile was not this send's, and the delivery keeps its id — the shim drops a refused
-// delivery's record, so the next send of it is a real prompt, and the shim answers a lost one it
-// did see without a second turn. The confirmation goes with it unless
-// another prompt of the task is still outstanding (Machine.outstanding): the pinned Oh My Pi
-// refuses this send because it is preparing or running that prompt's turn, the very turn whose
-// start, with this send in flight, confirmed the task, so it stays the task's.
-// A confirmation that goes takes back what it told (untellBy, confirmCarrying): the turn that
-// confirmed the task was another's, so the agent never read the sentence the task's prompt
-// carried, and the next prompt carries it again. The credit it made of the news of the approved
-// design goes with it: the copy goes (Delivery.Carried), and the write of the delivery without it
-// ends that credit, since the store counts only the copy a confirmed row holds
-// (design_news_told_in). A refused send writes no copy of its own news, since only an
-// acknowledgement does (acked): a task whose every send was refused here — its adoption refused,
-// its identity not minted, its prompt answered busy — is one no acknowledged prompt carried, which
-// no turn of the agent's own confirms across a restart (unsentNews).
+// (runtime.ErrAdoptRefused) or to start it at the issue's branch (runtime.ErrStartAtRefused), the
+// daemon could not mint the role's identity (runtime.ErrIdentityUnavailable) or read or write the
+// issue's mark of its start at the branch (runtime.ErrBranchStartMarkUnavailable), or the
+// transport lost the send. Either way a turn that confirmed the send meanwhile was not this send's,
+// and the delivery keeps its id — the shim drops a refused delivery's record, so the next send of
+// it is a real prompt, and the shim answers a lost one it did see without a second turn. The
+// confirmation goes with it unless another prompt of the task is still outstanding
+// (Machine.outstanding): the pinned Oh My Pi refuses this send because it is preparing or running
+// that prompt's turn, the very turn whose start, with this send in flight, confirmed the task, so
+// it stays the task's. A confirmation that goes takes back what it told (untellBy,
+// confirmCarrying): the turn that confirmed the task was another's, so the agent never read the
+// sentence the task's prompt carried, and the next prompt carries it again. The credit it made of
+// the news of the approved design goes with it: the copy goes (Delivery.Carried), and the write of
+// the delivery without it ends that credit, since the store counts only the copy a confirmed row
+// holds (design_news_told_in). A refused send writes no copy of its own news, since only an
+// acknowledgement does (acked): a task whose every send was refused here — its adoption or its
+// start refused, its identity not minted, its prompt answered busy — is one no acknowledged prompt
+// carried, which no turn of the agent's own confirms across a restart (unsentNews).
 //
-// Which failures cost budget is the policy's (Charges), and this site names the outcome and
-// decides nothing: the send's error carries what the stream minted from the far side's answer, or
-// is the runtime's sentinel, or is no answer at all (sendOutcome). Charged are the two answers the
-// far side gave about this very workspace: a refused prompt (OutcomePromptRefused) and a refused
-// adoption (OutcomeAdoptionRefused). Uncharged are the failures that are no answer at all
+// No failure here costs budget, and this site asks the policy nothing (Charges): the send's error
+// carries what the stream minted from the far side's answer, or is the runtime's sentinel, or is
+// no answer at all (sendOutcome), and the outcome names the line and decides what follows, never a
+// charge. Three are the far side's answers about this very send: a refused prompt
+// (OutcomePromptRefused, or OutcomeUnrecognised for a refusal with no code), a refused adoption
+// (OutcomeAdoptionRefused) and a refused start of the working copy at the issue's branch
+// (OutcomeStartAtRefused). The rest are no answer of the far side at all: the transport's silence
 // (OutcomeTransportLost) — no reply within the RPC timeout, a closed connection, a frame lost on
 // the way — a failure to mint the role's App identity (OutcomeIdentityUnavailable), which never
-// leaves the daemon and is an outage of the GitHub App rather than a fault of this workspace, and
-// a failure of the daemon's store to read or write the issue's mark of its start at the branch
-// (OutcomeBranchStartMarkUnavailable), which is the daemon's own record and no answer of the far
-// side. Nothing is ever re-sent on the spot: every retry waits for the next sweep, hello, turn
-// end, or ready.
+// leaves the daemon and is an outage of the GitHub App rather than a fault of this workspace, and a
+// failure of the daemon's store to read or write the issue's mark of its start at the branch
+// (OutcomeBranchStartMarkUnavailable), which is the daemon's own record. These three no-answer
+// failures send again at once on a hello that arrived during the send. Every other retry waits for
+// the next sweep, hello, turn end or ready.
 //
-// A refusal is the agent's answer and is charged like a prompt that started no turn (LEGION-60:
-// an agent that refused every prompt would otherwise be retried forever). The agent's answer that
-// it is in a turn of its own (OutcomeAgentBusy) is not charged, as it is not for a late refusal
+// A refusal is the agent's answer, whatever outcome it carries, so the agent is live, and a live
+// worker is not stopped for prompt failures: the refusal is charged nothing and ends the run of
+// silent charges the claim holds (answeredFailure, answeredLive, Budgets). The agent's answer that
+// it is in a turn of its own (OutcomeAgentBusy) says more, as it does for a late refusal
 // (lateRefused): the stream mints it from the code of Oh My Pi's answer or the Claude Code
 // bridge's, and the one rule of the three refusal paths names it too for a refusal the daemon's
 // own record or the agent's get_state shows came during a turn (agentRefusalOutcome). The agent is
 // in a turn of its own — an Envoy notice's, which a tree publishes freely while its worker boots —
-// so it is working, not refusing to work, and charging it would spend the budget of the very turn
-// doing the work, three such collisions retiring the agent mid-turn. The task waits unread,
-// charged nothing, and a ready or idle claim is recorded working (recordBusyTurn): sendPending
-// holds the task for that turn, and the turn's end sends it — its agent_end, or the sweep's answer
-// that the agent is in no prompt (askTurnOver). Left ready, the claim was sent the task again at
-// every sweep and hello for the length of the turn, and answered busy each time. Which outcome is
-// busy is that rule's; that the busy answer records the turn is this site's, as it is no charge.
+// so it is working, not refusing to work. The task waits unread, and a ready or idle claim is
+// recorded working (recordBusyTurn): sendPending holds the task for that turn, and the turn's end
+// sends it — its agent_end, or the sweep's answer that the agent is in no prompt (askTurnOver).
+// Left ready, the claim was sent the task again at every sweep and hello for the length of the
+// turn, and answered busy each time. Which outcome is busy is that rule's; that the busy answer
+// records the turn is this site's.
 //
-// A refused adoption is charged the same way, and the busy answer is never read for it: that is
-// Oh My Pi's answer about a turn of its own, while this is the shim's own answer about a
-// working copy. Every `ok: false` the shim gives the adoption counts, its own command timeout
-// included — a jj wedged on a stale lock reports as exactly that — and the refusal's text is never
-// read to classify it, only carried into the log, where the shim's words already name the stale
-// lock's path and its age (INFRA-1480: unbounded re-sends of a refused adoption held two planning
-// tasks 31 and 33 hours, logged at warning level and charged nothing). With the shipped budgets
-// (prompt_failure_limit 3, prompt_retire_limit 2) the sixth consecutive charge fails the claim,
-// which workflow.Stranded and `legion state` report.
+// A refused adoption (OutcomeAdoptionRefused) is the shim's answer about the working copy, and is
+// charged nothing the same way, whatever it says; the busy answer is never read for it, since that
+// is Oh My Pi's answer about a turn of its own. Every `ok: false` the shim gives the adoption is
+// this, its own command timeout included: what a `jj workspace update-stale` of a stale working
+// copy that outruns its bound reports, and what the metaedit reports where a stale git index.lock
+// fails it. A retirement would cure neither, since the relaunch runs the same jj on the same
+// working copy, and it would end whatever the agent had running. So the bound
+// is the count on the pending task below and one
+// `worker-stalled` notice to the issue's architect once the task's answered failures reach the
+// prompt-failure limit (answeredFailure, Deps.PromptAnswersReached), not a retirement. The
+// refusal's text is never read to classify it, only carried into the log and the record below,
+// where the shim's words name the command, or the stale lock's path and its age, or, for an answer
+// the daemon could not act on (shimwire.AdoptWorkingCopyResult.Validate), the daemon's check says
+// what was wrong with the answer.
 //
 // A send lost to the transport is not charged and waits for the shim's next hello — which may
-// already have come while the send was out. So does an identity the daemon could not mint
-// (runtime.ErrIdentityUnavailable), which is uncharged for the same reason and logged under a
-// name of its own: it is raised before any frame leaves, and an operator told the transport lost
-// the prompt would look at the network while the GitHub App is the thing that is down. So does
-// the issue's mark of its start at the branch that the daemon's store could not read before the
-// start or write after it (runtime.ErrBranchStartMarkUnavailable, startSend), uncharged for the
-// same reason and logged under a name of its own: the prompt was never sent, and the store, not
-// the network, is the thing that failed.
+// already have come while the send was out, and then that hello sends it again. So does an
+// identity the daemon could not mint (runtime.ErrIdentityUnavailable), which is uncharged for the
+// same reason and logged under a name of its own: it is raised before any frame leaves, and an
+// operator told the transport lost the prompt would look at the network while the GitHub App is
+// the thing that is down. So does the issue's mark of its start at the branch that the daemon's
+// store could not read before the start or write after it (runtime.ErrBranchStartMarkUnavailable,
+// startSend), uncharged for the same reason and logged under a name of its own: the prompt was
+// never sent, and the store, not the network, is the thing that failed. None of the three is an
+// answer of the far side, so none says whether the agent is live: none is counted on the pending
+// task as an answered failure (answeredFailure), and none ends the claim's run of silent charges
+// (answeredLive).
 //
 // A refused start of the working copy at the issue's branch (runtime.ErrStartAtRefused, of a task
-// of a next change written before the generation's start at the branch ran) is not charged
-// either, though it is the shim's answer about this workspace: what it waits for is a person's or
-// the owning architect's act on the branch, a bookmark in conflict above all, and a charge that
-// failed the claim would not wait for that act. The silence the charge of a refused adoption ends
-// (above) is ended here by telling the owning architect, once per task, with the shim's words
-// (tellStartRefused). The task waits, and each sweep, hello, turn end or ready tries the start
-// again.
+// of a next change written before the generation's start at the branch ran) is the shim's answer
+// about this workspace, as a refused adoption is, and is handled as one: it is charged nothing, it
+// ends the claim's run of silent charges, and it is counted on the pending task, whose count tells
+// the issue's architect once it reaches the prompt-failure limit (answeredFailure). What it waits
+// for is a lock's holder ending, or a person's or the owning architect's act on the branch, a
+// bookmark in conflict above all, so the owning architect is also told of it at once, once per
+// task, with the shim's words (tellStartRefused). The task waits, and each sweep, hello, turn end
+// or ready tries the start again.
 //
-// Every failure here, charged or not, is recorded on the pending delivery before the split acts:
-// how many sends of this task have failed, when this one failed and the error it failed
-// with (Delivery.SendFailures and its two companions). That record is a diagnosis rather than a
-// second budget, and the uncharged failures are exactly the ones it exists for: a transport loss
-// costs nothing and is retried for ever, so without it the only trace of a claim waiting days on
-// a send that never lands is a log line inside its pod. It rides out on the write this already
-// makes of the delivery, so one persist covers the taken-back confirmation and the record alike,
-// and the claim goes with them where that confirmation's telling went back (putClaimAndPending);
-// that write is unconditional because the record changes on every failed send, where the
-// confirmation it takes back is there to clear only on some.
+// Every failure here is recorded on the pending delivery before the split acts: how many sends of
+// this task have failed, when this one failed and the error it failed with
+// (Delivery.SendFailures and its two companions). That record is a diagnosis rather than a
+// budget, and it is the one trace of a claim waiting on a send that never lands: a transport loss
+// and a refused adoption are retried for ever, so without it that trace would be a log line inside
+// its pod. It rides out on the write this already makes of the delivery, so one persist
+// covers the taken-back confirmation and the record alike, and the claim goes with them where
+// that confirmation's telling went back (putClaimAndPending); that write is unconditional because
+// the record changes on every failed send, where the confirmation it takes back is there to clear
+// only on some.
 //
-// Two things keep that record from deciding anything about the charge, because the charge is
-// what bounds the re-sends and the record is only a diagnosis.
+// Two things keep that record from deciding anything about what the split does, because the
+// record is only a diagnosis.
 //
-// The text is the far side's own — a refused adoption carries the wedged command's whole stderr
-// and a refused prompt Oh My Pi's decoded `error` — so the delivery holds it, in memory as in the
+// The text is the far side's own, or the daemon's check of an adoption answer it could not act on
+// — a refused adoption carries the wedged command's whole stderr or that check, and a refused
+// prompt Oh My Pi's decoded `error` — so the delivery holds it, in memory as in the
 // store, as the daemon keeps any far side's error text, a text the store takes whatever the far
 // side wrote: the text the split's line carries, which logFarSideError writes and returns, so the
 // line and the record carry one text. That is why the split names the outcome and chooses its
@@ -2348,14 +2367,13 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // (logFarSideError).
 //
 // The write may still fail — the store has its own weather — and a failed write is logged and
-// carried past rather than returned, so what the split decided is always done. A return there would
-// charge a refused adoption nothing and re-send it with no bound, which is the stall this split
-// exists to end. Nothing of the delivery is lost by carrying on: the failed write left it
-// unsaved (saved), and settle writes the claim and the delivery together before the next
-// decision, so the taken-back confirmation and this record reach the store on the first write
-// the store takes. Where it took a confirmation back, every claim write until then carries the
-// delivery too (carryTakeBack), so a claim write that lands alone never stores the claim moved on
-// beside the confirmation the failed write left in the store.
+// carried past rather than returned, so what the split decided is always done. Nothing of the
+// delivery is lost by carrying on: the failed write left it unsaved (saved), and settle writes the
+// claim and the delivery together before the next decision, so the taken-back confirmation and
+// this record reach the store on the first write the store takes. Where it took a confirmation
+// back, every claim write until then carries the delivery too (carryTakeBack), so a claim write
+// that lands alone never stores the claim moved on beside the confirmation the failed write left
+// in the store.
 //
 // A confirmation the refusal takes back that the claim's handshake recorded goes from the
 // handshake too (takeBackConfirmation), and the write is then of the claim and the delivery
@@ -2418,9 +2436,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	default:
 		args = append(args, "outcome", string(outcome))
 	}
-	p.SendFailures++
-	p.LastSendFailureAt = m.deps.Clock.Now()
-	p.LastSendError = m.logFarSideError(ctx, level, msg, r.Err, args...)
+	p.failedSend(m.deps.Clock.Now(), m.logFarSideError(ctx, level, msg, r.Err, args...))
 	var err error
 	if untold || handshakeMoved {
 		err = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
@@ -2429,32 +2445,38 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if err != nil {
 		m.carryTakeBack(cleared)
-		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again and the charge goes on",
+		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again",
 			"delivery", r.DeliveryID, "error", err)
 	}
-	if err := m.chargePrompt(ctx, outcome); err != nil {
-		return err
+	// Whether to send again now, and what the failure does besides, is no charge question, and no
+	// failure here is charged. Only a send no answer of the far side reached — the transport's
+	// loss, an identity the daemon could not mint, the issue's mark of the start the store could
+	// not read or write — is sent again on the hello that came while it was out, since the new
+	// connection may carry it; it says nothing of whether the agent is live, so it is counted on no
+	// task and ends no run of silent charges. An agent that answered — refused, or said it is in a
+	// turn — and a shim that refused the adoption or the start wait for the sweep, the hello or the
+	// turn's end that follows, and the answer ends the claim's run of silent charges; a refusal is
+	// counted for the issue's architect besides (answeredFailure), and a refused start is told to
+	// the owning architect above as well (tellStartRefused).
+	switch outcome {
+	case runtime.OutcomeAgentBusy:
+		return errors.Join(m.recordBusyTurn(ctx), m.answeredLive(ctx))
+	case runtime.OutcomeTransportLost, runtime.OutcomeIdentityUnavailable, runtime.OutcomeBranchStartMarkUnavailable:
+		if resend {
+			return m.sendPending(ctx)
+		}
+		return nil
 	}
-	if outcome == runtime.OutcomeAgentBusy {
-		return m.recordBusyTurn(ctx)
-	}
-	// Whether to send again now is no charge question: only a send no answer reached is sent
-	// again on the hello that came while it was out, since the new connection may carry it. An
-	// agent that answered — refused, or said it is in a turn — waits for the sweep, the hello or
-	// the turn's end that follows.
-	if resend && (outcome == runtime.OutcomeTransportLost || outcome == runtime.OutcomeIdentityUnavailable ||
-		outcome == runtime.OutcomeBranchStartMarkUnavailable) {
-		return m.sendPending(ctx)
-	}
-	return nil
+	return m.answeredFailure(ctx, p.LastSendError)
 }
 
 // refusedElsewhere is the part of a late refusal every state shares, and it reports whether that
 // was all of it. First, a refusal naming a send of the task other than the one whose
 // acknowledgement the machine took last (answersAnotherSend) leaves that send alone: its mark, its
-// wait and its outstanding prompt stand, and nothing is charged; where it names the prompt whose
-// wait for its turn ran out, that prompt is answered (Machine.waitedOut), so a later answer of the
-// task is the acknowledged send's own. Two more kinds say only that a prompt of this task never
+// wait and its outstanding prompt stand, nothing is charged, and the answer ends the claim's run of
+// silent charges (answeredLive); where it names the prompt whose wait for its turn ran out, that
+// prompt is answered (Machine.waitedOut), so a later answer of the task is the acknowledged send's
+// own. Two more kinds say only that a prompt of this task never
 // ran:
 //
 //   - A refusal of the prompt whose wait for its turn ran out (Machine.waitedOut). The wait took
@@ -2464,21 +2486,25 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 //   - A refusal of a prompt sent before the task's last send (answersAnEarlierSend): one the shim
 //     replayed from its backlog, or one that arrived on a connection older than that send's. The
 //     pending id may be the very delivery the last send is re-sending, whose own answer is still to
-//     come, so it clears only the mark it set.
+//     come, so it clears only the mark it set, and leaves the wait for the pending prompt's turn
+//     running for its end to read (Machine.waitAnswer).
 //
 // A replayed refusal that takes back a task a turn not its own confirmed is the exception
 // (takesBackConfirmed): the task goes back unread, charged nothing, so that turn's end sends it
 // again rather than retiring it as served — unless another prompt of the task is still
 // outstanding, whose turn that one is (takeBackPending).
 //
-// None of them is a charge, and that is no outcome question but which prompt the refusal
-// answers: the prompt it names was charged already, when the wait for its turn ran out, or is a
-// send of an earlier connection's that this claim's budget never counted. So nothing here asks the
-// policy. What the refusal's outcome does carry is read in two places, both through the one rule
+// None of them is a charge: a refusal is the agent's answer, which charges nothing whatever
+// outcome it carries, so nothing here asks the policy. The prompt it names was charged already, as
+// silence, when the wait for its turn ran out, or is a send of an earlier connection's that this
+// claim's budget never counted; either way the answer says the agent is live, so each kind ends
+// the claim's run of silent charges (answeredLive, which waitedOutAnswer calls for the waited-out
+// prompt). What the refusal's outcome does carry is read in two places, both through the one rule
 // of the refusal paths (agentRefusalOutcome): the waited-out prompt's busy answer records a ready
-// or idle claim working for the turn it names (waitedOutAnswer), and one that says the agent is in
-// a turn of its own while the pending prompt still waits for its turn is kept for that wait's end
-// (answeredBusy, noTurn).
+// or idle claim working for the turn it names (waitedOutAnswer), and a refusal of the pending
+// prompt while that prompt still waits for its turn is kept for that wait's end, which reads it as
+// the agent's turn where it is busy and as the agent's refusal of the work otherwise
+// (Machine.waitAnswer, noTurn).
 func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (bool, error) {
 	p := m.claim.Pending
 	switch {
@@ -2488,23 +2514,23 @@ func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal) (boo
 		if m.waitedOut.request == r.Request {
 			m.waitedOut = waitedOut{}
 		}
-		return true, nil
+		return true, m.answeredLive(ctx)
 	case m.takesBackConfirmed(r):
 		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
 			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
 		m.answered(r.DeliveryID)
 		err := m.takeBackPending(ctx, taskUnread)
 		m.disownTurn()
-		return true, err
+		return true, errors.Join(err, m.answeredLive(ctx))
 	case m.waitedOutOf(r.DeliveryID):
 		return true, m.waitedOutAnswer(ctx, r.DeliveryID, taskUnread, m.agentRefusalOutcome(ctx, r.Outcome), "refused: "+r.Error)
 	case m.answersAnEarlierSend(r):
 		m.log.Warn("supervise: a refused prompt had marked the task as read; the mark is cleared",
 			"delivery", r.DeliveryID, "replayed", r.Replayed, "outcome", string(r.Outcome), "error", r.Error)
-		if _, awaiting := m.timers[TimerTurn]; awaiting && r.DeliveryID == p.ID && m.agentRefusalOutcome(ctx, r.Outcome) == runtime.OutcomeAgentBusy {
-			m.answeredBusy = p.ID
+		if _, awaiting := m.timers[TimerTurn]; awaiting && r.DeliveryID == p.ID {
+			m.waitAnswer = keptAnswer{id: p.ID, outcome: m.agentRefusalOutcome(ctx, r.Outcome), why: r.Error}
 		}
-		return true, m.markUnread(ctx)
+		return true, errors.Join(m.markUnread(ctx), m.answeredLive(ctx))
 	}
 	return false, nil
 }
@@ -2628,23 +2654,23 @@ func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 // minted OutcomeAgentBusy for, one the stream already saw start, or one the agent says it is in
 // when asked. A turn of its own really running is the collision: the agent is working, not
 // refusing to work, and the daemon delivers those notices itself, so a tree publishing them while
-// a worker boots must not spend that worker's prompt budget. The policy charges it nothing
-// (Charges), the task is taken back, and the turn's end sends it. A claim the stream saw in the
-// turn stays working; a ready or idle one, whose turn's start the daemon never read, is recorded
-// working (recordBusyTurn), so that nothing sends the task into the turn the refusal names before
-// that turn ends — its agent_end, or the sweep's answer that the agent is in no prompt
-// (askTurnOver).
+// a worker boots must not spend that worker's prompt budget. It is charged nothing, as no answer
+// is, and ends the claim's run of silent charges (answeredLive); the task is taken back, and the
+// turn's end sends it. A claim the stream saw in the turn stays working; a ready or idle one,
+// whose turn's start the daemon never read, is recorded working (recordBusyTurn), so that nothing
+// sends the task into the turn the refusal names before that turn ends — its agent_end, or the
+// sweep's answer that the agent is in no prompt (askTurnOver).
 //
 // The refusal ends the shim's record of the id (shimwire's Dedupe), so the send that follows
 // reaches Oh My Pi as a real prompt.
 //
 // No turn running is the agent refusing the work, under the outcome the stream minted
-// (OutcomePromptRefused, or OutcomeUnrecognised for a refusal with no code). It is charged like
-// any acknowledged prompt that becomes no turn, and the retry waits for the sweep that follows, so
-// a refusal that never stops walks the budget to its end — a relaunch, and then the retirement —
-// instead of looping on the spot for ever against an agent that cannot start a turn at all. Either
-// way the task goes back unread: the prompt did not run, so nothing reported from whatever turn
-// follows belongs to it.
+// (OutcomePromptRefused, or OutcomeUnrecognised for a refusal with no code) — a provider that
+// rejected before any turn began, an agent that will not take the work. That is still an answer,
+// so the agent is live: the refusal is charged nothing, whatever its outcome, is counted on the
+// pending task and ends the claim's run of silent charges (promptAnswered), and the retry waits
+// for the sweep that follows rather than looping on the spot. Either way the task goes back
+// unread: the prompt did not run, so nothing reported from whatever turn follows belongs to it.
 func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamLateRefusal)
 	// A refusal of the prompt whose send is still in flight answers that send, as its result
@@ -2654,8 +2680,14 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	// refusal of an earlier send answers nothing of this one: one that came on an older connection
 	// or from the shim's backlog (answersAnEarlierSend), and one naming a send whose outcome the
 	// machine has already read (readSend), since the send in flight has not had its outcome read.
+	// A send a refused claim write forgot is still the latest attempt (lastSend), and its late
+	// acknowledgement must be fenced the same way, or it would wait on a refused prompt's turn.
 	earlier := m.answersAnEarlierSend(r) || m.readSend(r)
-	if send := m.send; send != nil && send.id == r.DeliveryID && !earlier {
+	send := m.send
+	if send == nil {
+		send = m.lastSend
+	}
+	if send != nil && send.id == r.DeliveryID && send.generation == m.claim.Generation && !earlier {
 		send.resulted = true
 	}
 	if done, err := refusedElsewhere(m, ctx, r); done {
@@ -2664,17 +2696,20 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 	m.answered(r.DeliveryID)
 	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
 	if outcome != runtime.OutcomeAgentBusy {
-		m.log.Warn("supervise: the agent refused an acknowledged prompt and is in no turn",
+		m.log.Warn("supervise: the agent refused an acknowledged prompt and is in no turn; the task waits for the next send",
 			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
-		return m.promptFailed(ctx, outcome, taskUnread)
+		return m.promptAnswered(ctx, taskUnread, r.Error)
 	}
 	m.log.Warn("supervise: the agent refused an acknowledged prompt; it is in a turn of its own",
 		"delivery", r.DeliveryID, "error", r.Error)
 	// The agent is in a turn this prompt did not start, so it never read this prompt: the delivery
 	// goes back to waiting unread, and nothing the worker reports from a turn of its own belongs
-	// to it. The turn is the agent's word whatever became of the take-back's write, so the record
-	// is made either way.
-	return errors.Join(m.promptFailed(ctx, outcome, taskUnread), m.recordBusyTurn(ctx))
+	// to it, so a turn whose start took the task for this prompt's names no delivery at its end
+	// (disownTurn). The turn is the agent's word whatever became of the take-back's write, so the
+	// record is made either way.
+	err := m.takeBackPending(ctx, taskUnread)
+	m.disownTurn()
+	return errors.Join(err, m.recordBusyTurn(ctx), m.answeredLive(ctx))
 }
 
 // recordBusyTurn records a ready or idle claim working on the agent's busy answer to a prompt of
@@ -2690,15 +2725,14 @@ func (m *Machine) recordBusyTurn(ctx context.Context) error {
 
 // recordAgentTurn records a ready or idle claim working from the agent's word that it is in a
 // turn, logged with line, which says what told the daemon of it: a busy answer to a prompt of the
-// pending task (recordBusyTurn), or the agent's get_state answer, asked before a phase task's
-// adoption (adoptionHeld) or before a held prompt goes again (noTurn). Either answer is the agent's
-// own statement that its session is in a prompt — the pinned Oh My Pi counts a session as streaming
-// from a prompt's admission through its turn, pre-turn work such as a memory recall included — so
-// the claim is in a turn this daemon has not seen begin, and sendPending's first guard holds the
-// task for that turn's end rather than sending or adopting again at every trigger. Left ready, the
-// claim was sent the task again at every sweep, hello and fenced acknowledgement, and answered busy
-// each time, about every 2.5 seconds for the length of the turn (dispatch://INFRA-3276 R4). A claim
-// already working is in the turn the stream showed it, and nothing is recorded.
+// pending task (recordBusyTurn), or the agent's get_state answer, asked before a phase task adopts
+// the working copy or starts it at the issue's branch (adoptionHeld) or before a held prompt goes
+// again (noTurn). Either answer is the agent's own statement that its session is in a prompt — the
+// pinned Oh My Pi counts a session as streaming from a prompt's admission through its turn,
+// pre-turn work such as a memory recall included — so the claim is in a turn this daemon has not
+// seen begin, and sendPending's first guard holds the task for that turn's end rather than
+// sending, adopting or starting again at every trigger. A claim already working is in the turn
+// the stream showed it, and nothing is recorded.
 //
 // The agent's word that comes while an earlier prompt of the task is still outstanding
 // (Machine.outstanding) is recorded the same way. The turn the agent is preparing or running is
@@ -2819,8 +2853,12 @@ func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 // confirmation waits for the task's own result (confirmByQuestion). A start that names the pending
 // delivery is that prompt's turn, and is in no doubt.
 func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
+	// A turn the agent starts is no silence, whoever's input began it, so it ends the run of
+	// silent charges and the retirements they cost (Budgets), in the write below; a turn that
+	// takes the task clears them in confirmCarrying as well.
+	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
 	p := m.claim.Pending
-	news, basis := m.turnAnswers(ctx)
+	news, carried, basis := m.turnAnswers(ctx)
 	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
 	// The write is the confirmation where this start is the pending delivery's turn, and the
 	// claim alone where it is a foreign one; the delivery is named in the start's line for the
@@ -2831,7 +2869,7 @@ func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStar
 		if start.DeliveryID == "" && basis == turnByQuestion {
 			confirm = m.confirmByQuestion
 		}
-		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
+		persist, task = func(ctx context.Context) error { return confirm(ctx, news, carried) }, p.ID
 	}
 	// The start is dated and logged before the write, never after it: the decision this line
 	// exists for is a turn start whose claim write failed, and a line written after the write
@@ -3076,7 +3114,8 @@ func (m *Machine) busyTurnBegun(delivery string) {
 //
 // Every end this records is counted (TurnsEnded), the compaction's below included, so the daemon
 // can post it to the issue's other claims once this decision is published (its wakeIssue): a phase
-// task one of them holds rather than adopt the working copy they share under this turn may go now.
+// task one of them holds rather than adopt the working copy they share, or start it at the issue's
+// branch, under this turn may go now.
 //
 // A claim working because its session is being compacted is left exactly where it is: a turn
 // can start and end under the compaction — an Envoy follow-up, or the turn of a prompt Oh My Pi
@@ -3144,7 +3183,7 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // pause's hold stops the claim at it (promptResulted), or the no-turn answer of a prompt whose
 // wait for its turn ran out, taking an idle claim's confirmation back (waitedOutAnswer). No other
 // answer runs this: not a send refused or lost (refused), not a result or a refusal after the
-// acknowledgement that says the prompt ran no turn (promptFailed, recordBusyTurn), and not a
+// acknowledgement that says the prompt ran no turn (promptAnswered, recordBusyTurn), and not a
 // result whose turn ended in a provider error (providerErrored). After a busy answer the claim is
 // recorded working, and the end of the turn it names comes here through turnEnded. After any
 // other, a stale-plugin relaunch held for the turn waits for its lane: the next sweep posts
@@ -3207,13 +3246,13 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // whose process reads another head than its record's, which is started again at the record's
 // head first (reviewTurnEnded), as at the end of a turn the daemon saw begin.
 //
-// Neither a busy answer nor the agent's streaming answer asked before a phase task's adoption
-// leaves a claim here holding its task: each records the claim working (recordAgentTurn), so the
-// end of the turn it names reaches turnEnded. What still leaves a ready or idle claim holding a
-// task no agent has read, while its agent is in a turn whose start this daemon never read, is a
-// send that has not reached the agent — one waiting for the shim's hello, one held for another
-// claim's turn on the issue, one lost on the way — and this end is the first word that the agent
-// can take it.
+// Neither a busy answer nor the agent's streaming answer asked before a phase task adopts the
+// working copy or starts it at the issue's branch leaves a claim here holding its task: each
+// records the claim working (recordAgentTurn), so the end of the turn it names reaches turnEnded.
+// What still leaves a ready or idle claim holding a task no agent has read, while its agent is in
+// a turn whose start this daemon never read, is a send that has not reached the agent — one
+// waiting for the shim's hello, one held for another claim's turn on the issue, one lost on the
+// way — and this end is the first word that the agent can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.reviewTurnEnded(ctx)
 	p := m.claim.Pending
@@ -3246,20 +3285,22 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // Oh My Pi runs one admitted prompt at a time, so no other prompt of the task can be running.
 //
 // A prompt that ran no turn at all (AgentInvoked false) is the definitive form of what the wait
-// for the turn (TimerTurn) otherwise only times out on. The site names the outcome the stream
-// minted from the result (OutcomeNoTurnRun) unless the one rule of the refusal paths reads it as
-// the agent's busy answer (agentRefusalOutcome, below), the policy charges it the same, and the
-// task goes back to waiting with its read mark, since a prompt the agent took and answered without
-// a turn may still have been read. One whose wait already ran out was charged then
-// (Machine.waitedOut), and is answered by waitedOutAnswer, which charges nothing: what it can take
-// back is a late start taken for it, a turn that was then another input's, and the task goes back
-// to waiting for that turn's end; and a busy answer of such a prompt, read by the same rule,
-// records the claim working, as the busy answer below does. Such a result, and one whose turn
-// ended in an error, ends the shim's record of the id (shimwire's Dedupe), so the next send of the
-// task is a real prompt; the copy this machine keeps of that record stays (Machine.shimCopy).
+// for the turn (TimerTurn) otherwise only times out on, but it is an answer, so the agent is live.
+// The site names the outcome the stream minted from the result (OutcomeNoTurnRun) unless the one
+// rule of the refusal paths reads it as the agent's busy answer (agentRefusalOutcome, below), and
+// charges it nothing whatever it is: the result is counted on the pending task and ends the
+// claim's run of silent charges (promptAnswered), and the task goes back to waiting with its read
+// mark, since a prompt the agent took and answered without a turn may still have been read. One
+// whose wait already ran out was charged then, as silence (Machine.waitedOut), and is answered by
+// waitedOutAnswer, which ends that run too: what it can take back is a late start taken for it, a
+// turn that was then another input's, and the task goes back to waiting for that turn's end; and a
+// busy answer of such a prompt, read by the same rule, records the claim working, as the busy
+// answer below does. Such a result, and one whose turn ended in an error, ends the shim's record
+// of the id (shimwire's Dedupe), so the next send of the task is a real prompt; the copy this
+// machine keeps of that record stays (Machine.shimCopy).
 //
-// The agent's answer that it is in a turn of its own (OutcomeAgentBusy) is charged nothing by the
-// policy, here as for a send it refused outright (refused) and for a refusal after its
+// The agent's answer that it is in a turn of its own (OutcomeAgentBusy) is charged nothing either,
+// here as for a send it refused outright (refused) and for a refusal after its
 // acknowledgement (lateRefused). The stream mints it from the code of Oh My Pi's result or the
 // Claude Code bridge's, and the one rule names it for a result that ran no turn while the daemon's
 // own record or the agent's get_state shows a turn running (agentRefusalOutcome). The agent ran no
@@ -3320,8 +3361,13 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // told again. So does a delivery memory already held unsaved, whose mark goes with that same
 // write. A write the rule refuses ends the decision, and the machine built again over the row
 // reads no result of the task (settleRefusal).
-// A task this result confirms is confirmed with the news its own prompt carried (promptNews), or,
-// for a prompt this daemon did not see acknowledged, the copy the task holds.
+//
+// A task this result confirms is confirmed from the copy of the shim's record of its id where the
+// prompt whose result it is was one this machine wrote — the one outstanding, or the send in
+// flight under its id whose result beat its acknowledgement — with the news and the sentences
+// every prompt of the id written to the process carried (promptNews, creditSentences); otherwise
+// with the news the task's copy says an acknowledged prompt carried (acknowledgedNews) and no
+// sentence.
 //
 // Such a result also ends the mark of a task sent again to a process a read found running
 // (EndedWork.SentAgain): a turn ran the task's prompt to its end, so no later prompt of the task
@@ -3329,7 +3375,14 @@ func issueTurnEnded(m *Machine, ctx context.Context, _ Event) error { return m.s
 // before the turn's end retires the task reads no mark back from the store.
 func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamPromptResult)
-	if send := m.send; send != nil && send.id == r.DeliveryID {
+	// A refused claim write can forget a send before its result arrives. lastSend still holds
+	// that attempt, so its late acknowledgement must be fenced by the answer too: a no-turn
+	// result leaves no durable Ran mark for fenceOutcome to read.
+	send := m.send
+	if send == nil {
+		send = m.lastSend
+	}
+	if send != nil && send.id == r.DeliveryID && send.generation == m.claim.Generation {
 		send.resulted = true
 	}
 	if !r.AgentInvoked {
@@ -3346,13 +3399,19 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		if outcome != runtime.OutcomeAgentBusy {
 			m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
 				"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
-			return m.promptFailed(ctx, outcome, taskRead)
+			return m.promptAnswered(ctx, taskRead, r.Error)
 		}
 		m.log.Warn("supervise: Oh My Pi ran no turn for the prompt; it is in a turn of its own, whose end sends the task again",
 			"delivery", r.DeliveryID, "error", r.Error)
-		return errors.Join(m.promptFailed(ctx, outcome, taskUnread), m.recordBusyTurn(ctx))
+		err := m.takeBackPending(ctx, taskUnread)
+		m.disownTurn()
+		return errors.Join(err, m.recordBusyTurn(ctx), m.answeredLive(ctx))
 	}
 	ran, acknowledged := m.promptNews(r.DeliveryID)
+	var carried sentences
+	if acknowledged || (m.send != nil && m.send.id == r.DeliveryID) {
+		carried = m.creditSentences(m.claim.Pending, nil)
+	}
 	m.forgetOutstanding()
 	m.waitedOut = waitedOut{}
 	// The prompt's result proves the agent read the task, so a running claim that records no agent
@@ -3398,7 +3457,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		if !acknowledged {
 			ran = m.acknowledgedNews(p)
 		}
-		if err := m.confirmCarrying(ctx, ran); err != nil {
+		if err := m.confirmCarrying(ctx, ran, carried); err != nil {
 			return err
 		}
 	}
@@ -3450,9 +3509,11 @@ func (m *Machine) waitedOutOf(id string) bool {
 
 // waitedOutAnswer is the answer, with no turn run, of the prompt of the task whose wait for its
 // turn already ran out (noTurn, Machine.waitedOut): a result that says it was not invoked, or a
-// refusal. The wait took the task back and charged that prompt then, so nothing is charged now:
-// charging again would spend the budget twice for one prompt. That is no outcome question but
-// which prompt the answer names, so the policy is not asked (refusedElsewhere's reason too).
+// refusal. The wait took the task back and charged that prompt then, as silence; the answer says
+// the agent is live after all, so it ends the claim's run of silent charges (answeredLive) and
+// charges nothing: charging again would spend the budget twice for one prompt. That is no outcome
+// question but which prompt the answer names, so the policy is not asked (refusedElsewhere's
+// reason too).
 //
 // What the answer can still take back is a confirmation a turn took for this prompt. With no send
 // of it whose answer is still to come (sendUnanswered), the turn that confirmed the task was
@@ -3462,7 +3523,7 @@ func (m *Machine) waitedOutOf(id string) bool {
 // what it held to this result (turnEnded, resultPending), it goes from here (afterTurn), as it
 // does from a result of a turn that ran (promptResulted). Otherwise only the mark goes, where the
 // answer says the prompt was never read, as a refusal of the prompt that set it always took it
-// (markUnread). read says whether the agent may have read it, as promptFailed's does: a busy
+// (markUnread). read says whether the agent may have read it, as promptAnswered's does: a busy
 // answer or a refusal was never read.
 //
 // o is the answer's outcome as the one rule of the refusal paths reads it (agentRefusalOutcome),
@@ -3476,12 +3537,14 @@ func (m *Machine) waitedOutOf(id string) bool {
 // confirmation back, the claim is working while that turn runs, and recorded working only if it is
 // ready; one left idle had that turn's end come already, and the answer names the turn that end
 // closed, so the task goes from here as before rather than waiting a sweep for a turn that is over.
-func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o runtime.Outcome, why string) error {
+func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o runtime.Outcome, why string) (err error) {
 	m.answered(id)
 	m.waitedOut = waitedOut{}
 	// A wait armed since is the shim's answer to a later send of the same id (acked), which this
 	// answer ends with the prompt.
 	m.disarm(TimerTurn)
+	// Last, so the answer's own take-back and marks are made whatever becomes of this write.
+	defer func() { err = errors.Join(err, m.answeredLive(ctx)) }()
 	p := m.claim.Pending
 	busy := o == runtime.OutcomeAgentBusy
 	record := busy && p.ConfirmedAt.IsZero()
@@ -3501,7 +3564,7 @@ func (m *Machine) waitedOutAnswer(ctx context.Context, id string, read bool, o r
 		}
 		return nil
 	}
-	m.log.Info("supervise: a prompt whose wait for its turn ran out was answered with no turn; it was charged when the wait ran out, so nothing more is charged",
+	m.log.Info("supervise: a prompt whose wait for its turn ran out was answered with no turn; nothing more is charged",
 		"delivery", id, "outcome", string(o), "why", why)
 	if read {
 		return nil
@@ -3764,25 +3827,37 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // A held prompt is its own case, and the first (heldPrompt, keepHeldPrompt): the prompt of a send
 // the compaction held, whose frame was written and whose acknowledgement never came. Nothing says
 // Oh My Pi ever took it, so no prompt of the task came to nothing, and that is no outcome
-// question: the site names no outcome, asks the policy nothing and takes nothing back. A busy
-// answer the wait kept goes with that wait (answeredBusy), so the wait the re-send arms reads none.
+// question: the site names no outcome, asks the policy nothing and takes nothing back. An answer
+// the wait kept goes with that wait (Machine.waitAnswer), so the wait the re-send arms reads none.
 //
-// A phase task's agent is asked whether it is streaming here, before sendPending's adoption hold
-// can apply (adoptionHeld). At the pin a session streams from a prompt's admission, so one that
-// says it is has admitted the parked prompt and is in its pre-turn work: the held entry stays
-// outstanding and the claim is recorded working for that prompt's turn (recordAgentTurn), whose
-// start confirms the task and whose result settles it, and nothing is adopted under it. Otherwise
-// the prompt never arrived, or the agent cannot say: the held entry goes, so no turn that starts
-// while a hold keeps the task can confirm it (turnAnswers), and sendPending sends the task again
-// under its id once nothing holds it. The shim answers a prompt it has a record of from that
-// record, without a second turn (shimwire's dedupe), so a task that adopts nothing goes again
-// unasked: its re-send moves no edits.
+// A phase task's agent is asked whether it is streaming here, before sendPending's hold of a task
+// that adopts the working copy can apply (adoptionHeld). At the pin a session streams from a
+// prompt's admission, so one that says it is has admitted the parked prompt and is in its pre-turn
+// work: the held entry stays outstanding and the claim is recorded
+// working for that prompt's turn (recordAgentTurn), whose start confirms the task and whose result
+// settles it, and nothing is adopted or started at the branch under it. Otherwise the prompt never
+// arrived, or the agent cannot say: the held entry goes, so no turn that starts while a hold keeps
+// the task can confirm it (turnAnswers), and sendPending sends the task again under its id once
+// nothing holds it. The shim answers a prompt it has a record of from that record, without a
+// second turn (shimwire's dedupe), so a task that adopts nothing goes again unasked: its re-send
+// moves no edits.
 //
-// For an acknowledged prompt the site names OutcomeNoTurnStarted, which the policy charges, unless
-// the agent said within the wait that it is in a turn of its own (answeredBusy, a refusal of this
-// same task that the one rule of the refusal paths read as OutcomeAgentBusy, agentRefusalOutcome):
-// then it names OutcomeAgentBusy, which the policy charges nothing. The wait carries no words of
-// its own, so nothing but that rule's reading of a refusal can make it busy.
+// An acknowledged prompt the agent answered within the wait is no silence (Machine.waitAnswer, a
+// refusal of an earlier send of this same task, replayed or come on an older connection, read by
+// the one rule of the refusal paths, agentRefusalOutcome). A refusal of the work, whatever its
+// outcome, a refusal with no code among them, is the agent's answer: the prompt never ran, so it
+// is no longer outstanding, and it goes as any other answered failure goes, charged nothing and
+// counted on the pending task (promptAnswered), and it leaves no prompt waited out
+// (Machine.waitedOut), since its answer has come. An answer that the agent is in a turn of its own
+// (OutcomeAgentBusy) makes the site name that outcome, which the policy charges nothing. Any other
+// acknowledged prompt is the agent's silence, and the site names OutcomeNoTurnStarted, which the
+// policy charges. Either of those two leaves the prompt waited out, so its own later answer is
+// charged nothing more and counted on no task (waitedOutAnswer). The wait carries no words of its
+// own, so nothing but that rule's reading of a refusal makes it an answer. This site hands a prompt
+// to the prompt budget (promptFailed, chargePrompt), as a turn a provider error ended does with an
+// outcome the policy waives (providerErrorTurnEnded): the agent's silence is the one prompt
+// failure that budget counts, and every answer to a prompt is charged nothing where it lands
+// (Budgets).
 //
 // Whether the task goes back read is this site's: the bound alone keeps the mark, since a turn
 // that has not started within it may still be this task's, starting late, and the agent read the
@@ -3796,7 +3871,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 // so one that never starts a turn and never answers still walks the budget to the retirement.
 func noTurn(m *Machine, ctx context.Context, _ Event) error {
 	if id, held := m.heldPrompt(); held {
-		m.answeredBusy = ""
+		m.waitAnswer = keptAnswer{}
 		if m.adoptingPromptStreams(ctx) {
 			return m.recordAgentTurn(ctx, adoptionOutstandingTurnLog)
 		}
@@ -3805,8 +3880,16 @@ func noTurn(m *Machine, ctx context.Context, _ Event) error {
 			"delivery", id)
 		return m.sendPending(ctx)
 	}
+	p, answer := m.claim.Pending, m.waitAnswer
+	answered := p != nil && answer.id == p.ID
+	if answered && answer.outcome != runtime.OutcomeAgentBusy {
+		m.log.Warn("supervise: acknowledged, and no turn started within the wait; the agent had refused the prompt, so the task waits for the next send",
+			"wait", m.deps.Timeouts.RPC, "delivery", p.ID, "outcome", string(answer.outcome), "error", answer.why)
+		m.answered(p.ID)
+		return m.promptAnswered(ctx, taskUnread, answer.why)
+	}
 	outcome, read := runtime.OutcomeNoTurnStarted, taskRead
-	if p := m.claim.Pending; p != nil && m.answeredBusy == p.ID {
+	if answered {
 		outcome, read = runtime.OutcomeAgentBusy, taskUnread
 	}
 	m.log.Warn("supervise: acknowledged, and no turn started within the wait", "wait", m.deps.Timeouts.RPC,

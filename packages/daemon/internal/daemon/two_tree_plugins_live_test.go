@@ -35,9 +35,12 @@ const (
 	oldHeldMerger oldSubcase = "old-held-merger"
 )
 
-// adoptionTurnHoldLog is the line a daemon logs when it holds a claim's phase task while another
-// claim of the issue is in a turn.
-const adoptionTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
+// adoptionTurnHoldLog is the start of the line a daemon logs when it holds a claim's phase task
+// while another claim of the issue is in a turn (supervise's adoptionHeldByTurn). A daemon from
+// before that hold also covered a start at the issue's branch ends the line "adopt the working copy
+// they share", a later one "adopt or start the working copy they share", and daemonMessages matches
+// a line by its start, so the check reads the OLD tree's line whichever of the two it writes.
+const adoptionTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt"
 
 type twoTreeOldTurn struct {
 	merger, retro twoTreePane
