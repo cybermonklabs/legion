@@ -110,7 +110,7 @@ func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput
 	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt, ApprovalCheck: read.ApprovalCheck, Issues: map[string]mergewindow.IssueFacts{}}
 	var check mergewindow.ApprovalCheck
 	if r := read.Repository; r != nil {
-		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks
+		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
 		if read.ApprovalCheck.CheckMode(r.RequiredChecks) {
 			check = read.ApprovalCheck
 		}
@@ -178,7 +178,7 @@ func windowPullRequest(p WindowPullRequest) mergewindow.PullRequest {
 		pr.Unread = []string{mergewindow.UnreadState}
 		return pr
 	}
-	pr.FactsHead, pr.Queued, pr.QueueHead, pr.ChecksHead, pr.Unread = f.HeadSHA, f.Queued, f.QueueHead, f.ChecksHead, f.Unread
+	pr.FactsHead, pr.Queued, pr.QueueHead, pr.ChecksHead, pr.Unread, pr.UnreadCauses = f.HeadSHA, f.Queued, f.QueueHead, f.ChecksHead, f.Unread, f.UnreadCauses
 	if slices.Contains(pr.Unread, mergewindow.UnreadApprovalCheck) {
 		pr.Unread = slices.DeleteFunc(slices.Clone(pr.Unread), func(u string) bool { return u == mergewindow.UnreadApprovalCheck })
 	}

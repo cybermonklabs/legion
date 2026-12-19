@@ -1,11 +1,15 @@
 package brokertokens
 
 import (
+	"cmp"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -32,6 +36,22 @@ func (g Grant) ProxyURL() string { return g.proxy.String() }
 // CAPEM is the airlock authority's certificate, which a git that pushes through the proxy trusts
 // alone.
 func (g Grant) CAPEM() []byte { return g.caPEM }
+
+// Credentials is every credential g carries, in each form a call or its answer may hold it: the
+// placeholder, the proxy password, that password as a URL writes it, and the Basic credential a
+// call sends the proxy, the longest first. No message may print any of them.
+func (g Grant) Credentials() []string {
+	credentials := []string{g.Placeholder}
+	if g.proxy != nil {
+		if password, ok := g.proxy.User.Password(); ok {
+			credentials = append(credentials, password, strings.TrimPrefix(url.UserPassword("", password).String(), ":"),
+				base64.StdEncoding.EncodeToString([]byte(g.proxy.User.Username()+":"+password)))
+		}
+	}
+	credentials = slices.DeleteFunc(credentials, func(credential string) bool { return credential == "" })
+	slices.SortFunc(credentials, func(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) })
+	return slices.Compact(credentials)
+}
 
 type grantKey struct{}
 

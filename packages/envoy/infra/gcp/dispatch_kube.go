@@ -913,8 +913,8 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotGroupSizes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_GROUP_SIZES", dispatchMergeBotGroupSizes(args.MergeBotGroupSizes)))
 	}
-	if args.MergeBotCI != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_CI", args.MergeBotCI))
+	if len(args.MergeBotStacks) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchMergeBotStacks(args.MergeBotStacks)))
 	}
 	// The four sign-in variables render together or not at all, in the place they always held, so
 	// a deployment with sign-in on renders what it always rendered (gcp/testdata/dispatch-pod.golden)
@@ -1030,9 +1030,10 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.oidcAudience != "" {
 		// Dispatch verifies a caller's projected ServiceAccount token itself, which is how the
 		// secrets broker's judge reads Dispatch. The issuer is this cluster's own unless
-		// oidcIssuer names another, so a token minted in this cluster needs the audience alone;
-		// it is an Output there, rendered once the cluster's project, location and name resolve.
-		// Dispatch refuses half the pair at boot (oidc.ConfigFromEnv), so both render together.
+		// oidcIssuer names another, or names each cluster Dispatch trusts, so a token minted in
+		// this cluster needs the audience alone; it is an Output there, rendered once the
+		// cluster's project, location and name resolve. Dispatch refuses half the pair at boot
+		// (oidc.PairFromEnv), so both render together.
 		issuer := cloud.issuer
 		if s.oidcIssuer != "" {
 			issuer = pulumi.String(s.oidcIssuer).ToStringOutput()

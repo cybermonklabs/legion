@@ -52,6 +52,20 @@ const Account = "dispatch-cipher@theorem-agent-infra.iam.gserviceaccount.com"
 // fixes no session, and refuses a machine's trade that names none.
 const SessionName = "dispatch-merge-bot"
 
+// WriterAppID and WriterAppSlug name App 5341240, legion-implementer, whose installation token
+// each of the profiles above holds: GitHub names it as the actor of every push, check run and
+// merge made with one of them. WriterInstallationID is that App's installation on cybermonklabs,
+// whose rate budget every profile spends, as `GET /orgs/cybermonklabs/installations` names it.
+// Dispatch holds no JWT of that App, which GitHub requires to read the id, so it is written here.
+// A reinstall gives the App a new id; until this changes with it, the writes' calls are counted
+// under the old installation and share a rate-limit hold under the old scope, and each write still
+// goes out with its grant as before.
+const (
+	WriterAppID          int64 = 5341240
+	WriterAppSlug              = "legion-implementer"
+	WriterInstallationID int64 = 177587268
+)
+
 // requestReason is the reason each request signs, which the broker records beside the grant.
 const requestReason = "Dispatch's merge bot writes to GitHub with this profile"
 
