@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 
 	"github.com/jackc/pgx/v5"
@@ -114,12 +113,15 @@ func (r *Runner[S, E, F]) Subjects(ctx context.Context) ([]string, error) {
 }
 
 // DeliverPoint applies the event of point p, which the outbox's core-point lane hands it once p is
-// due (internal/daemon's outbox, record.CorePoint), under the key point:<project>:<id>, in a
-// transaction of its own, and answers whether it applied it. It answers false, and applies nothing,
-// where an earlier run of the same row spent the key before its lease lapsed, and where the core
-// answers that p's obligation has ended (PointSource): the row then finishes with nothing done. It
-// refuses a point the runner's time has not reached (ErrPointNotYetDue), and any point of a core
-// that asks for none; the outbox runs such a row again on its backoff.
+// due (internal/daemon's outbox, record.CorePoint), under the key
+// point:<project>:<kind>:<episode>:<point>:<subject> (Point.key), in a transaction of its own, and
+// answers whether it applied it. The key names p's obligation and which of its points p is, not the
+// id of the effect that asked it, which a core may mint in each of its subjects' tables. It answers
+// false, and applies nothing, where an earlier run of the same row spent the key before its lease
+// lapsed, and where the core answers that p's obligation has ended (PointSource): the row then
+// finishes with nothing done. It refuses a point the runner's time has not reached
+// (ErrPointNotYetDue), and any point of a core that asks for none; the outbox runs such a row again
+// on its backoff.
 func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, error) {
 	source, ok := r.core.(PointSource[E])
 	if !ok || r.composed == nil {
@@ -145,7 +147,7 @@ func (r *Runner[S, E, F]) DeliverPoint(ctx context.Context, p Point) (bool, erro
 		if err != nil || !due {
 			return err
 		}
-		result, err := r.apply(ctx, tx, p.Issue, "point:"+p.Project+":"+strconv.FormatInt(int64(p.ID), 10), event, h, now)
+		result, err := r.apply(ctx, tx, p.Issue, p.key(), event, h, now)
 		if err != nil {
 			return err
 		}

@@ -18,8 +18,8 @@ theorem later_route_breaks_workflow_deadline_met_int64 : ¬ WorkflowDeadlineMetI
       a.part = partTable ∧ a.table.kind = "ask_point" ∧ a.table.point = pointOutage ∧
       a.table.ref = passedRef ∧ a.table.at_ = 2010205 := by decide
   obtain ⟨a, ha, hp, hk, hpt, hr, hat⟩ := ha
-  rcases h defaultLimits opening lateRun 1 2 a lateOutage rfl ha hp hk hpt (by decide) rfl rfl rfl
-      (by rw [hr]; rfl) rfl (by rw [hat]; decide) (by rw [hat]; decide) (by rw [hat]; decide) with
+  rcases h defaultLimits opening lateRun 1 2 a OutageRow.empty lateOutage rfl ha hp hk hpt (by decide)
+      rfl rfl rfl (by rw [hr]; rfl) rfl (by rw [hat]; decide) (by rw [hat]; decide) (by rw [hat]; decide) with
     hgone | ⟨x, hx, hle, -⟩
   · have hn := hgone 2 (by decide)
     rw [hr] at hn

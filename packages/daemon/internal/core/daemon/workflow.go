@@ -9,8 +9,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 )
 
-// WorkflowState is the composed step's state with the workflow core in it: the obligation table, and
-// the state of each issue the runner loaded, sorted by Issue.
+// WorkflowState is the composed step's state with the workflow core in it: the obligation table of
+// the issue the runner applies to, beside the project's outage row, and the state of each issue the
+// runner loaded, sorted by Issue.
 type WorkflowState struct {
 	Table  Table
 	Issues []workflow.State
@@ -74,6 +75,14 @@ func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []
 		st.table(e.Table)
 	}
 	return st.s, st.effects
+}
+
+// NeedsOutage says whether the step of e in s may read or write the project's outage row: e is the
+// runner's point event of an outage point, or the issue's table holds an entry in an item, which the
+// core's Close or Moot may end. The runner locks the outage row only where it holds.
+func NeedsOutage(s WorkflowState, e WorkflowEvent) bool {
+	return e.Part == PartTable && e.Table.Kind == TablePoint && e.Table.Point == PointOutage ||
+		inItem(s.Table.Entries)
 }
 
 // workflowRouting holds one workflow step under way.

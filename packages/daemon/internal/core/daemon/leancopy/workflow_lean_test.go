@@ -17,8 +17,17 @@ var workflowProofs = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowPr
 	"Daemon.workflow_alerted", "Daemon.workflow_forwards",
 	"Daemon.workflow_obligation_created_points_coverage", "Daemon.workflow_alerted_coverage",
 	"Daemon.workflow_outage_item_holds_effects_coverage", "Daemon.workflow_forwards_coverage",
-	"Daemon.workflow_obligation_kept_untaken_coverage",
+	"Daemon.workflow_obligation_kept_untaken_coverage", "Daemon.workflow_outage_frame",
+	"Daemon.workflow_outage_frame_coverage",
 )
+
+func TestLean_workflow_outage_frame(t *testing.T) {
+	workflowProofs.Check(t, "Daemon.workflow_outage_frame")
+}
+
+func TestLean_workflow_outage_frame_coverage(t *testing.T) {
+	workflowProofs.Check(t, "Daemon.workflow_outage_frame_coverage")
+}
 
 func TestLean_workflow_obligation_created(t *testing.T) {
 	workflowProofs.Check(t, "Daemon.workflow_obligation_created")

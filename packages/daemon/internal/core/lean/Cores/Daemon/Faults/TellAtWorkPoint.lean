@@ -21,14 +21,27 @@ def toldOwner : TableEffect := { id := 5, kind := "owner_notice", ref := task, t
 theorem tell_at_work_point_breaks_owner_told_at_check :
     ¬ OwnerToldAtCheck stepTellAtWorkPoint := by
   intro h
-  obtain ⟨ev, hev, hcheck, -⟩ := h defaultLimits tellRun 1 toldOwner (by decide) rfl
-  have hpoint : tellRun[1]? = some (pointEvent 121000 task pointWork) := rfl
+  obtain ⟨_, ev, hev, hcheck, -⟩ :=
+    h defaultLimits (alone stepTellAtWorkPoint defaultLimits tellRun) 1 toldOwner (by decide) rfl
+  have hpoint : (alone stepTellAtWorkPoint defaultLimits tellRun)[1]? =
+      some (OutageRow.empty, pointEvent 121000 task pointWork) := by decide
   rw [hpoint] at hev
   cases hev
   revert hcheck
   decide
 
+/-- The control: at `task`'s work point the copy answers `work_point` alone, where the fault also
+answers `owner_notice`. -/
+theorem tell_at_work_point_control :
+    (effectsAt stepTable defaultLimits (alone stepTable defaultLimits tellRun) 1).map (·.kind) =
+      ["work_point"] ∧
+    effectsAt stepTellAtWorkPoint defaultLimits (alone stepTellAtWorkPoint defaultLimits tellRun) 1 =
+      [{ id := 4, kind := "work_point", ref := task }, toldOwner] := by
+  decide
+
 /-- info: 'Daemon.Faults.tell_at_work_point_breaks_owner_told_at_check' depends on axioms: [propext] -/
 #guard_msgs in #print axioms tell_at_work_point_breaks_owner_told_at_check
+/-- info: 'Daemon.Faults.tell_at_work_point_control' depends on axioms: [propext] -/
+#guard_msgs in #print axioms tell_at_work_point_control
 
 end Daemon.Faults

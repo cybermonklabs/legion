@@ -161,133 +161,115 @@ def WorkflowActsOnce (R : RouteFn) : Prop :=
 
 /-! ## Identities: each step -/
 
-theorem nextIds_append (L : EffectID) : ∀ (xs ys : List EffectID),
-    nextIds L (xs ++ ys) = (nextIds L xs).bind fun m => nextIds m ys
-  | [], _ => rfl
-  | x :: xs, ys => by
-    simp only [List.cons_append, nextIds]
-    split
-    · rename_i h; subst h; exact nextIds_append _ xs ys
-    · rfl
-
-theorem emit_chain (L : EffectID) (t : Table) (effs : List TableEffect) (a : TableEffect)
-    (h : nextIds L (effs.map (·.id)) = some t.lastEffect) :
-    nextIds L ((emit t effs a).2.map (·.id)) = some (emit t effs a).1.lastEffect := by
-  simp only [emit, List.map_append, List.map_cons, List.map_nil, nextIds_append, h, Option.bind_some,
-    nextIds, ↓reduceIte]
-
-theorem emit_chain0 (t : Table) (a : TableEffect) :
-    nextIds t.lastEffect ((emit t [] a).2.map (·.id)) = some (emit t [] a).1.lastEffect :=
-  emit_chain _ t [] a rfl
-
-/-- The table's step gives its effects the next identities of its counter, in order. -/
-theorem stepTable_chain (l : Limits) (t : Table) (e : TableEvent) :
-    nextIds t.lastEffect ((stepTable l t e).2.map (·.id)) = some (stepTable l t e).1.lastEffect := by
-  rcases step_cases l t e with h | ⟨-, h⟩ | ⟨id, -, -, -, h⟩ | ⟨id, -, -, h⟩ | ⟨-, h⟩ | ⟨-, h⟩ |
-      ⟨-, -, h⟩ | ⟨-, -, h⟩ <;> rw [h]
-  · rfl
-  · unfold stepOpen
-    by_cases ha : above t.highest (openID e.open_) = true
-    · by_cases hc : e.open_.until = 0 ∧ (l.work e.open_.workLimit).snd = false
-      · simp only [ha, hc, ↓reduceIte, and_self]
-        simp [emit, nextIds]
-      · simp only [ha, hc, ↓reduceIte]
-        simp [emit, nextIds]
-    · simp only [ha, Bool.false_eq_true, ↓reduceIte]
-      rfl
-  · unfold prune
-    dsimp only
-    split
-    · rfl
-    · exact emit_chain0 _ _
-  · unfold stepUnheld
-    split
-    · exact emit_chain0 _ _
-    · rfl
-  · unfold stepPoint
-    split
-    · repeat' split
-      all_goals simp [emit, nextIds, nextOutage_lastEffect]
-    · rfl
-  · unfold stepOwnerCheck
-    split
-    · split
-      · exact emit_chain0 _ _
-      · rfl
-    · rfl
-  · exact emit_chain0 _ _
-  · exact emit_chain0 _ _
-
 theorem tableIds_append (xs ys : List WorkflowEffect) :
     tableIds (xs ++ ys) = tableIds xs ++ tableIds ys := by
   simp [tableIds, List.filter_append]
 
-theorem tableIds_ofTable (fs : List TableEffect) : tableIds (fs.map ofTable) = fs.map (·.id) := by
-  induction fs with
-  | nil => rfl
-  | cons a as ih =>
-    simp only [tableIds, List.map_cons, List.filter_cons, ofTable] at ih ⊢
-    simp [ih]
+theorem outageIds_append (xs ys : List WorkflowEffect) :
+    outageIds (xs ++ ys) = outageIds xs ++ outageIds ys := by
+  simp [outageIds, List.filter_append]
 
-/-- The routing's table-part effects carry, in order, the identities after `L`, the last of them its
-table's counter. -/
-def RChain (L : EffectID) (st : WorkflowRouting) : Prop :=
-  nextIds L (tableIds st.effects) = some st.s.table.lastEffect
+/-- Every effect of the table, as an effect of the step, is a table-part effect. -/
+theorem filter_part_ofTable (fs : List TableEffect) :
+    (fs.map ofTable).filter (·.part == partTable) = fs.map ofTable := by
+  rw [List.filter_eq_self]
+  intro f hf
+  obtain ⟨a, -, rfl⟩ := List.mem_map.mp hf
+  rfl
 
-theorem give_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (e : TableEvent)
-    (h : RChain L st) : RChain L (give l st e) := by
+theorem tableIds_ofTable (fs : List TableEffect) :
+    tableIds (fs.map ofTable) = (fs.filter (fun a => !isOutageEffect a)).map (·.id) := by
+  rw [tableIds, filter_part_ofTable, List.filter_map, List.map_map]
+  rfl
+
+theorem outageIds_ofTable (fs : List TableEffect) :
+    outageIds (fs.map ofTable) = (fs.filter isOutageEffect).map (·.id) := by
+  rw [outageIds, filter_part_ofTable, List.filter_map, List.map_map]
+  rfl
+
+/-- The routing's effects that `ids` reads carry, in order, the identities after `L`, the last of
+them the counter `cnt` of its table. -/
+def RChain (ids : List WorkflowEffect → List EffectID) (cnt : Table → EffectID) (L : EffectID)
+    (st : WorkflowRouting) : Prop :=
+  nextIds L (ids st.effects) = some (cnt st.s.table)
+
+/-- A counter of the table: each step of the table mints, in order, from `cnt` the identities `ids`
+reads of its effects; `ids` reads a list piece by piece and reads no workflow-part effect. -/
+structure Mints (ids : List WorkflowEffect → List EffectID) (cnt : Table → EffectID) : Prop where
+  append : ∀ xs ys, ids (xs ++ ys) = ids xs ++ ids ys
+  step : ∀ l t e, nextIds (cnt t) (ids ((stepTable l t e).2.map ofTable)) = some (cnt (stepTable l t e).1)
+  workflow : ∀ f : WorkflowEffect, f.part = partWorkflow → ids [f] = []
+
+/-- The issue's counter mints the identities of its effects but the outage item's
+(`EffectIds`, clause 1). -/
+theorem issue_mints : Mints tableIds (·.lastEffect) :=
+  ⟨tableIds_append, fun l t e => by rw [tableIds_ofTable]; exact effect_ids.1 l t e,
+    fun f hf => by simp [tableIds, hf, partWorkflow, partTable]⟩
+
+/-- The outage row's counter mints the identities of the outage item's effects (`EffectIds`,
+clause 2). -/
+theorem outage_mints : Mints outageIds (·.outage.lastEffect) :=
+  ⟨outageIds_append, fun l t e => by rw [outageIds_ofTable]; exact effect_ids.2.1 l t e,
+    fun f hf => by simp [outageIds, hf, partWorkflow, partTable]⟩
+
+theorem give_chain {ids : List WorkflowEffect → List EffectID} {cnt : Table → EffectID}
+    (hm : Mints ids cnt) (l : Limits) (L : EffectID) (st : WorkflowRouting) (e : TableEvent)
+    (h : RChain ids cnt L st) : RChain ids cnt L (give l st e) := by
   unfold RChain at h ⊢
-  simp only [give, tableIds_append, tableIds_ofTable, nextIds_append, h, Option.bind_some]
-  exact stepTable_chain l st.s.table e
+  simp only [give, hm.append, nextIds_append, h, Option.bind_some]
+  exact hm.step l st.s.table e
 
-theorem coreEffect_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Time) (st : WorkflowRouting)
-    (f : Workflow.Effect) (h : RChain L st) : RChain L (coreEffect l issue at_ st f) := by
+theorem coreEffect_chain {ids : List WorkflowEffect → List EffectID} {cnt : Table → EffectID}
+    (hm : Mints ids cnt) (l : Limits) (L : EffectID) (issue : String) (at_ : Time)
+    (st : WorkflowRouting) (f : Workflow.Effect) (h : RChain ids cnt L st) :
+    RChain ids cnt L (coreEffect l issue at_ st f) := by
   unfold coreEffect
   split
-  · exact give_chain l L st _ h
+  · exact give_chain hm l L st _ h
   · split
-    · exact give_chain l L st _ h
+    · exact give_chain hm l L st _ h
     · split
-      · exact give_chain l L st _ h
+      · exact give_chain hm l L st _ h
       · unfold RChain at h ⊢
-        simp only [tableIds_append]
-        rw [show tableIds [{ part := partWorkflow, issue, workflow := f, table := default }] = [] by
-          simp [tableIds, partWorkflow, partTable], List.append_nil]
+        rw [hm.append, hm.workflow _ rfl, List.append_nil]
         exact h
 
-theorem fold_chain (l : Limits) (L : EffectID) (issue : String) (at_ : Time) :
-    ∀ (fs : List Workflow.Effect) (st : WorkflowRouting), RChain L st →
-      RChain L (fs.foldl (coreEffect l issue at_) st)
+theorem fold_chain {ids : List WorkflowEffect → List EffectID} {cnt : Table → EffectID}
+    (hm : Mints ids cnt) (l : Limits) (L : EffectID) (issue : String) (at_ : Time) :
+    ∀ (fs : List Workflow.Effect) (st : WorkflowRouting), RChain ids cnt L st →
+      RChain ids cnt L (fs.foldl (coreEffect l issue at_) st)
   | [], _, h => h
-  | f :: fs, st, h => fold_chain l L issue at_ fs _ (coreEffect_chain l L issue at_ st f h)
+  | f :: fs, st, h => fold_chain hm l L issue at_ fs _ (coreEffect_chain hm l L issue at_ st f h)
 
-theorem core_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (issue : String)
-    (ev : Workflow.Event) (h : RChain L st) : RChain L (core l st issue ev) := by
+theorem core_chain {ids : List WorkflowEffect → List EffectID} {cnt : Table → EffectID}
+    (hm : Mints ids cnt) (l : Limits) (L : EffectID) (st : WorkflowRouting) (issue : String)
+    (ev : Workflow.Event) (h : RChain ids cnt L st) : RChain ids cnt L (core l st issue ev) := by
   unfold core
   split
   split
   · exact h
-  · exact fold_chain l L issue _ _ _ h
+  · exact fold_chain hm l L issue _ _ _ h
 
-theorem pointRoute_chain (l : Limits) (L : EffectID) (st : WorkflowRouting) (at_ : Time) (ref : ID)
-    (h : RChain L st) : RChain L (pointRoute l st at_ ref) := by
+theorem pointRoute_chain {ids : List WorkflowEffect → List EffectID} {cnt : Table → EffectID}
+    (hm : Mints ids cnt) (l : Limits) (L : EffectID) (st : WorkflowRouting) (at_ : Time) (ref : ID)
+    (h : RChain ids cnt L st) : RChain ids cnt L (pointRoute l st at_ ref) := by
   unfold pointRoute
   split
-  · exact core_chain l L st _ _ h
+  · exact core_chain hm l L st _ _ h
   · exact h
 
-/-- The routed step's table-part effects carry, in order, the table's next identities after its
-counter and the work point it acts on; the last of them is the counter after the step. -/
+/-- The routed step's effects but the outage item's carry, in order, the issue's next identities
+after its counter and the work point it acts on; the last of them is the counter after the step. -/
 theorem route_chain (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     nextIds (s.table.lastEffect + (if workPointActed s e = true then 1 else 0))
       (tableIds (stepWorkflow l s e).2) = some (stepWorkflow l s e).1.table.lastEffect := by
-  have h0 : RChain s.table.lastEffect ⟨s, []⟩ := rfl
+  have h0 : RChain tableIds (·.lastEffect) s.table.lastEffect ⟨s, []⟩ := rfl
   by_cases hw : e.part = partWorkflow
   · have hn : workPointActed s e = false := by
       simp [workPointActed, hw, partWorkflow, partTable]
     rw [hn]
     simp only [Bool.false_eq_true, ↓reduceIte, Int64.add_zero]
-    have hc := core_chain l _ ⟨s, []⟩ e.issue e.workflow h0
+    have hc := core_chain issue_mints l _ ⟨s, []⟩ e.issue e.workflow h0
     simp only [stepWorkflow, hw, ↓reduceIte]
     exact hc
   by_cases ht : e.part = partTable
@@ -312,14 +294,14 @@ theorem route_chain (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
           exact absurd hk (hnw a ha)
       rw [hr, h]
       simp only [Bool.false_eq_true, ↓reduceIte, Int64.add_zero, List.nil_append, tableIds_ofTable]
-      exact stepTable_chain l s.table e.table
+      exact effect_ids.1 l s.table e.table
     · have hr : workPointActed s e = true := by
         simp only [workPointActed, ht, beq_self_eq_true, Bool.true_and]
         exact (reachesWork_iff _ _).2 ⟨hkp, hpw, x, hx, hat, hdue⟩
       rw [hr, h]
       simp only [↓reduceIte]
-      apply give_chain
-      apply pointRoute_chain
+      apply give_chain issue_mints
+      apply pointRoute_chain issue_mints
       show nextIds _ [] = some _
       simp only [nextIds, heq, emit]
   · have hn : workPointActed s e = false := by simp [workPointActed, ht]
@@ -327,55 +309,52 @@ theorem route_chain (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     simp only [Bool.false_eq_true, ↓reduceIte, Int64.add_zero]
     rfl
 
+/-- The routed step's outage effects carry, in order, the outage row's next identities after its
+counter; the last of them is the row's counter after the step. -/
+theorem route_outage_chain (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
+    nextIds s.table.outage.lastEffect (outageIds (stepWorkflow l s e).2) =
+      some (stepWorkflow l s e).1.table.outage.lastEffect := by
+  have h0 : RChain outageIds (·.outage.lastEffect) s.table.outage.lastEffect ⟨s, []⟩ := rfl
+  by_cases hw : e.part = partWorkflow
+  · have hc := core_chain outage_mints l _ ⟨s, []⟩ e.issue e.workflow h0
+    simp only [stepWorkflow, hw, ↓reduceIte]
+    exact hc
+  by_cases ht : e.part = partTable
+  · rw [route_table l s e ht]
+    rcases table_cases l ⟨s, []⟩ e.table with ⟨-, h⟩ | ⟨-, -, h⟩ | ⟨x, -, -, -, -, -, heq, h⟩
+    · rw [h]; exact h0
+    · rw [h]
+      simp only [List.nil_append, outageIds_ofTable]
+      exact effect_ids.2.1 l s.table e.table
+    · rw [h]
+      apply give_chain outage_mints
+      apply pointRoute_chain outage_mints
+      show nextIds _ [] = some _
+      simp only [nextIds, heq, emit]
+  · rw [route_other l s e hw ht]
+    rfl
+
 /-! ## Identities: runs -/
 
-theorem toInt_add_small (a b : Int64) (hb0 : 0 ≤ b.toInt)
-    (h : a.toInt + b.toInt ≤ Int64.maxValue.toInt) : (a + b).toInt = a.toInt + b.toInt := by
-  rw [Int64.toInt_add]
-  have ha := Int64.le_toInt a
-  rw [Int64.toInt_maxValue] at h
-  apply Int.bmod_eq_of_le <;> omega
-
-/-- Below the largest `Int64`, a chain from `L` counts up over the integers. -/
-theorem nextIds_toInt : ∀ (ids : List EffectID) (L L' : EffectID), nextIds L ids = some L' →
-    L.toInt + ids.length ≤ Int64.maxValue.toInt →
-    L'.toInt = L.toInt + ids.length ∧ ids.Pairwise (· < ·) ∧
-      ∀ id ∈ ids, L.toInt < id.toInt ∧ id.toInt ≤ L'.toInt
-  | [], L, L', h, _ => by
-    simp only [nextIds, Option.some.injEq] at h
-    subst h
-    simp
-  | id :: ids, L, L', h, hb => by
-    simp only [nextIds] at h
-    split at h
-    · rename_i hid
-      subst hid
-      have hm : L.toInt + 1 ≤ Int64.maxValue.toInt := by simp only [List.length_cons] at hb; omega
-      have h1 : (L + 1).toInt = L.toInt + 1 := toInt_add_small L 1 (by decide) (by simpa using hm)
-      obtain ⟨hL', hp, hall⟩ := nextIds_toInt ids (L + 1) L' h
-        (by rw [h1]; simp only [List.length_cons] at hb; omega)
-      refine ⟨by rw [hL', h1]; simp only [List.length_cons]; omega,
-        List.pairwise_cons.mpr ⟨fun b hb' => Int64.lt_iff_toInt_lt.mpr (hall b hb').1, hp⟩, ?_⟩
-      intro b hb'
-      rcases List.mem_cons.mp hb' with rfl | hb'
-      · rw [h1, hL', h1]; omega
-      · obtain ⟨h2, h3⟩ := hall b hb'
-        rw [h1] at h2
-        exact ⟨by omega, h3⟩
-    · cases h
-
-theorem wfEffectsAt_some (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent)
-    (k : Nat) (e : WorkflowEvent) (h : evs[k]? = some e) :
-    wfEffectsAt R l s0 evs k = (R l (wfStateAt R l s0 evs k) e).2 := by
+theorem wfEffectsAt_some (R : RouteFn) (l : Limits) (s0 : WorkflowState)
+    (evs : List (OutageRow × WorkflowEvent)) (k : Nat) (o : OutageRow) (e : WorkflowEvent)
+    (h : evs[k]? = some (o, e)) :
+    wfEffectsAt R l s0 evs k = (R l ((wfStateAt R l s0 evs k).withOutage o) e).2 := by
   simp [wfEffectsAt, h]
 
-/-- Over the first `k` steps of a run from the empty table of a route whose steps take the table's
-next identities, while the table mints at most the largest `Int64` identities: the counter is the
-count minted, and each identity is above the ones before it and above 0. -/
+/-- Whether a step acts on a work point reads no outage row. -/
+theorem workPointActed_withOutage (s : WorkflowState) (o : OutageRow) (e : WorkflowEvent) :
+    workPointActed (s.withOutage o) e = workPointActed s e := rfl
+
+/-- Over the first `k` steps of an issue's run from a table whose counter is 0, of a route whose
+steps take the issue's next identities, while the issue mints at most the largest `Int64`
+identities: the counter is the count minted, and each identity is above the ones before it and
+above 0. -/
 theorem ids_run (R : RouteFn)
     (hstep : ∀ l s e, nextIds (s.table.lastEffect + (if workPointActed s e = true then 1 else 0))
       (tableIds (R l s e).2) = some (R l s e).1.table.lastEffect)
-    (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (h0 : s0.table = Table.empty) :
+    (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (h0 : s0.table.issuePart = Table.empty.issuePart) :
     ∀ k, k ≤ evs.length →
       (((List.range k).flatMap fun i => tableIds (wfEffectsAt R l s0 evs i)).length +
         (List.range k).countP (actedAt R l s0 evs) : Int) ≤ Int64.maxValue.toInt →
@@ -391,23 +370,28 @@ theorem ids_run (R : RouteFn)
     refine ⟨?_, by simp, by simp⟩
     simp only [List.range_zero, List.flatMap_nil, List.length_nil, List.countP_nil]
     show s0.table.lastEffect.toInt = _
-    rw [h0]; rfl
+    rw [show s0.table.lastEffect = 0 from congrArg IssueTable.lastEffect h0]
+    rfl
   | k + 1, hk, hb => by
     have hlt : k < evs.length := by omega
-    obtain ⟨e, he⟩ : ∃ e, evs[k]? = some e := ⟨evs[k], List.getElem?_eq_getElem hlt⟩
+    obtain ⟨⟨o, e⟩, he⟩ : ∃ p, evs[k]? = some p := ⟨evs[k], List.getElem?_eq_getElem hlt⟩
     have ih := ids_run R hstep l s0 evs h0 k (by omega)
-    have hc := hstep l (wfStateAt R l s0 evs k) e
+    have hc : nextIds ((wfStateAt R l s0 evs k).table.lastEffect +
+        (if workPointActed (wfStateAt R l s0 evs k) e = true then 1 else 0))
+        (tableIds (R l ((wfStateAt R l s0 evs k).withOutage o) e).2) =
+        some (R l ((wfStateAt R l s0 evs k).withOutage o) e).1.table.lastEffect :=
+      hstep l ((wfStateAt R l s0 evs k).withOutage o) e
     have hacted : actedAt R l s0 evs k = workPointActed (wfStateAt R l s0 evs k) e := by
       simp [actedAt, he]
     rw [List.range_succ, List.flatMap_append, List.countP_append] at hb ⊢
     simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, List.countP_cons,
       List.countP_nil, Nat.zero_add, List.length_append, hacted,
-      wfEffectsAt_some R l s0 evs k e he] at hb ⊢
-    rw [wfStateAt_succ R l s0 evs k e he]
+      wfEffectsAt_some R l s0 evs k o e he] at hb ⊢
+    rw [wfStateAt_succ R l s0 evs k o e he]
     generalize (List.range k).flatMap (fun i => tableIds (wfEffectsAt R l s0 evs i)) = A at hb ih ⊢
     generalize (List.range k).countP (actedAt R l s0 evs) = W at hb ih ⊢
-    generalize tableIds (R l (wfStateAt R l s0 evs k) e).2 = ids at hb hc ⊢
-    generalize (R l (wfStateAt R l s0 evs k) e).1.table.lastEffect = L' at hc ⊢
+    generalize tableIds (R l ((wfStateAt R l s0 evs k).withOutage o) e).2 = ids at hb hc ⊢
+    generalize (R l ((wfStateAt R l s0 evs k).withOutage o) e).1.table.lastEffect = L' at hc ⊢
     generalize (wfStateAt R l s0 evs k).table.lastEffect = L at hc ih ⊢
     have common : ∀ (c : Int64) (cn : Nat), (L + c).toInt = L.toInt + cn →
         nextIds (L + c) ids = some L' → (A.length + ids.length + (W + cn) : Int) ≤ Int64.maxValue.toInt →
@@ -443,11 +427,12 @@ theorem ids_run (R : RouteFn)
         rfl
       exact common 1 1 hL1 hc (by push_cast at hb ⊢; omega)
 
-/-- Clause 2 of `WorkflowEffectIds` follows from clause 1. -/
+/-- Clause 3 of `WorkflowEffectIds` follows from clause 1. -/
 theorem effect_ids_run (R : RouteFn)
     (hstep : ∀ l s e, nextIds (s.table.lastEffect + (if workPointActed s e = true then 1 else 0))
       (tableIds (R l s e).2) = some (R l s e).1.table.lastEffect)
-    (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (h0 : s0.table = Table.empty)
+    (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (h0 : s0.table.issuePart = Table.empty.issuePart)
     (hb : (wfMinted R l s0 evs : Int) ≤ Int64.maxValue.toInt) :
     (wfTableIds R l s0 evs).Pairwise (· < ·) ∧ ∀ id ∈ wfTableIds R l s0 evs, 0 < id := by
   obtain ⟨-, hP, hB⟩ := ids_run R hstep l s0 evs h0 evs.length (Nat.le_refl _) (by
@@ -458,8 +443,98 @@ theorem effect_ids_run (R : RouteFn)
   rw [h0']
   exact (hB id hid).1
 
+theorem pwRunOf_append_single (R : RouteFn) (l : Limits) (key : WorkflowEvent → String)
+    (e : WorkflowEvent) : ∀ (xs : List WorkflowEvent) (p : ProjectState),
+      pwRunOf R l key p (xs ++ [e]) = (projectRoute R l key (pwRunOf R l key p xs) e).1
+  | [], _ => rfl
+  | _ :: xs, _ => pwRunOf_append_single R l key e xs _
+
+theorem pwStateAt_succ (R : RouteFn) (l : Limits) (key : WorkflowEvent → String) (s0 : ProjectState)
+    (evs : List WorkflowEvent) (k : Nat) (e : WorkflowEvent) (h : evs[k]? = some e) :
+    pwStateAt R l key s0 evs (k + 1) = (projectRoute R l key (pwStateAt R l key s0 evs k) e).1 := by
+  simp only [pwStateAt, List.take_add_one, h, Option.toList_some, pwRunOf_append_single]
+
+theorem pwEffectsAt_some (R : RouteFn) (l : Limits) (key : WorkflowEvent → String)
+    (s0 : ProjectState) (evs : List WorkflowEvent) (k : Nat) (e : WorkflowEvent)
+    (h : evs[k]? = some e) :
+    pwEffectsAt R l key s0 evs k = (projectRoute R l key (pwStateAt R l key s0 evs k) e).2 := by
+  simp [pwEffectsAt, h]
+
+/-- Over the first `k` steps of a project's run from an outage row whose counter is 0, of a route
+whose steps take the outage row's next identities for the outage effects, while the run answers at
+most the largest `Int64` outage effects: the row's counter is their count, and each outage
+identity, of any issue, is above the ones before it and above 0. -/
+theorem outage_ids_run (R : RouteFn)
+    (hstep : ∀ l s e, nextIds s.table.outage.lastEffect (outageIds (R l s e).2) =
+      some (R l s e).1.table.outage.lastEffect)
+    (l : Limits) (key : WorkflowEvent → String) (s0 : ProjectState) (evs : List WorkflowEvent)
+    (h0 : s0.tables.outage = OutageRow.empty) :
+    ∀ k, k ≤ evs.length →
+      (((List.range k).flatMap fun i => outageIds (pwEffectsAt R l key s0 evs i)).length : Int) ≤
+          Int64.maxValue.toInt →
+      (pwStateAt R l key s0 evs k).tables.outage.lastEffect.toInt =
+          ((List.range k).flatMap fun i => outageIds (pwEffectsAt R l key s0 evs i)).length ∧
+        ((List.range k).flatMap fun i => outageIds (pwEffectsAt R l key s0 evs i)).Pairwise (· < ·) ∧
+        ∀ id ∈ (List.range k).flatMap (fun i => outageIds (pwEffectsAt R l key s0 evs i)),
+          0 < id.toInt ∧
+            id.toInt ≤ ((List.range k).flatMap fun i => outageIds (pwEffectsAt R l key s0 evs i)).length
+  | 0, _, _ => by
+    refine ⟨?_, by simp, by simp⟩
+    simp only [List.range_zero, List.flatMap_nil, List.length_nil]
+    show s0.tables.outage.lastEffect.toInt = _
+    rw [h0]
+    rfl
+  | k + 1, hk, hb => by
+    have hlt : k < evs.length := by omega
+    obtain ⟨e, he⟩ : ∃ e, evs[k]? = some e := ⟨evs[k], List.getElem?_eq_getElem hlt⟩
+    have ih := outage_ids_run R hstep l key s0 evs h0 k (by omega)
+    have hc : nextIds (pwStateAt R l key s0 evs k).tables.outage.lastEffect
+        (outageIds (pwEffectsAt R l key s0 evs k)) =
+        some (pwStateAt R l key s0 evs (k + 1)).tables.outage.lastEffect := by
+      rw [pwEffectsAt_some R l key s0 evs k e he, pwStateAt_succ R l key s0 evs k e he]
+      exact hstep l ⟨(pwStateAt R l key s0 evs k).tables.table (key e),
+        (pwStateAt R l key s0 evs k).issues⟩ e
+    rw [List.range_succ, List.flatMap_append] at hb ⊢
+    simp only [List.flatMap_cons, List.flatMap_nil, List.append_nil, List.length_append] at hb ⊢
+    generalize (List.range k).flatMap (fun i => outageIds (pwEffectsAt R l key s0 evs i)) = A at hb ih ⊢
+    generalize outageIds (pwEffectsAt R l key s0 evs k) = ids at hb hc ⊢
+    generalize (pwStateAt R l key s0 evs (k + 1)).tables.outage.lastEffect = L' at hc ⊢
+    generalize (pwStateAt R l key s0 evs k).tables.outage.lastEffect = L at hc ih
+    obtain ⟨hL, hP, hB⟩ := ih (by push_cast at hb ⊢; omega)
+    obtain ⟨hL', hP', hB'⟩ := nextIds_toInt ids L L' hc (by rw [hL]; push_cast at hb ⊢; omega)
+    rw [hL] at hL'
+    refine ⟨by rw [hL']; push_cast; omega, List.pairwise_append.mpr ⟨hP, hP', ?_⟩, ?_⟩
+    · intro a ha b hb''
+      have h1 := (hB a ha).2
+      have h2 := (hB' b hb'').1
+      rw [hL] at h2
+      exact Int64.lt_iff_toInt_lt.mpr (by omega)
+    · intro id hid
+      rcases List.mem_append.mp hid with hid | hid
+      · obtain ⟨h1, h2⟩ := hB id hid
+        exact ⟨h1, by push_cast; omega⟩
+      · obtain ⟨h1, h2⟩ := hB' id hid
+        rw [hL] at h1
+        rw [hL'] at h2
+        exact ⟨by omega, by push_cast; omega⟩
+
+/-- Clause 4 of `WorkflowEffectIds` follows from clause 2. -/
+theorem effect_ids_outage (R : RouteFn)
+    (hstep : ∀ l s e, nextIds s.table.outage.lastEffect (outageIds (R l s e).2) =
+      some (R l s e).1.table.outage.lastEffect)
+    (l : Limits) (key : WorkflowEvent → String) (s0 : ProjectState) (evs : List WorkflowEvent)
+    (h0 : s0.tables.outage = OutageRow.empty)
+    (hb : ((pwOutageIds R l key s0 evs).length : Int) ≤ Int64.maxValue.toInt) :
+    (pwOutageIds R l key s0 evs).Pairwise (· < ·) ∧ ∀ id ∈ pwOutageIds R l key s0 evs, 0 < id := by
+  obtain ⟨-, hP, hB⟩ := outage_ids_run R hstep l key s0 evs h0 evs.length (Nat.le_refl _) hb
+  refine ⟨hP, fun id hid => Int64.lt_iff_toInt_lt.mpr ?_⟩
+  have h0' : (0 : Int64).toInt = 0 := by decide
+  rw [h0']
+  exact (hB id hid).1
+
 theorem workflow_effect_ids : WorkflowEffectIds stepWorkflow :=
-  ⟨route_chain, effect_ids_run stepWorkflow route_chain⟩
+  ⟨route_chain, route_outage_chain, effect_ids_run stepWorkflow route_chain,
+    effect_ids_outage stepWorkflow route_outage_chain⟩
 
 /-! ## Acts once -/
 
@@ -474,21 +549,11 @@ def ActOrGone (k : String) (r : ID) (t : Table) : Prop :=
   Gone t r ∨ ∃ x, find? r t.entries = some x ∧ ActDone k x
 
 theorem step_actOrGone (l : Limits) (t : Table) (e : TableEvent) (k : String) (r : ID) (hinv : Inv t)
-    (h : ActOrGone k r t) : ActOrGone k r (stepTable l t e).1 := by
-  rcases h with hg | ⟨x, hx, hd⟩
-  · exact Or.inl (gone_step l t e r hg)
-  · cases hy : find? r (stepTable l t e).1.entries with
-    | some y => exact Or.inr ⟨y, hy, actDone_step l t e r k x y hx hy hd⟩
-    | none =>
-      left
-      refine ⟨hy, ?_⟩
-      obtain ⟨h, hh, hle⟩ := hinv.2 x (find?_mem hx)
-      rw [find?_id hx] at hh hle
-      obtain ⟨h', hh', hle'⟩ := step_highestKept l t e _ _ h hh
-      exact ⟨h', hh', Int64.le_trans hle hle'⟩
+    (h : ActOrGone k r t) : ActOrGone k r (stepTable l t e).1 :=
+  actDone_or_gone_step l t e k r hinv h
 
 theorem run_actOrGone (l : Limits) (k : String) (r : ID) : ∀ (evs : List TableEvent) (t : Table),
-    Inv t → ActOrGone k r t → ActOrGone k r (runOf stepTable l t evs)
+    Inv t → ActOrGone k r t → ActOrGone k r (routeRun l t evs)
   | [], _, _, h => h
   | e :: es, t, hinv, h =>
     run_actOrGone l k r es _ (inv_step l t e hinv) (step_actOrGone l t e k r hinv h)
@@ -516,7 +581,7 @@ theorem route_act_marks (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f 
     refine ⟨?_, fun hbefore => ?_⟩
     · have ht := hT.1
       simp only at ht
-      rw [ht, runOf_split l s.table _ k ev hk']
+      rw [ht, routeRun_split l s.table _ k ev hk']
       exact run_actOrGone l _ _ _ _ (inv_step l _ ev hinvk) (Or.inr ⟨x', hx', hd⟩)
     · rcases run_actOrGone l _ _ _ _ hinv hbefore with ⟨hn, -⟩ | ⟨y, hy, hyd⟩
       · rw [hn] at hx; cases hx
@@ -524,8 +589,8 @@ theorem route_act_marks (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (f 
         cases hx
         exact hnd hyd
 
-theorem wf_actOrGone (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
-    (evs : List WorkflowEvent) (k : String) (r : ID) (m : Nat)
+theorem wf_actOrGone (l : Limits) (s0 : WorkflowState) (h0 : s0.table.issuePart = Table.empty.issuePart)
+    (evs : List (OutageRow × WorkflowEvent)) (k : String) (r : ID) (m : Nat)
     (h : ActOrGone k r (wfStateAt stepWorkflow l s0 evs m).table) :
     ∀ n, ActOrGone k r (wfStateAt stepWorkflow l s0 evs (m + n)).table
   | 0 => h
@@ -533,13 +598,17 @@ theorem wf_actOrGone (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.em
     rw [← Nat.add_assoc]
     cases hk : evs[m + n]? with
     | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_actOrGone l s0 h0 evs k r m h n
-    | some e =>
-      rw [wfStateAt_succ _ _ _ _ _ e hk]
-      exact route_actOrGone l _ e k r (wf_inv l s0 h0 evs (m + n)) (wf_actOrGone l s0 h0 evs k r m h n)
+    | some p =>
+      obtain ⟨o, e⟩ := p
+      rw [wfStateAt_succ _ _ _ _ _ o e hk]
+      exact route_actOrGone l ((wfStateAt stepWorkflow l s0 evs (m + n)).withOutage o) e k r
+        (inv_withOutage o (wf_inv l s0 h0 evs (m + n))) (wf_actOrGone l s0 h0 evs k r m h n)
 
-/-- From the empty table, no two steps of a run answer the same act of the same entry. -/
-theorem acts_once_run (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (i j : Nat)
-    (f g : WorkflowEffect) (h0 : s0.table = Table.empty) (hij : i < j)
+/-- From a table with no entry, no two steps of an issue's run answer the same act of the same
+entry, whatever outage rows the run gives its steps. -/
+theorem acts_once_run (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (i j : Nat) (f g : WorkflowEffect) (h0 : s0.table.issuePart = Table.empty.issuePart)
+    (hij : i < j)
     (hf : f ∈ wfEffectsAt stepWorkflow l s0 evs i) (hg : g ∈ wfEffectsAt stepWorkflow l s0 evs j)
     (hfp : f.part = partTable) (hgp : g.part = partTable) (hk : OnceAct f.table.kind)
     (hkg : g.table.kind = f.table.kind) : g.table.ref ≠ f.table.ref := by
@@ -547,14 +616,16 @@ theorem acts_once_run (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEven
   have hka := onceAct_actKind hk
   unfold wfEffectsAt at hf hg
   split at hf
-  · rename_i ei hei
+  · rename_i oi ei hei
     split at hg
-    · rename_i ej hej
-      have hafter := (route_act_marks l _ ei f (wf_inv l s0 h0 evs i) hf hfp hka).1
-      rw [← wfStateAt_succ _ _ _ _ _ ei hei] at hafter
+    · rename_i oj ej hej
+      have hafter := (route_act_marks l ((wfStateAt stepWorkflow l s0 evs i).withOutage oi) ei f
+        (inv_withOutage oi (wf_inv l s0 h0 evs i)) hf hfp hka).1
+      rw [← wfStateAt_succ _ _ _ _ _ oi ei hei] at hafter
       have hj := wf_actOrGone l s0 h0 evs _ _ (i + 1) hafter (j - (i + 1))
       rw [show i + 1 + (j - (i + 1)) = j by omega] at hj
-      have hnot := (route_act_marks l _ ej g (wf_inv l s0 h0 evs j) hg hgp (by rw [hkg]; exact hka)).2
+      have hnot := (route_act_marks l ((wfStateAt stepWorkflow l s0 evs j).withOutage oj) ej g
+        (inv_withOutage oj (wf_inv l s0 h0 evs j)) hg hgp (by rw [hkg]; exact hka)).2
       rw [hkg, href] at hnot
       exact hnot hj
     · simp at hg
@@ -617,27 +688,64 @@ namespace WorkflowWitness
 
 /-- The planner's pass asks for its three points as effects 1 to 3. The implementer's work point
 then takes identity 4, which the step gives the core, and its owner notice 5. At R10's largest
-delays the run answers 1, 2, 3, 5, 6 and 7, and the table mints 7, far below the bound. -/
+delays the run answers the issue's identities 1, 2, 3, 5 and 6, and the issue mints 6, far below
+the bound; the join to the outage item takes identity 1 of the outage row's counter. -/
 theorem workflow_effect_ids_coverage :
     tableIds (stepWorkflow defaultLimits opening passed).2 = [1, 2, 3] ∧
     (stepWorkflow defaultLimits opening passed).1.table.lastEffect = 3 ∧
     workPointActed delivering workDue = true ∧ delivering.table.lastEffect = 3 ∧
     tableIds (stepWorkflow defaultLimits delivering workDue).2 = [5] ∧
     (stepWorkflow defaultLimits delivering workDue).1.table.lastEffect = 5 ∧
-    wfTableIds stepWorkflow defaultLimits opening latestDelays = [1, 2, 3, 5, 6, 7] ∧
-    wfMinted stepWorkflow defaultLimits opening latestDelays = 7 := by
+    wfTableIds stepWorkflow defaultLimits opening latestDelays = [1, 2, 3, 5, 6] ∧
+    wfMinted stepWorkflow defaultLimits opening latestDelays = 6 ∧
+    outageIds (wfEffectsAt stepWorkflow defaultLimits opening latestDelays 3) = [1] := by
+  decide
+
+/-- Go's key of a routed event: the issue of a core's event, or the issue of the obligation a
+runner's event names (`obligationIssue`, the text of the subject before its first `/`). -/
+def eventIssue (e : WorkflowEvent) : String :=
+  if e.part = partWorkflow then e.issue else (cut e.table.ref.subject).1
+
+/-- Issue L-9 at planning, as L-7 is. -/
+def otherIssue : Workflow.State := { issueAt 1 with issue := "L-9" }
+
+/-- The planner's pass of L-9. -/
+def passedOther : WorkflowEvent := workflowCoreEvent "L-9" passed.workflow
+
+/-- The implementer's obligation L-9's planner's pass opens. -/
+def otherRef : ID :=
+  ((stepWorkflow defaultLimits ⟨Table.empty, [otherIssue]⟩ passedOther).1.table.entries.headD default).id
+
+/-- A project of issues L-7 and L-9, both at planning, from the empty project. -/
+def twoProject : ProjectState := { tables := Project.empty, issues := [issueAt 1, otherIssue] }
+
+/-- Both planner's passes, then the outage point event of each implementer's obligation. -/
+def twoJoins : List WorkflowEvent :=
+  [passed, passedOther, workflowTableEvent (pointEvent 2010200 passedRef pointOutage),
+   workflowTableEvent (pointEvent 2010200 otherRef pointOutage)]
+
+/-- Each issue asks for its points as its own effects 1 to 3, so the issues' identities repeat;
+both obligations join outage item 1, and their joins take the outage row's identities 1 and 2. -/
+theorem workflow_outage_ids_coverage :
+    tableIds (pwEffectsAt stepWorkflow defaultLimits eventIssue twoProject twoJoins 0) = [1, 2, 3] ∧
+    tableIds (pwEffectsAt stepWorkflow defaultLimits eventIssue twoProject twoJoins 1) = [1, 2, 3] ∧
+    pwOutageIds stepWorkflow defaultLimits eventIssue twoProject twoJoins = [1, 2] ∧
+    (pwStateAt stepWorkflow defaultLimits eventIssue twoProject twoJoins 4).tables.outage.members =
+      [passedRef, otherRef] := by
   decide
 
 /-- The planner's pass, then the runner's point event of each of the implementer's three points
-twice, the second 100 ms after the first. -/
-def repeatedPoints : List WorkflowEvent :=
-  [passed,
-   workflowTableEvent (pointEvent 120200 passedRef pointWork),
-   workflowTableEvent (pointEvent 120300 passedRef pointWork),
-   workflowTableEvent (pointEvent 2000200 passedRef pointAlert),
-   workflowTableEvent (pointEvent 2000300 passedRef pointAlert),
-   workflowTableEvent (pointEvent 2010200 passedRef pointOutage),
-   workflowTableEvent (pointEvent 2010300 passedRef pointOutage)]
+twice, the second 100 ms after the first; each event beside the outage row the step before it
+wrote. -/
+def repeatedPoints : List (OutageRow × WorkflowEvent) :=
+  wfThreaded stepWorkflow defaultLimits opening
+    [passed,
+     workflowTableEvent (pointEvent 120200 passedRef pointWork),
+     workflowTableEvent (pointEvent 120300 passedRef pointWork),
+     workflowTableEvent (pointEvent 2000200 passedRef pointAlert),
+     workflowTableEvent (pointEvent 2000300 passedRef pointAlert),
+     workflowTableEvent (pointEvent 2010200 passedRef pointOutage),
+     workflowTableEvent (pointEvent 2010300 passedRef pointOutage)]
 
 /-- Each point's first event acts: the owner is told, then the issue alerted, then the entry joins the
 outage item; each point's second event answers nothing. -/
@@ -663,7 +771,15 @@ info: 'Daemon.WorkflowWitness.workflow_effect_ids_coverage' depends on axioms: [
 info: 'Daemon.WorkflowWitness.workflow_acts_once_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms WorkflowWitness.workflow_acts_once_coverage
-/-- info: 'Daemon.coreEffect_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'Daemon.WorkflowWitness.workflow_outage_ids_coverage' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms WorkflowWitness.workflow_outage_ids_coverage
+/-- info: 'Daemon.coreEffect_chain' depends on axioms: [propext] -/
 #guard_msgs in #print axioms coreEffect_chain
+/-- info: 'Daemon.route_outage_chain' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms route_outage_chain
+/-- info: 'Daemon.effect_ids_outage' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms effect_ids_outage
 
 end Daemon

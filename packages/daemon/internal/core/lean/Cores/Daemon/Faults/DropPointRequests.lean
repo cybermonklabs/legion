@@ -21,7 +21,19 @@ theorem drop_point_requests_breaks_obligation_created : ¬ Created stepDropPoint
   rw [hnone] at heff
   cases heff
 
+/-- The control: at the same Open both make the same entry; the copy answers its three point
+requests, where the fault answers nothing. -/
+theorem drop_point_requests_control :
+    (stepTable defaultLimits Table.empty (openEvent 1000 (deliver task))).2.map (·.kind) =
+      ["ask_point", "ask_point", "ask_point"] ∧
+    (stepDropPointRequests defaultLimits Table.empty (openEvent 1000 (deliver task))).1 =
+      (stepTable defaultLimits Table.empty (openEvent 1000 (deliver task))).1 ∧
+    (stepDropPointRequests defaultLimits Table.empty (openEvent 1000 (deliver task))).2 = [] := by
+  decide
+
 /-- info: 'Daemon.Faults.drop_point_requests_breaks_obligation_created' depends on axioms: [propext] -/
 #guard_msgs in #print axioms drop_point_requests_breaks_obligation_created
+/-- info: 'Daemon.Faults.drop_point_requests_control' depends on axioms: [propext] -/
+#guard_msgs in #print axioms drop_point_requests_control
 
 end Daemon.Faults

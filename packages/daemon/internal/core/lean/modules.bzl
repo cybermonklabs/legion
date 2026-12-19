@@ -249,6 +249,9 @@ MODULES = {
     "Cores.Daemon.Faults.AlertTwice": [
         "Cores.Daemon.TableWitnesses",
     ],
+    "Cores.Daemon.Faults.AskDropsIssue": [
+        "Cores.Daemon.TableWitnesses",
+    ],
     "Cores.Daemon.Faults.DropAlert": [
         "Cores.Daemon.TableWitnesses",
     ],
@@ -274,6 +277,9 @@ MODULES = {
         "Cores.Daemon.TableWitnesses",
     ],
     "Cores.Daemon.Faults.IgnoreBadMoot": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.IssueOutageIds": [
         "Cores.Daemon.TableWitnesses",
     ],
     "Cores.Daemon.Faults.KeepEnded": [
@@ -303,6 +309,12 @@ MODULES = {
     "Cores.Daemon.Faults.OutageForgotOnRestart": [
         "Cores.Daemon.TableWitnesses",
     ],
+    "Cores.Daemon.Faults.OutageWriteOnOpen": [
+        "Cores.Daemon.TableWitnesses",
+    ],
+    "Cores.Daemon.Faults.PruneOwnIssue": [
+        "Cores.Daemon.TableWitnesses",
+    ],
     "Cores.Daemon.Faults.PruneUnended": [
         "Cores.Daemon.TableWitnesses",
     ],
@@ -313,6 +325,9 @@ MODULES = {
         "Cores.Daemon.WorkflowProofs",
     ],
     "Cores.Daemon.Faults.RouteDropAlert": [
+        "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteEndsOtherItem": [
         "Cores.Daemon.WorkflowProofs",
     ],
     "Cores.Daemon.Faults.RouteForget": [
@@ -326,6 +341,9 @@ MODULES = {
     ],
     "Cores.Daemon.Faults.RouteOpenNotice": [
         "Cores.Daemon.WorkflowProofs",
+    ],
+    "Cores.Daemon.Faults.RouteOutageFromIssue": [
+        "Cores.Daemon.WorkflowOnce",
     ],
     "Cores.Daemon.Faults.RouteOwnerOnly": [
         "Cores.Daemon.WorkflowProofs",
@@ -392,22 +410,6 @@ MODULES = {
     ],
     "Cores.Daemon.TableWitnesses": [
         "Cores.Daemon.TableSpec",
-    ],
-    "Cores.Daemon.TreeSpec": [
-        "Cores.Daemon.TableSpec",
-        "Cores.Daemon.TreeTable",
-    ],
-    "Cores.Daemon.TreeTable": [
-        "Cores.Daemon.Table",
-    ],
-    "Cores.Daemon.TreeWorkflow": [
-        "Cores.Daemon.TreeTable",
-        "Cores.Daemon.Workflow",
-    ],
-    "Cores.Daemon.TreeWorkflowSpec": [
-        "Cores.Daemon.TreeSpec",
-        "Cores.Daemon.TreeWorkflow",
-        "Cores.Daemon.WorkflowOnce",
     ],
     "Cores.Daemon.Workflow": [
         "Cores.Daemon.Table",
@@ -1345,6 +1347,7 @@ ENTRIES = {
             "Cores.Daemon.Faults.AcceptInvalidOutcome",
             "Cores.Daemon.Faults.AlertEarly",
             "Cores.Daemon.Faults.AlertTwice",
+            "Cores.Daemon.Faults.AskDropsIssue",
             "Cores.Daemon.Faults.DropAlert",
             "Cores.Daemon.Faults.DropOnRestart",
             "Cores.Daemon.Faults.DropOutageJoin",
@@ -1354,6 +1357,7 @@ ENTRIES = {
             "Cores.Daemon.Faults.EndItemEarly",
             "Cores.Daemon.Faults.ExtraJoin",
             "Cores.Daemon.Faults.IgnoreBadMoot",
+            "Cores.Daemon.Faults.IssueOutageIds",
             "Cores.Daemon.Faults.KeepEnded",
             "Cores.Daemon.Faults.LateOutagePoint",
             "Cores.Daemon.Faults.LateOutagePointInt64",
@@ -1363,14 +1367,18 @@ ENTRIES = {
             "Cores.Daemon.Faults.OutageDoNothing",
             "Cores.Daemon.Faults.OutageEndWhileOpen",
             "Cores.Daemon.Faults.OutageForgotOnRestart",
+            "Cores.Daemon.Faults.OutageWriteOnOpen",
+            "Cores.Daemon.Faults.PruneOwnIssue",
             "Cores.Daemon.Faults.PruneUnended",
             "Cores.Daemon.Faults.RepeatOpen",
             "Cores.Daemon.Faults.RouteCarryAny",
             "Cores.Daemon.Faults.RouteDropAlert",
+            "Cores.Daemon.Faults.RouteEndsOtherItem",
             "Cores.Daemon.Faults.RouteForget",
             "Cores.Daemon.Faults.RouteLater",
             "Cores.Daemon.Faults.RouteLaterInt64",
             "Cores.Daemon.Faults.RouteOpenNotice",
+            "Cores.Daemon.Faults.RouteOutageFromIssue",
             "Cores.Daemon.Faults.RouteOwnerOnly",
             "Cores.Daemon.Faults.RouteShift",
             "Cores.Daemon.Faults.RouteTellAnyway",

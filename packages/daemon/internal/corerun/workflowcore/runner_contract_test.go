@@ -165,7 +165,8 @@ func repeatIgnoredByItsReceiver(r *rig, report workflow.Report, f *runnerFault) 
 // stores each input event with its source time, and gives it its runner time": a point event, the
 // runner's own input, whose source time is its point. The apply that opens the obligation keeps the
 // point it asks (its ask_point effect, stored with that apply's key in core_events), and the sweep r
-// after the point applies the point's event under a key naming that point (point:<project>:<id>), at
+// after the point applies the point's event under a key naming that point
+// (point:<project>:<kind>:<episode>:<point>:<subject>), at
 // its runner time. So the store holds the event's source time, its point, and its runner time, r
 // later. It does not show the source time of an event from outside the runner, a report, a result
 // or a restart: the runner stores none (core_events keeps the key, the runner time and the effects,
@@ -486,7 +487,7 @@ func downtimeAcrossEveryPoint(r *rig, report workflow.Report, f *runnerFault) er
 // stored time (R8's recovery and downtime). The runner, up r before the work point, is down across
 // it and started again r after it; the store refuses the commit of the boot's restart apply to the
 // issue, which the daemon logs and sweeps on past (internal/daemon/workflow.go, restartCore), so the
-// project's stored time stays at the open, before the downtime. The outbox's first sweep still
+// issue's table's stored time stays at the open, before the downtime. The outbox's first sweep still
 // delivers the work point's event, at the restart's runner time. downtimeKeeps cannot show this:
 // there the restart's apply moves the stored time to the restart before the sweep, so a sweep that
 // reads only the stored time (RF4 of the acceptance review) passes it. f.sweepClock is the clock
@@ -515,8 +516,8 @@ func downtimeCountsWhenTheRestartIsRefused(r *rig, report workflow.Report, f *ru
 		}
 	}
 	accept()
-	if stored := r.stored().projectNow; stored != openedAt {
-		r.t.Fatalf("after the refused restart the project's stored time is %d; want the open's %d", stored, openedAt)
+	if stored := r.stored().tableNow; stored != openedAt {
+		r.t.Fatalf("after the refused restart the issue's table's stored time is %d; want the open's %d", stored, openedAt)
 	}
 	sweeper := runner
 	if f != nil && f.sweepClock != nil {
@@ -642,8 +643,8 @@ func takesPointsOutside(kept int) func(*rig, *changedCore) {
 			if err == nil && due {
 				if tries++; tries > kept {
 					take = func() error {
-						_, err := r.pool.Exec(r.t.Context(), `delete from outbox where kind = 'core_point' and project = $1 and (payload->>'id')::bigint = $2`,
-							p.Project, p.ID)
+						_, err := r.pool.Exec(r.t.Context(), `delete from outbox where kind = 'core_point' and project = $1 and issue = $2
+							and (payload->>'id')::bigint = $3`, p.Project, p.Issue, p.ID)
 						return err
 					}
 				}
@@ -749,11 +750,13 @@ func (r *rig) refused(tries int, at core.Time, id composed.ID, key string, try f
 	return at, nil
 }
 
-// storeMark is what an apply writes beside the obligation's own rows: the project's saved state and
-// time, the issue's runner time and last minted id, the keys spent, and the issue's outbox rows.
+// storeMark is what an apply writes beside the obligation's own rows: the issue's table and its
+// time, the project's outage row, the issue's runner time and last minted id, the keys spent, and
+// the issue's outbox rows.
 type storeMark struct {
-	state      string
-	projectNow core.Time
+	table      string
+	tableNow   core.Time
+	outage     string
 	subjectNow core.Time
 	minted     core.EffectID
 	spent      int
@@ -763,8 +766,10 @@ type storeMark struct {
 func (r *rig) stored() storeMark {
 	r.t.Helper()
 	var m storeMark
-	if err := r.pool.QueryRow(r.t.Context(), `select state::text, now from core_obligation_tables where core = $1 and project = $2`,
-		workflowcore.Name, rigProject).Scan(&m.state, &m.projectNow); err != nil {
+	if err := r.pool.QueryRow(r.t.Context(), `select t.state::text, t.now, p.state::text from core_issue_tables t
+		join core_obligation_tables p on p.core = t.core and p.project = t.project
+		where t.core = $1 and t.project = $2 and t.issue = $3`,
+		workflowcore.Name, rigProject, issueKey).Scan(&m.table, &m.tableNow, &m.outage); err != nil {
 		r.t.Fatal(err)
 	}
 	if err := r.pool.QueryRow(r.t.Context(), `select now, minted from core_subjects where core = $1 and subject = $2`,

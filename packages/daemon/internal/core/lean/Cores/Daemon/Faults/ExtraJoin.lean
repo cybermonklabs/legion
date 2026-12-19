@@ -1,9 +1,9 @@
 import Cores.Daemon.TableWitnesses
 
 /-! Planted fault (fresh reader, `FreshTableStop.extraJoin`): every event of the restart's word,
-which the table does not take, also answers an `outage_join` of item 0 for `task`, even of the empty
-table, an act at no point of no open entry (R7, "Escalation points": each act is at its point;
-`table.go:20-22`; `table.go:33-34`: "The table takes no restart"). -/
+which the table does not take, also answers an `outage_join` of item 0 for `task`, the outage row's
+next id, even of the empty table, an act at no point of no open entry (R7, "Escalation points": each
+act is at its point; `table.go:20-22`; `table.go:33-34`: "The table takes no restart"). -/
 
 namespace Daemon.Faults
 
@@ -12,7 +12,7 @@ open Daemon.Witness
 def stepExtraJoin : StepFn := fun l t e =>
   if e.kind = "restart" then
     ((stepTable l t e).1, (stepTable l t e).2 ++
-      [{ id := t.lastEffect + 1, kind := "outage_join", ref := task, item := 0 }])
+      [{ id := t.outage.lastEffect + 1, kind := "outage_join", ref := task, item := 0 }])
   else stepTable l t e
 
 /-- The join the fault answers at an event of the restart's word of the empty table. -/

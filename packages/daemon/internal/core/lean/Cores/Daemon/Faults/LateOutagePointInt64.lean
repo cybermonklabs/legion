@@ -13,10 +13,11 @@ open Daemon.Witness
 
 theorem late_outage_point_breaks_deadline_met_int64 : ¬ DeadlineMetInt64 stepLateOutagePoint := by
   intro h
-  obtain ⟨x, hx, hby, -⟩ := h defaultLimits lateRun 0 1 askedOutage
-    (pointEvent 2031000 task pointOutage) (by decide) rfl rfl (by decide) rfl rfl rfl rfl
-    (by decide) (by decide) (by decide)
-  have hfound : find? askedOutage.ref (stateAt stepLateOutagePoint defaultLimits lateRun (0 + 1)).entries =
+  obtain ⟨x, hx, hby, -⟩ := h defaultLimits (alone stepLateOutagePoint defaultLimits lateRun) 0 1
+    askedOutage OutageRow.empty (pointEvent 2031000 task pointOutage) (by decide) rfl rfl
+    (by decide) (by decide) rfl rfl rfl (by decide) (by decide) (by decide)
+  have hfound : find? askedOutage.ref (stateAt stepLateOutagePoint defaultLimits
+      (alone stepLateOutagePoint defaultLimits lateRun) (0 + 1)).entries =
       some { newEntry defaultLimits 1000 121000 (deliver task) with outagePoint := 2021000 } := by
     decide
   rw [hfound] at hx
@@ -29,8 +30,10 @@ def isOutageAsk (a : TableEffect) : Bool := a.kind == "ask_point" && a.point == 
 /-- Control: on the same Open the copy asks for the outage point r before the deadline 2021000 and
 the fault at the deadline; that ask plus r is below the largest `Int64`. -/
 theorem late_outage_point_int64_control :
-    ((effectsAt stepTable defaultLimits lateRun 0).filter isOutageAsk).map (·.at_) = [2011000] ∧
-    ((effectsAt stepLateOutagePoint defaultLimits lateRun 0).filter isOutageAsk).map (·.at_) = [2021000] ∧
+    ((effectsAt stepTable defaultLimits (alone stepTable defaultLimits lateRun) 0).filter
+      isOutageAsk).map (·.at_) = [2011000] ∧
+    ((effectsAt stepLateOutagePoint defaultLimits (alone stepLateOutagePoint defaultLimits lateRun)
+      0).filter isOutageAsk).map (·.at_) = [2021000] ∧
     askedOutage.at_.toInt + defaultLimits.runner.toInt ≤ Int64.maxValue.toInt := by
   decide
 

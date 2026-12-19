@@ -15,10 +15,17 @@ def isCarry (e : WorkflowEvent) : Prop := e.part = partTable ∧ e.table.kind = 
 
 instance (e : WorkflowEvent) : Decidable (isCarry e) := by unfold isCarry; infer_instance
 
+/-- The table's prune of the entry the event names, where it holds one. -/
+def carryPrune (t : Table) (id : ID) : Table × List TableEffect :=
+  match find? id t.entries with
+  | some x => prune t id x
+  | none => (t, [])
+
 def carryAny (l : Limits) (s : WorkflowState) (e : WorkflowEvent) :
     WorkflowState × List WorkflowEffect :=
   if isCarry e then
-    ({ s with table := (prune s.table e.table.ref).1 }, (prune s.table e.table.ref).2.map ofTable)
+    ({ s with table := (carryPrune s.table e.table.ref).1 },
+      (carryPrune s.table e.table.ref).2.map ofTable)
   else stepWorkflow l s e
 
 theorem carry_any_breaks_workflow_obligation_kept : ¬ WorkflowKept carryAny := by

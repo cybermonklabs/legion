@@ -3,8 +3,9 @@ import Cores.Daemon.WorkflowProofs
 /-!
 # R9's `deadline_met` over runs of the routed step
 
-`WorkflowDeadlineMet` states R9's `deadline_met` over runs of a routed step from an empty table:
-an outage point that a step asked for, and whose point event the runner sends within its
+`WorkflowDeadlineMet` states R9's `deadline_met` over an issue's runs of a routed step from a table
+with no entry, beside any outage rows the project's other issues leave between its events: an
+outage point that a step asked for, and whose point event the runner sends within its
 allowance r, comes by the deadline the obligation was made with, and from that event on the
 obligation has ended or is in an outage item. `workflow_deadline_met` proves it for `stepWorkflow`,
 and `workflow_deadline_met_int64` reads the allowance over the integers for every ask whose outage
@@ -79,33 +80,54 @@ def WorkflowDeadlineMet (R : RouteFn) : Prop :=
 
 /-! ## Runs of the routed step -/
 
-theorem wfRunOf_append_single (R : RouteFn) (l : Limits) (e : WorkflowEvent) :
-    ∀ (xs : List WorkflowEvent) (s : WorkflowState),
-      wfRunOf R l s (xs ++ [e]) = (R l (wfRunOf R l s xs) e).1
-  | [], _ => rfl
-  | _ :: xs, _ => wfRunOf_append_single R l e xs _
+/-- The issue's run in which each event is applied beside the outage row the step before it wrote:
+the run of an issue that is alone in its project. -/
+def wfThreaded (R : RouteFn) (l : Limits) : WorkflowState → List WorkflowEvent →
+    List (OutageRow × WorkflowEvent)
+  | _, [] => []
+  | s, e :: es => (s.table.outage, e) :: wfThreaded R l (R l s e).1 es
 
-theorem wfStateAt_succ (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent)
-    (k : Nat) (e : WorkflowEvent) (h : evs[k]? = some e) :
-    wfStateAt R l s0 evs (k + 1) = (R l (wfStateAt R l s0 evs k) e).1 := by
+theorem wfRunOf_append_single (R : RouteFn) (l : Limits) (o : OutageRow) (e : WorkflowEvent) :
+    ∀ (xs : List (OutageRow × WorkflowEvent)) (s : WorkflowState),
+      wfRunOf R l s (xs ++ [(o, e)]) = (R l ((wfRunOf R l s xs).withOutage o) e).1
+  | [], _ => rfl
+  | _ :: xs, _ => wfRunOf_append_single R l o e xs _
+
+theorem wfStateAt_succ (R : RouteFn) (l : Limits) (s0 : WorkflowState)
+    (evs : List (OutageRow × WorkflowEvent)) (k : Nat) (o : OutageRow) (e : WorkflowEvent)
+    (h : evs[k]? = some (o, e)) :
+    wfStateAt R l s0 evs (k + 1) = (R l ((wfStateAt R l s0 evs k).withOutage o) e).1 := by
   simp only [wfStateAt, List.take_add_one, h, Option.toList_some, wfRunOf_append_single]
 
-theorem wfStateAt_none (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent)
-    (k : Nat) (h : evs[k]? = none) : wfStateAt R l s0 evs (k + 1) = wfStateAt R l s0 evs k := by
+theorem wfStateAt_none (R : RouteFn) (l : Limits) (s0 : WorkflowState)
+    (evs : List (OutageRow × WorkflowEvent)) (k : Nat) (h : evs[k]? = none) :
+    wfStateAt R l s0 evs (k + 1) = wfStateAt R l s0 evs k := by
   simp [wfStateAt, List.take_add_one, h]
 
-theorem wf_inv (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
-    (evs : List WorkflowEvent) : ∀ k, Inv (wfStateAt stepWorkflow l s0 evs k).table
-  | 0 => by
-    show Inv s0.table
-    rw [h0]
-    exact inv_empty
+/-- `Inv` reads no outage row. -/
+theorem inv_withOutage {t : Table} (o : OutageRow) (h : Inv t) : Inv { t with outage := o } := h
+
+/-- `Gone` reads no outage row. -/
+theorem gone_withOutage {t : Table} {id : ID} (o : OutageRow) (h : Gone t id) :
+    Gone { t with outage := o } id := h
+
+/-- A table whose issue part is the empty table's has `Inv`. -/
+theorem inv_of_issuePart {t : Table} (h0 : t.issuePart = Table.empty.issuePart) : Inv t := by
+  have he : t.entries = [] := congrArg IssueTable.entries h0
+  refine ⟨by rw [he]; exact List.nodup_nil, fun x hx => ?_⟩
+  rw [he] at hx
+  cases hx
+
+theorem wf_inv (l : Limits) (s0 : WorkflowState) (h0 : s0.table.issuePart = Table.empty.issuePart)
+    (evs : List (OutageRow × WorkflowEvent)) : ∀ k, Inv (wfStateAt stepWorkflow l s0 evs k).table
+  | 0 => inv_of_issuePart h0
   | k + 1 => by
     cases hk : evs[k]? with
     | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_inv l s0 h0 evs k
-    | some e =>
-      rw [wfStateAt_succ _ _ _ _ _ e hk]
-      exact workflow_keeps_inv l _ e (wf_inv l s0 h0 evs k)
+    | some p =>
+      obtain ⟨o, e⟩ := p
+      rw [wfStateAt_succ _ _ _ _ _ o e hk]
+      exact workflow_keeps_inv l _ e (inv_withOutage o (wf_inv l s0 h0 evs k))
 
 /-- An entry gone from the table stays gone across a routed step. -/
 theorem route_gone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID)
@@ -116,22 +138,23 @@ theorem route_gone (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (id : ID
   rw [ht]
   exact run_gone l id evs _ hg
 
-theorem wf_gone_from (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (id : ID)
-    (m : Nat) (hg : Gone (wfStateAt stepWorkflow l s0 evs m).table id) :
+theorem wf_gone_from (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (id : ID) (m : Nat) (hg : Gone (wfStateAt stepWorkflow l s0 evs m).table id) :
     ∀ n, Gone (wfStateAt stepWorkflow l s0 evs (m + n)).table id
   | 0 => hg
   | n + 1 => by
     rw [← Nat.add_assoc]
     cases hk : evs[m + n]? with
     | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_gone_from l s0 evs id m hg n
-    | some e =>
-      rw [wfStateAt_succ _ _ _ _ _ e hk]
-      exact route_gone l _ e id (wf_gone_from l s0 evs id m hg n)
+    | some p =>
+      obtain ⟨o, e⟩ := p
+      rw [wfStateAt_succ _ _ _ _ _ o e hk]
+      exact route_gone l _ e id (gone_withOutage o (wf_gone_from l s0 evs id m hg n))
 
 /-- From event `m` on, an entry with `x`'s fixed fields and a property `P` that routed steps keep
 stays, or is gone. -/
-theorem wf_track (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
-    (evs : List WorkflowEvent) (id : ID) (x : Entry) (m : Nat) (P : Entry → Prop)
+theorem wf_track (l : Limits) (s0 : WorkflowState) (h0 : s0.table.issuePart = Table.empty.issuePart)
+    (evs : List (OutageRow × WorkflowEvent)) (id : ID) (x : Entry) (m : Nat) (P : Entry → Prop)
     (hP : ∀ y y', y'.fixed = y.fixed → (y.outage ≠ 0 → y'.outage = y.outage) → P y → P y')
     (hstart : Gone (wfStateAt stepWorkflow l s0 evs m).table id ∨
       ∃ y, find? id (wfStateAt stepWorkflow l s0 evs m).table.entries = some y ∧
@@ -144,11 +167,14 @@ theorem wf_track (l : Limits) (s0 : WorkflowState) (h0 : s0.table = Table.empty)
     rw [← Nat.add_assoc]
     cases hk : evs[m + n]? with
     | none => rw [wfStateAt_none _ _ _ _ _ hk]; exact wf_track l s0 h0 evs id x m P hP hstart n
-    | some e =>
-      rw [wfStateAt_succ _ _ _ _ _ e hk]
+    | some p =>
+      obtain ⟨o, e⟩ := p
+      rw [wfStateAt_succ _ _ _ _ _ o e hk]
       rcases wf_track l s0 h0 evs id x m P hP hstart n with hg | ⟨y, hy, hfix, hPy⟩
-      · exact Or.inl (route_gone l _ e id hg)
-      · rcases route_persist l _ e (wf_inv l s0 h0 evs (m + n)) id y hy with
+      · exact Or.inl (route_gone l ((wfStateAt stepWorkflow l s0 evs (m + n)).withOutage o) e id
+          (gone_withOutage o hg))
+      · rcases route_persist l ((wfStateAt stepWorkflow l s0 evs (m + n)).withOutage o) e
+          (inv_withOutage o (wf_inv l s0 h0 evs (m + n))) id y hy with
           ⟨y', hy', hfix', hout⟩ | hg
         · exact Or.inr ⟨y', hy', hfix'.trans hfix, hP y y' hfix' hout hPy⟩
         · exact Or.inl hg
@@ -167,8 +193,8 @@ theorem route_ask_outage (l : Limits) (s : WorkflowState) (e : WorkflowEvent) (h
   · rw [h] at hp; exact absurd hp.symm partTable_ne
   · have ht := hT.1
     simp only at ht
-    rw [ht, runOf_split l s.table _ k ev hk']
-    have hinvk : Inv (runOf stepTable l s.table
+    rw [ht, routeRun_split l s.table _ k ev hk']
+    have hinvk : Inv (routeRun l s.table
         ((pre ++ (answer s e).filterMap (c5Event (answerAt e)) ++ post).take k)) := run_inv l _ _ hinv
     obtain ⟨x0, hx0, hpt0, hdl⟩ := ask_outage l _ ev a.table hinvk ha' hk hpt
     rcases run_keep l a.table.ref _ _ x0 (inv_step l _ ev hinvk) hx0 with
@@ -191,19 +217,21 @@ theorem route_outage_lands (l : Limits) (s : WorkflowState) (e : WorkflowEvent) 
 /-- R9's `deadline_met` for `stepWorkflow`, over the table and the effects of its runs. The workflow
 cores' states the runs write are `workflow_state_frame`'s (`WorkflowFrame.lean`). -/
 theorem workflow_deadline_met : WorkflowDeadlineMet stepWorkflow := by
-  intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
+  intro l s0 evs i j a o ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hlo hhi
   unfold wfEffectsAt at ha
   split at ha
-  · rename_i ei hei
-    rcases route_ask_outage l _ ei (wf_inv l s0 h0 evs i) a ha hp hk hpt with hg | ⟨x0, hx0, hpt0, hdl⟩
+  · rename_i oi ei hei
+    rcases route_ask_outage l ((wfStateAt stepWorkflow l s0 evs i).withOutage oi) ei
+        (inv_withOutage oi (wf_inv l s0 h0 evs i)) a ha hp hk hpt with
+      hg | ⟨x0, hx0, hpt0, hdl⟩
     · left
       intro k hk'
-      rw [← wfStateAt_succ _ _ _ _ _ ei hei] at hg
+      rw [← wfStateAt_succ _ _ _ _ _ oi ei hei] at hg
       have := wf_gone_from l s0 evs a.table.ref (i + 1) hg (k - (i + 1))
       rw [show i + 1 + (k - (i + 1)) = k by omega] at this
       exact this.1
     · right
-      rw [← wfStateAt_succ _ _ _ _ _ ei hei] at hx0
+      rw [← wfStateAt_succ _ _ _ _ _ oi ei hei] at hx0
       refine ⟨x0, hx0, ?_, ?_⟩
       · rw [← Int64.sub_add_cancel x0.deadline l.runner, ← hdl, hpt0]
         exact hhi
@@ -213,14 +241,16 @@ theorem workflow_deadline_met : WorkflowDeadlineMet stepWorkflow := by
         have hj1 : Gone (wfStateAt stepWorkflow l s0 evs (j + 1)).table a.table.ref ∨
             ∃ y, find? a.table.ref (wfStateAt stepWorkflow l s0 evs (j + 1)).table.entries = some y ∧
               y.fixed = x0.fixed ∧ y.outage ≠ 0 := by
-          rw [wfStateAt_succ _ _ _ _ _ ev hj]
+          rw [wfStateAt_succ _ _ _ _ _ o ev hj]
           rcases htoj with hg | ⟨y, hy, hfix, -⟩
-          · exact Or.inl (route_gone l _ ev a.table.ref hg)
+          · exact Or.inl (route_gone l ((wfStateAt stepWorkflow l s0 evs j).withOutage o) ev
+              a.table.ref (gone_withOutage o hg))
           · have hat : y.outagePoint ≤ ev.table.at_ := by
               have hop : y.outagePoint = x0.outagePoint := congrArg (fun f => f.2.2.2.2.2.1) hfix
               rw [hop, hpt0]; exact hlo
             rw [← hevref] at hy ⊢
-            obtain ⟨y', hy', hfix', hout⟩ := route_outage_lands l _ ev y hevp hevk hevpt hy hat
+            obtain ⟨y', hy', hfix', hout⟩ := route_outage_lands l
+              ((wfStateAt stepWorkflow l s0 evs j).withOutage o) ev y hevp hevk hevpt hy hat
             exact Or.inr ⟨y', hy', hfix'.trans hfix, hout⟩
         intro k hk'
         have htok := wf_track l s0 h0 evs a.table.ref x0 (j + 1) (fun y => y.outage ≠ 0)
@@ -256,9 +286,9 @@ def WorkflowDeadlineMetInt64 (R : RouteFn) : Prop :=
           x'.fixed = x.fixed ∧ x'.outage ≠ 0
 
 theorem workflow_deadline_met_int64 : WorkflowDeadlineMetInt64 stepWorkflow := by
-  intro l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hb hlo hhi
+  intro l s0 evs i j a o ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt hb hlo hhi
   obtain ⟨h1, h2⟩ := allowance_int64 a.table.at_ l.runner ev.table.at_ hb hlo hhi
-  exact workflow_deadline_met l s0 evs i j a ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt h1 h2
+  exact workflow_deadline_met l s0 evs i j a o ev h0 ha hp hk hpt hij hj hevp hevk hevref hevpt h1 h2
 
 /-! ## Witnesses -/
 
@@ -269,11 +299,13 @@ def passedRef : ID := ((stepWorkflow defaultLimits opening passed).1.table.entri
 
 /-- R10's largest delays under the default limits: the planner's pass at 200 opens the
 implementer's obligation (work point 120200, alert point 2000200, outage point 2010200, deadline
-2020200), and the runner sends each point event r after its point. -/
-def latestDelays : List WorkflowEvent :=
-  [passed, workflowTableEvent (pointEvent 130200 passedRef pointWork),
-   workflowTableEvent (pointEvent 2010200 passedRef pointAlert),
-   workflowTableEvent (pointEvent 2020200 passedRef pointOutage)]
+2020200), and the runner sends each point event r after its point; each event beside the outage row
+the step before it wrote. -/
+def latestDelays : List (OutageRow × WorkflowEvent) :=
+  wfThreaded stepWorkflow defaultLimits opening
+    [passed, workflowTableEvent (pointEvent 130200 passedRef pointWork),
+     workflowTableEvent (pointEvent 2010200 passedRef pointAlert),
+     workflowTableEvent (pointEvent 2020200 passedRef pointOutage)]
 
 /-- At the largest delays the allowance permits, the obligation's owner is told, then its issue is
 alerted, and it joins the outage item by its deadline. -/
@@ -291,8 +323,9 @@ theorem latest_delays_reach_outage_by_deadline :
 /-- Past the allowance: the runner is down from before the outage point to past the deadline and
 sends the outage point event r + 1 after the outage point, so up to that event, the deadline
 included, the obligation is open in no outage item, and the event comes after the deadline. -/
-def pastAllowance : List WorkflowEvent :=
-  [passed, workflowTableEvent (pointEvent 2020201 passedRef pointOutage)]
+def pastAllowance : List (OutageRow × WorkflowEvent) :=
+  wfThreaded stepWorkflow defaultLimits opening
+    [passed, workflowTableEvent (pointEvent 2020201 passedRef pointOutage)]
 
 theorem past_allowance_breaks_deadline :
     (find? passedRef (wfStateAt stepWorkflow defaultLimits opening pastAllowance 1).table.entries).map
@@ -309,11 +342,11 @@ whose sum with r passes the largest `Int64`: in `Int64` that window wraps below 
 no time, so `workflow_deadline_met` says nothing of this obligation, and the deadline the step
 stores has wrapped below its creation time. -/
 theorem wrapped_outage_ask_outside_bound :
-    ∃ a ∈ wfEffectsAt stepWorkflow nearMaxDeliver opening [passed] 0,
+    ∃ a ∈ wfEffectsAt stepWorkflow nearMaxDeliver opening [(OutageRow.empty, passed)] 0,
       a.part = partTable ∧ a.table.kind = "ask_point" ∧ a.table.point = pointOutage ∧
       Int64.maxValue.toInt < a.table.at_.toInt + nearMaxDeliver.runner.toInt ∧
       a.table.at_ + nearMaxDeliver.runner < a.table.at_ ∧
-      (wfStateAt stepWorkflow nearMaxDeliver opening [passed] 1).table.entries.map
+      (wfStateAt stepWorkflow nearMaxDeliver opening [(OutageRow.empty, passed)] 1).table.entries.map
         (fun x => decide (x.deadline < x.created)) = [true] := by
   decide
 
@@ -346,6 +379,8 @@ info: 'Daemon.WorkflowWitness.past_allowance_breaks_deadline' depends on axioms:
 #guard_msgs in #print axioms wfStateAt_none
 /-- info: 'Daemon.wf_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms wf_inv
+/-- info: 'Daemon.inv_of_issuePart' does not depend on any axioms -/
+#guard_msgs in #print axioms inv_of_issuePart
 /-- info: 'Daemon.route_gone' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms route_gone
 /-- info: 'Daemon.wf_gone_from' depends on axioms: [propext, Classical.choice, Quot.sound] -/

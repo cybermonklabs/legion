@@ -276,10 +276,11 @@ func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, i
 
 // deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue
 // carries (record.CorePoint), once the outbox's core-point lane runs it at the point's time
-// (corerun.Runner.DeliverPoint): the point's event under the key point:<project>:<id>, which a
-// second run of the row, after a lease that lapsed mid-apply, answers as a repeat. A point whose
-// obligation has ended applies nothing, and its row finishes; a point the runner's time has not
-// reached is an error, and its row runs again on the outbox's backoff.
+// (corerun.Runner.DeliverPoint): the point's event under the key
+// point:<project>:<kind>:<episode>:<point>:<subject>, which names its obligation and the point and
+// which a second run of the row, after a lease that lapsed mid-apply, answers as a repeat. A point
+// whose obligation has ended applies nothing, and its row finishes; a point the runner's time has
+// not reached is an error, and its row runs again on the outbox's backoff.
 func (w *workflowRuntime) deliverCorePoint(ctx context.Context, issue string, p record.CorePoint) error {
 	point, err := workflowcore.PointOf(issue, p)
 	if err != nil {

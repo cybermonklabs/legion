@@ -14,7 +14,8 @@ open Daemon Daemon.WorkflowWitness
 
 def clearEntry (x : Entry) : Entry := { x with outage := 0 }
 
-def clearTable (t : Table) : Table := { t with outage := 0, entries := t.entries.map clearEntry }
+def clearTable (t : Table) : Table :=
+  { t with outage := { t.outage with item := 0, members := [] }, entries := t.entries.map clearEntry }
 
 def isRestart (e : WorkflowEvent) : Prop := e.part = partTable ∧ e.table.kind = "restart"
 
@@ -37,7 +38,7 @@ theorem forget_route_breaks_workflow_outage_item_holds : ¬ WorkflowOutageHolds 
     have hm : (find? owedID outageJoined.table.entries).map (·.outage) = some 1 := by decide
     rw [hx] at hm
     exact Option.some.inj hm
-  obtain ⟨-, -, -, hmem, -, -⟩ := h defaultLimits outageJoined restartLater hinv hoinv
+  obtain ⟨-, -, hmem, -, -, -, -⟩ := h defaultLimits outageJoined restartLater hinv hoinv
   rcases hmem owedID x hx (by rw [h1]; decide) with hn | ⟨x', hx', hout⟩
   · exact absurd hn (by decide)
   · have hm : (find? owedID (forgetRoute defaultLimits outageJoined restartLater).1.table.entries).map
