@@ -304,12 +304,22 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	// The Azure embedder's inputs are references and identifiers, never the key: the key form
 	// takes a Secret Manager path, the keyless form a tenant and a client id.
 	for _, input := range []string{
-		"azureEmbedEndpoint", "azureEmbedDeployment", "azureEmbedTokensPerMinute", "azureEmbedKeySecret",
+		"azureEmbedEndpoint", "azureEmbedDeployment", "azureEmbedHedgeDeployment", "azureEmbedKeepWarmInterval",
+		"azureEmbedKeepWarmDeployment", "azureEmbedTokensPerMinute", "azureEmbedKeySecret",
 		"azureTenantId", "azureClientId", "azureFederationAudience",
 	} {
 		require.Contains(t, dispatch.InputProperties, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
+	// The keep-warm's interval is a plain string, which the component holds to Dispatch's rule for
+	// DISPATCH_EMBED_KEEP_WARM_INTERVAL before it registers anything; the two deployments are
+	// Inputs, which may be an Azure program's outputs.
+	require.Equal(t, "string", dispatch.InputProperties["azureEmbedKeepWarmInterval"].Type)
+	require.True(t, dispatch.InputProperties["azureEmbedKeepWarmInterval"].Plain)
+	for _, input := range []string{"azureEmbedHedgeDeployment", "azureEmbedKeepWarmDeployment"} {
+		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
+		require.False(t, dispatch.InputProperties[input].Plain, input)
 	}
 	// The consumer-name mode and the writer hold's update rule, as gcp:ClusteredHubListener takes
 	// them: optional plain values, neither a secret.
