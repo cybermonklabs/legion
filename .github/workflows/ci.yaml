@@ -198,6 +198,10 @@ jobs:
           else
             .github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/ci-targets/base.txt"
           fi
+      # why: .github/ci-notes/ci-job-targets.md#a-jj-pin-change-proves-its-archives-provenance
+      - name: Verify the attestation of each archive a changed jj pin names
+        timeout-minutes: 6
+        run: .github/scripts/jj-pin-attestation.sh "$(cat "$RUNNER_TEMP/ci-targets/base.txt")"
       - name: Warn about added changelog fragments
         if: github.event_name == 'pull_request'
         continue-on-error: true
@@ -230,8 +234,10 @@ jobs:
           impacted=()
           if [ "$route" = pull_request ]; then
             base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
-            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
+            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt" "$RUNNER_TEMP/base-tests.jsonl"
             impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
+            # A test whose timeout rose needs a reason on the line that sets it (ci-job-targets.md, "Test timeouts").
+            .github/scripts/ci-targets/timeout_raises.py --base "$RUNNER_TEMP/base-tests.jsonl"
           fi
           bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
@@ -275,14 +281,6 @@ jobs:
       # The quality report reads its own job's start, which its job limit counts from.
       actions: read
     steps:
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::pr-title is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the pull request's text says: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt checks a tree the queue is no longer waiting on."
-          exit 1
-
       # A pull request's quality report reads the whole tree; a merge group's text check reads
       # .github alone.
       - if: github.event_name != 'schedule'
@@ -405,10 +403,11 @@ jobs:
   # why: .github/ci-notes/private-names.md#why-the-job-has-a-check-name-of-its-own-and-skips-a-forks-pull-request
   private-names:
     # why: .github/ci-notes/ci-job-targets.md#routes-and-events
-    # On the merge bot's dispatch (its first attempt, as on a merge group) it runs as
+    # It runs on every attempt of a merge group, so a re-run clears a scan an infrastructure
+    # failure cut; on the merge bot's dispatch (its first attempt) it runs as
     # private-names (dispatch), the name the bot reads; workflow_paths.py holds this name and if:.
-    name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
+    name: ${{ github.event_name == 'merge_group' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/'))) && 'private-names (dispatch)' || 'private-names (not run)' }}
+    if: (github.event_name == 'merge_group') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && inputs.job == '' && inputs.two-builds-previous == '' && (startsWith(github.ref, 'refs/heads/automation/merge-bot/') || startsWith(github.ref, 'refs/heads/gh-readonly-queue/main/')))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -1013,12 +1012,12 @@ jobs:
       # For the browser rows' artifacts, and the withheld verdict's force-cancel of this run.
       actions: write
     steps:
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ (github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '')) && github.run_attempt != '1' }}
+      - name: Refuse a re-run attempt of a merge-bot staging run
+        if: ${{ github.event_name == 'workflow_dispatch' && (inputs.merge-bot-staging || inputs.merge-bot-intent != '') && github.run_attempt != '1' }}
         env:
           RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group, the queue's or the merge bot's, is tested once, the queue builds a new group rather than re-running one, the bot reads attempt 1, and this attempt judges a tree neither is waiting on."
+          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-bot staging run, whatever its jobs did: the bot reads attempt 1 alone, so this attempt judges a tree it is not waiting on."
           exit 1
       - *checkout
       - uses: ./.github/actions/setup-bun

@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenfd"
 )
@@ -297,14 +298,16 @@ type bootConfig struct {
 	// MergeBotFast gives the merge bot mergebot.FastIntervals in place of a deployment's pauses;
 	// only DISPATCH_TEST_MERGE_BOT_FAST=1, under the test hooks, sets it.
 	MergeBotFast bool
-	// OIDCIssuer and OIDCAudience configure verification of projected
-	// service-account tokens. Both set or neither; empty means no verifier.
-	OIDCIssuer   string
+	// OIDCIssuers and OIDCAudience configure verification of projected service-account tokens:
+	// DISPATCH_OIDC_ISSUER's issuers (oidc.ParseNamedIssuers), one with no name for a bare issuer
+	// URL, and DISPATCH_OIDC_AUDIENCE. Both set or neither; none means no verifier.
+	OIDCIssuers  []oidc.NamedIssuer
 	OIDCAudience string
 	// ProjectRepositoryReaders is DISPATCH_PROJECT_REPOSITORY_READERS, its whitespace-separated
-	// subjects: the verified service-account tokens that read a project's repositories
-	// (api.Deps.ProjectRepositoryReaders). Nil, unset or blank, admits none.
-	ProjectRepositoryReaders []string
+	// entries, each a subject bound to one of OIDCIssuers (serviceSubjects): the verified
+	// service-account tokens that read a project's repositories (api.Deps.ProjectRepositoryReaders).
+	// Nil, unset or blank, admits none.
+	ProjectRepositoryReaders []api.ServiceSubject
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
 	// DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE, the file holding Dispatch's own projected
@@ -354,6 +357,10 @@ type bootConfig struct {
 	// gs://<bucket> for Cloud Storage or an S3 bucket's name (files.Open). Empty keeps them in
 	// Postgres.
 	FileStoreBucket string
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE: where the deployment keeps a file larger
+	// than an upload may be, which the refusal of such an upload names (api.Deps.LargeFileStorage).
+	// Empty names none.
+	LargeFileStorage string
 	// ListenAddr is the address the server serves on: the inherited socket's own address with
 	// DISPATCH_LISTEN_FD, else the one main binds, from DISPATCH_LISTEN_HOST and DISPATCH_PORT
 	// (listenAddress). The dev sign-in fence checks this value, so what it checks is what serves.

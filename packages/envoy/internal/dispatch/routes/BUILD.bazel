@@ -58,6 +58,7 @@ go_library(
 
 go_test(
     name = "routes_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 62.1 s
     srcs = [
         "access_log_test.go",
         "api_v1_end_test.go",

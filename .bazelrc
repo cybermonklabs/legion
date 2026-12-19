@@ -45,6 +45,10 @@ test --test_env=LEGION_GH_PATH
 # sandbox and needs it whoever runs it inherits it (env_inherit, as the launcher's tests do).
 test --test_env=HOME=
 test --test_output=errors
+# Each timeout category's seconds, everywhere a test runs, so the timeout a test's BUILD call gives
+# (bazel/timeouts.bzl's TIMEOUT_SECONDS) means the same seconds in CI and on a developer's machine.
+# Eternal covers a deadline of up to 4200 seconds.
+test --test_timeout=60,300,900,4200
 
 # CI's test legs and repository-cache fill pass --config=ci to their test/build/run commands.
 # The selector's graph queries run without it. Bazel
@@ -88,8 +92,6 @@ test:ci --experimental_ui_max_stdouterr_bytes=-1
 # skips (database-skips.sh --report) and store-form passes (backend-count.sh) read the events the
 # Go SDK's test2json (//bazel/go:test2json) makes of that test.log.
 test:ci --test_env=GO_TEST_WRAP_TESTV=1
-# Each target's deadline bounds its whole run; eternal covers deadlines up to 4200 seconds.
-test:ci --test_timeout=60,300,900,4200
 # The environment the tests read to decide whether a missing tool fails or skips the test. A bare
 # --test_env passes a variable only where the job sets it. The URLs of the databases and NATS
 # servers a job starts reach no test from here: the test macros add them to the env_inherit of an

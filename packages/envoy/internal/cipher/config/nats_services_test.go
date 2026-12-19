@@ -307,7 +307,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {

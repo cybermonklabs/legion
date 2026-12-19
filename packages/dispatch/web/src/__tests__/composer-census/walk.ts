@@ -1,20 +1,38 @@
 /**
- * The composer census (INFRA-1503), its walk up: from a mount, or from a place a component above
+ * The composer census, its walk up: from a mount, or from a place a component above
  * mounts is drawn, up through what draws it in its component to the top of that component's code
  * or to a route, into the body of each component it is handed to in a slot, through each helper
- * it is drawn through, and into each function a page registers for a call it is handed to
- * (`CALL_WRAPPERS`). `readTrees` (`trees.ts`) walks up from each mount and each place once and
- * keeps the walk on it (`Mount.walked`, `Edge.walked`): the trees read its branches, keys, routes
- * and early returns, and the forms (`forms.ts`) read the same items and each element it passes,
- * so the two never read two walks that could differ. The place of a page of `ROUTES`, which
- * `app.tsx` draws in a map over `ROUTES`, is not walked: `readTrees` gives it the route lines of
- * its entry instead (`routeWalk`).
+ * it is drawn through, into each function a page registers for a call it is handed to
+ * (`CALL_WRAPPERS`), and into the function a caller hands a slot's receiver as a prop where the
+ * receiver calls that prop with it (`followCalled`).
+ * In a slot's receiver, a branch the element the walk came in through decides with what it passes
+ * is no item, and the walk goes on through it (`decidedBy` in `known.ts`).
+ * `known.ts` holds that constant evaluator, its drawing model and JSX readers, and the write
+ * analysis shared with the walk's helpers and callback resolution.
+ * `readTrees` (`trees.ts`) walks up from each mount and each place once and keeps the walk on it
+ * (`Mount.walked`, `Edge.walked`): the trees read its branches, keys, routes and early returns,
+ * and the forms (`forms.ts`) read the same items and each element it passes, so the two never
+ * read two walks that could differ.
+ * The place of a page of `ROUTES`, which `app.tsx` draws in a map over `ROUTES`, is not walked:
+ * `readTrees` gives it the route lines of its entry instead (`routeWalk`).
  */
 import * as ts from "typescript";
 
 import {
+  assignedAt,
+  attributeExpression,
+  type Drawing,
+  decidedBy,
+  drawingsOf,
+  isPlainTag,
+  passing,
+  propBinding,
+  reassigned,
+  sameDrawing,
+  spreadMayPass,
+} from "./known";
+import {
   attribute,
-  bindingNamed,
   type Comp,
   calleeName,
   type Dep,
@@ -57,7 +75,9 @@ export interface Item {
   /** The component whose code holds the item. */
   readonly unit: Comp;
   /** Whether the walk reached it inside a component it does not climb out of, whose props its
-   *  callers decide: a slot's receiver, or the component registering a function it followed. */
+   *  callers decide: a slot's receiver, the component registering a function it followed, or the
+   *  component of the element drawing a receiver that it does not climb out of either, where the
+   *  walk followed a function that element hands the receiver (`followCalled`). */
   readonly inside: boolean;
   /** Whether the item is a route line, where a climb stops: the walk makes one where it reaches
    *  the element of a `<Route>`, and `readTrees` gives the place of a page of `ROUTES` one for
@@ -71,25 +91,44 @@ export interface Item {
 export interface Walked {
   /** What the walk passed, in the order it passed it. */
   readonly items: readonly Item[];
-  /** The components a slot or a registered function was followed into, which the place sits in. */
+  /** The components a slot, a registered function or a function prop was followed into, which
+   *  the place sits in. */
   readonly receivers: ReadonlySet<string>;
   /** What between the place and the routes the walk met and cannot read, each with where it is. */
   readonly unread: readonly string[];
 }
 
-/** A walk up as it runs: what it has gathered so far, and the nodes it has started from, so that
- *  it starts from none twice. */
+/** A walk up as it runs: what it has gathered so far, and the nodes it has started from, each
+ *  with the drawings it started from them in, so that it starts from none twice in one drawing. */
 interface Walk {
   readonly program: Program;
   readonly items: Item[];
   readonly receivers: Set<string>;
   readonly unread: string[];
-  readonly seen: Set<ts.Node>;
+  readonly seen: Map<ts.Node, (Drawing | undefined)[]>;
+}
+
+/** The context a walk carries from one starting place into the next. */
+interface WalkContext {
+  /** Whether the walk is inside a component it does not climb out of (`Item.inside`). */
+  readonly inside: boolean;
+  /** How many steps the walk has followed from where it started (`MAX_DEPTH`). */
+  readonly depth: number;
+  /** The properties of an object literal the JSX sits in, outermost first, so a slot handed over
+   *  as `anchoredThread={{ children: <X /> }}` is followed as `anchoredThread.children`. */
+  readonly path?: readonly string[];
+  /** The function a walk from inside a registered function or function prop ends at
+   *  (`followFunction`): above it is only how that function was handed over, and the walk that
+   *  met the call drawing what the function answers goes on from that call. */
+  readonly top?: ts.Node;
+  /** The element the walk came into the component through, where it is a slot's receiver. */
+  readonly drawing?: Drawing;
 }
 
 /** How many steps a walk follows from where it started: each slot followed into the component it
  *  is handed to, each registered function followed into from the call drawing what it answers,
- *  and each helper, local or parameter followed to where it is drawn, is one step.
+ *  each function prop followed into from the receiver's call of it, and each helper, local or
+ *  parameter followed to where it is drawn, is one step.
  *  A place more steps away is unread, so the census fails closed there. */
 const MAX_DEPTH = 6;
 
@@ -130,39 +169,41 @@ function routePath(program: Program, path: ts.JsxAttribute | undefined): string 
 
 /** Walks up from `start`, a mount or a place a component is drawn, in `comp`. */
 export function walkUp(program: Program, start: ts.Node, comp: Comp): Walked {
-  const walk: Walk = { items: [], program, receivers: new Set(), seen: new Set(), unread: [] };
-  walkFrom(walk, start, comp, false, 0);
+  const walk: Walk = { items: [], program, receivers: new Set(), seen: new Map(), unread: [] };
+  walkFrom(walk, start, comp, { depth: 0, inside: false });
   return { items: walk.items, receivers: walk.receivers, unread: walk.unread };
 }
 
-function walkFrom(
-  walk: Walk,
-  start: ts.Node,
-  comp: Comp,
-  inside: boolean,
-  depth: number,
-  initialPath: readonly string[] = [],
-  // The function a walk from inside a registered function ends at (`followRegistered`): above
-  // it is only how that function was registered, and the walk that met the call drawing what
-  // the function answers goes on from that call.
-  top?: ts.Node
-): void {
-  if (walk.seen.has(start)) return;
-  walk.seen.add(start);
+function walkFrom(walk: Walk, start: ts.Node, comp: Comp, context: WalkContext): void {
+  const { inside, depth, path: initialPath = [], top, drawing } = context;
+  const starts = walk.seen.get(start) ?? [];
+  if (starts.some((other) => sameDrawing(other, drawing))) return;
+  starts.push(drawing);
+  walk.seen.set(start, starts);
   if (depth > MAX_DEPTH) {
     unreadAt(walk, start, "sits deeper than the census reads");
     return;
   }
   const push = (item: Omit<Item, "inside" | "unit">) =>
     walk.items.push({ ...item, inside, unit: comp });
-  // The properties of an object literal the JSX sits in, outermost first, so a slot handed over
-  // as `anchoredThread={{ children: <X /> }}` is followed as `anchoredThread.children`.
+  // A branch the element `drawing` decides with what it passes is no item: it never changes
+  // while that element draws `comp`. The walk goes on through it, on either side.
+  const branch = (
+    item: Omit<Item, "inside" | "unit">,
+    decisive: readonly (ts.Node | undefined)[] = [item.node]
+  ) => {
+    if (!decidedBy(drawing, item.deps, decisive, comp)) push(item);
+  };
   let path = [...initialPath];
   let child: ts.Node = start;
   let current: ts.Node | undefined = start.parent;
   while (current !== undefined && current !== top && child !== comp.fn) {
     if (ts.isPropertyAssignment(current) && child === current.initializer) {
       path.unshift(current.name.getText());
+    } else if (ts.isCallExpression(current) && current.arguments.includes(child as ts.Expression)) {
+      // An object literal handed to a call is the call's argument, not the value of an attribute
+      // further up, so its properties name no part of that attribute's slot.
+      path = [];
     }
     if (ts.isJsxElement(current) && child !== current.openingElement) {
       // The forms read each element the mount sits in for what the layout changes about it: a
@@ -186,7 +227,7 @@ function walkFrom(
       }
       const hidden = attribute(current, "hidden");
       if (hidden !== undefined) {
-        push({
+        branch({
           at: where(hidden),
           deps: hidden.initializer === undefined ? [] : dependsOn(hidden.initializer, comp),
           expression: `<${text(current.openingElement.tagName)} ${text(hidden)}>`,
@@ -196,11 +237,12 @@ function walkFrom(
       }
       const tag = current.openingElement.tagName;
       if (!isPlainTag(tag)) {
-        const why = followElement(walk, comp, current, "children", [], depth + 1);
+        const drawn: Drawing = { element: current, inside, unit: comp, via: drawing };
+        const why = followElement(walk, drawn, "children", [], depth + 1);
         if (why !== undefined) unreadAt(walk, current.openingElement, `<${text(tag)}> ${why}`);
       }
     } else if (ts.isConditionalExpression(current) && child !== current.condition) {
-      push({
+      branch({
         at: where(current.condition),
         deps: dependsOn(current.condition, comp),
         expression: `${child === current.whenTrue ? "" : "!"}(${text(current.condition)}) ? …`,
@@ -212,7 +254,7 @@ function walkFrom(
       CONDITIONAL_OPERATORS.has(current.operatorToken.kind) &&
       child === current.right
     ) {
-      push({
+      branch({
         at: where(current.left),
         deps: dependsOn(current.left, comp),
         expression: `${text(current.left)} ${current.operatorToken.getText()} …`,
@@ -221,7 +263,7 @@ function walkFrom(
       });
     } else if (ts.isIfStatement(current) && child !== current.expression) {
       const arm = child === current.thenStatement ? "if" : "else of if";
-      push({
+      branch({
         at: where(current.expression),
         deps: dependsOn(current.expression, comp),
         expression: `${arm} (${text(current.expression)})`,
@@ -230,15 +272,18 @@ function walkFrom(
       });
     } else if (ts.isCaseClause(current)) {
       const switched = current.parent.parent;
-      push({
-        at: where(current.expression),
-        deps: dependsOn(switched.expression, comp),
-        expression: `switch (${text(switched.expression)}) case ${text(current.expression)}`,
-        kind: "conditional",
-        node: switched.expression,
-      });
+      branch(
+        {
+          at: where(current.expression),
+          deps: dependsOn(switched.expression, comp),
+          expression: `switch (${text(switched.expression)}) case ${text(current.expression)}`,
+          kind: "conditional",
+          node: switched.expression,
+        },
+        [switched.expression, current.expression]
+      );
     } else if (ts.isReturnStatement(current)) {
-      earlyReturns(current, comp, push);
+      earlyReturns(current, comp, branch);
     } else if (ts.isJsxAttribute(current)) {
       const element = current.parent.parent;
       const tag = text(tagOf(element) as ts.Node);
@@ -262,7 +307,8 @@ function walkFrom(
       });
       // An attribute of a plain element (an event handler, a value) draws nothing.
       if (isPlainTag(tagOf(element) as ts.JsxTagNameExpression)) return;
-      const why = followElement(walk, comp, element, name, path, depth + 1);
+      const drawn: Drawing = { element, inside, unit: comp, via: drawing };
+      const why = followElement(walk, drawn, name, path, depth + 1);
       if (why !== undefined) unreadAt(walk, current, `<${tag} ${name}={…}> ${why}`);
       path = [];
       const key = attribute(element, "key");
@@ -300,14 +346,29 @@ function walkFrom(
         if (helper.uses.length === 0) {
           unreadAt(walk, current, `${helper.what} nowhere the census can see`);
         }
-        for (const use of helper.uses) walkFrom(walk, use, comp, inside, depth + 1, [], top);
+        for (const use of helper.uses) {
+          walkFrom(walk, use, comp, { depth: depth + 1, drawing, inside, top });
+        }
         return;
       }
-      // Handed to a call the census does not follow as a helper: unread, unless the call draws
-      // what it is handed as it is, or where each function registered for it draws it
-      // (`CALL_WRAPPERS`).
-      const why = handedTo(walk, current, child, comp, depth + 1);
-      if (why !== undefined) unreadAt(walk, current, why);
+      const called = calledProp(current, child, comp);
+      if (called !== undefined && ts.isCallExpression(current)) {
+        // Handed to a function the element drawing `comp` hands it as a prop: drawn where that
+        // function draws it, and what the function answers where the call stands.
+        push({
+          at: where(current),
+          deps: [],
+          expression: `handed to ${text(current.expression)}(…)`,
+          kind: "slot",
+        });
+        followCalled(walk, comp, current, called, drawing, depth + 1);
+      } else {
+        // Handed to a call the census does not follow as a helper: unread, unless the call
+        // draws what it is handed as it is, or where each function registered for it draws it
+        // (`CALL_WRAPPERS`).
+        const why = handedTo(walk, current, child, comp, depth + 1);
+        if (why !== undefined) unreadAt(walk, current, why);
+      }
     }
     child = current;
     current = current.parent;
@@ -438,24 +499,142 @@ function followRegistered(walk: Walk, hook: string, index: number, depth: number
       unreadAt(walk, call, `${name}(…) is called in no component the census reads`);
     }
     for (const owner of owners) {
-      const fn = registeredFunction(call.arguments[0], owner);
-      const uses = fn === undefined ? [] : paramUses(fn, index, owner);
-      if (fn === undefined || uses.length === 0) {
-        const why =
-          fn === undefined
-            ? `is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback)`
-            : "registers a function that draws what it is handed nowhere the census can see";
-        unreadAt(walk, call, `${name}(…) ${why}, so the call drawing what it registers is unread`);
-        continue;
-      }
-      walk.receivers.add(owner.id);
-      for (const use of uses) walkFrom(walk, use, owner, true, depth, [], fn);
+      followFunction(
+        walk,
+        call.arguments[0],
+        index,
+        owner,
+        { depth, inside: true },
+        {
+          at: call,
+          drawsNowhere: `${name}(…) registers a function that draws what it is handed nowhere the census can see, so the call drawing what it registers is unread`,
+          noFunction: `${name}(…) is handed no function the census reads (hand it a function written there, or a local of ${owner.name} holding one or its useCallback and assigned nowhere else), so the call drawing what it registers is unread`,
+        }
+      );
     }
   }
 }
 
-/** The function a hook in `comp` is handed to register (`value`): one written there, a function
- *  of `comp`'s own, or a local of `comp`'s holding one, as it is or through `useCallback`. */
+/** The prop of `comp` that `current`, a call `child` is handed to, calls, with the argument
+ *  `child` is: a function its caller hands it (`render(…)`, `props.render(…)`, a class
+ *  component's `this.props.render(…)`). Undefined where `current` is no such call, or `child` a
+ *  function, which the walk reads as drawn by the call. */
+function calledProp(
+  current: ts.Node,
+  child: ts.Node,
+  comp: Comp
+): { readonly prop: string; readonly index: number } | undefined {
+  if (
+    !ts.isCallExpression(current) ||
+    ts.isArrowFunction(child) ||
+    ts.isFunctionExpression(child)
+  ) {
+    return undefined;
+  }
+  const index = current.arguments.indexOf(child as ts.Expression);
+  if (index < 0) return undefined;
+  const callee = current.expression;
+  if (ts.isIdentifier(callee)) {
+    const found = lookup(callee, comp);
+    return found.kind === "prop" ? { index, prop: found.prop } : undefined;
+  }
+  if (!ts.isPropertyAccessExpression(callee)) return undefined;
+  const props =
+    comp.cls === undefined
+      ? ts.isIdentifier(callee.expression) &&
+        lookup(callee.expression, comp).kind === "props-object"
+      : isThis(callee.expression, "props");
+  return props ? { index, prop: callee.name.text } : undefined;
+}
+
+/** Follows what `comp` hands a function of its props, `called.prop`, as the call's argument
+ *  `called.index`, into the function the element drawing `comp` hands it, as a slot is followed
+ *  into the component it is handed to: from each place the function draws that parameter, up to
+ *  the function and no further, since the walk that met the call goes on from the call, where
+ *  `comp` draws what the function answers. The element is the one the walk came into `comp`
+ *  through (`drawing`), else each element drawing `comp`. An element that may pass the prop in a
+ *  spread the census cannot read, one handing a value that is no function the census reads, and
+ *  a function drawing its parameter nowhere the census can see are unread. */
+function followCalled(
+  walk: Walk,
+  comp: Comp,
+  call: ts.CallExpression,
+  called: { readonly prop: string; readonly index: number },
+  drawing: Drawing | undefined,
+  depth: number
+): void {
+  const { program } = walk;
+  const { index, prop } = called;
+  const shown = `${text(call.expression)}(…)`;
+  const drawings = drawing === undefined ? drawingsOf(program, comp) : [drawing];
+  if (drawings.length === 0) {
+    unreadAt(
+      walk,
+      call,
+      `${shown} calls a prop of ${comp.name}, which no element the census reads draws`
+    );
+  }
+  if (drawing === undefined) {
+    for (const use of program.usesById.get(comp.id) ?? []) {
+      if (drawnIn(program, use.element).length === 0) {
+        unreadAt(
+          walk,
+          use.element,
+          `<${comp.name}> passes ${prop} in no component the census reads`
+        );
+      }
+    }
+  }
+  for (const at of drawings) {
+    const passed = passing(at, prop, 0);
+    if (passed === "spread") {
+      unreadAt(
+        walk,
+        at.element,
+        `<${comp.name}> may pass ${prop} in a spread the census cannot read, so what ${shown} draws is unread`
+      );
+      continue;
+    }
+    followFunction(
+      walk,
+      attributeExpression(passed),
+      index,
+      at.unit,
+      { depth, drawing: at.via, inside: at.inside },
+      {
+        at: passed ?? at.element,
+        drawsNowhere: `<${comp.name} ${prop}={…}> is handed a function that draws what it is handed nowhere the census can see, so what ${shown} draws is unread`,
+        noFunction: `<${comp.name} ${prop}={…}> is handed no function the census reads (hand it a function written there, or a local of ${at.unit.name} holding one or its useCallback and assigned nowhere else), so what ${shown} draws is unread`,
+      }
+    );
+  }
+}
+
+/** Resolves the function a caller hands over and follows each place it draws argument `index`,
+ *  ending at the function itself. The caller keeps its site discovery and unread wording. */
+function followFunction(
+  walk: Walk,
+  value: ts.Expression | undefined,
+  index: number,
+  owner: Comp,
+  context: WalkContext,
+  unread: { readonly at: ts.Node; readonly noFunction: string; readonly drawsNowhere: string }
+): void {
+  const fn = registeredFunction(value, owner);
+  const uses = fn === undefined ? [] : paramUses(fn, index, owner);
+  if (fn === undefined || uses.length === 0) {
+    unreadAt(walk, unread.at, fn === undefined ? unread.noFunction : unread.drawsNowhere);
+    return;
+  }
+  walk.receivers.add(owner.id);
+  for (const use of uses) walkFrom(walk, use, owner, { ...context, top: fn });
+}
+
+/** The function `value` is in `comp`, where a hook is handed it to register or an element as a
+ *  prop: one written there, or a function or a local of `comp`'s own holding one, as it is or
+ *  through `useCallback`, that no assignment writes again (`reassigned` in `known.ts`).
+ *  A binding written after its declaration may hold another function by the time the call runs,
+ *  so it is none. */
 function registeredFunction(
   value: ts.Expression | undefined,
   comp: Comp
@@ -463,9 +642,17 @@ function registeredFunction(
   let node = value;
   if (node !== undefined && ts.isIdentifier(node)) {
     const found = lookup(node, comp);
-    if (found.kind === "function") return found.node as ts.FunctionDeclaration;
+    if (found.kind === "function") {
+      return reassigned(node.text, found.node, comp)
+        ? undefined
+        : (found.node as ts.FunctionDeclaration);
+    }
     node =
-      found.kind === "local" && found.element === undefined ? found.decl.initializer : undefined;
+      found.kind === "local" &&
+      found.element === undefined &&
+      !reassigned(node.text, found.decl, comp)
+        ? found.decl.initializer
+        : undefined;
   }
   if (node !== undefined && ts.isCallExpression(node) && calleeName(node) === "useCallback") {
     node = node.arguments[0];
@@ -485,7 +672,7 @@ function paramUses(fn: ts.FunctionLikeDeclaration, index: number, comp: Comp): t
     if (ts.isIdentifier(node) && node !== param.name) {
       const found = lookup(node, comp);
       if (found.kind === "param" && found.fn === fn && found.index === index) {
-        if (drawsWhole(node)) uses.push(node);
+        if (drawsWhole(node, comp)) uses.push(node);
       }
     }
     ts.forEachChild(node, visit);
@@ -497,40 +684,50 @@ function paramUses(fn: ts.FunctionLikeDeclaration, index: number, comp: Comp): t
 /** A helper `current` is, which the walk, coming up from `child`, follows to each place `comp`
  *  draws what the helper holds: a helper of its module, a local holding the JSX or a function
  *  returning it, or a helper of `comp`'s own that `child` is handed to, by its parameter. Answers
- *  its name, those places, and what it is, for the line saying the census can see none of them. */
+ *  its name, those places, and what it is, for the line saying the census can see none of them.
+ *  A helper an assignment writes again may hold something else where it is used, so it has no
+ *  such places. For a module helper, `moduleRefs` includes writes in its declaring module. */
 function helperAt(
   program: Program,
   current: ts.Node,
   child: ts.Node,
   comp: Comp
 ): { readonly name: string; readonly uses: readonly ts.Node[]; readonly what: string } | undefined {
+  const again = " that an assignment writes again";
   if (isModuleHelper(current) && current !== comp.fn) {
     // A helper of its module, outside every component: follow each place a component it is
     // drawn in reads it, `comp` here, directly or through another helper of a module.
     const name = helperName(current);
+    const refs = moduleRefs(program, helperId(program, current));
+    const written =
+      !(
+        ts.isVariableDeclaration(current) &&
+        (ts.getCombinedNodeFlags(current) & ts.NodeFlags.Const) !== 0
+      ) && refs.some(assignedAt);
     return {
       name,
-      uses: moduleRefs(program, helperId(program, current)).filter(
-        (ref) => drawsWhole(ref) && drawnIn(program, ref).includes(comp)
-      ),
-      what: `${name}, a helper of its module, is drawn in ${comp.name}`,
+      uses: written
+        ? []
+        : refs.filter((ref) => drawsWhole(ref, comp) && drawnIn(program, ref).includes(comp)),
+      what: `${name}, a helper of its module${written ? again : ""}, is drawn in ${comp.name}`,
     };
   }
-  if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) {
+  if (
+    (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) ||
+    (ts.isFunctionDeclaration(current) && current !== comp.fn)
+  ) {
     // A local holding the JSX, or a helper returning it: follow each place it is used.
-    const name = current.name.text;
+    const name =
+      current.name !== undefined && ts.isIdentifier(current.name)
+        ? current.name.text
+        : "(anonymous)";
+    const refs = referencesOf(name, current, comp);
+    const written = reassigned(name, current, comp, refs);
+    const kind = ts.isVariableDeclaration(current) ? "a local" : "a helper";
     return {
       name,
-      uses: referencesOf(name, current, comp).filter(drawsWhole),
-      what: `${name}, a local of ${comp.name}, is drawn`,
-    };
-  }
-  if (ts.isFunctionDeclaration(current) && current !== comp.fn) {
-    const name = current.name?.text ?? "(anonymous)";
-    return {
-      name,
-      uses: referencesOf(name, current, comp).filter(drawsWhole),
-      what: `${name}, a helper of ${comp.name}, is drawn`,
+      uses: written ? [] : refs.filter((use) => drawsWhole(use, comp)),
+      what: `${name}, ${kind} of ${comp.name}${written ? again : ""}, is drawn`,
     };
   }
   if (
@@ -543,6 +740,8 @@ function helperAt(
   // Handed to a helper of the component's own (`page(list, row)`): follow its parameter to
   // where the helper draws it, and from there to where the helper is called.
   const callee = lookup(current.expression, comp);
+  const decl =
+    callee.kind === "local" ? callee.decl : callee.kind === "function" ? callee.node : undefined;
   const init = callee.kind === "local" ? callee.decl.initializer : undefined;
   const fn =
     init !== undefined && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))
@@ -550,13 +749,21 @@ function helperAt(
       : callee.kind === "function"
         ? (callee.node as ts.FunctionDeclaration)
         : undefined;
+  const name = current.expression.text;
+  if (fn !== undefined && decl !== undefined && reassigned(name, decl, comp)) {
+    return {
+      name,
+      uses: [],
+      what: `${name}, a helper of ${comp.name}${again}, draws what it is handed`,
+    };
+  }
   const index = current.arguments.indexOf(child as ts.Expression);
   const param = fn?.parameters[index];
   if (fn === undefined || param === undefined || !ts.isIdentifier(param.name)) return undefined;
   return {
     name: param.name.text,
     uses: paramUses(fn, index, comp),
-    what: `${current.expression.text}, a helper of ${comp.name}, draws its ${param.name.text}`,
+    what: `${name}, a helper of ${comp.name}, draws its ${param.name.text}`,
   };
 }
 
@@ -590,13 +797,14 @@ function earlyReturns(
   }
 }
 
-/** Whether `use` places the slot or element it names whole (`placed`). */
-const drawsWhole = (use: ts.Node): boolean => placed(use, []) !== undefined;
+/** Whether `use`, in `comp`, places the slot or element it names whole (`placed`). */
+const drawsWhole = (use: ts.Node, comp: Comp): boolean => placed(use, [], comp) !== undefined;
 
-/** Whether a use of a slot prop places the slot itself: drawn as a child, passed on whole to
- *  another element, portalled, or returned. Answers the parts of `subpath` still to reach, or
- *  undefined where the use only reads something out of the prop (a field, a test). */
-function placed(use: ts.Node, subpath: readonly string[]): string[] | undefined {
+/** Whether a use of a slot prop in `comp` places the slot itself: drawn as a child, passed on
+ *  whole to another element, handed to a helper or to a function `comp`'s caller hands it,
+ *  portalled, or returned. Answers the parts of `subpath` still to reach, or undefined where the
+ *  use only reads something out of the prop (a field, a test). */
+function placed(use: ts.Node, subpath: readonly string[], comp: Comp): string[] | undefined {
   let node: ts.Node = use;
   const rest = [...subpath];
   for (;;) {
@@ -635,12 +843,13 @@ function placed(use: ts.Node, subpath: readonly string[]): string[] | undefined 
       if (ts.isVariableDeclaration(parent) && parent.initializer === node) return rest;
       if (
         ts.isCallExpression(parent) &&
-        ts.isIdentifier(parent.expression) &&
+        (ts.isIdentifier(parent.expression) || calledProp(parent, node, comp) !== undefined) &&
         parent.arguments.includes(node as ts.Expression) &&
         rest.length === 0
       ) {
-        // Handed to a helper; the walk up follows the helper's parameter, where the helper is
-        // the component's own or its module's.
+        // Handed to a helper, or to a function the caller of `comp` hands it as a prop; the walk
+        // up follows the helper's parameter, where the helper is the component's own or its
+        // module's, or the function's (`followCalled`).
         return rest;
       }
       if (ts.isReturnStatement(parent) || ts.isArrowFunction(parent)) {
@@ -666,11 +875,6 @@ function unreadAt(walk: Walk, node: ts.Node, what: string): void {
   walk.unread.push(`${where(node)}: ${what}`);
 }
 
-/** A tag of the platform's own (`div`), which draws what it holds as it is. */
-function isPlainTag(tag: ts.JsxTagNameExpression): boolean {
-  return ts.isJsxNamespacedName(tag) || (ts.isIdentifier(tag) && /^[a-z]/.test(tag.text));
-}
-
 /** Library elements that draw what they wrap as it is, by `<module>#<export>`, each with why the
  *  census reads it as a plain element. Any other library element between a mount and the routes
  *  is unread. */
@@ -680,37 +884,18 @@ const LIBRARY_WRAPPERS: Readonly<Record<string, string>> = {
     "draws its children, or its fallback until they first load; a tree it has drawn that suspends again is hidden and kept, not unmounted",
 };
 
-/** The binding element of a component's props that `name` is read out of. */
-function propBinding(comp: Comp, name: string): ts.BindingElement | undefined {
-  const patterns: ts.BindingName[] = [];
-  if (comp.cls === undefined) {
-    const first = comp.fn.parameters[0];
-    if (first !== undefined) patterns.push(first.name);
-  } else {
-    const visit = (node: ts.Node) => {
-      if (ts.isVariableDeclaration(node) && node.initializer && isThis(node.initializer, "props")) {
-        patterns.push(node.name);
-      }
-      ts.forEachChild(node, visit);
-    };
-    if (comp.fn.body !== undefined) visit(comp.fn.body);
-  }
-  for (const pattern of patterns) {
-    const hit = bindingNamed(pattern, name);
-    if (hit !== undefined && hit !== true) return hit;
-  }
-  return undefined;
-}
-
 /** A tag a component takes as a prop (`as: Tag = "div"`), which draws a plain element where its
- *  default and every value the component's users pass are strings. */
+ *  default and every value the component's users pass are strings, and no spread at a use may
+ *  pass another (`spreadMayPass`). */
 function plainTagProp(program: Program, comp: Comp, tag: ts.Identifier): boolean {
   const found = lookup(tag, comp);
   if (found.kind !== "prop") return false;
   const fallback = propBinding(comp, tag.text)?.initializer;
   if (fallback !== undefined && !ts.isStringLiteralLike(fallback)) return false;
   return (program.usesById.get(comp.id) ?? []).every(({ element }) => {
-    if (spreads(element).length > 0) return false;
+    if (spreads(element).some((spread) => spreadMayPass(program, spread, found.prop))) {
+      return false;
+    }
     const passed = attribute(element, found.prop);
     if (passed === undefined) return fallback !== undefined;
     const value = passed.initializer;
@@ -757,23 +942,23 @@ function drawsAsItIs(program: Program, comp: Comp, element: ts.Node): boolean {
 }
 
 /** Follows a slot handed to the component an element draws, its `prop` (`children`, for what
- *  the element wraps), into that component's body. Answers why the census cannot, where it
- *  cannot: the element names no component it reads, or the component draws the slot nowhere it
- *  can see; for an element it cannot read, with the ways out. */
+ *  the element wraps), into that component's body, the element being `drawing`'s. Answers why the
+ *  census cannot, where it cannot: the element names no component it reads, or the component
+ *  draws the slot nowhere it can see; for an element it cannot read, with the ways out. */
 function followElement(
   walk: Walk,
-  comp: Comp,
-  element: ts.Node,
+  drawing: Drawing,
   prop: string,
   subpath: readonly string[],
   depth: number
 ): string | undefined {
   const { program } = walk;
+  const { element } = drawing;
   const id = tagComp(program, modOf(program, element), element);
   if (id !== undefined && program.comps.has(id)) {
-    return followSlot(walk, id, prop, subpath, depth);
+    return followSlot(walk, id, prop, subpath, depth, drawing);
   }
-  if (prop === "children" && drawsAsItIs(program, comp, element)) return undefined;
+  if (prop === "children" && drawsAsItIs(program, drawing.unit, element)) return undefined;
   // A library element is read as a plain one (`LIBRARY_WRAPPERS`) only where it wraps the slot,
   // and only for the tags `drawsAsItIs` reads that table for (`libraryKey`).
   const wrapper =
@@ -786,16 +971,17 @@ function followElement(
 }
 
 /** Where `receiver` draws what it was handed as `prop` (at `subpath` inside it, for an object
- *  handed over), and what decides whether it does: a class component's through `this.props`.
- *  A function component that spreads its whole props into a component's element hands the slot
- *  on to it (`handsOn`), and the census follows it there. Answers why the census cannot follow
- *  it, where it cannot. */
+ *  handed over) by the element `drawing`, and what decides whether it does: a class component's
+ *  through `this.props`. A function component that spreads its whole props into a component's
+ *  element hands the slot on to it (`handsOn`), and the census follows it there. Answers why the
+ *  census cannot follow it, where it cannot. */
 function followSlot(
   walk: Walk,
   receiverId: string,
   prop: string,
   subpath: readonly string[],
-  depth: number
+  depth: number,
+  drawing: Drawing
 ): string | undefined {
   const receiver = walk.program.comps.get(receiverId);
   if (receiver?.fn.body === undefined) return "is no component with a body the census reads";
@@ -825,7 +1011,7 @@ function followSlot(
         ) {
           drawn = true;
           walk.receivers.add(receiverId);
-          followSpread(walk, parent, receiver, prop, subpath, depth);
+          followSpread(walk, parent, receiver, prop, subpath, depth, drawing);
         }
       }
     } else if (
@@ -836,11 +1022,11 @@ function followSlot(
     ) {
       start = node;
     }
-    const rest = start === undefined ? undefined : placed(start, subpath);
+    const rest = start === undefined ? undefined : placed(start, subpath, receiver);
     if (start !== undefined && rest !== undefined) {
       drawn = true;
       walk.receivers.add(receiverId);
-      walkFrom(walk, start, receiver, true, depth, rest);
+      walkFrom(walk, start, receiver, { depth, drawing, inside: true, path: rest });
     }
     ts.forEachChild(node, visit);
   };
@@ -869,16 +1055,17 @@ function handsOn(spread: ts.JsxSpreadAttribute, prop: string): boolean {
   );
 }
 
-/** Follows a slot `receiver` hands on in a spread of its whole props (`handsOn`), as the walk
- *  follows one passed on by name: into the component the element draws, and up from the element
- *  in `receiver`. */
+/** Follows a slot `receiver`, drawn by the element `drawing`, hands on in a spread of its whole
+ *  props (`handsOn`), as the walk follows one passed on by name: into the component the element
+ *  draws, and up from the element in `receiver`. */
 function followSpread(
   walk: Walk,
   spread: ts.JsxSpreadAttribute,
   receiver: Comp,
   prop: string,
   subpath: readonly string[],
-  depth: number
+  depth: number,
+  drawing: Drawing
 ): void {
   const element = spread.parent.parent;
   const passed = `<${text(tagOf(element) as ts.Node)} ${text(spread)}>`;
@@ -890,7 +1077,9 @@ function followSpread(
     kind: "slot",
     unit: receiver,
   });
-  const why = followElement(walk, receiver, element, prop, subpath, depth + 1);
+  const inner: Drawing = { element, inside: true, unit: receiver, via: drawing };
+  const why = followElement(walk, inner, prop, subpath, depth + 1);
   if (why !== undefined) unreadAt(walk, spread, `${passed} ${why}`);
-  walkFrom(walk, ts.isJsxOpeningElement(element) ? element.parent : element, receiver, true, depth);
+  const from = ts.isJsxOpeningElement(element) ? element.parent : element;
+  walkFrom(walk, from, receiver, { depth, drawing, inside: true });
 }

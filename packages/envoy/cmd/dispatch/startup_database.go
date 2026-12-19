@@ -164,6 +164,20 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
 	}
 
+	// artifact_version_counts (migration 20261203071000) holds each artifact's version count, kept
+	// by 20261203071001's database triggers from the deploy on so pods of the older build keep it
+	// during a roll, and this stores a row for each artifact that has none, in committed batches
+	// before this process listens: one whose versions were all written before the triggers, or one
+	// with no version written since its creation, an artifact made after the triggers that has no
+	// version yet among them. An artifact with no row is counted by each reader with count(*). A
+	// failed fill exits this pod, stops the rollout and leaves the old pods serving.
+	if filled, err := store.FillVersionCounts(ctx, database.Pool); err != nil {
+		slog.Error("dispatch: fill artifact_version_counts for the artifacts stored before this release", "error", err)
+		os.Exit(1)
+	} else if filled > 0 {
+		slog.Info("dispatch: filled artifact_version_counts for the artifacts stored before this release", "rows", filled)
+	}
+
 	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
 	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
 	// the deploy on, and this fills it for the events stored before that in committed batches
@@ -349,8 +363,10 @@ func explainMigrateError(err error) error {
 }
 
 // dashboardPublishTimeout bounds the boot's publish of its dashboard build and the prune after it.
-// A first publish writes the whole build, 45 files and 5.4 MB for the dashboard of 2026-10-27; a
-// restart on a stored build writes nothing.
+// A build has 345 files and about 28 MB; a first publish writes 217 to 312 files and 14 to 19 MB.
+// It holds the graph arrival gate through that write, until commit;
+// measured upper bounds on the hold were 0.94 to 2.53 s across seven first publishes.
+// A restart on a stored build writes no assets.
 const dashboardPublishTimeout = 60 * time.Second
 
 // publishDashboard stores the dashboard build at webDistDir in the database

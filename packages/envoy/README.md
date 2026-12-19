@@ -185,7 +185,7 @@ From the repository root, run `bash .github/actions/install-model-tools/install.
 Add the directory of the printed `QUINT` to `PATH` and export the printed `QUINT_HOME`.
 The tests fail if Quint or its evaluator is missing.
 
-`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` runs a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fails without them.
+`internal/dispatch/api`'s `TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce` and `internal/dispatch/store`'s `TestADumpTakenBetweenC1AndC2RestoresInParallel` each run a `pg_dump` and a `pg_restore` of the server's major version or later, from `PATH` or from `/usr/lib/postgresql/<major>/bin` (`postgresql-client-18` on a Debian host), and fail without them.
 
 Set `LEGION_TEST_MODEL_TRACE_CACHE` to an absolute directory owned by one test run to share
 Quint traces across replay packages and fault trees. An entry is keyed by the pinned Quint and
@@ -536,8 +536,12 @@ are in [`consumernames/README.md`](consumernames/README.md).
   such read).
   - Every disconnect shuts the gate, and each reconnect reads the marker again.
   - A converted bucket stops the process, naming `ENVOY_CONSUMER_NAMES`.
-  - A read that fails keeps the gate shut and is read again. Meanwhile a registration is answered
-    `503 consumer_error` naming the marker.
+  - A read that fails keeps the gate shut and is read again.
+  - A registration that finds the gate shut, after a reconnect whose read has not answered yet or
+    while a failed read waits to run again, reads the marker on the current connection itself,
+    sharing a read another registration has out, within its own budget. It is answered once that
+    read opens the gate, and `503 consumer_error` naming the marker when the read fails, says the
+    cutover is done or does not answer within the budget.
   - At the start, a marker the listener cannot read makes the start wait rather than run fixed
     names unread.
   - A read the listener's user may not make is no marker, so the gate opens: the listener beside

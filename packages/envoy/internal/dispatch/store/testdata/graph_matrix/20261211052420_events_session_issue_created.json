@@ -1,0 +1,7 @@
+{
+  "basis": "The non-transactional marker as its first line and one statement, create index concurrently … on events: that table is the build's target, and no first lock is taken, as in the row of 20261210232943_check_results_id_text.up.sql.",
+  "mode": "nontransactional",
+  "allowed": ["events"],
+  "required": ["events"],
+  "target": "events"
+}

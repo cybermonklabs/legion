@@ -49,6 +49,9 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# go-licenses' also for @go_module_proxy_go_licenses (MODULE.bazel), the declared tree of the
+# modules it links, which //packages/envoy:merge_window_image's build reads in place of a module
+# proxy.
 # keep
 filegroup(
     name = "pinned_go_licenses",
@@ -60,6 +63,7 @@ filegroup(
         "//.github/scripts:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/envoy:__pkg__",
+        "@go_module_proxy_go_licenses//:__pkg__",
     ],
 )
 
@@ -137,6 +141,7 @@ filegroup(
         "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/repositoryinputs:all_files",
+        "//tools/bazelci/results:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
@@ -161,10 +166,10 @@ filegroup(
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",
-        "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",
         "//tools/quality/internal/diag:all_files",
         "//tools/quality/internal/gitx:all_files",
+        "//tools/quality/internal/jobstart:all_files",
         "//tools/quality/internal/plant:all_files",
         "//tools/quality/internal/process:all_files",
         "//tools/quality/internal/processtest:all_files",
@@ -189,6 +194,7 @@ filegroup(
 # keep
 harness_test(
     name = "gofmt",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "//.github/scripts:gofmt-check.sh",
     args = ["tools"],
     data = [

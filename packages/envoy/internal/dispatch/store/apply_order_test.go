@@ -1,8 +1,10 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -10,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -502,14 +505,17 @@ func varyingIn(t *testing.T, ctx context.Context, store *Store, varying runVaryi
 // applyOrderSeedEntry is one entry of applyOrderSeedValues. A table's entry, keyed by the table's
 // name, gives its rows (rows), each as column → SQL literal: two rows, or one for a table that
 // holds one row at most. A column's entry, keyed `<table>.<column>`, gives the literal every row
-// of the table takes in that column (literal). meets names the constraint, the trigger or the type
-// the entry meets. A column the entry names that the table does not have at the schema being
-// seeded is left out, and so is an entry of a table that schema does not hold, so one entry fits
-// an older prefix too.
+// of the table takes in that column (literal). A table only its own protocol writes, which refuses
+// a row written in a savepoint, has its entry give the statements that write its rows through
+// that protocol instead (statements), run in one transaction of their own with no savepoint.
+// meets names the constraint, the trigger or the type the entry meets. A column the entry names
+// that the table does not have at the schema being seeded is left out, and so is an entry of a
+// table that schema does not hold, so one entry fits an older prefix too.
 type applyOrderSeedEntry struct {
-	meets   string
-	rows    []map[string]string
-	literal string
+	meets      string
+	rows       []map[string]string
+	literal    string
+	statements []string
 }
 
 // seedCommitSHA is a commit's sha as GitHub writes it, forty lower-case hex digits.
@@ -602,11 +608,21 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "delivery_settings_singleton_check, one row; delivery_settings_production_job_names_check, at least one job",
 		rows:  []map[string]string{{"production_job_names": "'{deploy}'"}},
 	},
-	"deploys.commit_sha":           {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
-	"deploys.image_digest":         {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
-	"deploys.program":              {meets: "deploys_program_check", literal: "'dispatch'"},
-	"deploys.source":               {meets: "deploys_source_check", literal: "'route'"},
-	"design_gates.step":            {meets: "design_gates_step_check", literal: "'spec'"},
+	"deploys.commit_sha":   {meets: "deploys_commit_sha_check", literal: seedCommitSHA},
+	"deploys.image_digest": {meets: "deploys_image_digest_check", literal: "'sha256:' || repeat('0', 64)"},
+	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
+	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
+	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
+	"document_block_spans": {
+		meets: "document_block_spans_artifact_id_held_in_version_fkey, the table's key to itself, whose NOT NULL column " +
+			"version the seed takes from no parent, by rows at version 1 held in no other block, so the key reads no row " +
+			"(a null held_in, start and length, as document_block_spans_check1 ties the three); " +
+			"document_block_spans_check, a present block's text and a removed block's null text",
+		rows: []map[string]string{
+			{"version": "1", "held_in": "null", "start": "null", "length": "null"},
+			{"version": "1", "held_in": "null", "start": "null", "length": "null", "text": "null"},
+		},
+	},
 	"embedding_window_states.kind": {meets: "embedding_window_states_kind_check", literal: "'document_block'"},
 	"embeddings.kind":              {meets: "embeddings_kind_check", literal: "'issue'"},
 	"events": {
@@ -634,6 +650,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		rows: []map[string]string{
 			{"message_id": "null"},
 			{"message_id": "'00000000-0000-4000-8000-000000000002'"},
+		},
+	},
+	"graph_node_heads.locked_xid": {meets: "the type xid8, which the seed has no value for: a head no graph transaction holds", literal: "null"},
+	"graph_transactions": {
+		meets: "graph_transactions_close, the deferred trigger that refuses a row the protocol did not seal in the top-level " +
+			"transaction that wrote it, so no savepoint's row passes: one service writer's transaction, opened and sealed with no node",
+		statements: []string{
+			`select public.graph_tx_open('{"kind": "service", "service": "apply-order-seed"}'::jsonb, '{}'::text[], '{}'::text[], '{}'::text[], '{}'::text[])`,
+			`select public.graph_tx_seal()`,
 		},
 	},
 	"handoffs.phase":        {meets: "handoffs_phase_check", literal: "'implement'"},
@@ -1141,7 +1166,8 @@ func reachesItself(table string, parents map[string][]string, placed map[string]
 // commit, the error and the constraint or trigger Postgres names. A deferred constraint trigger
 // fires at that commit, after the rows' savepoints, so a row it refuses is never dropped. The log
 // also names each table the seed leaves with one row, the one row it wrote, which is compared on
-// that row alone, with no null row for its nullable columns.
+// that row alone, with no null row for its nullable columns. A table whose entry gives statements
+// is written by them alone, in one transaction with no savepoint (seedStatementRows).
 func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(format string, args ...any)) error {
 	var held int
 	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
@@ -1150,6 +1176,9 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 	if held > 0 {
 		logf("seed: %s already holds %d row(s), which its migration or a trigger wrote: the seed writes it none", table.name, held)
 		return nil
+	}
+	if entry, ok := applyOrderSeedValues[table.name]; ok && entry.statements != nil {
+		return seedStatementRows(ctx, conn, table, entry.statements, logf)
 	}
 	rows, ok := seedEntryRows(table.name)
 	if !ok {
@@ -1215,6 +1244,36 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 		return fmt.Errorf("%s refuses the seed %s: %w%s", table.name, at, err, named)
 	}
 	return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
+}
+
+// seedStatementRows writes table's rows by its entry's statements, run in order in one
+// transaction of their own with no savepoint, for a table only its own protocol writes and whose
+// protocol refuses a row a subtransaction wrote. A refusal of any statement or at the commit rolls
+// the transaction back and is the error it answers, naming the table, the statement or the commit
+// and the error; so is a commit that leaves the table with no row.
+func seedStatementRows(ctx context.Context, conn *pgx.Conn, table *seedTable, statements []string, logf func(format string, args ...any)) error {
+	at := "at its commit"
+	err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		for i, statement := range statements {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				at = fmt.Sprintf("in its entry's statement %d", i+1)
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("%s refuses the seed %s: %w", table.name, at, err)
+	}
+	var held int
+	if err := conn.QueryRow(ctx, "select count(*) from "+table.name).Scan(&held); err != nil {
+		return fmt.Errorf("seed %s: count the rows its entry's statements wrote: %w", table.name, err)
+	}
+	if held == 0 {
+		return fmt.Errorf("%s holds no row after its entry's %d statement(s)", table.name, len(statements))
+	}
+	logf("seed: %s holds %d row(s), which its entry's statements wrote through its protocol", table.name, held)
+	return nil
 }
 
 // parentKeys is key's parent columns of the parent's first two rows whose columns of the key are
@@ -1864,24 +1923,14 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 }
 
 // The base the run's tree lands onto and the run's head agree in both orders over the seed's rows.
-// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base CI names in
-// LEGION_BASE_SHA (.github/scripts/with-legion-base.sh), which the test leg holds in its checkout;
-// the head is DISPATCH_MIGRATION_HEAD where set, else the checkout's HEAD, the commit the leg
-// tests. Both sets are read with git from the real checkout, not Bazel's runfiles tree.
+// The base is DISPATCH_MIGRATION_BASE where a caller sets it, else the change base's migrations
+// that @dispatch_migrations_base holds (changeBaseMigrations). The head is DISPATCH_MIGRATION_HEAD
+// where set, else the migrations this binary embeds, the tree the run tests. A commit either
+// variable names is read with git from the real checkout, not Bazel's runfiles tree. Bazel passes
+// neither, so its run reads declared inputs alone and its key holds the two sets, not the base's
+// commit id.
 func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
-	commit := os.Getenv("DISPATCH_MIGRATION_BASE")
-	if commit == "" {
-		commit = os.Getenv("LEGION_BASE_SHA")
-	}
-	if commit == "" {
-		testdb.SkipOutsideCI(t, "neither DISPATCH_MIGRATION_BASE nor LEGION_BASE_SHA names a commit: set one to the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)")
-	}
-	head := os.Getenv("DISPATCH_MIGRATION_HEAD")
-	if head == "" {
-		head = "HEAD"
-	}
-	ctx := context.Background()
 	// This comparison reads the fetched commits, so every git child stands in the checkout
 	// rather than Bazel's runfiles directory and writes nothing there.
 	gitRevParse := func(dir string, args ...string) string {
@@ -1895,35 +1944,120 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
-	head = gitRevParse(root, "--verify", head+"^{commit}")
-	const dir = "packages/envoy/internal/dispatch/store"
-	migrationsAt := func(which, revision string, historical bool) fs.FS {
-		files, err := gitfs.Read(root, revision, dir+"/migrations")
+	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
+		root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
+		commit := gitRevParse(root, "--verify", revision+"^{commit}")
+		files, err := gitfs.Read(root, commit, applyOrderPackage+"/migrations")
 		if err != nil {
 			t.Fatalf("read the %s's migrations: %v", which, err)
 		}
-		// A base predating the census removal still holds companions its loader accepted.
-		// Leave only those historical companions out; the head must satisfy today's loader.
 		if historical {
-			for name := range files {
-				if strings.HasSuffix(name, ".census.sql") {
-					delete(files, name)
-				}
-			}
+			dropCensusCompanions(files)
 		}
-		set, err := fs.Sub(files, dir)
+		set, err := fs.Sub(files, applyOrderPackage)
 		if err != nil {
 			t.Fatalf("serve the %s's migrations as migrations/: %v", which, err)
 		}
-		return set
+		return set, commit + ", read with git"
 	}
-	base, headSet := migrationsAt("base", commit, true), migrationsAt("head", head, false)
-	t.Logf("apply order: base %s, head %s; both sets read with git from %s/migrations", commit, head, dir)
-	result := compareApplyOrders(t, ctx, base, headSet, seedEveryTable(t.Logf), nil)
+	var baseSet fs.FS
+	var base string
+	if revision := os.Getenv("DISPATCH_MIGRATION_BASE"); revision != "" {
+		baseSet, base = migrationsAt("base", revision, true)
+	} else {
+		baseSet, base = changeBaseMigrations(t)
+	}
+	headSet, head := fs.FS(migrationFiles), "the migrations this binary embeds"
+	if revision := os.Getenv("DISPATCH_MIGRATION_HEAD"); revision != "" {
+		headSet, head = migrationsAt("head", revision, false)
+	}
+	t.Logf("apply order: base %s (%s); head %s (%s)", base, migrationSetDigest(t, baseSet), head, migrationSetDigest(t, headSet))
+	result := compareApplyOrders(t, context.Background(), baseSet, headSet, seedEveryTable(t.Logf), nil)
 	if result.difference != "" {
 		t.Error(result.difference)
 	}
+}
+
+// applyOrderPackage is this package's directory below the repository's root, where a commit and
+// the change base's repository hold its migrations/.
+const applyOrderPackage = "packages/envoy/internal/dispatch/store"
+
+// migrationSetDigest is the count of the files of set's migrations/ and the sha256 of the lines
+// `<the file's sha256>  <its name>`, one a file in name order, as sha256sum writes them, so a
+// reader recomputes it with git and sha256sum for the commit it expects the test to have compared.
+func migrationSetDigest(t *testing.T, set fs.FS) string {
+	t.Helper()
+	entries, err := fs.ReadDir(set, "migrations")
+	if err != nil {
+		t.Fatalf("list the migrations whose digest the log names: %v", err)
+	}
+	var lines strings.Builder
+	for _, entry := range entries {
+		data, err := fs.ReadFile(set, "migrations/"+entry.Name())
+		if err != nil {
+			t.Fatalf("read migration %s for its digest: %v", entry.Name(), err)
+		}
+		fmt.Fprintf(&lines, "%x  %s\n", sha256.Sum256(data), entry.Name())
+	}
+	return fmt.Sprintf("%d files, sha256 %x", len(entries), sha256.Sum256([]byte(lines.String())))
+}
+
+// dropCensusCompanions leaves out of a base's files the census companions that a base predating
+// their removal still holds, which its loader accepted; the head must satisfy today's loader.
+func dropCensusCompanions(files fstest.MapFS) {
+	for name := range files {
+		if strings.HasSuffix(name, ".census.sql") {
+			delete(files, name)
+		}
+	}
+}
+
+// changeBaseMigrations reads the change base's migrations from @dispatch_migrations_base
+// (bazel/change_base.bzl), the repository that MODULE.bazel fills from LEGION_BASE_SHA, the change
+// base CI names (.github/scripts/with-legion-base.sh), and whose state file
+// DISPATCH_MIGRATION_BASE_STATE names in the test's runfiles: under state base, each file of the
+// base's migrations/, served as migrations/, and a line naming it for the log. A run with no such
+// repository, or whose repository holds no base (state none or unset), named no base, which skips
+// the test outside CI and fails it in CI.
+func changeBaseMigrations(t *testing.T) (fs.FS, string) {
+	t.Helper()
+	const noBase = "the run names no change base: give bazel test LEGION_BASE_SHA=<commit>, or go test DISPATCH_MIGRATION_BASE=<commit>, the base the run's tree lands onto (in a checkout, git merge-base HEAD origin/main)"
+	rel, root := os.Getenv("DISPATCH_MIGRATION_BASE_STATE"), cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+	switch {
+	case rel == "":
+		testdb.SkipOutsideCI(t, "DISPATCH_MIGRATION_BASE_STATE is unset: %s", noBase)
+	case !filepath.IsLocal(filepath.FromSlash(rel)):
+		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE must name a relative path inside the test's runfiles, got %q", rel)
+	case root == "":
+		t.Fatalf("DISPATCH_MIGRATION_BASE_STATE is set, but neither RUNFILES_DIR nor TEST_SRCDIR is set")
+	}
+	stateFile := filepath.Join(root, filepath.FromSlash(rel))
+	text, err := os.ReadFile(stateFile)
+	if err != nil {
+		t.Fatalf("read @dispatch_migrations_base's state: %v", err)
+	}
+	switch state := strings.TrimSpace(string(text)); state {
+	case "base":
+	case "none", "unset":
+		testdb.SkipOutsideCI(t, "@dispatch_migrations_base's state is %s: %s", state, noBase)
+	default:
+		t.Fatalf("@dispatch_migrations_base's state is %q, none of base, none and unset", state)
+	}
+	dir := filepath.Join(filepath.Dir(stateFile), "files", filepath.FromSlash(applyOrderPackage), "migrations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read the change base's migrations: %v", err)
+	}
+	files := fstest.MapFS{}
+	for _, entry := range entries {
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatalf("read the change base's migration %s: %v", entry.Name(), err)
+		}
+		files["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
+	}
+	dropCensusCompanions(files)
+	return files, "the change base's migrations in @dispatch_migrations_base"
 }
 
 // The divergent pair of the spec: the base creates t (n) and doubles n at a higher version, and

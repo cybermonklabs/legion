@@ -983,7 +983,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // cannot take among them: the first Pin returns it before it sets anything, so Exec runs no
 // statement of the migration and starts no watch under such a Timeout.
 func (l Locking) Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	if migration.NonTransactional || nonTransactionalHeader(migration.SQL) {
+	if migration.NonTransactional || NonTransactionalHeader(migration.SQL) {
 		return fmt.Errorf("migration %s is non-transactional; this transactional runner cannot apply it", migration.Name)
 	}
 	if err := l.Pin(ctx, tx); err != nil {

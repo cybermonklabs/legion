@@ -81,6 +81,7 @@ go_library(
         "node_exchange.go",
         "panic.go",
         "parse.go",
+        "parts_headline.go",
         "pointers.go",
         "position.go",
         "prepare_list.go",
@@ -148,7 +149,7 @@ go_library(
 
 go_test(
     name = "pmdoc_test",
-    timeout = "long",  # keep
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 222.3 s
     srcs = [
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
@@ -232,6 +233,7 @@ go_test(
         "paragraph_line_verdicts_test.go",
         "parse_nul_test.go",
         "parse_test.go",
+        "parts_headline_test.go",
         "plain_tree_test.go",
         "pointers_test.go",
         "position_test.go",
@@ -273,6 +275,7 @@ go_test(
         "typed_nesting_test.go",
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
+        "units16_cases_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -301,6 +304,7 @@ go_test(
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
         # search_origins_test.go reads the api package's pinned search sources and records.
         "//packages/envoy/internal/dispatch/api:search_origin_baselines",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],
@@ -313,6 +317,7 @@ go_test(
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/units16cases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/stacktest",
         "//packages/envoy/internal/testwait",
@@ -372,6 +377,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 309.9 s
     of = "pmdoc_test",
     args = [
         "-test.run",

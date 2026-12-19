@@ -82,8 +82,8 @@ import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import {
-  memoryRoot,
   temporaryDirectories,
   temporaryDirectory,
 } from "@legion/test-fixtures/temporary-directories";
@@ -4732,16 +4732,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     /** Lets what a tick started run to its end: the interval callback awaits neither the activity
      * report nor the schedule's tick, so a few turns of the event loop stand in for the awaits
-     * the production caller does not make. It waits on no duration — three `setTimeout(0)` turns
-     * cover the measurement's own file reads and the send's fetch — and a test asserting that
-     * something happened waits on that event instead; this is for asserting that nothing did.
+     * the production caller does not make. It waits on no duration — three turns of the event
+     * loop (`turn`, after its I/O is read in) cover the measurement's own file reads and the send's
+     * fetch — and a test asserting that something happened waits on that event instead; this is
+     * for asserting that nothing did.
      */
     const drain = async (): Promise<void> => {
-      for (let turn = 0; turn < 3; turn += 1) {
-        const passed = Promise.withResolvers<void>();
-        setTimeout(passed.resolve, 0);
-        await passed.promise;
-      }
+      for (let pass = 0; pass < 3; pass += 1) await turn();
     };
 
     interface CapabilitySession {

@@ -7,6 +7,8 @@ import (
 	"testing/fstest"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // graphStoreVersion is the migration that creates the node and tuple store. The next version is
@@ -27,7 +29,7 @@ const (
 
 // appliedSession is what the session a marked migration was applied on held at the moment its
 // statement returned, read on that session itself through the runner's own hook
-// (Store.afterNonTransactionalStatement): its backend, whether it holds the runner's migration
+// (Store.afterMigrationStatement): its backend, whether it holds the runner's migration
 // key, its transaction status and txid_current_if_assigned(), null while it has no transaction
 // id.
 type appliedSession struct {
@@ -45,7 +47,10 @@ type appliedSession struct {
 // takes the key on that session before it applies anything and holds it until it closes it.
 func readAppliedSessions(store *Store) *[]appliedSession {
 	sessions := &[]appliedSession{}
-	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+	store.afterMigrationStatement = func(ctx context.Context, m pgmigrate.Migration, conn *pgx.Conn) error {
+		if !m.NonTransactional {
+			return nil
+		}
 		session := appliedSession{status: conn.PgConn().TxStatus()}
 		if err := conn.QueryRow(ctx, `
 			select pg_backend_pid(), txid_current_if_assigned()::text,

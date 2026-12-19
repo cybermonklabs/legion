@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# gazelle:build_tags memory
+
 # The row whose bound is on time, which runs alone (exclusive) so nothing else loads its machine.
 # keep
 ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
@@ -7,6 +9,7 @@ ALONE = ["TestADeletedBucketFailsAWriteWithinTheBudget"]
 go_library(
     name = "cistore",
     srcs = [
+        "aggregate.go",
         "cached.go",
         "cistore.go",
         "combine.go",
@@ -25,6 +28,7 @@ go_library(
     deps = [
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/id",
@@ -38,7 +42,9 @@ go_library(
 
 go_test(
     name = "cistore_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 97.8 s
     srcs = [
+        "aggregate_test.go",
         "burst_test.go",
         "callers_loss_recovery_test.go",
         "cistore_test.go",
@@ -50,6 +56,7 @@ go_test(
         "grant_test.go",
         "heap_bound_test.go",
         "held_head_test.go",
+        "hold_barrier_skip_test.go",
         "jetstream_twins_test.go",
         "legacy_test.go",
         "loop_test.go",
@@ -62,6 +69,7 @@ go_test(
         "record_runs_test.go",
         "record_wait_bound_test.go",
         "render_test.go",
+        "repeat_test.go",
         "rewatch_bench_test.go",
         "settlement_fixture_test.go",
         "settlement_size_test.go",
@@ -98,8 +106,10 @@ go_test(
     ],
     embed = [":cistore"],
     deps = [
+        "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/bus/kvrecords",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
@@ -124,6 +134,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "cistore_memory_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 318.0 s
     of = "cistore_test",
     deadline = 2400,
     tag = "memory",

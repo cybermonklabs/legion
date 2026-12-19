@@ -1,0 +1,5 @@
+kind: Changed
+body: '`merge-bot-check github-groups` now runs the no-queue landing route as the bot in an explicitly named scratch repository, in place of its merge-queue measurement. It pushes one staging ref of the group and waits for the staging workflow''s `ci-ok` there, posts `merge-bot` on the staging commit, and then, for each member, reads `main`, posts `merge-bot` just in time and squash-merges with the tested head pinned. It passes when every member merges by App 5341240, `main` holds one squash commit for each, and `main`''s tree is the staging tree. Before any write it refuses `cybermonklabs/legion` and requires a scratch ruleset that holds `main` to the route. `--fault` plants each failing control of `c-github-groups`. The new `success-window` subcommand measures what an agent''s token can do with a standing `merge-bot` success in a scratch repository.'
+time: 2026-12-18T20:45:15.851303218Z
+custom:
+    Issue: pr10041

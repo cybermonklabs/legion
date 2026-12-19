@@ -4,7 +4,6 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # scripts/conflicts` from the root). Its modules import only one another, node: and bun:.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",
     srcs = glob(["**/*.test.ts"]),
     bun_args = [
         "--timeout",

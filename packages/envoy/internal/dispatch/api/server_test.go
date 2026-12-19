@@ -48,6 +48,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -84,16 +85,17 @@ const apiTestParallelism = 8
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops the templates the
 // binary made for itself (Open's, the server's, stays on the server), and inside it through
-// testnats.Main, which removes the NATS server the CI verification tests share. The contract rows'
-// broker databases are each a test's own (brokerstoretest.URL), dropped in that test's cleanup, so
-// no broker harness wraps the run. Once the tests end it removes the counted test binary that the
-// walks of the list of terms share (removeCountedWalkBuild).
+// testnats.Main, which removes the NATS server the CI verification tests share; each merge-window
+// harness's origin is a copy of the one built for the binary (mergewindowtest.Run). The contract
+// rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that test's
+// cleanup, so no broker harness wraps the run. Once the tests end it removes the counted test
+// binary that the walks of the list of terms share (removeCountedWalkBuild).
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Run(func() int { return testnats.Main(m) })
+	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
 	removeCountedWalkBuild()
 	os.Exit(code)
 }
@@ -238,6 +240,13 @@ type testServerOptions struct {
 	// default logger, and a test that reads the service's lines passes one of its own, so it runs
 	// beside the others.
 	documentLogger *slog.Logger
+	// noCompactionQueue is docs.Deps.NoCompactionQueue: true builds the document service with its
+	// compaction queue shut, so no load or commit of the server's notes a document there, and the
+	// queue sends no compaction check and no compaction on the server's store; a room's close still
+	// compacts. The text-read cost test's counted server sets it (newScopedCostRig): the queue's
+	// check of a document comes minutes after the load that noted it, on the counted store's
+	// compaction pool, in whichever counted read runs then. False, as production, runs the queue.
+	noCompactionQueue bool
 	// logger is where the server writes its lines (Deps.Logger): its access-log lines, its mention
 	// sender's and those of the routes and loops that write through it. Nil is the default logger,
 	// and a test that reads the server's lines passes one of its own (serverLog), so it runs beside
@@ -263,6 +272,9 @@ type testServerOptions struct {
 	// files is the uploaded-file store; nil keeps every upload's bytes in Postgres, as a
 	// deployment with no bucket does.
 	files files.Store
+	// largeFileStorage is DISPATCH_LARGE_FILE_STORAGE, the place the deployment keeps files larger
+	// than an upload may be; empty is the deployment that names none.
+	largeFileStorage string
 	// lifetime is the lifetime Register runs the server on, building on it the delivery hub GET
 	// /ws/live serves and the event stream relay every events subscription reads. Nil is the
 	// test's own context (t.Context()), which ends before the cleanups that wait those
@@ -406,7 +418,7 @@ type testServerOptions struct {
 	issueCreateScope bool
 	// projectRepositoryReaders is Deps.ProjectRepositoryReaders; none refuses every caller of the
 	// project repositories read.
-	projectRepositoryReaders []string
+	projectRepositoryReaders []ServiceSubject
 	// parentStatusRule turns DISPATCH_PARENT_STATUS_RULE on for the server (Deps.ParentStatusRule).
 	parentStatusRule bool
 	// listenerRosterUncached is Deps.ListenerRosterUncached: every read of the listener's session
@@ -601,6 +613,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		NoCompactionQueue: options.noCompactionQueue,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -674,6 +687,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		Files:                    options.files,
+		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
 		TestModels:               options.testModels,
@@ -1273,6 +1287,10 @@ func (failingLoadStore) Load(context.Context, string) (persistence.LoadResult, e
 
 func (failingLoadStore) DocumentStamp(context.Context, string) (docs.DocumentStamp, error) {
 	return docs.DocumentStamp{}, errors.New("persistence unavailable")
+}
+
+func (failingLoadStore) DocumentStamps(context.Context, []string) ([]docs.DocumentStamp, error) {
+	return nil, errors.New("persistence unavailable")
 }
 
 func (failingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {

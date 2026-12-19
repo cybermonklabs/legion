@@ -184,7 +184,7 @@ func (r *rig) fillBucket(t *testing.T) {
 	put("s-ses_d", `{"name":"consumer-d-2"}`)
 	require.NoError(t, kv.Purge("s-ses_d"))
 	put(kvrecords.DurableKeyPrefix+"d1", `{"current":"listener-d1"}`)
-	put(kvrecords.HoldBarrierKeyPrefix+"h1", "")
+	put(kvrecords.HoldBarrierKey, "h1")
 	put("s-ses_e", "")
 }
 
@@ -235,7 +235,7 @@ func TestARecordsCopyRoundTrips(t *testing.T) {
 			require.True(t, bytes.Equal(message.Data, record.Data), "sequence %d's data", message.Seq)
 			keys[record.Key] = true
 		}
-		for _, key := range []string{kvrecords.SentinelKey, kvrecords.HoldBarrierKeyPrefix + "h1", durable, "s-ses_c", "s-ses_d"} {
+		for _, key := range []string{kvrecords.SentinelKey, kvrecords.HoldBarrierKey, durable, "s-ses_c", "s-ses_d"} {
 			require.True(t, keys[key], "the copy holds no record of %s", key)
 		}
 	})
@@ -252,9 +252,13 @@ func TestARecordsCopyRoundTrips(t *testing.T) {
 		for _, key := range []string{"s-ses_a", "s-ses_b", "s-ses_c", "s-ses_d", "s-ses_e", durable} {
 			require.True(t, kept[key], "ForRestore left out %s", key)
 		}
-		for _, key := range []string{kvrecords.SentinelKey, kvrecords.HoldBarrierKeyPrefix + "h1"} {
+		for _, key := range []string{kvrecords.SentinelKey, kvrecords.HoldBarrierKey} {
 			require.False(t, kept[key], "ForRestore kept the system key %s", key)
 		}
+		legacyBarrier := append(slices.Clone(records), kvrecords.Record{Seq: manifest.LastSeq + 1, Subject: "$KV." + bucket + ".hold.barrier.h1", Key: "hold.barrier.h1"})
+		_, err = kvrecords.ForRestore(legacyBarrier, nil)
+		require.Error(t, err, "ForRestore did not refuse a legacy per-hold barrier key hold.barrier.h1")
+		require.ErrorContains(t, err, `"hold.barrier.h1"`)
 		planted := append(slices.Clone(records), kvrecords.Record{Seq: manifest.LastSeq + 1, Subject: "$KV." + bucket + ".other.k", Key: "other.k"})
 		_, err = kvrecords.ForRestore(planted, nil)
 		require.Error(t, err, "ForRestore did not refuse the unknown dotted key other.k")
@@ -278,7 +282,7 @@ func TestARecordsCopyRoundTrips(t *testing.T) {
 		require.Equal(t, "DEL", original["s-ses_c"].operation)
 		require.Equal(t, "PURGE", original["s-ses_d"].operation)
 		delete(original, kvrecords.SentinelKey)
-		delete(original, kvrecords.HoldBarrierKeyPrefix+"h1")
+		delete(original, kvrecords.HoldBarrierKey)
 		require.Contains(t, original, durable)
 		for key, state := range original {
 			require.Equal(t, state, restored[key], "the restored %s", key)

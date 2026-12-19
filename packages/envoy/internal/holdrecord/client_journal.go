@@ -22,7 +22,7 @@ func (c *Client) StartJournal(ctx context.Context, holdID string, w Workflow, st
 
 // Journal returns the verified `done` record and its `gen`.
 func (c *Client) Journal(ctx context.Context, holdID string) (Done, uint64, error) {
-	records, err := c.Records(ctx, holdID, journalKind)
+	records, err := c.Records(ctx, holdID, JournalKind)
 	if err != nil {
 		return Done{}, 0, err
 	}
@@ -32,7 +32,7 @@ func (c *Client) Journal(ctx context.Context, holdID string) (Done, uint64, erro
 		}
 		var d Done
 		if err := json.Unmarshal(record.Value, &d); err != nil {
-			return Done{}, 0, fmt.Errorf("holdrecord: hold %s's %s record does not decode: %s", holdID, journalKind, jsonFailure(err))
+			return Done{}, 0, fmt.Errorf("holdrecord: hold %s's %s record does not decode: %s", holdID, JournalKind, jsonFailure(err))
 		}
 		return d, record.Gen, nil
 	}
@@ -222,7 +222,7 @@ func (c *Client) writeJournal(ctx context.Context, holdID string, expectedGen ui
 	if err != nil {
 		return fmt.Errorf("holdrecord: encode hold %s's done record: %s", holdID, jsonFailure(err))
 	}
-	_, err = c.PutRecord(ctx, holdID, journalKind, journalKey, expectedGen, value)
+	_, err = c.PutRecord(ctx, holdID, JournalKind, journalKey, expectedGen, value)
 	return err
 }
 

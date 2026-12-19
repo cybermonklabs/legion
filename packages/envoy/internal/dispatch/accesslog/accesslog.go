@@ -22,7 +22,9 @@
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
-// of one search apart from other searches and gives a reader no way back to the text. A dashboard
+// of one search apart from other searches and gives a reader no way back to the text. A read of a
+// route that reads in more than one form carries the form it was read in (NoteReadShape), which
+// the route builds from what it parsed its query into, never from the query's text. A dashboard
 // page's line carries the build the page names (web_build): its request header, or the one query
 // parameter its live socket names it in, since a browser sets no header on a websocket. A replies
 // read's inbox_state and inbox_page are words the route chose from its parsed query, never the
@@ -63,7 +65,9 @@ const (
 	KindSession = "session"
 	// KindToken is a personal agent token with no session named, by its owner's email.
 	KindToken = "token"
-	// KindService is a verified Kubernetes service-account token, by its subject.
+	// KindService is a verified Kubernetes service-account token, by its subject, written
+	// `<issuer name>/<subject>` where Dispatch's service-token issuers are named
+	// (DISPATCH_OIDC_ISSUER), since two trusted clusters can each run a service account of one name.
 	KindService = "service"
 	// KindBrokerToken is an access token the secrets broker issued, presented under the DPoP
 	// scheme and proved against the key it is bound to, by the person its session acts for, by
@@ -155,6 +159,25 @@ type recorder struct {
 	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
+	// readShape is the form a route that reads in more than one form read the request in
+	// (NoteReadShape).
+	readShape string
+	// observer times the request into RequestDurationMetric (WithObserver), nil when nothing does,
+	// and clock, start and method are what it reads beside route, set only beside it. streaming
+	// says whether the response streams (streams), set with status once its status and headers are
+	// fixed (startResponse). lastWrite is when the reply's last write ended, and observed that the
+	// request has been observed, at a streaming response's first byte. source is what ReadFrom
+	// hands the server's copy of a streaming response, so it observes at its source's first byte
+	// (sourceRead). All of them are the handler's goroutine's, as status is, and none is touched
+	// while observer is nil.
+	observer  *Observer
+	clock     clock.Clock
+	start     time.Time
+	method    string
+	streaming bool
+	lastWrite time.Time
+	observed  bool
+	source    sourceRead
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -262,15 +285,29 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 }
 
 func (rec *recorder) WriteHeader(status int) {
-	if rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols) {
+	// An informational status other than 101 fixes nothing: the final one follows it.
+	first := rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols)
+	if first {
 		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
+	if first && rec.observer != nil {
+		// A 101 is the upgrade's whole answer, so it is the response's first byte; the header of
+		// any other stream is not, its first Write, ReadFrom or Flush is.
+		if status == http.StatusSwitchingProtocols {
+			rec.observeNow()
+		}
+		rec.sent()
+	}
 }
 
-// startResponse records the first final status just before the response headers go out.
+// startResponse records the first final status just before the response headers go out, and
+// whether the response streams under it and the headers written by now.
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
+	if rec.observer != nil {
+		rec.streaming = streams(status, rec.Header())
+	}
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
 	}
@@ -296,8 +333,10 @@ func (rec *recorder) Write(body []byte) (int, error) {
 	if rec.status == 0 {
 		rec.startResponse(http.StatusOK)
 	}
+	rec.sending()
 	written, err := rec.ResponseWriter.Write(body)
 	rec.written += int64(written)
+	rec.sent()
 	if err != nil {
 		rec.browserTimingID = ""
 	}
@@ -316,10 +355,20 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 		written, err = io.Copy(writerOnly{rec}, body)
 	} else {
 		if rec.status == 0 {
-			rec.status = http.StatusOK
+			rec.startResponse(http.StatusOK)
 		}
-		written, err = from.ReadFrom(body)
+		source := body
+		if rec.observer != nil && rec.streaming && !rec.observed {
+			// A stream is observed at the first byte its source yields, before the copy sends it,
+			// not on entering the copy: a store's first answer is part of the stream's time, and a
+			// source that fails before it yields one leaves the request unobserved, to the line's
+			// own status.
+			rec.source = sourceRead{rec: rec, body: body}
+			source = &rec.source
+		}
+		written, err = from.ReadFrom(source)
 		rec.written += written
+		rec.sent()
 	}
 	if err != nil {
 		rec.browserTimingID = ""
@@ -335,12 +384,15 @@ func (rec *recorder) Flush() {
 		if rec.status == 0 {
 			rec.startResponse(http.StatusOK)
 		}
+		rec.sending()
 		flusher.Flush()
+		rec.sent()
 	}
 }
 
 // Hijack serves the websocket upgrade, which writes its own answer on the connection it takes.
-// The line records the upgrade as the 101 it is; the frames that follow are not its bytes.
+// The line records the upgrade as the 101 it is; the frames that follow are not its bytes, and
+// the request is timed to the upgrade (Observer).
 func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := rec.ResponseWriter.(http.Hijacker)
 	if !ok {
@@ -350,7 +402,51 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	if err == nil && rec.status == 0 {
 		rec.status = http.StatusSwitchingProtocols
 	}
+	if err == nil && rec.observer != nil {
+		rec.streaming = true
+		rec.observeNow()
+	}
 	return conn, buffered, err
+}
+
+// sending is the start of a write of the response's bytes: a response that streams is observed at
+// its first.
+func (rec *recorder) sending() {
+	if rec.observer != nil && rec.streaming {
+		rec.observeNow()
+	}
+}
+
+// sent is the end of a write of the response's bytes, which a reply is timed to the last of.
+func (rec *recorder) sent() {
+	if rec.observer != nil && !rec.observed {
+		rec.lastWrite = rec.clock.Now()
+	}
+}
+
+// observeNow observes a response that streams, at its first byte, once.
+func (rec *recorder) observeNow() {
+	if rec.observed {
+		return
+	}
+	rec.observed = true
+	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+}
+
+// sourceRead reads a streaming response's body for the server's copy (ReadFrom) and observes the
+// response at the first byte the body yields. It is a field of the recorder, so handing it to the
+// copy allocates nothing.
+type sourceRead struct {
+	rec  *recorder
+	body io.Reader
+}
+
+func (s *sourceRead) Read(p []byte) (int, error) {
+	n, err := s.body.Read(p)
+	if n > 0 {
+		s.rec.observeNow()
+	}
+	return n, err
 }
 
 // Unwrap gives http.ResponseController the server's own writer, so a handler that moves its
@@ -415,8 +511,14 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		browserTiming:  wantsBrowserTiming(r, route),
 		logger:         logger,
 	}
+	if observer := observerOf(r.Context()); observer != nil {
+		rec.observer, rec.clock, rec.start, rec.method = observer, clk, start, r.Method
+	}
 	completed := false
-	defer func() { rec.write(r, address(r), clk.Now().Sub(start), !completed) }()
+	defer func() {
+		returned := clk.Now()
+		rec.write(r, address(r), returned.Sub(start), returned, !completed)
+	}()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
 	if rec.browserTiming && rec.status == 0 {
 		// net/http will write an implicit 200 for a handler that returned without an answer.
@@ -429,7 +531,8 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 // wherever it resolves a caller, and the last resolution wins: a bearer is noted by what its
 // token proved and then by the session it named, which is the caller a reader wants. A session
 // named after a credential of its own keeps that credential as the line's `credential`:
-// `token:<owner>`, `service:<subject>`, `broker-token:<person>` (`broker-token:service:<service>`
+// `token:<owner>`, `service:<subject>` (`service:<issuer name>/<subject>` beside named issuers),
+// `broker-token:<person>` (`broker-token:service:<service>`
 // for a broker token that names no person) or `shared-token`. For the first
 // three that session is text the caller wrote, except under a broker-issued token, where the
 // token itself names it.
@@ -591,6 +694,24 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	}
 	rec.mu.Lock()
 	rec.searchFallback = fallback
+	rec.mu.Unlock()
+}
+
+// NoteReadShape records on its request's line the form a route that reads in more than one form
+// read the request in, which the line names as read_shape: the line holds the path and never the
+// query, so a reader of the log tells the forms of one path apart by it. The route calls it once it
+// has parsed its query, before it reads, so a read that then fails or whose client closes it
+// still names its form; a later call replaces the earlier, and a request nothing was noted on
+// carries no read_shape. The shape is the caller's to build: this package writes it as it is
+// given, so it must hold no text a caller typed, only what the route parsed its query into (api's
+// readShape).
+func NoteReadShape(ctx context.Context, shape string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.readShape = shape
 	rec.mu.Unlock()
 }
 
@@ -893,10 +1014,14 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	logger.Info(Message, attrs...)
 }
 
-func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, aborted bool) {
+// write logs the request's line, the handler having returned at returned, elapsed after it took
+// the request, and observes a reply not observed at its first byte (Observer): at the end of its
+// last write, or at returned for a handler that wrote nothing. A handler that panicked is
+// observed as a 5xx whatever status it wrote, since its client is left a cut connection.
+func (rec *recorder) write(r *http.Request, address string, elapsed time.Duration, returned time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
-	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
+	searchKey, searchShape, searchFallback, readShape := rec.searchKey, rec.searchShape, rec.searchFallback, rec.readShape
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -920,10 +1045,18 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 			status = http.StatusInternalServerError
 		}
 	}
+	if rec.observer != nil && !rec.observed {
+		end, observed := cmp.Or(rec.lastWrite, returned), status
+		if aborted {
+			observed = http.StatusInternalServerError
+		}
+		rec.observer.observe(rec.method, rec.route, observed, end.Sub(rec.start))
+	}
 	// The four timings and github_calls come right after bytes and before every field a line may
 	// leave out, on every line: a production look reads user_agent, status, elapsed_ms and bytes as
 	// one run of adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so
-	// nothing goes between them.
+	// nothing goes between them. read_shape is the first field a line may leave out, right after
+	// that run.
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", rec.route,
@@ -942,6 +1075,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		"db_wait_ms", time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		"roster_wait_ms", time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		"github_calls", rec.timing.githubCalls.Load(),
+	}
+	if readShape != "" {
+		attrs = append(attrs, "read_shape", readShape)
 	}
 	if credential != "" {
 		attrs = append(attrs, "credential", credential)

@@ -1,0 +1,4 @@
+{
+  "basis": "create table kept_delivery_expiries has only its own primary key, no foreign key or separate index/trigger statement: no preexisting table is touched or first-locked.",
+  "mode": "transactional"
+}

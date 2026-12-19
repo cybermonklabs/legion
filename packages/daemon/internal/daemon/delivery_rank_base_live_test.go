@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"golang.org/x/sync/errgroup"
 )
 
 func rankRun(t *testing.T, dir string, argv ...string) string {
@@ -51,17 +53,16 @@ func rankWriteFile(t *testing.T, name, body string) string {
 	return path
 }
 
-// buildBase builds the base of the proof: DELIVERY_RANK_BASE_COMMIT, else main's first commit
-// before the delivery-rank reader (buildBaseAt).
+// buildBase makes the base of the proof this step's: DELIVERY_RANK_BASE_COMMIT, else main's first
+// commit before the delivery-rank reader (resolveBase).
 func (p *deliveryRankProof) buildBase() {
 	p.buildBaseAt(os.Getenv("DELIVERY_RANK_BASE_COMMIT"))
 }
 
-// buildBaseAt archives rev and builds its legion and Dispatch, the old processes a step runs
-// beside the current build's; an empty rev is main's first commit before the delivery-rank reader.
-func (p *deliveryRankProof) buildBaseAt(rev string) {
+// resolveBase answers the commit rev names; an empty rev is main's first commit before the
+// delivery-rank reader.
+func (p *deliveryRankProof) resolveBase(rev string) string {
 	t := p.t
-	started := time.Now()
 	if rev == "" {
 		main := "refs/remotes/origin/main"
 		shallow := rankRun(t, p.root, "git", "rev-parse", "--is-shallow-repository") == "true"
@@ -88,23 +89,21 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 			rev = added + "^1"
 		}
 	}
-	rev = rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
-	work := t.TempDir()
-	p.baseRoot = filepath.Join(work, "base")
-	if err := os.Mkdir(p.baseRoot, 0700); err != nil {
-		t.Fatal(err)
-	}
-	rankRun(t, p.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
-		`git archive "$1" | tar -xf - -C "$2"`, "archive", rev, p.baseRoot)
-	p.baseLegion = filepath.Join(work, "legion")
-	p.baseDispatch = filepath.Join(work, "dispatch")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
-	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
-	p.baseStandin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
-	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
+	return rankRun(t, p.root, "git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+}
+
+// buildBaseAt makes rev's archived legion and Dispatch, the old processes a step runs beside the
+// current build's, this step's base, and builds the fixture seed; an empty rev is main's first
+// commit before the delivery-rank reader. The proof builds each release once (rankArchives).
+func (p *deliveryRankProof) buildBaseAt(rev string) {
+	t := p.t
+	asked := time.Now()
+	a := p.archives.await(t, p.resolveBase(rev))
+	p.baseRoot, p.baseLegion, p.baseDispatch = a.root, a.legion, a.dispatch
+	p.baseStandin, p.baseContract = a.standin, a.contract
 
 	// Build the fixture seed without relying on objects in the proof checkout.
+	work := t.TempDir()
 	p.seedRepo = filepath.Join(work, "seed")
 	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(work, fixturegit.InitWorkTree(p.seedRepo, "main")...)
@@ -115,12 +114,131 @@ func (p *deliveryRankProof) buildBaseAt(rev string) {
 	tree := git.Run(p.seedRepo, "git", "write-tree")
 	p.seedSHA = git.Run(p.seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
 	git.Run(p.seedRepo, "git", "update-ref", "refs/heads/main", p.seedSHA)
-	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
+	p.note("archived %s: its legion and Dispatch built in %s, ready %s after this step asked", a.commit,
+		a.took.Round(time.Millisecond), time.Since(asked).Round(time.Millisecond))
+}
+
+// rankArchives builds each archived release the proof runs once, in the background from the
+// moment the proof names it (start), so on a cold Go build cache the releases build at the same
+// time as each other, as this build's legion and as the steps before theirs. Each go build is
+// -trimpath: an archive's directory is new on every run, and without -trimpath Go keys each of the
+// archive's packages by that directory, so no run reused another's compiled packages; with it, a
+// run with a warm cache compiles nothing of a release it built before.
+type rankArchives struct {
+	ctx       context.Context
+	root, dir string
+	mu        sync.Mutex
+	builds    map[string]*rankArchive
+}
+
+type rankArchive struct {
+	commit                                    string
+	done                                      chan struct{}
+	err                                       error
+	took                                      time.Duration
+	root, legion, dispatch, standin, contract string
+}
+
+func newRankArchives(t *testing.T, root string) *rankArchives {
+	s := &rankArchives{ctx: t.Context(), root: root, dir: t.TempDir(), builds: map[string]*rankArchive{}}
+	// The test's context ends before its cleanups, which stops each build's commands; this cleanup,
+	// registered after the directory's, runs before its removal and waits for every build to end.
+	t.Cleanup(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, a := range s.builds {
+			<-a.done
+		}
+	})
+	return s
+}
+
+// start begins commit's build unless it has begun, and answers it.
+func (s *rankArchives) start(commit string) *rankArchive {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if a := s.builds[commit]; a != nil {
+		return a
+	}
+	work := filepath.Join(s.dir, commit)
+	a := &rankArchive{commit: commit, done: make(chan struct{}), root: filepath.Join(work, "base"),
+		legion: filepath.Join(work, "legion"), dispatch: filepath.Join(work, "dispatch"), standin: filepath.Join(work, "omp-standin")}
+	s.builds[commit] = a
+	go func() {
+		defer close(a.done)
+		started := time.Now()
+		a.err = s.build(a)
+		a.took = time.Since(started)
+	}()
+	return a
+}
+
+// await answers commit's build once it has ended, starting it if nothing has.
+func (s *rankArchives) await(t *testing.T, commit string) *rankArchive {
+	t.Helper()
+	a := s.start(commit)
+	<-a.done
+	if a.err != nil {
+		t.Fatalf("archived %s: %v", commit, a.err)
+	}
+	return a
+}
+
+// build archives a.commit and, at the same time as each other, builds its legion and Dispatch and
+// this checkout's omp stand-in, and reads its daemon contract.
+func (s *rankArchives) build(a *rankArchive) error {
+	if err := os.MkdirAll(a.root, 0o700); err != nil {
+		return err
+	}
+	run := func(dir string, argv ...string) (string, error) {
+		cmd := exec.CommandContext(s.ctx, argv[0], argv[1:]...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			return "", fmt.Errorf("%s: %v\n%s", strings.Join(argv, " "), err, out)
+		}
+		return strings.TrimSpace(string(out)), nil
+	}
+	if _, err := run(s.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "-o", "pipefail", "-c",
+		`git archive "$1" | tar -xf - -C "$2"`, "archive", a.commit, a.root); err != nil {
+		return err
+	}
+	var g errgroup.Group
+	build := func(dir, out, pkg string, flags ...string) {
+		g.Go(func() error {
+			_, err := run(dir, append(append([]string{"go", "build", "-trimpath"}, flags...), "-o", out, pkg)...)
+			return err
+		})
+	}
+	build(filepath.Join(a.root, "packages/daemon"), a.legion, "./cmd/legion")
+	build(filepath.Join(a.root, "packages/envoy"), a.dispatch, "./cmd/dispatch", "-tags", "testhooks")
+	build(filepath.Join(s.root, "packages/daemon"), a.standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	g.Go(func() (err error) {
+		a.contract, err = run(a.root, "bash", "scripts/daemon-contract.sh")
+		return err
+	})
+	return g.Wait()
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
 		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
+	}))
+}
+
+// boardOverBase is this build's Dispatch on a database built in production's order: the archived
+// Dispatch migrates it from empty and stops, then this build's migrates it forward. An archived
+// release refuses a database this build created from empty once a migration it holds was edited
+// after it (packages/envoy/cmd/dispatch/README.md, "The limit"), while it boots on one it created.
+func (p *deliveryRankProof) boardOverBase() *rankBoardRig {
+	base := startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.baseRoot, binary: p.baseDispatch, natsURL: p.broker, log: p.dispatchLog,
+	})
+	if !base.stop() {
+		p.t.Fatal("the archived Dispatch that migrated the step's database did not stop")
+	}
+	return p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
+		root: p.root, natsURL: p.broker, log: p.dispatchLog, database: base.database,
 	}))
 }
 
@@ -423,8 +541,18 @@ func (p *deliveryRankProof) upgrade() {
 	p.note("branch daemon uses the same durable, with ack floor %+v and project subject", after.AckFloor)
 }
 
+// legionState runs this checkout's `legion state` with args against r's daemon, as an operator's
+// shell runs it, and answers what it printed; a run that fails fails the step. It presents the
+// daemon's operator bearer (--operator-token-file), which every state read needs (contract entry
+// 20261130025255).
+func (p *deliveryRankProof) legionState(r *rankProject, args ...string) string {
+	p.t.Helper()
+	argv := []string{"env", "LEGION_DAEMON_URL=" + r.d.base, p.legion, "state", "--operator-token-file", r.d.cfg.OperatorTokenFile}
+	return rankRun(p.t, p.root, append(argv, args...)...)
+}
+
 func (p *deliveryRankProof) cliRank(r *rankProject) json.RawMessage {
-	out := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--json")
+	out := p.legionState(r, "--json")
 	var s struct {
 		Admission struct {
 			Rank json.RawMessage `json:"rank"`

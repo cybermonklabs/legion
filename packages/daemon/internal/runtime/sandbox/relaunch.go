@@ -13,13 +13,13 @@ import (
 
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -33,11 +33,12 @@ import (
 // resolve one (ResumeByAgent), is refused before anything is touched: continuing a recorded agent
 // is Resume's, and a fresh agent continues nothing. spec.Plugins travels with a claim that has
 // registered a session (specs.SpawnSpec), which a Spawn's claim never has yet, and is cleared here
-// anyway, so a Spawn installs nothing and a fresh pod always loads the image's copies. The one
-// Spawn that keeps it is a fresh agent in place of a Resume this runtime refused with
-// runtime.ErrResumeDirectoryUnknown (spec.InPlaceOfResume): that Resume's pod is kept, and its
-// image's plugin is older than this daemon's, so the pair is installed there as a stale-plugin
-// Resume installs it, and relaunch drops it where the launch replaces the pod.
+// anyway, and the pair the daemon pins goes to a Resume alone (relaunch), so a Spawn installs
+// nothing and its agent loads the image's copies. The one Spawn that keeps spec.Plugins is a fresh
+// agent in place of a Resume this runtime refused with runtime.ErrResumeDirectoryUnknown
+// (spec.InPlaceOfResume): that Resume's pod is kept, and its image's plugin is older than this
+// daemon's, so the pair the spec carries is installed there as a stale-plugin Resume installs it,
+// and relaunch drops it where the launch replaces the pod.
 func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeSessionFile != "":
@@ -104,12 +105,15 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // it at a launch would end every role's turn in it and delete the issue's disk with everything
 // unpushed on it (INFRA-484). A launch into a drifted pod is therefore an ordinary launch, the
 // install of a stale-plugin pair (spec.Plugins, LEGION-164) included, which brings this launch's
-// agent onto the current plugin without a fresh pod. Its role is started as the kept pod was
-// built and not as the configuration now reads: two of those drift facets, the broker's
-// enrollment and the role's overlays, are named in the role's own start command, and a process
-// started against what its pod cannot carry refuses to run, never registers, and so never answers
-// a round. The enrollment is read from the volumes of that pod's own stored template (keptBy,
-// keptPod), and the role's PI_CONFIG_FILES is the entries the pod's record says it was made with
+// agent onto the current plugin without a fresh pod; so does the pair this daemon pins for a
+// Resume into such a pod whose plugins speak another contract than this daemon's, as the contract
+// its template records of its maker says, or, where it records none, the image it was built on
+// (anotherContract, relaunch). Its role is started as the kept pod was built and not as the
+// configuration now reads: two of those drift facets, the broker's enrollment and the role's
+// overlays, are named in the role's own start command, and a process started against what its pod
+// cannot carry refuses to run, never registers, and so never answers a round. The enrollment is
+// read from the volumes of that pod's own stored template (keptBy, keptPod), and the role's
+// PI_CONFIG_FILES is the entries the pod's record says it was made with
 // (settingsOverlaysAnnotation; the configuration's, for a pod with no record), then its unit's
 // arms' files, each where the pod can be shown to hold it (keptOverlays, overlayHolding). A
 // launch that leaves any entry out says so in one line once its start is sent. A pod whose
@@ -207,13 +211,16 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 // since the try's bound may be what ended it.
 // On an error the caller owns stopping its previous process (runtime.Runtime's Spawn and Resume);
 // relaunch stops only the child it may itself have started: a Start the launcher received but did
-// not answer in time (stopIssuedChild). A launch installs its plugin pair (launcherCommand) only
-// when spec.Plugins is set and the pod was kept rather than replaced: a pod replaced for any
-// reason — a suspended Sandbox, a lost launcher binding, a failed init, a pod that never started, a
-// moved address, an update round that is over, a controller pod built on another image — comes up
-// on the configured image, which the boot gate holds to the daemon's contract, so its copies are
-// already right; carrying the install onto a fresh pod would be installing over a pair already
-// current. l.spec.Plugins is cleared in that case before launcherCommand builds its argv.
+// not answer in time (stopIssuedChild). A launch installs a plugin pair (launcherCommand) only into
+// a pod it keeps rather than replaces: the spec's own where spec.Plugins is set, a stale claim's,
+// and otherwise the pair this daemon pins for an Oh My Pi Resume into a kept pod whose plugins
+// speak another contract than this daemon's (anotherContract; the block in relaunch that sets it
+// says why). A pod replaced
+// for any reason — a suspended Sandbox, a lost launcher binding, a failed init, a pod that never
+// started, a moved address, an update round that is over, a controller pod built on another image
+// — comes up on the configured image, which the boot gate holds to the daemon's contract, so its
+// copies are already right; carrying the install onto a fresh pod would be installing over a pair
+// already current. l.spec.Plugins is cleared in that case before launcherCommand builds its argv.
 //
 // An issue Sandbox whose disk shape is not the one this launch renders (supersededDisk) is
 // replaced with the pod. It is one of the release before the pod-owned disk, which owns an
@@ -533,6 +540,30 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// the configured image, whose plugins are already current, so nothing is installed into it.
 		l.spec.Plugins = nil
 	}
+	// A Resume that carries no pair of its own into a pod it keeps whose plugins speak another
+	// contract than this daemon's installs the pair this daemon pins (Options.Plugins).
+	// Its claim records this daemon's contract, so its spec carries no
+	// pair (specs.stalePluginInstall), but the pod's image carries the plugins of the release that
+	// made it: a process that loaded them would register on that release's contract, be refused,
+	// and be relaunched once more, which ends its agent's background work again. The pod's template
+	// records the contract of the daemon that made it (contractAnnotation), and that daemon's boot
+	// image probe held the pod's image to the same contract, so the record decides
+	// (anotherContract): the pair is installed where the recorded contract is not this daemon's, a
+	// record that does not read as a number included, and nothing is installed into a pod that
+	// records this daemon's contract, whatever image it was built on. A pod whose template records
+	// no contract, which a daemon before the record made, is decided by the image it was built on
+	// (podImageDrift): the configured image carries this daemon's own plugins, which the boot's
+	// image probe holds it to. The install fetches @sjawhar/pi-legion and @sjawhar/pi-envoy from
+	// npm on each Oh My Pi Resume into such a pod, and an issue pod on another image is kept until
+	// its idle release; the record confines that cost to the pods whose recorded contract is
+	// another. A Spawn, which names no session to resume, is pinned nothing: the one Spawn that
+	// installs a pair carries its own (spec.InPlaceOfResume, Spawn). Nor is a Claude Code launch,
+	// whose plugin is the image's own claude-envoy, nor a launch of a daemon that knows no pair. No
+	// pod a round does not cover is kept here on another image: a launch installing nothing
+	// replaces such a pod for any drift of its shape.
+	if !replace && !installing && l.resumesOMP() && r.anotherContract(s, l.shapeKey()) {
+		l.spec.Plugins = r.plugins
+	}
 	taken := r.launchTaken(bounded, l, s, pod, kind, replacement, took, live)
 	if replace {
 		// The daemon records what the replacement is about to take before anything takes it
@@ -818,8 +849,10 @@ func (r *Runtime) launchTaken(ctx context.Context, l launch, s *sandbox, pod *co
 // volumes the pod carries), the settings overlays its role is told there and the arms it runs in
 // (keptOverlays: the entries the pod's record holds, or for a pod with no record the
 // configuration's, then the files of its unit's arms, each where the pod can be shown to hold
-// it), and the leak check digest the pod records (recordedLeakChecker: its template's, else the
-// one this daemon pushed into it, the one its install hashes to). A launch that keeps such a pod
+// it), the leak check digest the pod records (recordedLeakChecker: its template's, else the
+// one this daemon pushed into it, the one its install hashes to), and whether the slot reaches
+// GitHub through its forwarder there (proxiesGitHubIn), with the port that forwarder takes among
+// the slots the template names (forwarderAddress). A launch that keeps such a pod
 // builds its start command from these rather than adding settings the pod cannot carry
 // (launcherCommand, roleOperatorEnv, mainEnvironment). The role
 // works without what the pod lacks — until a release of the pod where its drift only drains, or
@@ -849,7 +882,10 @@ func (r *Runtime) keptBy(s *sandbox, podUID string, l launch) (keptPod, bool) {
 	}
 	checker, recorded := recordedLeakChecker(s.Spec.PodTemplate.Metadata.Annotations, s.Annotations, podUID)
 	kept := keptPod{enrolled: r.enrollsIn(&spec, slot), trades: r.tradesIn(&spec, slot),
-		checker: checker, recorded: recorded}
+		checker: checker, recorded: recorded, proxied: r.proxiesGitHubIn(&spec, slot)}
+	if kept.proxied {
+		kept.forwarder = forwarderAddress(builtRoles(spec), slot)
+	}
 	r.keptOverlays(&kept, s, podUID, seen, l)
 	return kept, true
 }
@@ -1332,7 +1368,7 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, st
 	backstop := launcherBackstop(start, r.bootTimeout, r.ProvisionBound())
 	err := r.await(ctx, backstop, what, func(context.Context) (bool, error) {
 		view, err := r.view(loc.Sandbox.Name)
-		if serverBusy(err) && r.clock.Now().Before(deadline) {
+		if fault.Kubernetes(fault.KubeResend, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 			// A store whose list or watch the API server answers overloaded is waited out within the
 			// wait's deadline, as the launch's own requests are (resend): the informer lists and
 			// watches again by itself.
@@ -1468,9 +1504,9 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 	tree := r.labels(l)[labelTree]
 	for {
 		u, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 			created, err := r.createSandbox(ctx, l)
-			if apierrors.IsAlreadyExists(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				continue
 			}
 			if err != nil {
@@ -1520,7 +1556,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			r.log.Info("sandbox runtime: relabelling a sandbox for its issue's new tree, keeping the Sandbox",
 				"sandbox", l.name, "uid", s.UID, "tree", s.Labels[labelTree], "for", tree, "operatingMode", s.mode())
 			relabelled, err := r.patch(ctx, s, ops...)
-			if apierrors.IsInvalid(err) && r.clock.Now().Before(deadline) {
+			if fault.Kubernetes(fault.KubeSandboxPatch, err).RecognizedTransient() && r.clock.Now().Before(deadline) {
 				// The fence's test failed: the Sandbox changed since the read, or this patch, sent
 				// again after an overloaded answer (resend), was already applied. Read it again and
 				// decide from what it holds now; one still at the tested resourceVersion refused the
@@ -1536,7 +1572,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		r.log.Info("sandbox runtime: waiting out a sandbox being deleted", "sandbox", l.name, "uid", s.UID)
 		gone := func(ctx context.Context) (bool, error) {
 			current, err := r.sandboxClient().Get(ctx, l.name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
+			if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 				return true, nil
 			}
 			return err == nil && current.GetUID() != s.UID, err
@@ -1751,7 +1787,7 @@ func (r *Runtime) createSandbox(ctx context.Context, l launch) (*sandbox, error)
 		return nil, err
 	}
 	created, err := r.sandboxClient().Create(ctx, object, metav1.CreateOptions{})
-	if held != "" && (err == nil || apierrors.IsAlreadyExists(err)) {
+	if held != "" && (err == nil || fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient()) {
 		r.unstrand(l.name)
 	}
 	if err != nil {
@@ -1812,7 +1848,7 @@ func (r *Runtime) awaitPodGone(ctx context.Context, s *sandbox, confirmSuspensio
 			}
 		}
 		pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
+		if fault.Kubernetes(fault.KubePodGet, err).Class == fault.Gone {
 			return true, nil
 		}
 		if err != nil {
@@ -1878,7 +1914,7 @@ func (r *Runtime) awaitNewPod(ctx context.Context, s *sandbox, old map[types.UID
 			return false, nil
 		}
 		held, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, s.Name, metav1.GetOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err != nil && fault.Kubernetes(fault.KubePodGet, err).Class != fault.Gone {
 			return false, err
 		}
 		if err != nil || held.UID != pod.UID || held.DeletionTimestamp != nil {
@@ -1980,6 +2016,10 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		}); err != nil {
 			return err
 		}
+		if r.proxiesGitHubIn(nil, role) {
+			r.log.Info("sandbox runtime: the role reaches GitHub through its forwarder; no GitHub token written", "sandbox", s.Name, "role", role)
+			continue
+		}
 		if bundle.Default == "" {
 			r.log.Info("sandbox runtime: no GitHub owner to act for; the role's gh acts as nobody", "sandbox", s.Name, "role", role)
 			continue
@@ -2025,6 +2065,13 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // role of the starting claim. One memo shares a bundle between slots that use
 // the same App and repository. Each is asked for on the launch's issue, whose plan can define the
 // slot's role and then decides its App (appauth.RoleApps.Of).
+//
+// A slot behind the broker's proxy (proxiesGitHubIn) is minted nothing: its bundle is empty, so its
+// Secret records no directory and no default beside the deployment's trusted list
+// (writeLauncherSecrets), its gh volume projects that list alone (volumes), and the pod's
+// default is the first minted slot's. Its forwarder's port is its place among the pod's slots
+// (forwarderPort), so a pod whose slot behind the proxy would take a port from forwarderPortEnd up
+// is refused here, before anything of it is written.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
 	l.gitHubDirs, l.gitHubDefault = map[claim.Role][]string{}, ""
 	bundles := make(map[claim.Role]ghconfig.Bundle, len(l.roles))
@@ -2043,7 +2090,15 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		holders[slotKey{sandbox: l.name, slot: launching}] = slotHolder{role: l.spec.Role, generation: l.spec.Generation}
 	}
 	memo := r.newGitHubBundles()
-	for i, role := range l.roles {
+	for _, role := range l.roles {
+		if r.proxiesGitHubIn(nil, role) {
+			if _, fits := forwarderPort(l.roles, role); !fits {
+				return nil, fmt.Errorf("write the github credential for %s: its forwarder's port, by its place among the pod's %d slots, is not below %d",
+					role, len(l.roles), forwarderPortEnd)
+			}
+			bundles[role] = ghconfig.Bundle{}
+			continue
+		}
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle
 		var err error
@@ -2062,13 +2117,13 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if err != nil {
 			return nil, fmt.Errorf("write the github credential for %s: %w", role, err)
 		}
-		if i == 0 {
+		if len(dirs) == 0 {
 			l.gitHubDefault = bundle.Default
 		}
 		bundles[role], dirs[role] = bundle, bundle.DirNames()
 	}
 	for _, role := range l.roles {
-		if bundles[role].Default != l.gitHubDefault {
+		if _, minted := dirs[role]; minted && bundles[role].Default != l.gitHubDefault {
 			return nil, fmt.Errorf("write the github credential for %s: its default owner %s is not the pod's %s",
 				role, bundles[role].Default, l.gitHubDefault)
 		}
@@ -2120,7 +2175,7 @@ func (r *Runtime) secretMeta(s *sandbox, l launch, name string) metav1.ObjectMet
 // before the launch goes on from it, as bindLauncherSecrets reads again after a conflict.
 func (r *Runtime) upsertSecret(ctx context.Context, want corev1.Secret) error {
 	err := r.writeSecret(ctx, want)
-	if apierrors.IsAlreadyExists(err) || apierrors.IsConflict(err) {
+	if fault.Kubernetes(fault.KubeSecretUpsert, err).RecognizedTransient() {
 		err = r.writeSecret(ctx, want)
 	}
 	return err
@@ -2130,7 +2185,7 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	existing, err := secrets.Get(ctx, want.Name, metav1.GetOptions{})
 	switch {
-	case apierrors.IsNotFound(err):
+	case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
 		return err
 	case err != nil:
@@ -2148,7 +2203,7 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 	default:
 		uid := existing.UID
 		if err := secrets.Delete(ctx, want.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil &&
-			!apierrors.IsNotFound(err) {
+			fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 			return err
 		}
 		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})

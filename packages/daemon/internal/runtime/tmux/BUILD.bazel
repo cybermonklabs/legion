@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "tmux",
     srcs = [
@@ -47,6 +49,7 @@ go_library(
 
 go_test(
     name = "tmux_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 382.1 s
     srcs = [
         "argv_test.go",
         "claude_agent_test.go",

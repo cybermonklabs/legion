@@ -64,6 +64,15 @@ notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<eve
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
 ```
 
+An agent session is handed less than the stream stores. The listener's relay sends a session a
+pull request event without the pull request's body, and sends it no `dequeued` that followed the
+merge, no `auto_merge_enabled` or `auto_merge_disabled`, no `labeled` and no `converted_to_draft`.
+It sends no comment edit that left the body as it was (`body_changed` is `"false"`), and a workflow
+run only once its action is `completed`, on whichever `workflow` topic the session follows. The
+stream keeps each of these events whole, and Legion's daemon and Dispatch read them there. The
+listener counts each event it withholds from a session in `envoy_session_github_withheld_total`,
+by reason.
+
 The pull-request (`kind: "pr"`) payload carries `draft` as `"true"` or `"false"`.
 `stack_read: "true"` means the listener read stack membership: a stack supplies
 `stack_number`, `stack_base_ref`, `stack_position` and `stack_size`, while absent
@@ -179,8 +188,10 @@ example `https://envoy.internal.example/webhook/slack`, and subscribe it to the 
 event (its `app_mentions:read` scope). The listener checks every delivery's signature against
 `ENVOY_SLACK_SIGNING_SECRET`, the app's signing secret, before it reads the delivery as JSON,
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
-`deploy/slack/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
+`packages/envoy/internal/intake/receiver/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
 `chat:write`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
+The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
+Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which the
 Legion controller calls to read the thread of a mention posted inside one, needs
@@ -304,6 +315,14 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 `quiet: true`, it wakes no route or claimant, and a session subscribed to the issue's topic is not
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
+
+Dispatch appends one `check.state_changed` on an issue each time the state of one of its
+`before_merge` checks at a head changes. A release of Dispatch that withheld the event still stored
+each state, and the first start of a release that appends it publishes one event for each of
+those stored states. None of them is a change anybody made then, so each such event carries
+`quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
+shown it. A state that changes after that start is not quiet. The stream keeps every one, so a
+reader that follows each issue's check states, such as the Legion daemon, reads them there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
@@ -891,6 +910,17 @@ So a daemon that reads only
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
+A daemon whose `legion.yaml` sets `consumer_names: fresh` keeps those three names, and its hand-off consumer's `legion-go-<token>-answers`, as logical names
+only: each creation of a durable is a consumer named `<logical name>~<id>`, never made twice,
+carrying the metadata `envoy.logical=<logical name>`, and the logical name's row in the daemon's
+own `intake_consumers` table selects the one it reads. Every call on such a name goes on a NATS
+connection of its own, named `<logical name>/<id>` and followed by the daemon's build token,
+` legion@<commit>`, as its own connection's name is. The grant below covers those names as it
+covers the fixed ones. The daemon deletes none of those names: a name it retired is the
+operator's `envoy-infra consumer-names cleanup` to delete. An absent key, or one with no value
+(null), is the fixed names above, as `fixed` is, and an empty string or any other value stops the
+daemon at its start.
+
 For those consumers, the NATS user the daemon connects as needs these permissions:
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user, its
@@ -1010,7 +1040,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_VERDICT_APP_ID` | Required with `github`, unless the former `ENVOY_REVIEWER_APP_ID` is set: the id of the GitHub App that writes `legion-verdict`. The listener records a `tester` or `architect` check run only from that App, and no `legion-verdict` run from any App. It leaves the App's own check suites out of the CI record in every action, and logs `ci: left out the verdict App's own check suite` or `ci: left out the verdict App's own legion-verdict run` for each of the App's own, so a head settles beside the suite GitHub makes the App on each push, and the daemon's own verdict wakes no role. A value that is not a whole number above 0 with no leading zero refuses startup. Give Dispatch the same value as `DISPATCH_VERDICT_APP_ID` so both programs accept `tester` and `architect` check runs from the same App. |
 | `ENVOY_MERGE_WINDOW_APP_ID` | Read with `github`: Dispatch's numeric GitHub App id, the App that posts the merge window's runs. Only the listener may first mark a run, and only when its name is `merge-window` and this App posted it. A marked run leaves a waiting claim and its request in place. On a settled head it re-arms the record; an already-verified snapshot then settles again without a new request. Unset or blank, the listener marks no run. Dispatch never first marks a run, and every writer preserves the stored mark for the same `CheckRunID`, including an absent mark. A run first found by Dispatch stays ordinary. A malformed nonempty value refuses startup: use a positive whole number with no leading zero. Give it Dispatch's `DISPATCH_APP_ID`. Deploy Dispatch with support for the new CI record fields before this listener release, and roll the listener back before rolling Dispatch below that support. See the [CI listener rollout](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md#ci-listener-rollout). |
 | `ENVOY_GITHUB_MENTION_TRIGGER` | The mention that publishes a `.mention` event. Defaults to `@legion`. |
-| `ENVOY_CI_LANE` | Read with `github`: `on` stores each GitHub `workflow_job` delivery, of every action (`queued`, `waiting`, `in_progress`, `completed`), on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, in the stream `ENVOY_CI_EVENTS`, keyed on GitHub's delivery GUID, so a redelivery within 2 minutes leaves one message. The webhook listener alone publishes there: every other listener's NATS user is denied the lane, and Dispatch's user, whose grant still holds it, publishes nothing there. At start the listener creates `ENVOY_CI_EVENTS` exactly as its topology row declares it when the hub lacks it; a hub that holds it keeps it as it is, and the listener logs each way it differs from the row. A refused read or create ends the start, naming the refused call; one that draws no answer, or the answer "temporarily unavailable" or "no suitable peers", as while the stream has no leader or a hub server restarts, is tried again until the start's 36 s hang guard passes. The row has three replicas, so use it only on a hub of three or more servers. A delivery whose publish the stream does not confirm is answered `503` so GitHub can redeliver it. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted` and names the delivery, repository, job and head commit without the body; a reader skips a marker or reads that job from GitHub. `envoy_webhook_ci_lane_total` counts each `workflow_job` by `action` and `result`. Unset or blank, the listener stores no `workflow_job` and makes no call on the stream. Any other value refuses startup. |
+| `ENVOY_CI_LANE` | Read with `github`: `on` stores each GitHub `workflow_job` delivery, of every action (`queued`, `waiting`, `in_progress`, `completed`), on the CI lane, `notifications.ci.<owner>.<repo>.workflow_job`, and each `workflow_run` delivery, of every action (`requested`, `in_progress`, `completed`) and whether or not it names a pull request, on `notifications.ci.<owner>.<repo>.workflow_run`, in the stream `ENVOY_CI_EVENTS`, keyed on GitHub's delivery GUID, so a redelivery within 2 minutes leaves one message. A run is stored after its `notifications.github` envelopes, which are as they are with the switch unset, so a failure of the CI lane holds back none of them, and GitHub's redelivery republishes them as duplicates the notification stream drops. A delivery whose body holds no `workflow_job` or `workflow_run` object, as its `X-GitHub-Event` names, is answered `422` and not stored, since the signature does not cover that header. The webhook listener alone publishes there: every other listener's NATS user is denied the lane, and Dispatch's user, whose grant still holds it, publishes nothing there. At start the listener creates `ENVOY_CI_EVENTS` and ClickHouse's durable `clickhouse-ci` exactly as their topology row declares them when the hub lacks them; a hub that holds either keeps it as it is, and the listener logs each way it differs from the row. The durable has no replica count of its own and keeps as many copies as the stream, so a held stream of fewer copies still takes it. With `ENVOY_STREAMS_OPERATOR_MADE=1` the listener creates no stream: a hub that lacks `ENVOY_CI_EVENTS` ends the start, naming `envoy-infra streams update`, which makes it; on the stream the operator made, the listener still creates `clickhouse-ci` when the hub lacks it. A refused read or create ends the start, naming the refused call; one that draws no answer, or the answer "temporarily unavailable" or "no suitable peers", as while the stream has no leader or a hub server restarts, is tried again until the start's 36 s hang guard passes. The row has three replicas, so use it only on a hub of three or more servers. A delivery whose publish the stream does not confirm is answered `503` so GitHub can redeliver it. An envelope past the hub's maximum payload is stored as a marker whose payload holds `body_omitted` and names the event, delivery, repository, job or run, its run's attempt and head commit without the body; a reader skips a marker or reads that job or run from GitHub. `envoy_webhook_ci_lane_total` counts each delivery by `event`, `action` and `result`. Unset or blank, the listener stores no `workflow_job`, publishes `workflow_run` on GitHub's lane alone and makes no call on the stream or its durable. Any other value refuses startup. |
 | `ENVOY_SLACK_SIGNING_SECRET` | Required with `slack`: the Slack app's signing secret. |
 | `ENVOY_WEBHOOK_BODY_BUDGET` | The bytes of webhook body the listener holds at once across every webhook route; default 64 MiB. A delivery that finds no room within its route's short wait is answered `503` with `Retry-After: 1`. |
 
@@ -1483,50 +1513,28 @@ candidates. The 2.15.4 this file pins is past all of them; a machine still on an
 No listener creates a key-value bucket it keeps a copy of: a bucket deleted and created again
 under a running listener loses every write the deleted one acknowledged.
 [`envoy-infra buckets`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#envoy-infra-buckets)
-makes these buckets: `create` makes each missing one, and `recreate` deletes each bucket it names
-and makes it again. Before a `create` that makes a bucket, and before every `recreate`, the
-command checks that no listener runs, and refuses while it finds one. The check is best effort: it
-covers only the clusters and machines the command names and recognizes writers by container or
-process name. It does not prevent a listener from starting after the check.
-
-On a hub whose operator holds no credential for the normal command,
+makes these buckets.
+On a clustered hub that runs the writer hold, `create` makes missing buckets and `recreate`
+replaces backed-up buckets only inside that hold, which excludes every writer at the servers.
+On a hub that runs no hold, such as this single-machine deployment,
 [`create --break-glass`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#until-the-cutover-create---break-glass)
-makes missing buckets instead, until the NATS auth service admits the operator. It creates the
-buckets it names only when the server reports every one of them missing. Otherwise it refuses and
-creates none. It takes no check and needs no listener stopped. The `buckets` service below runs
-the normal `create` against this machine's NATS, which takes no credential, so it needs none of
-this.
+makes only missing buckets as a listener's NATS user of that same hub, or with no credential on
+loopback, and needs no listener stopped.
+It changes nothing when every named bucket exists and does not authorize a restore.
 
 A listener that starts with a bucket missing waits, answering `/healthz` `503` `waiting` and every
 route `503` ([Health and readiness](#health-and-readiness)), but for `envoy_known_sessions`, which
 it serves without. The `buckets` service runs `create` for the
 four buckets this listener copies: `envoy_interests`, `envoy_roles`, `envoy_sessions` and
-`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). Its check is
-`--this-machine`: it reads the name of every process on the machine and refuses while one runs as
-`envoy-listener` or `listener`, and it reads the NATS server's open connections for a listener's
-(`--connz`). The service runs with `pid: host`, which is what lets it read the machine's processes
-rather than only its own container's; without it the check would find no listener and prove
-nothing.
+`envoy_known_sessions` (it mounts no GitHub route, so it opens no `envoy_ci_state`). One machine has
+no writer hold, so it runs as `create --break-glass`: it only creates the buckets the server reports
+missing, leaves each existing one as it is, deletes nothing, and takes no writer proof.
 
 Every `up` runs `buckets` again, an upgrade's included. When every bucket exists it changes
-nothing, takes no check and exits 0, and its log (`docker compose -f single-node.compose.yml logs
-buckets`) says `every bucket named exists (...): nothing to create, so no writer proof is taken`,
-so `up -d --wait` goes on while the listener serves. When a bucket is missing, such as one deleted
-by hand under the running listener, `buckets` refuses while the listener runs, and `up` fails with
-`service "buckets" didn't complete successfully: exit 1`. Its log names the listener:
-
-```text
-envoy-infra buckets create: refused: a writer of the buckets may still run, and a bucket created under it loses every write the deleted one acknowledged
-  blocked: this machine: process 65543 envoy-listener runs
-  blocked: connz http://127.0.0.1:8222: connection "envoy-role-lane" from 127.0.0.1:37246 as "" is open
-```
-
-Stop the listener, then run `up` again, which makes the missing bucket and starts the listener:
-
-```sh
-docker compose -f single-node.compose.yml stop listener
-docker compose -f single-node.compose.yml up -d --wait
-```
+nothing and exits 0, and its log (`docker compose -f single-node.compose.yml logs buckets`) says
+`every bucket named exists (...): nothing to create`, so `up -d --wait` goes on while the listener
+serves. When a bucket is missing, `buckets` creates only the missing bucket and leaves the others as
+they are.
 
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 

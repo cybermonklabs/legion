@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: twelve cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -185,6 +185,11 @@ for pkg in example.com/summary/pass example.com/summary/mixed; do
   fi
   printf '{"Action":"output","Package":"%s","Test":"TestForcedOrderPasses","Output":"--- PASS: TestForcedOrderPasses (0.00s)\\n"}\n' "$pkg"
   printf '{"Action":"pass","Package":"%s","Test":"TestForcedOrderPasses","Elapsed":0}\n' "$pkg"
+  if [ "${FORCED_ORDER_ONE_SKIP:-}" = 1 ] && [ "$pkg" = example.com/summary/mixed ]; then
+    printf '{"Action":"run","Package":"%s","Test":"TestForcedOrderSkips"}\n' "$pkg"
+    printf '{"Action":"output","Package":"%s","Test":"TestForcedOrderSkips","Output":"--- SKIP: TestForcedOrderSkips (0.00s)\\n"}\n' "$pkg"
+    printf '{"Action":"skip","Package":"%s","Test":"TestForcedOrderSkips","Elapsed":0}\n' "$pkg"
+  fi
 done
 for pkg in example.com/summary/pass example.com/summary/mixed; do
   if [ "${FORCED_ORDER_PARTIAL_CHUNK:-}" = 1 ] && [ "$pkg" = example.com/summary/mixed ]; then
@@ -247,5 +252,32 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+# Under -noskip, one skipped forced-order test fails the run although another test of its package
+# ran: the writer hold's forced-order leg runs so. Without the flag the same run passes, because
+# other callers' tests skip by design where a nats-server version has no hook point they hold at.
+status=0
+env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_ONE_SKIP=1 \
+  "$here/forced-order.sh" -noskip -C "$fixture" ./pass ./mixed \
+  >"$out/noskip.log" 2>&1 || status=$?
+default=0
+env -u RUNNER_TEMP GOWORK=off REAL_GO="$(type -P go)" PATH="$out/interleaved-bin:$PATH" FORCED_ORDER_ONE_SKIP=1 \
+  "$here/forced-order.sh" -C "$fixture" ./pass ./mixed \
+  >"$out/noskip-default.log" 2>&1 || default=$?
+if [ "$status" -eq 1 ] &&
+  grep -qxF $'FAIL\texample.com/summary/mixed\t(forced-order.sh: TestForcedOrderSkips skipped, and -noskip requires every TestForcedOrder test to run)' "$out/noskip.log" &&
+  grep -qxF 'forced-order.sh: a TestForcedOrder test skipped under -noskip in: example.com/summary/mixed (TestForcedOrderSkips)' "$out/noskip.log" &&
+  grep -q '^ok[[:space:]]\+example.com/summary/pass' "$out/noskip.log" &&
+  ! grep -qE '^ok[[:blank:]]+example\.com/summary/mixed[[:blank:]]' "$out/noskip.log" &&
+  ! grep -qF 'no TestForcedOrder test ran in:' "$out/noskip.log" &&
+  [ "$default" -eq 0 ] &&
+  grep -q '^ok[[:space:]]\+example.com/summary/mixed' "$out/noskip-default.log" &&
+  ! grep -qF -- '-noskip' "$out/noskip-default.log"; then
+  echo "PASS noskip: one skipped forced-order test fails the run under -noskip, and only under it"
+else
+  echo "FAIL noskip: exit $status under -noskip, $default without it"
+  cat "$out/noskip.log" "$out/noskip-default.log"
+  failed=$((failed + 1))
+fi
+
+echo "forced-order.test.sh: $failed failed of 12"
 [ "$failed" -eq 0 ]

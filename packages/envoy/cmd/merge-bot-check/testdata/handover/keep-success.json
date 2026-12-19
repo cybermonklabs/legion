@@ -1,0 +1,2569 @@
+{
+  "repo": "acme/spike",
+  "order": "keep-success",
+  "ruleset": {
+    "id": 28951581,
+    "enforcement": "active",
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "deletion",
+        "parameters": {
+          "required_status_checks": null,
+          "max_entries_to_build": null,
+          "max_entries_to_merge": null,
+          "grouping_strategy": null,
+          "merge_method": null,
+          "min_entries_to_merge": null,
+          "min_entries_to_merge_wait_minutes": null,
+          "check_response_timeout_minutes": null
+        }
+      },
+      {
+        "type": "required_linear_history",
+        "parameters": {
+          "required_status_checks": null,
+          "max_entries_to_build": null,
+          "max_entries_to_merge": null,
+          "grouping_strategy": null,
+          "merge_method": null,
+          "min_entries_to_merge": null,
+          "min_entries_to_merge_wait_minutes": null,
+          "check_response_timeout_minutes": null
+        }
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "required_status_checks": null,
+          "max_entries_to_build": null,
+          "max_entries_to_merge": null,
+          "grouping_strategy": null,
+          "merge_method": null,
+          "min_entries_to_merge": null,
+          "min_entries_to_merge_wait_minutes": null,
+          "check_response_timeout_minutes": null
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ],
+          "max_entries_to_build": null,
+          "max_entries_to_merge": null,
+          "grouping_strategy": null,
+          "merge_method": null,
+          "min_entries_to_merge": null,
+          "min_entries_to_merge_wait_minutes": null,
+          "check_response_timeout_minutes": null
+        }
+      },
+      {
+        "type": "merge_queue",
+        "parameters": {
+          "required_status_checks": null,
+          "max_entries_to_build": 2,
+          "max_entries_to_merge": 10,
+          "grouping_strategy": "HEADGREEN",
+          "merge_method": "SQUASH",
+          "min_entries_to_merge": 1,
+          "min_entries_to_merge_wait_minutes": 0,
+          "check_response_timeout_minutes": 60
+        }
+      }
+    ]
+  },
+  "setup_wrote_ci_yaml": true,
+  "pull_requests": [
+    {
+      "number": 1,
+      "part": "setup",
+      "head": "commit-2",
+      "node_id": "PR_1",
+      "merged_at": "2026-12-18T09:01:45.5315259Z"
+    },
+    {
+      "number": 2,
+      "part": "queued",
+      "head": "commit-6",
+      "node_id": "PR_2",
+      "merged_at": "2026-12-18T09:01:45.578044247Z"
+    },
+    {
+      "number": 3,
+      "part": "plain",
+      "head": "commit-8",
+      "node_id": "PR_3",
+      "merged_at": "2026-12-18T09:01:45.595824205Z"
+    },
+    {
+      "number": 4,
+      "part": "queued",
+      "head": "commit-10",
+      "node_id": "PR_4",
+      "merged_at": "2026-12-18T09:01:45.578044247Z"
+    },
+    {
+      "number": 5,
+      "part": "plain",
+      "head": "commit-12",
+      "node_id": "PR_5",
+      "merged_at": "2026-12-18T09:01:45.597006525Z"
+    },
+    {
+      "number": 6,
+      "part": "stopped",
+      "head": "commit-14",
+      "node_id": "PR_6",
+      "merged_at": "2026-12-18T09:01:45.601245675Z"
+    },
+    {
+      "number": 7,
+      "part": "layer",
+      "head": "commit-16",
+      "node_id": "PR_7",
+      "merged_at": "2026-12-18T09:01:45.600287501Z"
+    },
+    {
+      "number": 8,
+      "part": "layer",
+      "head": "commit-18",
+      "node_id": "PR_8",
+      "merged_at": "2026-12-18T09:01:45.600291757Z"
+    },
+    {
+      "number": 9,
+      "part": "after",
+      "head": "commit-20",
+      "node_id": "PR_9",
+      "merged_at": "2026-12-18T09:01:45.623060476Z"
+    }
+  ],
+  "steps": [
+    {
+      "at": "2026-12-18T09:01:45.498370327Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.498678507Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.498865667Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.499012494Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/contents/.github/workflows/ci.yaml?ref=main",
+      "status": 404
+    },
+    {
+      "at": "2026-12-18T09:01:45.499115287Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.499398798Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "PUT",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "body": {
+        "rules": [
+          {
+            "type": "deletion"
+          },
+          {
+            "type": "required_linear_history"
+          },
+          {
+            "type": "pull_request",
+            "parameters": {
+              "allowed_merge_methods": ["squash"],
+              "dismiss_stale_reviews_on_push": false,
+              "require_code_owner_review": false,
+              "require_last_push_approval": false,
+              "required_approving_review_count": 0,
+              "required_review_thread_resolution": false
+            }
+          },
+          {
+            "type": "required_status_checks",
+            "parameters": {
+              "do_not_enforce_on_create": false,
+              "required_status_checks": [
+                {
+                  "context": "ci-ok",
+                  "integration_id": 15368
+                },
+                {
+                  "context": "pr-title",
+                  "integration_id": 15368
+                }
+              ],
+              "strict_required_status_checks_policy": false
+            }
+          },
+          {
+            "type": "merge_queue",
+            "parameters": {
+              "check_response_timeout_minutes": 60,
+              "grouping_strategy": "HEADGREEN",
+              "max_entries_to_build": 2,
+              "max_entries_to_merge": 10,
+              "merge_method": "SQUASH",
+              "min_entries_to_merge": 1,
+              "min_entries_to_merge_wait_minutes": 0
+            }
+          }
+        ]
+      },
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.499484405Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.499521867Z",
+      "kind": "ruleset",
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "required_linear_history"
+        },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "allowed_merge_methods": ["squash"],
+            "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_approving_review_count": 0,
+            "required_review_thread_resolution": false
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "required_status_checks": [
+              {
+                "context": "ci-ok",
+                "integration_id": 15368
+              },
+              {
+                "context": "pr-title",
+                "integration_id": 15368
+              }
+            ],
+            "strict_required_status_checks_policy": false
+          }
+        },
+        {
+          "type": "merge_queue",
+          "parameters": {
+            "check_response_timeout_minutes": 60,
+            "grouping_strategy": "HEADGREEN",
+            "max_entries_to_build": 2,
+            "max_entries_to_merge": 10,
+            "merge_method": "SQUASH",
+            "min_entries_to_merge": 1,
+            "min_entries_to_merge_wait_minutes": 0
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.499668666Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.499765581Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/main-0",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.50008007Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.500296483Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.500459487Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.500639427Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/setup",
+        "title": "test: handover setup"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.500804267Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.500985198Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-2/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.501187763Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "enqueuePullRequest",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.501199233Z",
+      "kind": "enter",
+      "number": 1,
+      "by": "app"
+    },
+    {
+      "at": "2026-12-18T09:01:45.501399565Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.50142179Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 1
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.501589557Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.516229458Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.516294939Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 1,
+          "group": "group-4"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.516436192Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.519286749Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.519364016Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 1,
+          "group": "group-4"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.519586432Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.525450154Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.525484753Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 1,
+          "group": "group-4"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.52562784Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.529952677Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.529996157Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 1,
+          "group": "group-4"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.530136579Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.531623828Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.531694057Z",
+      "kind": "queue"
+    },
+    {
+      "at": "2026-12-18T09:01:45.531926856Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.532143457Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/contents/.github/workflows/ci.yaml?ref=main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.53222137Z",
+      "kind": "measure"
+    },
+    {
+      "at": "2026-12-18T09:01:45.53240197Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.532642035Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.532858199Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/trees/tree-3?recursive=1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.532922075Z",
+      "kind": "workflows",
+      "files": {
+        ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
+        ".github/workflows/gate.yaml": "03eb0d8a964af79bb06b897fc5c64db1167c9701"
+      },
+      "sha": "group-4"
+    },
+    {
+      "at": "2026-12-18T09:01:45.533115272Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.53326233Z",
+      "kind": "capture",
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "required_linear_history"
+        },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "allowed_merge_methods": ["squash"],
+            "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_approving_review_count": 0,
+            "required_review_thread_resolution": false
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "required_status_checks": [
+              {
+                "context": "ci-ok",
+                "integration_id": 15368
+              },
+              {
+                "context": "pr-title",
+                "integration_id": 15368
+              }
+            ],
+            "strict_required_status_checks_policy": false
+          }
+        },
+        {
+          "type": "merge_queue",
+          "parameters": {
+            "check_response_timeout_minutes": 60,
+            "grouping_strategy": "HEADGREEN",
+            "max_entries_to_build": 2,
+            "max_entries_to_merge": 10,
+            "merge_method": "SQUASH",
+            "min_entries_to_merge": 1,
+            "min_entries_to_merge_wait_minutes": 0
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.533444627Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.53366905Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.534037189Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.534213116Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.534426604Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.534591364Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/queued-1",
+        "title": "test: handover queued-1"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.534700946Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/2",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.534800385Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.534887431Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.535006391Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.535093909Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.535177321Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.535266345Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/plain-2",
+        "title": "test: handover plain-2"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.535346401Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/3",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.535428139Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.535503247Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.538455536Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.538743452Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.5389178Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.539109874Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/queued-3",
+        "title": "test: handover queued-3"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.539312092Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.539938074Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.540309544Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.540621517Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.540886593Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.541044834Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.541231723Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/plain-4",
+        "title": "test: handover plain-4"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.541381417Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/5",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.541534081Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.541728133Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.541978316Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.542216703Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.542444147Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.542708591Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/stopped-5",
+        "title": "test: handover stopped-5"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.542896713Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/6",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.543050657Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.543256833Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.543449957Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.543693302Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.543913634Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.544107316Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/layer-6",
+        "title": "test: handover layer-6"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.544229623Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/7",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.544384609Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/commit-16",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.544697949Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.548731005Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.548860989Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.548970202Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "merge-bot-handover-096f811af493dc84/layer-6",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/layer-7",
+        "title": "test: handover layer-7"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.549096689Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/8",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.549210397Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/stacks",
+      "body": {
+        "pull_requests": [7, 8]
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.549299661Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.549386493Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.549506343Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/trees",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.555945554Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/commits",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.559355159Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/git/refs",
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.559886428Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/pulls",
+      "body": {
+        "base": "main",
+        "body": "A pull request of the merge bot's handover run.",
+        "head": "merge-bot-handover-096f811af493dc84/after-8",
+        "title": "test: handover after-8"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.560633982Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.561806281Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-6/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.562373888Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-8/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.563119148Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-10/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.563869456Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-12/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.565627388Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-14/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.566016654Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-16/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.566277359Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-18/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.566501895Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/commit-20/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.566781495Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "enqueuePullRequest",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.566797207Z",
+      "kind": "enter",
+      "number": 2,
+      "by": "app"
+    },
+    {
+      "at": "2026-12-18T09:01:45.56690377Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "enqueuePullRequest",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.566910815Z",
+      "kind": "enter",
+      "number": 4,
+      "by": "app"
+    },
+    {
+      "at": "2026-12-18T09:01:45.566911314Z",
+      "kind": "pause"
+    },
+    {
+      "at": "2026-12-18T09:01:45.567028452Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.567061815Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 2
+        },
+        {
+          "number": 4
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.568678987Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.569162271Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 2,
+          "group": "group-22"
+        },
+        {
+          "number": 4,
+          "group": "group-24"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.570602167Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.57064456Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 2,
+          "group": "group-22"
+        },
+        {
+          "number": 4,
+          "group": "group-24"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.574983149Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.575071237Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 2,
+          "group": "group-22"
+        },
+        {
+          "number": 4,
+          "group": "group-24"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.576499633Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.576534626Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 2,
+          "group": "group-22"
+        },
+        {
+          "number": 4,
+          "group": "group-24"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.578118163Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.578644973Z",
+      "kind": "queue"
+    },
+    {
+      "at": "2026-12-18T09:01:45.578866495Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/2",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.581440344Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.581708997Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls?page=1\u0026per_page=100\u0026state=open",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.582074932Z",
+      "kind": "open",
+      "open": [3, 5, 6, 7, 8, 9]
+    },
+    {
+      "at": "2026-12-18T09:01:45.583672397Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.585037365Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-24",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.585394348Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/trees/tree-23?recursive=1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.58630068Z",
+      "kind": "workflows",
+      "files": {
+        ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
+        ".github/workflows/gate.yaml": "03eb0d8a964af79bb06b897fc5c64db1167c9701"
+      },
+      "sha": "group-24"
+    },
+    {
+      "at": "2026-12-18T09:01:45.586683317Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.586770535Z",
+      "kind": "queue"
+    },
+    {
+      "at": "2026-12-18T09:01:45.587289548Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "PUT",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "body": {
+        "rules": [
+          {
+            "type": "deletion"
+          },
+          {
+            "type": "required_linear_history"
+          },
+          {
+            "type": "pull_request",
+            "parameters": {
+              "allowed_merge_methods": ["squash"],
+              "dismiss_stale_reviews_on_push": false,
+              "require_code_owner_review": false,
+              "require_last_push_approval": false,
+              "required_approving_review_count": 0,
+              "required_review_thread_resolution": false
+            }
+          },
+          {
+            "type": "required_status_checks",
+            "parameters": {
+              "do_not_enforce_on_create": false,
+              "required_status_checks": [
+                {
+                  "context": "ci-ok",
+                  "integration_id": 15368
+                },
+                {
+                  "context": "pr-title",
+                  "integration_id": 15368
+                },
+                {
+                  "context": "merge-bot",
+                  "integration_id": 5341240
+                }
+              ],
+              "strict_required_status_checks_policy": false
+            }
+          }
+        ]
+      },
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.587660548Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.587805305Z",
+      "kind": "ruleset",
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "required_linear_history"
+        },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "allowed_merge_methods": ["squash"],
+            "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_approving_review_count": 0,
+            "required_review_thread_resolution": false
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "required_status_checks": [
+              {
+                "context": "ci-ok",
+                "integration_id": 15368
+              },
+              {
+                "context": "pr-title",
+                "integration_id": 15368
+              },
+              {
+                "context": "merge-bot",
+                "integration_id": 5341240
+              }
+            ],
+            "strict_required_status_checks_policy": false
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.588031896Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.59278765Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-24",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.594963951Z",
+      "kind": "main",
+      "sha": "group-24"
+    },
+    {
+      "at": "2026-12-18T09:01:45.595490156Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/check-runs",
+      "body": {
+        "completed_at": "2026-12-18T09:01:45.594965315Z",
+        "conclusion": "success",
+        "head_sha": "commit-8",
+        "name": "merge-bot",
+        "output": {
+          "summary": "The check compares this group's root tree with the recorded tested tree.",
+          "title": "Merge queue tree measurement"
+        },
+        "status": "completed"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.595894126Z",
+      "kind": "call",
+      "token": "app",
+      "method": "PUT",
+      "path": "/repos/acme/spike/pulls/3/merge",
+      "body": {
+        "merge_method": "squash",
+        "sha": "commit-8"
+      },
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.596132147Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.596338936Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/squash-27",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.596391199Z",
+      "kind": "main",
+      "sha": "squash-27"
+    },
+    {
+      "at": "2026-12-18T09:01:45.596697014Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/check-runs",
+      "body": {
+        "completed_at": "2026-12-18T09:01:45.596391735Z",
+        "conclusion": "success",
+        "head_sha": "commit-12",
+        "name": "merge-bot",
+        "output": {
+          "summary": "The check compares this group's root tree with the recorded tested tree.",
+          "title": "Merge queue tree measurement"
+        },
+        "status": "completed"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.597074718Z",
+      "kind": "call",
+      "token": "app",
+      "method": "PUT",
+      "path": "/repos/acme/spike/pulls/5/merge",
+      "body": {
+        "merge_method": "squash",
+        "sha": "commit-12"
+      },
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.597324588Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.597644076Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/squash-30",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.597661413Z",
+      "kind": "main",
+      "sha": "squash-30"
+    },
+    {
+      "at": "2026-12-18T09:01:45.597916377Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/check-runs",
+      "body": {
+        "completed_at": "2026-12-18T09:01:45.59766188Z",
+        "conclusion": "success",
+        "head_sha": "commit-14",
+        "name": "merge-bot",
+        "output": {
+          "summary": "The check compares this group's root tree with the recorded tested tree.",
+          "title": "Merge queue tree measurement"
+        },
+        "status": "completed"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.598135077Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.598245094Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/squash-30",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.598253324Z",
+      "kind": "main",
+      "sha": "squash-30"
+    },
+    {
+      "at": "2026-12-18T09:01:45.598379165Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/check-runs",
+      "body": {
+        "completed_at": "2026-12-18T09:01:45.59825359Z",
+        "conclusion": "success",
+        "head_sha": "commit-16",
+        "name": "merge-bot",
+        "output": {
+          "summary": "The check compares this group's root tree with the recorded tested tree.",
+          "title": "Merge queue tree measurement"
+        },
+        "status": "completed"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.598573107Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/repos/acme/spike/check-runs",
+      "body": {
+        "completed_at": "2026-12-18T09:01:45.598392184Z",
+        "conclusion": "success",
+        "head_sha": "commit-18",
+        "name": "merge-bot",
+        "output": {
+          "summary": "The check compares this group's root tree with the recorded tested tree.",
+          "title": "Merge queue tree measurement"
+        },
+        "status": "completed"
+      },
+      "status": 201
+    },
+    {
+      "at": "2026-12-18T09:01:45.598713758Z",
+      "kind": "call",
+      "token": "app",
+      "method": "PUT",
+      "path": "/repos/acme/spike/pulls/8/merge-async",
+      "body": {
+        "merge_method": "squash",
+        "sha": "commit-18"
+      },
+      "status": 202
+    },
+    {
+      "at": "2026-12-18T09:01:45.598820714Z",
+      "kind": "merge-async",
+      "number": 8,
+      "uuid": "request-34",
+      "result": "pending",
+      "layers": [7, 8]
+    },
+    {
+      "at": "2026-12-18T09:01:45.598998816Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/8/merge-async/request-34",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.599011154Z",
+      "kind": "merge-async",
+      "number": 8,
+      "uuid": "request-34",
+      "result": "pending",
+      "layers": [7, 8]
+    },
+    {
+      "at": "2026-12-18T09:01:45.600366781Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/8/merge-async/request-34",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.600385895Z",
+      "kind": "merge-async",
+      "number": 8,
+      "uuid": "request-34",
+      "result": "merged",
+      "layers": [7, 8]
+    },
+    {
+      "at": "2026-12-18T09:01:45.600602105Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/3",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.600723404Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/5",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.6008036Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/6",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.600968494Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/7",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.601115559Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/8",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.601277697Z",
+      "kind": "call",
+      "token": "agent",
+      "method": "PUT",
+      "path": "/repos/acme/spike/pulls/6/merge",
+      "body": {
+        "merge_method": "squash",
+        "sha": "commit-14"
+      },
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.60142518Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls?page=1\u0026per_page=100\u0026state=open",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.601473537Z",
+      "kind": "open",
+      "open": [9]
+    },
+    {
+      "at": "2026-12-18T09:01:45.601599852Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.601749136Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/squash-40",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.601999471Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/trees/tree-39?recursive=1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.60203672Z",
+      "kind": "workflows",
+      "files": {
+        ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
+        ".github/workflows/gate.yaml": "03eb0d8a964af79bb06b897fc5c64db1167c9701"
+      },
+      "sha": "squash-40"
+    },
+    {
+      "at": "2026-12-18T09:01:45.602328529Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "PUT",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "body": {
+        "rules": [
+          {
+            "type": "deletion"
+          },
+          {
+            "type": "required_linear_history"
+          },
+          {
+            "type": "pull_request",
+            "parameters": {
+              "allowed_merge_methods": ["squash"],
+              "dismiss_stale_reviews_on_push": false,
+              "require_code_owner_review": false,
+              "require_last_push_approval": false,
+              "required_approving_review_count": 0,
+              "required_review_thread_resolution": false
+            }
+          },
+          {
+            "type": "required_status_checks",
+            "parameters": {
+              "do_not_enforce_on_create": false,
+              "required_status_checks": [
+                {
+                  "context": "ci-ok",
+                  "integration_id": 15368
+                },
+                {
+                  "context": "pr-title",
+                  "integration_id": 15368
+                }
+              ],
+              "strict_required_status_checks_policy": false
+            }
+          },
+          {
+            "type": "merge_queue",
+            "parameters": {
+              "check_response_timeout_minutes": 60,
+              "grouping_strategy": "HEADGREEN",
+              "max_entries_to_build": 2,
+              "max_entries_to_merge": 10,
+              "merge_method": "SQUASH",
+              "min_entries_to_merge": 1,
+              "min_entries_to_merge_wait_minutes": 0
+            }
+          }
+        ]
+      },
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.602468927Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.602832458Z",
+      "kind": "ruleset",
+      "rules": [
+        {
+          "type": "deletion"
+        },
+        {
+          "type": "required_linear_history"
+        },
+        {
+          "type": "pull_request",
+          "parameters": {
+            "allowed_merge_methods": ["squash"],
+            "dismiss_stale_reviews_on_push": false,
+            "require_code_owner_review": false,
+            "require_last_push_approval": false,
+            "required_approving_review_count": 0,
+            "required_review_thread_resolution": false
+          }
+        },
+        {
+          "type": "required_status_checks",
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "required_status_checks": [
+              {
+                "context": "ci-ok",
+                "integration_id": 15368
+              },
+              {
+                "context": "pr-title",
+                "integration_id": 15368
+              }
+            ],
+            "strict_required_status_checks_policy": false
+          }
+        },
+        {
+          "type": "merge_queue",
+          "parameters": {
+            "check_response_timeout_minutes": 60,
+            "grouping_strategy": "HEADGREEN",
+            "max_entries_to_build": 2,
+            "max_entries_to_merge": 10,
+            "merge_method": "SQUASH",
+            "min_entries_to_merge": 1,
+            "min_entries_to_merge_wait_minutes": 0
+          }
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.604286904Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "enqueuePullRequest",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.604350316Z",
+      "kind": "enter",
+      "number": 9,
+      "by": "app"
+    },
+    {
+      "at": "2026-12-18T09:01:45.605168224Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.605206132Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 9
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.60532943Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.606768007Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.60764949Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 9,
+          "group": "group-42"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.608046168Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.61144792Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.611527317Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 9,
+          "group": "group-42"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.613212791Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.615884955Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.615915596Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 9,
+          "group": "group-42"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.616011329Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.618278302Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.620045409Z",
+      "kind": "queue",
+      "queue": [
+        {
+          "number": 9,
+          "group": "group-42"
+        }
+      ]
+    },
+    {
+      "at": "2026-12-18T09:01:45.62037888Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.623143125Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.623170431Z",
+      "kind": "queue"
+    },
+    {
+      "at": "2026-12-18T09:01:45.623351333Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.623463069Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/ref/heads/main",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.623594639Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/commits/group-42",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.623760845Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/git/trees/tree-41?recursive=1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.623795437Z",
+      "kind": "workflows",
+      "files": {
+        ".github/workflows/ci.yaml": "e6cba3c875609395d76fee47c93dd4c5c019b108",
+        ".github/workflows/gate.yaml": "03eb0d8a964af79bb06b897fc5c64db1167c9701"
+      },
+      "sha": "group-42"
+    },
+    {
+      "at": "2026-12-18T09:01:45.623889559Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/1",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.623990513Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/2",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624079449Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/3",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.6241727Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/4",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624257121Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/5",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624347745Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/6",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624431276Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/7",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624521983Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/8",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624688305Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/pulls/9",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624833273Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/group-22/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.624953356Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/actions/runs?event=merge_group\u0026head_sha=group-22\u0026page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.625055607Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/group-24/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.62515648Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/actions/runs?event=merge_group\u0026head_sha=group-24\u0026page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.625256478Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/group-4/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.625366317Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/actions/runs?event=merge_group\u0026head_sha=group-4\u0026page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.625461373Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/commits/group-42/check-runs?page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.625596587Z",
+      "kind": "call",
+      "token": "app",
+      "method": "GET",
+      "path": "/repos/acme/spike/actions/runs?event=merge_group\u0026head_sha=group-42\u0026page=1\u0026per_page=100",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.625612095Z",
+      "kind": "end"
+    },
+    {
+      "at": "2026-12-18T09:01:45.625731889Z",
+      "kind": "call",
+      "token": "ruleset",
+      "method": "GET",
+      "path": "/repos/acme/spike/rulesets/28951581",
+      "status": 200
+    },
+    {
+      "at": "2026-12-18T09:01:45.625920903Z",
+      "kind": "call",
+      "token": "app",
+      "method": "POST",
+      "path": "/graphql",
+      "op": "mergeQueue",
+      "status": 200
+    }
+  ],
+  "groups": [
+    {
+      "sha": "group-22",
+      "members": [2],
+      "checks": [
+        {
+          "id": 100000,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-22",
+          "app": {
+            "id": 15368
+          }
+        },
+        {
+          "id": 100001,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-22",
+          "app": {
+            "id": 15368
+          }
+        }
+      ],
+      "runs": [
+        {
+          "id": 100000,
+          "event": "merge_group",
+          "head_branch": "",
+          "head_sha": "group-22",
+          "run_attempt": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "path": ".github/workflows/ci.yaml",
+          "display_title": "",
+          "created_at": "0001-01-01T00:00:00Z",
+          "updated_at": "0001-01-01T00:00:00Z",
+          "head_repository": {
+            "full_name": ""
+          }
+        }
+      ]
+    },
+    {
+      "sha": "group-24",
+      "members": [2, 4],
+      "checks": [
+        {
+          "id": 100000,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-24",
+          "app": {
+            "id": 15368
+          }
+        },
+        {
+          "id": 100001,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-24",
+          "app": {
+            "id": 15368
+          }
+        }
+      ],
+      "runs": [
+        {
+          "id": 100000,
+          "event": "merge_group",
+          "head_branch": "",
+          "head_sha": "group-24",
+          "run_attempt": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "path": ".github/workflows/ci.yaml",
+          "display_title": "",
+          "created_at": "0001-01-01T00:00:00Z",
+          "updated_at": "0001-01-01T00:00:00Z",
+          "head_repository": {
+            "full_name": ""
+          }
+        }
+      ]
+    },
+    {
+      "sha": "group-4",
+      "members": [1],
+      "checks": [
+        {
+          "id": 100000,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-4",
+          "app": {
+            "id": 15368
+          }
+        },
+        {
+          "id": 100001,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-4",
+          "app": {
+            "id": 15368
+          }
+        }
+      ],
+      "runs": [
+        {
+          "id": 100000,
+          "event": "merge_group",
+          "head_branch": "",
+          "head_sha": "group-4",
+          "run_attempt": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "path": ".github/workflows/ci.yaml",
+          "display_title": "",
+          "created_at": "0001-01-01T00:00:00Z",
+          "updated_at": "0001-01-01T00:00:00Z",
+          "head_repository": {
+            "full_name": ""
+          }
+        }
+      ]
+    },
+    {
+      "sha": "group-42",
+      "members": [9],
+      "checks": [
+        {
+          "id": 100000,
+          "name": "ci-ok",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-42",
+          "app": {
+            "id": 15368
+          }
+        },
+        {
+          "id": 100001,
+          "name": "pr-title",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "0001-01-01T00:00:00Z",
+          "head_sha": "group-42",
+          "app": {
+            "id": 15368
+          }
+        }
+      ],
+      "runs": [
+        {
+          "id": 100000,
+          "event": "merge_group",
+          "head_branch": "",
+          "head_sha": "group-42",
+          "run_attempt": 0,
+          "status": "completed",
+          "conclusion": "success",
+          "path": ".github/workflows/ci.yaml",
+          "display_title": "",
+          "created_at": "0001-01-01T00:00:00Z",
+          "updated_at": "0001-01-01T00:00:00Z",
+          "head_repository": {
+            "full_name": ""
+          }
+        }
+      ]
+    }
+  ]
+}

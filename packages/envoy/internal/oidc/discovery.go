@@ -27,8 +27,10 @@ var ErrIssuerUnavailable = errors.New("oidc: the issuer cannot be reached")
 var ErrGrantRefused = errors.New("oidc: the issuer refused the refresh token")
 
 const (
-	// discoveryAttemptTimeout bounds one read of an issuer's discovery document.
-	discoveryAttemptTimeout = 10 * time.Second
+	// DiscoveryAttemptTimeout bounds one read of an issuer's discovery document. It is exported so
+	// a reader of discovery outside this package (the writer hold's probe check) bounds its own
+	// read the same way.
+	DiscoveryAttemptTimeout = 10 * time.Second
 	// discoveryRetrySpacing is the least time between two failed discovery attempts: a request
 	// that finds the issuer undiscovered within it fails at once with the last attempt's error,
 	// so a burst of requests during an outage sends the issuer one read, not one each. A
@@ -46,7 +48,7 @@ const (
 // discovery reads one issuer's discovery document when it is first needed rather than at
 // construction, so a process starts and serves whatever does not need the issuer while the issuer
 // is down. Once read, the result is kept for the process's life. Concurrent attempts share one
-// read (single flight), each read is bounded by discoveryAttemptTimeout, or by a test's arm in its
+// read (single flight), each read is bounded by DiscoveryAttemptTimeout, or by a test's arm in its
 // place (attemptContext), and after a failed read no other is made for spacing.
 type discovery[T any] struct {
 	issuer string
@@ -86,9 +88,9 @@ func newDiscovery[T any](issuer string, read func(ctx context.Context) (T, error
 	return &discovery[T]{issuer: issuer, read: read, lazyOptions: settings, now: time.Now}
 }
 
-// attemptContext bounds one discovery read by discoveryAttemptTimeout, or by the test's arm.
+// attemptContext bounds one discovery read by DiscoveryAttemptTimeout, or by the test's arm.
 func (d *discovery[T]) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return d.arm.or(context.WithTimeout)(ctx, discoveryAttemptTimeout)
+	return d.arm.or(context.WithTimeout)(ctx, DiscoveryAttemptTimeout)
 }
 
 // done reports whether an attempt has succeeded.

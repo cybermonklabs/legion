@@ -2,6 +2,8 @@ load("//bazel:controls.bzl", "go_control_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
+# gazelle:build_tags e2e
+
 go_library(
     name = "sandbox",
     srcs = [
@@ -13,6 +15,8 @@ go_library(
         "drift.go",
         "end_reading.go",
         "ghcredential.go",
+        "ghprojection.go",
+        "githubproxy.go",
         "gitorigin.go",
         "install.go",
         "issue_suspend.go",
@@ -47,6 +51,7 @@ go_library(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clock",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/launcher",
@@ -65,12 +70,10 @@ go_library(
         "//packages/daemon/internal/stream",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
-        "//packages/envoy/httpoutage",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
         "@io_k8s_api//core/v1:core",
         "@io_k8s_apimachinery//pkg/api/equality",
-        "@io_k8s_apimachinery//pkg/api/errors",
         "@io_k8s_apimachinery//pkg/api/meta",
         "@io_k8s_apimachinery//pkg/api/resource",
         "@io_k8s_apimachinery//pkg/apis/meta/v1:meta",
@@ -94,6 +97,7 @@ go_library(
 
 go_test(
     name = "sandbox_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 295.4 s
     srcs = [
         "account_drift_test.go",
         "act_read_test.go",
@@ -124,6 +128,7 @@ go_test(
         "ghcredential_test.go",
         "ghmanaged_test.go",
         "ghrefused_test.go",
+        "github_proxy_test.go",
         "gitorigin_cache_test.go",
         "init_failure_test.go",
         "install_test.go",
@@ -136,6 +141,7 @@ go_test(
         "kept_release_end_test.go",
         "kept_reset_interrupted_test.go",
         "kept_round_volume_test.go",
+        "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
@@ -239,6 +245,7 @@ go_test(
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon:files_docker_claude_code_all",  # keep
         "//packages/daemon:legion_go_srcs",  # keep
+        "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
     deadline = 900,  # keep
     embed = [":sandbox"],
@@ -263,6 +270,7 @@ go_test(
         "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fault",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/ghbranch",
@@ -291,6 +299,7 @@ go_test(
         "//packages/daemon/internal/supervise/supervisetest",
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testdoc",
+        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",

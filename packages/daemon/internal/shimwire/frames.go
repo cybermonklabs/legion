@@ -1025,11 +1025,18 @@ type AdoptWorkingCopy struct {
 	Branch    string `json:"branch,omitempty"`
 }
 
-// AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341).
+// AdoptWorkingCopyResult answers AdoptWorkingCopy (worker-shim.ts:332-341). EditsCommits names
+// each commit in which bringing a stale working copy up to date (`jj workspace update-stale`) left
+// the edits that no jj command had recorded, which are no longer on disk, on an answer that
+// succeeds and on one that refuses alike: an update that succeeded before a later command failed
+// still left them there. The field is optional both ways: a daemon of an earlier release decodes
+// the frame with a plain json.Unmarshal (decodeInto) and ignores it, and a shim of an earlier
+// release writes none, which reads as no such commit.
 type AdoptWorkingCopyResult struct {
-	ID    string `json:"id"`
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	ID           string   `json:"id"`
+	OK           bool     `json:"ok"`
+	Error        string   `json:"error,omitempty"`
+	EditsCommits []string `json:"editsCommits,omitempty"`
 }
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag
@@ -1444,6 +1451,32 @@ func (f AdoptWorkingCopy) Validate() error {
 	if f.Branch != "" {
 		if _, _, ok := claim.BranchTask(f.Branch); !ok {
 			return fmt.Errorf("%w: adopt-working-copy branch %q is no branch of an issue or of a task of one", ErrMalformedFrame, f.Branch)
+		}
+	}
+	return nil
+}
+
+// Validate refuses an adoption's answer the daemon could not act on: one answering no request, a
+// refusal with no reason, one naming more than MaxWorkspaceWorkCommits edits commits, and one
+// naming an edits commit that is not a commit id (commitIDShape). The edits commits come from the
+// jj of the pod, which the pod's agent controls, and the daemon writes them into the claim's record
+// and into the prompt it sends the role, so it reads no other shape from them and no longer list. A
+// refusal's commits are read as a success's are, and are checked the same way. The limit is the
+// workspace read's for the same kind of list: one `jj workspace update-stale` adds at most one
+// commit and an adoption runs at most three rounds, so only a jj holding many divergent copies of
+// the working-copy change names more, and those commits stay in jj and in the shim's log line.
+func (f AdoptWorkingCopyResult) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: adopt-working-copy-result carries no id", ErrMalformedFrame)
+	case !f.OK && f.Error == "":
+		return fmt.Errorf("%w: adopt-working-copy-result refuses without a reason", ErrMalformedFrame)
+	case len(f.EditsCommits) > MaxWorkspaceWorkCommits:
+		return fmt.Errorf("%w: adopt-working-copy-result names %d edits commits, limit %d", ErrMalformedFrame, len(f.EditsCommits), MaxWorkspaceWorkCommits)
+	}
+	for i, commit := range f.EditsCommits {
+		if !commitIDShape.MatchString(commit) {
+			return fmt.Errorf("%w: adopt-working-copy-result editsCommits %d, %q, is not a commit id", ErrMalformedFrame, i, cutForError(commit))
 		}
 	}
 	return nil

@@ -32,8 +32,8 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 		t.Fatalf("discover: err = %v, want ErrIssuerUnavailable", err)
 	}
 	after := time.Now()
-	if !bounded || deadline.Before(before.Add(discoveryAttemptTimeout)) || deadline.After(after.Add(discoveryAttemptTimeout)) {
-		t.Fatalf("the product's read: deadline %v (bounded %t), want discoveryAttemptTimeout (%s) from the call, between %v and %v", deadline, bounded, discoveryAttemptTimeout, before.Add(discoveryAttemptTimeout), after.Add(discoveryAttemptTimeout))
+	if !bounded || deadline.Before(before.Add(DiscoveryAttemptTimeout)) || deadline.After(after.Add(DiscoveryAttemptTimeout)) {
+		t.Fatalf("the product's read: deadline %v (bounded %t), want DiscoveryAttemptTimeout (%s) from the call, between %v and %v", deadline, bounded, DiscoveryAttemptTimeout, before.Add(DiscoveryAttemptTimeout), after.Add(DiscoveryAttemptTimeout))
 	}
 	var arms recordingArm
 	tests := newDiscovery("https://issuer.example", read(&deadline, &bounded), lazyOptionsOf([]LazyOption{WithWaitArm(arms.arm)}))
@@ -41,8 +41,8 @@ func TestADiscoveryReadRunsUnderItsAttemptBound(t *testing.T) {
 		t.Fatalf("discover: err = %v, want ErrIssuerUnavailable", err)
 	}
 	calls := arms.recorded()
-	if len(calls) != 1 || calls[0].bound != discoveryAttemptTimeout || !bounded || !deadline.Equal(calls[0].deadline) {
-		t.Fatalf("a read a test armed: the arm was given %+v and the read ends at %v (bounded %t), want one call with discoveryAttemptTimeout and the read at its deadline", calls, deadline, bounded)
+	if len(calls) != 1 || calls[0].bound != DiscoveryAttemptTimeout || !bounded || !deadline.Equal(calls[0].deadline) {
+		t.Fatalf("a read a test armed: the arm was given %+v and the read ends at %v (bounded %t), want one call with DiscoveryAttemptTimeout and the read at its deadline", calls, deadline, bounded)
 	}
 }
 
@@ -137,7 +137,7 @@ func TestACodeFlowWaitsForItsIssuerUnderItsBoundsOrItsArm(t *testing.T) {
 	if err := flow.Revoke(context.Background(), session.RefreshToken); err != nil {
 		t.Fatalf("Revoke: %v", err)
 	}
-	want := []time.Duration{discoveryAttemptTimeout, TokenTimeout, DefaultKeysFetchTimeout, TokenTimeout, TokenTimeout}
+	want := []time.Duration{DiscoveryAttemptTimeout, TokenTimeout, DefaultKeysFetchTimeout, TokenTimeout, TokenTimeout}
 	if got := arms.bounds(); !slices.Equal(got, want) {
 		t.Fatalf("the arm was given %v, want %v: the discovery read, the code exchange, the key-set read, the refresh and the revocation", got, want)
 	}
@@ -264,7 +264,7 @@ func TestACallThroughAnArmedTokenClientEndsAtTheArmsEnd(t *testing.T) {
 
 func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	if NewLazyVerifier("https://issuer.example", "dispatch").discovery.arm != nil {
-		t.Fatal("a lazy verifier with no arm has an arm, want discoveryAttemptTimeout")
+		t.Fatal("a lazy verifier with no arm has an arm, want DiscoveryAttemptTimeout")
 	}
 	var arms recordingArm
 	verifier := NewLazyVerifier("https://issuer.example", "dispatch", WithWaitArm(arms.arm))
@@ -278,8 +278,8 @@ func TestALazyVerifiersReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 		t.Fatalf("Discover: err = %v, want ErrIssuerUnavailable", err)
 	}
 	calls := arms.recorded()
-	if len(calls) != 1 || calls[0].bound != discoveryAttemptTimeout || !readBounded || !readEnd.Equal(calls[0].deadline) {
-		t.Fatalf("the arm was given %+v and the read ends at %v (bounded %t), want one call with discoveryAttemptTimeout and the read at its deadline", calls, readEnd, readBounded)
+	if len(calls) != 1 || calls[0].bound != DiscoveryAttemptTimeout || !readBounded || !readEnd.Equal(calls[0].deadline) {
+		t.Fatalf("the arm was given %+v and the read ends at %v (bounded %t), want one call with DiscoveryAttemptTimeout and the read at its deadline", calls, readEnd, readBounded)
 	}
 }
 
@@ -301,7 +301,7 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 	if err != nil || claims.Subject != testSubject {
 		t.Fatalf("Verify: %+v, %v; want %s", claims, err, testSubject)
 	}
-	if got, want := arms.bounds(), []time.Duration{discoveryAttemptTimeout, DefaultKeysFetchTimeout}; !slices.Equal(got, want) {
+	if got, want := arms.bounds(), []time.Duration{DiscoveryAttemptTimeout, DefaultKeysFetchTimeout}; !slices.Equal(got, want) {
 		t.Fatalf("the arm was given %v, want %v: the discovery read, then the key-set read", got, want)
 	}
 	var keyArms recordingArm
@@ -320,7 +320,7 @@ func TestALazyVerifiersKeyReadRunsUnderItsBoundOrItsArm(t *testing.T) {
 // An issuer set's reads and Boot's tries use their production bounds unless an arm replaces them.
 func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
 	if NewIssuerSet([]NamedIssuer{{URL: "https://issuer.example"}}, 0).entries[0].keys.arm != nil {
-		t.Fatal("an issuer set with no arm has an arm, want discoveryAttemptTimeout and FetchTimeout")
+		t.Fatal("an issuer set with no arm has an arm, want DiscoveryAttemptTimeout and FetchTimeout")
 	}
 	issuer := oidctest.New(t)
 	issuer.PublishKey(t, "signing-key")
@@ -332,7 +332,7 @@ func TestAnIssuerSetReadsUnderItsBoundsOrItsArm(t *testing.T) {
 	if _, err := set.Key(context.Background(), issuer.URL(), "signing-key", testAlgorithm); err != nil {
 		t.Fatalf("Key: %v", err)
 	}
-	if got, want := arms.bounds(), []time.Duration{discoveryAttemptTimeout, discoveryAttemptTimeout, DefaultKeysFetchTimeout}; !slices.Equal(got, want) {
+	if got, want := arms.bounds(), []time.Duration{DiscoveryAttemptTimeout, DiscoveryAttemptTimeout, DefaultKeysFetchTimeout}; !slices.Equal(got, want) {
 		t.Fatalf("the arm was given %v, want %v: Boot's try, the discovery read, then the key-set read", got, want)
 	}
 }

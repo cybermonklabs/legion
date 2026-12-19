@@ -4,10 +4,10 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 
 import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
+import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
+import { pagePaperBg } from "../../theme/classes";
 import {
   pageLineBorder,
   pageMutedText,
@@ -15,7 +15,6 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
@@ -134,9 +133,8 @@ export function labelsControlName(
 }
 
 export interface IssueLabelsProps {
-  /** The shape of each label's chip, for a host that draws labels in a shape of its own (the
-   *  new issue page's Details draws the prototype's `.lchip`). Given, the labels wrap. */
-  readonly chipClassName?: string;
+  /** The default editor chip or the page's Details chip; both keep the host's wrapping. */
+  readonly chip?: LabelChipShape;
   readonly disabled: boolean;
   /** The issue's external links, which name its own `repo:` label (`ownRepoLabelKey`). */
   readonly externalLinks: readonly ExternalLink[];
@@ -157,7 +155,7 @@ export interface IssueLabelsProps {
  *  edits them. Inside `NoTooltips` (`components/tooltips.tsx`) it says the new issue page's words
  *  with their marks. */
 export function IssueLabels({
-  chipClassName,
+  chip,
   disabled,
   externalLinks,
   issueKey,
@@ -242,24 +240,6 @@ export function IssueLabels({
     }
     changeDraft([...draft, label]);
   };
-  const chips = displayLabels.map((label) => (
-    <span
-      className={
-        page === null
-          ? chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
-            : `inline-flex shrink-0 items-center whitespace-nowrap ${chipClassName}`
-          : chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${pageLabelChip}`
-            : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${chipClassName}`
-      }
-      key={label}
-      {...page?.authorText}
-    >
-      {label}
-    </span>
-  ));
-
   return (
     <>
       <div
@@ -270,13 +250,7 @@ export function IssueLabels({
         }
         data-testid="issue-labels"
       >
-        {page === null ? (
-          <CappedGroup className="contents" label="labels" name="labels">
-            {chips}
-          </CappedGroup>
-        ) : (
-          chips
-        )}
+        <EditorLabels chip={chip} labels={displayLabels} />
         <MultiSelect
           // Not disabled while it saves what the close committed: a disabled button cannot hold
           // focus, so Escape's return to the trigger would be undone by the save's own render.

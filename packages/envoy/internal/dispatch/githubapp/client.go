@@ -478,8 +478,8 @@ func WithRateCounter(counter *githubrate.Counter) Option {
 }
 
 // WithHTTPClient sets the HTTP client every GitHub call is sent through. Without it the client
-// builds one of its own, which is what a deployment does; a test passes one whose transport sees
-// each request's context.
+// builds one of its own on a transport of its own (ownTransport), which is what a deployment does;
+// a test passes one whose transport sees each request's context.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) { c.http = httpClient }
 }
@@ -663,12 +663,9 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		base = defaultBase
 	}
 	c := &Client{
-		app:  *app,
-		key:  key,
-		base: strings.TrimSuffix(base, "/"),
-		// No Timeout here: the REST transport and send apply callTimeout to the
-		// call's context. A caller can set a shorter bound on the context it passes.
-		http:           &http.Client{},
+		app:            *app,
+		key:            key,
+		base:           strings.TrimSuffix(base, "/"),
 		now:            time.Now,
 		rateApp:        app.ClientID,
 		limitClock:     clock.Real(),
@@ -682,6 +679,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
+	if c.http == nil {
+		// No Timeout here: the REST transport and send apply callTimeout to the
+		// call's context. A caller can set a shorter bound on the context it passes.
+		c.http = &http.Client{Transport: ownTransport()}
+	}
 	if err := c.buildREST(); err != nil {
 		return nil, fmt.Errorf("configure GitHub REST client: %w", err)
 	}
@@ -691,6 +693,21 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	return c, nil
+}
+
+// ownTransport is the transport of the HTTP client New builds where no WithHTTPClient gives one: a
+// clone of Go's default, whose idle connections nothing else in the process closes.
+// httptest.Server.Close closes those of http.DefaultTransport, and an answer with no body, such as
+// GitHub's redirect of an artifact download, puts its connection back among the idle ones before
+// the request returns, so a close in that gap breaks a request whose answer had come
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). A default that is
+// no *http.Transport, as testtransport.Install leaves it, no server's Close reaches, and the client
+// sends on it as it is.
+func ownTransport() http.RoundTripper {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return http.DefaultTransport
 }
 
 // appJWT signs the App-authentication JWT. GitHub accepts the App's client ID

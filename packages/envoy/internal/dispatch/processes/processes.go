@@ -23,17 +23,21 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
-// facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
-// records whether the process reads an issue version that stores its spec's vector once whole
+// before it takes a project's starting point (EarlierLegionIntake). Registration tables hold facts
+// whose migrations take no lock on server_processes: server_process_keyword_spec_vectors records
+// whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
 // one (EarlierKeywordSpecVectors) or restores one whole (NarrowingKeywordVersions);
 // server_process_excerpts_owed_by_document records whether it reads the excerpts a document owes
 // from the document's owed row (Process.ExcerptsOwedByDocument, migration 20261205112557), which a
-// version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
-// records whether it takes the owner locks of an issue write before it tries the board rank keys
-// (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder).
+// version write that owes its document reads (ExcerptsOwedByRow); server_process_mergeable_barriers
+// records a print-enabled process's mergeability cutoff (migration 20261210080924);
+// server_process_rank_lock_order records whether it takes the owner locks of an issue write before
+// it tries the board rank keys (RankLockOrder, migration 20261217112819), which a board move
+// between equal neighbours reads before it takes any lock (EarlierRankLockOrder); and
+// server_process_block_spans records that it writes each block text to document_block_spans as
+// well as to document_block_texts (migration 20261202155453), which the block texts' contract
+// migration C1 reads (store/testdata/block_texts_contract_1_drained.sql).
 package processes
 
 import (
@@ -164,6 +168,10 @@ type Process struct {
 	// (reference_excerpt_owed) as well as from each of its refs rows. A process of a build before
 	// that migration writes no such row (ExcerptsOwedByRow).
 	ExcerptsOwedByDocument bool
+	// GraphTransactionProtocol is the graph transaction protocol the process's build advertises
+	// (server_processes.graph_transaction_protocol). No build of this tree writes the column, so
+	// every row reads its default, 0.
+	GraphTransactionProtocol int
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -185,7 +193,8 @@ const selectLive = `
 	select instance::text, commit, dashboard_build, signing_keys, started_at, heartbeat_at,
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		coalesce((select k.keyword_spec_vectors from server_process_keyword_spec_vectors k where k.instance = server_processes.instance), 0),
-		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance)
+		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
+		graph_transaction_protocol
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -316,7 +325,7 @@ func collectLive(rows pgx.Rows) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore, &p.KeywordSpecVectors,
-			&p.ExcerptsOwedByDocument); err != nil {
+			&p.ExcerptsOwedByDocument, &p.GraphTransactionProtocol); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -430,6 +439,13 @@ type Registration struct {
 // refusal. The caller serves nothing meanwhile, since it serves only once Register returns, and
 // ctx ending ends the wait with ctx's error.
 //
+// The insert that writes the row is a graph arrival (migration
+// 20261217103958_graph_transaction_arrivals): it only tries the graph arrival gate, which a
+// dashboard publish holds through its asset write, and is refused at once with arrivalGateBusy
+// where the gate is held, so a try never waits for the gate under registryLock, which every
+// heartbeat takes. Register waits on that refusal as on a key set's, between tries, within the
+// same bound, and returns it, with how many tries were refused, where the gate is still held then.
+//
 // Each admission is one transaction under registryLock (admit), so two processes booting at once
 // are serialised: the second reads the first's row and is refused if the two do not share. A row
 // whose heartbeat is older than LiveWindow is a process gone, and refuses nothing; should that
@@ -471,8 +487,11 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 // process, or until LiveWindow and one HeartbeatInterval have passed since its first refusal, when
 // that last refusal is returned. Both spans are read on clk, the registration's clock
 // (Instance.Clock); whether a refusing row is still live is the database's clock's to say. A
-// refusal naming another process than the one before is logged again, so the log names every
-// process the wait was on.
+// refusal is either a key-set mismatch or the graph arrival gate's refusal (tryRegister).
+// Every graph arrival gate refusal is logged at WARN, including the final one at the admission
+// bound. Consecutive duplicate key-set refusal texts are suppressed. The log's refusals field
+// counts every refused try; admission after refusals logs their total at INFO, and the gate's
+// refusal returned at the bound carries that total too.
 //
 // ctx ending ends the wait with an error wrapping ctx's error, whether it ends between two tries
 // or during one. A try's own error does not always carry it: when ctx ends while a statement is
@@ -485,6 +504,7 @@ func Register(ctx context.Context, pool *store.Pool, instance Instance) (*Regist
 func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, id string, instance Instance) error {
 	var giveUp time.Time
 	logged := ""
+	refusals := 0
 	for {
 		refusal, err := tryRegister(ctx, pool, id, instance)
 		if err != nil {
@@ -494,28 +514,57 @@ func waitForAdmission(ctx context.Context, clk clock.Clock, pool *pgxpool.Pool, 
 			return fmt.Errorf("register this server process: %w", err)
 		}
 		if refusal == nil {
+			if refusals > 0 {
+				slog.Info("dispatch: this server process was admitted to the registry after refused tries",
+					"instance", id, "refusals", refusals)
+			}
 			return nil
 		}
+		refusals++
 		now := clk.Now()
 		if giveUp.IsZero() {
 			giveUp = now.Add(LiveWindow + HeartbeatInterval)
 		}
+		gate := arrivalGateHeld(refusal)
+		if gate {
+			slog.Warn("dispatch: graph arrival gate refused this server process's registration",
+				"instance", id, "refusal", refusal, "refusals", refusals, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
+		}
 		if !now.Before(giveUp) {
+			if gate {
+				return fmt.Errorf("register this server process: the graph arrival gate refused %d tries within the admission bound of %s: %w",
+					refusals, LiveWindow+HeartbeatInterval, refusal)
+			}
 			return refusal
 		}
-		if refusal.Error() != logged {
-			logged = refusal.Error()
+		if !gate && refusal.Error() != logged {
 			slog.Warn("dispatch: a live server process refuses this one's signing keys; waiting for its heartbeat to lapse, as a process killed without deregistering lets it, before this one refuses to start",
-				"instance", id, "refusal", refusal, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
+				"instance", id, "refusal", refusal, "refusals", refusals, "gives_up_in", giveUp.Sub(now).Round(time.Millisecond))
 		}
+		logged = refusal.Error()
 		if err := clk.Sleep(ctx, HeartbeatInterval); err != nil {
 			return fmt.Errorf("register this server process: %w", err)
 		}
 	}
 }
 
+// arrivalGateBusy is graph_legacy_process_arrival's SQLSTATE where another transaction holds the
+// graph arrival gate (migration 20261217103958_graph_transaction_arrivals). The function only
+// tries the gate, so the refusal comes at once.
+const arrivalGateBusy = "GX012"
+
+// arrivalGateHeld reports whether err is the graph arrival gate's refusal (arrivalGateBusy).
+func arrivalGateHeld(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == arrivalGateBusy
+}
+
 // tryRegister is one admission of Register, in its own transaction under registryLock: admit's
-// refusal, nil once the row is written, and an error when no decision was reached.
+// refusal, or the graph arrival gate's where admit's insert found the gate held
+// (arrivalGateHeld); nil once the row is written; and an error when no decision was reached. The
+// insert never waits for the gate, so a try holds registryLock, which every heartbeat takes, only
+// for its own statements. Only Register's tries take the gate's refusal as one: a heartbeat's
+// readmission (Registration.renew) fails with it, beat logs it, and its next tick tries again.
 func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance Instance) (refusal error, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -532,10 +581,47 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 		return nil, err
 	}
 	if refusal, err := admit(ctx, tx, id, instance); refusal != nil || err != nil {
+		if arrivalGateHeld(err) {
+			return err, nil
+		}
 		return refusal, err
 	}
 	return nil, tx.Commit(ctx)
 }
+
+// RegisterStatement is the write of a process's registration that admit runs: its server_processes
+// row, then its rows in the registration tables, in one statement. Its parameters are the inserted
+// columns of server_processes, in the order the statement lists them, then the process's keyword
+// registration, then its mergeability cutoff, null for an Instance that names none, and then its
+// rank lock order.
+const RegisterStatement = `
+	with registered as (
+		insert into server_processes (instance, commit, dashboard_build, signing_keys,
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
+			legion_state_intake)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		on conflict (instance) do update set heartbeat_at = now()
+		returning instance
+	), ranks as (
+		insert into server_process_rank_lock_order (instance, rank_lock_order)
+		select instance, $13::integer from registered
+		on conflict (instance) do nothing
+	), keywords as (
+		insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
+		select instance, $11::integer from registered
+		on conflict (instance) do nothing
+	), excerpts as (
+		insert into server_process_excerpts_owed_by_document (instance)
+		select instance from registered
+		on conflict (instance) do nothing
+	), barriers as (
+		insert into server_process_mergeable_barriers (instance, read_since)
+		select instance, $12::timestamptz from registered where $12::timestamptz is not null
+		on conflict (instance) do update set read_since = excluded.read_since
+	)
+	insert into server_process_block_spans (instance)
+	select instance from registered
+	on conflict (instance) do nothing`
 
 // admit is the registry's admission check, made in tx under registryLock, which its caller holds:
 // against every live process but id itself, it returns the refusal of the first whose key set does
@@ -548,12 +634,18 @@ func tryRegister(ctx context.Context, pool *pgxpool.Pool, id string, instance In
 // and stamps the earlier build's mark (migration 20261115200014), which a registration of this
 // build must never do. It names this build's Legion state intake, LegionStateIntake, as well: the
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
-// (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
-// feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
-// server_process_excerpts_owed_by_document and, for a print-enabled Instance,
-// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
-// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier row
-// requires no mergeability cutoff. Feature tables avoid locking the registry that every page reads.
+// (EarlierLegionIntake). In the same statement (RegisterStatement), fed by the server_processes
+// row, it writes id's rows in server_process_rank_lock_order, with RankLockOrder,
+// server_process_keyword_spec_vectors, with KeywordSpecVectors,
+// server_process_excerpts_owed_by_document and server_process_block_spans where they are not there
+// already, and, for a print-enabled Instance, server_process_mergeable_barriers. A process with no
+// rank row records no rank lock order (EarlierRankLockOrder); one with no keyword row reads as 0
+// (EarlierKeywordSpecVectors); one with no excerpt row reads owed excerpts from refs alone
+// (ExcerptsOwedByRow); one with no barrier row requires no mergeability cutoff; one with no block
+// spans row is an earlier build's, beside which the block texts' contract migration C1 refuses
+// (store/testdata/block_texts_contract_1_drained.sql). Their tables, not columns of
+// server_processes, hold them so their migrations take no lock on server_processes, which every
+// page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -572,30 +664,7 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 	if !instance.MergeableReadSince.IsZero() {
 		mergeableReadSince = &instance.MergeableReadSince
 	}
-	if _, err := tx.Exec(ctx, `
-		with registered as (
-			insert into server_processes (instance, commit, dashboard_build, signing_keys,
-				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			on conflict (instance) do update set heartbeat_at = now()
-			returning instance
-		), ranks as (
-			insert into server_process_rank_lock_order (instance, rank_lock_order)
-			select instance, $13::integer from registered
-			on conflict (instance) do nothing
-		), keywords as (
-			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
-			select instance, $11::integer from registered
-			on conflict (instance) do nothing
-		), excerpts as (
-			insert into server_process_excerpts_owed_by_document (instance)
-			select instance from registered
-			on conflict (instance) do nothing
-		)
-		insert into server_process_mergeable_barriers (instance, read_since)
-		select instance, $12::timestamptz from registered where $12::timestamptz is not null
-		on conflict (instance) do update set read_since = excluded.read_since`,
+	if _, err := tx.Exec(ctx, RegisterStatement,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
 		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder); err != nil {
@@ -784,7 +853,7 @@ func (r *Registration) RefreshSchema(ctx context.Context, current func() (versio
 	return nil
 }
 
-// Deregister stops the heartbeat, deletes the process's row and both registration rows
+// Deregister stops the heartbeat, deletes the process's row and its registration rows
 // (deregister) and closes the registry's pool. It is called once the process's HTTP drain has
 // ended, and at most once.
 func (r *Registration) Deregister(ctx context.Context) error {
@@ -802,15 +871,19 @@ type execer interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
-// deregister deletes process id's registry and feature rows in one statement.
+// deregister deletes process id's server_processes row and its rows in the registration tables
+// in one statement (DeregisterStatement).
 func deregister(ctx context.Context, db execer, id string) error {
-	_, err := db.Exec(ctx, deregisterStatement, id)
+	_, err := db.Exec(ctx, DeregisterStatement, id)
 	return err
 }
 
-// deregisterStatement deletes the registry row before all of its feature rows in one statement,
-// matching admit's and pruneStatement's lock order.
-const deregisterStatement = `
+// DeregisterStatement deletes process $1's server_processes row first, then its rows in
+// server_process_keyword_spec_vectors, server_process_excerpts_owed_by_document,
+// server_process_mergeable_barriers and server_process_block_spans through the returning CTE, in
+// one statement and so one transaction. This matches RegisterStatement's and pruneStatement's lock
+// order: server_processes before any registration table.
+const DeregisterStatement = `
 	with removed as (
 		delete from server_processes where instance = $1
 		returning instance
@@ -818,13 +891,15 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), excerpts as (
+		delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
-	delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`
+	delete from server_process_block_spans b using removed where b.instance = removed.instance`
 
 // RunPrune deletes, every PruneInterval until ctx ends, the rows whose heartbeat is older than
-// PruneAge by the database's clock, with their feature registration rows (pruneStatement): what
+// PruneAge by the database's clock, each with its registration rows (pruneStatement): what
 // processes that died without deregistering left behind.
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
@@ -842,8 +917,9 @@ func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 }
 
 // pruneStatement is one pass of RunPrune: it deletes each server_processes row whose heartbeat is
-// older than $1 seconds of the database's now(), and its feature registrations in one statement.
-// It also removes barrier rows an older prune orphaned. It answers the number of registry rows.
+// older than $1 seconds of the database's now(), and each pruned process's rows in the
+// registration tables, in one statement and so one transaction (DeregisterStatement says why). It
+// also removes barrier rows an older prune orphaned. It answers how many processes it pruned.
 const pruneStatement = `
 	with pruned as (
 		delete from server_processes where heartbeat_at < now() - make_interval(secs => $1)
@@ -854,6 +930,8 @@ const pruneStatement = `
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
+	), block_spans as (
+		delete from server_process_block_spans b using pruned where b.instance = pruned.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b
 		where b.instance in (select instance from pruned)

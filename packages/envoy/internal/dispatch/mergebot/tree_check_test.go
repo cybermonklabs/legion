@@ -191,13 +191,17 @@ func (h *treeHarness) group(groups []mergebot.QueueGroup) {
 		h.queue(groups)
 	}
 }
+
+// queue records groups as one queue read, each entry at its place in the listed order, 1 first.
 func (h *treeHarness) queue(groups []mergebot.QueueGroup) {
 	h.t.Helper()
 	gs := make([]map[string]any, len(groups))
+	place := 0
 	for i, g := range groups {
 		es := make([]map[string]any, len(g.Entries))
 		for j, e := range g.Entries {
-			es[j] = map[string]any{"number": e.Number, "head": e.Head, "position": e.Position}
+			place++
+			es[j] = map[string]any{"number": e.Number, "head": e.Head, "position": place}
 		}
 		gs[i] = map[string]any{"group_sha": g.GroupSHA, "entries": es}
 	}

@@ -39,10 +39,10 @@ func TestExpertPressSeedProfile(t *testing.T) {
 			t.Errorf("%s: got %d rows, want %d", table, got, want)
 		}
 	}
-	if counts["document_block_texts"] <= 2*counts["document_blocks"] ||
+	if counts["document_block_history"] <= 2*counts["document_blocks"] ||
 		counts["graph_nodes"] <= counts["document_blocks"] || counts["graph_tuples"] <= counts["graph_nodes"] {
 		t.Errorf("incomplete projections: blocks=%d texts=%d nodes=%d tuples=%d", counts["document_blocks"],
-			counts["document_block_texts"], counts["graph_nodes"], counts["graph_tuples"])
+			counts["document_block_history"], counts["graph_nodes"], counts["graph_tuples"])
 	}
 
 	var docRefs, askRefs, commentRefs, messageRefs, repeats int

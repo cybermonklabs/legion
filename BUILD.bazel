@@ -12,11 +12,7 @@ load("//bazel/sh:defs.bzl", "step_test")
 # gazelle:map_kind go_library go_library //bazel/go:defs.bzl
 # gazelle:map_kind go_test go_test //bazel/go:defs.bzl
 #
-# Every build tag of the repository's own Go files but the platforms', so each tagged file is in
-# the srcs of its target: rules_go compiles such a file only where its tag is set, by .bazelrc's
-# --config=<tag> for each tag a bazel test runs under and --config=race for race and !race;
-# .bazelrc names the tags a go vet target or the host go sets instead.
-# gazelle:build_tags basebuild,cipher_no_aws,cipher_no_gcp,cipher_no_memory,cipher_no_onepassword,e2e,farm,gcplive,memory,modellive,moto,multiprocess,natslive,odatrace,onepasswordlive,pulumilive,race,serverchange,smoke,taskprogressroll,twobuild
+# A package declares the build tags its Go files need: docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md.
 #
 # A testdata directory holds fixtures, Go sources among them: leaving its Go files out keeps the
 # directory in its test's data and makes no package of it.
@@ -45,11 +41,13 @@ gazelle(name = "gazelle")
 # diff) from the workspace's root, the directory of this file, and fails when Gazelle would change a
 # BUILD.bazel. The rule tags it no-sandbox, no-cache and external. Gazelle reads every Go file and
 # BUILD file of the tree, so the whole tree is in its data and a change to any file reaches it; it
-# ran in 4 minutes, within the moderate timeout's 5. It runs in test-arm64.
+# ran in at most 9 s in CI's runs of 2026-12-13 to 2026-12-17, so it takes short (a rule of
+# gazelle's, which bazel/timeouts.bzl's default does not reach, so the timeout is given here). It
+# runs in test-arm64.
 # keep
 gazelle_test(
     name = "gazelle_test",
-    timeout = "moderate",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.1 s
     data = [":tree"],
     workspace = "//:BUILD.bazel",
 )
@@ -77,9 +75,10 @@ exports_files(
 
 # What decides the install a Bun target runs on (bazel/bun/repositories.bzl reads each of
 # them): the lock, the root manifest and each workspace manifest it lists, each file: tarball a
-# manifest installs, the patches, and the Bun version. Every Bun target with the install holds
-# them, so a change to one reaches each of them; bazel/test-inventory.sh holds every Bun test
-# target that installs to the lock inputs of the root manifest.
+# manifest installs, the patches, and the Bun version. A Bun test reaches them through
+# //:bun_install_key; bun_build, bun_output and the bun_checkout tool hold them directly.
+# bazel/test-inventory.sh holds every Bun test target that installs to the lock inputs of the root
+# manifest.
 filegroup(
     name = "bun_install_inputs",
     srcs = [
@@ -102,6 +101,24 @@ filegroup(
         "//packages/proof-editor:sdk_tarballs",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The key of the install a Bun test runs on (bazel/bun/install-key.ts): the install's inputs, less
+# the manifest fields no install reads. A Bun test holds it in place of the inputs
+# (bazel/bun/defs.bzl), so an edit to such a field (a script, a version, a note) leaves the key as
+# it was, and reruns only the tests that hold that manifest themselves. Its srcs are the inputs,
+# so bazel-diff still selects the tests when one changes, and bazel/test-inventory.sh finds the
+# lock inputs reaching them through it.
+genrule(
+    name = "bun_install_key",
+    srcs = [":bun_install_inputs"],
+    outs = ["bun-install-key.json"],
+    cmd = "BUN_RUNTIME_TRANSPILER_CACHE_PATH=0 DO_NOT_TRACK=1 $(execpath @bun) $(execpath //bazel/bun:install-key.ts) $@ $(SRCS)",
+    tools = [
+        "//bazel/bun:install-key.ts",
+        "@bun",
     ],
     visibility = ["//visibility:public"],
 )
@@ -131,13 +148,24 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# Biome's configuration: the root biome.json, and .gitignore, which its vcs.useIgnoreFile reads.
+# Biome's configuration: the root biome.json, the sleep rule's plugin that an override of it names
+# (Biome runs under no configuration whose plugin it cannot read), and .gitignore, which its
+# vcs.useIgnoreFile reads.
 filegroup(
     name = "biome_config",
     srcs = [
         ".gitignore",
         "biome.json",
+        ":biome_sleep_plugin",
     ],
+    visibility = ["//visibility:public"],
+)
+
+# The sleep rule's Biome plugin, which an override of the root biome.json names, and one of each
+# nested configuration that runs the rule (packages/claude-envoy's and packages/test-fixtures').
+filegroup(
+    name = "biome_sleep_plugin",
+    srcs = [".github/biome/no-test-sleep.grit"],
     visibility = ["//visibility:public"],
 )
 
@@ -246,9 +274,17 @@ filegroup(
 )
 
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+# Not .git: in a linked worktree it is a file naming the main repository's git directory (REPO.bazel
+# leaves out .git only where it is a directory, as in CI's clone), and a copy of the tree that holds
+# it, as bazel/bun/runner.sh makes for //:tree, would read and write the checkout's own repository:
+# its git_index `git init` reinitialized it and indexed the copy into the worktree's index
+# (INFRA-7852).
 filegroup(
     name = "all_files",
-    srcs = glob(["**"]),
+    srcs = glob(
+        ["**"],
+        exclude = [".git"],
+    ),
     visibility = ["//visibility:public"],
 )
 
@@ -325,16 +361,14 @@ exports_files(
     ],
 )
 
-# Files the tests of other packages read, each named in the data of that test.
+# The root manifest: the tests of other packages that read it name it in their data, and a Bun test
+# that runs in the root holds it (bazel/bun/defs.bzl).
 # keep
 exports_files(
     [
         "package.json",
     ],
-    visibility = [
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
-    ],
+    visibility = ["//visibility:public"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.
@@ -347,6 +381,8 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
+        "//packages/pi-shared:__pkg__",
+        "//packages/proof-editor:__pkg__",
         "//tools/moves/internal/tsbridge:__pkg__",
         "//tools/quality/internal/tools:__pkg__",
     ],
@@ -388,6 +424,8 @@ exports_files(
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
 # and //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
+# The tests of packages/envoy/internal/testnats read .github/ci-images.yaml for the clustered hub's
+# NATS image.
 # keep
 exports_files(
     [
@@ -407,6 +445,8 @@ exports_files(
         "//packages/envoy:__pkg__",
         # TestMergeBotStagingRuntime's GitHub stand-in admits only the dispatch inputs ci.yaml declares.
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__",
+        "//packages/envoy/internal/testnats:__pkg__",
     ],
 )
 
@@ -718,6 +758,7 @@ filegroup(
         "//packages/daemon/internal/testfifo:all_files",
         "//packages/daemon/internal/testgolden:all_files",
         "//packages/daemon/internal/testkernel:all_files",
+        "//packages/daemon/internal/testlaunch:all_files",
         "//packages/daemon/internal/testlog:all_files",
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
@@ -778,6 +819,7 @@ filegroup(
         "//packages/envoy/cmd/dispatch-route-adopt:all_files",
         "//packages/envoy/cmd/dispatch-seed:all_files",
         "//packages/envoy/cmd/github-native-cost:all_files",
+        "//packages/envoy/cmd/intake-receiver:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/cmd/mcp:all_files",
         "//packages/envoy/cmd/merge-bot-check:all_files",
@@ -820,8 +862,16 @@ filegroup(
         "//packages/envoy/infra/routes:all_files",
         "//packages/envoy/infra/scripts:all_files",
         "//packages/envoy/infra/seed:all_files",
+        "//packages/envoy/infra/streams:all_files",
         "//packages/envoy/infra/topology:all_files",
+        "//packages/envoy/infra/writerhold:all_files",
+        "//packages/envoy/infra/writerhold/heldcmd:all_files",
+        "//packages/envoy/infra/writerhold/holdnative:all_files",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:all_files",
+        "//packages/envoy/infra/writerhold/holdtest:all_files",
+        "//packages/envoy/infra/writerhold/internal/dialobserve:all_files",
         "//packages/envoy/internal/alonetest:all_files",
+        "//packages/envoy/internal/bodybudget:all_files",
         "//packages/envoy/internal/buildversion:all_files",
         "//packages/envoy/internal/bus:all_files",
         "//packages/envoy/internal/bus/bustest:all_files",
@@ -904,6 +954,8 @@ filegroup(
         "//packages/envoy/internal/cmdtest:all_files",
         "//packages/envoy/internal/config:all_files",
         "//packages/envoy/internal/contracts:all_files",
+        "//packages/envoy/internal/contracts/contractstest:all_files",
+        "//packages/envoy/internal/contracts/fixturetest:all_files",
         "//packages/envoy/internal/cputest:all_files",
         "//packages/envoy/internal/ctxlock:all_files",
         "//packages/envoy/internal/dedupe:all_files",
@@ -915,6 +967,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest:all_files",
         "//packages/envoy/internal/dispatch/answerswindow:all_files",
         "//packages/envoy/internal/dispatch/api:all_files",
+        "//packages/envoy/internal/dispatch/api/answertreetest:all_files",
         "//packages/envoy/internal/dispatch/api/apicode:all_files",
         "//packages/envoy/internal/dispatch/api/apitest:all_files",
         "//packages/envoy/internal/dispatch/architecture:all_files",
@@ -973,6 +1026,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/horizontest:all_files",
         "//packages/envoy/internal/dispatch/identity:all_files",
         "//packages/envoy/internal/dispatch/issuelist:all_files",
+        "//packages/envoy/internal/dispatch/issuerecords:all_files",
         "//packages/envoy/internal/dispatch/itemblocks:all_files",
         "//packages/envoy/internal/dispatch/legion:all_files",
         "//packages/envoy/internal/dispatch/legion/legionbench:all_files",
@@ -1016,6 +1070,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/rank:all_files",
         "//packages/envoy/internal/dispatch/redeliver:all_files",
         "//packages/envoy/internal/dispatch/refs:all_files",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest:all_files",
         "//packages/envoy/internal/dispatch/refs/refstest:all_files",
         "//packages/envoy/internal/dispatch/retry:all_files",
         "//packages/envoy/internal/dispatch/reviewer:all_files",
@@ -1037,7 +1092,9 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/cmd/connections:all_files",
         "//packages/envoy/internal/dispatch/store/commitfaulttest:all_files",
         "//packages/envoy/internal/dispatch/store/dpopreplay:all_files",
+        "//packages/envoy/internal/dispatch/store/graphmigrationtest:all_files",
         "//packages/envoy/internal/dispatch/store/peoplestore:all_files",
+        "//packages/envoy/internal/dispatch/store/pgclienttest:all_files",
         "//packages/envoy/internal/dispatch/store/projectowners:all_files",
         "//packages/envoy/internal/dispatch/store/searchtest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
@@ -1071,9 +1128,16 @@ filegroup(
         "//packages/envoy/internal/holdrecord:all_files",
         "//packages/envoy/internal/holdrecord/holdrecordtest:all_files",
         "//packages/envoy/internal/id:all_files",
+        "//packages/envoy/internal/intake/bodies:all_files",
+        "//packages/envoy/internal/intake/delivery:all_files",
+        "//packages/envoy/internal/intake/importtest:all_files",
+        "//packages/envoy/internal/intake/intaketest:all_files",
+        "//packages/envoy/internal/intake/receiver:all_files",
+        "//packages/envoy/internal/intake/stores:all_files",
         "//packages/envoy/internal/integration:all_files",
         "//packages/envoy/internal/kvchunk:all_files",
         "//packages/envoy/internal/kvchunk/kvchunktest:all_files",
+        "//packages/envoy/internal/kvpublish:all_files",
         "//packages/envoy/internal/kvwatch:all_files",
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
@@ -1104,6 +1168,7 @@ filegroup(
         "//packages/envoy/internal/routing:all_files",
         "//packages/envoy/internal/runnerlog:all_files",
         "//packages/envoy/internal/serverwait:all_files",
+        "//packages/envoy/internal/serviceboot:all_files",
         "//packages/envoy/internal/session:all_files",
         "//packages/envoy/internal/shapetest:all_files",
         "//packages/envoy/internal/shellword:all_files",
@@ -1112,6 +1177,7 @@ filegroup(
         "//packages/envoy/internal/sockettest:all_files",
         "//packages/envoy/internal/stacktest:all_files",
         "//packages/envoy/internal/store:all_files",
+        "//packages/envoy/internal/streamset:all_files",
         "//packages/envoy/internal/testbaseline:all_files",
         "//packages/envoy/internal/testcleanup:all_files",
         "//packages/envoy/internal/testnats:all_files",
@@ -1140,16 +1206,19 @@ filegroup(
         "//packages/envoy/internal/wirecheck:all_files",
         "//packages/envoy/legiontasks:all_files",
         "//packages/envoy/listenerwire:all_files",
+        "//packages/envoy/listenerwire/native:all_files",
         "//packages/envoy/listenfd:all_files",
         "//packages/envoy/loadtest:all_files",
         "//packages/envoy/loadtest/browsertype:all_files",
         "//packages/envoy/loadtest/cmd/webhook-corpus:all_files",
         "//packages/envoy/loadtest/listenerclient:all_files",
+        "//packages/envoy/loadtest/natsmem:all_files",
         "//packages/envoy/lockwaittest:all_files",
         "//packages/envoy/mergegroupcancel:all_files",
         "//packages/envoy/mergegroupcancel/mergegroupcanceltest:all_files",
         "//packages/envoy/migrationid:all_files",
         "//packages/envoy/modelreplay:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/natsconn:all_files",
         "//packages/envoy/natscred:all_files",
@@ -1160,11 +1229,14 @@ filegroup(
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
         "//packages/envoy/poolguard:all_files",
+        "//packages/envoy/positions:all_files",
+        "//packages/envoy/presence:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
         "//packages/envoy/scripts/approve:all_files",
         "//packages/envoy/sessiontiming:all_files",
+        "//packages/envoy/startgate:all_files",
         "//packages/envoy/steprecord:all_files",
         "//packages/envoy/subjectforms:all_files",
         "//packages/envoy/testcheckout:all_files",
@@ -1214,6 +1286,7 @@ filegroup(
         "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/repositoryinputs:all_files",
+        "//tools/bazelci/results:all_files",
         "//tools/bazelci/runtimeinputs:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
@@ -1238,10 +1311,10 @@ filegroup(
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
         "//tools/quality/cmd/quality:all_files",
-        "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",
         "//tools/quality/internal/diag:all_files",
         "//tools/quality/internal/gitx:all_files",
+        "//tools/quality/internal/jobstart:all_files",
         "//tools/quality/internal/plant:all_files",
         "//tools/quality/internal/process:all_files",
         "//tools/quality/internal/processtest:all_files",

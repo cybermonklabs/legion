@@ -3,10 +3,11 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,287 +18,603 @@ import (
 
 const queueWriterAppID int64 = 5341240
 
+// The checker's two workflows, which it keeps on the scratch repository's main with exactly this
+// text. A push of a staging ref under stagingBranchPrefix starts the staging workflow, whose ci-ok
+// job is the route's own test; a merge group would start it too, so a merge_group run in the
+// repository's run list shows that GitHub built one. The foreign workflow posts merge-bot from
+// GitHub Actions on a pull request that changes foreignPathPrefix, for the other-app-success fault.
+const (
+	stagingWorkflowPath = ".github/workflows/merge-bot-check-staging.yaml"
+	foreignWorkflowPath = ".github/workflows/merge-bot-check-foreign.yaml"
+	stagingBranchPrefix = "automation/merge-bot/"
+	foreignPathPrefix   = "merge-bot-check/foreign/"
+	stagingWorkflowText = `# merge-bot-check github-groups keeps this file on main with exactly this text.
+# A push of a staging ref starts it, and its ci-ok job is the staging's own test.
+# A merge group would start it too, so a merge_group run shows that GitHub built one.
+name: merge-bot-check staging
+on:
+  push:
+    branches: ["automation/merge-bot/**"]
+  merge_group:
+permissions:
+  contents: read
+jobs:
+  ci-ok:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "staging $GITHUB_SHA passed"
+`
+	foreignWorkflowText = `# merge-bot-check github-groups keeps this file on main with exactly this text.
+# Fault other-app-success: it posts merge-bot from GitHub Actions, not from App 5341240, on a
+# pull request that changes merge-bot-check/foreign/, and GitHub must refuse to merge that head.
+name: merge-bot-check foreign merge-bot
+on:
+  pull_request:
+    paths: ["merge-bot-check/foreign/**"]
+permissions:
+  contents: read
+jobs:
+  merge-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "merge-bot from GitHub Actions, not from App 5341240"
+`
+)
+
+// groupsWorkflows are the files the checker keeps on main, each with its exact text.
+var groupsWorkflows = []workflowFile{{Path: stagingWorkflowPath, Text: stagingWorkflowText}, {Path: foreignWorkflowPath, Text: foreignWorkflowText}}
+
+// groupsFaults are the planted faults of c-github-groups' arms (a) to (e), in that order.
+var groupsFaults = []string{"other-app-success", "merge-commit", "wrong-staging", "post-before-read", "untested-order"}
+
 // The measurement's bounds and poll interval; tests shorten them for a local stand-in.
 var (
-	// githubGroupsWait bounds the wait for the queue to build, merge or empty.
+	// githubGroupsWait bounds the wait for a staging run to start and complete.
 	githubGroupsWait = 20 * time.Minute
 	// requiredChecksWait bounds the wait for each pull request's required checks.
 	requiredChecksWait = 10 * time.Minute
 	githubGroupsPoll   = 5 * time.Second
 )
 
-// The head check and enqueue use the same immutable installation token.
-func requiredEnqueueIdentity(pr pullRequest) bool {
-	check := pr.EnqueueCheck
-	return pr.Head != "" && check != nil && check.ID > 0 && check.Name == "merge-bot" && check.HeadSHA == pr.Head && check.App.ID == queueWriterAppID
+// pullSpec is a pull request the run opens on main: its branch, title and files.
+type pullSpec struct {
+	branch, title string
+	files         map[string]string
 }
 
+// groupsRun acts as the bot in the scratch repository, with App 5341240's installation token.
+type groupsRun struct {
+	c    *apiClient
+	repo string
+	// required are the checks the scratch ruleset requires, which awaitRequiredChecks waits for.
+	required []requiredCheck
+	// standing holds each head where the bot's merge-bot success stands unmerged, with the landing
+	// whose Stops record the failure the bot posts there.
+	standing []standingSuccess
+}
+
+type standingSuccess struct {
+	landing *groupsLanding
+	head    string
+}
+
+// collectGithubGroups runs the no-queue route for a group of o.members one-file pull requests in
+// the scratch repository o.repo, planting o.fault when one is named, and records what it did and
+// what GitHub answered and holds.
 func collectGithubGroups(ctx context.Context, c *apiClient, o options, r *githubGroupsRecord) (retErr error) {
-	if strings.EqualFold(o.repo, "cybermonklabs/legion") {
-		return fmt.Errorf("github-groups refuses the production repository")
-	}
 	if c.githubToken == "" {
 		return fmt.Errorf("GH_TOKEN is required for scratch repository writes")
 	}
-	r.Repo = o.repo
-	r.Entries = o.entries
-	r.LastGroupDiffers = o.lastGroupDiffers
-	summaries, err := pageList[struct {
-		ID int64 `json:"id"`
-	}](ctx, c, "/repos/"+o.repo+"/rulesets", "")
-	if err != nil {
+	r.Repo, r.Members, r.Fault = o.repo, o.members, o.fault
+	if err := c.guardScratchRepository(ctx, o.repo); err != nil {
 		return err
 	}
-	for _, summary := range summaries {
-		var rules ruleset
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/rulesets/%d", o.repo, summary.ID), &rules); err != nil {
-			return err
-		}
-		for _, rule := range rules.Rules {
-			if rule.Type == "merge_queue" {
-				if r.Ruleset.ID != 0 {
-					return fmt.Errorf("scratch repository has multiple merge queue rulesets")
-				}
-				r.Ruleset = rules
-				settings := checkMergeQueueSettings(rules)
-				if len(settings.unknown) > 0 || len(settings.failures) > 0 {
-					return fmt.Errorf("scratch merge queue: %s", strings.Join(append(settings.unknown, settings.failures...), "; "))
-				}
-			}
-		}
-	}
-	if r.Ruleset.ID == 0 {
-		return fmt.Errorf("scratch repository has no merge queue ruleset")
-	}
-	var repo struct {
-		DefaultBranch string `json:"default_branch"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo, &repo); err != nil {
-		return err
-	}
-	if repo.DefaultBranch != "main" {
-		return fmt.Errorf("scratch repository default branch must be main")
-	}
-	var ref struct {
-		Object struct {
-			SHA string `json:"sha"`
-		} `json:"object"`
-	}
-	if err := c.get(ctx, "/repos/"+o.repo+"/git/ref/heads/main", &ref); err != nil {
-		return err
-	}
-	baseTree, err := c.tree(ctx, o.repo, ref.Object.SHA)
-	if err != nil {
+	var err error
+	if r.Ruleset, r.RulesetBypass, r.MainRules, err = c.scratchNoQueueRules(ctx, o.repo); err != nil {
 		return err
 	}
 	var nonce [8]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return err
 	}
-	prefix := "merge-bot-drill-" + hex.EncodeToString(nonce[:])
-	var changes []map[string]any
-	for n := 1; n <= o.entries; n++ {
-		change := map[string]any{"path": fmt.Sprintf("%s/%d.txt", prefix, n), "mode": "100644", "type": "blob", "content": fmt.Sprintf("merge queue measurement %d\n", n)}
-		changes = append(changes, change)
-		var tree struct {
-			SHA string `json:"sha"`
-		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/trees", map[string]any{"base_tree": baseTree, "tree": []any{change}}, &tree); err != nil {
-			return err
-		}
-		var commit struct {
-			SHA string `json:"sha"`
-		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/commits", map[string]any{"message": fmt.Sprintf("test: measure merge queue entry %d", n), "tree": tree.SHA, "parents": []string{ref.Object.SHA}}, &commit); err != nil {
-			return err
-		}
-		branch := fmt.Sprintf("%s/%d", prefix, n)
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/refs", map[string]any{"ref": "refs/heads/" + branch, "sha": commit.SHA}, nil); err != nil {
-			return err
-		}
-		var opened struct {
-			Number int `json:"number"`
-		}
-		if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/pulls", map[string]any{"title": fmt.Sprintf("test: measure merge queue entry %d", n), "head": branch, "base": "main", "body": "One-file pull request for the merge queue measurement."}, &opened); err != nil {
-			return err
-		}
-		pr, err := c.pullRequest(ctx, o.repo, opened.Number)
-		if err != nil {
-			return err
-		}
-		r.PullRequests = append(r.PullRequests, pr)
-		// The bot's own head check. pr-title comes from the repository's CI, as on main.
-		check, err := c.postMeasurementCheck(ctx, o.repo, commit.SHA, "merge-bot", "success")
-		if err != nil {
-			return err
-		}
-		r.PullRequests[len(r.PullRequests)-1].EnqueueCheck = &check
-		if !requiredEnqueueIdentity(r.PullRequests[len(r.PullRequests)-1]) {
-			return fmt.Errorf("#%d enqueue App identity cannot be proved as %d", pr.Number, queueWriterAppID)
-		}
-	}
-	if o.lastGroupDiffers {
-		changes = append(changes, map[string]any{"path": prefix + "/different-tree.txt", "mode": "100644", "type": "blob", "content": "The tested tree differs from the final group.\n"})
-	}
-	var tested struct {
-		SHA string `json:"sha"`
-	}
-	if err := c.send(ctx, http.MethodPost, "/repos/"+o.repo+"/git/trees", map[string]any{"base_tree": baseTree, "tree": changes}, &tested); err != nil {
-		return err
-	}
-	r.TestedTree = tested.SHA
-	if err := c.awaitRequiredChecks(ctx, o.repo, r.Ruleset, r.PullRequests); err != nil {
-		return err
-	}
-	// Once entry begins, cleanup runs even after an ambiguous enqueue answer or a cancelled
-	// measurement context. Never dequeue an entry outside this measurement.
-	var entered []pullRequest
+	group := "github-groups-" + hex.EncodeToString(nonce[:])
+	g := &groupsRun{c: c, repo: o.repo, required: rulesetRequiredChecks(r.Ruleset)}
+	// No success of the bot stands unmerged after the run, also after an error or a cancelled run.
 	defer func() {
-		if len(entered) == 0 {
-			return
-		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		retErr = errors.Join(retErr, c.dequeueMeasurementEntries(cleanup, o.repo, entered))
+		retErr = errors.Join(retErr, g.failStanding(cleanup))
 	}()
-	for _, pr := range r.PullRequests {
-		entered = append(entered, pr)
-		var answer json.RawMessage
-		if err := c.graphql(ctx, `mutation($id:ID!){enqueuePullRequest(input:{pullRequestId:$id}){mergeQueueEntry{id}}}`, map[string]any{"id": pr.NodeID}, &answer); err != nil {
-			return err
-		}
-	}
-	bounded, cancel := context.WithTimeout(ctx, githubGroupsWait)
-	defer cancel()
-	measurementError := func(err error) error {
-		if errors.Is(bounded.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-			return fmt.Errorf("merge queue measurement did not finish: %w", errors.Join(bounded.Err(), err))
-		}
+	r.Start = time.Now().UTC().Truncate(time.Second)
+	if r.Workflows, err = g.workflows(ctx); err != nil {
 		return err
 	}
-	posted := map[string]bool{}
-	finalBuilt := false
-	for {
-		groups, queued, err := c.queuedMeasurementGroups(bounded, o.repo)
-		if err != nil {
-			return measurementError(err)
+	if !workflowsExact(r.Workflows) {
+		files := map[string]string{}
+		for _, w := range groupsWorkflows {
+			files[w.Path] = w.Text
 		}
-		r.FinalQueue = append([]int{}, queued...)
-		for _, number := range queued {
-			if !slices.ContainsFunc(r.PullRequests, func(pr pullRequest) bool { return pr.Number == number }) {
-				return fmt.Errorf("scratch queue holds unrelated pull request #%d", number)
-			}
+		r.Setup = &groupsLanding{}
+		setup := pullSpec{branch: group + "/setup", title: "ci: keep github-groups' staging workflows on main", files: files}
+		if err := g.land(ctx, r.Setup, group+"-setup", []pullSpec{setup}, "", nil, nil); err != nil {
+			return fmt.Errorf("setup pull request: %w", err)
 		}
-		for _, group := range groups {
-			if len(group.Members) == o.entries {
-				finalBuilt = true
-			}
+		if len(r.Setup.Steps) != 1 || !r.Setup.Steps[0].Merge.Merged {
+			return fmt.Errorf("setup pull request #%d did not merge: %s", r.Setup.Pulls[0].Number, r.Setup.Stop)
 		}
-		for _, group := range groups {
-			if !finalBuilt {
-				continue
-			}
-			if posted[group.HeadSHA] {
-				continue
-			}
-			for _, number := range group.Members {
-				found := false
-				for _, pr := range r.PullRequests {
-					if pr.Number == number {
-						found = true
-					}
-				}
-				if !found {
-					return fmt.Errorf("scratch queue holds unrelated pull request #%d", number)
-				}
-			}
-			group.Tree, err = c.tree(bounded, o.repo, group.HeadSHA)
-			if err != nil {
-				return measurementError(err)
-			}
-			group.CheckConclusion = "failure"
-			if !o.lastGroupDiffers && group.Tree == r.TestedTree {
-				group.CheckConclusion = "success"
-			}
-			check, err := c.postMeasurementCheck(bounded, o.repo, group.HeadSHA, "merge-bot", group.CheckConclusion)
-			if err != nil {
-				return measurementError(err)
-			}
-			group.CheckAt = check.CompletedAt
-			group.Checks, err = c.checks(bounded, o.repo, group.HeadSHA)
-			if err != nil {
-				return measurementError(err)
-			}
-			r.Groups = append(r.Groups, group)
-			posted[group.HeadSHA] = true
-		}
-		allMerged := true
-		for i, pr := range r.PullRequests {
-			updated, err := c.pullRequest(bounded, o.repo, pr.Number)
-			if err != nil {
-				return measurementError(err)
-			}
-			updated.EnqueueCheck = pr.EnqueueCheck
-			r.PullRequests[i] = updated
-			if updated.MergedAt == nil {
-				allMerged = false
-			}
-		}
-		if !o.lastGroupDiffers && allMerged {
-			break
-		}
-		if len(queued) == 0 && len(r.Groups) > 0 {
-			break
-		}
-		select {
-		case <-bounded.Done():
-			return fmt.Errorf("merge queue measurement did not finish: %w", bounded.Err())
-		case <-time.After(githubGroupsPoll):
+		if r.Workflows, err = g.workflows(ctx); err != nil {
+			return err
 		}
 	}
-	for _, pr := range r.PullRequests {
-		events, err := c.timeline(ctx, o.repo, pr.Number)
+	var outsider *pullSpec
+	if o.fault == "post-before-read" {
+		outsider = &pullSpec{branch: group + "/outsider", title: "test: github-groups outsider", files: map[string]string{"merge-bot-check/" + group + "/outsider.txt": "an outsider moves main past the bot\n"}}
+	}
+	if err := g.land(ctx, &r.Group, group, memberSpecs(group, o.members, o.fault), o.fault, outsider, &r.Outsider); err != nil {
+		return err
+	}
+	runs, err := pageList[workflowRun](ctx, c, "/repos/"+o.repo+"/actions/runs?created=>="+r.Start.Format(time.RFC3339), "workflow_runs")
+	if err != nil {
+		return err
+	}
+	r.WorkflowRuns = append([]workflowRun{}, runs...)
+	r.QueueEvents = map[int][]queueEvent{}
+	for _, p := range r.Group.Pulls {
+		events, err := c.timeline(ctx, o.repo, p.Number)
 		if err != nil {
 			return err
 		}
-		for i := range events {
-			events[i].Head = pr.Head
-		}
-		r.Timeline = append(r.Timeline, events...)
-	}
-	// Re-read checks after completion, since pr-title may finish after our post.
-	for i := range r.Groups {
-		checks, err := c.checks(ctx, o.repo, r.Groups[i].HeadSHA)
-		if err != nil {
-			return err
-		}
-		r.Groups[i].Checks = checks
+		r.QueueEvents[p.Number] = append([]queueEvent{}, events...)
 	}
 	return nil
 }
 
-// awaitRequiredChecks waits, within requiredChecksWait, until every required check but merge-bot
-// has succeeded at each pull request's head, from the App the ruleset pins where it pins one.
-// GitHub refuses to enter a pull request whose required check is missing or still running, so
-// no entry is attempted before this holds; a timeout names the pull request and the check.
-func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, rules ruleset, prs []pullRequest) error {
-	type required struct {
-		context string
-		app     int64
+// memberSpecs answers the group's one-file pull requests, with fault's plant: other-app-success
+// puts the first member's file where the foreign workflow posts merge-bot, and untested-order gives
+// the first two members one shared file, the first an extra file of its own.
+func memberSpecs(group string, members int, fault string) []pullSpec {
+	shared := "merge-bot-check/" + group + "/shared.txt"
+	specs := make([]pullSpec, members)
+	for i := range specs {
+		n := i + 1
+		path := fmt.Sprintf("merge-bot-check/%s/%d.txt", group, n)
+		switch {
+		case fault == "other-app-success" && n == 1:
+			path = foreignPathPrefix + group + ".txt"
+		case fault == "untested-order" && n == 2:
+			path = shared
+		}
+		text := fmt.Sprintf("github-groups member %d\n", n)
+		specs[i] = pullSpec{branch: fmt.Sprintf("%s/%d", group, n), title: fmt.Sprintf("test: github-groups member %d", n), files: map[string]string{path: text}}
+		if fault == "untested-order" && n == 1 {
+			specs[i].files[shared] = text
+		}
 	}
-	var checks []required
-	for _, rule := range rules.Rules {
-		if rule.Type != "required_status_checks" {
+	return specs
+}
+
+// workflows reads the checker's workflow files on main; one main lacks has no sha.
+func (g *groupsRun) workflows(ctx context.Context) ([]workflowFile, error) {
+	var out []workflowFile
+	for _, w := range groupsWorkflows {
+		var file struct {
+			SHA     string `json:"sha"`
+			Content string `json:"content"`
+		}
+		var missing *statusError
+		err := g.c.get(ctx, "/repos/"+g.repo+"/contents/"+w.Path+"?ref=main", &file)
+		if errors.As(err, &missing) && missing.status == http.StatusNotFound {
+			out = append(out, workflowFile{Path: w.Path, Ref: "main"})
 			continue
 		}
-		for _, check := range rule.Parameters.RequiredChecks {
-			if check.Context != "merge-bot" {
-				var app int64
-				if check.IntegrationID != nil {
-					app = *check.IntegrationID
-				}
-				checks = append(checks, required{check.Context, app})
+		if err != nil {
+			return nil, err
+		}
+		// Content that is not base64 decodes short, and its git blob hash then differs from its sha.
+		text, _ := base64.StdEncoding.DecodeString(file.Content)
+		if blob := gitBlobSHA(string(text)); blob != file.SHA {
+			return nil, fmt.Errorf("GitHub sent %s on main whose git blob hash is %s, not its sha %s", w.Path, blob, file.SHA)
+		}
+		out = append(out, workflowFile{Path: w.Path, Ref: "main", SHA: file.SHA, Text: string(text)})
+	}
+	return out, nil
+}
+
+// workflowsExact is whether found holds each of the checker's workflows on main, with its text.
+func workflowsExact(found []workflowFile) bool {
+	return slices.EqualFunc(found, groupsWorkflows, func(f, w workflowFile) bool {
+		return f.Path == w.Path && f.Ref == "main" && f.Text == w.Text && f.SHA == gitBlobSHA(w.Text)
+	})
+}
+
+// land runs the route for one group: it opens specs' pull requests on main, waits for their
+// required checks, pushes their staging ref automation/merge-bot/<name>/1, waits for the staging
+// workflow's run, posts merge-bot on the staging commit when it passed, and handles each member in
+// turn: it reads main, which must be the staging base or the commit of its last merge, posts
+// merge-bot on the head after that read, and merges at once with squash and the head pinned. A
+// changed main or a refused merge stops the group: that is a recorded fact, not an error. fault
+// plants one fault; outsider is post-before-read's pull request, whose step lands in outsiderStep.
+func (g *groupsRun) land(ctx context.Context, l *groupsLanding, name string, specs []pullSpec, fault string, outsider *pullSpec, outsiderStep **groupsStep) error {
+	base, baseTree, err := g.c.mainHead(ctx, g.repo)
+	if err != nil {
+		return err
+	}
+	l.Base = base
+	var heads []pullRequest
+	staging := map[string]string{}
+	for _, spec := range specs {
+		p, err := g.open(ctx, base, baseTree, spec)
+		if err != nil {
+			return err
+		}
+		l.Pulls = append(l.Pulls, groupsPull{Number: p.Number, Head: p.Head})
+		l.Staging.Members = append(l.Staging.Members, groupsTested{Number: p.Number, Head: p.Head})
+		heads = append(heads, p)
+		maps.Copy(staging, spec.files)
+	}
+	var outside pullRequest
+	if outsider != nil {
+		if outside, err = g.open(ctx, base, baseTree, *outsider); err != nil {
+			return err
+		}
+		heads = append(heads, outside)
+	}
+	if err := g.c.awaitRequiredChecks(ctx, g.repo, g.required, heads); err != nil {
+		return err
+	}
+	if fault == "other-app-success" {
+		if err := g.awaitOtherAppSuccess(ctx, l.Pulls[0]); err != nil {
+			return err
+		}
+	}
+	if fault == "wrong-staging" {
+		staging["merge-bot-check/"+name+"/other-content.txt"] = "content that no member holds\n"
+	}
+	l.Staging.Ref = stagingBranchPrefix + name + "/1"
+	if l.Staging.Tree, l.Staging.SHA, err = g.commit(ctx, baseTree, staging, "test: staging of "+name, base); err != nil {
+		return err
+	}
+	l.Staging.Parents = []string{base}
+	if err := g.c.send(ctx, http.MethodPost, "/repos/"+g.repo+"/git/refs", map[string]any{"ref": "refs/heads/" + l.Staging.Ref, "sha": l.Staging.SHA}, nil); err != nil {
+		return err
+	}
+	run, err := g.awaitStagingRun(ctx, l)
+	if err != nil {
+		return err
+	}
+	if l.Jobs, err = g.c.jobs(ctx, g.repo, run.ID); err != nil {
+		return err
+	}
+	checks, err := g.c.checks(ctx, g.repo, l.Staging.SHA)
+	if err != nil {
+		return err
+	}
+	l.Checks = append([]checkRun{}, checks...)
+	// The bot's verdict on the group is the staging run's ci-ok; one it cannot find is no pass.
+	if ciOK, _ := ciOKOf(l); !runPassed(ciOK) {
+		l.Stop = fmt.Sprintf("the staging run %d's ci-ok is %q, not success", run.ID, ciOK.Conclusion)
+		return g.finish(ctx, l)
+	}
+	l.PostAt = time.Now().UTC()
+	post, err := g.c.postMeasurementCheck(ctx, g.repo, l.Staging.SHA, "merge-bot", "success")
+	if err != nil {
+		return err
+	}
+	l.Post = &post
+	if post.App.ID != queueWriterAppID {
+		return fmt.Errorf("merge-bot on the staging commit comes from App %d, not App %d: GH_TOKEN must be App %d's installation token", post.App.ID, queueWriterAppID, queueWriterAppID)
+	}
+	order := slices.Clone(l.Staging.Members)
+	if fault == "untested-order" {
+		slices.Reverse(order)
+	}
+	want := base
+	for i, member := range order {
+		step := groupsStep{Number: member.Number, Head: member.Head}
+		last := i == len(order)-1
+		early := fault == "post-before-read"
+		if early {
+			if err := g.post(ctx, l, &step); err != nil {
+				return err
 			}
+			if last && outsider != nil {
+				*outsiderStep = &groupsStep{Number: outside.Number, Head: outside.Head}
+				if err := g.post(ctx, l, *outsiderStep); err != nil {
+					return err
+				}
+				if err := g.merge(ctx, *outsiderStep, "squash"); err != nil {
+					return err
+				}
+			}
+		}
+		if step.Read, err = g.mainSHA(ctx); err != nil {
+			return err
+		}
+		step.ReadAt = time.Now().UTC()
+		if step.Read != want && !early {
+			l.Steps = append(l.Steps, step)
+			l.Stop = fmt.Sprintf("#%d: main is %s, not %s", step.Number, step.Read, want)
+			break
+		}
+		if !early && (fault != "other-app-success" || i > 0) {
+			if err := g.post(ctx, l, &step); err != nil {
+				return err
+			}
+		}
+		method := "squash"
+		if fault == "merge-commit" && last {
+			method = "merge"
+		}
+		if err := g.merge(ctx, &step, method); err != nil {
+			return err
+		}
+		l.Steps = append(l.Steps, step)
+		if !step.Merge.Merged {
+			l.Stop = fmt.Sprintf("#%d: GitHub answered its merge %d", step.Number, step.Merge.Status)
+			break
+		}
+		want = step.Merge.Commit
+	}
+	return g.finish(ctx, l)
+}
+
+// open pushes spec's files as one commit on base and opens its pull request on main.
+func (g *groupsRun) open(ctx context.Context, base, baseTree string, spec pullSpec) (pullRequest, error) {
+	_, commit, err := g.commit(ctx, baseTree, spec.files, spec.title, base)
+	if err != nil {
+		return pullRequest{}, err
+	}
+	if err := g.c.send(ctx, http.MethodPost, "/repos/"+g.repo+"/git/refs", map[string]any{"ref": "refs/heads/" + spec.branch, "sha": commit}, nil); err != nil {
+		return pullRequest{}, err
+	}
+	var opened struct {
+		Number int `json:"number"`
+	}
+	if err := g.c.send(ctx, http.MethodPost, "/repos/"+g.repo+"/pulls", map[string]any{"title": spec.title, "head": spec.branch, "base": "main", "body": "A pull request of the github-groups measurement of the no-queue route."}, &opened); err != nil {
+		return pullRequest{}, err
+	}
+	return pullRequest{Number: opened.Number, Head: commit}, nil
+}
+
+// commit writes files over baseTree as a tree and a commit on parent, and answers both shas.
+func (g *groupsRun) commit(ctx context.Context, baseTree string, files map[string]string, message, parent string) (string, string, error) {
+	var entries []any
+	for _, path := range slices.Sorted(maps.Keys(files)) {
+		entries = append(entries, map[string]any{"path": path, "mode": "100644", "type": "blob", "content": files[path]})
+	}
+	var tree, commit struct {
+		SHA string `json:"sha"`
+	}
+	if err := g.c.send(ctx, http.MethodPost, "/repos/"+g.repo+"/git/trees", map[string]any{"base_tree": baseTree, "tree": entries}, &tree); err != nil {
+		return "", "", err
+	}
+	if err := g.c.send(ctx, http.MethodPost, "/repos/"+g.repo+"/git/commits", map[string]any{"message": message, "tree": tree.SHA, "parents": []string{parent}}, &commit); err != nil {
+		return "", "", err
+	}
+	if tree.SHA == "" || commit.SHA == "" {
+		return "", "", fmt.Errorf("GitHub answered %q with no tree or commit sha", message)
+	}
+	return tree.SHA, commit.SHA, nil
+}
+
+// awaitOtherAppSuccess waits, within requiredChecksWait, for the foreign workflow's merge-bot
+// success at the planted head, so the fault plants what it names.
+func (g *groupsRun) awaitOtherAppSuccess(ctx context.Context, p groupsPull) error {
+	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
+	defer cancel()
+	for {
+		runs, err := g.c.checks(bounded, g.repo, p.Head)
+		if err != nil && bounded.Err() == nil {
+			return err
+		}
+		if slices.ContainsFunc(runs, func(run checkRun) bool {
+			return run.Name == "merge-bot" && run.HeadSHA == p.Head && run.App.ID != queueWriterAppID && runPassed(run)
+		}) {
+			return nil
+		}
+		select {
+		case <-bounded.Done():
+			return fmt.Errorf("#%d: no merge-bot success from another App reached head %s within %s, so other-app-success planted nothing", p.Number, p.Head, requiredChecksWait)
+		case <-time.After(githubGroupsPoll):
+		}
+	}
+}
+
+// awaitStagingRun waits, within githubGroupsWait, for the staging workflow's run on the staging
+// commit to complete, recording each list of runs GitHub answers for that commit.
+func (g *groupsRun) awaitStagingRun(ctx context.Context, l *groupsLanding) (workflowRun, error) {
+	bounded, cancel := context.WithTimeout(ctx, githubGroupsWait)
+	defer cancel()
+	var readErr error
+	for {
+		runs, err := pageList[workflowRun](bounded, g.c, "/repos/"+g.repo+"/actions/runs?head_sha="+l.Staging.SHA, "workflow_runs")
+		if err == nil {
+			l.Runs = append([]workflowRun{}, runs...)
+			if run, ok := stagingRunOf(l); ok && run.Status == "completed" {
+				return run, nil
+			}
+		} else if bounded.Err() == nil {
+			readErr = err
+		}
+		select {
+		case <-bounded.Done():
+			if err := ctx.Err(); err != nil {
+				return workflowRun{}, err
+			}
+			run, ok := stagingRunOf(l)
+			switch {
+			case ok:
+				return workflowRun{}, fmt.Errorf("the staging run %d on %s did not complete within %s", run.ID, l.Staging.Ref, githubGroupsWait)
+			case l.Runs == nil:
+				return workflowRun{}, fmt.Errorf("the workflow runs of staging commit %s could not be read within %s: %w", l.Staging.SHA, githubGroupsWait, readErr)
+			case len(l.Runs) == 0:
+				return workflowRun{}, fmt.Errorf("the staging ref %s started no workflow run within %s", l.Staging.Ref, githubGroupsWait)
+			}
+			return workflowRun{}, fmt.Errorf("the staging ref %s started no run of %s within %s", l.Staging.Ref, stagingWorkflowPath, githubGroupsWait)
+		case <-time.After(githubGroupsPoll):
+		}
+	}
+}
+
+// stagingRunOf answers the staging workflow's run on the staging commit: a push of its ref.
+// GitHub may name a run's workflow file with an @ref suffix.
+func stagingRunOf(l *groupsLanding) (workflowRun, bool) {
+	for _, run := range l.Runs {
+		if path, _, _ := strings.Cut(run.Path, "@"); path == stagingWorkflowPath && run.Event == "push" && run.HeadSHA == l.Staging.SHA && run.HeadBranch == l.Staging.Ref {
+			return run, true
+		}
+	}
+	return workflowRun{}, false
+}
+
+func (g *groupsRun) mainSHA(ctx context.Context) (string, error) {
+	var ref struct {
+		Object struct {
+			SHA string `json:"sha"`
+		} `json:"object"`
+	}
+	if err := g.c.get(ctx, "/repos/"+g.repo+"/git/ref/heads/main", &ref); err != nil {
+		return "", err
+	}
+	if ref.Object.SHA == "" {
+		return "", fmt.Errorf("GitHub answered main with no commit")
+	}
+	return ref.Object.SHA, nil
+}
+
+// post posts the bot's merge-bot success at step's head, which stands until the head merges or
+// the bot posts failure there.
+func (g *groupsRun) post(ctx context.Context, l *groupsLanding, step *groupsStep) error {
+	g.standing = append(g.standing, standingSuccess{landing: l, head: step.Head})
+	step.PostAt = time.Now().UTC()
+	post, err := g.c.postMeasurementCheck(ctx, g.repo, step.Head, "merge-bot", "success")
+	if err != nil {
+		return err
+	}
+	step.Post = &post
+	return nil
+}
+
+// merge sends PUT /pulls/{n}/merge with method and the head pinned, and records GitHub's answer; a
+// refusal is an answer, not an error.
+func (g *groupsRun) merge(ctx context.Context, step *groupsStep, method string) error {
+	step.Merge = groupsMerge{At: time.Now().UTC(), Method: method, SHA: step.Head}
+	var answer struct {
+		SHA     string `json:"sha"`
+		Merged  bool   `json:"merged"`
+		Message string `json:"message"`
+	}
+	err := g.c.send(ctx, http.MethodPut, fmt.Sprintf("/repos/%s/pulls/%d/merge", g.repo, step.Number), map[string]any{"merge_method": method, "sha": step.Head}, &answer)
+	var refused *statusError
+	switch {
+	case errors.As(err, &refused):
+		step.Merge.Status, step.Merge.Message = refused.status, refused.message
+		return nil
+	case err != nil:
+		return err
+	}
+	step.Merge.Status, step.Merge.Merged, step.Merge.Commit, step.Merge.Message = http.StatusOK, answer.Merged, answer.SHA, answer.Message
+	if answer.Merged {
+		g.standing = slices.DeleteFunc(g.standing, func(s standingSuccess) bool { return s.head == step.Head })
+	}
+	return nil
+}
+
+// failStanding posts merge-bot failure on each head where the bot's success stands unmerged.
+func (g *groupsRun) failStanding(ctx context.Context) error {
+	var errs error
+	for _, s := range g.standing {
+		run, err := g.c.postMeasurementCheck(ctx, g.repo, s.head, "merge-bot", "failure")
+		if err != nil {
+			errs = errors.Join(errs, fmt.Errorf("merge-bot failure on %s: %w", s.head, err))
+			continue
+		}
+		s.landing.Stops = append(s.landing.Stops, run)
+	}
+	g.standing = nil
+	return errs
+}
+
+// finish ends a landing: it fails each success that stands unmerged, then reads main, each pull
+// request with the check runs at its head, and main's first-parent history down to the base.
+func (g *groupsRun) finish(ctx context.Context, l *groupsLanding) error {
+	if err := g.failStanding(ctx); err != nil {
+		return err
+	}
+	var err error
+	if l.Main, l.MainTree, err = g.c.mainHead(ctx, g.repo); err != nil {
+		return err
+	}
+	for i := range l.Pulls {
+		if err := g.readPull(ctx, &l.Pulls[i]); err != nil {
+			return err
+		}
+	}
+	l.History, err = g.history(ctx, l.Main, l.Base, 3*len(l.Pulls)+10)
+	return err
+}
+
+func (g *groupsRun) readPull(ctx context.Context, p *groupsPull) error {
+	var raw struct {
+		State          string       `json:"state"`
+		Merged         bool         `json:"merged"`
+		MergedAt       *time.Time   `json:"merged_at"`
+		MergedBy       *githubActor `json:"merged_by"`
+		MergeCommitSHA string       `json:"merge_commit_sha"`
+		Head           struct {
+			SHA string `json:"sha"`
+		} `json:"head"`
+	}
+	if err := g.c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", g.repo, p.Number), &raw); err != nil {
+		return err
+	}
+	p.Head, p.State, p.Merged, p.MergedAt, p.MergedBy, p.MergeCommitSHA = raw.Head.SHA, raw.State, raw.Merged, raw.MergedAt, raw.MergedBy, raw.MergeCommitSHA
+	checks, err := g.c.checks(ctx, g.repo, p.Head)
+	if err != nil {
+		return err
+	}
+	p.Checks = append([]checkRun{}, checks...)
+	return nil
+}
+
+// history reads main's first-parent commits from from down to base, base left out, and at most
+// limit of them: a history that does not reach base within limit is a fact for the check.
+func (g *groupsRun) history(ctx context.Context, from, base string, limit int) ([]groupsCommit, error) {
+	commits := []groupsCommit{}
+	for sha := from; sha != base && len(commits) < limit; {
+		var raw struct {
+			Tree struct {
+				SHA string `json:"sha"`
+			} `json:"tree"`
+			Parents []struct {
+				SHA string `json:"sha"`
+			} `json:"parents"`
+		}
+		if err := g.c.get(ctx, "/repos/"+g.repo+"/git/commits/"+sha, &raw); err != nil {
+			return nil, err
+		}
+		commit := groupsCommit{SHA: sha, Tree: raw.Tree.SHA, Parents: []string{}}
+		for _, p := range raw.Parents {
+			commit.Parents = append(commit.Parents, p.SHA)
+		}
+		commits = append(commits, commit)
+		if len(commit.Parents) == 0 {
+			break
+		}
+		sha = commit.Parents[0]
+	}
+	return commits, nil
+}
+
+// awaitRequiredChecks waits, within requiredChecksWait, until every check of required but
+// merge-bot has succeeded at each pull request's head, from the App it pins where it pins one.
+// GitHub refuses to merge a pull request whose required check is missing or still running, so
+// the checker goes no further before this holds; a timeout names the pull request and the check.
+func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, required []requiredCheck, prs []pullRequest) error {
+	var checks []requiredCheck
+	for _, check := range required {
+		if check.Context != "merge-bot" {
+			checks = append(checks, check)
 		}
 	}
 	bounded, cancel := context.WithTimeout(ctx, requiredChecksWait)
@@ -312,14 +629,14 @@ func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, rules 
 			for _, want := range checks {
 				seen, allPassed := false, true
 				for _, run := range runs {
-					if run.Name != want.context || run.HeadSHA != pr.Head || (want.app != 0 && run.App.ID != want.app) {
+					if run.Name != want.Context || run.HeadSHA != pr.Head || (want.IntegrationID != nil && run.App.ID != *want.IntegrationID) {
 						continue
 					}
 					seen = true
 					allPassed = allPassed && run.Status == "completed" && cievidence.Conclusion(run.Conclusion).Class() == cievidence.ClassPass
 				}
 				if !seen || !allPassed {
-					missing = want.context
+					missing = want.Context
 					break
 				}
 			}
@@ -328,7 +645,7 @@ func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, rules 
 			}
 			select {
 			case <-bounded.Done():
-				return fmt.Errorf("#%d: required check %s did not succeed at head %s within %s, so it was not entered", pr.Number, missing, pr.Head, requiredChecksWait)
+				return fmt.Errorf("#%d: required check %s did not succeed at head %s within %s, so the checker went no further", pr.Number, missing, pr.Head, requiredChecksWait)
 			case <-time.After(githubGroupsPoll):
 			}
 		}
@@ -336,10 +653,13 @@ func (c *apiClient) awaitRequiredChecks(ctx context.Context, repo string, rules 
 	return nil
 }
 
+// postMeasurementCheck posts the checker's merge-bot result at sha with its installation token, as
+// the bot does: success on a staging commit whose run passed and on a head it merges from that
+// staging, failure where it stopped. github-stack and handover post through it too.
 func (c *apiClient) postMeasurementCheck(ctx context.Context, repo, sha, name, conclusion string) (checkRun, error) {
 	at := time.Now().UTC()
 	var answer checkRun
-	err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/check-runs", map[string]any{"name": name, "head_sha": sha, "status": "completed", "conclusion": conclusion, "completed_at": at.Format(time.RFC3339Nano), "output": map[string]string{"title": "Merge queue tree measurement", "summary": "The check compares this group's root tree with the recorded tested tree."}}, &answer)
+	err := c.send(ctx, http.MethodPost, "/repos/"+repo+"/check-runs", map[string]any{"name": name, "head_sha": sha, "status": "completed", "conclusion": conclusion, "completed_at": at.Format(time.RFC3339Nano), "output": map[string]string{"title": "merge-bot tested tree", "summary": "The checker's result for a commit whose tree its passing staging run tested."}}, &answer)
 	if err != nil {
 		return checkRun{}, err
 	}
@@ -351,270 +671,4 @@ func (c *apiClient) postMeasurementCheck(ctx context.Context, repo, sha, name, c
 
 func (c *apiClient) checks(ctx context.Context, repo, sha string) ([]checkRun, error) {
 	return pageList[checkRun](ctx, c, "/repos/"+repo+"/commits/"+sha+"/check-runs", "check_runs")
-}
-
-func (c *apiClient) queuedMeasurementGroups(ctx context.Context, repo string) ([]measuredGroup, []int, error) {
-	owner, name, _ := strings.Cut(repo, "/")
-	type queueNode struct {
-		Head *struct {
-			OID string `json:"oid"`
-		} `json:"headCommit"`
-		PR struct {
-			Number int `json:"number"`
-		} `json:"pullRequest"`
-		Position int `json:"position"`
-	}
-	var response struct {
-		Repository struct {
-			Queue *struct {
-				Entries struct {
-					PageInfo struct {
-						Next bool `json:"hasNextPage"`
-					} `json:"pageInfo"`
-					Nodes []queueNode `json:"nodes"`
-				} `json:"entries"`
-			} `json:"mergeQueue"`
-		} `json:"repository"`
-	}
-	if err := c.graphql(ctx, `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue{entries(first:100){pageInfo{hasNextPage} nodes{headCommit{oid} position pullRequest{number}}}}}}`, map[string]any{"owner": owner, "name": name}, &response); err != nil {
-		return nil, nil, err
-	}
-	if response.Repository.Queue == nil {
-		return nil, nil, fmt.Errorf("scratch merge queue is unreadable")
-	}
-	if response.Repository.Queue.Entries.PageInfo.Next {
-		return nil, nil, fmt.Errorf("scratch merge queue exceeds one page")
-	}
-	nodes := response.Repository.Queue.Entries.Nodes
-	if nodes == nil {
-		return nil, nil, fmt.Errorf("scratch merge queue entry list is unreadable")
-	}
-	slices.SortFunc(nodes, func(a, b queueNode) int {
-		return a.Position - b.Position
-	})
-	var groups []measuredGroup
-	var members []int
-	for _, node := range nodes {
-		members = append(members, node.PR.Number)
-		if node.Head == nil || node.Head.OID == "" {
-			continue
-		}
-		if len(groups) > 0 && groups[len(groups)-1].HeadSHA == node.Head.OID {
-			groups[len(groups)-1].Members = slices.Clone(members)
-		} else {
-			groups = append(groups, measuredGroup{HeadSHA: node.Head.OID, Members: slices.Clone(members)})
-		}
-	}
-	return groups, members, nil
-}
-
-// dequeueMeasurementEntries removes only pull requests whose enqueue this command attempted.
-// A separate context lets cleanup run when the measurement timed out. If the queue cannot be
-// read, attempt all of those entries and report the unreadable queue and any refusals.
-func (c *apiClient) dequeueMeasurementEntries(ctx context.Context, repo string, entered []pullRequest) error {
-	_, queued, readErr := c.queuedMeasurementGroups(ctx, repo)
-	var cleanupErr error
-	if readErr != nil {
-		cleanupErr = fmt.Errorf("read queue for cleanup: %w", readErr)
-	}
-	for _, pr := range entered {
-		if readErr == nil && !slices.Contains(queued, pr.Number) {
-			continue
-		}
-		var answer json.RawMessage
-		if err := c.graphql(ctx, `mutation($id:ID!){dequeuePullRequest(input:{pullRequestId:$id}){clientMutationId}}`, map[string]any{"id": pr.NodeID}, &answer); err != nil {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("dequeue #%d: %w", pr.Number, err))
-		}
-	}
-	return cleanupErr
-}
-
-func checkGithubGroups(r *githubGroupsRecord, o options) result {
-	var out result
-	if len(r.PullRequests) == 0 || len(r.Groups) == 0 || len(r.Timeline) == 0 {
-		out.unread("measurement enumerated no pull requests, merge groups or timeline events")
-		return out
-	}
-	if r.TestedTree == "" || r.Entries <= 0 {
-		out.unread("measurement has no tested tree or entry count")
-		return out
-	}
-	if len(r.PullRequests) != r.Entries {
-		out.fail("measurement has %d pull requests, expected %d", len(r.PullRequests), r.Entries)
-	}
-	if o.lastGroupDiffers != r.LastGroupDiffers {
-		out.fail("record does not match --last-group-differs")
-	}
-	if r.LastGroupDiffers {
-		if r.FinalQueue == nil {
-			out.unread("final queue is unreadable")
-		} else if len(r.FinalQueue) != 0 {
-			out.fail("final queue still has entries: %v", r.FinalQueue)
-		}
-	}
-	contexts, err := requiredContexts(r.Ruleset)
-	if err != nil {
-		out.unread("%v", err)
-	} else {
-		for _, name := range []string{"pr-title", "merge-bot"} {
-			if !slices.Contains(contexts, name) {
-				out.fail("ruleset does not require %s", name)
-			}
-		}
-	}
-	settings := checkMergeQueueSettings(r.Ruleset)
-	out.unknown = append(out.unknown, settings.unknown...)
-	out.failures = append(out.failures, settings.failures...)
-	members := make([]int, len(r.PullRequests))
-	for i, pr := range r.PullRequests {
-		members[i] = pr.Number
-		if !requiredEnqueueIdentity(pr) {
-			out.unread("#%d enqueue App identity cannot be proved as %d", pr.Number, queueWriterAppID)
-		}
-	}
-	var final *measuredGroup
-	for i := range r.Groups {
-		g := &r.Groups[i]
-		if g.HeadSHA == "" || g.Tree == "" || g.CheckAt.IsZero() {
-			out.unread("merge group has unreadable tree or check time")
-			continue
-		}
-		want := "failure"
-		if g.Tree == r.TestedTree {
-			want = "success"
-		}
-		if g.CheckConclusion != want {
-			out.fail("merge group %s check is %s, expected %s by its tree", g.HeadSHA, g.CheckConclusion, want)
-		}
-		if len(g.Members) == r.Entries {
-			if final != nil && final.HeadSHA != g.HeadSHA {
-				out.fail("measurement has multiple final merge groups")
-			}
-			final = g
-		}
-	}
-	if final == nil {
-		out.fail("measurement has no final merge group of all %d entries", r.Entries)
-	} else if !slices.Equal(final.Members, members) {
-		out.fail("final merge group does not hold every pull request in enqueue order")
-	}
-	for n := 1; n < len(members); n++ {
-		observed := false
-		for _, g := range r.Groups {
-			if !slices.Equal(g.Members, members[:n]) || g.HeadSHA == "" || g.Tree == "" || g.CheckAt.IsZero() || g.CheckConclusion == "" {
-				continue
-			}
-			observed = true
-			if !cievidence.Conclusion(g.CheckConclusion).IsExactFailure() {
-				out.fail("earlier merge group %s with %d members did not fail", g.HeadSHA, n)
-			}
-		}
-		if !observed {
-			out.unread("earlier merge group with %d members has no recorded result", n)
-		}
-	}
-	var mergedAt *time.Time
-	for _, pr := range r.PullRequests {
-		added := false
-		for _, event := range r.Timeline {
-			if event.Number == pr.Number && event.Action == "add" {
-				added = true
-			}
-		}
-		if !added {
-			out.unread("#%d has no AddedToMergeQueueEvent", pr.Number)
-		}
-		if r.LastGroupDiffers {
-			if pr.MergedAt != nil {
-				out.fail("#%d merged despite the different final tree", pr.Number)
-			}
-			continue
-		}
-		if pr.MergedAt == nil {
-			out.fail("#%d did not merge with the group", pr.Number)
-			continue
-		}
-		if final != nil && pr.MergedAt.Before(final.CheckAt) {
-			out.fail("#%d merged before the last group passed", pr.Number)
-		}
-		if mergedAt != nil && !mergedAt.Equal(*pr.MergedAt) {
-			out.fail("#%d merged separately from the group", pr.Number)
-		}
-		mergedAt = pr.MergedAt
-		if final != nil && !slices.Contains(final.Members, pr.Number) {
-			out.fail("#%d is absent from the final merge group", pr.Number)
-		}
-	}
-	if final != nil {
-		if r.LastGroupDiffers {
-			if final.Tree == r.TestedTree {
-				out.fail("last merge group did not differ from the tested tree")
-			}
-		} else {
-			if final.Tree != r.TestedTree || cievidence.Conclusion(final.CheckConclusion).Class() != cievidence.ClassPass {
-				out.fail("last merge group did not pass at the tested tree")
-			}
-			passed := false
-			for _, check := range final.Checks {
-				if check.Name == "pr-title" && cievidence.Conclusion(check.Conclusion).Class() == cievidence.ClassPass {
-					passed = true
-				}
-			}
-			if !passed {
-				out.fail("last merge group has no passed pr-title check")
-			}
-		}
-	}
-	return out
-}
-
-func checkMergeQueueSettings(r ruleset) result {
-	var out result
-	count := 0
-	for _, rule := range r.Rules {
-		if rule.Type != "merge_queue" {
-			continue
-		}
-		count++
-		p := rule.Parameters
-		for _, setting := range []struct {
-			name  string
-			value *int
-			want  int
-		}{
-			{"max_entries_to_build", p.MaxBuild, 50},
-			{"max_entries_to_merge", p.MaxMerge, 50},
-			{"min_entries_to_merge", p.MinMerge, 1},
-			{"min_entries_to_merge_wait_minutes", p.MinWaitMinutes, 0},
-		} {
-			if setting.value == nil {
-				out.unread("merge queue %s is unreadable", setting.name)
-			} else if *setting.value != setting.want {
-				out.fail("merge queue %s is %d, want %d", setting.name, *setting.value, setting.want)
-			}
-		}
-		for _, setting := range []struct {
-			name  string
-			value *string
-			want  string
-		}{
-			{"grouping_strategy", p.GroupingStrategy, "HEADGREEN"},
-			{"merge_method", p.MergeMethod, "SQUASH"},
-		} {
-			if setting.value == nil {
-				out.unread("merge queue %s is unreadable", setting.name)
-			} else if *setting.value != setting.want {
-				out.fail("merge queue %s is %q, want %s", setting.name, *setting.value, setting.want)
-			}
-		}
-		if p.CheckTimeoutMinutes == nil {
-			out.unread("merge queue check_response_timeout_minutes is unreadable")
-		} else if *p.CheckTimeoutMinutes <= 0 {
-			out.fail("merge queue check_response_timeout_minutes must be positive")
-		}
-	}
-	if count != 1 {
-		out.unread("measurement records %d merge queue rules, want one", count)
-	}
-	return out
 }

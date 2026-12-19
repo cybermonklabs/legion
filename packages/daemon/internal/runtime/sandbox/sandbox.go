@@ -39,7 +39,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -55,6 +54,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -133,6 +133,7 @@ type Runtime struct {
 	newGitHubBundles        func() *appauth.Bundles
 	controllerCredential    runtime.ControllerCredential
 	gitHubDirs              func(repo ghrepo.Repository, roles []appauth.AppRole) []string
+	gitHubRoute             func(repo ghrepo.Repository) (string, []ghrepo.Rename)
 	store                   Store
 	conns                   runtime.Conns
 	launchers               *launchers
@@ -203,6 +204,10 @@ type Runtime struct {
 	// issue pod, with what the read of its workspace found (relaunch, R7 of
 	// #5285), nil for a runtime that tells nobody.
 	launchTook runtime.LaunchTook
+	// plugins is Options.Plugins, nil for a daemon that knows none: relaunch installs it into a
+	// kept pod whose template records a contract other than this daemon's, or records none and was
+	// built on another image (anotherContract).
+	plugins *runtime.PluginInstall
 	// podShapes is the configuration each kind of pod is built from now in each sandbox it can
 	// run in (podShape), by kind and sandbox (podShapeKey), encoded once here (podShapes). Every
 	// input of a shape — the image, the kind's reservation, the operator's volumes and mounts, the
@@ -379,6 +384,8 @@ func checkSupervision(opts Options) error {
 		return refuse("no github credential function for the controller's gh files")
 	case opts.GitHubDirs == nil:
 		return refuse("no github directories function for the pods' gh directories")
+	case opts.AgentSecrets != nil && len(opts.AgentSecrets.GitHub) > 0 && opts.GitHubRoute == nil:
+		return refuse("no github route function for the forwarders' gh bundles")
 	case opts.Store == nil:
 		return refuse("no store")
 	case opts.Conns == nil:
@@ -576,13 +583,13 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout: opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
-		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook,
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, controllerCredential: opts.ControllerCredential, prepushRepositories: ghconfig.RenderPrepushRepositories(opts.PrepushRepositories),
-		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
+		gitHubDirs: opts.GitHubDirs, gitHubRoute: opts.GitHubRoute,
+		store: opts.Store, conns: opts.Conns, now: opts.Now, log: opts.Log,
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
@@ -1335,20 +1342,23 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 }
 
 // AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that working
-// copy on the issue's volume), over the claim's connection. The recorded process must still be the
+// is branch, "" for the issue's own (`jj --ignore-working-copy metaedit --update-author`, or `jj
+// --ignore-working-copy new` over a described `@`, run in that working copy on the issue's volume,
+// after `jj workspace update-stale` where it is stale) over the claim's connection, and answers the
+// shim's account of it beside the error (runtime.Adoption). The recorded process must still be the
 // claim's running pod: the connection is its. That is the one rule for a request a role's shim
 // answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
 // "adopt <claim>'s working copy".
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
-		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
+		return runtime.Adoption{}, fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
-		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
+	adoption, err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout)
+	if err != nil {
+		return adoption, fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
-	return nil
+	return adoption, nil
 }
 
 // StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
@@ -1805,15 +1815,16 @@ func (r *Runtime) deleteFenced(ctx context.Context, s *sandbox, msg string, attr
 	policy := metav1.DeletePropagationForeground
 	fence := metav1.Preconditions{UID: &uid, ResourceVersion: &version}
 	err := r.sandboxClient().Delete(ctx, name, metav1.DeleteOptions{PropagationPolicy: &policy, Preconditions: &fence})
+	failure := fault.Kubernetes(fault.KubeSandboxDelete, err)
 	switch {
 	case err == nil:
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
 		r.log.Info(msg, append([]any{"sandbox", name, "uid", uid}, attrs...)...)
-	case apierrors.IsNotFound(err):
+	case failure.Class == fault.Gone:
 		r.forgetLauncherCredentials(s)
 		r.noteTaken(name, sandboxTaken{uid: uid})
-	case apierrors.IsConflict(err):
+	case failure.RecognizedTransient():
 		r.log.Info("sandbox runtime: kept a sandbox written since its delete was decided; the orphan sweep decides it again",
 			append([]any{"sandbox", name, "uid", uid, "error", err}, attrs...)...)
 	default:

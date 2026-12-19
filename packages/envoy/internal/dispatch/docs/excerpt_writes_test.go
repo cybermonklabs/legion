@@ -353,7 +353,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		t.Fatalf("version 3 freshness = %v, want 3", freshness)
 	}
 
-	// 2. Large version (> 2,000 blocks) with unchanged, changed, new and removed targets, run in
+	// 2. Large version (> 1,600 blocks) with unchanged, changed, new and removed targets, run in
 	// both drain orders on twin documents, followed by a forms-queue replay on each.
 	largeV1 := "Unchanged block cites dispatch://CORE-101.\n\n" +
 		"Original block cites dispatch://CORE-102.\n\n" +
@@ -376,7 +376,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		settle(t, database, doc)
 		seq = latestRefsUpdateSeq(t, database)
 
-		// Upload > 2,000-block version 2.
+		// Upload > 1,600-block version 2.
 		uploadDocumentVersion(t, database, service, doc, largeV2)
 		if version := blockIndexAt(t, database, doc); version != nil {
 			t.Fatalf("%s: large version block index = %d, want nil (deferred past %d blocks)", order.name, *version, deferBlockIndexBlocks)
@@ -608,9 +608,9 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 // served by a real registered head process alone; the other holds a live earlier build beside it:
 // on the fresh schema a process that registers no server_process_excerpts_owed_by_document row,
 // on the upgraded schema main's pre-upgrade process, whose old column is true and which has no
-// registration-table row. On each, a document of 2,052 blocks, 50 of them each citing one issue,
+// registration-table row. On each, a document of 1,652 blocks, 50 of them each citing one issue,
 // is written through the upload path (writeIndexedDocument) and drained, then two more versions of
-// more than 2,000 blocks are uploaded (uploadDocumentVersion), each followed by both drains:
+// more than 1,600 blocks are uploaded (uploadDocumentVersion), each followed by both drains:
 // version 2 changes no excerpt, its drains the reconciliation and then the block-index pass;
 // version 3 rewrites the paragraph citing CORE-107, its drains in the other order. The updates of
 // refs are the rows a clone-local trigger records (installRefsUpdateTrigger).
@@ -860,7 +860,7 @@ func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store,
 }
 
 // ReconcileReferenceExcerpts records under the document owner's lock and enforces rule 1:
-//   - Order 1: a newer large version (> 2,000 blocks) commits after the reconciliation reads the
+//   - Order 1: a newer large version (> 1,600 blocks) commits after the reconciliation reads the
 //     document and before it acquires the owner lock -> rule 1 skips writing anything, leaving
 //     excerpt_version null and no freshness row for the older version, and the document is listed
 //     again at the newer version for the next pass to record.
@@ -872,7 +872,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 	ctx := context.Background()
 	database, service := blockIndexService(t)
 
-	// Order 1: pause after read, commit a newer > 2,000-block version, release reconciliation.
+	// Order 1: pause after read, commit a newer > 1,600-block version, release reconciliation.
 	doc1 := createOwedDocument(t, database, service, "CORE-1", "", "lock-order-1", "Version one mentions dispatch://CORE-10.\n", "")
 	settle(t, database, doc1)
 	if _, err := database.Pool.Exec(ctx, `
@@ -906,7 +906,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 
 	testwait.Receive(t, "the reconciliation to reach afterExcerptRead", readPaused)
 
-	// Commit a newer version of > 2,000 blocks so its mention stays owed at version 2.
+	// Commit a newer version of > 1,600 blocks so its mention stays owed at version 2.
 	doc1V2 := "Version two updated text mentions dispatch://CORE-10.\n\n" + largeListSuffix(deferBlockIndexBlocks)
 	uploadDocumentVersion(t, database, service, doc1, doc1V2)
 	if version := blockIndexAt(t, database, doc1); version != nil {

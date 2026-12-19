@@ -663,6 +663,9 @@ Legion uses GitHub's own review mechanisms rather than labels:
   it runs, while GitHub has not computed whether it merges, and while GitHub holds a review request
   open; once it is mergeable, nothing of it runs, its own checks have concluded and no review is
   asked for, the approval ends the round and the merger's merge answers the blocked state.
+  A project whose `review_on_github` is `comment` ([legion.yaml](/legion/legion/running-legion/#legionyaml))
+  takes no review of the review App as deciding, the reviewer's own included: its reviewer submits
+  a `COMMENT`, and a person's review decides as above.
 - **CI** on the pull request's head is information, not a verdict. When GitHub's checks settle, the
   daemon names every check GitHub reported, with the conclusion GitHub gave it, and judges none of
   them: it sends one message each to the architect that owns the issue, the worker of the issue's
@@ -898,9 +901,9 @@ A design change that makes the head stale still sends it back under the design g
 
 The merger takes an entry out of the merge queue, or enters the same head again, only where its
 prompt says so, and never to change the entry's place in the queue: an entry taken out and entered
-again goes to the back, and a push to a queued head starts its checks again. A merge group's
-checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one
-again. A merge queue that takes the pull request out because its checks failed comes to the merger
+again goes to the back, and a push to a queued head starts its checks again. The merger re-runs no
+merge group's checks; a re-run of a group's failed jobs on the same commit, GitHub's standard retry,
+can pass only a group the queue still holds. A merge queue that takes the pull request out because its checks failed comes to the merger
 as a check that failed. The merger reads each required check that failed on the removal's merge
 group commit, its `beforeCommit`. Before it reads any log, it leaves out a check that the removal
 itself ended, ending `cancelled` at or after the removal's time, and a check that its own run's
@@ -1408,8 +1411,12 @@ closes one hour later, so that a finding the retro sent at its end still wakes t
 ## Supervision
 
 The daemon counts what goes wrong with each agent: launches that fail, deaths while it had work
-outstanding, prompts it acknowledged without taking a turn, and the times it was relaunched for
-that. When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
+outstanding, prompts it acknowledged without taking a turn or answering, and the times it was
+relaunched for that. A prompt the agent or its shim answered is not counted: the agent is live.
+Once `prompt_failure_limit` sends of one task have failed with an answer, since the task was
+queued or a turn last took it, the issue's architect is told with a `worker-stalled` notice, and
+the agent is kept.
+When a budget runs out (`launch_failure_limit`, `prompt_failure_limit` and
 `prompt_retire_limit` in the configuration) the daemon stops relaunching that agent and **holds**
 the issue. A held phase worker is its architect's to retry or escalate to the controller. A root's
 architect that runs out goes to the controller, which restarts a running tree when it finds no

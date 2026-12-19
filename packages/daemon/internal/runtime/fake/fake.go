@@ -152,6 +152,8 @@ type Runtime struct {
 	holdReplace  func()
 	replaceNoPod bool
 	holdIssue    func()
+	// adoption is what every AdoptWorkingCopy answers beside its error (AnswerAdoptWorkingCopy).
+	adoption runtime.Adoption
 	// stopped is every process a Suspend or a Release of this fake stopped, which a Resume over it
 	// waits out at once (RefuseRunningPrevious).
 	stopped     map[stoppedProcess]bool
@@ -290,6 +292,15 @@ func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", e
 
 // FailAdoptWorkingCopy makes every later AdoptWorkingCopy return err.
 func (r *Runtime) FailAdoptWorkingCopy(err error) { r.fail("AdoptWorkingCopy", err) }
+
+// AnswerAdoptWorkingCopy makes every later AdoptWorkingCopy answer adoption beside its error, as
+// the shim answers the commits a stale working copy's update left its edits in, on a refusal too
+// (FailAdoptWorkingCopy). The zero value answers nothing again.
+func (r *Runtime) AnswerAdoptWorkingCopy(adoption runtime.Adoption) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.adoption = adoption
+}
 
 // FailStartAtBranch makes every later StartAtBranch return err; nil clears it.
 func (r *Runtime) FailStartAtBranch(err error) { r.fail("StartAtBranch", err) }
@@ -874,11 +885,11 @@ func copyKnown(k runtime.Known) runtime.Known {
 	return k
 }
 
-func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
+func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) (runtime.Adoption, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "AdoptWorkingCopy", Locator: loc, Identity: id, Branch: branch})
-	return r.failures["AdoptWorkingCopy"]
+	return runtime.Adoption{EditsCommits: slices.Clone(r.adoption.EditsCommits)}, r.failures["AdoptWorkingCopy"]
 }
 
 // StartAtBranch records the start of the working copy at the branch the daemon asked for, and

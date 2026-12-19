@@ -6,20 +6,20 @@ import (
 	"strings"
 )
 
-// nonTransactionalHeader is deliberately an exact first-line marker, not a word found in a
+// NonTransactionalHeader is deliberately an exact first-line marker, not a word found in a
 // function body or a later comment. The loader validates the statement before accepting it.
-func nonTransactionalHeader(sql string) bool {
+func NonTransactionalHeader(sql string) bool {
 	line, _, _ := strings.Cut(sql, "\n")
 	return strings.TrimSuffix(line, "\r") == nonTransactionalMarker
 }
 
-// nonTransactionalMarker is the first-line marker nonTransactionalHeader reads, a directive line
+// nonTransactionalMarker is the first-line marker NonTransactionalHeader reads, a directive line
 // (directivePrefix).
 const nonTransactionalMarker = directivePrefix + "non-transactional"
 
 // misplacedMarker refuses a migration name of text sql that holds the non-transactional marker as
 // a comment of its own anywhere but its first line, naming the line: the author meant the marker,
-// and nonTransactionalHeader reads the first line alone, so the file would run in a transaction,
+// and NonTransactionalHeader reads the first line alone, so the file would run in a transaction,
 // which a CREATE INDEX CONCURRENTLY it holds then fails on a fresh database with an error that
 // names neither the marker nor the line above it. A replaces line written above the marker is the
 // usual way to get there. The marker's words inside a literal, or as part of a longer comment, are

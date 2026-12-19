@@ -1,0 +1,4 @@
+{
+  "basis": "create table server_process_rank_lock_order has only its own primary key, no foreign key, default, backfill or separate index/trigger statement: no preexisting table is touched or first-locked, as in the row of 20261127073000_kept_delivery_expiries.up.sql.",
+  "mode": "transactional"
+}

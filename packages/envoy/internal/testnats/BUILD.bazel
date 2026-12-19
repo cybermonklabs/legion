@@ -1,5 +1,8 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+
 go_library(
     name = "testnats",
     srcs = [
@@ -20,6 +23,7 @@ go_library(
         "image.go",
         "leader_reads.go",
         "legacykeys.go",
+        "lost_at_the_drop.go",
         "memory.go",
         "memory_linux.go",
         "memory_other.go",
@@ -155,6 +159,7 @@ go_library(
 
 go_test(
     name = "testnats_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "callout_image_test.go",
         "callout_test.go",
@@ -177,6 +182,7 @@ go_test(
         "reply_test.go",
         "responsetimer_test.go",
         "routes_settled_test.go",
+        "server_version_test.go",
         "silent_websocket_test.go",
         "stall_test.go",
         "start_wait_test.go",
@@ -186,7 +192,12 @@ go_test(
         "stream_delete_cleanup_test.go",
         "update_stream_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # TestTheTestsRunTheClusteredHubsServerVersion reads HubImage's row of the CI images and
+        # the go.mod of packages/envoy and packages/envoy/infra.
+        "//:.github/ci-images.yaml",  # keep
+        "//:go_work",  # keep
+    ],
     deadline = 1800,  # keep
     embed = [":testnats"],
     race = "on",  # keep
@@ -195,6 +206,8 @@ go_test(
         "@com_github_docker_docker//api/types/container",
         "@com_github_docker_go_connections//nat",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/clock",
@@ -202,7 +215,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -212,7 +224,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -222,7 +233,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -232,7 +242,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -242,7 +251,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -252,7 +260,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -262,7 +269,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -272,7 +278,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -282,7 +287,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -292,7 +296,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -302,7 +305,6 @@ go_test(
             "//packages/envoy/internal/testport",
             "@com_github_nats_io_jwt_v2//:jwt",
             "@com_github_nats_io_nats_go//jetstream",
-            "@com_github_nats_io_nats_server_v2//server",
             "@com_github_nats_io_nkeys//:nkeys",
             "@com_github_stretchr_testify//require",
         ],
@@ -314,6 +316,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "testnats_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "testnats_test",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
@@ -339,6 +342,7 @@ exports_files(
 # keep
 go_test_part(
     name = "testnats_plain_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "testnats_test",
     args = [],
     race = "off",

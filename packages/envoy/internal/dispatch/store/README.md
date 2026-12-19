@@ -13,7 +13,10 @@ one that needs another's effect is written after that one has merged.
 `max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
 
 `TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
-It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE` where set, else the change base `LEGION_BASE_SHA` that CI's test legs pass and hold in their checkout, `.github/scripts/with-legion-base.sh`) and the head (`DISPATCH_MIGRATION_HEAD` where set, else the checkout's `HEAD`), logs both commits, and pairs each migration the head adds with each migration of the base above it.
+It reads the base the run's tree lands onto, the migrations of the change base `LEGION_BASE_SHA` that CI's test legs pass (`.github/scripts/with-legion-base.sh`), which the repository `@dispatch_migrations_base` holds as bytes (`bazel/change_base.bzl`), and the head, the migrations the test binary embeds; it logs each set's file count and digest, and pairs each migration the head adds with each migration of the base above it.
+Its key holds the two sets of migrations and no commit, so a new base with the same migrations leaves its result cached.
+`DISPATCH_MIGRATION_BASE` and `DISPATCH_MIGRATION_HEAD` are for a person's run by hand: each, only where it is set, names a commit whose migrations the test reads with git in place of the base's or the head's.
+CI never sets them, and the Bazel target inherits neither.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
 `schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
@@ -44,14 +47,15 @@ A pull request that leaves a table empty must add its entry to `applyOrderSeedVa
 The entry identifies the constraint, trigger or unsupported column type it handles.
 
 An unmarked migration and its version record commit in one transaction.
-A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one statement: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
+A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one statement: one `CREATE INDEX CONCURRENTLY IF NOT EXISTS` or `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
 It runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
 At apply time the runner reads the statement with this repository's scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`), not with libpg_query, whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile in a process.
-For a build the scanner reads its head, index name and table; a drop runs as written and needs no name fields.
+For a build the scanner reads its head, index name and table, and whether it is unique; a drop runs as written and needs no name fields.
 `pgmigrate.Load` reads the whole statement with libpg_query in the store's tests, and tests hold the two readings equal on every marked migration of the set and on crafted builds and drops.
 An unmarked migration waits at most five seconds for each lock (`pgmigrate.LockTimeout`), and a marked one at most five minutes (`pgmigrate.IndexBuildLockTimeout`); both modes share the lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
 For a build, the concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
+For a unique build it also refuses a valid index of that name on its own table that is not unique, with the same recovery command, since `IF NOT EXISTS` would skip over it and leave the table with no unique index of that name.
 A drop needs neither step: its `IF EXISTS` makes a repeat drop nothing, and the next attempt finishes a drop that failed after Postgres had marked the index INVALID.
 A plain `drop index` takes ACCESS EXCLUSIVE on the table, and every new read of the table queues behind its wait for that lock; the concurrent drop takes SHARE UPDATE EXCLUSIVE, which no ordinary read or write waits on, so a drop of an index on a table every request reads is written this way (`20261207080201_drop_issues_in_flight.up.sql`).
 
@@ -88,11 +92,16 @@ Past the bound, a baseline schema replaces a prefix of the set only when each de
 
 **An index on a large table can be built concurrently.**
 The concurrent mode avoids holding off the table's ordinary writes during a build.
-Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, non-unique and named, in the shape `20261102233630_embeddings_window_owner.up.sql` uses.
+Use a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, named, in the shape `20261102233630_embeddings_window_owner.up.sql` uses.
 `20261116172615_graph_nodes_proposed_index` builds a partial index of the nodes at `proposed`, and `20261122230407_graph_nodes_interaction_live_index` builds a partial index of the interaction nodes of source `going_requests` that are not gone, which the sweep reads for runs past the hour whose row is gone.
 `20261217112820_issues_rank_order` and `20261217112821_issues_project_rank_order` build the indexes of the one board order, `(rank, created_at, key collate "C")` and the same after `project_key`, which a page of `order=rank` or `sort=rank` reads in order instead of sorting every issue.
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
-The loader refuses a UNIQUE build in the concurrent mode.
+
+**A unique index on a large table is built concurrently too.**
+`CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, in a migration of its own with the same first line, takes `SHARE UPDATE EXCLUSIVE` on the table, which no ordinary read or write waits on, where a build inside a transaction takes `SHARE` and holds off every write for the whole build.
+Beyond what any build can fail on, a unique build checks the rows against its key: where two rows share a key, Postgres fails the build with a unique violation (SQLSTATE 23505, `could not create unique index` where the rows were there before the build), the runner's error adds the key from Postgres's detail, the migration's version is not recorded, and the boot fails.
+The failed build leaves an INVALID index of the migration's name, which no read uses and which the next attempt drops before it builds again, so each later boot fails the same way until the rows no longer share the key.
+Postgres can go on refusing a write that repeats a key through that INVALID index (the `CREATE INDEX` documentation, "Building Indexes Concurrently"), so such a migration ships a `.down.sql` that drops its index with `DROP INDEX CONCURRENTLY IF EXISTS`, and when a release that failed so is rolled back, an operator runs it.
 
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
@@ -101,7 +110,7 @@ the expanding migration adds, with a default or a backfill, and the release that
 No migration is an exception:
 a change that cannot be written that way is split into releases that can, so no release stops every server process.
 The node and tuple store's migrations of lenses and runs of the command bar expand alone:
-`20261123174710_lens_catalogue` and `20261123174720_lens_catalogue_further_kinds` write type nodes and catalogue nodes with their tuples, `20261122230406_interaction_source` writes the interaction type's `source` attribute node with its tuples the same way, `20261116081010_block_pointer_targets_present` and `20261117042519_block_moved_to_lens` restate a function that answers every call the release before makes as it did, and `20261126050002_graph_edges_asks_and_store_class` and `20261126050007_graph_edges_store_class_last`, the view's last restatement, restate `graph_edges` with every arm the release before reads.
+`20261123174710_lens_catalogue` and `20261123174720_lens_catalogue_further_kinds` write type nodes and catalogue nodes with their tuples, `20261122230406_interaction_source` writes the interaction type's `source` attribute node with its tuples the same way, `20261116081010_block_pointer_targets_present` and `20261117042519_block_moved_to_lens` restate a function that answers every call the release before makes as it did, and `20261126050002_graph_edges_asks_and_store_class`, `20261126050007_graph_edges_store_class_last` and `20261218043224_graph_edges_block_ref_probe_by_source`, the view's last restatement, restate `graph_edges` with every arm the release before reads, the last answering every row the one before it answered.
 No migration writes a run's node: `envoy-dispatch backfill-graph-store` does that work in batches while the service runs.
 So `envoy-dispatch backfill-graph-store` writes the interaction node and `frame` values of each run recorded before this release, row by row, once the roll that brings it is done.
 During a roll the release before records a run with no node, appends its frames with no `frame` value and no lock on the node, and deletes a run's rows an hour old, leaving its node live.
@@ -116,6 +125,233 @@ a member or a kind is removed only after no running build reads it.
 The decoders that make this true are the listener's (`cmd/listener/delivery.go`), the session plugins' (`packages/envoy-client/src/delivery.ts`, `renderInbound`), the Legion daemon's (`packages/daemon/internal/intake/decode.go`) and the delivery intakes' (`internal/dispatch/delivery/intake.go` and `jobs.go`).
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
+
+**Graph-writing migrations use the transaction protocol.**
+Migration `20261217103957_graph_transaction_protocol` creates graph identity, gate, head, horizon and epoch side tables and the final-signature open, lock, append and seal functions.
+No column, index, constraint, trigger or foreign key is added to `graph_nodes` or `graph_tuples`.
+The close is deliberately inert: it checks the commit seal, top-level identity and migration effect record, takes the required publication-table locks, and publishes nothing.
+No server code of this tree opens a graph identity, and no build of this tree writes either protocol column below, so every process and dashboard build advertises graph protocol 0.
+Migration `20261217103958_graph_transaction_arrivals` adds the two constant-default protocol columns and BEFORE INSERT arrival triggers.
+Every dashboard publish and process registration whose row advertises protocol 0, a heartbeat's readmission after a lapse included, records an arrival; a plain heartbeat does not.
+The registration trigger only tries the gate and never waits for it, since a registration's insert runs under the registry lock that every heartbeat takes; the publish trigger waits for the gate with no bound of its own, and a publish keeps its boot deadline.
+Every current build's publish (`dashboard.Publish`) takes the gate in its insert and holds it until its transaction commits, after its asset write.
+A registration that finds the gate held gets GX012 at once, naming the graph arrival gate and explaining that another arrival, such as a dashboard publish, holds it.
+Only that failed try of the gate becomes GX012; every other error propagates unchanged.
+Registration treats GX012 as a refusal, logs every gate refusal at WARN, including the final one at the admission bound, and counts every refused try in the log's `refusals` field.
+It retries every `HeartbeatInterval` within its existing `LiveWindow + HeartbeatInterval` admission bound.
+Key-set refusal logging still suppresses consecutive duplicate text.
+Admission after refusals logs their total at INFO; a gate refusal returned at the bound includes that total.
+A deployed build without this retry stops on GX012 before serving whenever its registration overlaps a publish's hold of the gate, however short, and its pod restarts.
+A lapsed heartbeat's readmission is refused the same way, fails that beat, and tries again on its next tick.
+`processes.TestAHeartbeatIsStampedWhileRegistrationsRetryBehindTheGraphArrivalGate` stamps a live process's heartbeat within its two-second bound while two registrations retry behind a held gate.
+The triggers are `dashboard_builds_z_graph_legacy_arrival` and `server_processes_z_graph_legacy_arrival`.
+Postgres fires them in name order after the corresponding owner-lock arrival triggers, so an arrival waiting for the owner-lock gate holds no graph arrival gate.
+`TestGraphArrivalTriggersFireAfterTheOwnerArrival` reads that order from `pg_trigger` on both tables; its negative control renames both triggers so each sorts before its owner-lock trigger.
+`TestBothArrivalTriggersTakeTheGraphArrivalGate` observes the publish waiting on the exact two-key advisory lock named by `GraphArrivalGateNamespace` and `GraphArrivalGateKey`, and the registration refused at once with GX012, never seen waiting, while the publish still waits; `TestGraphArrivalFunctionBoundsMatchBoot` checks that neither function sets a bound of its own.
+
+The twenty historical graph-writing files stay unchanged and unlinked: the sixteen at main `db3dc1a40c24cf7cae401d611683e515de2ca8ad`, and the four main added below the foundation since, `20261210181500_graph_supertags_plan_task_size_skills_docs`, `20261211210457_graph_supertags_plan_task_issue`, `20261211221433_graph_supertags_check_branches` and `20261212000635_graph_supertags_plan_task_size_creatable_19`.
+`TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` pins those names and checksums, including `20261203111020_graph_supertags_ask_waits_on_person`; no timestamp range admits another legacy writer.
+A later graph-writing migration starts with `select set_config('dispatch.migration_file', '<its own full .up.sql filename>', true);`, then directly calls `graph_tx_open` with writer kind `migration`, service `migration:<filename>` and literal paired arrays.
+It writes only declared or exclusively locked nodes, appends through `graph_tx_append_tuples` with at most 1,000 tuples in total, and ends with `graph_tx_seal()` followed by `set constraints graph_transactions_close immediate`.
+A bounded literal `graph_nodes` insert may use untargeted `ON CONFLICT DO NOTHING`.
+The reader refuses conflict targets (columns, expressions, predicates and constraints), `DO UPDATE`, `WITH`, `RETURNING` and nonliteral rows.
+Every literal candidate `(kind, id)` must be declared or exclusively locked, including candidates a conflict would skip.
+The input-row bound applies before deduplication, and runtime effect accounting is unchanged.
+The CI test's graph-specific SQL reader refuses a `copied_from` tuple to an `ask`, hidden graph writers in executable bodies, marker changes elsewhere and changes to the marker helper or its schema.
+It reads every embedded migration, including untaken branches, through `graphmigrationtest.GraphMigrationRefusals`, a test-helper package of this store's, on the runner's surviving PostgreSQL parser (`pgmigrate.ParseTree`).
+In graph-writing files it refuses transaction/savepoint controls and PL/pgSQL EXCEPTION blocks.
+Every file above the foundation is refused for statistics resets or a write/reset of `track_counts`, including decoded setting names in executable bodies and role/database/system settings.
+The reader also refuses graph-table DDL in graph-writing files (`CREATE INDEX` among it), protocol-table DDL in every later file, changes to the close trigger or protocol functions, and raw protocol-table DML, even when it would match no row.
+In every later file it also refuses a change of the arrival protocol's named objects: `CREATE OR REPLACE`, `ALTER`, `DROP` or rename of `graph_legacy_process_arrival` or `graph_legacy_build_arrival`; replacing, dropping, renaming or disabling `server_processes_z_graph_legacy_arrival` or `dashboard_builds_z_graph_legacy_arrival`, or disabling all triggers of either table; altering, dropping or renaming either table's `graph_transaction_protocol` column or its default; and altering, dropping or renaming `graph_commit_position_seq`, or `setval` or `nextval` of it outside an approved protocol body.
+It admits a `GRANT USAGE ON SCHEMA public`, which only adds access, and refuses a `REVOKE` on schema `public` and a grant of `CREATE` or `ALL` on it, which would let another role create objects under the migration file helper's names.
+A PL/pgSQL `EXECUTE` must run one literal string, or `format()` of a literal template whose specifiers are only `%I`, `%L` and `%%`: the reader puts a placeholder word in each argument's place and reads the result, refusing it where an argument stands where SQL names a relation, sequence or function, and it reads each argument expression as ordinary SQL too, so a protocol call, a sequence, a setting or a statistics reset among them is refused as a static one is.
+A `%s` is refused, since it puts its argument in as raw SQL that can hold whole statements; so is any other computed `EXECUTE`, and a computed setting name in `current_setting` or `set_config`, each with the form to use.
+In a later file that writes no graph data, it reads as schema, not a graph write, the DDL on `graph_nodes` or `graph_tuples` that writes no row, directly, in `DO` or in a defined function's body (`graphmigrationtest.GraphSchemaForms`):
+- `ENABLE` or `FORCE ROW LEVEL SECURITY`, and `CREATE`, `ALTER` or `DROP POLICY`;
+- `CREATE INDEX`, with or without `CONCURRENTLY`;
+- `ADD COLUMN` of `text`, `smallint`, `integer`, `bigint`, `boolean`, `timestamptz`, `uuid` or `jsonb`, or a one-dimensional array of one, with no default or a constant one; in a file that changes `search_path`, only as written in `pg_catalog` (`pg_catalog.uuid`) or as the parser writes a keyword type, since another schema's type of the same name could come first;
+- `CREATE TRIGGER`, not `OR REPLACE`, that executes a trigger function the same file defines, with no parameters and returning `trigger`, and the reader finds writes no graph data. A row-level `BEFORE` trigger is schema only on `INSERT` and `UPDATE`, and only when its function is PL/pgSQL, returns `new` from every `RETURN`, declares no variable named `new` or `old`, which would shadow the trigger's own, and assigns no field of NEW but a column the same file adds to that table, nor NEW itself, each target read from the PL/pgSQL parse, so NEW under an alias, quoted or qualified by the function's name is still NEW. A statement-level `BEFORE` trigger, `BEFORE TRUNCATE` among them, hands back no row, so it is read as an `AFTER` trigger is.
+
+Any other DDL on those tables stays a graph write: a rewrite; a column of any other type, which may be a domain whose default or check PostgreSQL applies to every row; a volatile, computed, identity, serial or generated column's value; and a trigger of a function defined elsewhere, a `BEFORE` trigger that could drop or rewrite a row, or a replaced trigger.
+In every later file and every receipt-matched historical file outside the pinned graph writers, it refuses a view whose query reads one graph or protocol table with no set operation, `WITH`, `DISTINCT`, `GROUP BY`, `HAVING`, `LIMIT` or `OFFSET` clause and no select-list window function at the view query's own level.
+An unused `WINDOW` clause does not prevent writes through the view.
+A window function inside a scalar subquery does not prevent writes through the view either.
+The reader also refuses a table made an inheritance child of a graph or protocol table (`CREATE TABLE … INHERITS` or `PARTITION OF`, `ALTER TABLE … INHERIT`).
+A write through either route reaches the graph table under a name the reader does not match, so the file would pass as one that writes no graph table, and an untaken branch's write would pass the observer too.
+It admits a view with one of those blocking clauses, a select-list window function at the view query's own level or more than one relation in `FROM`, including the `graph_edges` UNION view: PostgreSQL does not write through such a view.
+Below the foundation, `testdata/graph_migration_history.json` pins every forward migration's name and whole-text SHA256 at main `a12aec53bb4b069c4eba36f6db7f8276fd34a2ca`, the commit the foundation's version follows.
+A listed file whose bytes differ is refused with its name, actual checksum and receipt checksum; a reviewed edit under `-- replaces:` updates its receipt in the same change.
+One receipt has moved since that commit: `20261125125702_after_merge_states.up.sql`, whose comment main changed under a `-- replaces:` line (#8205), so the command below gives its first text's checksum, and the receipt holds the replacing text's.
+An exact receipt match admits graph-table DDL, including `CREATE INDEX`, directly, in `DO` or through a defined function or trigger.
+It does not permit graph-data or protocol writes: both version modes use one classifier for writers and view or inheritance routes.
+A file below the foundation with no receipt, as a change opened before the foundation holds, is read as a file above it: admitted when that classifier finds no graph or protocol write, which graph-table DDL is but for the schema forms above, and refused by name when it finds one. The refusal names each rule and table that refused it, its statements read as a later graph-writing file's, or the table a statement writes outside the protocol, and tells it to take a version after the foundation and the protocol, or, for protocol-table DDL, that such DDL is forbidden in any version.
+The reader refuses an unreadable executable body or a definition whose body hides a graph or protocol writer, even without a call.
+It reads SQL-standard bodies with or without explicit `LANGUAGE SQL`, and follows calls through wrapper and trigger functions at any depth.
+It reads a PL/pgSQL variable of a `%ROWTYPE` as a record, since PostgreSQL's PL/pgSQL parser, which has no catalog, cannot read such a variable's field (`p.kind := …`).
+Only the twenty pinned historical graph writers are exempt from those writer checks, after their receipt matches.
+`TestEveryGraphWritingMigrationOpensAndSealsItsTransaction` skips the foundation's two files.
+`TestEveryGraphMigrationReceiptMatchesItsEmbeddedFile` checks that each of the 637 committed receipts matches its embedded file below the foundation byte for byte and names a file that is embedded; a file with no receipt is read as a later file instead.
+`TestGraphMigrationHistoryInventoryRefusesChangedAndExtraReceipts` runs changed and extra receipt controls, and a file with no receipt, through the same comparison.
+To generate the receipt file from the authoritative base, run this command from the repository root, not in CI:
+
+```sh
+(
+  set -o pipefail
+  out=$(mktemp) || exit
+  trap 'rm -f -- "$out"' EXIT
+  git archive a12aec53bb4b069c4eba36f6db7f8276fd34a2ca packages/envoy/internal/dispatch/store/migrations |
+    python3 -c 'import hashlib,json,sys,tarfile; t=tarfile.open(fileobj=sys.stdin.buffer,mode="r|"); print(json.dumps({m.name.rsplit("/",1)[-1]:hashlib.sha256(t.extractfile(m).read()).hexdigest() for m in t if m.isfile() and m.name.endswith(".up.sql") and int(m.name.rsplit("/",1)[-1].split("_",1)[0])<20261217103957},indent=2,sort_keys=True))' > "$out" &&
+    mv -- "$out" packages/envoy/internal/dispatch/store/testdata/graph_migration_history.json
+)
+```
+
+Only CI tests call `GraphMigrationRefusals`: no runner, boot or deployment path does.
+The marker is set by the file itself, never by its Go applier.
+The reader's sole private name constant may only compare decoded SQL setting names; the Go source census refuses using it to construct or execute a setting operation.
+
+Each migration may insert at most 1,000 tuples (T) and hold at most 1,000 distinct node heads (H).
+These are independent limits: 1,000 tuples on one head and one tuple with 1,000 held heads are both admitted.
+The open also limits documents and declared node pairs to 1,000 entries before deduplication, and each lazy-lock or append call has its own 1,000-entry limit.
+Repeated requests for an already-held head perform no head update.
+
+`graph_transactions.tuples_inserted_floor` and `heads_updated_floor` are nullable bigint columns.
+Both are non-NULL exactly when discovery is `noted`; ordinary `scan` identities record NULL and run no migration counter or budget checks.
+A migration's open samples `pg_stat_get_xact_tuples_inserted('public.graph_tuples'::regclass)` and `pg_stat_get_xact_tuples_updated('public.graph_node_heads'::regclass)` before its first gate or head effect.
+T and H are the respective counter differences from those floors, not counts assumed to start at zero: a backend can carry counts from a previous committed or rolled-back transaction.
+Only the open writes the floors.
+The deferred close compares every column of the current identity with the immutable row from its INSERT event and uses that event's floors.
+
+The noted sequence list transports ids; clearing or replacing it cannot reset the tuple budget.
+Before parsing it, the close permits at most 21,002 bytes.
+The list must contain exactly T distinct positive bigint numbers, each written as an integer of at most 19 digits.
+For each id the close reads one tuple by primary key and verifies its top-level xmin, migration `who` and `source_event` 0.
+The held list must contain exactly H strings, strictly ordered by `(kind, full id)` in C collation, with the first `/` separating kind from id.
+It has no additional byte cap.
+The close reads each listed head by primary key and verifies that the current transaction holds it, then checks every tuple's from-end against the held list.
+The append makes its earlier ownership check against the actual head row, never against that writable list.
+The inert close reads no sequence or event range and writes no publication row or head revision.
+
+Migration accounting requires `track_counts = on`.
+Open, lock, append and close use GX011, `graph migration effects do not match the protocol's record`, when counting is unavailable or the effect record is inconsistent.
+Only a migration can receive GX011.
+GX007 also covers the independent migration budgets and per-call caps; GX006 covers an unheld tuple from-end.
+A migration's append or new lazy head lock inside a savepoint raises GX004.
+Rolling back such an attempt does not remove its heap-write counts, so a later close refuses an unreconciled attempt.
+Ordinary writers retain their existing identity behavior: a missing identity raises PostgreSQL's native `no_data_found` from both lazy lock and close, not GX011.
+
+The static reader checks each protocol call's literal argument bounds, total appended tuples and distinct `(kind, id)` pairs across the open and lazy locks.
+An empty document list names and locks no `graph_document_gates`.
+`TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` observes every embedded migration and the three `testdata/graph_migration/` fixtures through `Store.MigrateSet`.
+The rows of the 540 files up to main `db3dc1a40c24cf7cae401d611683e515de2ca8ad` are in `testdata/graph_observer/historical.jsonl`, derived from those files' SQL by the rules `derivation.txt` names; `sources.txt` and `derivation.txt` hold the input hashes, extraction provenance and output digest.
+Each later migration that has a row keeps it in a file of its own, `testdata/graph_matrix/<version>_<name>.json`, and each protocol operation has one in `graphOperationTables` in `graph_migration_matrix_test.go` ("A later migration's matrix row" below).
+The foundation, the arrivals migration, every later file at or above the foundation and every pinned legacy writer has a row.
+A file below the foundation with no row is held to graph safety alone: the observer refuses its lock above ACCESS SHARE on a graph or protocol table (`graphmigrationtest.GraphTable`), and its removal of an index of `graph_nodes` or `graph_tuples`, which it reads by name from `pg_index` before and after the file, and compares nothing else.
+The locks of its schema forms on `graph_nodes` and `graph_tuples` (`graphSchemaFormLocks`) are the exception, so a row write, which takes ROW EXCLUSIVE, is still refused beside them.
+A lock on an index the file itself creates is that index's own, not its table's, so the index form admits SHARE and the runner's first lock, SHARE UPDATE EXCLUSIVE, and not the ACCESS EXCLUSIVE that `DROP INDEX` takes on the table.
+No test derives expectations from observed locks or invokes an extractor.
+The comparison covers both directions for preexisting ordinary or partitioned tables in `current_schema()`, including non-graph tables and the zero-row update.
+Runner first-lock touches and the version insert are separate additions; other relation locks are logged separately.
+The transactional observer runs on the applying backend after the real version insert and before commit, preserving the separate pre/post-SQL hooks.
+It checks the filename, marker, service, top-level xid and version checksums against the runner and file bytes, and reconciles the floors and actual effects.
+Concurrent index builds are checked by their actual catalog target at `ddl_command_end`; concurrent drops are checked by their granted locks at `sql_drop`, since those operations finish their transactions before returning.
+Both event triggers use a test-owned recording schema outside `current_schema()` and tag every row with the applying pid.
+Each path reads and deletes only its own pid's rows; the transactional cleanup happens before commit.
+The same-backend transactional-index/concurrent-index subcase and its omitted-cleanup control require exact target evidence with no stale target.
+Cleanup drops only the recorder's named triggers, functions, table and schema.
+`TestEveryEmbeddedGraphMigrationIsObserved` independently compares directory names with visits, each once, and has skipped-visit controls.
+`TestGraphMigrationExpectationInventory` refuses a file that needs a row and has none, or an operation with no row, before execution; the refusal of a missing file names it, the file to add, a row's form and the section below.
+`TestGraphMigrationIdentityMatchesTheRunnersFilename` covers a joint marker/service spoof, a renamed fixture, missing or mismatched markers, and each corrupted version checksum.
+These observations prove the paths that ran, not every branch; the static reader holds the categorical claims.
+`TestDocumentFreeGraphMigrationHasNoGateAndExactEffects` checks the empty-document fixture's nodes, tuples, heads, identity, absence of publication and absence of a document-gate lock in every mode.
+`TestTheReviewedCloseIsTheInstalledInertBody` reads the installed trigger, function body and settings, with a removed-seal-check control.
+`cmd/dispatch/graph_migration_lock_test.go` is the shared multiprocess harness for later migrations; add their arms there rather than copying the harness.
+
+**A later migration's matrix row.**
+`TestGraphMigrationExpectationInventory`, and every test that runs the observer, refuses before any migration runs an embedded `.up.sql` that has no row and needs one: a file at or above the foundation, or a pinned legacy writer.
+`testdata/graph_observer/historical.jsonl` stays as its receipt records it, apart from the source-only checksum replacements `derivation.txt` records.
+The row of each later migration is the file `testdata/graph_matrix/<version>_<name>.json`: one JSON object, read from the migration's SQL, never from what the observer saw.
+Its file name names the migration, so concurrent changes add files rather than edit one list, and the build embeds the directory by glob.
+A touch below is a table that one of the file's statements names in `alter table`, `create [unique] index [concurrently] … on`, `drop table`, `truncate`, `create trigger … on`, `drop trigger … on`, `update`, `delete from`, `insert into`, `lock table` or `references`, read outside comments, string literals and the body of a function the file creates, with a DO block's body read as statements.
+Fill the members this way, and leave out one that is empty:
+
+- `basis`: the statements of the file's SQL the row rests on; a row without one is refused.
+
+- `mode`: `"nontransactional"` where the file's first line is `-- pgmigrate:non-transactional`, and `"transactional"` otherwise.
+
+- `allowed`: every touch, every table a foreign key reaches from a row the file writes, and every table a DO block touches.
+
+- `required`: every touch of a statement outside a DO block.
+
+- `first`: the tables the runner's first lock takes before a transactional file's statements run (`pgmigrate.FirstLockTables`): every touch but a table the file only inserts into, updates or deletes from, the table of each index it drops or alters, and each table a foreign key of a table it drops references; none for a non-transactional file.
+
+- `target`: for a non-transactional file, the table its index build or drop is on.
+
+- `operations` and `declared_documents`: for a graph-writing file, the protocol operations it calls, by their names in `graphOperationTables`, and the number of documents its `graph_tx_open` declares.
+
+A row names no `name`, `source_sha256` or `unresolved`: those are the frozen extraction's, and the decoder refuses any other member.
+The observer requires a lock above ACCESS SHARE on each table of `required`, `first` and the operations that existed before the file, and refuses one on any other table that existed before it, outside `allowed`.
+So a table the file creates may stay in its row, and the version table, which the observer adds to every transactional row itself, is never named.
+
+**A migration of a change opened before the foundation.**
+Give the change's migration what its kind asks, against foundation `20261217103957`; the schema forms on `graph_nodes` and `graph_tuples` above write no graph table:
+
+- A file that writes no graph or protocol table, with a version below the foundation: nothing; it needs neither a receipt nor a row.
+
+- A file that writes no graph or protocol table, with a version above the foundation: its row file in `testdata/graph_matrix/`.
+
+- A file that writes a graph or protocol table: a version above the foundation, the transaction protocol above, its row file with `operations` and `declared_documents`, and its arm in `cmd/dispatch/graph_migration_lock_test.go`.
+
+`go test ./internal/dispatch/store/ -run '^(TestEveryGraphWritingMigrationOpensAndSealsItsTransaction|TestGraphMigrationExpectationInventory)$' -count=1`, from `packages/envoy`, names what a file still lacks; neither test needs a database.
+
+**Capture migration accounting evidence from PostgreSQL.**
+The counter and observer tests compare committed capture files unless their named record variable is set.
+Recording must use the real test server, never authored or placeholder output.
+Each output starts with the server's major version, `server_version_major` (`server_version_num` / 10000), and `track_counts`; a minor PostgreSQL release leaves every capture unchanged, and a major one fails them.
+Keep the verbose test log as raw SQL/reply evidence beside the normalized capture files.
+Only allocated identifiers, concurrent reply order and the server version, cut to its major version, are normalized; counter values and lock modes are retained.
+Read-probe assertions sample backend-local counters before and after the operation on the same transaction and connection.
+For simple index scans, PostgreSQL charges heap fetches and returned index entries to the index relation, so these assertions name the primary-key index; the table's fetched counter measures bitmap heap reads instead (`src/include/pgstat.h`, `PgStat_TableCounts`, and `src/backend/access/index/indexam.c`, `index_fetch_heap`, in PostgreSQL 18).
+The tests require exact primary-key scan, entry and heap-fetch deltas, with unchanged table sequential-scan and bitmap-fetch counters.
+Refused migrations must leave complete ordered row snapshots of identities, heads and tuples unchanged, including any committed foreign tuple seeded before the attempt.
+The speculative-insert shape uses a disposable test index to hold both primary-key prechecks before either insert, and requires two physical inserts, one deleted loser and exactly one head update per writer.
+
+From `packages/envoy`, with `DISPATCH_TEST_DATABASE_URL` naming the runner-owned PostgreSQL 18 server:
+
+```sh
+GRAPH_COUNTER_FIXTURES=record go test ./internal/dispatch/store -run '^TestTransactionEffectCounterSemanticsOnTheServerUnderTest$' -count=1 -v
+psql "$DISPATCH_TEST_DATABASE_URL" --no-psqlrc --set=ON_ERROR_STOP=1 --tuples-only --no-align --file=internal/dispatch/store/testdata/graph_counters/json_text.sql > internal/dispatch/store/testdata/graph_counters/json_text.out
+GRAPH_OBSERVER_FIXTURES=record go test ./internal/dispatch/store -run '^TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks$' -count=1 -v
+go test ./internal/dispatch/store -run '^(TestTransactionEffectCounterSemanticsOnTheServerUnderTest|TestGraphAccountingJSONTextEncodingsOnTheServerUnderTest|TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks)$' -count=1 -v
+```
+
+The first command writes one `testdata/graph_counters/<shape>.out` per counter shape.
+The second captures the three exact JSON encodings in `json_text.out`; the Go JSON test replays that same SQL as well as checking the installed protocol's held-list text.
+The third writes the three `testdata/graph_observer/<fixture>.locks` files.
+No record variable is needed for comparison, and a missing capture fails rather than skips.
+These are test-data capture commands, not boot or deployment steps.
+
+**Accounting rule and evidence labels.**
+The accounting tests, SQL comments and diagnostics use these labels for distinct rules or evidence:
+
+| Label | Meaning |
+| --- | --- |
+| F1 | Live transaction-effect counter captures cover inserts, existing and absent heads, repeated locks, committed-key conflicts, competing and lost speculative inserts, savepoint rollback, TRUNCATE, statistics resets, disabled counting and counts carried after commit or rollback. |
+| F2 | PostgreSQL JSON-text captures cover bigint note formatting, escaped text-array elements and the installed protocol's distinct, ordered held list. |
+| F3 | The three runner fixtures each have an independent lock capture with the actual server settings and relation lock modes. |
+| O1 | The observer visits every embedded `.up.sql` and runner fixture exactly once through the transactional or nontransactional runner path, with controls for missing visits. |
+| O2 | After the real version insert and before transactional commit, the observer compares the marker, service, top-level xid, identity xmin, filename and both checksums with the runner and file bytes. |
+| O3 | The observer compares locks above ACCESS SHARE in both directions against the independent application-table and protocol-operation expectations, including non-graph tables and zero-row writes. |
+| I1 | The expectation inventory requires one resolved row per migration, an explicit execution mode, every referenced operation row, matching source checksums where recorded and a target for each nontransactional index operation. |
+| C1 | The close requires both immutable INSERT-event floors, enabled counting and current tuple-insert and head-update counters no lower than those floors. |
+| C2 | The close subtracts those floors and independently refuses T or H above 1,000. |
+| C3 | The close caps note text at 21,002 bytes, parses it as JSON without normalizing numeric spellings, and requires exactly T distinct positive bigint integers of at most 19 digits. |
+| C4 | One primary-key read per noted tuple verifies its existence, top-level xmin, exact migration `who` and `source_event` 0. |
+| C5 | The held list has exactly H string entries, each a nonempty kind/full-id pair split at the first slash, strictly ordered by that pair in C collation and backed by a head whose `locked_xid` is this transaction's xid. |
+| C6 | Every noted tuple's from-end must belong to the verified held list; a slash in its kind cannot alias a slash in a full id. |
+| S1 | In graph-writing files above the foundation, the static reader refuses transaction and savepoint controls and PL/pgSQL exception blocks, including executable bodies and untaken branches. |
+| S2 | In every file above the foundation, the reader refuses statistics resets and changes or resets of `track_counts`, including decoded names in executable bodies and role, database or system settings. |
+| S3 | Above the foundation, the reader protects protocol tables, functions and the close trigger from DDL changes; graph-writing files also cannot change the graph data tables. |
+| S4 | Above the foundation, the reader refuses raw INSERT, UPDATE, DELETE, MERGE and COPY FROM on `graph_tuples` and protocol side tables, even when no row would be affected. |
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
@@ -318,11 +554,36 @@ So a database whose fill is caught up and quiet is not refused a cut that the fi
 Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
 `search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
 A row holds the item's project, issue, author, written time and the node that `refs.VisibleEnd` reads, its text as the functions of its kind's `search` column make it, its vector, and a name field (an issue's key and title as `SearchNameOfIssue` joins them, or a document's name and slug with the name's extension left out as `SearchNameOfDocument` joins them, in the words `SearchNameWords` makes); it holds no issue status, no issue `updated_at` and no visibility.
-A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
+A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and, but for the added words below, not in its vector.
+A trigger on `search_items` then adds words to each row an insert writes, before the row is stored (`search_items_words`, migration `20261217015906_search_items_slash_words`): Postgres's default parser reads `Dispatch/Legion/Envoy`, `cybermonklabs/legion` or `packages/envoy/internal/search.go` as one `file` token, whose words it adds, and takes the punctuation after a URL into the `url` token (`[the PR](https://github.com/x/y/pull/42)` stores `github.com/x/y/pull/42)`), so it adds the URL without it (`search_token_words`).
+The words follow the text, each token's on a line of its own, which the `bm25` indexes tokenize, and their lexemes follow the vector's, which the conditions and the count read, with eight empty positions before each token's words (`search_vector_with_words`, eight english stop words); where the two would pass the 1 MB limit of a tsvector, the vector stays as it was.
+So a quoted phrase matches the words of one token side by side, and a phrase that runs on from the text into the added words, or from one token's words into the next token's, matches only where it writes eight stop words or more in a row across that end.
+Each token's line takes eight positions more toward 16,383, the last position a tsvector counts, past which every word shares that one position.
+The words come from the text, so a document's vector holds the words of its name's and its slug's slash-joined tokens.
+Each token stays beside its words, so a query that writes it whole still matches it; a clean URL adds nothing, and a file name such as `search.go` stays one word.
+A text with no `/` adds nothing, since every token that adds words holds one, and the trigger does not parse it.
+A text that already ends with its words on lines of their own gets none added: a word holds no `/` and a URL no punctuation at its end, so the words of such a text are those words again.
+So the trigger leaves a stored row inserted again as it was, as a data-only restore into this schema inserts it.
+The trigger and the functions it calls name every function and table with its schema, so a data-only restore, which loads with `search_path` empty, fires it as any write does.
+`SearchNameWords` reads `/` as a break too, so a name holds the words of a slash-joined title.
+The release before's words keep `/`, so for a document named with one it never reads the slug's words as the name's, and writes them twice: `Dispatch/Legion` with the slug `dispatch-legion` is `dispatch/legion dispatch legion` there and `dispatch legion` here.
+So the trigger stores a name the release before wrote as this build writes it (`search_items_name_of_the_release_before`): it reads a `/` as a space, and keeps one half of a document's name that is then two equal halves, the second of them its slug's words with the name's extension left off their end, both read from the text's first line, which ends with the slug; a name of two equal halves whose second is not that is this build's name as well, and keeps both.
+A name with no `/`, every name this build makes, is left as it is.
+Every writer writes through the one upsert, an insert, and the upsert's `excluded` row is the row the trigger made, so it compares the row it would write with the stored one in the same form and leaves an unchanged row as it is.
+So the release before, whose upsert and name add no words and keep `/`, writes the same row as this build during a roll and after a rollback, and neither build leaves a name's words doubled.
+An `update` of `search_items` stores its values as given; no writer sends one.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction, and nothing else; a message with no issue, which no arm searches, writes none.
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more.
 The fill (`Store.FillSearchItems`) walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
 The migration records the fill done itself on a database that holds no searchable item.
+The refresh (`Store.RefreshSearchItemsWhen`) is the same walk over its own record, `search_items_refresh`, made after a change to what a row holds, so that the rows written before it take the new form; the upsert leaves a row already in that form as it is.
+It gates no search: a row it has not reached yet answers in the form it was written in.
+It pauses while the answers reads are slow and rests after each batch as long as the batch took, since each row it rewrites is an entry in every index on the table; the server runs it after the fill, under the same lease.
+`20261217015906` records it done on a database that holds no search item and open on one that does; a later change to what a row holds reopens it with `update search_items_refresh set kind = '', id = '', done = false, completed_at = null` in its own migration.
+The rows it rewrites leave the `bm25` indexes' statistics stale: pg_textsearch 1.5.1 still counts each old row version after `VACUUM` in an index built over the filled table, as production's are (an index over 20,000 rows, 2,000 of them rewritten, read `total_docs` 22,000 after `VACUUM (ANALYZE)` and 20,000 after `REINDEX`, and a document's score moved from -1.9815 to -2.0386).
+They stay stale until a `pg_repack` of `search_items` copies the rows to a new heap and builds every index there.
+The order is: the refresh finishes (`select done from search_items_refresh` reads `true`), then the deployment's repack of `search_items` runs, by the deployment's repack runbook.
+No `REINDEX` stands in for the repack: a `bm25` build over a heap that holds HOT chains drops terms from multi-term scores in pg_textsearch 1.5.1, and a `REINDEX` reads the same heap.
 Both writers take one transaction-scoped advisory lock before they read, so a row written from an older read never lands over one written from a newer read.
 A fill batch reads at most `SearchItemsFillBatch` items: a pass starts at one item and each kind at one item again, and the size doubles after a batch that held that lock under half of `SearchItemsFillBatchTarget` and scales down by the target over the time held after a batch past it, since a worker batch waits behind the fill batch that holds it.
 A search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done, and reads around any of those indexes still being built; [the server README's Search section](../../../cmd/dispatch/README.md#search) says how it reads them and what it answers meanwhile.
@@ -330,7 +591,7 @@ A search of the present reads the table through its bm25, GIN and btree indexes 
 **The search indexes are built after the migrations, not by one.**
 The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each with its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
 Built by the migration runner they held the boot:
-at production's volume, 3.84 GB of text in 696,000 rows, through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
+on a copy of production of 3.84 GB of text in 696,000 rows (production held about 1.05 million rows on 2026-12-17), through `store.Migrate` with its 1 GB `maintenance_work_mem` and no parallel maintenance worker, the ten builds of the `bm25` and GIN indexes took 18 min 22 s on a fast host (the `bm25` index over every kind 498.6 s, the documents' 350.0 s, the comments' 105.6 s, the GIN index 98.6 s, the issues' 36.5 s, the rest seconds), past the 10 minutes pulumi-kubernetes waits for the app Deployment's rollout.
 And pg_textsearch 1.5.1 builds a `bm25` index serially under one LWLock it holds for the whole scan of the table (`src/access/build.c`), so Postgres holds every interrupt until the scan ends:
 `pg_cancel_backend` and `pg_terminate_backend` stop it only once the scan is over, when the backend aborts and leaves the index `INVALID`.
 A pod that stops or is killed in mid-build sends neither, and its backend finishes the build (below).
@@ -492,20 +753,21 @@ Vector synchronization and the fill require PostgreSQL `READ COMMITTED` isolatio
 At `REPEATABLE READ` or `SERIALIZABLE` the sync refuses every write that runs it, and the statement-level triggers refuse every statement that deletes or clears an embedded row of the five kinds, with 25001: a fixed snapshot could miss a copy committed by the fill while the writer waited for its owner key.
 A statement that removes no vector, such as a delete of rows without one or a text edit, passes at any isolation level.
 
-To run the first fill:
+To run the first fill, run `envoy-dispatch meaning-fill` with the server's `DATABASE_URL`; it migrates nothing, and its usage text is in the command (`cmd/dispatch/meaning_fill.go`):
 
-1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
+1. Read the fill's progress row: `envoy-dispatch meaning-fill status` prints `done`, `paused`, `requires_backup`, `backup_ref` and the cursor's `kind` and `id`, and says what the next step is.
 
 2. Take a backup after the deployment, and note its identifier and time.
    Before resuming the production fill, confirm the server log shows the shared index-maintenance pass line with a gauge reading.
 
-3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
+3. Record the backup and start the fill in one statement: `envoy-dispatch meaning-fill resume --backup-ref '<backup identifier and time>'`.
+   It refuses, exits 1 and writes nothing unless the fill is paused and records no backup, so a recorded reference is never overwritten.
    The table refuses an unpause when it requires a backup and no backup is recorded.
 
 4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
-   To pause the paced fill and each partition's first index build, run `update meaning_vectors_fill set paused = true;`.
+   To pause the paced fill and each partition's first index build, run `envoy-dispatch meaning-fill pause`.
    A batch stops at its next boundary; a sent concurrent index build runs to completion.
-   Set `paused = false` to resume.
+   Run `envoy-dispatch meaning-fill resume`, with no `--backup-ref`, to resume; it keeps the recorded backup.
    The partition and owner-repair passes still run while paused.
 
 Once the fill is done, a background task builds one unqualified HNSW index per named partition, smallest partition first.

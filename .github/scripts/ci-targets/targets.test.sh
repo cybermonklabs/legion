@@ -1925,14 +1925,40 @@ class Impacted(unittest.TestCase):
             repo, base = self.repository(root, head_version="9.0.0")
             env, log = self.fakes(root)
             out = root / "impacted.txt"
-            result = subprocess.run(["bash", str(IMPACTED), base, str(out)], cwd=repo, env=env, capture_output=True, text=True)
+            tests = root / "base-tests.jsonl"
+            result = subprocess.run(["bash", str(IMPACTED), base, str(out), str(tests)], cwd=repo, env=env,
+                                    capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(out.read_text(), "//...\n")
             self.assertFalse(log.exists())
+            # No base to compare, so no answer of its tests for timeout_raises.py to read.
+            self.assertFalse(tests.exists())
             missing = subprocess.run(["bash", str(IMPACTED), "f" * 40, str(out)], cwd=repo, env=env,
                                      capture_output=True, text=True)
             self.assertEqual(missing.returncode, 1)
             self.assertIn("is not a commit the checkout holds", missing.stderr)
+
+    def test_the_base_tests_come_from_the_base_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, base = self.repository(root)
+            env, log = self.fakes(root)
+            answer = '{"type":"RULE","rule":{"name":"//a:one_test","ruleClass":"sh_test"}}'
+            Path(env["BAZEL"]).write_text(f'#!/usr/bin/env bash\necho "bazel $* (in $PWD)" >> {log}\n'
+                                          f"if [ \"$1\" = query ]; then echo '{answer}'; fi\n")
+            out, tests = root / "impacted.txt", root / "base-tests.jsonl"
+            result = subprocess.run(["bash", str(IMPACTED), base, str(out), str(tests)], cwd=repo, env=env,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(tests.read_text(), answer + "\n")
+            calls = log.read_text().splitlines()
+            self.assertEqual(len(calls), 5, calls)
+            # After the base's hashes, while bazel-diff's server holds the base's graph, before the head's.
+            self.assertRegex(calls[1], r"^bazel query tests\(//\.\.\.\) --output=streamed_jsonproto "
+                                       r"--noproto:rule_inputs_and_outputs --noproto:locations "
+                                       r"--proto:output_rule_attrs=size,tags,timeout \(in \S+/impacted\.\w+/base\)$")
+            self.assertRegex(calls[2], r"^bazel-diff generate-hashes --workspacePath " + str(repo) + " ")
+            self.assertIn("wrote the base's 1 test rules", result.stderr)
 
 
 def tearDownModule():

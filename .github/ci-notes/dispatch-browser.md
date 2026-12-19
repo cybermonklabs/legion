@@ -258,7 +258,8 @@ by the row times that main's full-lane runs, and each run that `--run <id>` name
 (packages/dispatch/e2e/shard-weights.json), heaviest first onto the lightest leg, and keeps its
 own rows. A row is placed on its own unless Playwright must run it in order with others - a
 `serial` or `default`-mode `describe`, or a file of a project that is not fully parallel - and
-then with them; every project of this lane is fully parallel and no spec sets a mode, so every
+then with them; every project of this lane is fully parallel, and one spec sets a mode:
+`e2e/task-form.e2e.ts` runs its rows in four `default` describes, each one unit. Every other
 row is its own unit today. Until 2026-11-27 the unit was the file, and on 2026-11-26 that left
 the heaviest leg at 1.21 times the mean (1.06 to 1.38 over the 28 merge-group runs of 17:03Z to
 23:04Z): two files that had landed after the table was read, placed whole by their project's
@@ -1137,9 +1138,9 @@ not in this step's `env:`, for the reason the job's head gives.
 
 No file store on this machine, and no DISPATCH_E2E_FILE_STORE_* names: the specs the three clock
 legs run are clock specs, and neither they nor the bus leg's spec upload or download anything.
-`chromium-alone` runs all ten wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
+`chromium-alone` runs all eleven wall-clock specs: `agent-workspace-budget`, `agent-workspace-timing`,
 `block-places`, `conversation-large`, `deep-documents`, `heavy-bodies`, `inbox-dismissed-timing`,
-`nested-directive`, `priority-page-lab` and `selection-in-view-cost`
+`nested-directive`, `priority-page-lab`, `selection-in-view-cost` and `textarea-list-newline-timing`
 (`packages/dispatch/e2e/configurations.ts#clockSpecNames`).
 `firefox-alone` and `webkit-alone` run `heavy-bodies` only.
 The Dismissed focus and row-count spec stays in the regular Chromium project.

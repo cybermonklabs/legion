@@ -118,19 +118,27 @@ func TestSearchTaskCommentWireIsOptionalAndAdditive(t *testing.T) {
 	}
 	eachOpenAPIVersion(t, func(t *testing.T, version apiVersion) {
 		_, document := readOpenAPI(t, version)
+		// Another property may name more than one type (question_document's ["string","null"]), so
+		// only the property under test is decoded as one.
 		var schema struct {
-			Properties map[string]struct {
-				Type  string `json:"type"`
-				Items struct {
-					Type string `json:"type"`
-				} `json:"items"`
-			} `json:"properties"`
-			Required []string `json:"required"`
+			Properties map[string]json.RawMessage `json:"properties"`
+			Required   []string                   `json:"required"`
 		}
 		if err := json.Unmarshal(document.Components.Schemas["SearchResult"], &schema); err != nil {
 			t.Fatal(err)
 		}
-		property, held := schema.Properties[field]
+		var property struct {
+			Type  string `json:"type"`
+			Items struct {
+				Type string `json:"type"`
+			} `json:"items"`
+		}
+		encoded, held := schema.Properties[field]
+		if held {
+			if err := json.Unmarshal(encoded, &property); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if !held || property.Type != "array" || property.Items.Type != "integer" || slices.Contains(schema.Required, field) {
 			t.Fatalf("SearchResult's origin field is not an optional integer array: %+v, required %v", property, schema.Required)
 		}

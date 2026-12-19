@@ -1,0 +1,7 @@
+{
+  "basis": "alter table agent_tokens drop constraint …, add constraint … check (…) not valid: one touch, which the first lock takes, as in the row of 20261126005333_agent_token_scopes_p0.up.sql.",
+  "mode": "transactional",
+  "allowed": ["agent_tokens"],
+  "required": ["agent_tokens"],
+  "first": ["agent_tokens"]
+}

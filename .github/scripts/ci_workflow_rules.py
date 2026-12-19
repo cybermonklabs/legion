@@ -254,8 +254,8 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
     """Rule 13. No pull_request_target run comes on a merge group, so for each MERGE_GROUP_CHECKS
     check (workflow_paths.py), which another workflow posts on a pull request's head, the router
     ci.yaml holds the job that posts it on a group: a job of the check's id, named by
-    merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (a group's first
-    attempt, the scheduled run and the first attempt of the merge bot's dispatch), needing no job,
+    merge_group_check_name's expression, with `if: MERGE_GROUP_CHECK_JOB_IF` (every attempt of a
+    group, the scheduled run and the first attempt of the merge bot's dispatch), needing no job,
     and reading no secret, through the secrets
     context or a `secrets:` key, since a merge group runs a pull request's own copy of this file.
     VERDICT_JOB does not need it, its own check run being the required check, except in a ci.yaml
@@ -281,14 +281,14 @@ def check_merge_group_jobs(document: dict, problems: list) -> None:
         if name != merge_group_check_name(check):
             problems.append(error(WORKFLOW, f"job {check} carries `name: {squash(name)}`: give it "
                                             f"`name: {merge_group_check_name(check)}`, so its check run is {check} "
-                                            f"on a merge group's first attempt alone"))
+                                            f"on a merge group alone"))
         condition = squash(str(job.get("if", "")))
         if condition.startswith("${{") and condition.endswith("}}"):
             condition = squash(condition[3:-2])
         if condition != MERGE_GROUP_CHECK_JOB_IF:
             problems.append(error(WORKFLOW, f"job {check} carries `if: {condition}`: give it "
                                             f"`if: {MERGE_GROUP_CHECK_JOB_IF}`, the conditions its name holds, so it "
-                                            f"runs on a merge group's first attempt, on a scheduled run and on the "
+                                            f"runs on every attempt of a merge group, on a scheduled run and on the "
                                             f"first attempt of the merge bot's dispatch, and nowhere else"))
         if job.get("needs"):
             problems.append(error(WORKFLOW, f"job {check} needs {job.get('needs')}: it needs no job, so no failure "

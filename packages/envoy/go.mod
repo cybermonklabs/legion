@@ -43,7 +43,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/nats-io/jwt/v2 v2.9.1
 	github.com/nats-io/nats-server/v2 v2.15.4
-	github.com/nats-io/nats.go v1.55.0
+	github.com/nats-io/nats.go v1.56.1-0.20261214110948-3817e088bf1f
 	github.com/nats-io/nkeys v0.5.1
 	github.com/nats-io/nuid v1.0.1
 	github.com/openai/openai-go/v3 v3.96.0
@@ -209,8 +209,9 @@ require (
 //   unblocked in its own commit. Server.OnRoomReady runs once persistence is registered, and a
 //   PeerClose's Stateless payload goes out before the refusal's SyncStatus and close.
 //
-// packages/daemon/go.mod holds this replace for the daemon's build with no workspace; moving the
-// fork's version changes both lines: Go refuses a workspace whose modules disagree on a replace.
+// packages/daemon/go.mod and tools/go.mod hold this replace for their builds with no workspace;
+// moving the fork's version changes all three lines: Go refuses a workspace whose modules disagree
+// on a replace.
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.18
 
 // The ygo fork's websocket version holds whatever another module of the root go.work requires (the

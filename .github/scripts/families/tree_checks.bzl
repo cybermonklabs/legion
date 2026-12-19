@@ -32,6 +32,8 @@ _TREE_CHECKS = {
     "check_readers_place": ["check-readers-place.sh"],
     # "Check the release workflows keep credentials out of jobs that run dependency code"
     "check_release_credentials": ["check-release-credentials.sh"],
+    # "Check every build tag a Go file needs is declared for its package"
+    "check_go_build_tags": ["check-go-build-tags.sh"],
 }
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
@@ -68,6 +70,7 @@ def tree_checks_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "check_private_names_test",
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 169.7 s
         src = "check-private-names.test.sh",
         data = [
             "check-pr-text.sh",
@@ -83,17 +86,25 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's term list.
-    harness_test(
+    # Job test-arm64: the private-name check's term list. Its audited-match cases copy six files of
+    # the compound-engineering package from the install the Bun runner puts in the target's copy
+    # (bazel/bun/runner.sh), so they read the files bun.lock pins.
+    bun_script_test(
         name = "check_private_names_terms_test",
-        src = "check-private-names-terms.test.sh",
+        timeout = "moderate",
+        command = [
+            "bash",
+            ".github/scripts/check-private-names-terms.test.sh",
+        ],
         data = [
             "check-pr-text.sh",
             "check-private-names.sh",
+            "check-private-names-terms.test.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],
+        directory = "",
     )
 
     # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
@@ -101,6 +112,7 @@ def tree_checks_targets():
     # repository under TMPDIR, so the deployment's trusted push list cannot affect the verdict.
     harness_test(
         name = "check_private_names_port_test",
+        timeout = "moderate",
         src = "check-private-names-port.test.sh",
         data = [
             "check-private-names.sh",
@@ -114,6 +126,7 @@ def tree_checks_targets():
     # Job test-arm64: the plugin-name check.
     harness_test(
         name = "check_plugin_names_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-plugin-names.test.sh",
         data = [
             "check-plugin-names.sh",
@@ -124,6 +137,7 @@ def tree_checks_targets():
     # Job test-arm64: the kept-for-one-release list check.
     harness_test(
         name = "check_kept_for_one_release_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-kept-for-one-release.test.sh",
         data = [
             "check-kept-for-one-release.sh",
@@ -135,6 +149,7 @@ def tree_checks_targets():
     # app's own TypeScript.
     harness_test(
         name = "check_fireevent_reasons_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-fireevent-reasons.test.sh",
         data = [
             "check-fireevent-reasons.sh",
@@ -147,6 +162,7 @@ def tree_checks_targets():
     # own, and its last over the TypeScript of the Dispatch web app and the proof editor.
     harness_test(
         name = "check_readers_place_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-readers-place.test.sh",
         data = [
             "check-readers-place.sh",
@@ -156,11 +172,22 @@ def tree_checks_targets():
         ],
     )
 
+    # Job test-arm64: the build tag check. Each case runs the check over a scratch tree of its own.
+    harness_test(
+        name = "check_go_build_tags_test",
+        src = "check-go-build-tags.test.sh",
+        data = [
+            "check-go-build-tags.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the whole-tree Biome check. Each fixture links the node_modules of the
     # install that the Bun runner puts in the target's copy (bazel/bun/runner.sh), from the
     # install's inputs, and runs its Biome.
     bun_script_test(
         name = "check_biome_tree_test",
+        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 41.1 s
         command = [
             "bash",
             ".github/scripts/check-biome-tree.test.sh",
@@ -176,6 +203,7 @@ def tree_checks_targets():
     # Job test-arm64: the daemon API contract number check.
     harness_test(
         name = "check_daemon_api_contract_test",
+        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 215.7 s
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
@@ -187,6 +215,7 @@ def tree_checks_targets():
     # Job test-arm64: the private-names sweep.
     harness_test(
         name = "private_names_sweep_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "private-names-sweep.test.sh",
         data = [
             "private-names-sweep.sh",
@@ -197,6 +226,7 @@ def tree_checks_targets():
     # Job test-arm64: the repository path derivation.
     harness_test(
         name = "repo_paths_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "repo-paths.test.sh",
         data = [
             "repo-paths.sh",
@@ -208,6 +238,7 @@ def tree_checks_targets():
     # repositories; a stand-in Squawk).
     harness_test(
         name = "squawk_migrations_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "squawk-migrations.test.sh",
         data = [
             "squawk-migrations.sh",
@@ -219,6 +250,7 @@ def tree_checks_targets():
     # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
     harness_test(
         name = "dispatch_modules_mode_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "dispatch-modules-mode.test.sh",
         data = [
             "dispatch-modules-mode.sh",
@@ -233,18 +265,24 @@ def tree_checks_targets():
     # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
     # the names census and the editor import check are targets of //packages/dispatch.
 
+    # One timeout for every check of the loop: moderate, as the slowest of them
+    # (check_release_credentials) ran 77.3 s at most in CI's passing runs of 2026-12-13 to 18.
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
             name = name,
+            timeout = "moderate",
             src = command[0],
             args = command[1:],
             data = ["//:tree"],
             tools = ["pyyaml"],
         )
 
+    # Every check of the loop keeps main's moderate: this package changed after the measurement,
+    # and no run has passed the current tree (check_ci_images_tree ran up to 45.5 s before it).
     for name, command in _CHECKOUT_CHECKS.items():
         harness_test(
             name = name,
+            timeout = "moderate",
             src = command[0],
             args = command[1:],
             checkout = True,
@@ -253,11 +291,9 @@ def tree_checks_targets():
         )
 
     # Job test-arm64: "Check the Azure CLI lock pins requirements.in's versions and records its
-    # compile command". It reads the two files of packages/daemon/docker/azure-cli alone, within the
-    # short timeout.
+    # compile command". It reads the two files of packages/daemon/docker/azure-cli alone.
     harness_test(
         name = "check_azure_cli_lock",
-        timeout = "short",
         src = "check-azure-cli-lock.sh",
         data = [
             "//packages/daemon:docker/azure-cli/requirements.in",
@@ -270,6 +306,7 @@ def tree_checks_targets():
     # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
     harness_test(
         name = "check_private_names",
+        timeout = "moderate",
         src = "check-private-names.sh",
         checkout = True,
         data = ["//:tree"],
@@ -284,10 +321,46 @@ def tree_checks_targets():
     # packages/claude-envoy and packages/test-fixtures with the root configuration.
     harness_test(
         name = "check_biome_tree",
+        timeout = "moderate",
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
         tags = ["no-sandbox"],
+    )
+
+    # Job test-arm64: "Check the TypeScript tests' sleep rule" (check-biome-sleeps.sh says how):
+    # the GritQL plugin of .github/biome over every test file in its scope, with the tree's own
+    # configurations, then the Bun list's policy against the list at the change base,
+    # LEGION_BASE_SHA, which with-legion-base.sh hands it as BIOME_SLEEP_BASE once it has checked
+    # that the checkout holds the commit; git fetches the base's list as it reads it
+    # (requires-network). It stays in the checkout for check_biome_tree's reason above, and it
+    # writes a canary test file there for each configuration that runs the plugin, which it
+    # removes before it ends. cpu:4, as shellcheck_changed: its command spent 141 CPU-seconds over
+    # the 809 test files in scope, 40 s of a native arm64 Job of 4 CPUs, so it reserves a leg's
+    # four.
+    harness_test(
+        name = "check_biome_sleeps",
+        size = "medium",
+        src = "with-legion-base.sh",
+        args = [
+            "BIOME_SLEEP_BASE",
+            ".github/scripts/check-biome-sleeps.sh",
+        ],
+        checkout = True,
+        data = [
+            "check-biome-sleeps.sh",
+            "check-biome-sleeps.ts",
+            "//:tree",
+        ],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "LEGION_BASE_SHA",
+        ],
+        tags = [
+            "cpu:4",
+            "no-sandbox",
+            "requires-network",
+        ],
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
@@ -295,7 +368,7 @@ def tree_checks_targets():
     # install writes into the checkout, and reads every Dockerfile of the tree.
     harness_test(
         name = "check_image_build_inputs",
-        timeout = "long",
+        timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],
@@ -308,6 +381,7 @@ def tree_checks_targets():
     # registry to resolve what the lockfile does not hold: requires-network.
     bun_script_test(
         name = "check_bun_lock",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         command = [
             "bash",
             ".github/scripts/check-bun-lock.sh",
@@ -331,6 +405,7 @@ def tree_checks_targets():
     # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
     harness_test(
         name = "check_daemon_api_contract",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "with-legion-base.sh",
         args = [
             "DAEMON_API_CONTRACT_BASE",
@@ -359,7 +434,7 @@ def tree_checks_targets():
     # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     harness_test(
         name = "shellcheck_changed",
-        timeout = "long",
+        timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 730.7 s
         src = "with-legion-base.sh",
         args = [
             "BASE",

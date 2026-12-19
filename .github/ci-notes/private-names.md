@@ -64,8 +64,9 @@ and that check fails a pull request's ci-ok. The rule holds in a pull request th
 as main has it: a pull request runs its own copy of the rule, and a name built another way (a
 `format()` call, a matrix value) is not read, so the review of a pull request's workflow files
 holds back a hostile one.
-ci.yaml's job of that name runs on a merge group's first attempt, on the daily run as
-`private-names (schedule)`, and on the first attempt of the merge bot's dispatch as
+ci.yaml's job of that name runs on every attempt of a merge group (so a re-run clears a scan an
+infrastructure failure cut), on the daily run as `private-names (schedule)`, and on the first
+attempt of the merge bot's dispatch as
 `private-names (dispatch)`; the staging dispatch's `ci-ok (dispatch)`, which the bot reads, requires
 that public scan to pass. On every other run GitHub skips it and its check run carries its name
 expression's text. Rule 9 reads that four-arm name beside the job's `if:` of its three conditions,

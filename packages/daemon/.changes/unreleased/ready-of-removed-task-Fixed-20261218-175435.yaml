@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  A worker's ready or failure no longer stops the daemon when the claim's latest run is of a task a
+  later plan version removed. The ready asked that task's merge forward again and held its worker,
+  and the failure's notice read the merge that task owed; each failed on a task the plan no longer
+  holds. The boot replays a stored ready or failure that never applied, so the daemon exited at
+  every start. Nobody owes the merge forward of a removed task, so the ask, the hold and the
+  failure's notice now skip it, and each skip logs a WARN line naming the issue, the claim and the
+  task.
+time: 2026-12-18T17:54:35Z
+custom:
+    Issue: ready-of-removed-task

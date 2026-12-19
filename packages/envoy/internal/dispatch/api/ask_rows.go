@@ -178,6 +178,20 @@ func askWaitingOnPerson(ctx context.Context, q queryer, owner owner, askedOf *st
 var askReadColumns = askRowColumns + `, lr.author, lr.created_at, ` + waitingOnExpression +
 	` as waiting_on, ` + askedOfPersonExpression + ` as waiting_on_person, ` + asks.NodeAnswerColumn("a") + ` as node_answer`
 
+// askReaderScopeColumn is the document the texts of the ask aliased a resolve against for the
+// reader whose credential the placeholder $n binds (refs.ScopeColumn), which every read of asks
+// that answers its reader selects last, after askReadColumns and the columns of its own, and scans
+// into the ask's Scope. Each placeholder is rendered once (askReaderScopeColumns), so a read
+// renders none of it. It is not askScopeColumn, the scope for no reader an ask.* event and a
+// /api/v2 ask row name as scope_artifact_id.
+func askReaderScopeColumn(n int) string {
+	return askReaderScopeColumns.at(n)
+}
+
+// askReaderScopeColumns is askReaderScopeColumn at each placeholder a read binds its reader at
+// (readerSQL).
+var askReaderScopeColumns = newReaderSQL(func(param string) string { return refs.ScopeColumn("ask", "a.id", param) })
+
 // askOpenOf checks both the row and node state. The row predicate uses the asks_open partial
 // index to select candidates; the node state decides whether the ask is open. During a rolling
 // release, an older process can answer an ask on its row before catch-up updates the node, so
@@ -447,13 +461,13 @@ func applyAskPartIDs(asks []*model.Ask, partIDs []refs.AskIDs) {
 // refs holds the count's generic plan and its custom one to the same bound of buffers read, for
 // six asks cited at most three times each under statistics taken before the store held any block
 // (backlink_count_statement_test.go), so the batch takes the generic plan from the first run, for
-// the batch's own implicit transaction alone.
+// the batch's own implicit transaction alone (queueLocalSetting).
 func attachAskReadFields(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(asks) == 0 {
 		return nil
 	}
 	batch := &pgx.Batch{}
-	batch.Queue(`set local plan_cache_mode = force_generic_plan`)
+	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
 	apply, err := queueAskCountsAndParts(ctx, batch, who, asks, distinctAskIDs(asks))
 	if err != nil {
 		return err

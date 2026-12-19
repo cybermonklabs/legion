@@ -27,9 +27,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -533,7 +533,7 @@ func (s *server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := v2Body[relatedRequest](r)
-	if length := itemblocks.Units16(request.Title); length > contracts.IssueTitleMax {
+	if length := text.Units16(request.Title); length > contracts.IssueTitleMax {
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
@@ -712,9 +712,11 @@ func (s *server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if query.Limit > 0 {
 		answer.page = pageOf(body.Priorities, query.pageQuery)
-		// Each description on the page carries its display tree for a caller that sent
-		// `Dispatch-Trees: 1`, as GET /api/v1/priorities answers every one (readPriorityTrees).
+		// Each description on the page carries its display tree and the references it cites for a
+		// caller that sent `Dispatch-Trees: 1`, as GET /api/v1/priorities answers every one
+		// (readPriorityTrees, readPriorityReferences).
 		s.readPriorityTrees(r, answer.Items)
+		s.readPriorityReferences(r, answer.Items)
 	}
 	if !summary {
 		answer.WorkUnderNoPriority.ByProject = &body.WorkUnderNoPriority.ByProject

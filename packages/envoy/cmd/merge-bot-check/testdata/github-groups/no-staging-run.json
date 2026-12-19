@@ -1,0 +1,219 @@
+{
+  "group": {
+    "base": "91250749ff287fe9169da7f1b3d4e2148f07cd48",
+    "pulls": [
+      {
+        "number": 1,
+        "head": "627cd691ab4ba4a714945d541a5e4a8ddb6319e7",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      },
+      {
+        "number": 2,
+        "head": "ecac536b3a56029e634333524234a76c15b83b3d",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      },
+      {
+        "number": 3,
+        "head": "6e1c0d8de14fdbe7d7cd7014502ff6d6dcc761a1",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      },
+      {
+        "number": 4,
+        "head": "8cc4125552c62e5a46d8662ee895c40507fe1897",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      },
+      {
+        "number": 5,
+        "head": "6c3a5e0da4275e36a9e7915d6f52625fb7e09e40",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      },
+      {
+        "number": 6,
+        "head": "3ff3398f096f19d0feb5616044ef4f11cc5125d7",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      },
+      {
+        "number": 7,
+        "head": "517e2dcf39b56ed40c2cff62632d1db39c9eec25",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      },
+      {
+        "number": 8,
+        "head": "d4db3f324d4fd983a40495846c515bdaced46b43",
+        "state": "",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "",
+        "checks": null
+      }
+    ],
+    "staging": {
+      "ref": "automation/merge-bot/github-groups-0d4ad29bdc3aff5d/1",
+      "sha": "4a345d4940d64f153b282dd1dccb5022dcc234e7",
+      "tree": "10027a45fdcd64c879bf9d9a1e1fe77d15818266",
+      "parents": ["91250749ff287fe9169da7f1b3d4e2148f07cd48"],
+      "members": [
+        {
+          "number": 1,
+          "head": "627cd691ab4ba4a714945d541a5e4a8ddb6319e7"
+        },
+        {
+          "number": 2,
+          "head": "ecac536b3a56029e634333524234a76c15b83b3d"
+        },
+        {
+          "number": 3,
+          "head": "6e1c0d8de14fdbe7d7cd7014502ff6d6dcc761a1"
+        },
+        {
+          "number": 4,
+          "head": "8cc4125552c62e5a46d8662ee895c40507fe1897"
+        },
+        {
+          "number": 5,
+          "head": "6c3a5e0da4275e36a9e7915d6f52625fb7e09e40"
+        },
+        {
+          "number": 6,
+          "head": "3ff3398f096f19d0feb5616044ef4f11cc5125d7"
+        },
+        {
+          "number": 7,
+          "head": "517e2dcf39b56ed40c2cff62632d1db39c9eec25"
+        },
+        {
+          "number": 8,
+          "head": "d4db3f324d4fd983a40495846c515bdaced46b43"
+        }
+      ]
+    },
+    "runs": [],
+    "jobs": null,
+    "checks": null,
+    "post_at": "0001-01-01T00:00:00Z",
+    "post": null,
+    "steps": null,
+    "stops": null,
+    "main": "",
+    "main_tree": "",
+    "history": null
+  },
+  "members": 8,
+  "queue_events": null,
+  "repo": "acme/spike",
+  "ruleset": {
+    "id": 12331919,
+    "enforcement": "active",
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "required_linear_history",
+        "parameters": {}
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "allowed_merge_methods": ["squash"]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "pr-title",
+              "integration_id": 15368
+            },
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "current_user_can_bypass": "never",
+  "main_rules": [
+    {
+      "type": "required_linear_history",
+      "ruleset_id": 12331919,
+      "parameters": {}
+    },
+    {
+      "type": "pull_request",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "allowed_merge_methods": ["squash"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "pr-title",
+            "integration_id": 15368
+          },
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ]
+      }
+    }
+  ],
+  "start": "2026-12-18T08:38:00Z",
+  "workflow_runs": null,
+  "workflows": [
+    {
+      "path": ".github/workflows/merge-bot-check-staging.yaml",
+      "ref": "main",
+      "sha": "a8b1f8d1c622856db33c290466ddc07989104653",
+      "text": "# merge-bot-check github-groups keeps this file on main with exactly this text.\n# A push of a staging ref starts it, and its ci-ok job is the staging's own test.\n# A merge group would start it too, so a merge_group run shows that GitHub built one.\nname: merge-bot-check staging\non:\n  push:\n    branches: [\"automation/merge-bot/**\"]\n  merge_group:\npermissions:\n  contents: read\njobs:\n  ci-ok:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"staging $GITHUB_SHA passed\"\n"
+    },
+    {
+      "path": ".github/workflows/merge-bot-check-foreign.yaml",
+      "ref": "main",
+      "sha": "c9e0e50cb0bf8748311960d031cfdff3a8cb2324",
+      "text": "# merge-bot-check github-groups keeps this file on main with exactly this text.\n# Fault other-app-success: it posts merge-bot from GitHub Actions, not from App 5341240, on a\n# pull request that changes merge-bot-check/foreign/, and GitHub must refuse to merge that head.\nname: merge-bot-check foreign merge-bot\non:\n  pull_request:\n    paths: [\"merge-bot-check/foreign/**\"]\npermissions:\n  contents: read\njobs:\n  merge-bot:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"merge-bot from GitHub Actions, not from App 5341240\"\n"
+    }
+  ]
+}

@@ -52,7 +52,7 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · the column moves to another row, then back`)
   ),
   ...answers(
-    'CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}',
+    'CommentThreadBody | CommentThreadBody <MentionComposer mutationKey={threadSendKey(thread.thread_id)}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment", questionDocument: root.question_document, }}',
     cells(`${HOST} · Escape in the field`),
     { row: `${HOST} · Cancel reply · cannot make: a standing box draws no Cancel reply` },
     { reason: REASONS[4] },
@@ -156,16 +156,10 @@ export const coverage: readonly CoverageEntry[] = [
     "DocumentPane | ThreadBody | conditional | !(!document.ready || artifact === undefined || user === undefined) ? …",
     { reason: REASONS[10] }
   ),
-  ...answers("DocumentPane | ThreadBody | conditional | (paneBody === undefined) ? …", {
-    reason: REASONS[10],
-  }),
   ...answers(
     "DocumentPane | ThreadBody | early return | if (failed || (anchoredThread !== undefined && blockFound === false)) return …",
     { reason: REASONS[10] }
   ),
-  ...answers("DocumentPane | ThreadBody | conditional | !(paneBody === undefined) ? …", {
-    reason: REASONS[10],
-  }),
   ...answers(
     'ThreadPane | ThreadBody | early return | if (row.kind === "agent") return …',
     cells(`${HOST} · the column moves to another row, then back`)
@@ -420,9 +414,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers('InboxBody | AnsweredCardRow | form | if (mode !== "cards") return …', {
     reason: REASONS[17],
   }),
-  ...answers("InboxBody | AnsweredCardRow | form | <section className>", {
-    reason: REASONS[17],
-  }),
   ...answers('InboxBody | AnsweredCardRow | form | (mode === "columns") ? …', {
     reason: REASONS[17],
   }),
@@ -530,7 +521,9 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[13],
   }),
   ...answers("InboxBody | ThreadCardRow | form | <div className>", { reason: REASONS[13] }),
-  ...answers("InboxBody | ThreadCardRow | form | <section className>", { reason: REASONS[13] }),
+  // The list's frame (`ListFrame`) draws the section this picks the class of, and the anchor's
+  // scroller and the section's style turn on the same test: the list beside the reading column.
+  ...answers('InboxBody | - | form | (mode === "columns") ? …', { reason: REASONS[13] }),
   ...answers("InboxPage | Inbox | form | <section className>", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage) ? …", { reason: REASONS[13] }),
   ...answers("InboxBody | - | form | (phonePage || allRows) ? …", { reason: REASONS[13] }),
@@ -559,7 +552,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers(
-    "InboxBody | - | form | if ((paneSelection.id !== question && pressMadeIn(noted.pane)) || ownLeave)",
+    "InboxBody | - | form | if (ownLeave || (paneSelection.id !== question && (taken || stepped) && pressMadeIn(noted.pane)))",
     { reason: REASONS[13] }
   ),
   // The row hand-off reads the layout to choose where a focused row its own Send took away hands
@@ -580,6 +573,12 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers("InboxBody | - | form | if (shownQuestion.current === paneSelection.id) return …", {
     reason: REASONS[13],
+  }),
+  // The end of a step's record (`readerStep`) once the column shows a question the step did not
+  // select draws, hides and re-keys no box: it decides only whether the column's hand-off takes a
+  // later selection for the reader's own step (`move`).
+  ...answers("InboxBody | - | form | if (readerStep.current?.to !== paneSelection.id)", {
+    reason: REASONS[15],
   }),
   ...answers("InboxBody | - | form | (keysOnShownRow) ? …", { reason: REASONS[13] }),
   // move's layout and pending-focus branches choose a focus destination, not a thread box's owner.

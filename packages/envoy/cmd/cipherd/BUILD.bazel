@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags multiprocess
+
 go_library(
     name = "cipherd_lib",
     srcs = [
@@ -133,6 +135,7 @@ _CIPHERD_BINARIES = [
 
 go_test(
     name = "cipherd_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 173.0 s
     srcs = [
         "account_powers_test.go",
         "airlock_cluster_ranges_test.go",
@@ -168,6 +171,7 @@ go_test(
         "named_issuers_hang_test.go",
         "named_issuers_test.go",
         "nats_hold_test.go",
+        "nats_narrowing_test.go",
         "natscallout_issuers_test.go",
         "oauth_secret_timeout_test.go",
         "ordering_test.go",
@@ -313,66 +317,77 @@ go_test(
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
         "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
             "@com_github_nats_io_nats_go//:nats_go",
         ],
         "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/bus",
             "//packages/envoy/internal/bus/signedrecord",
             "//packages/envoy/internal/testnats",
             "//packages/envoy/natscred",
@@ -389,6 +404,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "cipherd_multiprocess_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "cipherd_test",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 1200,

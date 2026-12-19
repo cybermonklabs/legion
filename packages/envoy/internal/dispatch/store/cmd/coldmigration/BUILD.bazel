@@ -21,6 +21,7 @@ go_binary(
 
 go_test(
     name = "coldmigration_test",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     srcs = ["main_test.go"],
     embed = [":coldmigration_lib"],
 )

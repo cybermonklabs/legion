@@ -97,7 +97,10 @@ type PullRequestVerdict struct {
 	Kind    VerdictKind
 	Holders []Holder
 	Unread  []string
-	Wait    CapWait
+	// Causes is, by an entry of Unread, the answer of the read that left that fact unread, where
+	// one is recorded: the line names it, the title does not.
+	Causes map[string]string
+	Wait   CapWait
 	// LowerLayer is, for a pull request that waits for a layer below it in its stack
 	// (WaitsForLayer), the number of that layer, neither in the merge queue nor freed, which it
 	// cannot enter the queue before; 0 for every other verdict.
@@ -596,7 +599,7 @@ func (w *window) ranksAbove(sources, places []int) bool {
 func (w *window) addUnreadRanks(f *facts, places []int) {
 	for _, r := range places {
 		if !w.prs[r].Rank.Known {
-			f.add(w.prs[r].Rank.Unread)
+			f.add(w.prs[r].Rank.Unread, "")
 		}
 	}
 }
@@ -634,67 +637,107 @@ func (w *window) needed() []conflicts.Question {
 type judgement struct {
 	kind          VerdictKind
 	holders       []Holder
-	unread        []string
+	unread        facts
 	subjectUnread bool
 	wait          CapWait
 	lowerLayer    int
 }
 
-// facts collects unread facts in the order found, each once.
-type facts []string
+// Preserve discovery order so shared-head aggregation does not reorder displayed facts.
+type facts struct {
+	names  []string
+	causes map[string]string
+}
 
-func (f *facts) add(fact string) {
-	if fact != "" && !slices.Contains(*f, fact) {
-		*f = append(*f, fact)
+func factOf(fact, cause string) facts {
+	var f facts
+	f.add(fact, cause)
+	return f
+}
+
+// Shared-head aggregation must not replace a fact's first recorded cause.
+func (f *facts) add(fact, cause string) {
+	if fact == "" {
+		return
+	}
+	if !slices.Contains(f.names, fact) {
+		f.names = append(f.names, fact)
+	}
+	if _, kept := f.causes[fact]; cause != "" && !kept {
+		if f.causes == nil {
+			f.causes = map[string]string{}
+		}
+		f.causes[fact] = cause
 	}
 }
 
+func (f *facts) merge(g facts) {
+	for _, fact := range g.names {
+		f.add(fact, g.causes[fact])
+	}
+}
+
+// A dependent names the same readiness fact and cause as the pull request it waits on.
+func (w *window) unreadFact(q int) (string, string) {
+	p := w.prs[q]
+	switch {
+	case w.unread(q) && w.readiness[q].Unread != "":
+		return w.readiness[q].Unread, w.readiness[q].Cause
+	case w.unread(q) || !QueuePlaceUnread(p):
+		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
+	}
+	return fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
+}
+
 // judge is subject i's verdict before subjects at a shared head are combined. A subject of a
-// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way before any rule that holds
-// it is read, so no hold applies then; one unread within the bound, a repository not read yet, is
-// Not judged; a queued one stays queued either way.
+// repository unread past GitHubReadBound (Snapshot.GiveWay) gives way regardless of any hold,
+// with the repository's unread-since text first so the title remains stable. A repository not
+// read yet is Not judged within the bound; a queued subject stays queued either way.
 func (w *window) judge(i int, a Answers) judgement {
 	p := w.prs[i]
 	if w.queued(i) {
 		return judgement{kind: Queued}
 	}
-	switch {
-	case w.s.GiveWay:
-		return judgement{kind: GivesWay, unread: []string{w.s.Unread}, subjectUnread: true}
-	case w.s.Unread != "":
-		return judgement{kind: NotJudged, unread: []string{w.s.Unread}, subjectUnread: true}
-	}
-	if !w.trunkKnown[i] || w.chain[i] == nil {
-		return judgement{kind: NotJudged, unread: []string{fmt.Sprintf("the stack of #%d", p.Number)}, subjectUnread: true}
+	if w.s.Unread != "" && !w.s.GiveWay {
+		return judgement{kind: NotJudged, unread: factOf(w.s.Unread, ""), subjectUnread: true}
 	}
 	var unread facts
+	unreadKind := NotJudged
+	if w.s.GiveWay {
+		unreadKind = GivesWay
+		unread.add(w.s.Unread, "")
+	}
+	if !w.trunkKnown[i] || w.chain[i] == nil {
+		unread.add(fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack])
+		return judgement{kind: unreadKind, unread: unread, subjectUnread: true}
+	}
 	if !p.Rank.Known {
 		reason := p.Rank.Unread
 		if reason == "" {
 			reason = fmt.Sprintf("the delivery rank of #%d", p.Number)
 		}
-		unread.add(reason)
+		unread.add(reason, "")
 	}
-	unread.add(w.readiness[i].Unread)
-	subjectUnread := len(unread) > 0
+	unread.add(w.readiness[i].Unread, w.readiness[i].Cause)
+	subjectUnread := len(unread.names) > 0
 	asked := w.questions(i)
 	var holders []Holder
 	baseConflict := false
 	for _, q := range asked {
 		x, other := w.prs[q.x], w.prs[q.q]
 		if q.noHead {
-			unread.add(fmt.Sprintf("the state of #%d", other.Number))
+			unread.add(fmt.Sprintf("the state of #%d", other.Number), "")
 			continue
 		}
 		answer, ok := a[q.key]
 		switch {
 		case !ok || !answered(answer):
 			if staleStack(answer) {
-				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number))
+				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "")
 			} else if w.stateUnread(q.q) {
-				unread.add(fmt.Sprintf("the state of #%d", other.Number))
+				unread.add(w.unreadFact(q.q))
 			} else {
-				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number))
+				unread.add(fmt.Sprintf("the conflict of #%d with #%d", x.Number, other.Number), "")
 			}
 		case answer.Verdict == conflicts.VerdictChangeConflictsBase:
 			baseConflict = true
@@ -705,7 +748,9 @@ func (w *window) judge(i int, a Answers) judgement {
 			// holder's state not read, is what is missing.
 			ranks := w.runRanks(i, q.x)
 			if !q.queueHead && (w.queueHolder(q.q) || w.holder(q.q) && w.outranks(q.q, ranks)) {
-				holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
+				if !w.s.GiveWay {
+					holders = append(holders, Holder{Number: other.Number, Layer: x.Number, Files: slices.Clone(answer.Files)})
+				}
 				continue
 			}
 			if q.byRank {
@@ -713,14 +758,16 @@ func (w *window) judge(i int, a Answers) judgement {
 				w.addUnreadRanks(&unread, w.sources[q.q])
 			}
 			if w.stateUnread(q.q) {
-				unread.add(fmt.Sprintf("the state of #%d", other.Number))
+				unread.add(w.unreadFact(q.q))
 			}
 		}
 	}
 	switch {
+	case w.s.GiveWay:
+		return judgement{kind: GivesWay, unread: unread, subjectUnread: true}
 	case len(holders) > 0:
 		return judgement{kind: Held, holders: holders, unread: unread, subjectUnread: subjectUnread}
-	case len(unread) > 0:
+	case len(unread.names) > 0:
 		return judgement{kind: NotJudged, unread: unread, subjectUnread: subjectUnread}
 	case baseConflict:
 		return judgement{kind: ConflictsWithBase}
@@ -821,9 +868,7 @@ func (w *window) judgeHead(head string, members []int, a Answers) headJudgement 
 					holders = append(holders, h)
 				}
 			}
-			for _, f := range own[k].unread {
-				unread.add(f)
-			}
+			unread.merge(own[k].unread)
 		}
 		for k, i := range members {
 			switch {
@@ -855,7 +900,7 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	verdict := HeadVerdict{Head: h.head, Conclusion: "success", Kept: h.kept, PullRequests: make([]PullRequestVerdict, len(h.members)), Rank: w.postRank(h.members)}
 	for k, i := range h.members {
 		j := h.judged[k]
-		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread, Wait: j.wait, LowerLayer: j.lowerLayer}
+		verdict.PullRequests[k] = PullRequestVerdict{Number: w.prs[i].Number, Kind: j.kind, Holders: j.holders, Unread: j.unread.names, Causes: j.unread.causes, Wait: j.wait, LowerLayer: j.lowerLayer}
 		if j.kind == Held || j.kind == NotJudged || j.kind == WaitsForCap || j.kind == WaitsForLayer {
 			verdict.Conclusion = "failure"
 		}

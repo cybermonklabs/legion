@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "core",
     srcs = [
@@ -25,6 +27,7 @@ go_library(
 
 go_test(
     name = "core_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
@@ -34,6 +37,7 @@ go_test(
         "dotted_machine_id_test.go",
         "grant_fixture_test.go",
         "hub_host_live_test.go",
+        "intake_permissions_test.go",
         "lanes_test.go",
         "listener_env_test.go",
         "machine_id_test.go",
@@ -55,6 +59,7 @@ go_test(
         "pyfmt_test.go",
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",
+        "stream_users_test.go",
         "task_bucket_grants_test.go",
     ],
     # Its plain build runs NATS servers in the process and its start scripts under the runner's sh,
@@ -63,6 +68,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":core",  # keep
         "//packages/envoy/internal/testnats:all_files",  # keep
+        "//packages/envoy/natsgrant:testdata/merge-base-grants.json",  # keep
     ],
     deadline = 1800,  # keep
     embed = [":core"],
@@ -104,6 +110,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "core_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "core_test",
     data = glob(["testdata/**"]) + [
         ":core",

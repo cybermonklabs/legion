@@ -156,7 +156,8 @@ func (startup *startupState) configureRuntime() {
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
 	// handler chain, as its access-log line times it: the API records them, and the keyword fill
-	// (textversions.Run, in prepareServer) pauses on them, so they share this one Latency.
+	// (textversions.Run, in prepareServer) and the search items refresh (api.RunSearchItemsRefresh,
+	// in startStoreLoops) pause on them, so they share this one Latency.
 	answersLatency := sessionanswers.NewLatency(time.Now)
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -192,7 +193,7 @@ func (startup *startupState) configureRuntime() {
 	if boot.MergeWindowWorkerURL != "" {
 		built.ConflictWorker = conflicts.NewClient(boot.MergeWindowWorkerURL, nil)
 	}
-	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// Set only when configured: a nil *oidc.VerifierSet in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
@@ -234,9 +235,9 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	// serving is closed once this process serves (serve, once the registry of live server processes
-	// admits it). The keyword fill, which pauses on answersLatency, takes nothing and writes nothing
-	// before, since a process that does not serve times no answers read, so it is made here, before
-	// prepareServer starts it.
+	// admits it). The keyword fill and the search items refresh, which pause on answersLatency, take
+	// nothing and write nothing before, since a process that does not serve times no answers read,
+	// so it is made here, before startStoreLoops and prepareServer start them.
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.met = met
@@ -394,5 +395,6 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.DevSignIn = boot.DevSignIn
 	built.APIV1End = boot.APIV1End
 	built.RUM = boot.RUM
+	built.LargeFileStorage = boot.LargeFileStorage
 	return built
 }

@@ -1,0 +1,7 @@
+{
+  "basis": "The non-transactional marker as its first line and one statement, create index concurrently … on delivery_run_jobs: that table is the build's target, and no first lock is taken, as in the row of 20261210232943_check_results_id_text.up.sql.",
+  "mode": "nontransactional",
+  "allowed": ["delivery_run_jobs"],
+  "required": ["delivery_run_jobs"],
+  "target": "delivery_run_jobs"
+}

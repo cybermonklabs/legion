@@ -1,5 +1,8 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
+# gazelle:build_tags natslive
+# gazelle:build_tags odatrace
+
 go_library(
     name = "bus",
     srcs = [
@@ -17,6 +20,7 @@ go_library(
         "credential_wait.go",
         "default_logger.go",
         "denials.go",
+        "intake.go",
         "keeper.go",
         "kept_expiry.go",
         "kv.go",
@@ -31,6 +35,7 @@ go_library(
         "marker_gate.go",
         "nats.go",
         "no_stream.go",
+        "operator.go",
         "publish_transport.go",
         "reach.go",
         "reconnecting.go",
@@ -84,11 +89,13 @@ go_library(
 
 go_test(
     name = "bus_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "adhoc_topic_test.go",
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
         "adoption_test.go",
+        "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
         "bound_jetstream_places_test.go",
@@ -135,6 +142,7 @@ go_test(
         "credential_test.go",
         "credential_wait_test.go",
         "default_logger_test.go",
+        "dial_reach_test.go",
         "dotted_machine_id_test.go",
         "drain_hook_edges_test.go",
         "drain_kv_watcher_test.go",
@@ -200,12 +208,14 @@ go_test(
         "marker_gate_test.go",
         "name_test.go",
         "narrowed_filter_cluster_test.go",
+        "native_subject_project_test.go",
         "nkey_refusal_test.go",
         "no_stream_bucket_listed_test.go",
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
         "norace_test.go",
+        "operator_made_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
@@ -342,6 +352,8 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
+        "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/forcedorder",
         "//packages/envoy/internal/goroutinetest",
@@ -357,6 +369,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
         "//packages/envoy/natsversion",
@@ -377,6 +390,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "bus_natslive_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "bus_test",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],
@@ -391,6 +405,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "bus_norace_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "bus_test",
     args = [
         "-test.run",

@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags odatrace
+
 go_library(
     name = "legion",
     srcs = [
@@ -42,7 +44,7 @@ go_library(
 
 go_test(
     name = "legion_test",
-    timeout = "eternal",  # keep
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "board_rules_test.go",
         "client_test.go",

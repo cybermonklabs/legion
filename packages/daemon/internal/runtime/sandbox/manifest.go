@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -67,6 +68,16 @@ const computeClassKey = "cloud.google.com/compute-class"
 
 // Guest memory, in MiB, that a Kata microVM guest boots with before its container's limit is added.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
+
+// Guest kernel parameters every microVM pod asks Kata to add. virtio_net.gso=0 turns off the guest
+// NIC's TCP segmentation offload: on GKE Sandbox nodes the host drops each segmentation-offload
+// packet a guest sends to another node while single packets pass, so with the offload on the pod's
+// TCP sends to another node stall at retransmission timeouts. With it off the guest's own stack
+// cuts each packet to the MTU.
+const (
+	kataKernelParamsAnnotation = "io.katacontainers.config.hypervisor.kernel_params"
+	kataGuestKernelParams      = "virtio_net.gso=0"
+)
 
 // safeToEvictAnnotation is the Cluster Autoscaler key; GKE Autopilot honours it set to "false" as a
 // request for extended-duration protection. An issue pod whose cpu or memory request is below its
@@ -180,11 +191,21 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 
 func (r *Runtime) specOwned() map[string]bool {
+	proxied := r.proxiesAnyGitHub()
 	switch exchangeOf(r.agentSecrets, r.dispatch.Broker, r.controllerOnlyExchange) {
 	case ExchangeAndBroker, ControllerExchange:
+		if proxied {
+			return runtimeOwnedComposedExchangeBrokerOrProxy
+		}
 		return runtimeOwnedComposedExchangeOrBroker
 	case ExchangeIdentity:
+		if proxied {
+			return runtimeOwnedComposedExchangeOrProxy
+		}
 		return runtimeOwnedComposedOrExchange
+	}
+	if proxied {
+		return runtimeOwnedComposedOrProxy
 	}
 	return runtimeOwnedOrComposed
 }
@@ -322,6 +343,14 @@ type launch struct {
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
 	claude           claudeInputs
+	// proxied is the GitHub proxy decision (Runtime.proxiesGitHubIn) for the pod this launch
+	// builds, and proxyDefault and proxyPairs the account directory its role is told as
+	// GH_CONFIG_DIR and the renames its forwarder's bundle routes by where its GitHub is behind the
+	// proxy (Runtime.proxyRoute), all decided once in prepare; a launch that keeps a pod reads the
+	// pod's own decision instead (launch.proxiesGitHub).
+	proxied      bool
+	proxyDefault string
+	proxyPairs   []ghrepo.Rename
 	// Zero for Claude Code launches and any launch that trades nothing.
 	omp ompInputs
 	// Nil when this launch builds the pod itself.
@@ -359,6 +388,13 @@ type keptPod struct {
 	// recorded is whether the pod records a checker at all; a pod that records none was built
 	// under no setting, or by a daemon before the record.
 	recorded bool
+	// proxied is the GitHub proxy decision (Runtime.proxiesGitHubIn) read of this pod when the
+	// launch began: the pod's gh volume of the slot projects no hosts directory of its Secret, the
+	// deployment names the slot's secrets, and the pod is enrolled. forwarder is the loopback
+	// address the slot's forwarder listens on there, by the slots the pod was built with
+	// (forwarderAddress).
+	proxied   bool
+	forwarder string
 }
 
 // Records the leak-check manifest digest a pod was built under. A pod's install is made once at
@@ -591,6 +627,13 @@ func sessionIDFault(id string) string {
 
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+// resumesOMP is whether the launch resumes a recorded Oh My Pi session, by its file
+// (spec.ResumeSessionFile) or by its id (spec.ResumeSession). A Claude role's resume is Claude
+// Code's.
+func (l launch) resumesOMP() bool {
+	return !l.runsClaude() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
+}
+
 // Spawn validation admits only claims that have a slot.
 func (l launch) slot() claim.Agent {
 	slot, _ := l.spec.Claim.Slot()
@@ -685,6 +728,10 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		secrets[dispatchTokenKey] = r.dispatch.Bearer
 	}
 	l.secrets, l.prompt = secrets, prompt
+	l.proxied = r.proxiesGitHubIn(nil, launcherOf(l.slot()))
+	if l.proxied {
+		l.proxyDefault, l.proxyPairs = r.proxyRoute(spec)
+	}
 	// Fail before touching the pod if the prompt overruns a launcher start frame; relaunch rechecks
 	// the final command.
 	if err := l.checkStartFrame(launcherCommand(l, r)); err != nil {
@@ -918,6 +965,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
+		annotations[kataKernelParamsAnnotation] = kataGuestKernelParams
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -963,7 +1011,10 @@ func kubeletEscape(text string) string {
 // deployment's trusted list in its root (ghconfig.PairsFile, ghconfig.PrepushRepositoriesFile), at
 // the volume's mode 0440, like every file of it. A role with no directory gets an empty directory
 // instead, the pairs file and the list included: a Secret projection with no items would project
-// every key of the Secret, the launcher token among them.
+// every key of the Secret, the launcher token among them. A slot behind the broker's proxy holds no
+// directory (gitHubBundles), and its volume projects the deployment's trusted list alone, which
+// the push step reads at its one fixed path whatever bundle the role's gh reads: a kept pod tells
+// such a slot by its projecting no hosts directory (proxiesGitHubIn).
 func (r *Runtime) volumes(l launch) []corev1.Volume {
 	providers, _ := r.providers()
 	memory := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
@@ -978,7 +1029,11 @@ func (r *Runtime) volumes(l launch) []corev1.Volume {
 			corev1.Volume{Name: roleVolume(claim.SlotVolumeState, role), VolumeSource: memory},
 		)
 		gh := corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}
-		if items := ghItemsOf(l.gitHubDirs[role]); len(items) > 0 {
+		items := ghItemsOf(l.gitHubDirs[role])
+		if r.proxiesGitHubIn(nil, role) {
+			items = []corev1.KeyToPath{{Key: PrepushRepositoriesKey, Path: ghconfig.PrepushRepositoriesFile}}
+		}
+		if len(items) > 0 {
 			gh = corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 				SecretName:  roleSecretName(l.name, role),
 				Items:       items,
@@ -1545,7 +1600,7 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	// rather than moving the role onto a session id the daemon never recorded. A resume of a
 	// session named by its id alone resumes a recorded session too, so it is held the same way; a
 	// Claude role's resume is Claude Code's.
-	if !l.runsClaude() && (spec.ResumeSessionFile != "" || spec.ResumeSession != "") {
+	if l.resumesOMP() {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

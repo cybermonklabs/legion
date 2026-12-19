@@ -1,0 +1,7 @@
+{
+  "basis": "create table refs_result_forms_owed, then create index … on refs_result_forms_owed: the index's table is the one touch, a table this file creates.",
+  "mode": "transactional",
+  "allowed": ["refs_result_forms_owed"],
+  "required": ["refs_result_forms_owed"],
+  "first": ["refs_result_forms_owed"]
+}

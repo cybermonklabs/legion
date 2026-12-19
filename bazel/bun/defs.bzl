@@ -21,8 +21,12 @@ bun_output: the same build action for a command that writes a directory outside 
 
 The two test macros run bazel/bun/runner.sh, which copies declared files into $TEST_TMPDIR.
 Every target holds the pinned Bun, .bun-version and //:bazel_pins; targets with the install
-also hold the node_modules repository and //:bun_install_inputs. A deadline bounds the whole
-run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
+also hold //:bun_install_key (bazel/bun/install-key.ts: every manifest field but those no
+install reads), the install's workspace list, beside which the runner finds node_modules, and
+their package's own package.json, not every workspace's manifest: an edit to a field no install
+reads (a script, a version, a note) reruns only the targets that hold that manifest themselves,
+those of its package and those that read it by path, which name it. A deadline bounds
+the whole run through //bazel/sh:deadline.sh. bun_build and bun_output use bazel/bun/build.sh and
 bazel/bun/output.sh and the declared @bun_checkout//:install archive to publish the install into
 their build copy.
 
@@ -38,9 +42,12 @@ runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
-files the copy holds: `<name>_tracked`, a tracked_paths list of the main repository's source files
-among the target's data, is a declared input of the test, so a change to which files the target
-declares changes its key, and the run reads no checkout's own index.
+files the copy holds (runner.sh --git-index): `<name>_tracked`, a tracked_paths list of the main
+repository's source files among the target's data, is a declared input of the test, so a change to
+which files the target declares changes its key, and the run reads no checkout's own index. With
+`git_index = "objects"` the index is git add's, which writes each file's object, so a `before` can
+commit the copy; with `git_index = "ids"` it holds object ids alone and no object is written
+(runner.sh --git-index-ids), for a target that only lists or greps a large tree.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -54,24 +61,47 @@ _PINS = [
     "//:bazel_pins",
 ]
 
+# The install a target runs on: its key (//:bun_install_key, whose srcs are the install's inputs,
+# so bazel-diff selects the target when one changes and bazel/test-inventory.sh finds them reaching
+# it), and the install's workspace list, which the runner finds node_modules beside and whose
+# bytes change only when the workspaces do.
 _INSTALL = [
-    "@bun_deps//:package.json",
-    "//:bun_install_inputs",
+    "@bun_deps//:workspaces.txt",
+    "//:bun_install_key",
 ]
+
+# Each manifest of the install (//:bun_install_inputs), by the directory that holds it: a Bun test
+# holds the one of the directory it runs in, whose scripts `bun run` reads.
+_MANIFESTS = {
+    ".": "//:package.json",
+    "docs/site": "//docs/site:package.json",
+    "packages/cipher-client": "//packages/cipher-client:package.json",
+    "packages/claude-envoy": "//packages/claude-envoy:package.json",
+    "packages/contracts": "//packages/contracts:package.json",
+    "packages/dispatch": "//packages/dispatch:package.json",
+    "packages/dispatch/e2e": "//packages/dispatch:e2e/package.json",
+    "packages/envoy-client": "//packages/envoy-client:package.json",
+    "packages/envoy/internal/dispatch/pmdoc/gen": "//packages/envoy/internal/dispatch/pmdoc/gen:package.json",
+    "packages/pi-envoy": "//packages/pi-envoy:package.json",
+    "packages/pi-legion": "//packages/pi-legion:package.json",
+    "packages/pi-shared": "//packages/pi-shared:package.json",
+    "packages/proof-editor": "//packages/proof-editor:package.json",
+    "packages/test-fixtures": "//packages/test-fixtures:package.json",
+}
 
 # A `before` for a target whose tests read packages/contracts/dist (Playwright's Node, which reads
 # the package's built modules): the contracts build in the target's own copy, which then holds
 # //packages/contracts:srcs. Nothing commits dist/, and the build takes under a second.
 BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 
-# A `before` for a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
+# The `overlay` of a target that compiles or reads @legion/contracts' Dispatch API modules, or reads
 # the OpenAPI documents (packages/contracts/schemas/dispatch-openapi*.json) assembled from their
 # committed entries, and runs no gen-api.ts of its own (the typechecks of the script directories,
 # the test lanes of packages/dispatch and the suites that import envoy-client's route-answers.ts
 # among them): the root manifest's postinstall, which the install of bazel/bun/repositories.bzl
-# does not run (--ignore-scripts), in the target's own copy. The target holds
-# //packages/contracts:api_documents.
-GEN_API = "bun packages/contracts/scripts/gen-api.ts"
+# does not run (--ignore-scripts), built once by a cached action and copied onto the target's copy
+# at its paths, in place of running gen-api.ts in each copy.
+API_GENERATED = "//packages/contracts:api_generated"
 
 def same_test_script(package, want):
     """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
@@ -100,12 +130,21 @@ def _tracked_paths_impl(ctx):
     ctx.actions.write(listing, "".join([path + "\n" for path in sorted(paths.keys())]))
     return [DefaultInfo(files = depset([listing]), runfiles = ctx.runfiles([listing]))]
 
-# What a git_index test's copy commits (bazel/bun/runner.sh --git-index): the declared source files,
+# What a git_index test's copy indexes (bazel/bun/runner.sh --git-index): the declared source files,
 # which are what CI's clean checkout tracks of them. A generated file is no checkout's.
 _tracked_paths = rule(
     implementation = _tracked_paths_impl,
     attrs = {"srcs": attr.label_list(allow_files = True)},
 )
+
+def _canonical(label):
+    """A label of the calling package written whole (//<package>:<name>), so two ways of writing
+    one label compare equal; a label of another repository, or not a string, as it is."""
+    if type(label) != "string" or label.startswith("@"):
+        return label
+    if label.startswith("//"):
+        return label if ":" in label else "%s:%s" % (label, label.split("/")[-1])
+    return "//%s:%s" % (native.package_name(), label.removeprefix(":"))
 
 def _rlocationpath(ctx, file):
     """file's path in the runfiles tree, as $(rlocationpath) gives it."""
@@ -139,7 +178,7 @@ _RUNNER = "//bazel/bun:runner.sh"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
-def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
+def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = None, store_in_copy = False, output_files = [], deadline = None, check = None, services = [], tools = [], images = [], overlay = None, **kwargs):
     options = []
     if junit:
         options.append("--junit")
@@ -153,7 +192,9 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if install or "no-sandbox" not in (tags or []):
             fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
         options.append("--checkout")
-    if git_index and checkout:
+    if git_index not in [None, "objects", "ids"]:
+        fail("%s: git_index is %r: take \"objects\" (git add, so a before can commit) or \"ids\" (object ids alone)" % (name, git_index))
+    if git_index != None and checkout:
         fail("%s: a run in the checkout runs in a git repository already, so it takes no git_index" % name)
     if store_in_copy:
         if not install:
@@ -182,9 +223,17 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         # bazel/test-inventory.sh's lock-inputs check holds the install's inputs to every Bun target
         # but these.
         tags.append("bun-no-install")
-    # A file a target names twice (a package glob and a shared list both holding it) is named
-    # once: Bazel refuses a label given twice in one attribute.
-    data = list({label: None for label in data + _PINS + (_INSTALL if install else []) + ([check] if check else []) + ([overlay] if overlay else [])}.keys())
+    # The manifest of the directory the command runs in, where it is one of the install's.
+    run_directory = (directory if directory != None else native.package_name()) or "."
+    manifest = [_MANIFESTS[run_directory]] if install and run_directory in _MANIFESTS else []
+
+    # A file a target names twice (a package glob and a shared list both holding it, or the run
+    # directory's manifest as a file of the package and as the label above) is named once: Bazel
+    # refuses a label given twice in one attribute, however each is written.
+    named = {}
+    for label in data + _PINS + (_INSTALL + manifest if install else []) + ([check] if check else []) + ([overlay] if overlay else []):
+        named.setdefault(_canonical(label), label)
+    data = list(named.values())
     for service in services:
         if service not in SERVICES:
             fail("%s: no service %s: choose from %s" % (name, service, ", ".join(sorted(SERVICES.keys()))))
@@ -193,7 +242,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
     for service in ["postgres", "postgres_pg_stat"]:
         if service in services:
             fail("%s: Bun's SQL client refuses the %s service's one-iteration SCRAM verifier: name postgres_bun, its server at 4,096 iterations" % (name, service))
-    if git_index:
+    if git_index != None:
         # The source files the copy holds: those of the data, the runner, with-tools.sh where it
         # wraps the runner, deadline.sh where it is the test's program (a deadline and no
         # services: a service owner's timed test runs it only as its executable, under the test's
@@ -211,6 +260,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             visibility = ["//visibility:private"],
         )
         options += ["--git-index", "$(rlocationpath :%s)" % tracked]
+        if git_index == "ids":
+            options.append("--git-index-ids")
         data = data + [":" + tracked]
         # The list is read under TEST_SRCDIR; the copy does not hold it.
         env["BUN_RUNNER_RUNFILE_ONLY_GIT_INDEX"] = "$(rlocationpath :%s)" % tracked
@@ -236,7 +287,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         env[_RUNFILE_ONLY + "RUNFILE_KINDS"] = "$(rlocationpath :%s)" % kinds
     args = [
         "$(rlocationpath @bun//:bun)",
-        "$(rlocationpath @bun_deps//:package.json)" if install else "-",
+        "$(rlocationpath @bun_deps//:workspaces.txt)" if install else "-",
         # The root is `.`: Bazel's tokenizing of args drops an empty word.
         (directory if directory != None else native.package_name()) or ".",
     ] + options + ["--"] + command
@@ -301,7 +352,7 @@ def bun_test(
         before = None,
         tmpdir_left_empty = False,
         checkout = False,
-        git_index = False,
+        git_index = None,
         store_in_copy = False,
         env = None,
         tags = None,
@@ -311,6 +362,7 @@ def bun_test(
         services = [],
         tools = [],
         images = [],
+        overlay = None,
         **kwargs):
     """One `bun test` run: the test files srcs.
 
@@ -330,7 +382,9 @@ def bun_test(
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the declared source files it
-        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks.
+        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks: "objects"
+        writes each file's object (git add), so a `before` can commit the copy; "ids" indexes
+        object ids alone, writing no object, for a target that only lists or greps a large tree.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
@@ -352,10 +406,13 @@ def bun_test(
         requires-docker (bazel/sh/defs.bzl): with-tools.sh loads each into the test's Docker
         before the runner runs. Each loads under the tag bazel/images/tags.bzl gives it, which
         env passes the tests to start rather than its digest, since a digest makes Docker pull.
+      overlay: the label of a directory whose files are each at their path from the root (a test
+        group's import closure, packages/dispatch/e2e/import-closure.bzl), copied onto the copy's
+        root in place of the directory itself; it joins data.
       **kwargs: passed to sh_test.
     """
     command = ["bun", "run", script] if script else ["bun", "test"]
-    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, **kwargs)
+    _runner_test(name, command + bun_args, srcs + data, install, directory, True, before, tmpdir_left_empty, env, tags, checkout = checkout, git_index = git_index, store_in_copy = store_in_copy, output_files = output_files, deadline = deadline, check = check, services = services, tools = tools, images = images, overlay = overlay, **kwargs)
 
 def bun_script_test(
         name,

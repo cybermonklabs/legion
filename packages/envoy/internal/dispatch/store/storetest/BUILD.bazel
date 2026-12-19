@@ -51,12 +51,14 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "restore.go",
         "rollback.go",
         "second.go",
         "send_request_key_column.go",
         "sent.go",
         "server_template.go",
         "storetest.go",
+        "table_items.go",
         "traced.go",
         "xidwindow.go",
         "xidwindow_gaps.go",
@@ -89,6 +91,7 @@ go_library(
         "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
         "@rules_go//go/platform:android": [
@@ -105,6 +108,7 @@ go_library(
 
 go_test(
     name = "storetest_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = [
         "admin_late_test.go",
         "built_test.go",
@@ -113,11 +117,14 @@ go_test(
         "jit_test.go",
         "past_end_test.go",
         "pool_hold_test.go",
+        "restore_test.go",
         "sent_test.go",
+        "sent_wire_test.go",
         "server_template_children_test.go",
         "server_template_rows_test.go",
         "server_template_test.go",
         "storetest_test.go",
+        "table_items_test.go",
         "teardown_bound_test.go",
         "teardown_end_test.go",
         "template_bound_test.go",
@@ -142,6 +149,10 @@ go_test(
     embed = [":storetest"],
     race = "on",  # keep
     services = ["postgres"],
+    # The PostgreSQL 18 pg_dump and pg_restore of the postgresql tool, first on PATH:
+    # restore_test.go restores a dump (Restore), and the runner's own clients are older than the
+    # server.
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/testcleanup",
@@ -151,6 +162,7 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
+        "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
     ] + select({
         "@rules_go//go/platform:android": [
@@ -171,6 +183,7 @@ go_test(
 # machine that cannot judge them fails them by name.
 go_test_part(
     name = "storetest_host_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.run",
@@ -186,6 +199,7 @@ go_test_part(
 # database.
 go_test_part(
     name = "storetest_quota_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.run",
@@ -207,6 +221,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "storetest_alone_test",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "storetest_test",
     args = [
         "-test.skip",
@@ -215,6 +230,8 @@ go_test_part(
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
     tags = ["exclusive"],
+    # As storetest_test's: a part inherits no tool, and restore_test.go runs here too.
+    tools = ["postgresql"],
 )
 
 # A file the tests of another package read, named in the data of that test:

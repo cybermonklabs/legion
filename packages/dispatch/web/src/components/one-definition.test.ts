@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { flexRender as libraryFlexRender } from "@tanstack/react-table";
 
@@ -1035,7 +1035,8 @@ describe("the shared controls are defined once, under components/", () => {
   });
 
   /** Each shared control, by its component's name and the key of `CONTROL` that holds the
-   *  `data-control` value it sets: the key in PascalCase is the component's name and its file's. */
+   *  `data-control` value it sets: the key in PascalCase is the component's name and its file's,
+   *  which stands in `components/`, or in `components/list/` where the control is a list part. */
   const SHARED_CONTROLS = Object.keys(CONTROL).map(
     (key) => [`${key.charAt(0).toUpperCase()}${key.slice(1)}`, key] as const
   );
@@ -1043,9 +1044,16 @@ describe("the shared controls are defined once, under components/", () => {
   test.each(SHARED_CONTROLS)(
     "%s is exported from components/ and sets its own `data-control`, and no page defines one",
     (name, key) => {
+      // The component's file is `components/<Name>.tsx` or `components/list/<Name>.tsx`, exactly
+      // one of the two, and it is read from whichever exists.
+      const homes = [`${name}.tsx`, `list/${name}.tsx`].filter((home) =>
+        existsSync(join(import.meta.dir, home))
+      );
+      expect(homes).toHaveLength(1);
+      const [home] = homes;
       const source = stripComments(
-        readFileSync(join(import.meta.dir, `${name}.tsx`), "utf8"),
-        `components/${name}.tsx`
+        readFileSync(join(import.meta.dir, home), "utf8"),
+        `components/${home}`
       );
       expect(source).toMatch(new RegExp(`\\bexport\\s+function\\s+${name}\\b`));
       expect(source).toMatch(new RegExp(`\\bCONTROL\\.${key}\\b`));

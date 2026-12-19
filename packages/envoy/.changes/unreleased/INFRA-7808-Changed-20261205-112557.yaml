@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  A document version too large to cut its excerpts in its request (more than 2,000 blocks,
+  A document version too large to cut its excerpts in its request (more than 1,600 blocks,
   written through the upload path), or an upload that changes nothing, now owes the document's
   excerpts in one row, and updates no mention row of `refs` that it keeps. Before, it set
   `excerpt_version` null on every mention row of the document, and the pass that recorded the

@@ -40,6 +40,7 @@ go_library(
 
 go_test(
     name = "mergebotstore_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 47.0 s
     srcs = [
         "acceptance_gap_regression_test.go",
         "group_at_test.go",
@@ -70,6 +71,7 @@ go_test(
         "staging_told_index_test.go",
         "staging_told_markers_test.go",
         "store_test.go",
+        "suffix_stays_test.go",
         "tested_bases_test.go",
         "tree_claims_test.go",
         "unknown_stagings_test.go",

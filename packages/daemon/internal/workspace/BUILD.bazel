@@ -31,6 +31,7 @@ go_library(
         "start_at_branch.go",
         "steps.go",
         "taskcopylock.go",
+        "verified_history.go",
         "work.go",
     ],
     embedsrcs = ["stale-git-lock-note.txt"],
@@ -59,6 +60,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 178.4 s
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",
@@ -100,6 +102,7 @@ go_test(
         "task_suffix_test.go",
         "taskdir_fixture_test.go",
         "testhelpers_test.go",
+        "verified_history_test.go",
         "work_test.go",
         "workspace_test.go",
     ],

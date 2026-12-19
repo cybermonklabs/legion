@@ -213,7 +213,7 @@ func awaitStreamLeader(ctx context.Context, logger *slog.Logger, js nats.JetStre
 // runs only after a raise or a create of it answered, or a read found it. The one exception is a
 // member that has not yet applied a create, which answers "stream not found" for it
 // (bucketAppliedInterval): after a create (streamStep.awaitsApply) that answer is read again. A
-// read the server leaves unanswered (unanswered) says nothing of the stream, so it is read again,
+// read the server leaves unanswered (Unanswered) says nothing of the stream, so it is read again,
 // as sentAgain sends a request again. A read the connection's loss cut off
 // (ErrRequestLostWithConnection), or one refused while it reconnects (ErrReconnecting), waits for
 // the connection before it reads again (awaitStreamReconnect). That wait's RequestTimeout cap ends
@@ -231,7 +231,7 @@ func awaitStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCont
 			return fmt.Errorf("%s %s: %s when the wait ended, a read in flight: %s: %w", step, stream, want, behind, context.Cause(ctx))
 		case !answered:
 			behind = fmt.Sprintf("the stream's read drew no answer within %s", wait)
-		case unanswered(err) || errors.Is(err, ErrReconnecting):
+		case Unanswered(err) || errors.Is(err, ErrReconnecting):
 			behind = "the stream's read drew no answer: " + err.Error()
 		case step.awaitsApply() && BucketMissing(err):
 			behind = "the member has not applied the create yet: " + err.Error()
@@ -331,7 +331,7 @@ func awaitApplied[T any](ctx context.Context, logger *slog.Logger, what, waiting
 	}
 }
 
-// sentAgain is what send answers, sent again while the server leaves it unanswered (unanswered)
+// sentAgain is what send answers, sent again while the server leaves it unanswered (Unanswered)
 // and ctx lasts, with request naming it in the line each further send logs to logger: the stream
 // read and the create of ensureStreamWithConfig, the handle open EnsureKeyValue makes, and
 // EnsureKeyValue's lookup of a KV bucket and its create (kv_ensure.go). A wait that runs out is
@@ -406,7 +406,7 @@ func sentAgain[T any](ctx context.Context, logger *slog.Logger, request string, 
 		if !answered {
 			return last, unansweredUntil(sends-1, lastErr, context.Cause(ctx))
 		}
-		if !unanswered(err) {
+		if !Unanswered(err) {
 			return answer, err
 		}
 		last, lastErr = answer, err
@@ -432,7 +432,7 @@ func awaitReconnect(ctx context.Context, clk clock.Clock, err error) {
 
 // unansweredUntil is sentAgain's error once ended, its context's cause, stopped it: the sends it
 // made with no answer and the last of those sends' errors, nats.ErrTimeout,
-// context.DeadlineExceeded or ErrRequestLostWithConnection, which unanswered() still reads through
+// context.DeadlineExceeded or ErrRequestLostWithConnection, which Unanswered() still reads through
 // it, beside ended. The caller names the request (namedRequest), as it names the server's answers.
 func unansweredUntil(sends int, last, ended error) error {
 	if last == nil {
@@ -541,7 +541,7 @@ func limitedRead[T any](ctx context.Context, limit *readLimit, read func() (T, e
 	value, answered, err = Bounded(readCtx, nil, read)
 	switch {
 	case answered && (errors.Is(err, ErrRequestLostWithConnection) || errors.Is(err, ErrReconnecting)):
-	case !answered || unanswered(err):
+	case !answered || Unanswered(err):
 		limit.lost()
 	default:
 		limit.answered(limit.clock.Now().Sub(sent))

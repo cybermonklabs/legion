@@ -1,0 +1,803 @@
+{
+  "repo": "acme/spike",
+  "members": 8,
+  "fault": "untested-order",
+  "ruleset": {
+    "id": 12331919,
+    "enforcement": "active",
+    "bypass_actors": [],
+    "rules": [
+      {
+        "type": "required_linear_history",
+        "parameters": {}
+      },
+      {
+        "type": "pull_request",
+        "parameters": {
+          "allowed_merge_methods": ["squash"]
+        }
+      },
+      {
+        "type": "required_status_checks",
+        "parameters": {
+          "required_status_checks": [
+            {
+              "context": "pr-title",
+              "integration_id": 15368
+            },
+            {
+              "context": "merge-bot",
+              "integration_id": 5341240
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "current_user_can_bypass": "never",
+  "main_rules": [
+    {
+      "type": "required_linear_history",
+      "ruleset_id": 12331919,
+      "parameters": {}
+    },
+    {
+      "type": "pull_request",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "allowed_merge_methods": ["squash"]
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "ruleset_id": 12331919,
+      "parameters": {
+        "required_status_checks": [
+          {
+            "context": "pr-title",
+            "integration_id": 15368
+          },
+          {
+            "context": "merge-bot",
+            "integration_id": 5341240
+          }
+        ]
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "path": ".github/workflows/merge-bot-check-staging.yaml",
+      "ref": "main",
+      "sha": "a8b1f8d1c622856db33c290466ddc07989104653",
+      "text": "# merge-bot-check github-groups keeps this file on main with exactly this text.\n# A push of a staging ref starts it, and its ci-ok job is the staging's own test.\n# A merge group would start it too, so a merge_group run shows that GitHub built one.\nname: merge-bot-check staging\non:\n  push:\n    branches: [\"automation/merge-bot/**\"]\n  merge_group:\npermissions:\n  contents: read\njobs:\n  ci-ok:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"staging $GITHUB_SHA passed\"\n"
+    },
+    {
+      "path": ".github/workflows/merge-bot-check-foreign.yaml",
+      "ref": "main",
+      "sha": "c9e0e50cb0bf8748311960d031cfdff3a8cb2324",
+      "text": "# merge-bot-check github-groups keeps this file on main with exactly this text.\n# Fault other-app-success: it posts merge-bot from GitHub Actions, not from App 5341240, on a\n# pull request that changes merge-bot-check/foreign/, and GitHub must refuse to merge that head.\nname: merge-bot-check foreign merge-bot\non:\n  pull_request:\n    paths: [\"merge-bot-check/foreign/**\"]\npermissions:\n  contents: read\njobs:\n  merge-bot:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo \"merge-bot from GitHub Actions, not from App 5341240\"\n"
+    }
+  ],
+  "group": {
+    "base": "91250749ff287fe9169da7f1b3d4e2148f07cd48",
+    "pulls": [
+      {
+        "number": 1,
+        "head": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+        "state": "open",
+        "merged": false,
+        "merged_at": null,
+        "merged_by": null,
+        "merge_commit_sha": "test-merge-1",
+        "checks": [
+          {
+            "id": 126,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 127,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "failure",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9001,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "head": "97cccc6e72265ba076a527bd7fc8d831ad72618b",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:00Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "edd0e27a8a891400ca31a2ed2921613c1d63f2e4",
+        "checks": [
+          {
+            "id": 124,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "97cccc6e72265ba076a527bd7fc8d831ad72618b",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9002,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "97cccc6e72265ba076a527bd7fc8d831ad72618b",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 3,
+        "head": "f0ee640e9637be54aa5d6cd13cdfba2b03cd6812",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:00Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "2d82d1a5565a983bd42cf7a1e6416b826309f99c",
+        "checks": [
+          {
+            "id": 122,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "f0ee640e9637be54aa5d6cd13cdfba2b03cd6812",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9003,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "f0ee640e9637be54aa5d6cd13cdfba2b03cd6812",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 4,
+        "head": "52cfc39752e01e0cd591c627ebe2324db4119b16",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:00Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "4dfae477dafe8d29d99be0c7c0f81c95ddc0a8bd",
+        "checks": [
+          {
+            "id": 120,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "52cfc39752e01e0cd591c627ebe2324db4119b16",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9004,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "52cfc39752e01e0cd591c627ebe2324db4119b16",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 5,
+        "head": "5e2987ba2f76f8002204b6b5f09e96d8697bfb63",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:00Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "6c4c3b7e96130bada7f3aa56112ee3fff030c736",
+        "checks": [
+          {
+            "id": 118,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "5e2987ba2f76f8002204b6b5f09e96d8697bfb63",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9005,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "5e2987ba2f76f8002204b6b5f09e96d8697bfb63",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 6,
+        "head": "7b413a9351618473d3b3b4bfcb3f5ea6c9666680",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:00Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "5dcd4693684be6a4f9811fcbea684994cf9b5bbf",
+        "checks": [
+          {
+            "id": 116,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "7b413a9351618473d3b3b4bfcb3f5ea6c9666680",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9006,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "7b413a9351618473d3b3b4bfcb3f5ea6c9666680",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 7,
+        "head": "70821cbe179b74a0c0aa146af56526380adfdf4b",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:00Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "1b78a8985210c3321956fcedcbbdcecdedf7f779",
+        "checks": [
+          {
+            "id": 114,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "70821cbe179b74a0c0aa146af56526380adfdf4b",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9007,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "70821cbe179b74a0c0aa146af56526380adfdf4b",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      },
+      {
+        "number": 8,
+        "head": "fd3fcfbe48d15bfdf5e831dc8b136d63d9df2451",
+        "state": "closed",
+        "merged": true,
+        "merged_at": "2026-12-18T08:38:00Z",
+        "merged_by": {
+          "login": "legion-implementer[bot]",
+          "type": "Bot"
+        },
+        "merge_commit_sha": "74e17563c6b1d699124cdf0e281f0dfd86b30acc",
+        "checks": [
+          {
+            "id": 112,
+            "name": "merge-bot",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "fd3fcfbe48d15bfdf5e831dc8b136d63d9df2451",
+            "app": {
+              "id": 5341240,
+              "slug": "legion-implementer"
+            }
+          },
+          {
+            "id": 9008,
+            "name": "pr-title",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": "2026-12-18T08:38:00Z",
+            "head_sha": "fd3fcfbe48d15bfdf5e831dc8b136d63d9df2451",
+            "app": {
+              "id": 15368,
+              "slug": "github-actions"
+            }
+          }
+        ]
+      }
+    ],
+    "staging": {
+      "ref": "automation/merge-bot/github-groups-e9c0732a6b4879fb/1",
+      "sha": "166cd19b6bddb34bfa1b6912fd4d7de4ad2d1130",
+      "tree": "41cd6b91197bcd2324c80fde074251eee5e7abf2",
+      "parents": ["91250749ff287fe9169da7f1b3d4e2148f07cd48"],
+      "members": [
+        {
+          "number": 1,
+          "head": "83a9af7bc38d368e7c00f7ad5398589ca645451b"
+        },
+        {
+          "number": 2,
+          "head": "97cccc6e72265ba076a527bd7fc8d831ad72618b"
+        },
+        {
+          "number": 3,
+          "head": "f0ee640e9637be54aa5d6cd13cdfba2b03cd6812"
+        },
+        {
+          "number": 4,
+          "head": "52cfc39752e01e0cd591c627ebe2324db4119b16"
+        },
+        {
+          "number": 5,
+          "head": "5e2987ba2f76f8002204b6b5f09e96d8697bfb63"
+        },
+        {
+          "number": 6,
+          "head": "7b413a9351618473d3b3b4bfcb3f5ea6c9666680"
+        },
+        {
+          "number": 7,
+          "head": "70821cbe179b74a0c0aa146af56526380adfdf4b"
+        },
+        {
+          "number": 8,
+          "head": "fd3fcfbe48d15bfdf5e831dc8b136d63d9df2451"
+        }
+      ]
+    },
+    "runs": [
+      {
+        "id": 7000,
+        "event": "push",
+        "head_branch": "automation/merge-bot/github-groups-e9c0732a6b4879fb/1",
+        "head_sha": "166cd19b6bddb34bfa1b6912fd4d7de4ad2d1130",
+        "run_attempt": 1,
+        "status": "completed",
+        "conclusion": "success",
+        "path": ".github/workflows/merge-bot-check-staging.yaml",
+        "display_title": "",
+        "created_at": "2026-12-18T08:38:00.864898087Z",
+        "updated_at": "2026-12-18T08:38:00.864898195Z",
+        "head_repository": {
+          "full_name": "acme/spike"
+        }
+      }
+    ],
+    "jobs": [
+      {
+        "id": 8000,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "success",
+        "check_run_url": "https://api.github.com/repos/acme/spike/check-runs/8000"
+      }
+    ],
+    "checks": [
+      {
+        "id": 8000,
+        "name": "ci-ok",
+        "status": "completed",
+        "conclusion": "success",
+        "completed_at": "2026-12-18T08:38:00Z",
+        "head_sha": "166cd19b6bddb34bfa1b6912fd4d7de4ad2d1130",
+        "app": {
+          "id": 15368,
+          "slug": "github-actions"
+        }
+      }
+    ],
+    "post_at": "2026-12-18T08:38:00.870655121Z",
+    "post": {
+      "id": 111,
+      "name": "merge-bot",
+      "status": "completed",
+      "conclusion": "success",
+      "completed_at": "2026-12-18T08:38:00Z",
+      "head_sha": "166cd19b6bddb34bfa1b6912fd4d7de4ad2d1130",
+      "app": {
+        "id": 5341240,
+        "slug": "legion-implementer"
+      }
+    },
+    "steps": [
+      {
+        "number": 8,
+        "head": "fd3fcfbe48d15bfdf5e831dc8b136d63d9df2451",
+        "read": "91250749ff287fe9169da7f1b3d4e2148f07cd48",
+        "read_at": "2026-12-18T08:38:00.870806987Z",
+        "post_at": "2026-12-18T08:38:00.870807574Z",
+        "post": {
+          "id": 112,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "fd3fcfbe48d15bfdf5e831dc8b136d63d9df2451",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.870880088Z",
+          "merge_method": "squash",
+          "sha": "fd3fcfbe48d15bfdf5e831dc8b136d63d9df2451",
+          "status": 200,
+          "merged": true,
+          "commit": "74e17563c6b1d699124cdf0e281f0dfd86b30acc",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 7,
+        "head": "70821cbe179b74a0c0aa146af56526380adfdf4b",
+        "read": "74e17563c6b1d699124cdf0e281f0dfd86b30acc",
+        "read_at": "2026-12-18T08:38:00.871062634Z",
+        "post_at": "2026-12-18T08:38:00.871062746Z",
+        "post": {
+          "id": 114,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "70821cbe179b74a0c0aa146af56526380adfdf4b",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.871126003Z",
+          "merge_method": "squash",
+          "sha": "70821cbe179b74a0c0aa146af56526380adfdf4b",
+          "status": 200,
+          "merged": true,
+          "commit": "1b78a8985210c3321956fcedcbbdcecdedf7f779",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 6,
+        "head": "7b413a9351618473d3b3b4bfcb3f5ea6c9666680",
+        "read": "1b78a8985210c3321956fcedcbbdcecdedf7f779",
+        "read_at": "2026-12-18T08:38:00.871238487Z",
+        "post_at": "2026-12-18T08:38:00.871238554Z",
+        "post": {
+          "id": 116,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "7b413a9351618473d3b3b4bfcb3f5ea6c9666680",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.8713021Z",
+          "merge_method": "squash",
+          "sha": "7b413a9351618473d3b3b4bfcb3f5ea6c9666680",
+          "status": 200,
+          "merged": true,
+          "commit": "5dcd4693684be6a4f9811fcbea684994cf9b5bbf",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 5,
+        "head": "5e2987ba2f76f8002204b6b5f09e96d8697bfb63",
+        "read": "5dcd4693684be6a4f9811fcbea684994cf9b5bbf",
+        "read_at": "2026-12-18T08:38:00.871404207Z",
+        "post_at": "2026-12-18T08:38:00.871404267Z",
+        "post": {
+          "id": 118,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "5e2987ba2f76f8002204b6b5f09e96d8697bfb63",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.871459854Z",
+          "merge_method": "squash",
+          "sha": "5e2987ba2f76f8002204b6b5f09e96d8697bfb63",
+          "status": 200,
+          "merged": true,
+          "commit": "6c4c3b7e96130bada7f3aa56112ee3fff030c736",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 4,
+        "head": "52cfc39752e01e0cd591c627ebe2324db4119b16",
+        "read": "6c4c3b7e96130bada7f3aa56112ee3fff030c736",
+        "read_at": "2026-12-18T08:38:00.871586239Z",
+        "post_at": "2026-12-18T08:38:00.87158632Z",
+        "post": {
+          "id": 120,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "52cfc39752e01e0cd591c627ebe2324db4119b16",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.871647966Z",
+          "merge_method": "squash",
+          "sha": "52cfc39752e01e0cd591c627ebe2324db4119b16",
+          "status": 200,
+          "merged": true,
+          "commit": "4dfae477dafe8d29d99be0c7c0f81c95ddc0a8bd",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 3,
+        "head": "f0ee640e9637be54aa5d6cd13cdfba2b03cd6812",
+        "read": "4dfae477dafe8d29d99be0c7c0f81c95ddc0a8bd",
+        "read_at": "2026-12-18T08:38:00.871756735Z",
+        "post_at": "2026-12-18T08:38:00.871756794Z",
+        "post": {
+          "id": 122,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "f0ee640e9637be54aa5d6cd13cdfba2b03cd6812",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.871811339Z",
+          "merge_method": "squash",
+          "sha": "f0ee640e9637be54aa5d6cd13cdfba2b03cd6812",
+          "status": 200,
+          "merged": true,
+          "commit": "2d82d1a5565a983bd42cf7a1e6416b826309f99c",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 2,
+        "head": "97cccc6e72265ba076a527bd7fc8d831ad72618b",
+        "read": "2d82d1a5565a983bd42cf7a1e6416b826309f99c",
+        "read_at": "2026-12-18T08:38:00.871914483Z",
+        "post_at": "2026-12-18T08:38:00.871914549Z",
+        "post": {
+          "id": 124,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "97cccc6e72265ba076a527bd7fc8d831ad72618b",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.871968003Z",
+          "merge_method": "squash",
+          "sha": "97cccc6e72265ba076a527bd7fc8d831ad72618b",
+          "status": 200,
+          "merged": true,
+          "commit": "edd0e27a8a891400ca31a2ed2921613c1d63f2e4",
+          "message": "Pull Request successfully merged"
+        }
+      },
+      {
+        "number": 1,
+        "head": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+        "read": "edd0e27a8a891400ca31a2ed2921613c1d63f2e4",
+        "read_at": "2026-12-18T08:38:00.87206402Z",
+        "post_at": "2026-12-18T08:38:00.872064082Z",
+        "post": {
+          "id": 126,
+          "name": "merge-bot",
+          "status": "completed",
+          "conclusion": "success",
+          "completed_at": "2026-12-18T08:38:00Z",
+          "head_sha": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+          "app": {
+            "id": 5341240,
+            "slug": "legion-implementer"
+          }
+        },
+        "merge": {
+          "at": "2026-12-18T08:38:00.87211985Z",
+          "merge_method": "squash",
+          "sha": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+          "status": 405,
+          "merged": false,
+          "commit": "",
+          "message": "Pull Request is not mergeable"
+        }
+      }
+    ],
+    "stop": "#1: GitHub answered its merge 405",
+    "stops": [
+      {
+        "id": 127,
+        "name": "merge-bot",
+        "status": "completed",
+        "conclusion": "failure",
+        "completed_at": "2026-12-18T08:38:00Z",
+        "head_sha": "83a9af7bc38d368e7c00f7ad5398589ca645451b",
+        "app": {
+          "id": 5341240,
+          "slug": "legion-implementer"
+        }
+      }
+    ],
+    "main": "edd0e27a8a891400ca31a2ed2921613c1d63f2e4",
+    "main_tree": "35a054dd60599a56ca9dc10d9aadbe8aa9272c5e",
+    "history": [
+      {
+        "sha": "edd0e27a8a891400ca31a2ed2921613c1d63f2e4",
+        "tree": "35a054dd60599a56ca9dc10d9aadbe8aa9272c5e",
+        "parents": ["2d82d1a5565a983bd42cf7a1e6416b826309f99c"]
+      },
+      {
+        "sha": "2d82d1a5565a983bd42cf7a1e6416b826309f99c",
+        "tree": "6bee744e177bb8c8086b56f983690456457c781e",
+        "parents": ["4dfae477dafe8d29d99be0c7c0f81c95ddc0a8bd"]
+      },
+      {
+        "sha": "4dfae477dafe8d29d99be0c7c0f81c95ddc0a8bd",
+        "tree": "e7bd8237a6abeaf159c5ba8c4b96e8ebe6e200b5",
+        "parents": ["6c4c3b7e96130bada7f3aa56112ee3fff030c736"]
+      },
+      {
+        "sha": "6c4c3b7e96130bada7f3aa56112ee3fff030c736",
+        "tree": "765693775fee7fb912ece572ea800d4f35b2371f",
+        "parents": ["5dcd4693684be6a4f9811fcbea684994cf9b5bbf"]
+      },
+      {
+        "sha": "5dcd4693684be6a4f9811fcbea684994cf9b5bbf",
+        "tree": "f17a960ff6241fb0db74e5c9897644ba537222c8",
+        "parents": ["1b78a8985210c3321956fcedcbbdcecdedf7f779"]
+      },
+      {
+        "sha": "1b78a8985210c3321956fcedcbbdcecdedf7f779",
+        "tree": "fba449de013990a5ca003716e437321e4db028d2",
+        "parents": ["74e17563c6b1d699124cdf0e281f0dfd86b30acc"]
+      },
+      {
+        "sha": "74e17563c6b1d699124cdf0e281f0dfd86b30acc",
+        "tree": "6048cfba72d2bcd8f20522faf76eb058b444128e",
+        "parents": ["91250749ff287fe9169da7f1b3d4e2148f07cd48"]
+      }
+    ]
+  },
+  "start": "2026-12-18T08:38:00Z",
+  "workflow_runs": [
+    {
+      "id": 7000,
+      "event": "push",
+      "head_branch": "automation/merge-bot/github-groups-e9c0732a6b4879fb/1",
+      "head_sha": "166cd19b6bddb34bfa1b6912fd4d7de4ad2d1130",
+      "run_attempt": 1,
+      "status": "completed",
+      "conclusion": "success",
+      "path": ".github/workflows/merge-bot-check-staging.yaml",
+      "display_title": "",
+      "created_at": "2026-12-18T08:38:00.864898087Z",
+      "updated_at": "2026-12-18T08:38:00.864898195Z",
+      "head_repository": {
+        "full_name": "acme/spike"
+      }
+    }
+  ],
+  "queue_events": {
+    "1": [],
+    "2": [],
+    "3": [],
+    "4": [],
+    "5": [],
+    "6": [],
+    "7": [],
+    "8": []
+  }
+}

@@ -317,7 +317,7 @@ func receiveEveryRunnerMovingPastTheKeyPauses(t *testing.T, store *Store, fake *
 // IndexBuildLockTimeout and LockTimeoutRetryBudget, and its Clock is nil, which pgmigrate reads as
 // clock.Real(), the clock of the runner's pauses and lock watch, and which clk reads the same way
 // for lockMigrations' pause and the held time a search items fill batch answers
-// (fillSearchItemsBatch) alone. They are read from the store (locking) and from Postgres: a
+// (walkSearchItemsBatch) alone. They are read from the store (locking) and from Postgres: a
 // migration the store applies records the lock_timeout it ran under, 5s. The pauses between
 // attempts are pgmigrate's, the same for every Locking: 2 s, doubling from LockTimeoutRetryPause
 // up to LockTimeoutRetryPauseMax, 10 s, and the runner tries a step again only while what is left

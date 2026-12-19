@@ -205,6 +205,11 @@ type Credential struct {
 	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
 	// other credential, the deployment's shared agent token included.
 	ServiceAccount bool
+	// ServiceAccountIssuer is the name DISPATCH_OIDC_ISSUER gives the issuer that signed a
+	// ServiceAccount credential's token, and empty for its one bare issuer URL and for every other
+	// credential. A subject (Actor.Service) is one service account only beside its issuer: two
+	// trusted clusters can each run a service account of one name.
+	ServiceAccountIssuer string
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -2233,10 +2238,9 @@ type CheckResultRetractedEventPayload struct {
 	Reason       string `json:"reason"`
 }
 
-// CheckStateChangedEventType is the event that tells a check's issue that the state of one of its
-// `before_merge` checks at an open head, or at a head an open pull request has left, changed. This
-// release appends none and stores each state alone, since its rollback target does not know the
-// type (api's check states settler, publish).
+// CheckStateChangedEventType is the event Dispatch appends on a check's issue each time the state
+// of one of its `before_merge` checks at an open head, or at a head an open pull request has left,
+// changes.
 const CheckStateChangedEventType = "check.state_changed"
 
 // CheckStatesActor writes every check.state_changed: a system actor, since the state is what
@@ -2275,6 +2279,13 @@ type CheckStateChangedEventPayload struct {
 	// Serial counts the issue's check.state_changed events: 1, 2, 3 and on, one counter for the
 	// issue across all its heads.
 	Serial int64 `json:"serial"`
+	// Quiet marks an event that publishes a state a release that withheld check.state_changed
+	// stored before this process's settler started, unchanged since: the backlog the first start
+	// of a release that appends the event publishes (api's checkStatesBacklog). events.Quiet reads
+	// it, so the event wakes nobody and no follower of the issue is shown it as a card; the
+	// stream, the event log and the Legion daemon read it as every other. A change of state never
+	// sets it.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // MarshalJSON writes each list a writer left nil as [], never null: every reader of the event
@@ -2624,6 +2635,17 @@ func StateFileTokens(kind string, versions []Version) {
 // nor reads its markdown, out of TOAST or otherwise.
 const VersionSize = `coalesce(v.size, octet_length(v.markdown))`
 
+// KeptVersionCount is the count of the versions of the artifact a query reads from `artifacts`
+// under that name, with no alias, as docs.ArtifactColumns names the table too, as the artifact
+// keeps it (its row of artifact_version_counts, which triggers on artifact_versions keep), and
+// counted only where the artifact has no row there: one whose versions were all written before
+// the triggers and that the boot's fill (store.FillVersionCounts) has not reached, or one with no
+// version written since its creation. Postgres reads the count's subquery only for such an
+// artifact, so a kept count reads no version. At a cut the table answers no row (asof's
+// noRowAtAnyCut), so the count is of the versions made at or before the cut. It is never the
+// newest version's number: an import that keeps the numbers its events name can skip one.
+const KeptVersionCount = `coalesce((select kept.version_count from artifact_version_counts kept where kept.artifact_id = artifacts.id), (select count(*) from artifact_versions counted where counted.artifact_id = artifacts.id))`
+
 // Ask is a question with either a human answer or a recorded closure reason.
 type Ask struct {
 	ID         string  `json:"id"`
@@ -2689,6 +2711,9 @@ type Ask struct {
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
+	// Scope is the document a reader-specific read named for the ask's texts (TextScope), set on
+	// those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 	// Rewrite is the ask's rewrite where one runs, was written or failed (TextRewrite). Set on
 	// ask reads only (api.loadAskReadDetails, api.loadAskEditsAndRewrite), never on the ask.* event
 	// payloads.
@@ -3212,6 +3237,30 @@ func (a *AskAnswer) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// Line is the answer as one line of text, the one rendering of an answer Dispatch's server
+// shows: the labels it selected, ", " between them, then " - " and the text it was given, with
+// either half alone where the other is empty, and nothing where both are. An ask's answer part
+// (refs.AskParts), whose text and identity hash its index stores, the summary of an ask.answered
+// event (outbox's askAnswerText) and the Inbox's reply row of an answer (api's answerReplyRows)
+// are each this line. The TypeScript client renders its own copy (askAnswerText in
+// packages/envoy-client/src/ask-answer.ts); the shared cases of
+// testdata/cases/ask-answer-lines.json hold both to the same line.
+func (a AskAnswer) Line() string {
+	selected := strings.Join(a.Selected, ", ")
+	written := ""
+	if a.Text != nil {
+		written = *a.Text
+	}
+	switch {
+	case written == "":
+		return selected
+	case selected == "":
+		return written
+	default:
+		return selected + " - " + written
+	}
+}
+
 // OpenAskOwner identifies the issue or standalone project document holding an ask.
 type OpenAskOwner struct {
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
@@ -3323,6 +3372,9 @@ type MyReplyReply struct {
 	CreatedAt time.Time  `json:"created_at"`
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	DeletedBy *Actor     `json:"deleted_by,omitempty"`
+	// NamedDocument names, for the reader, the document a `#id` in FirstLine resolves against:
+	// the reply's own scope, or for an answer the ask's.
+	NamedDocument
 }
 
 // MyReplySession is the agent session an Agent row's thread was sent to: the session's id and the
@@ -4010,6 +4062,78 @@ type CommentDeliveryEventPayload struct {
 	ReplyID   *string `json:"reply_id"`
 }
 
+// TextScope is the document one read named for the `#id`s of one comment's, ask's or message's
+// text, for the reader of that read: the scope refs.ScopeColumn answered beside the text's row,
+// by refs.ScopeOf's rules and that reader's visibility. It is metadata of one answer to one
+// reader, so no stored row, event payload or frame of the bus carries it (`json:"-"` wherever it
+// stands); a read shape writes it as its question_document member (NamedDocument).
+//
+// Written as a member it takes the three states a client reads: absent where no read named it
+// (IsZero, read by `omitzero`), JSON null where the read named none, and the document's id as a
+// string otherwise. It is a comparable value, so a read shape that embeds it compares as it did.
+type TextScope struct {
+	// Named says a read named the text's document, or named none: false on a text no read named
+	// one for, such as the answer of a write or an event payload as it is stored.
+	Named bool
+	// Document is the id of the document, "" where the read named none for its reader.
+	Document string
+}
+
+// ScopeNamed is the scope a read answered for one text: document, the value of a scope column,
+// nil where the column answered none.
+func ScopeNamed(document *string) TextScope {
+	if document == nil {
+		return TextScope{Named: true}
+	}
+	return TextScope{Named: true, Document: *document}
+}
+
+// IsZero reports that no read named the scope, which `omitzero` leaves out of the object.
+func (s TextScope) IsZero() bool {
+	return !s.Named
+}
+
+// MarshalJSON writes a named scope: the document's id, or null where the read named none.
+func (s TextScope) MarshalJSON() ([]byte, error) {
+	if s.Document == "" {
+		return []byte("null"), nil
+	}
+	return json.Marshal(s.Document)
+}
+
+// UnmarshalJSON reads a member a read wrote as named: null is none, a string the document's id.
+// An absent member is never read, so it stays the zero value, not named.
+func (s *TextScope) UnmarshalJSON(data []byte) error {
+	var document *string
+	if err := json.Unmarshal(data, &document); err != nil {
+		return err
+	}
+	*s = ScopeNamed(document)
+	return nil
+}
+
+// JSONSchemaBytes is the schema of the member (the OpenAPI reflector's RawExposer): the
+// document's id or null. Absence is the member's json tag's to say.
+func (TextScope) JSONSchemaBytes() ([]byte, error) {
+	return []byte(`{"type":["string","null"]}`), nil
+}
+
+// NamedDocument is the question_document member of a read shape that carries the text of a
+// comment, an ask or a message: the id of the document a `#id` in that text resolves against for
+// the reader of the read (TextScope), JSON null where it resolves against none for that reader.
+// It is absent where no read named it - a write's answer, and an answer of a build before this
+// member - so its three states are the three a client reads: a document, none, or not named. A
+// read shape embeds it last, so the members before it keep their order.
+type NamedDocument struct {
+	QuestionDocument TextScope `json:"question_document,omitzero"`
+}
+
+// NamedDocumentOf is scope as a read shape writes it: absent where no read named it, null where
+// the read named none, and the document's id otherwise.
+func NamedDocumentOf(scope TextScope) NamedDocument {
+	return NamedDocument{QuestionDocument: scope}
+}
+
 type Comment struct {
 	ID         string  `json:"id"`
 	IssueKey   *string `json:"issue_key"`
@@ -4051,6 +4175,9 @@ type Comment struct {
 	// RepliesToBlock is the node id comments.replies_to_block stores, null for a comment that
 	// names no block; ReplyBlock is read from it, and only for a comment that names one.
 	RepliesToBlock *string `json:"-"`
+	// Scope is the document a reader-specific read named for the comment's body (TextScope), set
+	// on those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 }
 
 // ReplyBlock is the block a reply answers: its node id ('<item kind>/<item id>#<block id>') and
@@ -4091,6 +4218,10 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
+	// Scope is the document a reader-specific read named for Text: the scope of the item that
+	// holds the block (TextScope), set on those reads alone and never written to JSON, so no
+	// event payload that carries the block names it.
+	Scope TextScope `json:"-"`
 }
 
 // ItemBlocks is the answer of GET /api/v1/comments/{id}/blocks and GET
@@ -4376,6 +4507,9 @@ type Message struct {
 	// RepliesToBlock is the node id messages.replies_to_block stores, null for a message that
 	// names no block; ReplyBlock is read from it, and only for a message that names one.
 	RepliesToBlock *string `json:"-"`
+	// Scope is the document a reader-specific read named for the message's body (TextScope), set
+	// on those reads alone and never written to JSON.
+	Scope TextScope `json:"-"`
 }
 
 // MessageDelivery records one attempt to reach a live agent with a targeted message.
@@ -4565,12 +4699,12 @@ type MessageWithdrawnEventPayload struct {
 // implement, test and review), Version counts from 1 within the issue and phase, and Author is the
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
-// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); this
-// release appends no such event and stores none (api.recordHandoff), so every handoff it writes
-// omits it. StepSession is the session of the step the handoff reports, which the Legion daemon of
-// the issue's own project names when it writes the handoff a step's completion carries as itself
-// (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of its own step holds
-// none, since there Author is that session, and omits it.
+// handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
+// handoff of this release waits for no check state and stores none (api.recordHandoff), so every
+// handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
+// Legion daemon of the issue's own project names when it writes the handoff a step's completion
+// carries as itself (api.handoffStepSession, handoffs.step_session); a handoff an agent writes of
+// its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`
 	IssueKey          string    `json:"issue_key"`
@@ -4934,6 +5068,12 @@ type GraphNode struct {
 	Visibility     string      `json:"visibility,omitempty" enum:"project,author"`
 	Text           string      `json:"text,omitempty"`
 	Pin            *BlockPin   `json:"pin,omitempty"`
+	// NamedDocument names, on a node of a comment, an ask or a message a read of the graph
+	// resolved for its reader, the document a `#id` in that item's text resolves against for that
+	// reader (refs' node loaders read it beside the node), null where it resolves against none;
+	// on a document's node, the document itself (refs.ScopeOf of a document). A node of any other
+	// kind is no reference source and leaves it out.
+	NamedDocument
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
 	// at an edge's far end and for every other kind. A run whose answer is withdrawn - a comment
@@ -4956,10 +5096,17 @@ type GraphFrame struct {
 // NodeParent names the node a graph node belongs to: its kind and its node id (an artifact's
 // uuid, an issue's key, a component's `<project>/<id>`), and Ref, its dispatch:// address,
 // absent for a parent that has none (a session, a direct message, a document no project owns).
+// NamedDocument is the document a `#id` in the parent's own text resolves against for the read's
+// reader (refs.ScopeOf of the parent): the parent's id where it is a document, the scope of a
+// comment, an ask or a message parent, which the loader reads beside the node, for a block parent
+// its holder's, since a block's text is its holder's, and null for a parent whose text belongs to
+// no document. A block's excerpt is its parent's text, so a reader of a block node reads the
+// parent's. A parent no reader-specific read named carries none.
 type NodeParent struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
 	Ref  string `json:"ref,omitempty"`
+	NamedDocument
 }
 
 // BlockPin is a block reference pinned to a version of its document (`#b-<id>@v<N>`): the
@@ -5100,6 +5247,15 @@ type Event struct {
 	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
 	// where a browser can set no header.
 	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+	// Scope is the document an HTTP read of an owner's event log named, for its reader, for the
+	// text of the comment, the ask or the message the payload is of (TextScope). It is set on
+	// that read alone and never written to JSON: neither the stored payload nor a frame of the
+	// live feed, which every subscriber shares, names it.
+	Scope TextScope `json:"-"`
+	// QuotedAskScope is, on the same read, the document the question of the ask a comment's event
+	// quotes (CommentEventPayload.AskQuestion) resolves against for that reader, which is the
+	// ask's own scope and may differ from the comment's. Never written to JSON either.
+	QuotedAskScope TextScope `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

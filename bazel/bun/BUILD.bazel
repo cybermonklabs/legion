@@ -4,6 +4,7 @@ exports_files(
     [
         "build.sh",
         "finalize-cyclic-bins.mjs",
+        "install-key.ts",
         "output.sh",
         "runner.sh",
     ],
@@ -40,7 +41,7 @@ bun_test(
     srcs = ["service.test.ts"],
     before = 'printf "%s %s\\n" "$(printf ran)" "$LEGION_TEST_NATS_URL" > bazel/bun/before.out',
     deadline = 300,
-    git_index = True,
+    git_index = "objects",
     install = False,
     script = None,
     services = [
@@ -56,7 +57,29 @@ bun_test(
     name = "git_index_deadline_test",
     srcs = ["git-index-deadline.test.ts"],
     deadline = 120,
-    git_index = True,
+    git_index = "objects",
+    install = False,
+    script = None,
+)
+
+# A `git_index = "objects"` target whose `before` commits its copy, as pi-legion's lanes do
+# (git-index-commit.test.ts): the commit holds every file the index lists, which needs the objects
+# git add writes.
+bun_test(
+    name = "git_index_commit_test",
+    srcs = ["git-index-commit.test.ts"],
+    before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+    git_index = "objects",
+    install = False,
+    script = None,
+)
+
+# A `git_index = "ids"` target (git-index-ids.test.ts): its index lists the declared files with
+# their object ids, a work-tree grep reads them, and the repository holds no object.
+bun_test(
+    name = "git_index_ids_test",
+    srcs = ["git-index-ids.test.ts"],
+    git_index = "ids",
     install = False,
     script = None,
 )
@@ -68,6 +91,17 @@ bun_test(
     name = "runner_test",
     srcs = ["runner.test.ts"],
     data = ["runner.sh"],
+    install = False,
+    script = None,
+)
+
+# The install key //:bun_install_key writes (install-key.test.ts says what each row holds): a
+# manifest edit the install does not read leaves it as it was, each input the install reads changes
+# it, and a read of an undeclared file fails.
+bun_test(
+    name = "install_key_test",
+    srcs = ["install-key.test.ts"],
+    data = ["install-key.ts"],
     install = False,
     script = None,
 )

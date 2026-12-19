@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
 # The package's `test` script is two `bun run`s, each a target: test:main (bun_test) and
@@ -33,6 +33,7 @@ _TEST_DATA = _PACKAGE + [
     "//packages/envoy/internal/ciphertoken:introspect.go",
     "//packages/envoy/internal/dispatch/api:reads_envoy_client",
     "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",
+    "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",
     "//packages/test-fixtures:srcs",
     "//skills:tree",
 ]
@@ -48,36 +49,38 @@ _LONG = [
 # cached. Its TMPDIR must be empty when it ends (tmpdir_left_empty). The session-stall
 # suites skip here: the two stack variables are unset. test/route-answers.ts, which most suites
 # import, reads packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall
-# assembles from the committed entries, so the copy assembles it first (GEN_API).
+# assembles from the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 612.1 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _LONG,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA + _LONG,
     env = {
         "LEGION_E2E": "1",
         "LEGION_TEST_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_10"],
     },
     images = ["//bazel/images:ci_nats_2_10"],
+    overlay = API_GENERATED,
     script = "test:main",
     tags = ["requires-docker"],
     tmpdir_left_empty = True,
 )
 
 # Job test-arm64: the test script's second run (`bun run test:long`), with the API document
-# assembled as for bun_test (GEN_API). Its two files answer each request from a server they start
+# held as for bun_test (API_GENERATED). Its two files answer each request from a server they start
 # on loopback or from a fetch they pass the client, and start no Docker, so it runs in the
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
-    timeout = "long",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = _LONG,
-    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
+    overlay = API_GENERATED,
     script = "test:long",
     tmpdir_left_empty = True,
 )
@@ -85,6 +88,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 79.3 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -93,6 +97,7 @@ bun_script_test(
 # Job test-arm64: the build (`bun run build`).
 bun_script_test(
     name = "build",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = _PACKAGE + [
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
@@ -129,6 +134,7 @@ _STALL_TAGS = [
 # sized).
 bun_test(
     name = "bun_test_nats_stall",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -143,6 +149,7 @@ bun_test(
 # script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -155,8 +162,13 @@ bun_test(
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
 bun_test(
     name = "bun_test_ci_results",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 262.4 s
     srcs = ["src/__tests__/ci-results.live.test.ts"],
-    bun_args = ["src/__tests__/ci-results.live.test.ts"],
+    bun_args = [
+        "--preload",
+        "@legion/test-fixtures/row-deadline",
+        "src/__tests__/ci-results.live.test.ts",
+    ],
     data = _STALL_DATA,
     deadline = 900,
     env = _STALL_ENV,
@@ -169,6 +181,7 @@ bun_test(
 # which starts the auth callout service beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["src/__tests__/nats-credential.test.ts"],
     bun_args = [
         "src/__tests__/nats-credential.test.ts",
@@ -185,14 +198,14 @@ bun_test(
 
 # Job test-arm64: the fixture CI job's results through ci-report, the two files below, which run
 # ci-report and spec-check beside the broker's stack. ci-report.live.test.ts imports
-# test/route-answers.ts, so the copy assembles the API document first (GEN_API).
+# test/route-answers.ts, so the copy holds the API document (API_GENERATED).
 bun_test(
     name = "bun_test_ci_report",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 256.9 s
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
     ],
-    before = GEN_API,
     bun_args = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -201,6 +214,7 @@ bun_test(
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
     script = None,
     tags = _STALL_TAGS,
 )
@@ -210,6 +224,7 @@ bun_test(
 # how it was sized); its stack is test/envoy-stack.ts's natsd and listener.
 bun_test(
     name = "bun_test_newer_subject_delivery",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -224,6 +239,9 @@ bun_test(
 [
     bun_test(
         name = "bun_test_" + lane,
+        # Every lane keeps main's long: this package changed after the measurement, and no run has
+        # passed the current tree (the lanes ran up to 216.1 s, moved_approval_advice, before it).
+        timeout = "long",
         srcs = [test],
         bun_args = [test],
         data = _STALL_DATA,
@@ -270,6 +288,7 @@ bun_test(
 # glob leaves it out and this target runs it by path.
 bun_test(
     name = "stack_commands_bundle",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["test/stack-commands-bundle.ts"],
     bun_args = [
         "--timeout",
@@ -327,13 +346,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for

@@ -259,6 +259,21 @@ const tables = [
   "outbox_role_undelivered_notes",
   "event_horizon",
   "graph_backfill_horizon",
+  // The graph transaction protocol's per-transaction records, heads and horizon (migration
+  // 20261217103957_graph_transaction_protocol): no foreign key reaches them, and only a graph
+  // transaction writes them, which reads its own rows alone. A row a scenario left would hold a
+  // head, gate or position for a node or document the next scenario writes again under the same
+  // key. graph_horizon is empty until a publish writes it, as event_horizon, above, is kept empty.
+  "graph_transactions",
+  "graph_commit_positions",
+  "graph_tuple_transactions",
+  "graph_transaction_events",
+  "graph_document_gates",
+  "graph_node_heads",
+  "graph_relation_heads",
+  "graph_value_heads",
+  "graph_read_epochs",
+  "graph_horizon",
 ];
 
 // Rewrite's and Define's tables (migrations 20261119050001, 20261119050003 and
@@ -382,14 +397,31 @@ const storeDeletes = [
   },
 ].map(({ table, keep }) => ({ table, rows: `${table} WHERE NOT (${keep})` }));
 
-// The singleton rows the reset keeps and writes back to the value their migration seeded, because
-// that value names a place in the event log this reset restarts. The suggestion outcome sweep's
-// cursor (migration 0154) is the highest event id a pass judged, and a pass reads only the events
-// above it (internal/dispatch/api/suggestion_outcomes.go): left where an earlier scenario moved it,
-// it would pass over every event of the next one below that id. Its pass needs the row, so it is
+// The singleton rows the reset keeps and writes back to the value their migration seeded. The
+// suggestion outcome sweep's cursor (migration 0154) is the highest event id a pass judged, and a
+// pass reads only the events above it (internal/dispatch/api/suggestion_outcomes.go): left where an
+// earlier scenario moved it, it would pass over every event of the next one below that id. The copy
+// of document_block_texts into document_block_spans keeps its state in one row (migration
+// 20261202155453), which the copy and the contract migration's constraints read, so the table is
+// never empty: its cursor and verification range name documents the reset deletes, and its
+// mismatches count their keys, so it is written back to what that migration seeds where
+// document_block_texts holds no row, as the reset leaves it. Each pass needs its row, so it is
 // written back rather than deleted, and it is locked beside the tables the reset empties, so a pass
 // holding it waits for the reset rather than meeting it in a cycle.
-const rewrites = [{ table: "suggestion_outcome_cursor", set: "event_id = NULL" }];
+// The head bootstrap's one row (migration 20261217103957_graph_transaction_protocol) is written back
+// to the defaults its migration inserted: its boundary and counts name places in the event log
+// this reset restarts, and the protocol's readers need the row, so it is not deleted.
+const rewrites = [
+  { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "document_block_spans_copy",
+    set: "cursor = NULL, sweeping = false, copied_at = now(), verifying = false, verify_artifact = NULL, verify_block = NULL, verify_version = NULL, verified_at = now(), mismatches = 0",
+  },
+  {
+    table: "graph_head_state",
+    set: "phase = DEFAULT, legacy_through = DEFAULT, boundary = DEFAULT, legacy_at_boundary = DEFAULT, arrivals_at_publish = DEFAULT, coverage_kind = DEFAULT, coverage_id = DEFAULT, coverage_complete = DEFAULT",
+  },
+];
 
 // The tables the reset touches beside the closure: the store's two and the write-backs. The reset
 // locks them (`resetDatabaseOnce`), and the schema check counts them as covered
@@ -429,6 +461,8 @@ const kept: Readonly<Record<string, string>> = {
   dashboard_build_assets: keptBuildAssets,
   server_processes:
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
+  server_process_block_spans:
+    "each live server process's registration that it writes every block text to document_block_spans as well (migration 20261202155453), written beside its server_processes row at boot and kept with it: emptied, every live process would count as an earlier build to the census of the contract migration C1 and to its precondition read (internal/dispatch/processes)",
   server_process_excerpts_owed_by_document:
     "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
   server_process_keyword_spec_vectors:
@@ -441,6 +475,8 @@ const kept: Readonly<Record<string, string>> = {
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
     "written by the boot triggers of dashboard_builds and server_processes, both kept (migration 20261115200014_owner_lock_legacy_gate)",
+  graph_legacy_arrivals:
+    "written by the boot arrival triggers of dashboard_builds and server_processes, both kept (migration 20261217103958_graph_transaction_arrivals)",
   duty_holds:
     "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
   duty_passes:
@@ -452,6 +488,7 @@ const kept: Readonly<Record<string, string>> = {
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",
   embeddings_project_key_backfill: keptFillRecord,
   search_items_fill: keptFillRecord,
+  search_items_refresh: keptFillRecord,
   priority_members_fill: keptFillRecord,
   priority_members_fields_fill: keptFillRecord,
   priority_members_order_fill: keptFillRecord,

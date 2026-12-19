@@ -147,8 +147,8 @@ type hubVerdicts struct {
 }
 
 // read reads the server's record once the replica that answered its requests is gone: it closes
-// that replica (closeAnswerer), whose connection server lists under connectionName, and waits
-// until server lists no connection under connectionName any more.
+// that replica (closeAnswerer), which the storm starts with no Hold, and waits until server lists no
+// connection under connectionName(false) any more.
 //
 // That is the fact the answers wait for. The server reads a connection's messages in order and
 // passes each answer on to the record as it reads it, and it closes the connection only once it has
@@ -169,11 +169,12 @@ func (r *hubRecord) read(t *testing.T, server monitoredHub, closeAnswerer func()
 	// stalls, in the request or in its body, fails by name at testwait's margin before the test
 	// binary's deadline, as the poll around it does.
 	ctx := testwait.Context(t)
-	require.Positive(t, connectionsNamed(t, ctx, server, connectionName),
-		"the server lists no connection named %q, so the wait for its close would see nothing", connectionName)
+	name := connectionName(false)
+	require.Positive(t, connectionsNamed(t, ctx, server, name),
+		"the server lists no connection named %q, so the wait for its close would see nothing", name)
 	closeAnswerer()
-	testwait.Until(t, "the server to close its connection named "+connectionName, func() (int, bool) {
-		open := connectionsNamed(t, ctx, server, connectionName)
+	testwait.Until(t, "the server to close its connection named "+name, func() (int, bool) {
+		open := connectionsNamed(t, ctx, server, name)
 		return open, open == 0
 	})
 	require.NoError(t, r.conn.FlushTimeout(hubRecordStep(t)), "the record's flush behind the answers")

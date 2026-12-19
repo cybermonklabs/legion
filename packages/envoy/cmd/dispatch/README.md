@@ -25,14 +25,17 @@ Dispatch logs a warning if the variable is set and ignores its value.
 Agents normally authenticate with a personal `dsp_` token minted in Settings, sent as `Authorization: Bearer <token>`.
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
 
-With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, a Kubernetes pod's projected service-account token is a third bearer credential:
-the server reads the issuer's discovery document in the background from boot, retrying after one second and doubling to thirty while it fails (each failure logged at ERROR at most once a minute), and an issuer that cannot be reached refuses nothing;
-it verifies a JWT-shaped bearer against the issuer's published keys, the configured audience, and the token's expiry.
-Until the document has been read, a JWT-shaped bearer is `503 OIDC_ISSUER_UNAVAILABLE`, never a 401, and every other credential is served.
+With `DISPATCH_OIDC_ISSUER` and `DISPATCH_OIDC_AUDIENCE` set, a Kubernetes pod's projected service-account token is a third bearer credential.
+`DISPATCH_OIDC_ISSUER` is one issuer URL, or comma-separated `<name>=<issuer URL>` entries, one for each cluster Dispatch trusts, in the form of the secrets broker's `BROKER_K8S_OIDC_ISSUER`.
+The server reads each issuer's discovery document in the background from boot, retrying after one second and doubling to thirty while it fails (each failure logged at ERROR at most once a minute), and an issuer that cannot be reached refuses nothing;
+it verifies a JWT-shaped bearer against the published keys of the issuer its `iss` names, the configured audience, and the token's expiry.
+Until that issuer's document has been read, its JWT-shaped bearer is `503 OIDC_ISSUER_UNAVAILABLE`, never a 401, and every other credential is served.
 Half the pair refuses to boot, naming the missing variable; neither leaves bearer handling exactly as it is without them.
 A verified caller acts as the `session` it names in the request body, and every actor it writes carries `service`, the token's verified subject (`system:serviceaccount:<namespace>:<name>`)
 — set from the token, never from the body.
-A JWT the verifier rejects is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+A JWT the verifier rejects, one whose `iss` names no configured issuer among them, is `401 OIDC_TOKEN_INVALID` naming the reason class; it is never retried as a personal token.
+Two trusted clusters can each run a service account of one name, so beside named issuers each entry of a subject list (`DISPATCH_PROJECT_REPOSITORY_READERS`) is `<subject>=<issuer name>` and matches only that issuer's token, and the access-log line names such a caller `<issuer name>/<subject>`.
+An actor a write records names its subject alone, so beside named issuers a token is admitted only as a listed entry: with no entry listed, no token of a named issuer is a caller.
 
 With `DISPATCH_AGENT_SECRETS_URL` set, an access token the secrets broker issued is a fifth credential, and the only one that proves a session of its own.
 It is presented under RFC 9449's DPoP scheme
@@ -173,7 +176,7 @@ Those reads spend the GitHub App installation's rate limit, the one the writers'
 GitHub gives an installation at least 5,000 REST requests an hour and reports the budget in `X-RateLimit-Limit`.
 A poll every N seconds of an issue whose read makes R of those reads costs R × 3600 / N of them an hour: an issue with two uncovered result commits where the first learns the pull request heading the second (`TestAReadOnlyResultsReadAnswersAsAWriterInEveryState`, rows 2 and 3) makes three, two pulls reads and the default-branch read, so a poll every 10 seconds spends 1,080 an hour, and a read whose issue has 300 uncovered result commits makes at least 300 pulls reads, one for each, so 17 such reads spend 5,000.
 When GitHub answers with a rate limit, the client records the wait from `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when the answer has no requests remaining, then a default of one minute.
-The client holds a wait longer than an hour to an hour (`rateLimitWait`, `internal/serverwait`).
+The client does not cut GitHub's wait to one hour (`githubrate.LimitWait`).
 While the hold lasts, the REST transport refuses calls with that installation token in every process, except the rate reading's `ReadPastHold`.
 The App's own installation lookups and token mints use the separate `app` scope.
 While it holds, a results read cannot read the repository or a commit's pull requests, which is a failed discovery: each check it could change reads `unknown` for `read_failed`, never another commit (`GET /api/v1/issues/{key}/results`, its description in the HTTP API reference).
@@ -437,12 +440,12 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
 - The sweep stops asking 72 hours after the first failed attempt it saw for the delivery, since GitHub keeps a delivery 72 hours, or when GitHub answers the redelivery request 404 (it no longer has the delivery).
   It logs `level=ERROR msg="webhook delivery expired undelivered"` once per delivery, with `requests`, `first_delivered_at` and `reason` (`GitHub keeps a delivery 72 hours` or `GitHub no longer has the delivery`).
 
-- A rate-limited answer (403 or 429, as GitHub's REST rate-limit documentation describes one) stops the sweep and counts nothing against the delivery.
-  No sweep sends GitHub anything until the time GitHub gave (`Retry-After`, or `x-ratelimit-reset` when no requests remain), and at least one minute, doubling while limits follow one another, up to 64 minutes.
+- A rate-limited answer stops the sweep and does not count against the delivery (`githubrate.ClassifyLimit`).
+  The sweep waits at least as long as GitHub asks, using `Retry-After` in seconds or as an HTTP date, then `X-RateLimit-Reset` when no requests remain, then a default of one minute.
+  The sweep also waits at least one minute of its own backoff, doubling on consecutive limits up to 64 minutes.
   Both live in `github_rate_limits` (migration `0160`), judged by the database's clock:
   GitHub's own wait under the App's scope, `app`, which every process's App calls obey (Running more than one process, below), and the doubling under the sweep's own, `redelivery`, so a limit met on redelivery requests never holds token mints and installation lookups past GitHub's wait.
-  A wait longer than an hour is read as an hour, never as no wait, and a negative `Retry-After` as none (`internal/serverwait`):
-  an hour is GitHub's own longest wait, since it counts its primary rate limits per hour, and a longer one would hold every App call of every process for as long, while one cut to an hour costs at most one more request that GitHub answers with a fresh wait.
+  The sweep's backoff cap does not shorten GitHub's wait, even when `Retry-After` exceeds an hour.
   Each sweep reads both again right before every request it sends, so one limit stops every sweeper at its next request;
   a request already sent when another sweeper records a limit is not recalled.
   A sweep that finishes clear of a passed backoff deletes it, unless another sweep struck it meanwhile.
@@ -692,7 +695,7 @@ In a repository in check mode, a checks settlement at the head of a pull request
 Each run id asks at most once and a newer one asks again, so a run of that name by another App, which no read returns, asks at most once.
 No read writes `approval_check_asked`, so a read that stored a run still running stops no ask of that run's completion.
 The refresh reads the asked pull requests with the approvals it reads, and ends each ask it took, whether the read wrote, failed, or found no pull request.
-An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
+An ask that no read of an open pull request answered, since the read failed or found the pull request missing or closed, ends with the check marked unread, with that pull request's own answer or failure as its reason, never another pull request's, and no wake repeats the read of that run: a settlement of a newer run id still asks a read, a refresh that reads the pull request directly for another reason reads the check too, and otherwise the next complete pass reads it.
 An ask recorded while the read was in flight, or one whose read an event fenced off, which stamps it again and asks for another refresh, stays due.
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
@@ -705,6 +708,8 @@ An agreeing row needs no GitHub read for attribution.
 If an issue link already owes a read, that read repairs the row instead.
 An incomplete attribution read leaves the rank unread and records the retry with the head row.
 The complete pass takes old retries before repairs can add new ones, so it does not retry a failed repair in the same pass.
+A repair that fails while the head row and the facts hold different heads marks the pull request's state unread, with that failure as its reason.
+The reason stands, in every write of the facts a later pass makes, until a repair succeeds or the head row agrees with the read, also through a pass that leaves the repair to a read an issue link owes; the same failure on a later pass writes nothing.
 If GitHub answers that a lower layer is closed or merged, the window omits it from the stack even when the attribution read cannot repair its open row.
 This observation does not record a merge or change issue attribution.
 An authoritative open read or a newer event that says the pull request is open clears it.
@@ -773,8 +778,12 @@ A review GitHub answers with no author, commit or time is no opinion and is left
 A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
 That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
 After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
-Of the reads that leave reviews unread, only a review query that fails fails the pass: more pages than the bound, a null page or a page cursor that does not advance leave that one pull request's reviews unread and fail nothing.
-A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
+Of the reads that leave reviews unread, only a review query that fails fails the pass: more pages than the bound, a null page or a page cursor that does not advance leave that one pull request's reviews unread and fail nothing, though each keeps its cause beside the mark and writes the pass's WARN line for the pull request, as a failed one does.
+A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then the retained pull requests (`readRetained`), then fails, and `read_at` stays at the last complete read.
+Nor does a GraphQL error GitHub answers for one pull request of the list, other than for its stack or its approval check: where GitHub names the pull request's number, its state and reviews are marked unread with GitHub's answer as their reason and the pass reads it no further, and the pass reads the rest of the list and the retained pull requests, then fails.
+A direct read of a retained pull request that fails does not stop the direct reads either: the pass reads the pull requests after it, then fails.
+A GraphQL error for one pull request of a direct read marks that pull request's state and reviews unread with GitHub's answer, and a query of the direct read that GitHub refuses whole marks the reviews of its own pull requests unread; either way the direct read goes on to the rest, and the pass fails, but for GitHub's answer that no such pull request exists (`NOT_FOUND`), which is an answer and fails nothing.
+A rate limit, the pass's deadline or a cancellation stops the list or the direct reads at once.
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the shared ledger before any is sent (`github_rate_limits`, below).
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
@@ -785,7 +794,8 @@ On 2026-12-07 GitHub's dry run (`rateLimit(dryRun: true)`) priced a list page of
 The same day it priced the approval check's selection alone on a list page of 100 of that repository's open pull requests: 4 points with two suites and two runs in each, which the read asks (`windowApprovalCheckPage`), 4 with two suites and one run, 3 with one of each and 7 with five of each, against 1 point for the page without the selection.
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
-It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
+It counts head lookups GitHub answered separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`); a lookup GitHub refused counts in none of them.
+Each pass and each refresh also logs one WARN line for each pull request a read left a fact of unread (`dispatch: merge window reconcile: a pull request's facts are left unread`): the repository, the number, and under `unread` each fact with the whole answer that left it so, GitHub's own or the read's failure.
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It includes retries, attribution reads, installation lookups, and token mints.
 An empty installation ID means the client did not know it, and status `0` means the attempt received no HTTP response.
@@ -931,10 +941,13 @@ Every verdict is `completed`:
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`) or a merge queue not read (`the merge queue of <repo>`), and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a fact of a pull request's readiness that a read did not answer, its head state (`the state of #<n> at <sha7>`), its reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), its checks (`the checks of #<n> at <sha7>`), its approval check (`the approval check of #<n> at <sha7>`) or its queue place (`the queue of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`) or a merge queue not read (`the merge queue of <repo>`), and none of them justifies a new success.
+A pull request of any rank that may land on the default branch holds another by the fact of it that was not read, named the same way, and by `the state of #<q>` where it has no head.
+Each line that names a fact names after it, in parentheses and cut at 200 characters, the answer of the read that left it unread, GitHub's own or the read's failure (`pull_request_window_facts.unread_causes`), where one is recorded: a read that found no CI record of the head names `no CI record of the head`, and a fact that is unread because no read has given it yet, such as checks no read has reached or a queue move that waits for its read, names no answer; the title names the fact alone.
 A stale stack says `the stack of #<n>, not up to date`.
 The window gives way when the stored `merge_window_repositories.read_at` is more than 15 minutes old (`mergewindow.GitHubReadBound`).
 It then gives way on every head that is not queued, before any rule that holds a head or leaves it Not judged, unread reviews included.
+Its summary keeps `GitHub not read since <time>` first, followed by each unread fact and reason the head would otherwise name; the give-way conclusion and title do not change.
 A completed repository read stores its start time as `read_at`, not its completion time.
 Partial reads do not renew it.
 
@@ -2281,6 +2294,16 @@ Each step of a rotation (Identity, above) passes the check beside processes stil
 A process whose heartbeat lapsed (frozen, or cut from the database, for longer than the live window) or whose row was pruned drops out of the registry while it runs, so a process started meanwhile is checked without it;
 the first one checks its keys again before it counts as live once more, and beside a live process whose keys it does not share it logs `msg="dispatch: this server process no longer shares its signing keys with a live server process"` at ERROR, stops serving as a SIGTERM stops it (the listener closes at once, the requests in flight are answered, its row is deleted), and exits 1.
 
+**A registration retries a refusal from the graph arrival gate.**
+Every dashboard publish takes that gate in its build insert and holds it through its asset write until the transaction commits (`internal/dispatch/store/migrations/20261217103958_graph_transaction_arrivals.up.sql`).
+A registration's insert only tries that gate: where another transaction holds it, the insert gets SQLSTATE `GX012` at once, naming the gate and saying another arrival, such as a dashboard publish, holds it.
+It never waits for the gate while it holds the registry lock that every heartbeat takes, so a publish that holds the gate costs no live process a heartbeat.
+This build treats GX012 as a refusal and retries at each `HeartbeatInterval` within the same `LiveWindow + HeartbeatInterval` admission bound as a key-set refusal, serving nothing meanwhile.
+It logs every gate refusal at WARN, including the final one at the admission bound, and counts every refused try in the log's `refusals` field.
+Key-set refusal logging still suppresses consecutive duplicate text.
+Admission after refusals logs their total at INFO, and a gate refusal returned at the bound includes that total.
+A deployed build without this change stops on GX012 before serving whenever its registration overlaps a publish's hold of the gate, however short, and its pod restarts.
+
 **Every release keeps the build before it working** (Two builds at once, below):
 a rolling update runs the old build and the new build against one database and one NATS at once, and the page and the `dispatch` command of either build reach either process.
 A release is an exception to it only where this document says so, and each exception is named here or in the section that owns it.
@@ -2437,7 +2460,7 @@ What the two processes share, and what each keeps to itself:
   Scope `app` holds the calls the App JWT signs (installation lookups, token mints, the webhook delivery endpoints) and `installation:<id>` the calls under that installation's token, each for the wait GitHub gave, by the database's clock.
   GitHub budgets each installation's GraphQL points apart from its REST calls and from every other installation's points, so a GraphQL query's primary limit is held under `graphql:installation:<id>`, the installation whose token met it, and holds that installation's queries alone; a limit met with a token that names no installation is held under `graphql`, which holds every query; a GraphQL secondary limit is held under `installation:<id>`, as GitHub shares it with that installation's REST calls (`githubapp.Client.GraphQL`).
   A call under an active hold fails without asking GitHub, except for the rate reading's `ReadPastHold`.
-  The GitHub proxy answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
+  The proxy can use a kept answer for a held read, or answers `503 GITHUB_RATE_LIMITED` with `Retry-After` (see `internal/dispatch/githubapi` package documentation).
   A delivery intake read fails and is acknowledged as any failure is, and the five-minute reconcile catches up once the limit ends.
   The webhook redelivery sweep stops (Webhook redelivery, above).
   A database that cannot be read or written leaves each process to GitHub's own answers, with a log line.
@@ -2976,7 +2999,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   That is the registry's own model: every other decision over the fleet (the signing keys, the embedder, the schema admission) counts a process silent past its live window as gone.
   A subcommand of an earlier build that an operator runs beside this one neither publishes nor registers, so it is never in the fleet.
   Of those subcommands, `rebuild-refs` takes issues' and documents' rows `for no key update` (from `legion-envoy-v30.21.1` on), and `backfill-block-ids` and `backfill-anchor-blocks` settle a document they open that owes a settlement, which takes its owner's row and appends its events: run those from a build that carries this change.
-  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
+  The others write no owner's row: `census` reads in one read-only transaction, `stored-order` reads, `backfill-files` writes only file versions' bytes, `keyword-versions-restore` writes only the keyword table's issue versions and their marks, `meaning-fill` writes only the meaning vector fill's progress row, `redeliver-webhooks` writes the shared GitHub rate limits and asks GitHub to deliver again to the serving processes, and `settings`, `routes` and `openapi` open no database.
   The production deployment runs one of them as a Job from the image its server is moving to (example-org/deployment, `dispatch/main.go`), and it writes no owner's row.
   No deployment step runs `census`; its no-flag form exits 2 (Migration guardrails, below), and `census --store` is the graph store census.
   `backfill-files` runs once the server has rolled out, and only when a file move or restore is set (`declareFileJob`).
@@ -3162,9 +3185,14 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   No gap holds a pass a change woke: a change that commits while a pass runs earns the one pass after it, which starts as soon as the running one ends, so a row stands at most the pass running when the event that moved it committed, a lease retry (`legionfacts.PassRetry`) and its own pass behind that event, from the moment the safe horizon can pass it.
   A row holds its issue's facts closed at the newest input they read and how fast each grows after it (`as_of`, `growth`), so a pass that computes an issue whose inputs did not move writes nothing, and a read closes each open part at its own clock (`legionfacts.Row.At`).
   A project the running build has not read whole is read whole once (`issue_facts_computed`).
-  Each page writes its rows and its cursors in one transaction.
-  Their triggers record each changed row in the change log's outbox (`delivery_changes_pending`, `20261117100001`), taking no lock.
-  After the commit, the page moves every pending change into `delivery_changes` (`delivery.DrainPending`), at most 250 rows per transaction.
+
+  - The consumer keeps each issue's inputs in its own process between its passes (`metrics.Kept`, `legionfacts.keptInputs`), so a pass reads the observations written since its last computation (`id > <the newest id it covers>`, a range of the primary key) and the other inputs (status marks, ask turns, role events, handoffs, plans, runs, merge times and phase work) of only the issues its feeds named: an event's issue, the issues a retitle and a delivery change name, and the issues the workflow feed names.
+    It reads an issue whole when it holds none of it: after the process starts, after a page finds the cursor rows other than its own last page wrote them (another process's pass, the lease having moved, or a reset), after it reads the issue's project whole, and after it forgot the issue to stay within 4,000,000 kept rows, those used longest ago first; a compare the workflow feed owes (below) forgets every issue's plans and runs.
+    The kept inputs are the lease holder's alone and no other process reads them.
+
+  - Each page writes its rows and its cursors in one transaction.
+    Their triggers record each changed row in the change log's outbox (`delivery_changes_pending`, `20261117100001`), taking no lock.
+    After the commit, the page moves every pending change into `delivery_changes` (`delivery.DrainPending`), at most 250 rows per transaction.
 
   - Before it reads the horizon, each pass logs `dispatch: Legion facts pass started` at Info level with `started`.
     When it returns, it logs `dispatch: Legion facts pass` with the same `started`, including when it fails.
@@ -3194,26 +3222,37 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
     The write is refused, writes nothing and answers that the pass held an input back (`legionfacts.resetSinceRead`) where the cursor rows are not as the page read them, since only the pass that holds the lease writes them, or where the page found none and a position it would write stands above the newest id of the event log or of the observations.
     The loop then asks for its next pass 250 ms on, which finds the cursors where the reset left them.
 
-- The check states settler (`api.Background.RunCheckStates`, `api/check_states.go`) stores each change of the state of a `before_merge` check at a head of an issue's open pull requests, attributed or linked, and at each former head of such a pull request (`pull_request_former_heads`, Database migrations, below).
+- The check states settler (`api.Background.RunCheckStates`, `api/check_states.go`) publishes one `check.state_changed` event on an issue for each change of the state of a `before_merge` check at a head of the issue's open pull requests, attributed or linked, and at each former head of such a pull request (`pull_request_former_heads`, Database migrations, below).
   It is woken by `dispatch_check_states_owed`, which `check_states_owe` notifies each time a trigger of a table a state is computed from marks an issue owed in the writer's own transaction, whichever build wrote it, and which Postgres delivers at the commit and never for a rollback (`check_states_owed`, migrations `20261206090012` to `20261206090025`).
   It runs in every process and takes no lease of the loop: each settle of an issue runs under the issue's own lease, `check-states:<issue>`, so two processes settle two issues at once and never one issue twice, and a process that finds an issue's lease held passes it over and runs again a second later.
-  A pass settles up to 20 issues that hold a mark due by the database's clock, the issue of the oldest mark first, each in at most 5 rounds (`checkStatesProduction`).
+  A pass settles up to 20 issues (`checkStatesProduction`): those that hold a mark due by the database's clock, the issue of the oldest mark first, then those that hold a state or a set of checks no event carried (`event_seq` 0, below), each in at most 5 rounds.
   A round reads the issue's due marks and computes each state from what Dispatch stores (the check blocks of the issue's Verification document, their results and retractions, the stored heads and former heads of its pull requests, the repository the issue resolves to) and from the listener's CI record of each head, with no call to GitHub.
-  Then, in one transaction under the issue's owner lock, it stores each state that differs from the one it stored last and each head's set of checks that moved (`check_states`, `check_state_sets`, each row with `event_seq` 0, since no event carried it), deletes the rows of heads no open pull request is or was at, and deletes the marks it read, by id; it raises no serial (`check_state_serials`).
-  A read of a CI record that fails stores `unknown` for `read_failed` and leaves one mark due 30 s on, doubled at each further failure up to 10 minutes; a pass that failed is tried again 30 s later.
+  Then, in one transaction under the issue's owner lock, it appends an event for each state that differs from the one it published last, and the set form for a head whose set of checks moved with no check's event to carry it, raises the issue's serial (`check_state_serials`) by one for each, stores what it published (`check_states`, `check_state_sets`, each row with the `seq` of its event in `event_seq`), deletes the rows of heads no open pull request is or was at, and deletes the marks it read, by id.
+  A read of a CI record that fails publishes `unknown` for `read_failed` and leaves one mark due 30 s on, doubled at each further failure up to 10 minutes; a pass that failed is tried again 30 s later.
   A record that no write will mark once it leaves the bucket leaves one mark due a second after it goes: a former head's, one of a pull request whose record is under more than one key, one whose head the CI reconcile gave up, and, in a process with NATS and no CI reconcile pass, every current head's.
-  Each settle logs `dispatch: check states settled` at INFO with `issue`, `marks` and `changes`, the states and sets it stored.
+  Each settle logs `dispatch: check states settled` at INFO with `issue`, `marks` and `events`.
   The backfill migration marks every issue that holds an open pull request, so the first start computes the states that stand at deploy without waiting for another write, in the same batches as later marks.
   It holds one connection of the lease pool, for its leases, and computes through the shared pool.
   It reads a head's CI through one function (`checkStatesCIAt`, `api/check_states_ci.go`), a `cistore.Reader` that finds the record under any case of the repository's name, separate from the merge window's reader; with NATS off it has no reader, and each check CI proves reads `unknown` for `read_failed`.
-  The results route still reads that CI from GitHub (`GET /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), so for as long as it reads GitHub while the settler reads the listener's record, `dispatch results` and a stored state can name two states of one check at one head where GitHub and the record differ, and the stored state follows the record.
+  The results route still reads that CI from GitHub (`GET /api/v1/issues/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)), so for as long as it reads GitHub while the settler reads the listener's record, `dispatch results` and an event can name two states of one check at one head where GitHub and the record differ, and the event follows the record.
 
-  - **This release appends no `check.state_changed`** for a change: `legion-envoy-v37.0.0`, the release a rollback reaches, knows no such type, so a page of it offers its reload banner for one sent live and its Activity tab fails on one stored.
-    A release may append it again once its rollback target knows the type; it then has to publish the states this release stored, each with `event_seq` 0.
+  - **A row with `event_seq` 0 holds a state no event carried.**
+    A release that withheld `check.state_changed` stored every state and set so: before this release first runs, beside it during a rolling deploy, and after a rollback to it.
+    The settler takes such a row for a state it has yet to publish: a pass settles each issue that holds one with no mark needed, finding it through the partial indexes `check_states_unpublished` and `check_state_sets_unpublished` (Database migrations, below), and the settle appends the event for each such row, carrying the state it computes then, even where that state is the row's.
+    So the pass at start publishes what such a release left, and a pass that passed over an issue whose lease such a release held publishes, a second later, what that release's settle stored, though it deleted the mark this process was woken for.
+    The event of such a state is appended when this release publishes it, not when the state changed.
+
+  - **The backlog's events are quiet.**
+    The rows such a release left before this process's settler started are its backlog: the settler reads them once, at its start, before its first pass, again each 30 s while the read fails.
+    The event of a backlog row whose state, or set of checks, is still the one stored and the one the settle computes carries `quiet: true` (`model.CheckStateChangedEventPayload.Quiet`), and `events.Quiet` reads it, so the outbox publishes it on the issue's topic with `quiet: true` and no session is shown it as a card; the stream, the event log and the Legion daemon read it as every other.
+    A state that changed, and a row such a release stores after this process started, publishes as any other change; a settle's commit drops its issue from the backlog.
+    While the backlog holds an issue and a live process (`processes.Live`) serves another build, a pass leaves that issue, its due marks with it: such a process may hold the outbox and, by its own build's `events.Quiet`, send the backlog as cards.
+    So a rolling deploy from a release that withheld the event delays those issues' states by the deploy.
+    The first start's backlog is paced as every pass is: at most 20 issues a pass (`checkStatesProduction.batch`), each settled under its own lease in one transaction of all its events, and the next pass at least a second (`minGap`) after a pass that read a full batch; each process settles the issues whose lease it takes.
 
   - **A `test` handoff waits for no mark** and stores no `check_states_serial`, as in `legion-envoy-v37.0.0` (`recordHandoff`, `api/handoffs.go`).
-    With no serial stored the wait would guard nothing, while its refusal, `503 CHECK_STATES_UNSETTLED`, kept under the request's `Idempotency-Key`, would leave a handoff unrecorded that `legion-envoy-v37.0.0` records, since its clients ask again under the key after every 5xx.
-    A release that appends the event and stores the serial again restores the wait with them.
+    The wait's refusal, `503 CHECK_STATES_UNSETTLED`, kept under the request's `Idempotency-Key`, would leave a handoff unrecorded that `legion-envoy-v37.0.0` records, since its clients ask again under the key after every 5xx; and with no wait, a serial read at the handoff could name states its tester's results have yet to change.
+    A release that stores the serial again restores the wait with it.
 
   - Passes start at least a second apart.
     A pass runs at start, on each notification, after each LISTEN of the process's shared listener that succeeds, the first one and each one after a lost connection (`pglisten.Hub.Wake`), and at the earliest due time of a mark held for later.
@@ -3344,7 +3383,10 @@ A process that finds it held tries again
     It reads the GraphQL counter from `resources.graphql` of `GET /rate_limit`.
     Those three reads are sent whatever `github_rate_limits` holds the installation to (`githubapp.Client.ReadPastHold`), since the installation it holds is one that spent its budget, and the reading before the reset is the one that must say so: about 6 + 2N core calls an hour of a held installation from each process, N being the App's installations.
     A limit GitHub answers one of them with is still recorded there, so every other read of the installation stays held.
-    A secondary limit is the one hold the reading obeys, since GitHub asks a client to send nothing while one holds and may ban an integration that goes on: once GitHub answers any call of the process with an installation's token with one, the process's `githubrate.Counter` notes it until the end GitHub asked for (`Retry-After`, else a minute, at most an hour), and the reading sends that installation nothing until then (`githubapp.Client.SecondaryUntil`).
+    The reading does not bypass a secondary limit noted by the process's `githubrate.Counter` for the installation (`githubapp.Client.SecondaryUntil`).
+    The counter holds an installation only for a limit that `githubrate.ClassifyLimit` names secondary: a body that names a secondary rate limit or an abuse detection mechanism, or, when `x-ratelimit-remaining` is not `0`, a `429`, a `Retry-After` or a body that names a rate limit.
+    It holds it for `Retry-After` in seconds or until its HTTP date, else until `x-ratelimit-reset` when `x-ratelimit-remaining` is `0`, else for a minute.
+    It does not cut the wait to an hour.
     A primary limit holds no reading, since its refusal still names the spent counter.
     GitHub names the core counter in the headers of every answer, a refusal too, so a refused workflows read still gives it, and so does an answered listing that gives no repository to read it on: a refusal, no repository, a name that is no repository's, or a body that is no JSON.
 
@@ -3402,11 +3444,12 @@ The pass records each try in the database (`doc_settlements_pending.tried_at`), 
 **The comment-list warm-up** (`api.Background.WarmCommentLists`, `internal/dispatch/api/comment_list_warm.go`) runs once in each process, with no lease, since each process keeps its comment lists in its own memory.
 After a random wait under 30 s, so that the two processes of a deploy do not build at once, it reads the issues with an event in the last 7 days and at least 10 comments, the largest first, at most 200.
 It builds each one's browser list (display trees, no `?artifact=` scope) as a read would, one at a time, and after each build waits as long as the build took, so it holds at most half of one connection.
+No request names a reader there, so it builds each list for a reader that proves no author; a reader's first read of the list builds again only the rows whose documents another reader may read otherwise (The document a text resolves against, below).
 It stops at the end of that list, when the process shuts down, or when the kept lists hold three quarters of their bound, and logs `dispatch: warmed comment lists` with how many lists it built (`lists`), how many it counted (`counted`) and its time (`elapsed_ms`).
 It runs as the server's detached work, so shutdown waits for the build in flight to end before the database pool closes.
 A list it could not build is logged at WARN and left to its first read.
 
-**The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
+**The search table's worker, fill and refresh** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, `api.RunSearchItemsRefresh`, Search below) keep `search_items`, and none has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
@@ -3416,6 +3459,11 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
+Once the search items fill's pass returns, the same goroutine makes the search items refresh's pass (migration `20261217015906_search_items_slash_words`) under the same lease `search-items-fill` and its reservation, so at most one process makes either pass at a time.
+The refresh takes nothing and writes nothing until the process serves, as the keyword fill (below) waits, because its pause before each batch reads the answers reads this process serves, and a process that does not serve times none.
+The refresh walks as the fill walks, over its own record `search_items_refresh`, and writes only the rows whose form changed; it logs `dispatch: the search items refresh began`, `dispatch: the search items refresh is writing` and `dispatch: the search items refresh finished` as the fill logs its three lines, and a refresh whose record reads done takes no lease and logs nothing.
+A search of the present never waits for it.
+Each row it rewrites stays counted twice in the `bm25` indexes' statistics until `search_items` is repacked after it (migration `20261217015906_search_items_slash_words`, Database migrations below).
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.
@@ -3913,7 +3961,7 @@ What the operator does:
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
   Before the merge, the Bazel test `//packages/envoy:edited_migrations` compares every migration the base already holds with the head's file of the same version, running the Bazel-built `./internal/pgmigrate/cmd/edited-migrations` with `--base <commit>` (it exits 2 when the check could not be taken; `go run` reports every failure as exit 1).
   Dispatch's store is held to the statement rule there (`pgmigrate.StatementRule`): a head file that changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted identifier and a dollar-quoted body each one token), or one of its `-- pgmigrate:` directive lines, the whole line byte for byte with each carriage return in it, or the line it stands on, is refused whatever replaces lines it holds, naming the file, the line, and the token or directive line that differs, with the base's where it has one, and the refusal asks for a new migration and offers no replaces line.
-  So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`nonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
+  So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`NonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
   The broker's store keeps the replaces rule alone (`pgmigrate.ReplacesRule`), so an edit there passes with its replaces lines as below.
   The base is the first parent of the commit the run tests, on a pull request and in the merge queue; on the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
   On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
@@ -3970,15 +4018,15 @@ A passing check does not establish the runner's public-schema requirement: check
 `envoy-broker versions` is the broker's, signing in as a broker pod does (`docs/site/src/content/docs/broker/operate.md`).
 
 A file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).
-The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
-UNIQUE indexes, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
+The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one `CREATE INDEX CONCURRENTLY IF NOT EXISTS` or `CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
+A build without `CONCURRENTLY` or without `IF NOT EXISTS`, unique or not, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
 A start does not repeat that parse, which compiles libpg_query's WebAssembly (about 1.7 s of CPU and 220 MiB of heap, ten times that time under `-race`), for a set that cannot change after the build: a marked migration the database has not applied is read when its turn comes by the repository's own scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`).
-For a build it reads the statement's head and takes the index's name and table from it; a drop runs as written and needs no name fields.
+For a build it reads the statement's head and takes from it the index's name and table and whether it is unique; a drop runs as written and needs no name fields.
 `pgmigrate.ExecNonTransactional` refuses an empty file or a file with multiple statements before it runs SQL.
-The scanner requires either the build head `CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>` or one `DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT]`.
+The scanner requires either the build head `CREATE [UNIQUE] INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>` or one `DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT]`.
 Postgres refuses the rest of what `Load` refuses when it runs the statement, after a build's leftover check below.
 Either refusal comes at the migration's turn, after the pending migrations before it have been applied.
-`TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes` holds that reading to libpg_query's on every marked migration of the set, and `TestTheScannerRefusesEachShapeConcurrentIndexRefuses` holds the scanner to refusing, as libpg_query's reading does, each shape it lists: a unique index, in lower case and in capitals, a build without `CONCURRENTLY`, without `IF NOT EXISTS` or without a name, an empty quoted name, an unterminated quoted table name, two statements, a statement that is neither a concurrent index build nor a concurrent drop, `begin`, a file with no statement, `ONLY (` with no closing parenthesis, a head that ends after `ON`, and a head whose `create` is a quoted identifier.
+`TestTheScannerReadsEachMarkedMigrationAsConcurrentIndexDoes` holds that reading to libpg_query's on every marked migration of the set and on unique builds, and `TestTheScannerRefusesEachShapeConcurrentIndexRefuses` holds the scanner to refusing, as libpg_query's reading does, each shape it lists: a unique build without `CONCURRENTLY` or without `IF NOT EXISTS`, a build without `CONCURRENTLY`, without `IF NOT EXISTS` or without a name, an empty quoted name, an unterminated quoted table name, two statements, a statement that is neither a concurrent index build nor a concurrent drop, `begin`, a file with no statement, `ONLY (` with no closing parenthesis, a head that ends after `ON`, and a head whose `create` is a quoted identifier.
 Its DROP rows also check that missing flags, `CASCADE` and multiple indexes are refused.
 The loader, at a start as in that test, refuses, naming the line, a file that holds the marker as a comment of its own on any other line, as one does with a replaces line written above it: that file would run in a transaction, and its concurrent build or drop would fail on a fresh database.
 The runner owns and closes that connection and holds the session-level advisory lock on the same migration key through the statement and its separate version insert, excluding transactional runners and schema-version readers too.
@@ -3987,6 +4035,8 @@ That holds at each of the three places a boot waits for the key (`prepareVersion
 If recording the version fails after a successful build or drop, the next boot safely repeats the idempotent statement.
 An INVALID index of the migration's own index name, on the table the migration builds on, is the runner's own leftover, from a build its lock bound cancelled or a boot that was killed mid-build: the runner drops it with `drop index concurrently if exists`, logged at WARN, and builds the index again, so one failed build no longer stops every later boot.
 An index of that name on another table, valid or INVALID, is refused with a schema-qualified `DROP INDEX CONCURRENTLY` recovery command, because `IF NOT EXISTS` skips on any relation of that name in the schema and the index would never be built on the target table.
+A unique build refuses, with the same command, a valid index of that name on the target table that is not unique, which `IF NOT EXISTS` would skip over as if it were the unique index.
+A unique build that meets two rows sharing a key fails with Postgres's unique violation, to which the runner adds Postgres's detail naming the key; its version is not recorded, and its INVALID index is the leftover the next attempt drops (`internal/dispatch/store/README.md`, "A unique index on a large table is built concurrently too").
 A relation of that name that is no index at all is refused by name, with its relkind, to be renamed or removed: `DROP INDEX` on a table fails, so the runner does not offer it.
 An index of another name, INVALID or not, is neither dropped nor refused.
 A marked drop needs no such step: its `IF EXISTS` makes a repeat drop nothing, and a drop that failed part-way, after Postgres had marked the index INVALID, is finished by the next attempt's drop of the same index.
@@ -4404,6 +4454,69 @@ a block's mentions and its `part_of` edge to its document.
 The five foreign keys take `SHARE ROW EXCLUSIVE` on `artifacts` for the migration's short transaction, so an artifact write waits behind it while a read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 Its one insert marks every document owed a block index in `document_block_versions`, a table it creates, and the server's reconciliation indexes them with no command run.
 It refuses and rewrites no existing row.
+`document_block_texts` holds, for each version, the whole text of each block whose text changed and a row with no text for each block it dropped; the release of migration `20261202155452` (below) stores the same texts in `document_block_spans` beside it, and the release after that one drops it.
+
+Migrations `20261202155452_document_block_spans` and `20261202155453_document_block_spans_copy` ship in the first of two releases that store the block texts in `document_block_spans` in place of `document_block_texts`, as the rule above splits a drop.
+`document_block_spans` stores each block text of a version once: a row whose text another row of the same version contains stores only the block id of a row that holds it (`held_in`) and where it stands in that row's text, in characters (`start` and `length`), and every other row stores its own `text` (`refs.HoldTexts`).
+`20261202155452` creates that table with its index `document_block_spans_held_in`, the view `document_block_history`, which every reader of a block text reads and which in this release reads `document_block_texts` alone, the table `document_block_spans_owed`, the function `write_legacy_block_texts`, and two statement triggers on `document_block_texts` that run `owe_block_texts_copy()`.
+It copies, refuses and rewrites no existing row.
+`20261202155453` creates `document_block_spans_copy`, the copy's one row, whose sweep starts at once where `document_block_texts` holds a row and reads done where it holds none, and `server_process_block_spans`, a table keyed on a process's `instance` alone, in which a process of this release registers, in the statement that writes its `server_processes` row (`processes.Register`), that it writes `document_block_spans`.
+That table holds no foreign key to `server_processes` and is filled by no backfill, so the migration takes no lock on `server_processes`, which every page reads.
+Deregistration and the prune delete a process's `server_processes` row and, in the same statement, its `server_process_block_spans` row, as they do its other registration rows: `server_processes` first, the order the registration writes them in.
+
+This release writes each block text to both tables in one transaction: to `document_block_spans` in its stored form, and whole to `document_block_texts` through `write_legacy_block_texts`.
+It deletes no row of `document_block_texts`, so the release before reads every block text while the release rolls and after a rollback.
+A write of `document_block_texts` by the release before makes the triggers name its document in `document_block_spans_owed`, or raise its `generation` there, in the same transaction.
+The copy is the last arm of every block-index tick, under the lease `block-index`, so it needs no command and adds no lease.
+Each tick it copies the documents `document_block_spans_owed` names, then, while the copy row is sweeping, the next documents of `document_block_texts`, and once that sweep reaches the end it sets `copied_at` and starts a verification sweep, which compares every key of `document_block_texts` with `document_block_spans` and sets `verified_at` at its end.
+A tick writes at most 20,000 rows, a batch at most 2,000 rows or 8 MiB of text, and a text over 8 MiB is copied in a transaction of its own whose bounds grow with its size at 32 MiB a second.
+Each transaction that takes a document's owner lock first sets `transaction_timeout` to 800 ms, `idle_in_transaction_session_timeout` to 200 ms, and `lock_timeout` and `statement_timeout` to 500 ms, so Postgres ends it, and frees its locks, once it passes those bounds, whatever the server process does.
+Each batch reads its rows back as the contract's view reads them and rolls back on a difference, which leaves the document owed, and a document leaves `document_block_spans_owed` only once its own check of every key finds no difference and no write has come since.
+A tick that copied, checked or rolled back anything, or after which the copy still owes something, logs `dispatch: block texts copied` with `documents`, `rows`, `held`, `mismatches`, `checked`, `rolled_back`, `left_to_copy`, `lock_held_max_ms`, `rehold_versions`, `rehold_oldest_age_s`, `oversized_texts`, `oversized_largest_bytes`, `oversized_lock_held_max_ms`, `sweeping` and `verifying`.
+Where `document_block_texts` is gone, the copy does nothing and logs nothing.
+The copy runs only on PostgreSQL 17 or later, the first release with the `transaction_timeout` that each of its transactions sets first: on an earlier server it copies nothing and logs, each tick, `dispatch: block texts copy copies nothing: the server lacks transaction_timeout, which PostgreSQL 17 added and every transaction of the copy sets first, so the copy, and the contract migration C1 that waits for it, wait for PostgreSQL 17 or later` with the server's `server_version_num`.
+
+The release that drops `document_block_texts` carries two migrations, whose SQL is in `internal/dispatch/store/testdata/` and which this release's tests apply.
+The first, C1 (`block_texts_contract_1_drained.sql`), adds three validated constraints on two small tables, so it refuses while one fails:
+
+- `document_block_spans_owed_drained`, `check (false)` on `document_block_spans_owed`, refuses while any document is owed a copy.
+  From its commit on, a write of `document_block_texts` by an earlier release fails, since its trigger's insert fails the constraint, so no text is written to the old table alone.
+
+- `document_block_spans_copy_done` refuses while `copied_at` or `verified_at` is null: while the copy's sweep or its verification sweep has not ended.
+
+- `document_block_spans_copy_every_process_registered`, `check (block_texts_contract_unregistered_processes() = 0)` on the copy's one row, refuses while any row of `server_processes`, live or not yet pruned, has no `server_process_block_spans` row: a process of an earlier release.
+  C1 creates that function, which counts those rows, sets no setting and reads no catalog.
+  This guard runs once, as C1 adds it: Postgres checks the constraint while C1's `add constraint` runs, over the `server_processes` rows C1's snapshot holds, so a process that registers after that statement is not counted, and C1 then drops the constraint again with its function in the same migration.
+  C1 drops them because a dump taken between C1 and C2 must restore: nothing C1 leaves reads another table, so the dump restores, under `pg_restore --jobs`, whatever order the restore loads the tables in (`TestADumpTakenBetweenC1AndC2RestoresInParallel`).
+  No fence stands on `server_processes` after C1.
+
+C1 alters no table that every page reads.
+A process of a release before this one can therefore still register between C1's commit and C2's.
+From C1's commit on, that process's legacy write fails at `document_block_spans_owed_drained`, and once C2 has committed, each of its reads and writes of a block text fails, since `document_block_texts` is gone.
+That window is accepted, as is a rollback past two releases, to a release before this one, which fails the same way.
+The second release removes the old table once no process serves it, and the guard checks that as C1 adds it; a standing fence after it would guard only against a build from before this change that starts after the contract, which is such a rollback, and the two-release rule does not support it.
+
+C1's explicit precondition query, `internal/dispatch/store/testdata/block_texts_contract_1_drained.census.sql`, counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes`, live or not, with no `server_process_block_spans` row.
+It counts those rows itself, since C1's guard function does not exist before C1.
+No pre-deploy migration census runs it: it is the first of the three reads below, which must hold before the pull request that carries C1 and C2 merges.
+The query also counts `1` where the copy row is missing, a state C1's checks on that table pass, since a check validates no row.
+Boot applies C1 without the query, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
+The second migration, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`.
+`TestBlockSpansMigrationsRunThroughTheCurrentRunner` applies `20261202155452` and `20261202155453` through the boot's runner, and C1 and C2 through its `pgmigrate.Locking.Exec`, each in a transaction of its own, over a database whose `document_block_texts` holds rows.
+A failure rolls each of the four back whole, and a refused version record rolls back the statements of the migration it records.
+`document_block_texts` keeps its file and each row's `xmin` and values through the two migrations and C1.
+Neither migration nor C1 copies a row; the copy does.
+`TestNoBlockSpansMigrationLocksServerProcesses` applies the same four through `pgmigrate.Locking.Exec`, its first lock included, and reads `pg_locks` before each commits: none holds a mode on `server_processes` above `ACCESS SHARE`, and C1 holds exactly `ACCESS SHARE`, its guard's read.
+
+A process of an earlier release reads `document_block_texts` by name, so the pull request that carries C1 and C2 merges only once three reads, made after this release serves, hold:
+
+1. C1's explicit precondition query answers `0`.
+
+2. `server_processes` holds no row, live or not, without a `server_process_block_spans` row: a process whose heartbeats fail drops out of `processes.Live` while it still serves, but its row stays until it shuts down or the prune deletes it after `processes.PruneAge`, 10 minutes.
+
+3. Every pod of the Dispatch namespace (`defaultDispatchNamespace`, `packages/envoy/infra/gcp/dispatch.go`) that runs the Dispatch server, a terminating one included, runs the image of a release that carries `20261202155452`:
+   `kubectl -n dispatch get pods -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.deletionTimestamp} {.spec.containers[*].image}{"\n"}{end}'`.
+   This read sees a process whose row the prune deleted while its pod still serves.
 
 Migration `0122_artifact_versions_block_index_trigger` creates `document_block_versions_owe` and an `after insert` trigger on `artifact_versions` that marks a document owed a block index whenever any build inserts a version carrying markdown.
 A version a build without the block index writes during the roll is then indexed by the reconciliation, and a block-aware build's own index of the version, later in the same transaction, settles the mark.
@@ -4991,7 +5104,7 @@ A plain `create index` inside the runner's transaction, it holds `SHARE` on `ask
 the build waits out a write of a follower already open and holds off a new one for that moment, while reads are not held, and the table is small.
 One index on an existing column refuses no row and rewrites none.
 
-Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `listIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
+Migration `20261101182426_asks_issue_key` creates `asks_issue_key` on `asks (issue_key)`, for the read of every ask of one issue that `GET /api/v1/issues/{key}/asks` makes with no state filter (`api/asks.go` `readerIssueAsksQueryAll`) and for the reference closure's read of an issue's asks.
 No index served either: `asks_open` (`0001`) is partial on `state = 'open'`, which a read asking for every state cannot use, and every other index of `asks` is keyed on something else, so both scanned the table.
 The read orders by `created_at, id` within the issue, so `(issue_key, created_at, id)` would be strictly better
 — the index would answer the order too and leave the plan no sort
@@ -5009,7 +5122,7 @@ A plain `create index` inside the runner's transaction, it holds `SHARE` on `mes
 message writes wait, reads do not, and on 2026-10-30 `messages` held 5,810 rows and 20 MiB.
 
 Migration `20261101182440_drop_asks_open_artifact` drops `asks_open_artifact`, `asks (artifact_id) where state = 'open' and artifact_id is not null` (`0009`).
-It was built for the one read that lists a document's open asks (`api/asks.go` `listArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
+It was built for the one read that lists a document's open asks (`api/asks.go` `readerArtifactAsksQueryOpen`), and that read uses `asks_artifact_id` (`0032`) instead, which a plan test holds it to;
 the index audit of 2026-10-25 found `asks_open_artifact` unused from 2026-10-16 to 2026-10-25.
 An index nothing reads is write cost on every ask that opens, closes or changes its document, and one more plan for the planner to cost on every read of `asks`.
 The drop is a contracting change, and the expand-then-contract rule does not hold it to the next release:
@@ -5174,6 +5287,32 @@ The migration drops the fill's record first, so it waits for an older build's fi
 A process of the older build that still runs its fill during a roll stops that fill for good on its next read of the dropped record, and logs it; nothing else of that process changes.
 The `text_config` reloption and the index builder are unchanged: the builder sets the reloption to the configuration used to build the index, and changing the reloption alone does not change the metapage.
 Do not change it to another configuration, reindex, and then restore the original reloption: the reloption would no longer describe the metapage.
+
+Migration `20261217015906_search_items_slash_words` adds four functions, a trigger on `search_items` and the record of the search items refresh, `search_items_refresh`.
+`search_token_words` reads the default parser's own tokens of a text: the words of each `file` token that holds a `/` and each `url` token that ends in punctuation the parser took into it, without that punctuation, each token's on a line of its own.
+`search_vector_with_words` adds their english lexemes to a vector with eight empty positions before each token's, and answers the vector alone where the two would pass the 1 MB limit of a tsvector.
+So a quoted phrase matches one token's words side by side, and a phrase that runs on from the text into the added words, or from one token's words into the next token's, matches only where it writes eight stop words or more in a row across that end; each token's line takes eight positions more toward 16,383, the last position a tsvector counts.
+The `before insert` trigger `search_items_words` appends the words to the text and their lexemes to the vector of each row an insert writes, and stores a name the release before wrote as this build writes it (`search_items_name_of_the_release_before`, which reads a `/` as a space, as `store.SearchNameWords` does).
+The trigger and the functions it calls name every function and table with its schema, so a data-only restore, which loads with `search_path` empty, fires it as any write does.
+It adds nothing to a text that already ends with its words, whose words are those words again, so it leaves a stored row inserted again, as a data-only restore inserts it, as it was.
+Creating the trigger takes `SHARE ROW EXCLUSIVE` on `search_items`, which waits for the table's open writers and holds new ones while the migration runs, under a 500 ms lock timeout after which the runner tries again; searches read on.
+A database that holds no search item records the refresh done at once.
+The trigger parses each inserted text that holds a `/`, on every write, a row the upsert then leaves as it is included.
+On the CI image, over legion's own markdown (2,893 documents and 23,805 of their paragraphs as comments), a worker batch of 500 rows that all changed took 0.77 to 0.87 s at the median with the trigger and 0.60 to 0.69 s without it, 1.25 to 1.28 s at p95 with it, and a batch of 500 unchanged rows 0.19 s against 0.06 s at the median: about 0.2 to 0.4 ms a row.
+A write's way to its row, bounded at 2 s at p95 with the worker's one-second tick inside it, therefore grows by about that much a row; only a burst that fills a whole batch of such texts adds a few hundred milliseconds.
+
+The release before runs beside it with no change.
+Its worker writes through the same upsert, an insert, so the trigger adds the words to each row it writes and splits its name, during a roll and after a rollback alike, and the upsert compares the row the trigger made with the stored one, so an unchanged row stays as it is.
+Its words keep `/`, so it never reads the slug of a document named with one as the name's words, and writes them twice (`dispatch/legion dispatch legion` for `Dispatch/Legion` with the slug `dispatch-legion`, where this build writes `dispatch legion`); `search_items_name_of_the_release_before` keeps one half of a document's name that, once `/` is a space, is two equal halves, the second its slug's words with the name's extension left off their end as `store.SearchNameOfDocument` leaves it, so neither build leaves a name's words doubled.
+So the two builds write the same row, and a roll forward after a rollback finds no row to refresh again.
+Its search keeps `/` in a typed name, so during a roll it misses through the title list a name with `/` that the trigger split; the body list still finds that row by the whole token.
+This build splits `/` in a typed name from the moment it serves, so a name query of a slash-joined title misses through the title list a row written before the migration until the refresh reaches it; the body list still finds that row by the whole token.
+
+The refresh rewrites, through the fill's read and the upsert, each row written before the migration whose text holds such a token, after the search items fill and under its lease, pausing while answers reads are slow and resting after each batch as long as the batch took; `select done, completed_at from search_items_refresh` shows whether it has finished.
+pg_textsearch 1.5.1 keeps each old row version in the `bm25` indexes' statistics, and `VACUUM` does not take it out of an index built over the filled table, as production's indexes are: an index over 20,000 rows, 2,000 of them rewritten, read `total_docs` 22,000 after `VACUUM (ANALYZE)` and 20,000 after `REINDEX`, and one document's score for `legion` moved from -1.9815 to -2.0386.
+So the refresh leaves those statistics stale, and the scores and ranks of a search with them, until `pg_repack` copies `search_items` to a new heap and builds every index there.
+The order is: the refresh finishes (`select done from search_items_refresh` reads `true`), then the deployment's repack of `search_items` runs, by the deployment's repack runbook; a repack begun before the refresh's record reads done leaves the rows the refresh rewrites after it counted twice again.
+No `REINDEX` stands in for the repack: pg_textsearch 1.5.1 drops terms from multi-term scores in a `bm25` index built over a heap that holds HOT chains, and a `REINDEX` reads the same heap.
 
 Migration `20261101182508_search_term_queue` creates `search_term_queue`, the items whose search text has changed since each project's word counts were last written.
 The related-terms refresh counted every issue, document, comment, ask and message of every project every ten minutes, 1,882 s of database time in the 24 hours to 2026-10-30;
@@ -5483,7 +5622,7 @@ By hand, `20261203134531_spec_check_run_reads_commit.down.sql` drops the index c
 Migration `20261207134734_event_write_ids` creates `event_write_ids`, one row for each UUID a marked status write (`POST /api/v2/issues/{key}/status-writes`, in the [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/)) stored on its event, so Dispatch stores a given UUID on at most one event.
 A row names the UUID, its primary key, the `issue.updated` or `issue.closed` that carries it (`event_id`, unique, a foreign key to `events` with `on delete cascade`), that event's issue and `created_at`.
 The route's write inserts the row in the transaction that appends the event, right after the event's insert, and a write whose UUID a row holds, on any issue, fails on the primary key and answers `409 WRITE_ID_TAKEN` with no event.
-The rule is a table of its own because `events` is large: a unique index on it built in the runner's transaction would hold off its writes for the whole build, and the loader refuses a concurrent unique index (`internal/dispatch/store/README.md`).
+The rule is a table of its own because `events` is large: a unique index on it built in the runner's transaction would hold off its writes for the whole build, and when this migration was written the loader refused a concurrent unique index, which it now admits (`internal/dispatch/store/README.md`).
 A new table: nothing existing is read or rewritten, and the previous release neither reads nor writes it; the foreign key takes `SHARE ROW EXCLUSIVE` on `events` for its catalog write, so a write of `events` waits for that moment and a read does not.
 Rolling back past it is an image rollback alone: the table and its version row stay.
 By hand, `20261207134734_event_write_ids.down.sql` refuses while the table holds a row, saying why, and changes nothing: the events that carry those UUIDs stay in `events`, and an empty table would let a release that carries the migration take a write that copies one of them onto a second event.
@@ -5611,6 +5750,30 @@ The columns have no defaults or checks, so the migration reads and rewrites no r
 The runner bounds acquisition of the table lock, which lasts through commit.
 Older builds ignore the columns and leave existing observations unchanged.
 
+Migration `20261212195151_pull_request_window_unread_causes` adds the nullable `pull_request_window_facts.unread_causes` (jsonb) column.
+This build edits a facts row's `unread` and its causes together: a mark puts in the answer it was given for each fact it adds, and an edit that clears a fact takes that fact's answer out, so no answer stands against another fact.
+The loader takes an answer only beside its fact's own mark.
+Under `checks@<head>` the column keeps the reason the last read of that head's CI record failed or found no record; a successful read takes it out in the transaction that answers the checks row, so checks that stay unread keep their reason.
+A failed read marks an existing checks row unread and stores its reason in one transaction, only if its write version is unchanged since before the CI read.
+It holds the checks row lock through the reason write, so a settlement commits before that decision or answers the marked row afterward.
+With no checks row at capture, the failed read locks the facts row and then checks again for a checks row in a fresh statement; a committed insert stops the reason write.
+The column has no default or check, so the migration reads and rewrites no rows.
+The runner bounds acquisition of the table lock, which lasts through commit.
+Older builds still name only the preceding columns.
+A `BEFORE UPDATE OF unread` trigger removes the stored reason of each fact whose unread membership changes while `unread_causes` stays unchanged.
+It preserves reasons for unchanged facts and null causes, so an older build's answer followed by its later unread mark cannot restore a reason from before that answer, even after a head move.
+
+Migration `20261213070000_pull_request_window_checks_cause` adds the nullable `pull_request_window_checks.version` column and the sequence `pull_request_window_checks_versions`.
+A `BEFORE INSERT OR UPDATE` trigger assigns a fresh version on each write by either build, so transaction start times do not decide whether an answer overtook a failed CI read.
+The column has no default or backfill; an untouched old row's null version compares equal to itself, and a delete and reinsert cannot repeat a non-null version.
+An unchanged, already-read observation writes no row and is no answer to a failed read alongside it.
+The migration also removes a head's `checks@<head>` reason when either build answers that head's checks: a checks row is inserted with `unread = false`, or a write of its `unread` leaves it false.
+It clears no other head's reason and clears nothing when checks become unread.
+The clearing triggers run at the answer's commit and lock the facts row before checking for its reason in a separate statement.
+An insert that was still in flight when a no-row read stored its reason therefore waits for that read and clears the key afterward.
+Both the failed read and the clearing triggers lock checks before facts and leave the facts row's clock unchanged; a no-row read locks only facts and never waits on a checks row.
+This migration reads and rewrites no rows; adding the column takes ACCESS EXCLUSIVE on the checks table, bounded by the runner's lock timeout.
+
 Migration `20261206131500_pull_request_window_approval_history` adds nullable `approval_history` and `approval_history_at` columns.
 The columns remain for a rolling release: the preceding release still writes them while both releases serve.
 Current builds neither read nor write them and request no approval history from GitHub.
@@ -5633,10 +5796,10 @@ The release before this one neither reads nor writes the column and rolls beside
 Migrations `20261206090012_check_states` to `20261206090025_check_states_backfill` hold what the check states settler publishes and the marks that start it (Background loops, above).
 `20261206090012` creates four tables.
 `check_states_owed` holds one row per mark: the issue, with no foreign key, so a mark takes no lock on the issue's row, its due time (`due_at`, `now()` unless the settler leaves a mark for later) and the failed reads of a CI record behind a mark the settler left (`failures`), with `check_states_owed_issue` on `(issue_key, id)` and `check_states_owed_due` on `due_at`.
-`check_states` holds one row per issue, repository, head and check: the state the settler last stored there, with its reason, roles and CI case, the Verification document and the check version it was computed from, and the `seq` of the event that carried it, `event_seq`, which is 0 on every row this release writes, since it appends no such event (the check states settler, above).
+`check_states` holds one row per issue, repository, head and check: the state the settler last stored there, with its reason, roles and CI case, the Verification document and the check version it was computed from, and the `seq` of the event that carried it, `event_seq`, which is 0 where no event carried it: on each row a release that withholds the event writes, until this release's settler publishes it (the check states settler, above).
 `check_state_sets` holds one row per issue, repository and head: the block ids of the `before_merge` checks and the pull requests the settler last stored at that head, with the same `event_seq`.
-`check_state_serials` holds one row per issue: how many `check.state_changed` events a release that appends them counted, the serial the newest one carries; this release appends none and writes no row there.
-The last three reference `issues` with `on delete cascade`, and only the settler writes them, under the issue's lease; this release's settler writes the first two.
+`check_state_serials` holds one row per issue: how many `check.state_changed` events the issue holds, the serial the newest one carries; a release that withholds the event writes no row there.
+The last three reference `issues` with `on delete cascade`, and only the settler writes them, under the issue's lease.
 It also creates the functions the triggers call: `check_states_owe`, which inserts a mark and notifies `dispatch_check_states_owed`; `check_states_repo_spellings`, a repository's name lower-cased, which every spelling of it that differs in letter case alone compares equal to; `check_states_issue_repo`, the repository an issue resolves to by `refs.IssueRepoTerms`' rule; `check_states_link_holders` and `check_states_head_holders`, the issues that hold a pull request by a link or by a head row; `check_states_owe_pull_request`, which marks the issues that hold a pull request whose row that wins across the case spellings of its repository is open, for a write with no row of its own (a settlement, a write of the CI record, a former head); and one trigger function for each watched table.
 `20261206090013_pull_request_heads_ci_record_expires_at` adds `pull_request_heads.ci_record_expires_at` and `ci_gave_up_sha` (CI reconcile, above), both null on every row it finds.
 Its trigger `pull_request_heads_ci_record_expiry` clears `ci_record_expires_at` on each update that moves `head_sha` to another commit, so the deadline of a head the row no longer holds never stands for the new one, whichever build writes the head.
@@ -5650,13 +5813,19 @@ An update of `pull_request_heads` that moves none of those five columns marks no
 `20261206090025_check_states_backfill` runs after every trigger and marks each issue that holds an open pull request, attributed or linked, once, so the settler's first pass publishes the states that stand at deploy.
 The release before this one neither reads nor writes any of these tables or columns and rolls beside this one: the triggers mark its writes too, a close it writes sets `closed_at` through the trigger, a push it writes clears `ci_record_expires_at` through the trigger, and records no former head.
 
+Migrations `20261217070053_check_states_unpublished` and `20261217070054_check_state_sets_unpublished` add the partial indexes `check_states_unpublished` and `check_state_sets_unpublished`, each on `(issue_key) where event_seq = 0`: the rows of `check_states` and `check_state_sets` that no `check.state_changed` event carried.
+A release that withholds the event writes every such row so; this release publishes each one and stores the seq of the event that carried it, so the indexes hold only what such a release left, before this one first runs, beside it during a rolling deploy, or after a rollback to it.
+The check states settler's pass finds the issues that hold such a row through them, with no mark needed, and its settle reads through them whether one issue holds one (Background loops, above).
+Each build takes its table's `SHARE` lock, which holds the settler's writes of that table, the only writes it takes, until its migration commits at the end of the build; it reads, rewrites and refuses no row, and the release before this one neither reads nor depends on the indexes.
+The two indexes are two migrations because a settle of either build can write `check_state_sets` and then `check_states`, or the two in the other order: one migration that held the `SHARE` lock of one table while it waited for the other would wait for a settle that waits for it, and Postgres would end that cycle at its 1 s `deadlock_timeout` with 40P01, which the runner does not try again, failing the start of the pod whose migration it aborted (`TestTheCheckStatesUnpublishedMigrationsApplyBesideSettlesInBothLockOrders` in `internal/dispatch/store`).
+
 Migration `20261216210824_check_states_owed_notify_later` adds the trigger `check_states_owed_notify_later`: each insert into `check_states_owed` due later than its transaction's start notifies `dispatch_check_states_owed` at its commit, whichever build inserts it, so the check states settler of every process sets its timer to the new earliest due time (Background loops, above).
 Only the settler inserts such a mark; a mark `check_states_owe` inserts is due at once, notifies itself, and the trigger's condition leaves it out.
 Its own migration, so the transaction holds `check_states_owed`'s `SHARE ROW EXCLUSIVE` alone, for its catalog write.
 The release before this one runs its pass each second beside this one, and reads once more on each notification the trigger sends.
 
 Migration `20261206162945_handoffs_check_states_serial` adds `handoffs.check_states_serial`, a nullable `bigint` with no default, and its check (`>= 0`) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
-A `test` handoff of a release that appends `check.state_changed` stores there the issue's check states serial it was written after (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)); this release appends none, so every handoff it writes holds null, as every other handoff and every handoff the release before the migration writes does, and a read leaves it out.
+A `test` handoff of a release that stores the serial stores there the issue's check states serial it was written after (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)); this release appends `check.state_changed`, but its `test` handoff waits for no check state and stores no serial, so every handoff it writes holds null, as every other handoff and every handoff the release before the migration writes does, and a read leaves it out.
 
 Migration `20261217042125_handoffs_step_session` adds `handoffs.step_session`, a nullable `text` with no default, and its check (blank text is refused) as a statement of its own, added `not valid`, so the alter neither writes nor reads a row and the check still refuses every row written after it.
 The Legion daemon of an issue's own project writes the handoff a step's completion carries once that step's session has gone: it writes the record as itself, the author being the session its own broker token proves, and names the step's session there (`POST /api/v1/issues/{key}/handoffs/{phase}` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/)).
@@ -6222,7 +6391,7 @@ An operator gives any project to another full member with the database credentia
 envoy-dispatch project-owner <KEY> <email>
 ```
 
-It reads `DATABASE_URL`, as every other subcommand does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
+It reads `DATABASE_URL`, as each subcommand that opens the database does, and makes the change in one transaction that appends `project.access_changed` with change `owner`, written by the actor `{"kind": "system", "id": "envoy-dispatch project-owner"}` (`access.SetOwner`).
 Who owned the project before, and whether that person is still a member, makes no difference.
 It exits 0 once the change commits;
 2 for a key no project holds, for an email that is not a full member's (a restricted member, or a login nobody has signed in with), and for arguments that are not exactly a key and an email, writing nothing;
@@ -6244,6 +6413,36 @@ where not exists (select 1 from people where email = p.default_assignee);
 Should a project still have no owner at boot, the boot refuses to serve while any project has none, naming each one by its key, and both repairs, and no person's email, since it writes the refusal to its log (`projectowners.EnsureProjectOwners`, run at boot, before the server serves):
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
+
+### The records of a project's issues, for a reader outside Dispatch
+
+An operator reads every record a timeline of each issue of some projects is derived from, in one bulk read, with the database credential alone:
+
+```sh
+envoy-dispatch issue-records [--project <KEY>]... [--since <RFC 3339 time>] > records.jsonl
+```
+
+It prints one JSON object a line, whose `record` member says what it is (`issuerecords.Write`):
+
+- `project`: a project's `key` and its `visibility`, `public` or `private`, which the reader carries with each row it derives, so that a private project's rows stay private there.
+
+- `event`: one event of an issue, with the members `GET /api/v1/issues/{key}/events` answers it with, its `actor` as the event log stores it and its `payload` as stored but for the marks every read of the log puts on an event of an edited or deleted comment or issue message (`refs.MarkEventPayload`): a deleted post's own events carry none of its words, and an edited post's carry the time of its last edit as `edited_at`.
+  An event of an ask (each kind `asof.AskStateTypes` names, such as `ask.opened`, `ask.edited`, `ask.answered` and `ask.resolved`) is printed with its stored payload, which may or may not hold `opened_event_id`, `referenced_by_count`, `revision`, the part `id` of each option and of the answer, `anchor_artifact` and `approval_artifact`, as the write stored them; the events route derives these at read time from the ask as it stands, and answers an `ask.answered`'s `null` or absent `selected` in its `answer` or `previous_answer` as `[]`, which the command prints as stored.
+
+- `handoff`: one hand-off of an issue, with every column of its row: its `id`, which the issue's `handoff.recorded` event names as `handoff_id`, its `issue_key`, `phase`, `version`, `created_at` and `author`, its `check_states_serial` and `step_session` where the row holds them, as every hand-off read of the API carries them (`step_session` is the session of the step a hand-off the Legion daemon wrote as itself reports), and its `body` as stored, where the reader finds what the stage waits for.
+
+- `step`: one run of a Legion step of an issue, as `GET /api/v1/issues/{key}/steps` answers each run (`workflowstore.StepRead.Record`).
+
+The projects come first by key, then each issue's events by `seq`, issue by issue in key order, then each issue's hand-offs by phase and version, issue by issue, then each issue's runs in the order they ran.
+`--project` names a project whose issues it reads, once a flag; with none, it reads every public project, so a private project's issues are read only for an operator who names its key.
+`--since` keeps the issues updated at or after that time, and those given a hand-off, or a write of a run of a step (its start, end, rating, experiment or commits), at or after it, whatever time the write states, since a run's write appends no event and so updates no issue; each kept issue comes with all its events, hand-offs and runs.
+It reads `DATABASE_URL`, as each subcommand that opens the database does, in one read-only transaction that sees one snapshot, and writes nothing.
+The same records print the same bytes, so a reader keyed by issue and `seq`, by a hand-off's `id` and by a run's `id` stores no record twice from a second run.
+
+It prints records, not rows derived from them: the reader derives what it shows, so one derivation, the reader's, holds what a stage of an issue is, and Dispatch holds none that could drift from it.
+It exits 0 once every line is written, with a count of each record on stderr;
+2 for a key no project holds and for a usage error, writing nothing;
+and 1 when the database cannot be read.
 
 ### Migration guardrails
 
@@ -6269,6 +6468,31 @@ The standard guardrails hold each migration instead:
   Postgres cancels a statement that exceeds this bound, so a slow scan or rewrite fails the boot: the runner reads that cancellation as a statement timeout, not as a lock timeout, and does not try the migration again.
   A migration that needs longer says so in its own text with `SET LOCAL statement_timeout`, where the lint and the review see it.
   The migration runner determines the bounds under which a concurrent index build or drop runs (see the [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/)).
+
+- Graph-writing migrations also have a static CI test, `TestEveryGraphWritingMigrationOpensAndSealsItsTransaction`.
+  Its graph-specific reader uses the surviving PostgreSQL parser to inspect every embedded migration, including untaken branches, for direct literal open/append/seal calls, bounded node writes, migration-file authority and protected helpers.
+  Only that CI test calls the reader; no boot or deployment path runs it.
+  `internal/dispatch/store/README.md` gives the required SQL form.
+  `TestTouchedTablesOfAGraphWritingMigrationAreTheTablesItLocks` independently observes every embedded migration through `Store.MigrateSet`, before transactional commit, and compares its locks with an operation/table matrix in both directions.
+  A migration at or above the protocol foundation, or a pinned legacy writer, with no row in that matrix fails the store's tests before any migration runs; the store README ("A later migration's matrix row") says how to write one.
+  A migration below the foundation with no row is held to graph safety alone, and with no historical receipt the reader admits it only when it writes no graph or protocol table (the store README, "A migration of a change opened before the foundation").
+  Concurrent index builds use their actual catalog target at `ddl_command_end`, and concurrent drops use their granted locks at `sql_drop`.
+  The observer's identity assertion compares the recorded service with the filename supplied by the runner, not just with the migration's own marker.
+
+- An executed protocol migration has two independent actual-effect limits: at most 1,000 tuple inserts and at most 1,000 distinct held node heads.
+  The open records the backend's starting tuple-insert and head-update counts in two migration-only identity columns, before any gate or head effect.
+  Counts carried from a previous transaction on that connection are not charged to the migration.
+  Clearing the noted tuple ids cannot reset a limit, and changing or deleting the identity cannot replace the close's original INSERT-event floors.
+  The close reconciles the exact noted tuples and held heads through primary-key reads, takes the required publication-table locks, and publishes nothing in this release.
+  Ordinary graph writers remain protocol 0; their identity floors are NULL and they run no migration accounting.
+
+  `track_counts` must be `on` throughout a protocol migration.
+  GX011 (`graph migration effects do not match the protocol's record`) refuses a migration when counting is unavailable, its identity changed or disappeared, or its notes, tuple provenance or held list do not match the effects.
+  GX007 refuses a migration budget or per-call bound violation.
+  A migration's tuple append or new lazy head lock inside a savepoint raises GX004; a rolled-back attempt still contributes heap-write counts and cannot be hidden from a later close.
+  These are not lock timeouts, so the runner does not retry them.
+  Correct the migration or restore counting before booting again; do not edit the floors or lists to make the close pass.
+  The refused migration and its version record roll back together.
 
 A release that must repair rows it already holds does so in code: an idempotent pass at boot, and on the path that reads the rows, so a task of the earlier release still running during the roll cannot undo it.
 The restoration of decided asks' wordings (`docs.Service.RestoreDecidedWordings`, Database migrations above) is one.
@@ -6624,6 +6848,12 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 It writes, in one transaction through `graphstore.AddLensKind`, the `lens_kind` node `dispatch://lens_kind/<slug>` with its words, a `constraint` node holding the source and its reference, and the one `constrained_by` tuple between them, the shape the seed of migrations `20261123174710` and `20261123174720` writes.
 An id the catalogue holds is refused, exit 1, and nothing is written; every server answers the new kind on its next `GET /api/v1/schema/blocks` and takes it on a lens's `has_kind`, with no restart and no block schema version moved.
 
+### Pausing and resuming the meaning vector fill
+
+`envoy-dispatch meaning-fill [status | resume [--backup-ref <backup identifier and time>] | pause]` reads or changes the meaning vector fill's progress row, `meaning_vectors_fill`, against `DATABASE_URL`, and migrates nothing; the usage text, with each operation's rule and the exit codes, is in the command (`meaning_fill.go`), and `internal/dispatch/store/README.md` has the procedure of the first fill.
+Every refusal by the row is the store's (`store.RecordBackupAndResumeMeaningVectorsFill`, `ResumeMeaningVectorsFill`, `PauseMeaningVectorsFill`): each change locks the row, decides from what it read and writes in the same transaction, and a refusal writes nothing and exits 1 naming the state it found and the next step.
+A blank `--backup-ref` is refused, exit 1, before any statement runs, and a `--backup-ref` value that starts with `-` or a second `--backup-ref` is a usage error of the command, exit 2.
+
 ### Converting a pre-mortem
 
 `envoy-dispatch premortem-convert --issue <KEY> --artifact <slug> --prevented-by <file> [--dry-run]` converts the pre-mortem document `<slug>` of issue `<KEY>` into nodes, against `DATABASE_URL`, in one transaction, as the server's own credential (`api.PremortemConverter`); the usage text, the map file's format among it, is in the command (`premortem_convert.go`).
@@ -6729,8 +6959,14 @@ The tuple arm's class `store` leaves out a tuple out of such a block, so no rela
 
 The two changes are one migration because a migrate pass applies each file in its own transaction, in version order, and applies a file below a version the database already holds: a re-statement from an arm list without `20261125163553`'s would leave a database already at `20261125163553` without the `node_kind is null` tests on the two `asks` arms and the `ask_followers` arm and the tuple arm's cases for an ask's relations, which a live build reads, until a later file put them back.
 
-Migration `20261126050007_graph_edges_store_class_last` is the view's last restatement: the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
-From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002` and ends on its definition, the arm list a later migration re-states from.
+Migration `20261126050007_graph_edges_store_class_last` restates the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
+From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002`.
+
+Migration `20261218043224_graph_edges_block_ref_probe_by_source` is the view's last restatement: `20261126050007`'s definition with the tuple arm's `block_ref` probe read by the tuple's source alone.
+The probe reads the `block_refs` rows of the tuple's node through `block_refs_node_address`, in a sub-select that `offset 0` keeps whole, and tests the kind and the target on those rows.
+A probe that tests all five columns in one condition is read as a BitmapAnd with `block_refs_to_source` keyed on the tuple's target, so an inbound read of a node that N blocks mention would read the N links into it N times.
+It answers the same rows, so the release before reads the view as it did, and its `.down.sql`, run by hand, states `20261126050007`'s definition again.
+A database runs it after every other restatement and ends on its definition, the arm list a later migration re-states from.
 
 Each row decides which arm answers it: each of the four old arms answers only the rows of its own table whose `node_kind` is null, and the tuple arm answers an edge of those kinds only while the projection row that names it carries its node — the `document_blocks` row of the block for `in_document`, the `block_refs` row of the pair for a pointer or a mention, and the `comments` row of the comment for `anchored_to` and `owned_by`.
 One transaction writes both sides of a row — the writer that states a row's tuples names its node on the row — so the view answers each row exactly once, at every point of the backfill and not only at its end, and a row a previous release wrote during a roll, a row written after a rollback and a block past `refs.MaxBlockNodeBytes` each keep their answer from the old arm.
@@ -6787,7 +7023,7 @@ A tab of an issue that is a view of the issue, as the dashboard's pages file (`p
 The name of a typed block's `block[]` attribute is an edge kind too:
 each block the attribute points at is an edge of that kind from the typed block (migration `20261101144855`, Database migrations above).
 `GET /api/v1/references?to=<ref>` lists everything that points at a node and `?from=<ref>` everything it points to, cross-project.
-A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
+A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (per-kind `declareNodeKind` declarations in `refs` name the kinds it knows; `refs/visibility.go` holds final initialization and lookup).
 The migration refuses to run when an ask or comment anchor carries a non-uuid `artifact_id`.
 
 Each block of a document is a node of the graph too (migration `0121`).
@@ -6884,13 +7120,32 @@ for an ask or comment written on a document the version its anchor names, for a 
 and `state` and `visibility`, the node's state (`live`, `gone`, `proposed`, `settled` or `overtaken`) and who reads it (`project`, or `author` for a node reserved for its author, which its author alone reads), as the node and tuple store holds them, and `live` and `project` for a node the store holds no row of.
 A reply that names a block is part of that block.
 A fact Dispatch never recorded is `[]` for an actor list and `null` for a time, a parent or a version, and `state` and `visibility` always hold a value:
-a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, which `nodeRegistry` in `refs/visibility.go` names, reads its sources).
+a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, named by its `declareNodeKind` declaration beside the loader in `refs`, reads its sources).
 A session's facts are the ones its row in the node and tuple store records: its maker and its making time, with `changed_by` and `changed_at` equal to them, since the store records no later change, and no parent (`loadStoreNodes`, `refs/graph.go`).
 A node's `kind` is one of the kinds a read of the graph answers, the kinds the server's read registry holds a loader for (`refs.ResolvableKinds`), and the OpenAPI document closes `GraphNode.kind` over them, so a reader that meets a kind it does not know, a newer build's, skips that node.
 The registry's `supertag` and `attribute`, the block schema's nodes, have a predicate and no loader, so no answer carries a node of either kind and the enum leaves them out.
 Migrations `0130`-`0134` (Database migrations above) add what the facts read:
 the version current when an unanchored comment or ask is written on a document, recorded at insert and filled for the rows already stored, and `component_facts`, which every import keeps.
 `dispatch read` prints the facts of the node it reads on a `Node:` line, before `Referenced by:`.
+
+### The document a text resolves against
+
+A `#id` in the text of a comment, an ask or a message names a question block of one document, which `refs.ScopeOf` decides for each reader: the document the text names itself, else up its reply chain, else its issue's spec, as far as that reader may see each step.
+Every HTTP read that gives a page such a text names that document beside it, for the caller, as `question_document`: the document's id, or `null` where the text resolves against no document for the caller.
+Each nested text carries its own: a reply, the block a reply answers (`reply_block.question_document`, the scope of the item that holds the block), a graph node's `parent`, a search hit, a person's node, and each candidate of an `ID_AMBIGUOUS` refusal.
+The batched names read, `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets`, names no document: a page draws each member's name with no text source.
+An entry of `GET /api/v1/issues/{key}/decisions` names it for the ask its `node` names, whose question, options and answer it holds, and an answered ask's row of that read's `decisions` member and of the `items` of `GET /api/v2/issues/{key}/decisions`, whose `text` and `heading` are the ask's question, names its entry's; a decision's entry and its row, a block of the document it stands in (`document`), name none, as no reading under the entry does.
+An event of a post on `GET /api/v1/issues/{key}/events`, `GET /api/v1/artifacts/{id}/events` and their `/api/v2` forms carries the member at its top level for the post its payload's `id` names, and a comment's event that quotes the question of the ask it replies to carries `ask_question_document` for that ask, whose document may differ from the comment's;
+both are read at every read, so an event stored before this member existed is named as one stored after, and neither is stored in a payload or carried by the live feed, whose frames every subscriber shares.
+On these reader-specific text reads, an answer without the member is an older server's, from which a page falls back to asking the text's source.
+Each read names the document in a statement it already sends (`refs.ScopeColumn`, `refs.ScopeColumnByKind`), so no read sends a statement or makes a round trip more for it.
+
+A kept comment list (`GET /api/v1/issues/{key}/comments`, `GET /api/v1/artifacts/{id}/comments` and their `/api/v2` pages) and a kept page of an issue's events are each one caller's own:
+the ETag hashes the caller's credential (`refs.VisibilityArg`) beside the list's watermark, or, for a page of events, the evidence of every input of each listed text's document, read in the validator's own statement (`refs.ScopeEvidenceByKind`): each comment of its reply chain, an intermediate reply its caller may not see included, the document it names, the ask it replies to, its issue's spec, and the newest visibility record of each of those nodes.
+A comment list's watermark moves with every write of those inputs: the store's triggers mark each comment whose document the write decides (migration `20261218021151_comment_list_scope_marks`), so the validator of a list and of each page of it reads no comment, and a `304` costs the same at any length.
+So an ETag one reader was given is answered neither `304` nor the bytes kept for that reader when another sends it, and a visibility change written with no event still moves the ETag.
+The rows a process keeps between builds of a comment list are no one reader's: each build reads again the comments marked since the kept list, and each kept row whose documents another reader may read otherwise (`refs.CommentScopesReaderBound`) that a build for another reader made, so a row is answered to a reader only once that reader's document for it has been read, and nothing else is read for its document.
+At a past time a page reads its rows as they stood and each document's visibility as it stands now (`asof.CutReadTables`).
 
 ## Search
 
@@ -7284,6 +7539,10 @@ A snippet draws code only where its source draws code, whatever branch answers i
 A headline that starts in a code block is answered as that block's whole lines, and a cut as the balanced cut, or as the cut as it stands where balancing would mark fewer matches (a mend that drops a link destination holding the matched word: the balancing takes no match out); where that answer fails the check, the snippet is the run of the source's top-level blocks that holds the cut, with nothing taken out; the block's lines and the run are not widened, so either can start or end inside a tag that PostgreSQL's grammar reads, and holds its bytes there as the text writes them.
 A snippet whose tree, read in the hit's mode, would mark fewer of the headline's matches than the tree of the whole hit falls back the same way, to that run of blocks, or to the whole source where the run fails either check.
 A hit's sentinel pair is the first of eight pairs of private-use characters, U+E000 and U+E001 to U+E00E and U+E00F (`searchSentinelLateralSQL`), of which the up to 4,000 characters of the stored text that `ts_headline` reads hold neither character; the snippet and its tree are read with that pair, so a U+E000 or U+E001 that the stored text holds counts as no match and stays in the snippet as written.
+Where that headline marks nothing, the stored text joins two letters or digits with a `.`, `:` or `/`, which PostgreSQL's parser reads as one host, file or URL token and marks no part of, and the text holds a word of the query (`searchPartsGateSQL`, which tests each of the query's stems as a substring of the text, and a stem ending in `i` with that `i` written back as `y`, since the stemmer writes a final `y` so), a second headline is cut from the same text with each of those characters written as a space, and its marks are set onto the text as written (`pmdoc.PartsHeadline`), so a hit found through a part of a joined name has that part marked; the second headline is written as `ts_headline` would write it for the stored text, each tag as one space, so the snippet is placed and widened as any other is.
+A word neither form of its stem reaches, such as `dying`, leaves its part unmarked, as before the second headline.
+The two columns are selected over the finished page row, not beside the first headline: a lateral with no from clause is another relation of the page tail's join search, which the planner pays for on every search.
+Where it marks nothing, where the cut stands nowhere in that reading, or where the parser reads different tags in the two texts, which the substitution can do by starting a tag's attributes (`<org/repo>` is no tag until it is split), the first headline stands.
 Where the lines a headline cuts from a code block start below the block's first line, that line is put in front of them only where the source's display read opens a fenced block on it; otherwise the cut lines are answered alone.
 A hit costs at most three display reads: the answer, the hit and the run.
 A match inside a block of HTML is marked in `snippet_tree` too.
@@ -7300,7 +7559,7 @@ The check scores the project's issues whose status is not `done`, less the new i
 the terms are the related-item check's own (`pickRelatedTerms`, `api/related_terms.go`), and the statement drives from them into `issues.search` and `document_search`, so each term is one probe of a GIN index and no candidate's spec vector is read more than once per term.
 Every lexeme an issue key contributes is dropped from those terms, so a spec that cites the nearest issue it ruled out is not refused for citing it.
 Because no key is scored, titles filed from one template, one for each issue they concern, would score as copies of each other;
-so the scoring statement leaves a candidate out when both titles name issue keys (`[A-Z][A-Z0-9]{1,9}-[0-9]+`, which also reads a word such as `SHA-256`) and the new title names neither the candidate's own key nor any key the candidate's title names (`duplicateNamesAnotherIssue`, a condition inside the statement, before its limit of five candidates).
+so the scoring statement leaves a candidate out when both titles name issue keys (`[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*` as a word, the rule's shape `text.IssueKeyShape`, which also reads a word such as `SHA-256`) and the new title names neither the candidate's own key nor any key the candidate's title names (`duplicateNamesAnotherIssue`, a condition inside the statement, before its limit of five candidates).
 A key in a spec does not count.
 A text whose picked terms number fewer than `duplicateMinTerms` (3), or that holds no more than three lexemes of its own, is not scored at all:
 a share of one or two terms is 1.0 against any issue that holds them.
@@ -7469,7 +7728,7 @@ Those writes determine whether a run still lists and counts the document, and wh
 The [document guide](../../../../docs/site/src/content/docs/dispatch/documents.md) describes the document page.
 The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/reference/api/) and [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) list the document lifecycle routes and their refusals from the source declarations in `internal/dispatch/api/route_*.go`.
 Read these descriptions in the same checkout, or generate the reference pages from the same build, rather than using a deployed page from another build.
-A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
+A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 1,600 blocks or one with no rendering out of its request, names no run.
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
@@ -7534,8 +7793,9 @@ The answerer joins the process's pacer at boot; a call the limiters cannot serve
 
 Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the answerer's request names no reply bound, so it is charged its request alone).
 Once a call of Rewrite and Define ends, its charge is corrected to the tokens the provider reported it used, its prompt, its cache writes and reads and its reply (`modelpace.Reservation.Settle`): what it did not use goes back to the limiters at once, and a call waiting on them starts as soon as they serve it, not when they refill.
+The answerer reserves each HTTP attempt of a model call, a resend included, and once the call ends it settles the reservation of the attempt that answered to the tokens the provider reported the call used, so usage past its estimate is debt the calls after it wait out and usage below it goes back at once; an attempt before it, which got no reply, keeps its charge (`going.Answerer`).
 A call whose wait for the refill alone would pass the time it has left is refused when it asks, as before settlement existed, though refunds still to come might serve it sooner: at a ceiling of 200,000 tokens a minute and the 120 s bound, about the 16th to 18th of a burst of the group's calls sent at once is refused at once.
-A call the provider reported no usage for, such as one whose stream broke, keeps its whole charge, and so does each call of the answerer, whose chat transport reads no usage; a try of Rewrite and Define that the limiters served after its call's time ran out is never sent, and gives its whole charge back.
+A call the provider reported no usage for, such as one whose stream broke, keeps its whole charge; a try of Rewrite and Define that the limiters served after its call's time ran out is never sent, and gives its whole charge back, and so does an attempt of the answerer whose credential could not be read.
 A waiting call takes none of the tokens a call that waits before it on the same limiter needs, and each limiter gives a call its tokens as soon as it serves it, so a call held back by its group's ceiling no longer holds the deployment's other callers back by its place in the deployment's line; the charge it took there still counts against them until it settles.
 The pacer refuses for good a call that costs more than a minute's whole quota.
 The reply bound of Rewrite and Define's calls is `reviewer.DefaultOutputTokens`, 32768 tokens, and no call's prompt is shorter than the shortest system prompt of a rewrite or a definition under `DISPATCH_REVIEWER_RULES` (`reviewer.LeastSystemPromptRunes`).
@@ -7543,7 +7803,7 @@ So a minute's quota not more than that prompt and the reply bound could serve no
 The boot is refused, naming the setting, its value and that least charge (`refuseQuotaNoCallFits`), when the group's `_TOKENS_PER_MINUTE` is not more than it, and when the quota that paces the group's deployment is not more than it.
 That quota is the one `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the group's deployment.
 Where it names none, it is the answerer's `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE` if the group's deployment is the answerer's under the limiter's key: an `azure` group whose endpoint has the host of `DISPATCH_AZURE_CHAT_ENDPOINT` and whose deployment is `DISPATCH_AZURE_CHAT_DEPLOYMENT`.
-The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool (`going.LeastCallRunes`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.
+The answerer's own calls have a least charge too: every call of a run sends the rules' system prompt and the search tool, its schema included (`going.LeastCallChars`), with no reply bound, so the boot is refused the same way when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` names for the answerer's deployment, is not more than that charge.
 A quota for a deployment that no set group, no test model and not the answerer names is not held to one.
 Set well more, since each call also carries its text: a full ceiling starts about ceiling / (bound + prompt) of the group's calls at once, and later calls start as it refills and as calls that end give back what they did not use.
 
@@ -7889,6 +8149,15 @@ Each item below names a field of the line, then what it holds.
   The download of an artifact from the storage GitHub redirects to is no request to GitHub, and counts none.
   `0` when the request sent none; work Dispatch runs on a context of its own adds nothing (`accesslog.Timing` lists it).
 
+- `read_shape`
+
+  Only on the line of a read whose route reads in more than one form: the form it was read in, built from the query as the route parsed it, never from the query's text, so it names no value a caller typed.
+  Its members are `name=value`, joined by `;` in the byte order of their names: an enum list's members sorted and joined by `,` (`include=children,progress`), a single enum value that changes the read as that value (`referenced_by_count=none`), a flag that changes the read as `true` (`blocks=true`, `download=true`), a filter as `set` and never its value (`issue=set`, `slug=set`, `unlinked=set`), a list's page size as `limit=<n>`, the default where the request names none, and a read at a cut, from `as_of` or from a token's cut, as `as_of=set`.
+  A member the request leaves at its default is left out, the page size aside, and a line with no member left carries no field: a plain `GET /api/v2/issues/{key}` carries none, and a plain `/api/v2` document list `limit=50`.
+  `GET /api/v2/issues/{key}` names its `exclude=` and `include=` members, so the Legion daemon's boot read is the line of that route whose `read_shape` is `exclude=artifacts` alone and its children read the one with `exclude=artifacts;include=children`; the `/api/v2` document lists name their `include=` members, `issue=` and `slug=` and their page size (`include=text;issue=set;limit=20;slug=set`), and an issue's or a project's list `include_deleted=true` where the request asks it; `GET /api/v2/artifacts/{id}` its `include=` members; the version and text routes `blocks=true`, `download=true` and `include=blocks`; `GET /api/v1/issues/{key}` `referenced_by_count=none` for a read that counts none of the issue's own backlinks, and nothing for the plain read, which counts them; `GET /api/v1/issues/{key}/artifacts` `include_deleted=true`; `GET /api/v1/projects/{key}/artifacts` `include_deleted=true` and `unlinked=set`; `GET /api/v2/issues/{key}/steps` its page size; and every route that answers `as_of` a read at a cut.
+  The text handler quotes the value, as it quotes every value that holds `=`: `read_shape="exclude=artifacts"`.
+  It is the first field after `github_calls`, so the run of `status` to `github_calls` stays whole.
+
 - `credential`
 
   Only on a `session` line: the credential behind the session.
@@ -8002,8 +8271,8 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
-The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
+The four timings and `github_calls` after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `user_agent`, `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them, and every field a line may leave out, `read_shape` first, comes after those five.
+The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a read in a form other than its plain one carries `read_shape`, the form its route parsed its query into, and a live socket's line carries `web_build` from the one query parameter that names it.
 `inbox_state` and `inbox_page` are words the route chose from its parsed query, never the query's text.
 The text in the line a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
@@ -8113,6 +8382,17 @@ A read at a cut reads a table outside the shadows only where that table is a bas
 A source that is not SQL (the live document room, the route roster, the Envoy listener, GitHub, the embedder) is read at a cut only through a branch of the route that reads it.
 Which nodes the reader may see is read as it stands now (`refs.VisibleKind` and `refs.VisibleEnd` over `graph_nodes`, which keeps no history), so an answer at a cut gives no node that the reader may not see today.
 An ask's answer state at a cut is the one its newest state event at the cut carries: the asks shadow names no ask node (`asksShadow`, `internal/dispatch/asof/shadows_asks.go`), so no read at a cut reads a tuple, and the shadow gives an ask whose row names its node its answer only while it is answered and its resolution only while it is resolved, as a read of the present gives that node's.
+Document approval reads first select requests whose historical events name the requested documents, then reconstruct those requests at the cut.
+The final state, document membership, versions and turn still come from the historical shadows.
+A request can be closed now, or no longer name a secondary document, and still match at an earlier cut.
+Legacy approvals without a documents array still match their first document and report the missing array as absent.
+
+Migration `20261208205451_events_approval_documents` adds the event index for both membership shapes, over the ask state events whose payload has an `approval` key.
+The candidate read states that key too, so no other read of ask events, such as the metrics' ask turns, can scan the index with no condition.
+It builds concurrently without blocking ordinary event reads or writes, and an earlier release remains compatible.
+An interrupted build's invalid index is removed and rebuilt by the existing migration runner.
+The index uses `fastupdate = off` so a lookup does not scan a pending list of unrelated event writes.
+
 At a cut the text route serves the newest version's markdown in the form the request reads (with or without `Dispatch-Asks: 1`), with its `asks` read the same way.
 Where that newest version stores no markdown, no bytes and no hash, its row names no type, so it is no text, an empty one least of all.
 The text route, the block routes by slug and `GET /api/v1/issues/{key}/results`, for the issue's Verification document, then refuse the read at that cut as `GET /api/v1/artifacts/{id}/versions/{number}` refuses that version (`bytelessVersionRefusal`): `500 FILE_MISSING`, or `503 FILE_STORE_UNAVAILABLE` where no file store is configured.
@@ -8173,7 +8453,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   An event log's ask events keep their wording, which is each event's own record.
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
-- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
+- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 1,600 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
 
 - An ask's part ids and revision: no writer stores them in an ask's events, so no record gives them at a cut.
@@ -8342,7 +8622,7 @@ Each item below names an operation and its required fields, then its behavior.
     A `find` inside the span that spells its markup does the same, the span cut where the `find` starts and where it ends (`**ai**` over `See **Sami said bold** now.` gives `See **Sami s**X**d bold** now.` for `X`), and is `400 FIND_CROSSES_SPAN` where the part before it or the part after it would end or start on a space beside written text the span's mark does not cover, or covers under other marks written outside it than the part's (`**said**`, `**bold**` or `**Sami**` there, for `X`).
     A `with` whose text carries the span's own mark on the character beside such a part, under the same marks written outside it as the part, joins that part to it, so the span stays whole there and the edit is taken (`**said**` with `**X**` gives `See **Sami X bold** now.`, `**said**` with `***X***` gives `See **Sami *X* bold** now.`, and `**bold** now` with `**X** later` gives `See **Sami said X** later.`), and an empty `with` writes no text for a part to meet (`**said**` with `""` gives `See **Sami  bold** now.`).
     Dispatch writes a link's markup outside bold and italic markup, and bold outside italic, so a character beside the part under such a mark that the part does not carry, or without such a mark that the part carries, closes the span at that space as a character without the span's mark does, and the `find` is refused (`**said**` with `[**X**](https://x.example/1)` or `**[X](https://x.example/1)**`, `*this*` with `***that***` in `Say *keep this text* now.`, and `**[said](https://u.example/1)**` with `**X**` in `See **[Sami said bold](https://u.example/1)** now.`, where `[**X**](https://u.example/1)` gives `See [**Sami X bold**](https://u.example/1) now.`).
-    In a textblock that carries a block id, a `with` of blocks meets no part: its blocks split the paragraph where the `find` stood and drop the spaces beside it, so the parts end and start off a space and the edit is taken (`**said**` with two paragraphs, `X` and `Y`, gives `See **Sami**`, the two paragraphs, and `**bold** now.`).
+    A `with` of blocks meets no part: its blocks split the paragraph where the `find` stood and drop the spaces beside it, so the parts end and start off a space and the edit is taken (`**said**` with two paragraphs, `X` and `Y`, gives `See **Sami**`, the two paragraphs, and `**bold** now.`), in a paragraph that has no block id yet as in one that has.
     A `find` matched as the text is written spells no markup: `2*3*4` inside `*a 2\*3\*4 b*` is the span's own text, so the replacement stays in the italic.
 
   - A `find` that crosses a span's edge, covering text inside it and text outside it without spelling the span's markup over all of the span's text it covers (`wrote this`, where only `this` is a link), is `400 FIND_CROSSES_SPAN` with nothing written; the refusal names the `find` that spells that markup over the same text (`wrote [this](https://example.com/Sami)`) where it is taken, and otherwise gives the advice of the span that stops every such `find` (`400 FIND_CROSSES_SPAN` below).
@@ -8569,6 +8849,7 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
   The six routes that answer markdown in the form `Dispatch-Asks` asks for (`GET /api/v1/artifacts/{id}/text`, the two `/api/v1` slug text routes, `GET /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/artifacts` and `GET /api/v2/projects/{key}/artifacts`) name `Dispatch-Asks` in `Vary` on every answer the document check or the handler writes, from their route declaration (`VariesOnAsks`).
   The prefix layer reads no block of such a document for a block written short, and an upload to such an issue is refused as an upload to a missing issue.
   A read whose query or body names a document answers it the same way (`hiddenDocumentRefs`, `documentsHiddenFrom`): `GET /references`, `GET /reference-targets` (a member answered `gone`), `GET /block-links`, `GET /api/v1/references/questions` and `GET /api/v2/asks?source=` for a document's address, a block of it, its id or a source on it, a `document` item of `PATCH /api/v2/me/marks`, and a Define of a document (`POST /definitions` with `document`).
+  `GET /reference-targets` holds every target to that rule, not only a document: an issue, an ask, a comment or a message, a block of any of them, a comment or an ask on a project document, and every other node of a project the caller cannot see is answered `gone` with nothing but its `ref` and `kind`, as a reference to a target no row holds is (`unreadProjectTargets`).
   Who can see a project is `access.Resolve`'s one rule: the project's owner and the people its access list names, every full member for a public project, and for an agent credential what its person sees and its list covers, so a personal token, whose list names no project, sees no private project.
   The document socket (`GET /ws/doc/{room}`) answers such a room `404` as it answers a room no document has, and closes an open socket at its next heartbeat once its person can no longer see the project (taken off the access list, or the project made private), with no close frame, as it closes one whose sign-in ended.
   A file of an agent's conversation belongs to no project and is not held to this check.
@@ -8586,10 +8867,10 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 
 - `409 BLOCK_INDEX_OWED`
 
-  A route named a block of a document whose block index is owed: no `document_block_versions` row of the document holds a version, as a write of more than 2,000 blocks leaves the index to the block-index reconciliation, and the index holds no record of the document's newest version (`document_indexed_versions`), so `document_blocks` holds an earlier version's rows or none, and no row says which blocks the owed version holds (`refs.OwedBlockNode`, `blockIndexOwedSQL`).
+  A route named a block of a document whose block index is owed: no `document_block_versions` row of the document holds a version, as a write of more than 1,600 blocks leaves the index to the block-index reconciliation, and the index holds no record of the document's newest version (`document_indexed_versions`), so `document_blocks` holds an earlier version's rows or none, and no row says which blocks the owed version holds (`refs.OwedBlockNode`, `blockIndexOwedSQL`).
   `rebuild-refs` marks every document owed a re-index, its row holding no version (`refs.RebuildAll`), and a document whose newest version the index recorded owes nothing here all the same: `document_blocks` holds that version's rows, and its blocks answer from them as before, while a document whose newest version the index has not recorded stays owed.
   The routes are the node routes under `/api/v1/issues/{key}/nodes/{id}/` (`{id}`, and a pointer's `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`) and `/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks, `GET /api/v1/lenses?on=` and an unpinned `GET /api/v1/references` or `GET /api/v2/references` read.
-  A decision or a reading resolves through its node wherever the store holds one that is not `gone` (`writeStatedBlock`, `owedBlock`): a write of more than 2,000 blocks states one for each decision and reading its version holds and takes `gone` each one it no longer holds, while a write that runs no typed-node pass - one whose tree does not render as its markdown, and an older build's - leaves the nodes an earlier version's pass left, so a decision the owed version added is then this refusal, and one it dropped still resolves on the node routes, while the references reads, which read its text at the owed version, answer it this refusal (`blockWithText`).
+  A decision or a reading resolves through its node wherever the store holds one that is not `gone` (`writeStatedBlock`, `owedBlock`): a write of more than 1,600 blocks states one for each decision and reading its version holds and takes `gone` each one it no longer holds, while a write that runs no typed-node pass - one whose tree does not render as its markdown, and an older build's - leaves the nodes an earlier version's pass left, so a decision the owed version added is then this refusal, and one it dropped still resolves on the node routes, while the references reads, which read its text at the owed version, answer it this refusal (`blockWithText`).
   Every other block is this refusal, whether or not an earlier version's row stands for it, naming the document and the owed version, with `Retry-After: 30`, the reconciliation's period (`docs.BlockIndexReconcileInterval`).
   The references read answers such a block's text from the owed version's stored markdown (`owedBlockText`) and its last change as the reconciliation records it when it indexes that version (`refs.KeepUnchangedVersion`), but for a block whose text only another renderer version's respelling moved, which answers the owed version while the index is owed.
   A process parses each owed version once and keeps the block texts of the 32 versions it read last (`refs.VersionTexts`), so the first read of each owed version in a process pays the parse and a later read of it reads nothing.
@@ -8632,8 +8913,19 @@ The [reference reads](../../internal/dispatch/api/references.go) check that the 
 - `400 INSERT_DOES_NOT_FIT`
 
   An `insert` writes markdown, or a `move` lands a block, that the block it lands in cannot hold where the anchor puts it: a `requirement`, a `check` or a `plan_task` holds paragraphs alone, an `ask` the paragraphs of its question and then one bullet list of options, and a list item opens with its text, so no other block stands before it; nothing in the batch is written.
-  The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it, and the anchor on that block itself that lands the markdown or the moved block outside it instead: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`, and for a `move` `operation 0: move after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`.
-  Where the markdown or the block lands after a reading of a `decision` or an `ask` and would fit ahead of its readings, the message names the first reading in place of the rule, since the readings stand last, with the `before:` anchor on that reading, which writes it ahead of them, and the anchor on the block itself; where the same edit on that `before:` anchor would be refused too, as markdown that puts an `ask` over its length limit is, the message says why in place of that anchor; where it lands inside a reading, the anchor the message names is the one on the `decision` or `ask` holding that reading, since an anchor on the reading lands among the readings.
+  The message names the operation, the anchor, the block it lands in and its id, its rule and what breaks it: `operation 0: insert after "block:<id>" lands inside the requirement block "r1", whose content rule, paragraph+, cannot hold a heading there; …`.
+  It can suggest anchoring on that block itself to land the markdown or the moved block outside it instead: `anchor the move on the requirement block itself (after: "block:r1") to land the block beside it`.
+  Where the markdown or the block lands after a reading of a `decision` or an `ask` and would fit ahead of its readings, the message names the first reading in place of the rule, since the readings stand last.
+  The possible retries are the `before:` anchor on that first reading and the anchor on the `decision` or `ask` itself.
+  Where the edit lands inside a reading, the possible retry is on the `decision` or `ask` holding that reading, since an anchor on the reading lands among the readings.
+  Dispatch tries the identical batch at each possible anchor, changing only that `insert` or `move` anchor and parsing its markdown where the retry lands.
+  Each trial runs the operation's write and tree checks and the same document-service validation as the final write: rendered size, stored-text/readback checks, CI-check text rules, block pointers and issue ties, recorded CI-check rules, and ask-answer rules.
+  Only an anchor whose trial passes is offered, so the identical batch at that anchor is accepted under unchanged document and store state.
+  No anchor is offered while the document holds a block with no id, or an id two blocks share, as a client that does not stamp block ids can leave one until the room settles: the refusal gives that as each anchor's cause, and a read once the document keeps those ids shows the ids to anchor on.
+  If no anchor passes, the refusal keeps `INSERT_DOES_NOT_FIT` and its `operation N:` prefix, offers no anchor, and gives the cause of the first anchor's refusal.
+  A check whose `serves` points to a missing block, for example, gets no anchor whose retry the pointer rule refuses.
+  Database and read errors propagate as errors rather than placement advice.
+  Successful edits run no anchor trials.
   Markdown holding a reading is read where it lands, so a reading inserted beside a reading of a `decision` or an `ask` lands among its readings; where that block's rule cannot hold such markdown there, the message names no anchor outside the block, since a reading stands nowhere outside a `decision` or an `ask`.
 
 - `400 TABLE_WIDTH`
@@ -8793,6 +9085,8 @@ go vet ./...
 Its server preloads `pg_stat_statements` and `pg_textsearch` (`-c shared_preload_libraries=pg_stat_statements,pg_textsearch`: the argument replaces the image's own preload of `pg_textsearch`, so it names both); the priorities read's bound test, `TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan`, reads each statement's database time from `pg_stat_statements` and stops where the server does not preload it.
 The script refuses a `dispatch-pg` whose server lacks either library (a container created before the script passed that argument), as it refuses one whose server runs, or would start, with pg_textsearch's segment compression on (Local Postgres, above).
 One test: `go test -run TestName ./internal/dispatch/api`, which needs no deadline of its own.
+`TestTheHistoricalApprovalReadKeepsItsAnswer` checks approval membership, versions and turn across cuts, including a later legacy writer that removes secondary membership.
+`TestTheHistoricalApprovalReadReadsOnlyMatchingAsks` measures shared blocks and event rows per call while unrelated approval histories grow.
 
 The pg_textsearch boot tests in `pg_textsearch_boot_test.go` use databases made from `template0`, so an inherited extension cannot hide a missing migration.
 Set `DISPATCH_TEST_DATABASE_URL` to a PostgreSQL 18 server with pgvector and preloaded pg_textsearch, using a superuser test login.
@@ -8896,7 +9190,7 @@ Use Bash from `packages/envoy`, with `TMPDIR` outside the checkout:
     git -C ../.. archive --format=tar "$sha" > "$source/$role.tar"
     tar -xf "$source/$role.tar" -C "$source/$role"
     (cd "$source/$role/packages/envoy" && GOWORK="$source/$role/go.work" GOTOOLCHAIN=auto \
-      go build -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
+      go build -tags testhooks -ldflags "-X main.buildCommit=$sha" -o "$TMPDIR/$binary" ./cmd/dispatch)
   done
   name=TestTheRestoreCarriesOrSupersedesTheApprovalOfBothDocuments
   mkdir -p "$EVIDENCE_DIR"

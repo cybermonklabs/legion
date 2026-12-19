@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -141,11 +140,13 @@ func createIssueAsk(t *testing.T, handler http.Handler, key, question string) st
 
 // sequentialIssueRead builds getIssue's body from the loaders the other routes call, in the order
 // getIssue once called them, written with WriteJSON's own encoding into the one type the read
-// answers (issueDetail). loadArtifacts and queryOwnerAsks send the same queueArtifactDetails and
+// answers (issueDetail). loadArtifacts and readOwnerAsks send the same queueArtifactDetails and
 // queueAskReadDetails the read queues, so the comparison checks how readIssue puts its two batches
-// and its answer together, not those detail statements themselves. The read it is compared with
-// sends no `Dispatch-Trees` header, so neither path carries a display tree.
-func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
+// and its answer together, not those detail statements themselves. readOwnerAsks reads the open
+// asks for who, the reader of the read it is compared with, so each names the document its texts
+// resolve against for that reader (model.Ask.Scope), as the read's own open asks do. The read it
+// is compared with sends no `Dispatch-Trees` header, so neither path carries a display tree.
+func sequentialIssueRead(t *testing.T, deps Deps, who model.Actor, key string) []byte {
 	t.Helper()
 	served := directServer(deps)
 	ctx := context.Background()
@@ -162,7 +163,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the artifacts: %v", err)
 	}
-	asks, replies, err := served.queryOwnerAsks(ctx, pool, model.Actor{}, issueOwner(issue.Key), "open")
+	asks, replies, err := served.readOwnerAsks(ctx, pool, who, issueOwner(issue.Key), "open")
 	if err != nil {
 		t.Fatalf("load the open asks: %v", err)
 	}
@@ -230,7 +231,7 @@ func TestBatchedIssueReadAnswersTheSequentialLoadersBytes(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	want := sequentialIssueRead(t, deps, fixture.key)
+	want := sequentialIssueRead(t, deps, model.Actor{Kind: "user", ID: "alice"}, fixture.key)
 	if got := response.Body.String(); got != string(want) {
 		t.Fatalf("the batched read answered\n%s\nthe sequential loaders answered\n%s", got, want)
 	}
@@ -423,12 +424,15 @@ func countedGet(t *testing.T, handler http.Handler, target string) *httptest.Res
 
 // roundTrips counts what a traced pool sends to Postgres for a counted request: one for each
 // statement run on its own and one for each batch, whatever that batch holds. It also keeps each
-// batched statement's SQL and counts executed SET command tags as pgx reads the results.
+// batched statement's SQL and counts, apart, the settings a batch executed as pgx reads the
+// results: queueLocalSetting's statement (localSettingSQL), and a SET command tag, the `set local`
+// the helper replaced, which no batch on the pool should send.
 type roundTrips struct {
-	mu          sync.Mutex
-	statements  []string
-	batched     []string
-	setCommands int
+	mu            sync.Mutex
+	statements    []string
+	batched       []string
+	localSettings int
+	setTags       int
 }
 
 // take returns the statements counted since the last take, a batch as one "batch" entry.
@@ -447,13 +451,14 @@ func (r *roundTrips) takeBatched() (trips, batched []string) {
 	return trips, batched
 }
 
-// takeSetCommands returns the number of SET command tags executed since its last call.
-func (r *roundTrips) takeSetCommands() int {
+// takeSettings returns the number of queueLocalSetting statements and of SET command tags batches
+// executed since its last call.
+func (r *roundTrips) takeSettings() (local, set int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	count := r.setCommands
-	r.setCommands = 0
-	return count
+	local, set = r.localSettings, r.setTags
+	r.localSettings, r.setTags = 0, 0
+	return local, set
 }
 
 func (r *roundTrips) record(ctx context.Context, statement string) {
@@ -486,8 +491,12 @@ func (r *roundTrips) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.batched = append(r.batched, data.SQL)
-	if data.Err == nil && data.CommandTag.String() == "SET" {
-		r.setCommands++
+	switch {
+	case data.Err != nil:
+	case data.SQL == localSettingSQL:
+		r.localSettings++
+	case data.CommandTag.String() == "SET":
+		r.setTags++
 	}
 }
 

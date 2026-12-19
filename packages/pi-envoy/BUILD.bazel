@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -20,6 +20,12 @@ _PACK_DATA = _PACKAGE + [
     "//skills:tree",
 ]
 
+# What a target that packs the plugin reads beside _PACK_DATA: `bun pm pack` (scripts/pack-check.sh,
+# and scripts/e2e/lib/pack-plugin.sh, which scripts/prepack.test.ts runs) resolves each
+# `workspace:` dependency through the manifests of the install's workspaces, which the install's key
+# does not put in the copy.
+_PACKS = ["//:bun_install_inputs"]
+
 # Inputs shared by the package's tests and typecheck: the pack's inputs, the test helpers of
 # pi-shared and envoy-client, contracts' fixtures, the script the prepack test packs with, and
 # the daemon's prompts.
@@ -39,7 +45,7 @@ _TEST_DATA = _PACK_DATA + [
 # of that, so each lane runs a part of them in a process of its own.
 # @legion/envoy-client/test/route-answers, which envoy.test.ts and the stand-ins import, reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
-# the committed entries, so each lane's copy assembles it first (GEN_API).
+# the committed entries, so each lane's copy holds it (API_GENERATED).
 _SAME_TEST_SCRIPT = same_test_script(
     "packages/pi-envoy",
     "bun run test:main && bun run test:answers-omp && bun run test:delivery-omp",
@@ -77,15 +83,16 @@ _DELIVERY_OMP = [
 # it, as every target that uses Docker does.
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 602.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
     ),
-    before = _SAME_TEST_SCRIPT + GEN_API,
-    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP,
+    before = _SAME_TEST_SCRIPT,
+    data = _SUITE_DATA + _ANSWERS_OMP + _DELIVERY_OMP + _PACKS,
     env = {"LEGION_E2E": "1"},
     env_inherit = ["LEGION_TEST_OMP"],
+    overlay = API_GENERATED,
     script = "test:main",
     tags = [
         "no-sandbox",
@@ -98,10 +105,11 @@ bun_test(
 # a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
 bun_test(
     name = "bun_test_answers_omp",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 664.5 s
     srcs = _ANSWERS_OMP,
-    before = _SAME_TEST_SCRIPT + GEN_API,
+    before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
+    overlay = API_GENERATED,
     script = "test:answers-omp",
     tags = ["x86_64"],
     tools = ["omp"],
@@ -115,10 +123,11 @@ bun_test(
 # `nats` package before it, as envoy.test.ts does; this lane holds no such file.
 bun_test(
     name = "bun_test_delivery_omp",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 679.3 s
     srcs = _DELIVERY_OMP,
-    before = _SAME_TEST_SCRIPT + GEN_API,
+    before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
+    overlay = API_GENERATED,
     script = "test:delivery-omp",
     services = ["nats"],
     tags = ["x86_64"],
@@ -131,6 +140,7 @@ bun_test(
 # Job test-x86_64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 89.0 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -141,11 +151,12 @@ bun_script_test(
 # Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA,
+    data = _PACK_DATA + _PACKS,
     tags = ["x86_64"],
 )
 
@@ -171,11 +182,11 @@ _STALL_ENV = {
 # test, by name): the `test` script is the three lanes', so a target of one file runs the one
 # `bun test` of test:main, which runs no Oh My Pi file. The `--timeout` after the script's own is
 # the suite's guard: bun takes the last `--timeout` of its command line. envoy.test.ts imports
-# route-answers, so the copy assembles the API document first, as for bun_test (GEN_API).
+# route-answers, so the copy holds the API document, as for bun_test (API_GENERATED).
 bun_test(
     name = "bun_test_stall",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["extensions/envoy.test.ts"],
-    before = GEN_API,
     bun_args = [
         "extensions/envoy.test.ts",
         "-t",
@@ -187,6 +198,7 @@ bun_test(
     deadline = 900,
     env = _STALL_ENV,
     env_inherit = ["LEGION_ENVOY_STACK_BIN"],
+    overlay = API_GENERATED,
     script = "test:main",
     tags = [
         "no-sandbox",
@@ -198,6 +210,7 @@ bun_test(
 # extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
     data = _STALL_DATA,
@@ -221,6 +234,7 @@ bun_test(
 # LEGION_E2E_ENVOY_STACK nor LEGION_E2E_DISPATCH_STACK, only LEGION_ENVOY_STACK_BIN.
 bun_script_test(
     name = "smoke_role_takeover",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 163.9 s
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
@@ -257,10 +271,11 @@ filegroup(
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     ["package.json"],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that

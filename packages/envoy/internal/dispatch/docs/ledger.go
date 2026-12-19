@@ -596,10 +596,9 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 // document service - an upload's, which lists its uploader alone, and a new issue's first version
 // of its seeded spec - and returns the row as the insert will leave it. It is named when it has a
 // summary. It is the version write every other version goes through (queueVersionInsert), run on
-// this ledger whatever context the caller holds: the route that queues a version of its own passes
-// the request's, not the one Join returned. It refuses a ledger no caller joined, and a sealed one
-// (ErrQueueSealed) as Queue does: its insert would run after the statements it was meant to
-// precede, or in no transaction at all.
+// this ledger whatever context the caller holds. It refuses a ledger no caller joined, and a
+// sealed one (ErrQueueSealed) as Queue does: its insert would run after the statements it was
+// meant to precede, or in no transaction at all.
 //
 // The row records what its markdown was rendered from (RenderStampOf), the tree this
 // transaction's own write of the document left where that tree is what markdown came from, so a
@@ -1680,27 +1679,19 @@ func (l *Ledger) recordVersion(artifactID string, version model.Version, capture
 // process's room stored, and a credit observed after the read, stay pending for the next version.
 // An upload that changed nothing has no write to hold and nothing to clear.
 //
-// The markdown is recorded whether or not there is a write to clear (WroteVersionText), since the
-// version holds it either way.
+// The markdown is recorded whether or not there is a write to clear, since the version holds it
+// either way: this transaction's commit stores its display tree (storeVersionTrees). A version
+// written through the service records its own (collectVersionText).
 func (l *Ledger) WroteVersion(artifactID string, version model.Version, markdown string) {
-	l.WroteVersionText(artifactID, markdown)
+	if l == nil {
+		return
+	}
+	l.versionTexts = append(l.versionTexts, ledgerVersionText{artifactID: artifactID, markdown: markdown})
 	write := l.liveWriteFor(artifactID)
 	if write == nil || len(write.updates) == 0 {
 		return
 	}
 	l.recordVersion(artifactID, version, uploadCapture(write))
-}
-
-// WroteVersionText records the markdown of a version the caller wrote itself in this transaction,
-// outside the document service, whose display tree this transaction's commit stores
-// (storeVersionTrees). It is what a caller with no authors to clear records: a new issue's spec,
-// whose version is the document's first and lists its writer alone (api's createIssue). A version
-// written through the service records its own (collectVersionText).
-func (l *Ledger) WroteVersionText(artifactID, markdown string) {
-	if l == nil {
-		return
-	}
-	l.versionTexts = append(l.versionTexts, ledgerVersionText{artifactID: artifactID, markdown: markdown})
 }
 
 func (l *Ledger) liveWriteFor(artifactID string) *liveWrite {

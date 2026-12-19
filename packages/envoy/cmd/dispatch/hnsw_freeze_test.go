@@ -16,7 +16,7 @@ func freezeScenario(t *testing.T, which string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	database := storetest.Open(t)
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	if which == "g" {
 		dispatchSlots.reserve(t, 2)
 	}

@@ -82,12 +82,13 @@ func (r *Refusal) Error() string {
 //
 // It updates an existing consumer with the update action alone, in both naming modes, which
 // nats-server refuses for a consumer the hub lacks: one that vanished after the read is not made
-// again, and Apply reports that outcome. The next fresh-mode Check reports the missing durable as
-// owed. In the fresh consumer-name mode (FreshNames), Apply never creates a declared consumer,
-// whether it just made the consumer's stream or the hub held it already: Dispatch makes its durable
-// under a fresh name. In fixed mode (FixedNames), it creates a declared consumer that the read
-// found missing, with the create action, which nats-server refuses where a consumer of another
-// configuration took the name meanwhile.
+// again, and Apply reports that outcome; the next Check reports the durable missing, or owed (Check).
+// In the fresh consumer-name mode (FreshNames), Apply never creates a declared consumer the
+// table marks topology.Consumer.FreshlyNamed, whether it just made the consumer's stream or the hub
+// held it already: Dispatch makes its durable under a fresh name. It creates every other declared
+// consumer that the read found missing, in either mode, and in fixed mode (FixedNames) every one,
+// with the create action, which nats-server refuses where a consumer of another configuration took
+// the name meanwhile.
 func Apply(ctx context.Context, conn Requester, stores []topology.Store, names ConsumerNames) ([]Change, error) {
 	var changes []Change
 	var refusals []error
@@ -100,6 +101,24 @@ func Apply(ctx context.Context, conn Requester, stores []topology.Store, names C
 		}
 	}
 	return changes, errors.Join(refusals...)
+}
+
+// Errors is each error err joins, flattened in order: for Apply's error, a Refusal for each
+// difference it refused and then the error that ended it. It is err alone when err joins none,
+// and empty for nil.
+func Errors(err error) []error {
+	if err == nil {
+		return nil
+	}
+	joined, ok := err.(interface{ Unwrap() []error })
+	if !ok {
+		return []error{err}
+	}
+	var errs []error
+	for _, child := range joined.Unwrap() {
+		errs = append(errs, Errors(child)...)
+	}
+	return errs
 }
 
 // applyStore is Apply's work on one store in the consumer-name mode names: the changes it made,
@@ -115,10 +134,10 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 			return nil, nil, err
 		}
 		changes := []Change{{Stream: name}}
-		if names == FreshNames {
-			return changes, nil, nil
-		}
 		for _, consumer := range store.Consumers {
+			if names == FreshNames && consumer.FreshlyNamed {
+				continue
+			}
 			change, err := makeConsumer(ctx, conn, name, consumer)
 			if err != nil {
 				return changes, nil, err
@@ -164,7 +183,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 		return nil, nil, fmt.Errorf("read %s: %w", named(stream, durable), err)
 	}
 	if !found {
-		if names == FreshNames {
+		if names == FreshNames && consumer.FreshlyNamed {
 			return nil, nil, nil
 		}
 		change, err := makeConsumer(ctx, conn, stream, consumer)

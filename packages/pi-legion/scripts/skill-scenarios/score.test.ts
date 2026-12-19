@@ -12,7 +12,9 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { baseWithout, UNQUOTED_WORD_REFUSES } from "@legion/pi-shared/test/test-paths";
 import { cleanAncestor, packageCache } from "@legion/test-fixtures/bun-module-root";
-import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { settled } from "@legion/test-fixtures/wait";
 import { type ForwardWorld, readForwardWorld } from "./forward-world";
 import { worldIssueKey } from "./rig-world";
@@ -299,10 +301,12 @@ recordRun("tester-proof-legacy-1", {}, "0123456789abcdef");
 // with every other run, in the hook above: `git init` here would make it whether or not a row of
 // this file runs.
 stagings.push(async () => {
+  // The git that `git` on PATH runs, so no wrapper a machine puts first on PATH answers for it.
+  const binary = await gitBinary(pushWork);
   const git = async (...args: string[]) => {
     const result = await exitOf(
       `git ${args.join(" ")} in the pushed-code repository to exit`,
-      ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
+      [binary, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", pushWork, ...args],
       { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" }
     );
     if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
@@ -2009,6 +2013,28 @@ describe("forwardOnly", () => {
       case: retroDefect.case.id,
     });
     expect(() => readFileSync(path.join(run, "forward.json"))).toThrow();
+  });
+
+  // Catches: a forward run whose agent read a GitHub route its world lacks scored as if GitHub had
+  // answered, when the read was the rig's gap. The world declines such a read (case-world.ts's last
+  // route answers writes alone), the stand-in records it `no_route`, and the run is a rig error
+  // that names the read, discarded from its cell.
+  test("a forward run whose agent read a GitHub route its world lacks is a rig error naming the read", () => {
+    const name = "forward-only-retro-defect-head-92";
+    const run = stageScoredRetroDefectRun(name);
+    const read = ["api", "repos/acme/widgets/pulls/41/reviews/9"];
+    writeFileSync(
+      path.join(run, "calls.jsonl"),
+      `${JSON.stringify({ at: "2026-11-26T01:00:30.000Z", as: "gh", argv: read, route: null, no_route: true, exit: 97 })}\n`,
+      { flag: "a" }
+    );
+    expect(scoreForwardRun(name).exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(path.join(run, "row.json"), "utf8"))).toMatchObject({
+      outcome: "rig-error",
+      case: retroDefect.case.id,
+      error: `the gh stand-in had no route for 1 call(s), first \`gh ${read.join(" ")}\`: the agent read the rig's gap, not GitHub's answer`,
+    });
+    expect(existsSync(path.join(run, "forward.json"))).toBe(false);
   });
 
   let smokeNumber = 10000;

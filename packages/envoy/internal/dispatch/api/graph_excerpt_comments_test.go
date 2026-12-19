@@ -448,7 +448,7 @@ func TestTheGraphReadLeavesOutEachTaskFormCommentItsCutOrProvenTextDecides(t *te
 		}
 		texts := 0
 		for _, statement := range sent.all()[statements:] {
-			if strings.Contains(statement.sql, "document_block_texts") && strings.Contains(statement.sql, "held.text is not null") {
+			if strings.Contains(statement.sql, "document_block_history") && strings.Contains(statement.sql, "held.text is not null") {
 				texts++
 			}
 		}
@@ -578,7 +578,7 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 							t.Fatalf("read %d: the body tree %s must keep the checked task and its heading, with an empty first paragraph and no HTML node", read, excerpt.TextTree)
 						}
 						for _, statement := range sent.all()[statements:] {
-							if strings.Contains(statement.sql, "document_block_texts") && strings.Contains(statement.sql, "held.text is not null") {
+							if strings.Contains(statement.sql, "document_block_history") && strings.Contains(statement.sql, "held.text is not null") {
 								t.Fatalf("read %d sent a whole-text statement: %s", read, statement.sql)
 							}
 						}

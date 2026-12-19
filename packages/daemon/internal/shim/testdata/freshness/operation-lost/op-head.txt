@@ -1,0 +1,2 @@
+# jj --ignore-working-copy op log -n1 --no-graph -T id --color=never, printed by jj 0.46.0-sami.20261127-111037-13d6540c23ece8c970fef2f8978f939ebf7dede9 in a workspace whose recorded operation another workspace abandoned (jj op abandon) and then deleted (jj util gc --expire=now), the tree kept
+3a5a030e83ec228730854ea2dd6b47520954e6db2898454a8330a8bed6c27d89bbeecb01dd96e1b49804e8c9b82a014dab1c6ee78984e0909f910244622d6be3

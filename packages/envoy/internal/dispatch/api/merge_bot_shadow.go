@@ -78,7 +78,8 @@ type mergeBotRunV2 struct {
 }
 
 // mergeBotShadowRunV2 compares a GitHub run with the proposal at its members' queue entry,
-// including an entry on an earlier day. Membership is cumulative, null where no read holds it.
+// including an entry on an earlier day. Membership is cumulative, null where no read that
+// mergebot.QueueOrder orders holds it.
 // Differences contain only pull-request numbers, heads and codes, never private issue details.
 // BotVerdict is not_tested unless the proposal has the run's base and ordered members and heads.
 // The actual run's conclusion and cause always describe its own group.
@@ -492,13 +493,15 @@ func mergeGroupMembers(reads []mergebot.QueueRead) mergeGroupReads {
 	return members
 }
 
-// add keeps each cumulative merge group at its earliest queue read. Each commit holds the
-// entries of its own group and every group ahead of it in that read.
+// add keeps each merge group at the earliest queue read that holds it: the entries up to and
+// including its last one in queue order (mergebot.CumulativeMembers), and the read's groups up to it.
+// A read that mergebot.QueueOrder gives no order holds no merge group: there, and only there,
+// a group with entries has no cumulative members.
 func (m mergeGroupReads) add(reads []mergebot.QueueRead) {
 	for _, read := range reads {
 		cumulative := mergebot.CumulativeMembers(read.Groups)
 		for i, group := range read.Groups {
-			if group.GroupSHA == "" {
+			if group.GroupSHA == "" || len(group.Entries) > 0 && len(cumulative[i]) == 0 {
 				continue
 			}
 			if kept, ok := m.first[group.GroupSHA]; !ok || read.ReadAt.Before(kept.at) {

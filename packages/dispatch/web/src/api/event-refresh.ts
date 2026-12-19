@@ -1297,8 +1297,9 @@ function priorityWriteTargets(
  *   follower's arrival or departure, a hand-on to another person (`ask.asked_of`) and a
  *   Rewrite starting or failing (`ask.rewriting`, `ask.rewrite_failed`), which move no block -
  *   can change the map of its document and of each document whose copied block carries it.
- * - `access`: a change of who may see a project can change every map the reader holds, and which
- *   document a source's text belongs to for that reader.
+ * - `access`: a change of who may see a project - its owner, visibility or access list, or a group
+ *   such a list names - can change every map the reader holds, and which document a source's text
+ *   belongs to for that reader.
  * - `delete`: a document's delete (`artifact.removed`) and its restore (`artifact.restored`) move
  *   no block, but turn the map of that document, and of every source whose text belongs to it,
  *   between the map and `410 ARTIFACT_DELETED`, which names no document (`readQuestionMap` in
@@ -1309,6 +1310,7 @@ export const QUESTION_MAP_RULES: Record<
   EventType,
   "none" | "version" | "ask" | "access" | "delete"
 > = {
+  "access_group.changed": "access",
   "architecture.sync_failed": "none",
   "architecture.synced": "none",
   "artifact.approved": "none",
@@ -1391,7 +1393,8 @@ export const QUESTION_MAP_RULES: Record<
 
 /** Every question-map read, a document's own and each source's (`questionsQuery`, keyed
  *  `["references", "questions", <kind>, <id>]`), each answering the id of the document its
- *  source's text belongs to. */
+ *  source's text belongs to. A source's read is held only for a text whose document no read
+ *  named (`TextSource.document` undefined). */
 const QUESTION_MAPS = ["references", "questions"] as const;
 
 /** The read of every document's question map (`questionsQuery` of the document as a source,
@@ -1408,12 +1411,14 @@ const DOCUMENT_MAPS = [...QUESTION_MAPS, "artifact"] as const;
  * so its events read no document's map. Every ask event reads each document map that holds the
  * ask: a copied block carries its source's ask, so the map of each document that copied it is
  * among them. A change of access reads every question-map read, the read of each source among
- * them. A document's delete and its restore read the document's own map and each source read that
- * names the document, and the restore each source read refused for a deleted document, which names
- * none. The read of a source (`questionsQuery`) says only which document its text belongs to, so
- * nothing else reads it again but an event this build cannot read (`unknownEventTargets`) that
- * names that document, or names its issue where a read the page holds lists that document, and
- * the whole-cache refresh after a gap (`refreshQueries` with no targets).
+ * them: these targets are explicit, so each reaches a source's read, which the whole-cache
+ * refresh passes by. A document's delete and its restore read the document's own map and each
+ * source read that names the document, and the restore each source read refused for a deleted
+ * document, which names none. The read of a source (`questionsQuery`) says only which document
+ * its text belongs to, for a text whose document no read named, so nothing else reads it again
+ * but an event this build cannot read (`unknownEventTargets`) that names that document, or names
+ * its issue where a read the page holds lists that document. The whole-cache refresh after a gap
+ * passes a source's read by (`isSourceBindingQuery` in `api/query-refresh.ts` says why).
  */
 export function questionMapTargets(event: DispatchEvent): RefreshTarget[] {
   switch (QUESTION_MAP_RULES[event.type]) {
@@ -1767,10 +1772,16 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // A create, a rename, a move, a description or a delete of a priority, by anybody.
     return priorityWriteTargets(event);
   }
-  if (event.type === "project.access_changed") {
-    // An owner given, or another change of who may see the project: no read of the dashboard
-    // carries a project's owner, visibility or access list yet, so nothing is refreshed here.
-    // What the reader may see of each question map is read again by `questionMapTargets`.
+  if (event.type === "project.access_changed" || event.type === "access_group.changed") {
+    // An owner given, a group written, or another change of who may see a project: no read of the
+    // dashboard carries a project's owner, visibility or access list, or a group, yet, so nothing
+    // is refreshed here. What the reader may see of each question map is read again by
+    // `questionMapTargets`.
+    return [];
+  }
+  if (event.type === "github_repository.invalidated") {
+    // An ownerless event that moves no read: the feed drops the snippets of the repositories it
+    // names before it asks for these targets (`useEventFeed` in `event-feed.ts`).
     return [];
   }
   if (event.type === "project.controller_changed") {
@@ -2484,19 +2495,41 @@ export function correctedPostAddresses(
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
  * missed. An event on neither an issue nor a project document refreshes every names read.
  */
-function namesReadsNaming(event: DispatchEvent): RefreshTarget {
+function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
   const touched = eventAddresses(event);
   if (touched === undefined) {
-    return { queryKey: ["reference-targets"] };
+    return [{ queryKey: ["reference-targets"] }, prioritiesCiting(() => true)];
   }
   const post = correctedPostAddresses(event);
+  const names = (address: unknown) =>
+    typeof address === "string" &&
+    (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true);
+  return [
+    {
+      queryKey: ["reference-targets"],
+      when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
+    },
+    prioritiesCiting(names),
+  ];
+}
+
+/**
+ * Every priorities read (`["priorities"]`) whose descriptions cite an address `names` holds, as
+ * the read answers each reference a description cites (`description_references`, the batched
+ * reference read's answer). The priority page and the priorities table draw each of those titles
+ * from that answer, and the description's editor reads none of them again (`referenceSeed`), so a
+ * change of the words under a cited address reads the priorities again, or the title keeps the
+ * words it had when the page loaded. A read whose descriptions cite nothing the event changes is
+ * not read again.
+ */
+function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
   return {
-    queryKey: ["reference-targets"],
-    when: (_data, query) =>
-      rowsOf<unknown>(query.queryKey[1]).some(
-        (address) =>
-          typeof address === "string" &&
-          (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true)
+    queryKey: ["priorities"],
+    when: (data) =>
+      rowsOf<unknown>(field(data, "priorities")).some((row) =>
+        rowsOf<unknown>(field(row, "description_references")).some((member) =>
+          names(field(member, "ref"))
+        )
       ),
   };
 }
@@ -2591,14 +2624,14 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "message.edited":
     case "message.deleted":
     case "issue.closed":
-      return [namesReadsNaming(event)];
+      return namesReadsNaming(event);
     case "issue.updated": {
       const changes = issueChanges(event);
       return changes === undefined ||
         changes.has("title") ||
         changes.has("status") ||
         changes.has("closed_at")
-        ? [namesReadsNaming(event)]
+        ? namesReadsNaming(event)
         : [];
     }
     default:

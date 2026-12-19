@@ -100,9 +100,9 @@ type Deps struct {
 	MaxDocConnections int
 	// DeferBlockIndexBlocks is the number of blocks above which a document write leaves its block
 	// index to the block-index reconciliation (deferBlockIndexBlocks, IndexDocumentReferences).
-	// Zero or less means deferBlockIndexBlocks, 2,000, and a deployment leaves it zero. Only a
+	// Zero or less means deferBlockIndexBlocks, 1,600, and a deployment leaves it zero. Only a
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
-	// than two thousand.
+	// than sixteen hundred.
 	DeferBlockIndexBlocks int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
@@ -171,15 +171,16 @@ type Deps struct {
 	Logger *slog.Logger
 	// NoCompactionQueue builds the service with its compaction queue shut as New starts it, as
 	// Shutdown leaves it: no load or commit of the service notes a document there, so the service
-	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction). A
-	// compaction commits on a transaction of its own, on the compaction pool, which no caller's
-	// rollback reaches, so a caller that must write nothing sets it: cmd/dispatch's decisions step
-	// under --dry-run, whose own transactions roll back, and whose step refuses a dry run through a
-	// service that schedules compaction (ErrDryRunSchedulesCompaction). A room's close and a
-	// compaction sweep the caller runs still compact (servicePersistenceAdapter.Compact,
-	// RunCompactionSweep), so such a caller holds no room and runs no sweep: the dry run forks each
-	// document it writes from the store (coldFork).
-	// kept for one release: decisions-step
+	// schedules no compaction of its own, on its clock or at its Shutdown (SchedulesCompaction).
+	// The queue's check of a document and its compaction run on the compaction pool, the
+	// compaction on a transaction of its own, which no caller's rollback reaches. Two callers set
+	// it: cmd/dispatch's decisions step under --dry-run, which must write nothing, whose own
+	// transactions roll back, and whose step refuses a dry run through a service that schedules
+	// compaction (ErrDryRunSchedulesCompaction); and the api package's text-read cost test, whose
+	// counted server must send no statement of its own on its store while a read is counted. A
+	// room's close and a compaction sweep the caller runs still compact
+	// (servicePersistenceAdapter.Compact, RunCompactionSweep), so the dry run holds no room and
+	// runs no sweep: it forks each document it writes from the store (coldFork).
 	NoCompactionQueue bool
 }
 
@@ -204,10 +205,11 @@ type Deps struct {
 // its preflight load, and only while its head is still the one that load read. Load, ygo's, is a
 // room's load. Head is the version Load would fold up to now, which says whether a state loaded
 // earlier is still the stored one. DocumentStamp names the stored state a read of the document
-// meets now, and LoadDocument is that state decoded once with the stamp it was read under, which
-// a read of a document no room holds caches its rendering by (coldRead). compactRoom is the
-// compaction every path Dispatch compacts a document on runs (a room's close, the compaction
-// queue, the compaction sweep), under the tail rule; Compact, ygo's, is the keep-N rule only.
+// meets now, DocumentStamps each of several documents' in one batch, and LoadDocument is that
+// state decoded once with the stamp it was read under, which a read of a document no room holds
+// caches its rendering by (coldRead). compactRoom is the compaction every path Dispatch compacts a
+// document on runs (a room's close, the compaction queue, the compaction sweep), under the tail
+// rule; Compact, ygo's, is the keep-N rule only.
 // pgVersioned is the PgVersioned the store is or wraps, which New hands the Service's
 // per-process values: its process id (Service.ProcessID), which every content-changing write's
 // announcement names (announceDocumentHead), and its note of each append and load
@@ -224,6 +226,7 @@ type VersionedStore interface {
 	RebuildTx(ctx context.Context, tx pgx.Tx, room string, loaded persistence.Version, seed []byte) (RebuildReport, error)
 	Head(ctx context.Context, room string) (persistence.Version, error)
 	DocumentStamp(ctx context.Context, room string) (DocumentStamp, error)
+	DocumentStamps(ctx context.Context, rooms []string) ([]DocumentStamp, error)
 	LoadDocument(ctx context.Context, room string) (LoadedDocument, error)
 	compactRoom(ctx context.Context, room string, rule compactRule, wait bool) (compactResult, error)
 	pgVersioned() *PgVersioned
@@ -415,6 +418,10 @@ type Service struct {
 	// Nil outside tests; tests return an error from it to kill that transaction and find that
 	// none of the three survived it.
 	afterBlockIndexWrite func(artifactID string) error
+	// blockTextsCopy is the block-index tick's copy of the old block texts into
+	// document_block_spans (block_spans_copy.go): its limits and test hooks, which only a test
+	// sets, and the caps a missed deadline halved. Its zero value copies by the copy's constants.
+	blockTextsCopy blockTextsCopy
 	// afterExcerptRead runs in reconcileReferenceExcerpts once it has read one document outside a
 	// transaction and cut its excerpts, and before it opens the transaction that takes the
 	// document owner's lock to record them. Nil outside tests; tests use it to commit a newer
@@ -1251,7 +1258,6 @@ func New(deps Deps) *Service {
 	service.compactions = startCompactionQueue(serviceClock, service.compactionStep)
 	// A service that must schedule no compaction shuts its queue as Shutdown does: the worker
 	// returns at its next take, and every note after finds the queue shut.
-	// kept for one release: decisions-step
 	if deps.NoCompactionQueue {
 		service.compactions.shutDown()
 	}

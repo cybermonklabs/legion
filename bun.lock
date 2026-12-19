@@ -220,6 +220,7 @@
       "version": "16.12.1",
       "devDependencies": {
         "@biomejs/biome": "2.5.15",
+        "@legion/cipher-client": "workspace:*",
         "@legion/contracts": "workspace:*",
         "@legion/envoy-client": "workspace:*",
         "@legion/pi-shared": "workspace:*",
@@ -262,7 +263,6 @@
         "@legion/contracts": "workspace:*",
         "@legion/envoy-client": "workspace:*",
         "@legion/test-fixtures": "workspace:*",
-        "@oh-my-pi/pi-tui": "^18.1.15",
         "@oh-my-pi/pi-utils": "^18.1.15",
         "@types/bun": "latest",
         "@xterm/headless": "^6.0.0",

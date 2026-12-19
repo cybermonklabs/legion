@@ -22,6 +22,7 @@ import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -68,6 +69,9 @@ const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 // into it (`state/codex-servers/<pid>`), which outlives the row.
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
+  // The preload's mark at the row body's end forgets the row's guard, so a stop that waits through
+  // the shared wait ends by this hook's own 60 s, naming what it waited for.
+  useRowGuard(60_000)
   for (const stop of stops.splice(0).reverse()) await stop()
 })
 
@@ -307,15 +311,20 @@ async function startSharedAppServer(
     try {
       toolCalls.abort()
       app.stdin.end()
+      let gaveUp = false
       if (!failed) {
-        // Each plugin server reads the end of its MCP pipe and stops; a healthy stop waits 10 s.
-        const grace = Promise.withResolvers<void>()
-        const timer = setTimeout(grace.resolve, 10_000)
-        await Promise.race([app.exited, grace.promise])
-        clearTimeout(timer)
+        // Each plugin server reads the end of its MCP pipe and stops, and the stand-in exits once
+        // its input ends. A wait that fails at the row's deadline leaves it and its children
+        // running: the fixture has then failed, and they are killed.
+        gaveUp = await settled("the stand-in app server's exit", app.exited).then(
+          () => false,
+          () => true,
+        )
+        failed = gaveUp
       }
       killNow(app)
-      await settled("the stand-in app server's exit", app.exited)
+      if (gaveUp) await app.exited
+      else await settled("the stand-in app server's exit", app.exited)
       // A standby a plugin server started ends only after the app server has, and writes its last
       // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
       // goes after it. With the app server gone nothing starts another, so /proc is read once and

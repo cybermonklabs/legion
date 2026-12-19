@@ -1,0 +1,5 @@
+kind: Added
+body: '`merge-bot-check handover` plays, in a scratch repository, the no-queue cutover''s one ruleset write (the merge_queue rule out, merge-bot from App 5341240 in, ci-ok and pr-title required throughout) and the one write that rolls it back, and checks verification c-handover against the record of every call it made. Seven flags each plant one fault for the check to name: --entry-left, --early-merge, --keep-success, --no-queue-return, --wrong-parameters, --early-revoke and --role-in-flight.'
+time: 2026-12-18T20:41:36.65208272Z
+custom:
+    Issue: pr10042

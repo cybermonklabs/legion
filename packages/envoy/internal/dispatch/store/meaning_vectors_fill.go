@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -65,4 +67,136 @@ func (s *Store) MeaningVectorsFillDone(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read meaning vector fill completion: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))
 	}
 	return done, nil
+}
+
+// The refusals of a change to the fill's progress row (envoy-dispatch meaning-fill). Each is
+// returned before the change writes anything, beside the row the change found.
+var (
+	// ErrMeaningVectorsFillNotPaused refuses a resume of a fill that is not paused.
+	ErrMeaningVectorsFillNotPaused = errors.New("the meaning vector fill is not paused")
+	// ErrMeaningVectorsFillBackupRecorded refuses to record a backup on a row that records one:
+	// the recorded reference is the one record of the backup the fill started after, so it is
+	// never overwritten, not even by the same value.
+	ErrMeaningVectorsFillBackupRecorded = errors.New("the meaning vector fill already records a backup")
+	// ErrMeaningVectorsFillBackupRequired refuses a resume that records no backup of a row that
+	// requires one and records none.
+	ErrMeaningVectorsFillBackupRequired = errors.New("the meaning vector fill requires a backup and records none")
+	// ErrMeaningVectorsFillBackupRefBlank refuses a backup reference that is empty or holds only spaces.
+	ErrMeaningVectorsFillBackupRefBlank = errors.New("the backup reference is empty or holds only spaces")
+)
+
+// MeaningVectorsFillRow is the fill's progress row, public.meaning_vectors_fill (migration
+// 20261212052520), as an operator reads it.
+type MeaningVectorsFillRow struct {
+	Done           bool
+	Paused         bool
+	RequiresBackup bool
+	// BackupRef is backup_ref, empty where it is null. The table's check (backup_ref ~
+	// '[^[:space:]]') lets no blank value in, so an empty BackupRef is exactly a row that records
+	// no backup.
+	BackupRef string
+	// Kind and ID are the fill's scan position: the kind it reads and the last id of that kind it
+	// passed, whether or not that embedding had a vector to copy. ID is empty at the start of each
+	// kind, and Kind is empty before the first batch.
+	Kind string
+	ID   string
+}
+
+// MeaningVectorsFillChange is the fill's progress row before a change and after it.
+type MeaningVectorsFillChange struct {
+	Before MeaningVectorsFillRow
+	After  MeaningVectorsFillRow
+}
+
+const meaningVectorsFillColumns = `done, paused, requires_backup, coalesce(backup_ref, ''), kind, id`
+
+func scanMeaningVectorsFillRow(row pgx.Row) (MeaningVectorsFillRow, error) {
+	var fill MeaningVectorsFillRow
+	err := row.Scan(&fill.Done, &fill.Paused, &fill.RequiresBackup, &fill.BackupRef, &fill.Kind, &fill.ID)
+	return fill, err
+}
+
+// ReadMeaningVectorsFill reads the fill's progress row. A row or table that is gone answers
+// ErrMeaningVectorsFillProgressGone.
+func (s *Store) ReadMeaningVectorsFill(ctx context.Context) (MeaningVectorsFillRow, error) {
+	fill, err := scanMeaningVectorsFillRow(s.Pool.QueryRow(ctx,
+		`select `+meaningVectorsFillColumns+` from public.meaning_vectors_fill where singleton`))
+	if err != nil {
+		return fill, fmt.Errorf("read the meaning vector fill's progress row: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))
+	}
+	return fill, nil
+}
+
+// RecordBackupAndResumeMeaningVectorsFill records backupRef as the backup the fill starts after
+// and unpauses the fill, in one statement. It refuses a blank backupRef before it reads or writes
+// anything (ErrMeaningVectorsFillBackupRefBlank), and, beside the row it found and writing
+// nothing, a row that is not paused (ErrMeaningVectorsFillNotPaused) or that records a backup
+// (ErrMeaningVectorsFillBackupRecorded).
+func (s *Store) RecordBackupAndResumeMeaningVectorsFill(ctx context.Context, backupRef string) (MeaningVectorsFillChange, error) {
+	if strings.TrimSpace(backupRef) == "" {
+		return MeaningVectorsFillChange{}, ErrMeaningVectorsFillBackupRefBlank
+	}
+	return s.changeMeaningVectorsFill(ctx, func(found MeaningVectorsFillRow) error {
+		switch {
+		case !found.Paused:
+			return ErrMeaningVectorsFillNotPaused
+		case found.BackupRef != "":
+			return ErrMeaningVectorsFillBackupRecorded
+		}
+		return nil
+	}, `update public.meaning_vectors_fill set backup_ref = $1, paused = false`, backupRef)
+}
+
+// ResumeMeaningVectorsFill unpauses the fill and records no backup: the resume after a pause. It
+// refuses, beside the row it found and writing nothing, a row that is not paused
+// (ErrMeaningVectorsFillNotPaused) or that requires a backup and records none
+// (ErrMeaningVectorsFillBackupRequired), whose first start is RecordBackupAndResumeMeaningVectorsFill.
+func (s *Store) ResumeMeaningVectorsFill(ctx context.Context) (MeaningVectorsFillChange, error) {
+	return s.changeMeaningVectorsFill(ctx, func(found MeaningVectorsFillRow) error {
+		switch {
+		case !found.Paused:
+			return ErrMeaningVectorsFillNotPaused
+		case found.RequiresBackup && found.BackupRef == "":
+			return ErrMeaningVectorsFillBackupRequired
+		}
+		return nil
+	}, `update public.meaning_vectors_fill set paused = false`)
+}
+
+// PauseMeaningVectorsFill pauses the fill and each partition's first graph build, whatever the
+// row holds.
+func (s *Store) PauseMeaningVectorsFill(ctx context.Context) (MeaningVectorsFillChange, error) {
+	return s.changeMeaningVectorsFill(ctx, func(MeaningVectorsFillRow) error { return nil },
+		`update public.meaning_vectors_fill set paused = true`)
+}
+
+// changeMeaningVectorsFill runs update, a statement on the progress row with no where clause, in
+// one transaction that first locks the row and reads it: refuse decides from the row it found
+// whether the change goes ahead, so no other writer of the row commits between the read and the
+// write. A refusal is returned beside the row found, and nothing is written. A row or table that
+// is gone answers ErrMeaningVectorsFillProgressGone. The fill's batch locks the same row, so a
+// change waits for a batch under way to commit.
+func (s *Store) changeMeaningVectorsFill(ctx context.Context, refuse func(MeaningVectorsFillRow) error,
+	update string, args ...any) (MeaningVectorsFillChange, error) {
+	var change MeaningVectorsFillChange
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		var err error
+		change.Before, err = scanMeaningVectorsFillRow(tx.QueryRow(ctx,
+			`select `+meaningVectorsFillColumns+` from public.meaning_vectors_fill where singleton for update`))
+		if err != nil {
+			return fmt.Errorf("lock the meaning vector fill's progress row: %w", progressRowGone(ErrMeaningVectorsFillProgressGone, err))
+		}
+		if err := refuse(change.Before); err != nil {
+			return err
+		}
+		change.After, err = scanMeaningVectorsFillRow(tx.QueryRow(ctx, update+` where singleton returning `+meaningVectorsFillColumns, args...))
+		if err != nil {
+			return fmt.Errorf("change the meaning vector fill's progress row: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return MeaningVectorsFillChange{Before: change.Before}, err
+	}
+	return change, nil
 }

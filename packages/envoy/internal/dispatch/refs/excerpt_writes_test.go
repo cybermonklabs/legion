@@ -216,7 +216,7 @@ func citingParts(count int, rewritten map[int]string, uncited string) []part {
 }
 
 // largeParts is parts and then paragraphs that cite nothing, blocks blocks in all: past docs'
-// block bound (blockIndexBound, 2,000 blocks) a version written through the upload path cannot cut
+// block bound (blockIndexBound) a version written through the upload path cannot cut
 // its excerpts in its request, and owes its document's excerpts in one row (OweExcerpts), with
 // every mention row set null as well (ClearExcerpts) while a process of the release before lives,
 // for the block-index pass to record.

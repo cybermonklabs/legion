@@ -29,6 +29,7 @@ def workflow_checks_targets():
     # Job test-arm64: the shared YAML loader.
     harness_test(
         name = "workflow_paths_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "workflow_paths.test.sh",
         data = [
             "test-lib.sh",
@@ -40,6 +41,7 @@ def workflow_checks_targets():
     # controls, which reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "check_workflow_files_test",
+        timeout = "moderate",
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -52,6 +54,7 @@ def workflow_checks_targets():
     # over fixtures of its own, through the real check-workflow-files.sh.
     harness_test(
         name = "ci_workflow_rules_test",
+        timeout = "moderate",
         src = "ci-workflow-rules.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -63,6 +66,7 @@ def workflow_checks_targets():
     # action.
     harness_test(
         name = "bun_test_steps_test",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "bun_test_steps.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -79,6 +83,7 @@ def workflow_checks_targets():
     # //:github_workflows' glob, an action in //.github/actions:tree and a script in :all_files.
     harness_test(
         name = "check_workflow_files",
+        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
         src = "check-workflow-files.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             ":all_files",
@@ -92,6 +97,7 @@ def workflow_checks_targets():
     # changes this reference too.
     step_test(
         name = "actionlint",
+        timeout = "moderate",
         command = [
             "bash",
             "-c",

@@ -110,6 +110,8 @@ function describe(
       return `published references from version ${event.payload.version}`;
     case "project.access_changed":
       return `changed access: ${event.payload.change.replace("_", " ")}`;
+    case "access_group.changed":
+      return `${event.payload.change} access group ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "cleared the controller" : "registered a controller";
     case "issue.created":
@@ -170,7 +172,15 @@ function describe(
                 event,
                 "payload.ask_question",
                 event.payload.ask_question,
-                textSourceOf("ask", event.payload.ask_id, event.issue_key)
+                // The quote is the ask's text, whose document the events read names apart from
+                // the reply's (`ask_question_document`): one of the two can be reserved to its
+                // author, so the reply's `question_document` cannot stand for the ask's.
+                textSourceOf(
+                  "ask",
+                  event.payload.ask_id,
+                  event.issue_key,
+                  event.ask_question_document
+                )
               ),
               "”",
             ];
@@ -252,7 +262,7 @@ function describe(
           event,
           "payload.rewrite.original.body",
           event.payload.rewrite.original.body,
-          textSourceOf("ask", event.payload.id, event.issue_key)
+          textSourceOf("ask", event.payload.id, event.issue_key, event.question_document)
         ),
         "”",
       ];

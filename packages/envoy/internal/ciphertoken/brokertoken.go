@@ -167,6 +167,19 @@ const (
 	ProofLifespan  = time.Second
 )
 
+// SpentProofRetention is how long a listener keeps one spent proof's record, the TTL of the bucket
+// that holds them (bus.DPoPProofBucket): the whole window the proof it records can still be
+// presented in, and a minute more. A proof is accepted while now is between its 'iat' less
+// ProofClockSkew and its 'iat' plus ProofLifespan plus that skew, so a proof recorded now can be
+// presented again for at most two skews and a lifespan from this moment, whatever its 'iat'. The
+// extra minute covers the skew between the listener that recorded it and the one that reads it, as
+// the margin on Dispatch's own record of the same thing does (dpopreplay.jtiRetentionMargin). It is
+// the bucket's TTL rather than a per-key one because every key means the same thing and lives the
+// same span: nothing reads a record back, so a key whose window has passed says nothing, and letting
+// it expire costs no delete. The listener makes the bucket with it, and so does the operator
+// (internal/streamset), which makes every stream beside the auth service.
+const SpentProofRetention = 2*ProofClockSkew + ProofLifespan + time.Minute
+
 // proofAlgorithms are the JWS algorithms a proof may be signed with. The broker binds every token
 // it issues to a key its own helper minted, and that key is ES256 (internal/cipher/proof.NewKey),
 // so a wider set would admit no token the broker issues and would widen the signatures a stranger
@@ -247,8 +260,9 @@ type Caller struct {
 	// commit, its repository and the check run of its job.
 	CI *oauthwire.Run
 	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
-	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
-	// the answer and keeps it as long as it keeps any affirmative answer
+	// Person, or, for an agent box's token, which names no person, the person its session name
+	// belongs to (oauth.ClaimHeldFor), until they sign in again, or until a refresh confirms them.
+	// The Verifier sets it from the answer and keeps it as long as it keeps any affirmative answer
 	// (AffirmativeCacheTTL). The Envoy listener reads it after its own checks and refuses a held
 	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
 	Held bool

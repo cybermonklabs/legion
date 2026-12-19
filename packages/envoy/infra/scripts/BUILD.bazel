@@ -7,10 +7,10 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 # Job test-x86_64: the verdict test for operator-token-minters.sh (fakes kubectl, gcloud and
 # agent-secrets; no cluster or cloud), each part under OPERATOR_MINTERS_TEST_SLOTS=1: harness.sh
 # runs each part --parts prints, spread over eight shards. The harness holds this directory's files:
-# the script, its row files and fakes, and its fixture report.
+# the script, its row files and fakes, and its recorded runs.
 harness_test(
     name = "operator_token_minters_test",
-    timeout = "long",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 151.0 s
     src = "operator-token-minters.test.sh",
     data = glob(
         ["**"],

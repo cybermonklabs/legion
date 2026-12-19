@@ -8,6 +8,7 @@ go_library(
         "compute.go",
         "folds.go",
         "grow.go",
+        "kept.go",
         "population.go",
         "segments.go",
         "timeline.go",
@@ -27,6 +28,7 @@ go_library(
 
 go_test(
     name = "metrics_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 104.3 s
     srcs = [
         "ask_scope_test.go",
         "breakdown_test.go",
@@ -38,6 +40,7 @@ go_test(
         "golden_folds_test.go",
         "grow_test.go",
         "issue_sessions_test.go",
+        "kept_test.go",
         "main_reads_oracle_test.go",
         "observations_oracle_test.go",
         "observed_partition_test.go",

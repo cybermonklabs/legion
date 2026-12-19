@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -92,7 +93,7 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 	}
 	hub.server, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
 	dispatchSeed := hub.seeds[dispatch]
-	client, err := bus.ConnectOwningStream([]string{hub.uri}, bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))
+	client, err := bus.ConnectOwningStream([]string{hub.uri}, append([]bus.ConnectOption{bus.WithName(dispatch), bus.WithEnvironment(testnats.SeedOnly(dispatchSeed))}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("Dispatch's user creates the stream: %v", err)
 	}
@@ -419,7 +420,7 @@ func edgeRoleEnvelope(topic, summary string) contracts.Envelope {
 // every listener bucket but that one; the shared listener starts first, with no broker URL, and
 // leaves bus.DPoPProofBucket in place at the configuration a broker-token listener makes
 // (ensureSpentProofBucket): file storage, one copy at this rig's count, one value per key and
-// spentProofRetention as its age. The edge then starts, and registers its session under a broker
+// ciphertoken.SpentProofRetention as its age. The edge then starts, and registers its session under a broker
 // token, which records the token's proof in that bucket.
 func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *testing.T) {
 	t.Parallel()
@@ -432,7 +433,7 @@ func TestASharedListenerMakesTheSpentProofBucketAnEdgeListenerStartsAgainst(t *t
 		t.Fatalf("the shared listener's start left no %s bucket: %v\n%s", bus.DPoPProofBucket, err, shared.Output.String())
 	}
 	got := fmt.Sprintf("storage %s, %d copies, %d per key, max age %s", info.Config.Storage, info.Config.Replicas, info.Config.MaxMsgsPerSubject, info.Config.MaxAge)
-	want := fmt.Sprintf("storage %s, 1 copies, 1 per key, max age %s", natsgo.FileStorage, spentProofRetention)
+	want := fmt.Sprintf("storage %s, 1 copies, 1 per key, max age %s", natsgo.FileStorage, ciphertoken.SpentProofRetention)
 	if got != want {
 		t.Fatalf("the %s bucket the shared listener made is %s, want %s", bus.DPoPProofBucket, got, want)
 	}
@@ -534,9 +535,7 @@ func TestAnEdgeSessionIsRelayedARoleMessageWhoseRoleAnotherSessionHolds(t *testi
 
 	const summary = "forwarded while the edge session held the role"
 	item := edgeRoleEnvelope(contracts.RoleTopicPrefix+edgeLiveRole, summary)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if _, err := rig.dispatch.PublishStoredAck(ctx, contracts.LegacyAgentSubject(edgeLiveSession), item, item.DedupeKey); err != nil {
+	if _, err := rig.dispatch.PublishStoredAck(testwait.Context(t), contracts.LegacyAgentSubject(edgeLiveSession), item, item.DedupeKey); err != nil {
 		t.Fatalf("store the role message on session %s's subject: %v", edgeLiveSession, err)
 	}
 	envelope, ok := nextRelayFrame(t, frames, 20*time.Second)

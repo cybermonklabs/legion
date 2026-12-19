@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -122,11 +123,7 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 	}); err != nil {
 		t.Fatalf("record a passing build for the pull request head: %v", err)
 	}
-	publisher, err := bus.Connect([]string{natsURL})
-	if err != nil {
-		t.Fatalf("connect the webhook publisher: %v", err)
-	}
-	t.Cleanup(publisher.Close)
+	publisher := connectEventPublisher(t, natsURL)
 
 	handled := make(chan struct{})
 	github := &windowOffGitHub{t: t, handled: handled}
@@ -183,7 +180,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 	repo := map[string]any{"full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: "window-off-pr", EventID: "window-off-event", TraceID: "window-off-trace",
-		Body: map[string]any{
+		Body: contractstest.Github(t, "pull_request", map[string]any{
 			"action": "opened", "number": float64(7), "repository": repo,
 			"pull_request": map[string]any{
 				"number": float64(7),
@@ -192,7 +189,7 @@ func publishWindowOffPullRequest(t *testing.T, publisher *bus.Client) uint64 {
 				"head": map[string]any{"sha": windowOffHead, "ref": "feature", "repo": repo},
 				"base": map[string]any{"ref": "main"},
 			},
-		},
+		}),
 	}, "@legion")
 	if len(items) != 1 || items[0].Topic != "notifications.github.acme.window.pr.7" {
 		t.Fatalf("want one pull request envelope for acme/window#7, got %+v", items)

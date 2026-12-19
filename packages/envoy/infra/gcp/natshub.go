@@ -655,6 +655,9 @@ type listenerUser struct {
 // permissions: a machineId, listenerMachineId, dispatchMachineId or daemon entry is a client whose
 // seed that client stores, and naming it the service's would let it connect past the service by
 // that seed. Quoting the service user's name is safe there: seededInput has refused a seed in it.
+// The authorization it returns leaves core.Authorization's StreamsOperatorMade false:
+// gcp:ClusteredNatsHub sets it from its streamsOperatorMade input, and gcp:NatsHub, which has no
+// such input, renders every user beside its callout with the rules it holds.
 func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")

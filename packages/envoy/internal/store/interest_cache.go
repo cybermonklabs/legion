@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"reflect"
 
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -72,8 +73,13 @@ func (c interestCache) BeginRead(read kvwatch.Read) {
 // chunks, and anything else into the copy of the interests, which joins a manifest from the
 // chunks delivered before it (decodeStoredLocked). It logs a value it could not decode, which
 // evicted the interest. The revision fence keeps a delayed local write-through and a watcher
-// update from undoing each other.
+// update from undoing each other. The hold barrier's key (kvrecords.HoldBarrierKey), which a held
+// command puts with its hold id as the plain value, is no interest: neither copy takes it, and it
+// is logged as nothing.
 func (c interestCache) Apply(entry kvwatch.Entry, _ kvwatch.Read) {
+	if entry.Key == kvrecords.HoldBarrierKey {
+		return
+	}
 	r := c.r
 	r.mu.Lock()
 	var malformed error
