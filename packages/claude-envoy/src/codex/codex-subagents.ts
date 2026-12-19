@@ -4,11 +4,14 @@ import {
   type AgentStreamSubagentCall,
   AgentStreamSubagentRoster,
   type AgentStreamSubagentState,
+  type AgentStreamToolStatus,
+  agentStreamFirstLine,
   agentStreamSubagentEnded,
+  capAgentStreamLine,
   capAgentStreamText,
 } from "@legion/contracts"
 import type { AgentStreamToolCallFields } from "@legion/pi-shared/agent-stream"
-import type { CodexAgentRecord } from "./codex-tool-items"
+import type { CodexAgentRecord, CodexToolItem } from "./codex-tool-items"
 import {
   codexCallFields,
   codexCommandStatus,
@@ -17,7 +20,6 @@ import {
   codexItemFailed,
   codexItemTool,
   codexTaskTool,
-  firstLine,
   isCodexCallItem,
   isHostedItem,
 } from "./codex-tool-kinds"
@@ -35,7 +37,9 @@ interface RecentCall {
 }
 
 interface Child {
+  /** Its thread, as Codex's records name it. */
   readonly id: string
+  /** The call that started it, as Codex's records name that call. */
   readonly toolCallId: string
   readonly title: string
   agent: string | undefined
@@ -59,8 +63,39 @@ interface Child {
   readonly calls: Map<string, string>
 }
 
-function capLine(value: string): string {
-  return capAgentStreamText(value, AGENT_STREAM_TOOL_LIMITS.lineChars)
+/** What a child the list left out while it ran keeps until a record ends it: the call that
+ *  started it, and when the record that gave it its state then was written. */
+interface LeftOut {
+  readonly toolCallId: string
+  readonly stateAt: number | undefined
+}
+
+/** A state a multi-agent record reports (`AgentStatus`), as the contract names it; none for a
+ *  child still being started, which says less than any other. */
+function reportedState(status: string | undefined): AgentStreamSubagentState | undefined {
+  switch (status) {
+    case "running":
+      return "running"
+    case "completed":
+      return "completed"
+    case "errored":
+      return "failed"
+    case "interrupted":
+    case "shutdown":
+    case "not_found":
+      return "incomplete"
+    default:
+      return undefined
+  }
+}
+
+/** How a child's own turn ended: failed where Codex reads its end as its agent erring, else
+ *  incomplete where it was stopped, else completed. */
+function turnEnd(
+  event: Extract<CodexTranscriptEvent, { kind: "turn-ended" }>,
+): AgentStreamSubagentState {
+  if (event.failure !== undefined) return "failed"
+  return event.aborted ? "incomplete" : "completed"
 }
 
 /** A time a record of the rollout gives, where it gives one: an undated line reads at 0. */
@@ -103,12 +138,24 @@ function callTask(call: ToolCallEvent | undefined): string | undefined {
  * takes a later task in a turn of its own, so a turn that starts again reads running again. A
  * child no record of which was written since this process began to follow the session (`since`),
  * and that no record ended, ran in a process that has ended, so it reads incomplete.
+ *
+ * A child the list leaves out past its cap (`AgentStreamSubagentRoster`) while it runs counts among
+ * those left out that still run (`runningOmitted`) until a record of the kinds above ends it, by
+ * the same rule of times. No card shows it, so the call that started it reads as its subagents do
+ * (`callStatus`), and each call whose status that moves is named once (`takeMoved`). A child of a
+ * process that has ended is left out as incomplete, by `since`; the end of the process that runs
+ * this server is never read, since the server stops with it when its standard input ends.
  */
 export class CodexSubagents {
   readonly #since: number
   readonly #children = new AgentStreamSubagentRoster<Child>({
+    forget: (child) => this.#forgot(child),
     state: (child) => this.#shown(child),
   })
+  /** Each child the list left out while it ran, by its thread, until a record ends it. */
+  readonly #leftOut = new Map<string, LeftOut>()
+  /** The calls whose `callStatus` may have moved since `takeMoved`. */
+  readonly #moved = new Set<string>()
 
   constructor(since: number) {
     this.#since = since
@@ -116,6 +163,8 @@ export class CodexSubagents {
 
   /** Forgets every child; whether there were any. */
   clear(): boolean {
+    this.#leftOut.clear()
+    this.#moved.clear()
     return this.#children.clear()
   }
 
@@ -134,6 +183,17 @@ export class CodexSubagents {
     return created === undefined ? [] : [created]
   }
 
+  /** The subagents a record says its call started: a `spawn_agent` call's, a V2 spawn's activity
+   *  `started`, and the task a task tool's call created or forked. */
+  static started(item: CodexToolItem): readonly string[] {
+    if (item.type === "collab") {
+      return item.tool === "spawn_agent" ? item.agents.map((agent) => agent.thread) : []
+    }
+    if (item.type === "subagent") return item.activity === "started" ? [item.thread] : []
+    const created = codexCreatedTask(item)
+    return created === undefined ? [] : [created]
+  }
+
   /** A record Codex completed for one of the session's calls, with the call it is the record of
    *  where the session holds it; whether a child changed. */
   item(event: ToolItemEvent, call?: ToolCallEvent): boolean {
@@ -148,7 +208,11 @@ export class CodexSubagents {
         if (child === undefined) return false
         changed = true
       }
-      if (child === undefined) return false
+      if (child === undefined) {
+        if (item.activity !== "completed" && item.activity !== "interrupted") return false
+        const state = item.activity === "completed" ? "completed" : "incomplete"
+        return this.#leftOutEnded(item.thread, state, at)
+      }
       this.#touch(child, at)
       if (item.activity === "completed") changed = this.#become(child, "completed", at) || changed
       if (item.activity === "interrupted" && !agentStreamSubagentEnded(child.state)) {
@@ -177,10 +241,15 @@ export class CodexSubagents {
         child = this.#start(agent.thread, event.id, task ?? agent.thread, at)
         changed = child !== undefined || changed
       }
-      if (child === undefined) continue
+      if (child === undefined) {
+        if (reports) {
+          changed = this.#leftOutEnded(agent.thread, reportedState(agent.status), at) || changed
+        }
+        continue
+      }
       this.#touch(child, at)
       if (agent.nickname !== undefined && child.agent === undefined) {
-        child.agent = capLine(agent.nickname)
+        child.agent = capAgentStreamLine(agent.nickname)
         changed = true
       }
       if (reports) changed = this.#report(child, agent, at) || changed
@@ -204,8 +273,6 @@ export class CodexSubagents {
     if (typeof statuses !== "object" || statuses === null || Array.isArray(statuses)) return false
     let changed = false
     for (const [thread, state] of Object.entries(statuses)) {
-      const child = this.#children.get(thread)
-      if (child === undefined) continue
       const [status, words] =
         typeof state === "string"
           ? [state, undefined]
@@ -214,6 +281,11 @@ export class CodexSubagents {
               undefined,
             ])
       if (status === undefined) continue
+      const child = this.#children.get(thread)
+      if (child === undefined) {
+        changed = this.#leftOutEnded(thread, reportedState(status), dated(at)) || changed
+        continue
+      }
       this.#touch(child, dated(at))
       changed =
         this.#report(
@@ -226,10 +298,15 @@ export class CodexSubagents {
   }
 
   /** The next event of the rollout of the child `thread`, at `path`; whether the child changed.
-   *  A thread the session started no child on is not read. */
+   *  A thread the session started no child on is not read, and of one the list left out only the
+   *  end of a turn is. */
   childEvent(thread: string, path: string, event: CodexTranscriptEvent): boolean {
     const child = this.#children.get(thread)
-    if (child === undefined) return false
+    if (child === undefined) {
+      return (
+        event.kind === "turn-ended" && this.#leftOutEnded(thread, turnEnd(event), dated(event.at))
+      )
+    }
     const following = child.path !== path
     child.path = path
     const wasLive = child.live
@@ -241,19 +318,14 @@ export class CodexSubagents {
         return touched
       case "agent":
         if (child.agent !== undefined) return touched
-        child.agent = capLine(event.nickname)
+        child.agent = capAgentStreamLine(event.nickname)
         return true
       case "turn-started":
         return this.#become(child, "running", dated(event.at)) || touched
       case "turn-ended":
-        return (
-          (event.failure !== undefined
-            ? this.#become(child, "failed", dated(event.at), event.failure)
-            : this.#become(child, event.aborted ? "incomplete" : "completed", dated(event.at))) ||
-          touched
-        )
+        return this.#become(child, turnEnd(event), dated(event.at), event.failure) || touched
       case "assistant": {
-        const said = firstLine(event.text)
+        const said = agentStreamFirstLine(event.text)
         if (said === "") return touched
         child.activity = capAgentStreamText(said, AGENT_STREAM_TOOL_LIMITS.activityChars)
         return true
@@ -313,20 +385,21 @@ export class CodexSubagents {
   }
 
   /** The subagents, oldest first, each with a cursor for its own rows where its rollout is
-   *  followed, and the count left out to keep them at the cap; `mint` is the publisher's
-   *  `mintCursor`. */
+   *  followed, the count left out to keep them at the cap, and of those the count with no recorded
+   *  end; `mint` is the publisher's `mintCursor`. */
   list(mint: (body: string) => string | undefined): {
     readonly list: AgentStreamSubagent[]
     readonly omitted: number
+    readonly runningOmitted: number
   } {
     const list = [...this.#children.values()].map((child) => {
       const transcript =
         child.path === undefined ? undefined : mint(codexCursorBody({ thread: child.id }))
       return {
-        id: child.id,
+        id: capAgentStreamLine(child.id),
         state: this.#shown(child),
         title: child.title,
-        toolCallId: child.toolCallId,
+        toolCallId: capAgentStreamLine(child.toolCallId),
         ...(child.agent !== undefined && { agent: child.agent }),
         ...(child.outcome !== undefined && { outcome: child.outcome }),
         ...(child.startedAt !== undefined && { startedAt: child.startedAt }),
@@ -339,7 +412,51 @@ export class CodexSubagents {
         ...(transcript !== undefined && { transcript }),
       }
     })
-    return { list, omitted: this.#children.omitted }
+    return { list, omitted: this.#children.omitted, runningOmitted: this.#children.runningOmitted }
+  }
+
+  /** The status the subagents the call `toolCallId` started, `threads` by its record, give it where
+   *  the list leaves one of them out (`AgentStreamSubagentRoster.callStatus`), so that the call
+   *  carries what no card shows; undefined where the list holds each of them. */
+  callStatus(toolCallId: string, threads: readonly string[]): AgentStreamToolStatus | undefined {
+    return threads.every((thread) => this.#children.get(thread) !== undefined)
+      ? undefined
+      : this.#children.callStatus(toolCallId)
+  }
+
+  /** The calls whose `callStatus` may have moved since this was last asked, each once: each whose
+   *  child the list left out, and each whose child left out while it ran has ended since. */
+  takeMoved(): string[] {
+    const moved = [...this.#moved]
+    this.#moved.clear()
+    return moved
+  }
+
+  /** Notes the child the list left out: its call's status moves, and one left out while it runs
+   *  keeps what a record of its end is read by. */
+  #forgot(child: Child): void {
+    this.#moved.add(child.toolCallId)
+    if (!agentStreamSubagentEnded(this.#shown(child))) {
+      this.#leftOut.set(child.id, { stateAt: child.stateAt, toolCallId: child.toolCallId })
+    }
+  }
+
+  /** A record written at `at` says the child `thread`, which the list left out while it ran, is
+   *  in `state`: an end moves it to the children left out that have ended, and moves its call's
+   *  status. A record older than the one that gave the child its state when it was left out says
+   *  nothing of it now. Whether the count of running children left out changed. */
+  #leftOutEnded(
+    thread: string,
+    state: AgentStreamSubagentState | undefined,
+    at: number | undefined,
+  ): boolean {
+    const left = this.#leftOut.get(thread)
+    if (left === undefined || state === undefined || !agentStreamSubagentEnded(state)) return false
+    if (at !== undefined && left.stateAt !== undefined && at < left.stateAt) return false
+    this.#leftOut.delete(thread)
+    if (!this.#children.leftOutEnded(thread, state)) return false
+    this.#moved.add(left.toolCallId)
+    return true
   }
 
   /** The state the child shows: its own, but incomplete for one that has not ended and that no
@@ -367,7 +484,7 @@ export class CodexSubagents {
         agent: undefined,
         calls: new Map(),
         endedAt: undefined,
-        id: capLine(thread),
+        id: thread,
         live: false,
         outcome: undefined,
         paginated: false,
@@ -376,8 +493,8 @@ export class CodexSubagents {
         startedAt: undefined,
         state: "pending",
         stateAt: undefined,
-        title: capAgentStreamText(firstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars),
-        toolCallId: capLine(toolCallId),
+        title: capAgentStreamText(agentStreamFirstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars),
+        toolCallId,
         toolCount: 0,
       }
       this.#touch(child, at)
@@ -385,23 +502,15 @@ export class CodexSubagents {
     })
   }
 
-  /** A state a multi-agent record reports for `child` (`AgentStatus`); whether it changed the
-   *  child. A record that the child is still being started says less than any other. */
+  /** A state a multi-agent record reports for `child`; whether it changed the child. A record that
+   *  the child stopped short says nothing of one that has ended. */
   #report(child: Child, agent: CodexAgentRecord, at: number | undefined): boolean {
-    switch (agent.status) {
-      case "running":
-        return this.#become(child, "running", at)
-      case "completed":
-        return this.#become(child, "completed", at, agent.message)
-      case "errored":
-        return this.#become(child, "failed", at, agent.message)
-      case "interrupted":
-      case "shutdown":
-      case "not_found":
-        return agentStreamSubagentEnded(child.state) ? false : this.#become(child, "incomplete", at)
-      default:
-        return false
+    const state = reportedState(agent.status)
+    if (state === undefined || (state === "incomplete" && agentStreamSubagentEnded(child.state))) {
+      return false
     }
+    const ended = state === "completed" || state === "failed"
+    return this.#become(child, state, at, ended ? agent.message : undefined)
   }
 
   /** Gives `child` the state `state` a record written at `at` says; whether the child changed. A
@@ -431,7 +540,7 @@ export class CodexSubagents {
   #called(child: Child, id: string, name: string, fields: AgentStreamToolCallFields): void {
     child.toolCount += 1
     const call: AgentStreamSubagentCall = {
-      toolName: capLine(name),
+      toolName: capAgentStreamLine(name),
       ...(fields.kind !== undefined && { kind: fields.kind }),
       ...(fields.title !== undefined && { title: fields.title }),
       ...(fields.status !== undefined && { status: fields.status }),

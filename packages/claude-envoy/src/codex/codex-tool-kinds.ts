@@ -5,13 +5,17 @@ import {
   type AgentStreamDiffLine,
   type AgentStreamPlan,
   type AgentStreamPlanStatus,
-  type AgentStreamQuestion,
   type AgentStreamToolCallView,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
+  agentStreamChildrenView,
+  agentStreamFirstLine,
+  agentStreamQuestion,
+  agentStreamQuestionView,
   capAgentStreamDiff,
-  capAgentStreamList,
+  capAgentStreamLine,
+  capAgentStreamPlan,
   capAgentStreamText,
 } from "@legion/contracts"
 import {
@@ -149,14 +153,16 @@ export interface CodexCallFacts {
 }
 
 /** What a result row's message carries for the table of kinds: when its record was written, the
- *  record Codex completed for its call, the pictures it holds inline, and, for a command whose
- *  record Codex has not completed yet, its status meanwhile: running, or, where the process that
- *  ran it ended before it wrote one, incomplete. */
+ *  record Codex completed for its call, the pictures it holds inline, and, where its status is not
+ *  that record's, the status it reads: for a command whose record Codex has not completed yet,
+ *  running, or, where the process that ran it ended before it wrote one, incomplete; for a call
+ *  that started a subagent the session's list left out, the status its subagents give it
+ *  (`CodexSubagents.callStatus`). */
 export interface CodexResultFacts {
   readonly at: number
   readonly item?: CodexToolItem
   readonly images?: readonly CodexImage[]
-  readonly status?: "in_progress" | "incomplete"
+  readonly status?: AgentStreamToolStatus
 }
 
 /** The line of an `exec_command` output's header, above its line `Output:`, while the command's
@@ -186,7 +192,7 @@ function processRuns(output: string): boolean {
 export function codexCommandStatus(
   call: { readonly toolName: string | undefined; readonly output: string; readonly at: number },
   rollout: { readonly paginated: boolean; readonly since: number },
-): CodexResultFacts["status"] {
+): "in_progress" | "incomplete" | undefined {
   if (call.toolName !== "exec_command" || !rollout.paginated || !processRuns(call.output)) {
     return undefined
   }
@@ -278,20 +284,6 @@ function messageWords(name: string, args: Json): string | undefined {
   return said !== undefined && marked && CIPHERTEXT.test(said.trim()) ? undefined : said
 }
 
-function capLine(value: string): string {
-  return capAgentStreamText(value, AGENT_STREAM_TOOL_LIMITS.lineChars)
-}
-
-/** The first line of `value` that holds words, trimmed: a title is one line. */
-export function firstLine(value: string): string {
-  return (
-    value
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line !== "") ?? value.trim()
-  )
-}
-
 /** A call's title and the view its arguments or its record give. */
 interface Described {
   readonly title?: string
@@ -300,16 +292,20 @@ interface Described {
 
 function execute(command: string, cwd: string | undefined): Described {
   return {
-    title: firstLine(command),
-    view: { command: capLine(command), kind: "execute", ...(cwd && { cwd: capLine(cwd) }) },
+    title: agentStreamFirstLine(command),
+    view: {
+      command: capAgentStreamLine(command),
+      kind: "execute",
+      ...(cwd && { cwd: capAgentStreamLine(cwd) }),
+    },
   }
 }
 
 /** A call that hands a subagent the task `task`, titled by `title` where the call names one. */
 function subagentTask(task: string, title?: string): Described {
-  const entry = capAgentStreamText(firstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars)
+  const entry = capAgentStreamText(agentStreamFirstLine(task), AGENT_STREAM_TOOL_LIMITS.entryChars)
   return {
-    title: title === undefined ? entry : firstLine(title),
+    title: title === undefined ? entry : agentStreamFirstLine(title),
     view: { kind: "subagent", tasks: [{ title: entry }] },
   }
 }
@@ -413,48 +409,25 @@ function patchDescribed(patch: string): Described {
     : undefined
   return {
     title: files.map((file) => file.path).join(", "),
-    view: { kind: "edit", path: capLine(first.path), ...(diff && { diff }) },
+    view: { kind: "edit", path: capAgentStreamLine(first.path), ...(diff && { diff }) },
   }
 }
 
-/** One question of a `request_user_input` form, with its first `questionChoices` choices and the
- *  count of the rest. */
-function question(asked: Json | undefined): AgentStreamQuestion | undefined {
-  const said = words(asked?.["question"])
-  if (asked === undefined || said === undefined) return undefined
-  const { entryChars, questionChoices } = AGENT_STREAM_TOOL_LIMITS
-  const labels = (Array.isArray(asked["options"]) ? asked["options"] : []).flatMap((option) => {
-    const label = words(fields(option)?.["label"])
-    return label === undefined ? [] : [capAgentStreamText(label, entryChars)]
-  })
-  const choices = capAgentStreamList(labels, questionChoices)
-  return {
-    choices: choices.items,
-    question: capAgentStreamText(said, entryChars),
-    ...(choices.omitted !== undefined && { omitted: choices.omitted }),
-  }
-}
-
-/** A `request_user_input` form's questions (protocol/src/request_user_input.rs:15-42 at
- *  rust-v0.171.0): its first `questions`, the first titling the call, and the count of the
- *  rest. */
+/** A `request_user_input` form's questions, each with the labels of its options
+ *  (protocol/src/request_user_input.rs:15-42 at rust-v0.171.0), the first titling the call. */
 function questionForm(asked: unknown): Described {
-  const questions = (Array.isArray(asked) ? asked : []).flatMap((entry) => {
-    const read = question(fields(entry))
-    return read === undefined ? [] : [read]
-  })
-  const kept = capAgentStreamList(questions, AGENT_STREAM_TOOL_LIMITS.questions)
-  const [first, ...more] = kept.items
-  if (first === undefined) return {}
-  return {
-    title: firstLine(first.question),
-    view: {
-      kind: "question",
-      question: first,
-      ...(more.length > 0 && { more }),
-      ...(kept.omitted !== undefined && { omitted: kept.omitted }),
-    },
-  }
+  const view = agentStreamQuestionView(
+    (Array.isArray(asked) ? asked : []).flatMap((entry) => {
+      const question = words(fields(entry)?.["question"])
+      if (question === undefined) return []
+      const options = fields(entry)?.["options"]
+      const choices = (Array.isArray(options) ? options : []).flatMap(
+        (option) => words(fields(option)?.["label"]) ?? [],
+      )
+      return [agentStreamQuestion({ choices, question })]
+    }),
+  )
+  return view === undefined ? {} : { title: agentStreamFirstLine(view.question.question), view }
 }
 
 const PLAN_STATUSES: readonly AgentStreamPlanStatus[] = ["pending", "in_progress", "completed"]
@@ -464,19 +437,14 @@ const PLAN_STATUSES: readonly AgentStreamPlanStatus[] = ["pending", "in_progress
 export function codexPlan(args: unknown): AgentStreamPlan | undefined {
   const steps = fields(args)?.["plan"]
   if (!Array.isArray(steps)) return undefined
-  const entries = steps.flatMap((raw) => {
-    const step = fields(raw)
-    const content = words(step?.["step"])
-    const status = PLAN_STATUSES.find((name) => name === step?.["status"])
-    return content === undefined || status === undefined
-      ? []
-      : [{ content: capAgentStreamText(content, AGENT_STREAM_TOOL_LIMITS.planEntryChars), status }]
-  })
-  const capped = capAgentStreamList(entries, AGENT_STREAM_TOOL_LIMITS.planEntries)
-  return {
-    entries: capped.items,
-    ...(capped.omitted !== undefined && { omitted: capped.omitted }),
-  }
+  return capAgentStreamPlan(
+    steps.flatMap((raw) => {
+      const step = fields(raw)
+      const content = words(step?.["step"])
+      const status = PLAN_STATUSES.find((name) => name === step?.["status"])
+      return content === undefined || status === undefined ? [] : [{ content, status }]
+    }),
+  )
 }
 
 /** A task tool's call from its arguments: only `create_thread` hands a task a prompt, titled by
@@ -525,21 +493,26 @@ function fromArguments(name: string, namespace: string | undefined, raw: unknown
     }
     case "view_image": {
       const path = words(args["path"])
-      return path === undefined ? {} : { title: path, view: { kind: "read", path: capLine(path) } }
+      return path === undefined
+        ? {}
+        : { title: path, view: { kind: "read", path: capAgentStreamLine(path) } }
     }
     case "web_search": {
       const url = words(args["url"])
       const title = words(args["query"]) ?? url
       return {
-        ...(title && { title: firstLine(title) }),
-        ...(url && { view: { kind: "fetch", url: capLine(url) } }),
+        ...(title && { title: agentStreamFirstLine(title) }),
+        ...(url && { view: { kind: "fetch", url: capAgentStreamLine(url) } }),
       }
     }
     case "tool_search": {
       const query = words(fields(args["arguments"])?.["query"])
       return query === undefined
         ? {}
-        : { title: firstLine(query), view: { kind: "search", query: capLine(query) } }
+        : {
+            title: agentStreamFirstLine(query),
+            view: { kind: "search", query: capAgentStreamLine(query) },
+          }
     }
     // A task a subagent is handed: a new one's (`spawn_agent`, either version) or a later one's
     // (`followup_task`), each in its `message` (core/src/tools/handlers/multi_agents_spec.rs at
@@ -550,24 +523,24 @@ function fromArguments(name: string, namespace: string | undefined, raw: unknown
       const task = messageWords(name, args) ?? words(args["task_name"])
       if (task !== undefined) return subagentTask(task)
       const target = words(args["target"])
-      return target === undefined ? {} : { title: firstLine(target) }
+      return target === undefined ? {} : { title: agentStreamFirstLine(target) }
     }
     case "send_message":
     case "send_input": {
       const said = messageWords(name, args) ?? words(args["target"]) ?? words(args["id"])
-      return said === undefined ? {} : { title: firstLine(said) }
+      return said === undefined ? {} : { title: agentStreamFirstLine(said) }
     }
     // A hosted picture's call holds the prompt Codex revised the model's request to
     // (protocol/src/models.rs:1370-1395 at rust-v0.171.0).
     case "image_generation": {
       const prompt = words(args["revised_prompt"])
-      return prompt === undefined ? {} : { title: firstLine(prompt) }
+      return prompt === undefined ? {} : { title: agentStreamFirstLine(prompt) }
     }
     case "interrupt_agent":
     case "close_agent":
     case "resume_agent": {
       const target = words(args["target"]) ?? words(args["id"])
-      return target === undefined ? {} : { title: firstLine(target) }
+      return target === undefined ? {} : { title: agentStreamFirstLine(target) }
     }
     case "request_user_input":
       return questionForm(args["questions"])
@@ -575,14 +548,14 @@ function fromArguments(name: string, namespace: string | undefined, raw: unknown
       const plan = codexPlan(args)
       const explanation = words(args["explanation"])
       return {
-        ...(explanation !== undefined && { title: firstLine(explanation) }),
+        ...(explanation !== undefined && { title: agentStreamFirstLine(explanation) }),
         view: { kind: "plan", ...(plan !== undefined && { plan }) },
       }
     }
     case "create_goal":
     case "update_goal": {
       const goal = words(args["objective"]) ?? words(args["status"])
-      return goal === undefined ? {} : { title: firstLine(goal) }
+      return goal === undefined ? {} : { title: agentStreamFirstLine(goal) }
     }
     default:
       return {}
@@ -600,11 +573,11 @@ function fromItem(item: CodexToolItem): Described {
         ? {}
         : {
             title: item.changes.map((change) => change.path).join(", "),
-            view: { kind: "edit", path: capLine(first.path) },
+            view: { kind: "edit", path: capAgentStreamLine(first.path) },
           }
     }
     case "image-view":
-      return { title: item.path, view: { kind: "read", path: capLine(item.path) } }
+      return { title: item.path, view: { kind: "read", path: capAgentStreamLine(item.path) } }
     case "collab": {
       const prompt = words(item.prompt)
       return item.tool === "spawn_agent" && prompt !== undefined ? subagentTask(prompt) : {}
@@ -624,12 +597,14 @@ function fromItem(item: CodexToolItem): Described {
     case "web-search": {
       const title = item.query ?? item.url
       return {
-        ...(title !== undefined && { title: firstLine(title) }),
-        ...(item.url !== undefined && { view: { kind: "fetch", url: capLine(item.url) } }),
+        ...(title !== undefined && { title: agentStreamFirstLine(title) }),
+        ...(item.url !== undefined && {
+          view: { kind: "fetch", url: capAgentStreamLine(item.url) },
+        }),
       }
     }
     case "image-generation":
-      return item.prompt === undefined ? {} : { title: firstLine(item.prompt) }
+      return item.prompt === undefined ? {} : { title: agentStreamFirstLine(item.prompt) }
     case "sleep":
     case "subagent":
       return {}
@@ -722,17 +697,6 @@ function linkedTasks(item: CodexToolItem): string[] {
   return [...new Set(waited)].filter((thread) => read.has(thread))
 }
 
-/** A subagent call's result: the children it started, the first `subagentTasks` of them with the
- *  count of the rest. */
-function childrenView(threads: readonly string[]): AgentStreamToolResultView {
-  const kept = capAgentStreamList(threads, AGENT_STREAM_TOOL_LIMITS.subagentTasks)
-  return {
-    children: kept.items.map(capLine),
-    kind: "subagent",
-    ...(kept.omitted !== undefined && { omitted: kept.omitted }),
-  }
-}
-
 /** What only a call's result says, from the record Codex completed for the call. */
 function resultView(item: CodexToolItem): AgentStreamToolResultView | undefined {
   switch (item.type) {
@@ -744,15 +708,15 @@ function resultView(item: CodexToolItem): AgentStreamToolResultView | undefined 
     }
     case "collab":
       return item.tool === "spawn_agent"
-        ? childrenView(item.agents.map((agent) => agent.thread))
+        ? agentStreamChildrenView(item.agents.map((agent) => agent.thread))
         : undefined
     case "subagent":
-      return item.activity === "started" ? childrenView([item.thread]) : undefined
+      return item.activity === "started" ? agentStreamChildrenView([item.thread]) : undefined
     case "mcp":
     case "dynamic": {
       const created = codexCreatedTask(item)
       const tied = created === undefined ? linkedTasks(item) : [created]
-      return tied.length === 0 ? undefined : childrenView(tied)
+      return tied.length === 0 ? undefined : agentStreamChildrenView(tied)
     }
     default:
       return undefined
@@ -803,14 +767,19 @@ export function codexCallFields(
 }
 
 /** A result's fields: its status and end, and the view only its call's record gives. A result
- *  with no record of its call is final, but for a command whose record has yet to come. */
+ *  with no record of its call is final, but for a command whose record has yet to come; a call
+ *  that started a subagent the session's list left out reads as its subagents do, with no end
+ *  while one of them runs. */
 export function codexResultFields(
   facts: CodexResultFacts | undefined,
 ): Omit<AgentStreamToolResultFields, "images"> {
   const item = facts?.item
   const status =
-    item === undefined ? (facts?.status ?? "completed") : (itemStatus(item) ?? "completed")
-  const endedAt = item?.endedAt ?? (facts?.status === undefined ? dated(facts?.at) : undefined)
+    facts?.status ?? (item === undefined ? "completed" : (itemStatus(item) ?? "completed"))
+  const endedAt =
+    status === "in_progress"
+      ? undefined
+      : (item?.endedAt ?? (facts?.status === undefined ? dated(facts?.at) : undefined))
   const view = item === undefined ? undefined : resultView(item)
   return {
     status,
@@ -826,7 +795,7 @@ function listedImages(images: unknown, message: unknown): AgentStreamHostImage[]
   return (images as readonly CodexImage[]).map((image) => ({
     bytes: image.bytes,
     locator: codexImageLocator(key, image.part),
-    mimeType: capLine(image.mimeType),
+    mimeType: capAgentStreamLine(image.mimeType),
   }))
 }
 

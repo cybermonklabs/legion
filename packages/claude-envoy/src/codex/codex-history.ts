@@ -80,8 +80,7 @@ export interface CodexRowSource {
   readonly item?: { readonly read: RolloutRead; readonly id: string }
   /** For a call, that its turn ended with no result (`CodexRowFacts.incomplete`). */
   readonly incomplete?: true
-  /** For a command's result drawn before Codex completed its record, whether it ran on
-   *  (`CodexRowFacts.status`). */
+  /** For a result, its status where it is not its call's record's (`CodexRowFacts.status`). */
   readonly status?: CodexRowFacts["status"]
 }
 
