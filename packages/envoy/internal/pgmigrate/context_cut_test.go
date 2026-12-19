@@ -19,7 +19,9 @@ import (
 // timeout: an observer's read of pg_locks, the move of a fake clock and the lock watch's dial and
 // first query. Postgres enforces it on the wall clock, and a starved database took longer than
 // production's 5 s for those steps, so the row ran out of its window with nothing wrong. Ten
-// minutes is past any test binary's give-up, so in practice only the row ends the wait.
+// minutes outlasts the Bazel target's 300 s give-up and go test's default 10 m, so in practice the
+// row ends the wait, not Postgres; a longer -timeout or -timeout 0 would not reach the cancel either
+// way, since the row lets the holder go first.
 const contextCutLockTimeout = 10 * time.Minute
 
 // contextCutRig is a runner whose migration waits on a lock a holder takes first, and an observer

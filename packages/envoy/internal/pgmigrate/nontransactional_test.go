@@ -705,9 +705,10 @@ func TestExecNonTransactionalRebuildsAUniqueIndexAfterAnInterruptedBuild(t *test
 // lets the holder go only once pg_locks shows the build still waiting on that virtualxid for longer
 // than LockTimeout by the database's own clock (clock_timestamp() - waitstart), and with
 // RetryLockTimeouts not yet returned: so the build outwaited a snapshot held past LockTimeout, and
-// returned only after the holder ended. No verdict reads the test's clock: a holder that slept a
-// fixed span let a slow start of the build use up most of it, and the build then waited less than
-// LockTimeout with nothing wrong. The control is a second row under an IndexBuildTimeout of 5 s,
+// returned only after the holder ended. That first row reads no span of the test's clock: a holder
+// that slept a fixed span let a slow start of the build use up most of it, and the build then
+// waited less than LockTimeout with nothing wrong. The control is a second row under an
+// IndexBuildTimeout of 5 s,
 // LockTimeout's length: its first attempt gives up on that virtualxid wait, queued behind the
 // holder, which the test lets go only after that, with a *LockTimeoutError naming the index
 // build's 5s, and leaves the build's INVALID index. Each row gets one attempt: an attempt that
@@ -716,7 +717,9 @@ func TestExecNonTransactionalRebuildsAUniqueIndexAfterAnInterruptedBuild(t *test
 // its own, since a build waits for the older snapshots of its own database alone. Both run on the
 // wall clock: the control's lock watch reads every 200 ms, a 25th of 5 s, on connections opened
 // before the build, and the control requires its error to name the virtualxid wait exactly where a
-// reading returned it (lockWaitReadings), since a loaded database can outlast those 5 s.
+// reading returned it (lockWaitReadings), since a loaded database can outlast those 5 s. The only
+// span the control reads of the wall clock is a lower bound, that the build waited at least its 5 s,
+// which load lengthens.
 func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -853,7 +856,7 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 			}
 			if readings.returned.Load() == 0 {
 				requireNoWaitRead(t, timedOut, fmt.Sprintf("the build gave up at its %v on the wall clock", locking.IndexBuildTimeout))
-			} else if dequeuedReading(timedOut.Wait, readings.returned.Load()) {
+			} else if fromDequeueReading(timedOut.Wait, readings.returned.Load()) {
 				if timedOut.Wait.LockType != "virtualxid" {
 					t.Errorf("the error's wait is %+v, want a virtualxid wait", timedOut.Wait)
 				}
@@ -864,6 +867,7 @@ func TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout(t *testing.T) {
 			if want := "(the index build's 5s)"; !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not name the build's bound as %q", err, want)
 			}
+			// A lower bound only: load lengthens the wait, so this cannot flake.
 			if waited < locking.IndexBuildTimeout {
 				t.Errorf("the build gave up after %s, want at least its %v", waited, locking.IndexBuildTimeout)
 			}
@@ -992,7 +996,7 @@ func TestAWatchConnIsWhereTheLockWatchReads(t *testing.T) {
 				requireNoWaitRead(t, timedOut, fmt.Sprintf("the build gave up at its %v on the wall clock", locking.IndexBuildTimeout))
 				return
 			}
-			if dequeuedReading(timedOut.Wait, readings.returned.Load()) {
+			if fromDequeueReading(timedOut.Wait, readings.returned.Load()) {
 				if timedOut.Wait.LockType != "virtualxid" {
 					t.Errorf("the error's wait is %+v, want a virtualxid wait", timedOut.Wait)
 				}
