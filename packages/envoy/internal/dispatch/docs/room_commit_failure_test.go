@@ -492,10 +492,15 @@ func TestARoomBatchWhoseCommitFailsFailsItsRoom(t *testing.T) {
 
 		peer := typeInRoom(t, service, artifactID, 1, bob, appendBlocks(t, "Bob's paragraph.\n"))
 		testwait.Receive(t, "the batch to read its run", window.measured)
-		// The room's next keystroke queues its own batch behind the first on the room's
-		// in-process lock, which the first lets go only once its room has failed.
+		// The room's next keystroke waits in the room's persistence, which hands the room's
+		// updates on one at a time, until the first batch's call has returned, by which time that
+		// batch has failed the room. The store holds the keystroke once, after its browser sends
+		// it again to the room that recovers.
 		second := typeInRoom(t, service, artifactID, 2, model.Actor{Kind: "user", ID: "carol"},
 			appendBlocks(t, "Carol's paragraph.\n"))
+		if !service.hasPendingUpdates(artifactID) {
+			t.Fatal("the room's persistence took the next keystroke while the first batch's call was held, so nothing here is tested")
+		}
 		window.releaseMeasure()
 		window.releaseCommit()
 		failure.failTheWaitingCommit(t)

@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1575,36 +1575,19 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 // intro paragraph after a browser peer had added a table the room answered its sync with (CI run
 // 41548117572).
 //
-// Each read here starts inside the window, and the window is let go only once each has met it:
-// answered there, or stopped there on the room's state, which the batch holds until it has
-// recorded its run and which both reads take before they read the room (awaitRoomRecovery, from
-// heldDocument for the text and from the room's Apply for the tree, allowInjectOf). A read that
-// waits reads the room once its run has landed; one that answered inside the window would read a
-// room behind the head, and merge what only the room holds into the stored document
-// (storedWithUpdates). Either way it holds both paragraphs, never less, and once the room's
-// appends have landed the stored document holds both by itself.
+// Each read here starts inside the window and waits there on the room's state, which the batch
+// holds from before its commit until it has recorded its run, and which both reads take before
+// they read the room (awaitRoomRecovery, from heldDocument for the text and from the room's Apply
+// for the tree, allowInjectOf). The window is let go only once each read's own goroutine is
+// blocked on that lock and has not answered; the reads then read the room once its run has landed.
+// A read that answered inside the window would have read a room behind the head, and held the
+// keystroke only through the merge of what only the room holds into the stored document
+// (storedWithUpdates). Once the room's appends have landed the stored document holds both
+// paragraphs by itself.
 func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
-	// A read meets the window where it answers before the window is let go, or where its own
-	// goroutine looks the room's state up, which the batch holds there. The hook is installed
-	// before the room loads, so no goroutine of the room reads it unordered with this write.
-	reads := []*windowRead{
-		{name: "the text", frame: "(*Service).Text(", met: make(chan struct{}), answered: make(chan error, 1)},
-		{name: "the block of the room's keystroke", frame: "(*Service).BlockForQuote(", met: make(chan struct{}), answered: make(chan error, 1)},
-	}
-	var inWindow atomic.Bool
-	service.afterStateLookup = func(room string) {
-		if room != artifactID || !inWindow.Load() {
-			return
-		}
-		for _, read := range reads {
-			if goroutineStackNames(read.frame) {
-				read.meet()
-			}
-		}
-	}
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -1631,19 +1614,31 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 		t.Fatalf("the stored document = %q, want it without the keystroke the room took inside the window", stored)
 	}
 
-	inWindow.Store(true)
 	var text string
+	reads := []*windowRead{
+		{name: "the text", started: make(chan uint64, 1), answered: make(chan error, 1)},
+		{name: "the block of the room's keystroke", started: make(chan uint64, 1), answered: make(chan error, 1)},
+	}
 	go func() {
+		reads[0].started <- goroutinetest.ID()
 		var err error
 		text, err = service.Text(context.Background(), artifactID)
-		reads[0].answer(err)
+		reads[0].answered <- err
 	}()
 	go func() {
+		reads[1].started <- goroutinetest.ID()
 		_, err := service.BlockForQuote(context.Background(), artifactID, "Bravo paragraph.")
-		reads[1].answer(err)
+		reads[1].answered <- err
 	}()
 	for _, read := range reads {
-		testwait.Receive(t, "the read of "+read.name+" to meet the window, answering or waiting there", read.met)
+		id := testwait.Receive(t, "the goroutine of the read of "+read.name+" to start", read.started)
+		testwait.Until(t, "the read of "+read.name+" to wait on the room's state the batch holds across its commit", func() (string, bool) {
+			read.requireUnanswered(t)
+			return waitsOnRoomState(id)
+		})
+	}
+	for _, read := range reads {
+		read.requireUnanswered(t)
 	}
 	window.releaseCommit()
 	for _, read := range reads {
@@ -1664,31 +1659,49 @@ func TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke(t *testing.T) {
 }
 
 // windowRead is one read TestAReadInsideAnAppendsCursorWindowHoldsTheRoomsKeystroke makes inside
-// the window: frame names its call on the stack of the goroutine that makes it, met is closed
-// once the read has met the window, and answered carries its result.
+// the window, on a goroutine of its own: started carries that goroutine's id, and answered the
+// read's result.
 type windowRead struct {
 	name     string
-	frame    string
-	once     sync.Once
-	met      chan struct{}
+	started  chan uint64
 	answered chan error
 }
 
-func (r *windowRead) meet() {
-	r.once.Do(func() { close(r.met) })
+// requireUnanswered fails t if the read has answered while the batch's commit holds the room's
+// state.
+func (r *windowRead) requireUnanswered(t *testing.T) {
+	t.Helper()
+	select {
+	case err := <-r.answered:
+		t.Fatalf("the read of %s answered (%v) while the batch's commit held the room's state; want it to wait on that state until the batch lets it go", r.name, err)
+	default:
+	}
 }
 
-// answer records the read's result; a read that answers before the window is let go met it
-// there.
-func (r *windowRead) answer(err error) {
-	r.answered <- err
-	r.meet()
-}
-
-// goroutineStackNames reports whether the calling goroutine's stack names function.
-func goroutineStackNames(function string) bool {
-	stack := make([]byte, 64<<10)
-	return bytes.Contains(stack[:runtime.Stack(stack, false)], []byte(function))
+// waitsOnRoomState reports whether the goroutine with this id is blocked taking a room's state
+// lock in a failed room's recovery check, with its trace: its state is a wait on a sync.Mutex, its
+// innermost frame outside the runtime and package sync is lookUpState, whose one lock is the
+// state's (roomState.mu), and awaitRoomRecovery is a frame below it.
+func waitsOnRoomState(id uint64) (string, bool) {
+	header := fmt.Sprintf("goroutine %d ", id)
+	for _, trace := range goroutinetest.Traces() {
+		if !strings.HasPrefix(trace, header) {
+			continue
+		}
+		state, frames, _ := strings.Cut(trace, "\n")
+		if !strings.Contains(state, " [sync.Mutex.Lock") {
+			return trace, false
+		}
+		for frame := range strings.Lines(frames) {
+			if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") ||
+				strings.HasPrefix(frame, "sync.") || strings.HasPrefix(frame, "internal/sync.") {
+				continue
+			}
+			return trace, strings.Contains(frame, ".(*Service).lookUpState(") && strings.Contains(frames, ".(*Service).awaitRoomRecovery(")
+		}
+		return trace, false
+	}
+	return "", false
 }
 
 // recordedClasses holds what a service's room update observer recorded for each update its rooms
