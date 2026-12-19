@@ -38,7 +38,10 @@ oci_image(
 # Each named for its file, base_<file>, and the dpkg path filters base_dpkg_filters.
 [
     base_file(
-        name = "base_" + {"docker": "dpkg_filters"}.get(path.rpartition("/")[2], path.rpartition("/")[2]),
+        name = "base_" + {"docker": "dpkg_filters"}.get(
+            path.rpartition("/")[2],
+            path.rpartition("/")[2],
+        ),
         image = ":bookworm",
         path = path,
     )
