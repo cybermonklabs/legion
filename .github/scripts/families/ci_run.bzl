@@ -357,6 +357,7 @@ def ci_run_targets():
         src = "ci-log-guard.test.sh",
         data = [
             "ci-log-guard.sh",
+            "ci-log-parse.py",
             "test-lib.sh",
             "//:github_workflows",
             "//.github/actions:tree",
