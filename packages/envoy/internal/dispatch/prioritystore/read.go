@@ -94,10 +94,21 @@ const AdvancesLiveJoin = `priority_nodes live on live.kind = '` + KindPriority +
 // when their bytes are; the listing joins the answer back to its rows in the same collation
 // (api.issueListAdvancesJoin), which Postgres would also take without the clause, since of two
 // implicit collations it takes the one that is not the database's default.
-func AdvancesChainOf(chain string) string {
+func AdvancesChainOf(chain string) string { return advancesChainWhere(chain, "") }
+
+// AdvancesChainSeenOf is AdvancesChainOf over the rows of chain, a walk for one reader
+// (refs.IssueChainTermByKey, refs.IssueChainTermOver), that its seen_open holds: an issue takes no
+// entry from an issue its reader may not read, or from one above such an issue.
+func AdvancesChainSeenOf(chain string) string {
+	return advancesChainWhere(chain, "\n\t\twhere c.seen_open")
+}
+
+// advancesChainWhere is AdvancesChainOf's text with where, a clause over chain's rows c, after its
+// FROM.
+func advancesChainWhere(chain, where string) string {
 	return `advances_chain as not materialized (
 		select c.start collate "C" as start, c.key as issue_key, c.depth
-		from ` + chain + ` c
+		from ` + chain + ` c` + where + `
 	)`
 }
 

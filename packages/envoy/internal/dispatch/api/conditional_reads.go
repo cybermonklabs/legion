@@ -279,19 +279,25 @@ func (w *taggingWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{w.ResponseWriter}, body)
 }
 
-// Flush sends what the answer has so far, but for a held answer, whose bytes go out only once they
-// are whole and tagged. It is written here, rather than left to http.ResponseController's Unwrap,
-// so that a flush never reaches the connection while the answer is held: compressingWriter flushes
-// through http.ResponseController after every flush of its compressor. A flush before any status
-// sends the head of a 200, so it decides as a Write would.
-func (w *taggingWriter) Flush() {
+// FlushError sends what the answer has so far, but for a held answer, whose bytes go out only once
+// they are whole and tagged, and answers the inner writer's flush failure so that
+// http.ResponseController.Flush sees it through this layer. It is written here, rather than left
+// to http.ResponseController's Unwrap, so that a flush never reaches the connection while the
+// answer is held: compressingWriter flushes through http.ResponseController after every flush of
+// its compressor. A flush before any status sends the head of a 200, so it decides as a Write
+// would.
+func (w *taggingWriter) FlushError() error {
 	if !w.decided {
 		w.decide(http.StatusOK)
 	}
 	if w.holding {
-		return
+		return nil
 	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *taggingWriter) Flush() {
+	_ = w.FlushError()
 }
 
 // Hijack hands over the connection for a handler that writes its own answer on it. Whatever was

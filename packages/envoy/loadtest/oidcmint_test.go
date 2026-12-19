@@ -27,13 +27,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+// TestMain removes the binaries the tests built (cmdtest) and drops the template the list seed's
+// test clones its database from (storetest).
+func TestMain(m *testing.M) {
+	os.Exit(cmdtest.Run(func() int { return storetest.Run(m.Run) }))
+}
 
 // The copy's subjects (manifests/listener.yaml, cluster.sh mint_identity), and one the listener
 // lists nowhere.

@@ -235,6 +235,8 @@ type AppContextOptions struct {
 	ProjectRepositoryReaders []api.ServiceSubject
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See api.Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See api.Deps.IssueStreamBound.
+	IssueStreamBound time.Duration
 	// SearchItemsWorkerRuns says the process runs the search items worker. See
 	// api.Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
@@ -395,6 +397,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IssueCreateScope:         opts.IssueCreateScope,
 		ProjectRepositoryReaders: opts.ProjectRepositoryReaders,
 		SearchHedgeAfter:         opts.SearchHedgeAfter,
+		IssueStreamBound:         opts.IssueStreamBound,
 		SearchItemsWorkerRuns:    opts.SearchItemsWorkerRuns,
 		Files:                    opts.Files,
 		TestHooksEnabled:         opts.TestHooksEnabled,

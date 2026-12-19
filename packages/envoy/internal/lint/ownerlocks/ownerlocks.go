@@ -64,12 +64,17 @@ var Analyzer = &analysis.Analyzer{
 // insert. It orders the create against a close of that parent: a close whose update ran first
 // makes it wait and read `done`, and a create whose share lock ran first makes the close's update
 // wait, and the close's second read then sees the new child. It takes no lock in the read phase
-// and replaces no advisory lock. Every other declaration and function of ownerlock.go is under
+// and replaces no advisory lock. The issue_last_event boot fill (store's
+// fillIssueLastEventIDsBatch) takes its batch's issue rows `for no key update skip locked` before
+// it writes each one's row of issue_last_event, so it never waits on a row a writer holds, holds
+// the lock only for its short batch transaction, takes no other owner row's lock after it, and
+// runs before the process serves. Every other declaration and function of ownerlock.go is under
 // the rule.
 var OwnerRowLockSites = map[string][]string{
-	"internal/dispatch/api/issue_create.go": {"server.createIssueFrom"},
-	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
-	"internal/dispatch/store/ownerlock.go":  {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
+	"internal/dispatch/api/issue_create.go":            {"server.createIssueFrom"},
+	"internal/dispatch/events/broker.go":               {"lockEventOwner"},
+	"internal/dispatch/store/issue_last_event_fill.go": {"fillIssueLastEventIDsBatch"},
+	"internal/dispatch/store/ownerlock.go":             {"ownerLockExclusive", "ownerLockShared", "ownerLockTry"},
 }
 
 // ownerLockTables are the tables the room lock's rule covers: the two owner rows of a document,
@@ -121,7 +126,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			if rowLockClause.MatchString(statement.Text) && ownerRowTable.MatchString(statement.Text) && !ownerRowLockSite(site.Path, statement) {
 				seen[offence] = true
-				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry; api's server.createIssueFrom): %q. "+
+				report.Reportf(pass, statement.Expr.Pos(), "%s takes a row lock on %s outside the owner lock's own owner-row locks (ownerlocks.OwnerRowLockSites: events.lockEventOwner; store.ownerLockExclusive, ownerLockShared and ownerLockTry; store.fillIssueLastEventIDsBatch; api's server.createIssueFrom): %q. "+
 					"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) and read the row plainly in the statement after it",
 					place(statement), strings.Join(ownerRowTables, ", "), statement.Text)
 			}

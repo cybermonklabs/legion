@@ -15,7 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"of /me/asks/waiting-count over the asks GET /api/v1/inbox?project={key} lists: an ask whose issue, or " +
 			"whose project document, is the project's, whose turn is a person's, that the caller has not snoozed past " +
 			"now, and whose person is the caller. {count}, and no ask row. The project page's Blocked on you reads it. " +
-			"404 PROJECT_NOT_FOUND for a project that does not exist.",
+			"404 PROJECT_NOT_FOUND for a project that does not exist or that the caller may not see.",
 		Handler:  s.getProjectAsksWaitingCount,
 		Resource: "waiting-count", Kind: kindReport,
 		Shape: routeShape{

@@ -27,10 +27,10 @@ func TestTheServerProgramImportsNoFixtureWriter(t *testing.T) {
 	)
 }
 
-// The census exempts one writer as imported by no package of the server, the fixture; a census
-// that exempts none or two is reported at the server's package clause, since the rule would hold
-// none of the exemptions it was written for, or one it was not.
-func TestTheCensusExemptsTheOneFixture(t *testing.T) {
+// The census exempts Fixtures writers as imported by no package of the server, the three
+// fixtures; a census that exempts none or two is reported at the server's package clause, since
+// the rule would hold none of the exemptions it was written for, or one fewer than it was.
+func TestTheCensusExemptsTheThreeFixtures(t *testing.T) {
 	t.Parallel()
 	exempt := func(path string) issuecolumns.Writer {
 		return issuecolumns.Writer{Path: path, Reason: "a fixture no package of the server imports", ServerImportsNone: true}
@@ -43,7 +43,7 @@ func TestTheCensusExemptsTheOneFixture(t *testing.T) {
 	}
 	if count := len(slices.DeleteFunc(slices.Clone(issuecolumns.Writers), func(writer issuecolumns.Writer) bool {
 		return !writer.ServerImportsNone
-	})); count != 1 {
-		t.Errorf("issuecolumns.Writers exempts %d writers as imported by no package of the server, and the rule's rows hold one", count)
+	})); count != Fixtures {
+		t.Errorf("issuecolumns.Writers exempts %d writers as imported by no package of the server, and the rule's rows hold %d", count, Fixtures)
 	}
 }

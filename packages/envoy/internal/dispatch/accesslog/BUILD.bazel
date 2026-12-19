@@ -22,6 +22,7 @@ go_test(
     ],
     embed = [":accesslog"],
     deps = [
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/auth",
@@ -30,6 +31,7 @@ go_test(
         "//packages/envoy/internal/dispatch/githuboauth",
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
     ],
 )

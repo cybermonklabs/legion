@@ -3,9 +3,9 @@
 #
 # Proves, without a real stack, what run-step.sh, run-series.sh, restart-step.sh and stack.sh
 # refuse and do on a LOADTEST_ROOT: one step or series at a time per root, each step's refusals
-# before its build, the quiet-box gate, --before-window, and stack.sh's refusal of an old Postgres
-# root and its stop of that root's own postgres alone. It fakes `go` on PATH and supplies
-# PostgreSQL 18 prerequisite metadata in a fake bin directory.
+# before its build, the quiet-box gate, --before-window, the order of the steps before the window,
+# and stack.sh's refusal of an old Postgres root and its stop of that root's own postgres alone. It
+# fakes `go` on PATH and supplies PostgreSQL 18 prerequisite metadata in a fake bin directory.
 # The fake `go` records each call with the name of the run that made it, and the
 # first run's call blocks on a FIFO, so the first run stays inside `stack.sh setup` while the test
 # starts a second run on the same root.
@@ -48,13 +48,20 @@
 # run loadgen run on the list auto gives, while with no quota an unset list stays unset; (r) a
 # --before-window script that exits 1 stops the step after reset and before loadgen run (which it
 # never calls), stopping dispatch and failing naming the script, while one that exits 0 lets
-# loadgen run follow; and on stack.sh itself, (s) `stack.sh start` on a root whose data directory
-# holds PostgreSQL 16 data exits non-zero, naming that data and a fresh LOADTEST_ROOT, and leaves
-# the root's PG_VERSION and stack.json as they were; with a link to bash as the root's recorded
-# postgres, (t) `stack.sh stop postgres` on a root whose pidfile names another root's postgres
-# (the recorded executable, with another -D) exits 0 and leaves that process running; (u) `stack.sh
-# stop` on a root whose pidfile names its own postgres (the recorded executable, with -D the root's
-# pg/data) exits 0, and that process is gone.
+# loadgen run follow; (s) a step with --probe runs loadgen probe, with the step's --event-mix, after
+# its reset and before its loadgen run, and one whose probe fails is refused before loadgen run, its
+# not-run record holding the probe's lines, while a --replay step refuses --probe before its build;
+# and on stack.sh itself, (t) `stack.sh start` on a root whose data directory holds PostgreSQL 16
+# data exits non-zero, naming that data and a fresh LOADTEST_ROOT, and leaves the root's PG_VERSION
+# and stack.json as they were; with a link to bash as the root's recorded postgres, (u) `stack.sh
+# stop postgres` on a root whose pidfile names another root's postgres (the recorded executable,
+# with another -D) exits 0 and leaves that process running; (v) `stack.sh stop` on a root whose
+# pidfile names its own postgres (the recorded executable, with -D the root's pg/data) exits 0, and
+# that process is gone; and back on the faked stack, (w) a step with LOADTEST_STATS_SNAPSHOT=1,
+# --before-window and --probe runs the reset, the --before-window script on the database as the
+# reset left it, the probe, the vacuum (analyze), the replication slot that keeps the WAL where
+# pg_walinspect is there, and the first stats snapshot, in that order, before loadgen run, and
+# after it the second snapshot, the records by record type between the two and the slot's drop.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -315,7 +322,9 @@ expect_record "a step refused at a flag check before its --out" "${temporary_dir
 # Nth `loadgen box-busy` printing its Nth line, and 0 past its end or without it, as an idle box
 # reads. Each `loadgen box-busy` is counted in box-busy-calls in the root, and each `loadgen run`
 # writes its arguments, one a line, to loadgen-run-args there, and the LOADTEST_GENERATOR_CPUS it
-# got ("unset" for none) to loadgen-run-generator-cpus.
+# got ("unset" for none) to loadgen-run-generator-cpus. Every command the fake is given is a line of
+# stack-calls in the root, in the order it was given; `loadgen probe` passes, or under
+# LOADTEST_TEST_PROBE=fail fails as a probe whose edit was refused does.
 readonly relay_dir="${temporary_dir}/relay"
 readonly relay_root="${temporary_dir}/root-d"
 mkdir -p "$relay_dir" "${relay_root}/replay" "${relay_root}/logs"
@@ -341,6 +350,14 @@ case "$1" in
         printf 'x\n' >>"${LOADTEST_ROOT}/box-busy-calls"
         reading=$(sed -n "$(wc -l <"${LOADTEST_ROOT}/box-busy-calls")p" "${LOADTEST_TEST_BUSY:-/dev/null}")
         echo "${reading:-0}"
+        ;;
+      probe)
+        if [ "${LOADTEST_TEST_PROBE:-pass}" != pass ]; then
+          echo "probe: FAIL: the edit write on LGA-1 was answered 409 EDIT_CONFLICT"
+          echo "loadgen probe: 1 probe failure(s): the step cannot drive and time its workload" >&2
+          exit 1
+        fi
+        echo "probe: PASS"
         ;;
       run)
         shift 2
@@ -678,7 +695,51 @@ if ((rc != 0)) || [[ ! -f "${relay_root}/loadgen-run-args" ]] || [[ ! -f "${rela
 fi
 printf 'PASS: a --before-window script exiting 0 runs after reset with the step directory and lets loadgen run follow\n'
 
-# (s) A root from an older Postgres must be refused without changing its data.
+# (s) --probe on the faked stack, a step of the generated load (not --replay), so it runs
+# prepare_stack: the fake's setup, start and seed, then the migration check against the seed and
+# the build of one migration that (r) recorded. The probe runs after the step's reset and before its
+# loadgen run, with the step's own --event-mix; a probe that fails refuses the step before its
+# window, leaves a not-run record with the probe's lines, and loadgen run never starts. A --replay
+# step refuses --probe before its build.
+probe_step() {
+  local step=$1
+  shift
+  rm -f "${relay_root}/stack-calls"
+  : >"${relay_root}/end-window"
+  rc=0
+  "${relay_env[@]}" LOADTEST_TEST_LOADGEN=window "$@" bash "${relay_dir}/run-step.sh" "$step" --events 1 --sessions 1 \
+    --requests 1 --event-mix comment=1,edit=1 --probe >"${temporary_dir}/probe-output" 2>&1 || rc=$?
+  out=$(<"${temporary_dir}/probe-output")
+  calls=$(grep -E '^(reset|loadgen probe|loadgen run|stop dispatch)' "${relay_root}/stack-calls" 2>/dev/null | cut -d' ' -f1-4 || true)
+}
+probe_fail() {
+  printf '%s\n' "$out" >&2
+  printf 'stack.sh calls:\n%s\n' "$calls" >&2
+  printf 'FAIL: %s (exit %d)\n' "$1" "$rc" >&2
+  exit 1
+}
+probe_step probe-pass
+want_calls="reset ${relay_root}/runs/probe-pass/dispatch.log
+loadgen probe -event-mix comment=1,edit=1
+loadgen run -name probe-pass
+stop dispatch envoy_proxy"
+if ((rc != 0)) || [[ $calls != "$want_calls" || -e "${relay_root}/runs/probe-pass.not-run.json" ]]; then
+  probe_fail "a --probe step did not run the probe with its own event mix after its reset and before its loadgen run"
+fi
+printf 'PASS: a --probe step runs loadgen probe with its event mix after its reset and before its loadgen run\n'
+probe_step probe-fail LOADTEST_TEST_PROBE=fail
+want_calls="reset ${relay_root}/runs/probe-fail/dispatch.log
+loadgen probe -event-mix comment=1,edit=1
+stop dispatch envoy_proxy"
+if ((rc != 1)) || [[ $calls != "$want_calls" ]]; then
+  probe_fail "a step whose probe failed was not refused before its loadgen run, with Dispatch stopped"
+fi
+expect_record "a step whose probe failed" "${relay_root}/runs/probe-fail.not-run.json" 1 \
+  "run-step.sh: step probe-fail: the probe failed before the window" "probe: FAIL: the edit write on LGA-1 was answered 409"
+expect_refused_before_build "a --replay step with --probe" "--probe is not a replay flag" \
+  bash "$run_step" replay-step --replay --probe
+
+# (t) A root from an older Postgres must be refused without changing its data.
 native_root="${temporary_dir}/native-pg/root"
 # stack.sh on the native root, with the saved installation and no override.
 native_stack=(timeout 5 env -u LOADTEST_PG_BINDIR LOADTEST_ROOT="$native_root" bash "$here/stack.sh")
@@ -694,7 +755,7 @@ if ((rc == 0 || rc == 124)) || [[ $out != *"holds PostgreSQL 16 data"* || $out !
   printf 'FAIL: a mismatched root was not refused unchanged: %s\n' "$out" >&2
   exit 1
 fi
-# (t) A stale pidfile must not make stop signal a different root's process using the same native
+# (u) A stale pidfile must not make stop signal a different root's process using the same native
 # executable.
 ln -s "$(type -P bash)" "$native_bin/postgres"
 mkfifo "${temporary_dir}/native-pg/hold"
@@ -713,7 +774,7 @@ if ((rc != 0)) || [[ $alive_exe != "$(readlink -f "$native_bin/postgres")" ]]; t
 fi
 printf 'PASS: old Postgres data is refused unchanged and stop leaves another root alone\n'
 
-# (u) The positive control of (t): stop still stops this root's own postgres, a process of the
+# (v) The positive control of (u): stop still stops this root's own postgres, a process of the
 # recorded executable whose -D is this root's data directory, which pid_of requires of both. The
 # fake writes its pid into the pidfile as its first act, so stop runs only once the process's
 # command line is the fake's. A subshell starts it and waits on it, so SIGINT, stack.sh's stop
@@ -758,3 +819,68 @@ if ((rc != 0)); then
   exit 1
 fi
 printf 'PASS: stop stops this root'"'"'s own postgres\n'
+
+# (w) The order before the window, on the faked stack, of a step with LOADTEST_STATS_SNAPSHOT=1,
+# --before-window and --probe: the reset, then the --before-window script on the database as the
+# reset left it, then the probe, then the vacuum (analyze), then, where the stack's PostgreSQL has
+# pg_walinspect, the extension and the replication slot that keeps the WAL, then the first stats
+# snapshot, and only then loadgen run; after it, Dispatch stopped, the second snapshot, the records
+# by record type between the two (stats-wal.json) and the slot dropped. A fake psql in the
+# PostgreSQL that stack.json names records each statement in stack-calls and answers that
+# pg_walinspect is there, each snapshot with its LSN and pg_get_wal_stats with no record.
+readonly fake_stats_bin="${temporary_dir}/stats-bin"
+mkdir -p "$fake_stats_bin"
+cat >"${fake_stats_bin}/psql" <<'EOF'
+#!/usr/bin/env bash
+sql=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = -c ]; then
+    sql+="${sql:+; }$2"
+    shift 2
+  else
+    shift
+  fi
+done
+printf 'psql %s\n' "$(printf '%s' "$sql" | tr '\n' ' ' | tr -s ' ')" >>"${LOADTEST_ROOT}/stack-calls"
+case $sql in
+  *pg_available_extensions*) echo 1 ;;
+  *pg_get_wal_stats*) echo '{"from_lsn": "0/10", "to_lsn": "0/10", "by_record_type": []}' ;;
+  *"'wal_lsn'"*) echo '{"at": "2026-12-14T00:00:00Z", "wal_lsn": "0/10"}' ;;
+esac
+EOF
+chmod +x "${fake_stats_bin}/psql"
+jq -n --arg b "$fake_stats_bin" '{pg_bindir: $b, ports: {postgres: 15432}}' >"${relay_root}/stack.json"
+rm -f "${relay_root}/stack-calls"
+: >"${relay_root}/end-window"
+rc=0
+"${relay_env[@]}" LOADTEST_TEST_LOADGEN=window LOADTEST_STATS_SNAPSHOT=1 bash "${relay_dir}/run-step.sh" stats-step --events 1 \
+  --sessions 1 --requests 1 --event-mix comment=1,edit=1 --probe --before-window "$bw_ok" >"${temporary_dir}/stats-output" 2>&1 || rc=$?
+rm -f "${relay_root}/stack.json"
+stats_calls=$(grep -E '^(reset|before-window|loadgen probe|loadgen run|stop dispatch|psql)' "${relay_root}/stack-calls" || true)
+# line_of PATTERN: the number of the first line of stats_calls that PATTERN matches, 0 for none.
+line_of() { grep -n -m 1 -E -- "$1" <<<"$stats_calls" | cut -d: -f1 | grep . || echo 0; }
+order=(
+  "$(line_of '^reset ')"
+  "$(line_of '^before-window ')"
+  "$(line_of '^loadgen probe ')"
+  "$(line_of '^psql vacuum \(analyze\)$')"
+  "$(line_of "pg_create_physical_replication_slot\('loadtest_stats_window', true\)")"
+  "$(line_of "^psql select json_build_object\( 'at'")"
+  "$(line_of '^loadgen run ')"
+  "$(line_of '^stop dispatch envoy_proxy$')"
+  "$(grep -n -E "^psql select json_build_object\( 'at'" <<<"$stats_calls" | sed -n 2p | cut -d: -f1 | grep . || echo 0)"
+  "$(line_of 'pg_get_wal_stats')"
+  "$(line_of "^psql select pg_drop_replication_slot\('loadtest_stats_window'\)$")"
+)
+in_order=true
+for ((i = 1; i < ${#order[@]}; i++)); do
+  ((order[i - 1] > 0 && order[i - 1] < order[i])) || in_order=false
+done
+if ((rc != 0)) || ! $in_order || [[ ! -s "${relay_root}/runs/stats-step/stats-before.json" || ! -s "${relay_root}/runs/stats-step/stats-after.json" ||
+  ! -s "${relay_root}/runs/stats-step/stats-wal.json" ]]; then
+  cat "${temporary_dir}/stats-output" >&2
+  printf 'calls:\n%s\nlines of each, in the order wanted: %s\n' "$stats_calls" "${order[*]}" >&2
+  printf 'FAIL: a step with LOADTEST_STATS_SNAPSHOT=1, --before-window and --probe did not run the reset, the script, the probe, the vacuum, the slot and the first snapshot before loadgen run, and the second snapshot, the WAL records and the drop of the slot after it, in that order (exit %d)\n' "$rc" >&2
+  exit 1
+fi
+printf 'PASS: a step with stats snapshots, --before-window and --probe runs the script on the reset database, then the probe, the vacuum, the slot and the first snapshot before loadgen run, and reads the WAL between the snapshots after it\n'

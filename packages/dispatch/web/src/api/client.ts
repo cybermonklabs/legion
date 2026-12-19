@@ -1928,8 +1928,8 @@ export class DispatchApiClient {
   }
 
   /** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks,
-   *  which the project page's Blocked on you draws. A project that does not exist is 404
-   *  `PROJECT_NOT_FOUND`. Needs the `person` scope. */
+   *  which the project page's Blocked on you draws. A project that does not exist, or that the
+   *  reader may not see, is 404 `PROJECT_NOT_FOUND`. Needs the `person` scope. */
   getProjectAsksWaitingCount(key: string) {
     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
   }

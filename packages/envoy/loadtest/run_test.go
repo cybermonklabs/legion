@@ -1229,8 +1229,8 @@ func TestAnArrivalTheCapDropsStaysInItsRoutesSchedule(t *testing.T) {
 		// Recompute the exact ordered in-window route draws from the same RNG stream.
 		openLoopPlan(cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) bool {
 			rt, _ := st.requestPath(p, r)
-			if rt.Person {
-				_ = r.IntN(7)
+			if rt.Identity == identityPerson && rt.person == "" || rt.Identity == identityToken {
+				_ = r.IntN(routePeople)
 			}
 			if in {
 				planned = append(planned, rt.Name)

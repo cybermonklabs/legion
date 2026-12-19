@@ -79,6 +79,10 @@ var Writers = []Writer{
 		ServerImportsNone: true},
 	{Path: "internal/dispatch/legion/legiontest/legiontest.go", Reason: "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
 	{Path: "internal/dispatch/mergewindow/mergewindowtest/harness.go", Reason: "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{Path: "internal/dispatch/store/storetest/listseed/listseed.go", Reason: "the lists' corpus fixture: it seeds synthetic issues, with their statuses, into the database of a list-page test or of the load stack's seed, before the reads they measure, and which no request reaches: no package of the server imports it",
+		ServerImportsNone: true},
+	{Path: "internal/dispatch/store/storetest/issuelistseed/issuelistseed.go", Reason: "the issue list's corpus fixture: it seeds synthetic issues, with their statuses, labels and parents, into the database of an issue-list test or of the load stack's seed, before the reads they measure, and which no request reaches: no package of the server imports it",
+		ServerImportsNone: true},
 }
 
 // judgedIssueColumns is the three columns of Dispatch's issues table whose writes the rule holds

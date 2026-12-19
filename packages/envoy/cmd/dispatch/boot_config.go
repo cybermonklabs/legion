@@ -427,6 +427,10 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND (issueStreamBound): the wall-clock bound on
+	// one streamed unpaged GET /api/v1/issues listing (api.Deps.IssueStreamBound). Zero, unset,
+	// keeps api.DefaultIssueStreamBound (130 s).
+	IssueStreamBound time.Duration
 	// MeaningVectorsFillPacing holds DISPATCH_MEANING_FILL_DUTY and
 	// DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND for the background meaning vector fill.
 	MeaningVectorsFillPacing api.MeaningVectorsPacing

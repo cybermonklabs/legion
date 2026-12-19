@@ -69,6 +69,22 @@ const (
 	sqlRequestKeysCount = "select count(*) from public.request_keys"
 )
 
+// seedFills are the boot fills whose record of being done decides how Dispatch reads the seeded
+// corpus: the /api/v2 issue list reads priority= and advances= from priority_members and
+// issue_resolved only once their fills record themselves done (api's priorityMembersFilled,
+// issueResolvedFilled), and a page of one priority's list reads priority_members' fields and order
+// once theirs do. Every step's reset clones the template, so a fill left owing in it would run, or
+// leave the walks to serve, inside every step's window. A build older than a fill's migration has
+// no such table and owes nothing.
+var seedFills = []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_order_fill", "issue_resolved_fill"}
+
+// sqlFillTable is the check that the build has fill's table, and sqlFillOwed the count of its rows
+// not done: a fill that has finished holds one row, done, or none.
+func sqlFillTable(fill string) string { return "select to_regclass('public." + fill + "') is not null" }
+func sqlFillOwed(fill string) string {
+	return "select count(*) from public." + fill + " where not done"
+}
+
 // pgSession is what seed-finish uses of a Postgres connection; *pgx.Conn is one.
 type pgSession interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -222,10 +238,11 @@ func runSeedFinish(args []string) error {
 // block-index tables, until Dispatch's block-index backfill owes nothing: a seed that still owed
 // it would hand every step about 100 s of that backfill inside its window, and production in
 // steady state owes none. Then, with a deployment to read (-url), it waits until meaning search
-// has embedded the seed (waitEmbedded). Then, when the build has request_keys, it deletes the
-// seed's idempotency keys and checks that none is left; then it runs vacuum analyze and installs
-// the commit-time trigger (commitTriggerSQL). The vacuum comes last so it reads the table the
-// embed queue has finished writing, not one it is still filling.
+// has embedded the seed (waitEmbedded), and then until each boot fill of seedFills that the build
+// has records itself done. Then, when the build has request_keys, it deletes the seed's
+// idempotency keys and checks that none is left; then it runs vacuum analyze and installs the
+// commit-time trigger (commitTriggerSQL). The vacuum comes last so it reads the table the embed
+// queue and the fills have finished writing, not one they are still filling.
 func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	f.lg.Print("waiting for the outbox to publish every seed event")
 	if err := f.waitZero(ctx, db, sqlUnpublishedEvents, "the outbox still holds %d unpublished events"); err != nil {
@@ -245,6 +262,20 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 	}
 	if err := f.waitEmbedded(ctx); err != nil {
 		return err
+	}
+	for _, fill := range seedFills {
+		var exists bool
+		if err := db.QueryRow(ctx, sqlFillTable(fill)).Scan(&exists); err != nil {
+			return fmt.Errorf("%s: %w", sqlFillTable(fill), err)
+		}
+		if !exists {
+			f.lg.Printf("no %s table (a build older than its migration): no fill to wait for", fill)
+			continue
+		}
+		f.lg.Printf("waiting for Dispatch's %s to record itself done", fill)
+		if err := f.waitZero(ctx, db, sqlFillOwed(fill), "Dispatch's "+fill+" still holds %d row not done"); err != nil {
+			return err
+		}
 	}
 	var keyed bool
 	if err := db.QueryRow(ctx, sqlRequestKeysTable).Scan(&keyed); err != nil {

@@ -176,23 +176,6 @@ func fixtureRequestLine(t *testing.T, fixture, route string) string {
 	return ""
 }
 
-// withFields is line with each named field's value replaced: pairs of name and value.
-func withFields(line string, pairs ...string) string {
-	for i := 0; i+1 < len(pairs); i += 2 {
-		name, value := pairs[i], pairs[i+1]
-		at := strings.Index(line, " "+name+"=") + 1
-		if strings.HasPrefix(line, name+"=") {
-			at = 0
-		}
-		end := strings.IndexByte(line[at:], ' ')
-		if end < 0 {
-			end = len(line) - at
-		}
-		line = line[:at] + name + "=" + value + line[at+end:]
-	}
-	return line
-}
-
 // latencyWindowStart is the synthetic windows' start: the polls capture step's.
 var latencyWindowStart = time.Date(2026, 12, 3, 22, 4, 30, 0, time.UTC)
 
@@ -200,8 +183,8 @@ var latencyWindowStart = time.Date(2026, 12, 3, 22, 4, 30, 0, time.UTC)
 // with status and elapsed_ms set.
 func logLines(b *strings.Builder, at *time.Time, base string, n, status int, elapsedMs int64) {
 	for range n {
-		b.WriteString(withFields(base, "time", at.Format(time.RFC3339Nano), "status", strconv.Itoa(status),
-			"elapsed_ms", strconv.FormatInt(elapsedMs, 10)))
+		b.WriteString(withFields(base, map[string]string{"time": at.Format(time.RFC3339Nano), "status": strconv.Itoa(status),
+			"elapsed_ms": strconv.FormatInt(elapsedMs, 10)}))
 		b.WriteByte('\n')
 		*at = at.Add(time.Millisecond)
 	}

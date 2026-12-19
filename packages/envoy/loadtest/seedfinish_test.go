@@ -26,11 +26,13 @@ import (
 
 // fakeSeedDB answers seed-finish's queries: each count query its counts in turn (the last one
 // again once they run out), the block-index table check `indexed`, the request_keys table check
-// `keyed`. ran is every statement in order.
+// `keyed`, and each boot fill's table check whether `fills` holds it. ran is every statement in
+// order.
 type fakeSeedDB struct {
 	counts  map[string][]int64
 	indexed bool
 	keyed   bool
+	fills   map[string]bool
 	ran     []string
 }
 
@@ -55,6 +57,11 @@ func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 		return fakeRow{db.indexed}
 	case sqlRequestKeysTable:
 		return fakeRow{db.keyed}
+	}
+	for _, fill := range seedFills {
+		if sql == sqlFillTable(fill) {
+			return fakeRow{db.fills[fill]}
+		}
 	}
 	seq := db.counts[sql]
 	if len(seq) > 1 {
@@ -101,8 +108,11 @@ func TestSeedFinishWaitsForTheOutboxAndTheBackfillThenVacuumsAndInstallsTheTrigg
 	if err := f.finish(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed,
-		sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL}
+	want := []string{sqlUnpublishedEvents, sqlUnpublishedEvents, sqlUnpublishedEvents, sqlBlockIndexTables, sqlBlockIndexOwed, sqlBlockIndexOwed}
+	for _, fill := range seedFills {
+		want = append(want, sqlFillTable(fill))
+	}
+	want = append(want, sqlRequestKeysTable, sqlRequestKeysDel, sqlRequestKeysCount, sqlVacuumAnalyze, commitTriggerSQL)
 	if !slices.Equal(db.ran, want) {
 		t.Fatalf("statements run %q, want %q", db.ran, want)
 	}
@@ -155,11 +165,13 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 	}{
 		{map[string][]int64{sqlUnpublishedEvents: {4}}, "the outbox still holds 4 unpublished events after 10 s", sqlUnpublishedEvents},
 		{map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {9}}, "Dispatch still owes 9 block-index entries after 10 s", sqlBlockIndexOwed},
+		{map[string][]int64{sqlUnpublishedEvents: {0}, sqlBlockIndexOwed: {0}, sqlFillOwed("issue_resolved_fill"): {1}},
+			"Dispatch's issue_resolved_fill still holds 1 row not done after 10 s", sqlFillOwed("issue_resolved_fill")},
 	} {
 		var logged logtest.Buffer
 		f, clock := fakeFinisher(10*time.Second, &logged)
 		start := *clock
-		db := &fakeSeedDB{indexed: true, counts: c.counts}
+		db := &fakeSeedDB{indexed: true, fills: map[string]bool{"issue_resolved_fill": true}, counts: c.counts}
 		err := f.finish(context.Background(), db)
 		if err == nil || err.Error() != c.want {
 			t.Errorf("error %v, want %q", err, c.want)
@@ -173,6 +185,33 @@ func TestSeedFinishFailsAfterTheTimeoutNamingWhatIsPending(t *testing.T) {
 		}
 		if count(db.ran, sqlVacuumAnalyze)+count(db.ran, commitTriggerSQL) != 0 {
 			t.Errorf("%s: vacuum or the trigger ran after the wait failed: %q", c.want, db.ran)
+		}
+	}
+}
+
+// TestSeedFinishWaitsForEachBootFillToRecordItselfDone: the /api/v2 issue list reads priority= and
+// advances= from the stored membership only once its boot fills record themselves done, and every
+// step's reset clones the template, so seed-finish waits for each fill the build has, before the
+// vacuum, and passes over a fill whose table the build lacks.
+func TestSeedFinishWaitsForEachBootFillToRecordItselfDone(t *testing.T) {
+	var logged logtest.Buffer
+	f, _ := fakeFinisher(15*time.Minute, &logged)
+	db := &fakeSeedDB{fills: map[string]bool{"priority_members_fill": true, "issue_resolved_fill": true}, counts: map[string][]int64{
+		sqlUnpublishedEvents: {0}, sqlFillOwed("priority_members_fill"): {1, 1, 0}, sqlFillOwed("issue_resolved_fill"): {0}}}
+	if err := f.finish(context.Background(), db); err != nil {
+		t.Fatal(err)
+	}
+	for fill, want := range map[string]int{"priority_members_fill": 3, "issue_resolved_fill": 1, "priority_members_fields_fill": 0, "priority_members_order_fill": 0} {
+		if n := count(db.ran, sqlFillOwed(fill)); n != want {
+			t.Errorf("read %s's rows not done %d times, want %d: %q", fill, n, want, db.ran)
+		}
+	}
+	if last, vacuum := slices.Index(db.ran, sqlFillOwed("issue_resolved_fill")), slices.Index(db.ran, sqlVacuumAnalyze); last < 0 || vacuum < last {
+		t.Errorf("the vacuum ran at %d, before the last fill's wait at %d: %q", vacuum, last, db.ran)
+	}
+	for _, line := range []string{"waiting for Dispatch's priority_members_fill to record itself done", "no priority_members_order_fill table"} {
+		if !strings.Contains(logged.String(), line) {
+			t.Errorf("the log lacks %q:\n%s", line, logged.String())
 		}
 	}
 }

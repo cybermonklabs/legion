@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,14 +31,41 @@ import (
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText, and
 // TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart.
 
-// listingStatements are the statement texts the issue listings of the present send: each
-// version's twelve (listingTextsV1, listingTextsV2), the four shapes walked, as read from
-// priority_members (the stored texts, which the server sends once that fill is done, and only for
-// a request that names an `advances` key), and as read from priority_members and issue_resolved
-// (the resolved texts, which it sends in their place once the fill of issue_resolved is done too);
-// and the six of a listing of one priority's issues (priorityPageTexts): the complete listing
-// and the two page starts of each source, once the membership, fields and order fills are done.
-var listingStatements = slices.Concat(listingTextsV1.statements(), listingTextsV2.statements(), priorityPageTexts.statements())
+// listingStatements are the statement texts the issue listings of the present send: /api/v1's
+// twelve (listingTextsV1), the four shapes walked, as read from priority_members (the stored texts,
+// which the server sends once that fill is done, and only for a request that names an `advances`
+// key), and as read from priority_members and issue_resolved (the resolved texts, which it sends in
+// their place once the fill of issue_resolved is done too); the keys read of each plain GET
+// /api/v2/issues page (issuePlainListingV2Query), the one statement of such a page that reads the
+// list its filters keep, which the page's count and the read of its items' summaries follow in its
+// transaction; and the six of a listing of one priority's issues (priorityPageTexts): the complete
+// listing and the two page starts of each source, once the membership, fields and order fills are
+// done.
+var listingStatements = slices.Concat(listingTextsV1.statements(), plainV2KeysTexts(), priorityPageTexts.statements())
+
+// plainV2KeysTexts are the keys texts of the plain /api/v2 set the builder writes.
+func plainV2KeysTexts() []string {
+	var texts []string
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.hasFilter() && !key.count && !key.routes {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+// plainV2CountTexts are the count texts of the plain /api/v2 set the builder writes: the count a
+// page that does not count beside its keys sends after them in its transaction, as a pinned page,
+// a page past the end and a page in another order than the status order do.
+func plainV2CountTexts() []string {
+	var texts []string
+	for key, text := range v2IssueListBuiltByKey {
+		if !key.filters.hasFilter() && key.count {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
 
 // statements are texts' twelve texts, the four shapes of each source.
 func (texts listingTexts) statements() []string {
@@ -75,8 +103,17 @@ func isPriorityPageText(statement string) bool {
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
 // and answers the response and the one listing statement the server sent for it, with the
-// arguments it sent: a request that sent none, or more than one, stops the test.
+// arguments it sent: a request that sent none, or more than one, stops the test. A listing is
+// either a bare statement or, for a streamed read, the `declare` whose query is one of
+// listingStatements (speedStatement): the fetches that follow it read the rows of that one
+// statement, and are no listing of their own.
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
+	t.Helper()
+	return requestStatement(t, handler, trace, target, listingStatements)
+}
+
+// requestStatement is listingRequest for the one statement of texts the server sent for target.
+func requestStatement(t *testing.T, handler http.Handler, trace *speedTrace, target string, texts []string) (*httptest.ResponseRecorder, speedStatement) {
 	t.Helper()
 	trace.take()
 	request := httptest.NewRequestWithContext(context.WithValue(context.Background(), countedRead{}, true), http.MethodGet, target, nil)
@@ -87,11 +124,11 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
 	}
 	sent, _ := trace.take()
-	listings := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(listingStatements, statement.sql) })
-	if len(listings) != 1 {
-		t.Fatalf("%s sent %d listing statements of the %d statements the trace saw, want one", target, len(listings), len(sent))
+	matched := slices.DeleteFunc(sent, func(statement speedStatement) bool { return !slices.Contains(texts, statement.sql) })
+	if len(matched) != 1 {
+		t.Fatalf("%s sent %d of the statements read here of the %d statements the trace saw, want one", target, len(matched), len(sent))
 	}
-	return response, listings[0]
+	return response, matched[0]
 }
 
 // newGeneralListingServer keeps every request on the general listing statement.
@@ -181,6 +218,9 @@ type forcedPlanReading struct {
 // explain reads statement's plan on the forced plan's connection, with the arguments it was sent
 // with, and stops the test unless the connection ran it at least runs times, every time under the
 // plan it forces: a reading of another plan or of another connection is no reading of this one.
+// The counters are read for the text the server sent (statement.sent, the `declare` of a streamed
+// listing, which is what pg_prepared_statements holds), and the plan for the query inside it
+// (statement.sql), which is prepared and explained as a statement of its own.
 func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) forcedPlanReading {
 	t.Helper()
 	ctx := context.Background()
@@ -193,10 +233,7 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 	if err := connection.QueryRow(ctx, "select current_setting('jit'), current_setting('plan_cache_mode')").Scan(&reading.jit, &reading.mode); err != nil {
 		t.Fatalf("read the connection's settings: %v", err)
 	}
-	if err := connection.QueryRow(ctx, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
-		statement.sql).Scan(&reading.generic, &reading.custom); err != nil {
-		t.Fatalf("read how the connection planned the listing: %v", err)
-	}
+	reading.generic, reading.custom = plannedRuns(t, connection, statement)
 	ran, other := reading.custom, reading.generic
 	if p.mode == "force_generic_plan" {
 		ran, other = reading.generic, reading.custom
@@ -229,6 +266,20 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("the listing's plan under %s reads no shared buffer: the plan was not read, so nothing was measured", p.mode)
 	}
 	return reading
+}
+
+// plannedRuns answers how many runs of statement the session q reads in planned under a generic
+// plan and how many under a plan made for their values, by the text the server sent
+// (statement.sent), which is what pg_prepared_statements holds.
+func plannedRuns(t *testing.T, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, statement speedStatement) (generic, custom int64) {
+	t.Helper()
+	if err := q.QueryRow(context.Background(), "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
+		statement.sent).Scan(&generic, &custom); err != nil {
+		t.Fatalf("read how the connection planned the listing: %v", err)
+	}
+	return generic, custom
 }
 
 // buffers is the shared buffers the whole plan accessed, hit and read: the top node's, which
