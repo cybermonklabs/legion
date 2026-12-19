@@ -1193,78 +1193,119 @@ test("reconnect to a behind room: the page's dependent edit reaches B before its
   }
 });
 
-// SLOW(>=2s): an edit relayed and held unstored on A, A killed, and the receiving page's
-// reconnect to B storing it.
-test("reconnect after an unstored relay: a page that holds a relayed edit A never stored, and its own dependent edit, reconnects to B when A dies, and both edits are stored", async ({
+/** How long a row watches a second page, once the author's process applied an edit whose store is
+ *  held, for a frame that carries the edit: a relay goes out within milliseconds of the apply
+ *  where nothing holds it, and Dispatch sends no socket an edit Postgres does not hold. */
+const UNSTORED_WATCH_MS = 2_000;
+
+/** Requires that `page` got no frame carrying any of `range` while `UNSTORED_WATCH_MS` passed. */
+async function receivesNothingOf(page: OnePage, range: ClientClockRange, what: string) {
+  await page.page.waitForTimeout(UNSTORED_WATCH_MS);
+  expect(
+    page.transport.serverFrames().filter((frame) => carriesClocks(frame, range)).length,
+    what
+  ).toBe(0);
+}
+
+/** Kills Dispatch A where the row has not, then starts every process as the run gave it. A row
+ *  that holds A's appends (`holdPersistenceOn`) and fails before it kills A leaves them waiting
+ *  out the hold, which no request shortens, and every later row's reset waits on them. */
+async function endHeldAppends(killed: boolean) {
+  if (!killed) {
+    await killProcess("a");
+    await deregisterKilledProcess("a");
+  }
+  await restoreProcesses();
+}
+
+// SLOW(>=2s): an edit held unstored on A, A killed, and the author's reconnect to B storing it.
+test("reconnect after an unstored edit: a second page on A receives nothing of an edit A never stored, gets it once the author's reconnect to B stores it, and its own edit made on it is stored after it", async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(150_000);
+  const rowMs = 150_000;
+  test.setTimeout(rowMs);
+  // A's settlement stores what A's room holds whatever the persistence hold says, so A starts
+  // again on a settle delay longer than the row, as the paragraph row below does, and P stays
+  // unstored until A is killed.
+  await startProcess("a", { settleDelayMs: 2 * rowMs });
   const issue = await createIssue({
     project: "ORDINARY",
     spec: fixture("editor-frames-plain").markdown,
-    title: "Reconnect after an unstored relay",
+    title: "Reconnect after an unstored edit",
   });
   const id = issue.primary_artifact_id;
   const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
   const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  let killed = false;
   try {
     await holdPersistenceOn("a", id, 120);
     const p = await typeAfter(author, "Insertion slot.", " P-edit");
-    await expect(documentEditor(receiver.page)).toContainText("Insertion slot. P-edit");
-    expect(
-      receiver.transport.serverFrames().some((frame) => carriesClocks(frame, p)),
-      "A relayed P to the other page"
-    ).toBe(true);
+    await expect
+      .poll(() => textOn("a", id, "live"), { message: "A's room applied P" })
+      .toContain("P-edit");
+    await receivesNothingOf(receiver, p, "frames carrying P to the second page while A holds P");
+    await expect(documentEditor(receiver.page)).not.toContainText("P-edit");
     expect(await textOn("b", id, "stored"), "P is not stored").not.toContain("P-edit");
-    const u = await typeAfter(receiver, "P-edit", " U-edit");
-    await expect(documentEditor(author.page)).toContainText("P-edit U-edit");
-    expect(await textOn("b", id, "stored"), "U is not stored").not.toContain("U-edit");
 
-    // A dies with both edits unstored. The author's reconnect waits, so only the receiving page
-    // can bring them to B.
+    // A dies with P unstored. The author's reconnect waits, so the second page reaches B first,
+    // and B, which lacks P, sends it nothing of P.
     author.transport.hold();
     await pinContext(author.context, "b");
     await pinContext(receiver.context, "b");
-    const before = lastSocket(receiver.transport);
+    const authorBefore = lastSocket(author.transport);
+    const receiverBefore = lastSocket(receiver.transport);
     await killProcess("a");
+    killed = true;
     await deregisterKilledProcess("a");
-    const reconnected = await admittedSocket(receiver.transport, before);
+    await admittedSocket(receiver.transport, receiverBefore);
     expect(await lastSocketUpstream(id)).toBe("b");
+    expect(
+      receiver.transport.serverFrames().filter((frame) => carriesClocks(frame, p)).length,
+      "frames carrying P to the second page before the author reconnects"
+    ).toBe(0);
+
+    // The author reconnects: its SyncStep2 carries P, which B applies and stores, and the second
+    // page gets P from B.
+    await author.transport.release();
+    const reconnected = await admittedSocket(author.transport, authorBefore);
     let step2: DocumentFrame | undefined;
     await expect
       .poll(
         () => {
-          step2 = receiver.transport
+          step2 = author.transport
             .clientFrames()
             .find((frame) => frame.socket === reconnected && frame.sync === "step2");
           return step2 !== undefined;
         },
-        { message: "the receiving page sent its reconnect's SyncStep2" }
+        { message: "the author sent its reconnect's SyncStep2" }
       )
       .toBe(true);
-    expect(
-      step2 !== undefined && carriesClocks(step2, p) && carriesClocks(step2, u),
-      "the receiving page's SyncStep2 carries P and U"
-    ).toBe(true);
+    expect(step2 !== undefined && carriesClocks(step2, p), "the author's SyncStep2 carries P").toBe(
+      true
+    );
     await expect
-      .poll(() => answerStatus(receiver.transport, reconnected, step2), {
-        message: "B applied the SyncStep2",
+      .poll(() => answerStatus(author.transport, reconnected, step2), {
+        message: "B applied the author's SyncStep2",
         timeout: 30_000,
       })
       .toBe(1);
     await expect
-      .poll(() => textOn("b", id, "stored"), { message: "both edits are stored", timeout: 30_000 })
-      .toContain("P-edit U-edit");
-    expect(await textOn("b", id, "live")).toContain("P-edit U-edit");
-
-    // The author reconnects too, and its row is retired by B's answer.
-    await author.transport.release();
+      .poll(() => textOn("b", id, "stored"), { message: "P is stored", timeout: 30_000 })
+      .toContain("P-edit");
+    await expect(documentEditor(receiver.page)).toContainText("Insertion slot. P-edit");
     await expect
       .poll(() => pendingRanges(author, id, [p]), {
         message: "the author's row retired",
         timeout: 30_000,
       })
       .toEqual([false]);
+
+    // The second page's own edit, made on P, is stored after it.
+    const u = await typeAfter(receiver, "P-edit", " U-edit");
+    await expect(documentEditor(author.page)).toContainText("P-edit U-edit");
+    await expect
+      .poll(() => textOn("b", id, "stored"), { message: "U is stored", timeout: 30_000 })
+      .toContain("P-edit U-edit");
     await expect
       .poll(() => pendingRanges(receiver, id, [u]), {
         message: "the receiver's row retired",
@@ -1287,11 +1328,11 @@ test("reconnect after an unstored relay: a page that holds a relayed edit A neve
     const markdown = await storedMarkdown(id);
     expect(markdown.match(/P-edit/gu)?.length, "P is stored once").toBe(1);
     expect(markdown.match(/U-edit/gu)?.length, "U is stored once").toBe(1);
-    await attachFrames(testInfo, "unstored-relay-receiver", receiver.transport);
+    await attachFrames(testInfo, "unstored-edit-receiver", receiver.transport);
   } finally {
     await author.context.close();
     await receiver.context.close();
-    await restoreProcesses();
+    await endHeldAppends(killed);
   }
 });
 
@@ -1377,50 +1418,35 @@ test("typing while a reconnect's SyncStep2 is held: the dependent edit goes out,
   }
 });
 
-/** Whether `frame`'s update carries a struct of `range`'s client, from its clocks, as collected
- *  content: deleted content with no type (Yjs's ContentDeleted). */
-function carriesCollected(frame: DocumentFrame, range: ClientClockRange): boolean {
-  if (frame.update === undefined) return false;
-  return Y.decodeUpdate(frame.update).structs.some(
-    (struct) =>
-      struct instanceof Y.Item &&
-      struct.id.client === range.client &&
-      struct.id.clock >= range.from &&
-      struct.id.clock < range.to &&
-      struct.content instanceof Y.ContentDeleted
-  );
-}
-
 // SLOW(>=2s): A started again on a settle delay longer than the row, a paragraph the author adds
-// and removes on A, relayed to the receiver and held unstored, A killed, and the receiving page's
-// reconnect to B, whose SyncStep2 carries that paragraph as collected content beside the
-// receiver's own dependent edit.
-test("reconnect after an unstored relay of a paragraph added and then deleted: B applies the receiving page's SyncStep2, which carries that paragraph as collected content, and its own edit", async ({
+// and removes on A, held unstored, A killed, and the author's reconnect to B, whose SyncStep2
+// carries that paragraph and its removal.
+test("reconnect after an unstored paragraph added and then deleted: a second page on A receives nothing of it, B applies the author's reconnect SyncStep2 that carries it and its removal, and the second page then holds both and has its own edit stored", async ({
   browser,
 }, testInfo) => {
   const rowMs = 150_000;
   test.setTimeout(rowMs);
-  // B lacks the author's paragraph when the receiving page reconnects to it only if the store
-  // lacks it until A is killed. The persistence hold below keeps A's own appends of it back, but
-  // A's settlement, armed a settle delay after a page's edit (250 ms, run-server.sh), stores
-  // every update A's room holds whatever the hold says (docs/settlement.go, `commitRepairs`).
-  // A starts again, before the row opens its pages, on a settle delay longer than the whole row,
-  // so no settlement of A's runs before the kill.
+  // The store lacks the author's paragraph until A is killed only if A's settlement does not store
+  // it. The persistence hold below keeps A's own appends of it back, but A's settlement, armed a
+  // settle delay after a page's edit (250 ms, run-server.sh), stores every update A's room holds
+  // whatever the hold says (docs/settlement.go, `commitRepairs`). A starts again, before the row
+  // opens its pages, on a settle delay longer than the whole row, so no settlement of A's runs
+  // before the kill.
   await startProcess("a", { settleDelayMs: 2 * rowMs });
   const issue = await createIssue({
     project: "ORDINARY",
     spec: fixture("editor-frames-plain").markdown,
-    title: "Reconnect after an unstored relay of a deleted paragraph",
+    title: "Reconnect after an unstored deleted paragraph",
   });
   const id = issue.primary_artifact_id;
   const author = await openOn(browser, "a", issue.key, "Edit the plain body.");
   const receiver = await openOn(browser, "a", issue.key, "Edit the plain body.");
+  let killed = false;
   try {
-    // Hold A's browser appends for 120 s without stopping their application or relay.
+    // Hold A's browser appends for 120 s without stopping their application.
     await holdPersistenceOn("a", id, 120);
     // The author adds a paragraph after the insertion slot and removes it: Enter, a letter, then
-    // Backspace twice. The receiver takes both as another client's transactions, which its
-    // document collects at once (proof-editor's transport.ts, gcFilter).
+    // Backspace twice.
     const start = await editorMemory(author.page);
     const from = start.state.get(start.clientID) ?? 0;
     await placeCaret(author.page, "after", "Insertion slot.");
@@ -1440,56 +1466,89 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
       )
       .toBeGreaterThan(0);
     await expect
-      .poll(async () => (await editorMemory(receiver.page)).state.get(p.client) ?? 0, {
-        message: "the receiver holds the author's paragraph and its removal",
-      })
-      .toBe(p.to);
-    await expect(documentEditor(receiver.page)).not.toContainText("Q");
-    const u = await typeAfter(receiver, "Insertion slot.", " U-edit");
-    await expect(documentEditor(author.page)).toContainText("Insertion slot. U-edit");
+      .poll(
+        async () => {
+          const { live } = await yjsStateOn("a", id);
+          return live !== null && updateHolds(live, p);
+        },
+        { message: "A's room applied the author's paragraph and its removal" }
+      )
+      .toBe(true);
+    await receivesNothingOf(
+      receiver,
+      p,
+      "frames carrying the author's paragraph to the second page while A holds it"
+    );
+    expect(
+      (await editorMemory(receiver.page)).state.get(p.client) ?? 0,
+      "the second page holds nothing of the author's paragraph"
+    ).toBeLessThanOrEqual(from);
 
-    // A dies with the paragraph, its removal and U unstored. The author's reconnect waits, so
-    // only the receiving page can bring them to B.
+    // A dies with the paragraph and its removal unstored. The author's reconnect waits, so the
+    // second page reaches B first.
     author.transport.hold();
     await pinContext(author.context, "b");
     await pinContext(receiver.context, "b");
-    const before = lastSocket(receiver.transport);
+    const authorBefore = lastSocket(author.transport);
+    const receiverBefore = lastSocket(receiver.transport);
     const { stored } = await yjsStateOn("b", id);
-    expect(stored !== null && updateHolds(stored, u), "U is not stored").toBe(false);
     expect(
       stored !== null && updateHolds(stored, p),
       "a fresh load of the store lacks the author's paragraph before A is killed"
     ).toBe(false);
     await killProcess("a");
+    killed = true;
     await deregisterKilledProcess("a");
-    const reconnected = await admittedSocket(receiver.transport, before);
+    await admittedSocket(receiver.transport, receiverBefore);
     expect(await lastSocketUpstream(id)).toBe("b");
+
+    // The author reconnects: its SyncStep2 carries the paragraph and its removal, which B applies
+    // and stores, and the second page gets both from B.
+    await author.transport.release();
+    const reconnected = await admittedSocket(author.transport, authorBefore);
     let step2: DocumentFrame | undefined;
     await expect
       .poll(
         () => {
-          step2 = receiver.transport
+          step2 = author.transport
             .clientFrames()
             .find((frame) => frame.socket === reconnected && frame.sync === "step2");
           return step2 !== undefined;
         },
-        { message: "the receiving page sent its reconnect's SyncStep2" }
+        { message: "the author sent its reconnect's SyncStep2" }
       )
       .toBe(true);
-    await testInfo.attach("collected-relay-ranges", {
-      body: JSON.stringify({ p, u }),
+    await testInfo.attach("unstored-paragraph-range", {
+      body: JSON.stringify({ p }),
       contentType: "application/json",
     });
     expect(
-      step2 !== undefined && carriesCollected(step2, p) && carriesClocks(step2, u),
-      "the receiving page's SyncStep2 carries the author's paragraph as collected content, and U"
+      step2 !== undefined && carriesClocks(step2, p),
+      "the author's SyncStep2 carries its paragraph and its removal"
     ).toBe(true);
     await expect
-      .poll(() => answerStatus(receiver.transport, reconnected, step2), {
-        message: "B applied the SyncStep2",
+      .poll(() => answerStatus(author.transport, reconnected, step2), {
+        message: "B applied the author's SyncStep2",
         timeout: 30_000,
       })
       .toBe(1);
+    await expect
+      .poll(
+        async () => {
+          const { stored: now } = await yjsStateOn("b", id);
+          return now !== null && updateHolds(now, p);
+        },
+        { message: "the store holds the author's paragraph and its removal", timeout: 30_000 }
+      )
+      .toBe(true);
+    await expect
+      .poll(async () => (await editorMemory(receiver.page)).state.get(p.client) ?? 0, {
+        message: "the second page holds the author's paragraph and its removal",
+        timeout: 30_000,
+      })
+      .toBe(p.to);
+    await expect(documentEditor(receiver.page)).not.toContainText("Q");
+    const u = await typeAfter(receiver, "Insertion slot.", " U-edit");
     await expect
       .poll(() => textOn("b", id, "stored"), { message: "U is stored", timeout: 30_000 })
       .toContain("U-edit");
@@ -1499,12 +1558,12 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
         timeout: 30_000,
       })
       .toEqual([false]);
-    await expectNothingRefused([receiver], "after the kill");
+    await expectNothingRefused([author, receiver], "after the kill");
   } finally {
-    await attachFrames(testInfo, "collected-relay-receiver", receiver.transport).catch(() => {});
+    await attachFrames(testInfo, "unstored-paragraph-author", author.transport).catch(() => {});
     await author.context.close();
     await receiver.context.close();
-    await restoreProcesses();
+    await endHeldAppends(killed);
   }
 });
 
