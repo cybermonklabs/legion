@@ -143,7 +143,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 		st := migratedStore(t)
 		var id int64
 		err := st.Pool().QueryRow(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ('notice', 'LEGION-208', '{"kind":"catch-up","crit":[],"probeKey":"kept"}', 0, $1, '') returning id`, CatchUpHeldAt).Scan(&id)
+			values ('notice', 'LEGION-208', '{"kind":"catch-up","catch_up":{"generation":1,"launch":1},"crit":[],"probeKey":"kept"}', 0, $1, '') returning id`, CatchUpHeldAt).Scan(&id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -303,7 +303,7 @@ func TestEveryPayloadRewriteKeepsCritAndUnknownFields(t *testing.T) {
 	rewrite("internal/record/store_outbox_queue.go:supersedeTaskBranchHeads", "supersedeTaskBranchHeads", func(t *testing.T) {
 		st := migratedStore(t)
 		id := insertRow(t, st, string(OutboxKindTaskBranch), "LEGION-208",
-			`{"generation":2,"task":"b","heads":{"a":"c0de"},"crit":[],"probeKey":"kept"}`)
+			`{"generation":2,"task":"b","heads":{"a":"0123456789abcdef0123456789abcdef01234567"},"crit":[],"probeKey":"kept"}`)
 		newer, err := NewOutboxRow("LEGION-208", TaskBranch{Generation: 2, Task: "b"}, now)
 		if err != nil {
 			t.Fatal(err)

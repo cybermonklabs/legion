@@ -417,9 +417,8 @@ func ExpeditePauseStopRowsTx(ctx context.Context, tx pgx.Tx, project, issue stri
 // stop its claim held for a turn or a launch waits on the row's bounded retry (the outbox's
 // pauseStop) while the hold itself lives in the machine's memory, which a restart loses: the boot
 // of a paused project makes each of those rows due, so its stop is asked again as soon as the
-// outbox runs and the restarted machine holds it again (decision 4 of dispatch://INFRA-3759: a
-// restart holds the stop again). A row this build cannot read (outboxread.LockReadable) is left as
-// it is.
+// outbox runs and the restarted machine holds it again. A row this build cannot read
+// (outboxread.LockReadable) is left as it is.
 func (s *Store) ExpeditePauseStops(ctx context.Context, pause int64, at time.Time) (int64, error) {
 	var moved int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
