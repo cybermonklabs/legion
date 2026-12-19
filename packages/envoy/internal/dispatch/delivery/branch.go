@@ -251,19 +251,21 @@ func (c *Branches) ReadDefaultBranchOf(
 }
 
 // RepositoryFacts is what the newest read of a repository that named its default branch found:
-// whether the repository is a fork, whether GitHub named it otherwise than the name read, compared
-// without case (Renamed), and whether any read of it in this process named the branch (Read).
+// whether the repository is a fork, and whether GitHub named it otherwise than the name read,
+// compared without case (Renamed). A repository no read in this process named the branch of has
+// neither.
 type RepositoryFacts struct {
-	Fork, Renamed, Read bool
+	Fork, Renamed bool
 }
 
-// RepositoryFacts is what DefaultBranchOf put for repoFull (RepositoryFacts), read without asking
-// GitHub.
-func (c *Branches) RepositoryFacts(repoFull string) RepositoryFacts {
+// RepositoryFacts is what DefaultBranchOf or ReadDefaultBranchOf put for repoFull
+// (RepositoryFacts), read without asking GitHub: carry's entry where carry holds one, as branchOf
+// reads it, and else this process's. carry is a read-only read's, and nil for a writer's.
+func (c *Branches) RepositoryFacts(carry *BranchCarry, repoFull string) RepositoryFacts {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	held := c.known[repoFull]
-	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed, Read: held.branch != ""}
+	held, _ := c.heldLocked(carry, repoFull)
+	return RepositoryFacts{Fork: held.fork, Renamed: held.renamed}
 }
 
 // ApplyCommitOnBranch answers what Dispatch can say about branch of repoFull carrying sha: one

@@ -966,8 +966,27 @@ func (c *comparisonReader) readAnsweredElsewhere(ctx context.Context, checks []d
 	c.answeredElsewhere = answered
 }
 
+// answeredElsewhereHolds is whether a writer's read of any process recorded the pair as answered,
+// still standing before this read read any bases (answeredElsewhere), and the repository this
+// request read keeps its name. A record of a repository GitHub now names otherwise holds nothing:
+// a hold recorded before the rename ends at no head write, since a pull request's events then
+// write its heads under the current name (delivery.UpsertPullRequestHead), which the stored heads
+// under the name read do not show, so the read asks GitHub under that name as before the hold
+// (holdsUntilHeadMoves). Each caller reads the repository first (readThroughRepository).
 func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
-	return c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}]
+	if !c.answeredElsewhere[[2]string{strings.ToLower(repo), sha}] {
+		return false
+	}
+	return !c.server.branches.RepositoryFacts(c.branchCarry(), repo).Renamed
+}
+
+// branchCarry is where this read's repository reads put what GitHub answered (defaultBranchIn):
+// a read-only caller's carry, and nil for a writer's, whose reads put it in the process's cache.
+func (c *comparisonReader) branchCarry() *delivery.BranchCarry {
+	if c.readOnly {
+		return &c.carried
+	}
+	return nil
 }
 
 // commitStands is where one result's commit stands: at one of the bases its check named, at
@@ -1512,17 +1531,19 @@ func (c *comparisonReader) storeClaimed(ctx, recordOn context.Context, repo, sha
 // (delivery.PullRequestEventsArrive: a listener that publishes no GitHub lane, or a Dispatch with
 // no intake), where repo is a fork, whose parent's pull requests can take a head at the commit and
 // whose events reach the parent's name, where GitHub names repo otherwise than the name read, whose
-// events reach its current name, where no read of repo in this process named its default branch,
-// and where GitHub named a pull request of another repository, whose later heads reach that one.
-// Each of those keeps the short spans. A read of the evidence that fails is logged and counts as
-// none for the rest of the read, so a database that refuses it costs one query and one warning a
-// read; one that failed because the request ended counts for that answer alone, so keepFetched,
-// which runs on a context of its own, reads the evidence itself.
+// events reach its current name, and where GitHub named a pull request of another repository,
+// whose later heads reach that one. Each of those keeps the short spans. Every caller reaches it
+// only after this process's DefaultBranchOf answered RepositoryReadable for repo
+// (readThroughRepository), and that read put the facts it reads (delivery.Branches.RepositoryFacts).
+// A read of the evidence that fails is logged and counts as none for the rest of the read, so a
+// database that refuses it costs one query and one warning a read; one that failed because the
+// request ended counts for that answer alone, so keepFetched, which runs on a context of its own,
+// reads the evidence itself.
 func (c *comparisonReader) holdsUntilHeadMoves(ctx context.Context, repo string, pulls delivery.CommitPulls) bool {
 	if pulls.OtherBase {
 		return false
 	}
-	if facts := c.server.branches.RepositoryFacts(repo); !facts.Read || facts.Fork || facts.Renamed {
+	if facts := c.server.branches.RepositoryFacts(c.branchCarry(), repo); facts.Fork || facts.Renamed {
 		return false
 	}
 	if c.eventsArrive == nil {

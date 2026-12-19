@@ -39,22 +39,21 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	branches := &Branches{}
 	asked := time.Now()
 	for _, row := range []struct {
-		repo                string
-		fork, renamed, read bool
+		repo          string
+		fork, renamed bool
 	}{
-		{"acme/widgets", true, false, true},
-		{"acme/plain", false, false, true},
-		{"acme/old", false, true, true},
+		{"acme/widgets", true, false},
+		{"acme/plain", false, false},
+		{"acme/old", false, true},
 	} {
 		if branch, read := branches.DefaultBranchOf(ctx, client, row.repo, asked); branch != "main" || read != RepositoryReadable {
 			t.Fatalf("DefaultBranchOf(%s) = %q, %v; want main, %v", row.repo, branch, read, RepositoryReadable)
 		}
-		if facts := branches.RepositoryFacts(row.repo); facts != (RepositoryFacts{Fork: row.fork, Renamed: row.renamed, Read: row.read}) {
-			t.Fatalf("RepositoryFacts(%s) = %+v; want fork %v, renamed %v, read %v",
-				row.repo, facts, row.fork, row.renamed, row.read)
+		if facts := branches.RepositoryFacts(nil, row.repo); facts != (RepositoryFacts{Fork: row.fork, Renamed: row.renamed}) {
+			t.Fatalf("RepositoryFacts(%s) = %+v; want fork %v, renamed %v", row.repo, facts, row.fork, row.renamed)
 		}
 	}
-	if facts := branches.RepositoryFacts("acme/other"); facts != (RepositoryFacts{}) {
+	if facts := branches.RepositoryFacts(nil, "acme/other"); facts != (RepositoryFacts{}) {
 		t.Fatalf("RepositoryFacts of a repository never read = %+v; want all false", facts)
 	}
 
@@ -62,9 +61,8 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	if _, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
 		t.Fatalf("DefaultBranchOf(acme/widgets) while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
 	}
-	if facts := branches.RepositoryFacts("acme/widgets"); facts != (RepositoryFacts{Fork: true, Read: true}) {
-		t.Fatalf("RepositoryFacts(acme/widgets) after a failed read = %+v; want the last answer's fork true, renamed false, read true",
-			facts)
+	if facts := branches.RepositoryFacts(nil, "acme/widgets"); facts != (RepositoryFacts{Fork: true}) {
+		t.Fatalf("RepositoryFacts(acme/widgets) after a failed read = %+v; want the last answer's fork true, renamed false", facts)
 	}
 
 	failing.Store(false)

@@ -250,6 +250,34 @@ func TestARenamedRepositorysCommitKeepsTheSpans(t *testing.T) {
 	rig.requireAsks(t, rig.handler, "the read five minutes later", 1)
 }
 
+// A hold recorded before its repository was renamed ends once a read finds the repository renamed:
+// a pull request opened under the current name writes its head under that name, which ends no hold
+// under the name read and which the stored heads under that name do not show, so the read asks
+// GitHub under the name read and stores the pull request there.
+func TestARenameEndsAHoldRecordedBeforeIt(t *testing.T) {
+	t.Parallel()
+	rig := newHeldRig(t, "RNHB", true)
+	held := delivery.CommitPullHeldUntil(headCommit, rig.stamps.Now())
+	rig.requireAsks(t, rig.handler, "the first read", 1)
+	requireHeldUntil(t, rig.database, headCommit, "after the first read", held)
+
+	rig.standIn.fake.renamed("acme/widgets", "acme/gizmos")
+	at := time.Now()
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+		Repo: "acme/gizmos", Number: 98, HeadSHA: headCommit, HeadRef: "topic-98", BaseRef: "main",
+		State: "open", IssueKey: &rig.issue.Key, AttributionSource: "title", AttributionComplete: true,
+		Title: rig.issue.Key + " the work", URL: "https://github.com/acme/gizmos/pull/98", EventAt: &at,
+	}); err != nil {
+		t.Fatalf("write #98 under the current name: %v", err)
+	}
+	requireHeldUntil(t, rig.database, headCommit, "after a head was written under the current name", held)
+	rig.standIn.fake.answers(behindPullAt(98, rig.issue.Key, headCommit, "acme/gizmos"))
+
+	rig.stamps.Advance(max(delivery.CommitPullReadStaleAfter, delivery.BranchCommitStaleAfter))
+	standsAt(t, rig.requireAsks(t, rig.handler, "the read once the rename is read", 1), "k1", rig.recorded.Result.ID,
+		"the result at the head of a pull request opened after the rename", model.CommitAtBasis, false)
+}
+
 // An answer naming a pull request of another repository keeps the hour: that pull request's later
 // heads reach Dispatch as events of its own repository, which end no hold of this one.
 func TestAnAnswerNamingAPullRequestOfAnotherRepositoryKeepsTheSpan(t *testing.T) {
