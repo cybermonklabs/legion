@@ -134,7 +134,9 @@ bun_test(
     timeout = "long",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _ALONE,
+        # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
+        # case), so no CI run reports its opt-in skip as a pass.
+        exclude = _ALONE + ["tests/codex-shared-real.test.ts"],
     ),
     before = _SAME_TEST_SCRIPT + _BUILT,
     data = _TEST_DATA + _ALONE + _PACKS,

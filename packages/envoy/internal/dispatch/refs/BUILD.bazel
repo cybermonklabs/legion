@@ -8,6 +8,15 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # are named in its data.
 HEAD_CUTS = ["TestEveryHeadCutOfDispatchTextIsListed"]
 
+# The measurements on a seeded database that benchtime.DatabaseURLEnv names, which no CI
+# configuration gives: refs_test skips them and refs_measurements_test, tagged manual, runs them
+# by hand, so no CI run reports their skips as a pass.
+# keep
+MEASUREMENTS = [
+    "TestExcerptStatementPlans",
+    "TestStatementTimings",
+]
+
 go_library(
     name = "refs",
     srcs = [
@@ -162,10 +171,11 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
     ],
-    # Every test but the tree walk (HEAD_CUTS), which refs_head_cuts_test runs.
+    # Every test but the tree walk (HEAD_CUTS), which refs_head_cuts_test runs, and MEASUREMENTS,
+    # which refs_measurements_test runs by hand.
     args = [
         "-test.skip",
-        anchored(HEAD_CUTS),
+        anchored(HEAD_CUTS + MEASUREMENTS),
     ],  # keep
     data = [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
@@ -225,6 +235,25 @@ go_test_part(
     deadline = 300,
     services = [],
     shared = True,
+)
+
+# MEASUREMENTS, by hand only: tagged manual, so no CI selection names it.
+# keep
+go_test_part(
+    name = "refs_measurements_test",
+    of = "refs_test",
+    args = [
+        "-test.run",
+        anchored(MEASUREMENTS),
+    ],
+    env_inherit = [
+        "DISPATCH_BENCH_DATABASE_URL",
+        "DISPATCH_EXCERPT_REPAIR_PLANS",
+    ],
+    tags = [
+        "ci-excluded",
+        "manual",
+    ],
 )
 
 # The file the Bun tests of //packages/contracts read by relative path

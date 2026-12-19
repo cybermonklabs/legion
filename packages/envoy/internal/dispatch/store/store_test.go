@@ -34,7 +34,7 @@ func testDatabaseURL(t *testing.T) string {
 	t.Helper()
 	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
 	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
+		testdb.SkipOutsideCI(t, "DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
 	}
 	return databaseURL
 }
