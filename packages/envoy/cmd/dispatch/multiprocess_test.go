@@ -3000,7 +3000,7 @@ func (f *githubFake) URL() string { return f.server.URL }
 // deploy.
 //
 // What the row reads is the binding itself, from the two servers: NATS has the durable
-// push-bound, exactly one client connection of the server's own connection listing subscribes to
+// push-bound, exactly one subscription of the server's own connection listing holds
 // its deliver subject, and the durable's hold -- one name every process of every build takes
 // (delivery.intakeHoldName) -- is live and records that subject. It then watches all of that
 // stand still for longer than the standby's bind interval several times over
@@ -3093,7 +3093,7 @@ func TestOneProcessBindsEachDeliveryDurableAndTheOtherStandsBy(t *testing.T) {
 		// exits without the line.
 		survivor.awaitLog(t, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 		// And the binding moved with it: the durable now delivers to a subject of the
-		// survivor's own, which one connection subscribes to, under a live hold recording it.
+		// survivor's own, which one subscription holds, under a live hold recording it.
 		// The dead holder's subject is gone, so nothing of what it had bound is still bound.
 		binding := readDurableBinding(t, reading, pair, js, durable)
 		if binding.err != nil {
@@ -3227,7 +3227,7 @@ const frozenHolderHandledWithin = 60 * time.Second
 //
 // The standby takes the durable over within frozenHolderTakeOverWithin, and the row reads that
 // from the two servers as the one-binder row does (durableBinding.bound): the durable delivers
-// to a fresh subject, exactly one client connection subscribes there, and the durable's one
+// to a fresh subject, exactly one subscription holds it, and the durable's one
 // hold is live, under a holder that is not the frozen process's intake, recording that subject.
 // That one subscriber is the standby's: the take-over mints the subject while the other process
 // is frozen (delivery.heldDurable.takeOver), so no connection of the frozen process ever heard
@@ -3691,8 +3691,8 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 // bound subscriber is handed that same envelope and handles it again, which no bind line reports
 // and which ConsumerInfo.PushBound -- one bool for one subscriber and for two -- cannot say
 // either. So the row reads the subscribers from the NATS server's own connection listing (/connz,
-// through readDurableBinding) once the durable has acknowledged the envelope: one client
-// connection subscribed to the deliver subject leaves no second one the envelope was handed to.
+// through readDurableBinding) once the durable has acknowledged the envelope: one subscription to
+// the deliver subject leaves no second one the envelope was handed to.
 //
 // The fake answers the pull request's fetch GitHub's 404, so each handling of the envelope logs
 // one WARN ("process event", naming the envelope's subject) and acknowledges the message
@@ -3770,7 +3770,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		return holder.natsReading(reading)
 	})
 	// The binding the two servers report is the one the process had before the cut: the same
-	// deliver subject, one client connection subscribed to it, and the same holder of the same
+	// deliver subject, one subscription to it, and the same holder of the same
 	// live hold recording it (durableBinding.bound). The connection's own id is the one thing
 	// here the cut does change -- nats.go reconnects on a new one -- so the two bindings are
 	// compared by those three and not by the whole line. The wait is for that reconnect to have
@@ -3819,8 +3819,8 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	// A second bound subscriber is handed the envelope at the same moment as the first, so its
 	// handling can be milliseconds behind the one just counted, and a count read now could miss
 	// it. The servers say instead whether there was one: once the durable has acknowledged the
-	// envelope, the NATS server lists one connection subscribed to the deliver subject it delivered
-	// to before the publish, and the hold still names the same process.
+	// envelope, the NATS server lists one subscription to the deliver subject it delivered to
+	// before the publish, and the hold still names the same process.
 	testwait.Until(t, fmt.Sprintf("%s to acknowledge the envelope published on %s", durable, subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before %s acknowledged the envelope published on %s", durable, subject))
 		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
@@ -3915,8 +3915,8 @@ const oneBinderSampleEvery = 500 * time.Millisecond
 
 // durableBinding is what the servers themselves say of one delivery durable at one moment:
 // whether NATS holds a consumer of that name at all, the deliver subject it delivers to and
-// whether a subscriber is bound there, every client connection the NATS server has a
-// subscription to that subject on, and the durable's hold as Postgres records it.
+// whether a subscriber is bound there, every subscription the NATS server holds to that subject
+// with the client connection it is on, and the durable's hold as Postgres records it.
 type durableBinding struct {
 	exists      bool
 	subject     string
@@ -3929,9 +3929,9 @@ type durableBinding struct {
 }
 
 // bound reports whether the durable is one process's to deliver from: NATS delivers it to one
-// deliver subject that exactly one client connection subscribes to, and the durable's hold is
-// live and records that subject, holding it being what makes the process subscribed there the
-// one delivering from it (delivery.intakeHoldName, delivery.intakeHoldToken).
+// deliver subject that exactly one subscription holds, on one client connection, and the durable's
+// hold is live and records that subject, holding it being what makes the process subscribed there
+// the one delivering from it (delivery.intakeHoldName, delivery.intakeHoldToken).
 func (b durableBinding) bound() bool {
 	return b.err == nil && b.exists && b.pushBound && len(b.subscribers) == 1 &&
 		b.hold.found && b.hold.live && b.hold.token == b.subject
@@ -3970,8 +3970,8 @@ func (h durableHold) String() string {
 }
 
 // requireOneBinderThroughout watches each durable's binding for oneBinderWindow and requires it
-// to stay the one process's that first holds it: the same deliver subject, the same one client
-// connection subscribed to it, the same live hold recording it (durableBinding.bound), and no
+// to stay the one process's that first holds it: the same deliver subject, the same one
+// subscription to it, the same live hold recording it (durableBinding.bound), and no
 // bind of the durable logged by the process standing by. Every sample is read from the two
 // servers, so a second process that bound the durable shows as a second subscriber, or as a
 // deliver subject and a hold token that changed under the samples, since a take-over subscribes
@@ -4054,15 +4054,17 @@ func readDurableBinding(t *testing.T, ctx context.Context, pair *dispatchPair, j
 	return binding
 }
 
-// natsSubscribers names every client connection the NATS server has a subscription to subject on,
-// from the server's own connection listing (/connz) rather than from what a process logged: a
-// second process delivering from a durable is a second connection here, whatever either wrote.
+// natsSubscribers names every subscription to subject that the NATS server holds, each by its
+// client connection and its sid, from the server's own connection listing (/connz?subs=detail)
+// rather than from what a process logged: a second process delivering from a durable is a second
+// connection here, and a second subscription on one connection, which hands each message out twice
+// as well, is a second entry, whatever either process wrote.
 // It reads under ctx, the shared wait's context (testwait.Context), so a monitor a loaded machine
 // answers late is read late rather than failed, and it answers what kept it from reading rather
 // than failing the test, as readHealthReport does. A caller that reads it at every attempt of a
 // wait makes ctx once, before the wait.
 func natsSubscribers(ctx context.Context, server *testnats.Server, subject string) ([]string, error) {
-	endpoint := server.MonitorURL() + "/connz?subs=1&limit=4096"
+	endpoint := server.MonitorURL() + "/connz?subs=detail&limit=4096"
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", endpoint, err)
@@ -4074,9 +4076,12 @@ func natsSubscribers(ctx context.Context, server *testnats.Server, subject strin
 	defer response.Body.Close()
 	var listing struct {
 		Connections []struct {
-			Cid           uint64   `json:"cid"`
-			Name          string   `json:"name"`
-			Subscriptions []string `json:"subscriptions_list"`
+			Cid           uint64 `json:"cid"`
+			Name          string `json:"name"`
+			Subscriptions []struct {
+				Subject string `json:"subject"`
+				Sid     string `json:"sid"`
+			} `json:"subscriptions_list_detail"`
 		} `json:"connections"`
 	}
 	if err := json.NewDecoder(response.Body).Decode(&listing); err != nil {
@@ -4084,8 +4089,10 @@ func natsSubscribers(ctx context.Context, server *testnats.Server, subject strin
 	}
 	var subscribers []string
 	for _, connection := range listing.Connections {
-		if slices.Contains(connection.Subscriptions, subject) {
-			subscribers = append(subscribers, fmt.Sprintf("%s (cid %d)", connection.Name, connection.Cid))
+		for _, subscription := range connection.Subscriptions {
+			if subscription.Subject == subject {
+				subscribers = append(subscribers, fmt.Sprintf("%s (cid %d, sid %s)", connection.Name, connection.Cid, subscription.Sid))
+			}
 		}
 	}
 	return subscribers, nil
@@ -4136,7 +4143,7 @@ func boundBy(pair *dispatchPair, durable string) []*dispatchProcess {
 
 // waitForDurableBinder waits for the durable to be one process's to deliver from, and answers
 // that binding and the process whose it is: NATS has the durable push-bound with exactly one
-// client connection subscribed to its deliver subject and its hold live and recording that
+// subscription to its deliver subject and its hold live and recording that
 // subject (durableBinding.bound), and exactly one of the two processes logged a bind of it,
 // which is that process.
 //

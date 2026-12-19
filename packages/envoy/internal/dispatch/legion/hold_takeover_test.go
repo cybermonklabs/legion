@@ -762,7 +762,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	holder := rig.lastStreamSeq()
 	// Each hand-back is armed on the rig's clock for holdAtLeast: runUntil moves the clock to it once
 	// the rig is quiet.
-	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= 2 }, 2*time.Minute, 2*time.Minute) {
+	if !rig.runUntil(func() bool { return len(rig.logRecords(heldLine)) >= 2 }, 2*time.Minute, testwait.UntilGiveUp(t)) {
 		t.Fatalf("the message went back %d times, want 2 before the write", len(rig.logRecords(heldLine)))
 	}
 	// The write's starting read below moves the clock RequestTimeout on, which brings the second
