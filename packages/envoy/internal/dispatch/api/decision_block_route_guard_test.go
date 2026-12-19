@@ -93,15 +93,18 @@ var decisionBlockGuardSees = []string{
 	"POST /api/v2/broadcasts",
 }
 
-// TestEveryRouteThatTakesABodyRefusesADecisionBlock holds R2 of INFRA-1201 — the rule is written
-// once, and a writer added later gets it — to the server's own route inventory rather than to a
-// list of the paths that have it today.
+// everyRouteThatTakesABodyRefusesADecisionBlock is
+// TestEveryRouteThatTakesABodyRefusesADecisionBlock's walk of table, the composed routes with their
+// test hooks in, and holds R2 of INFRA-1201 — the rule is written once, and a writer added later
+// gets it — to the server's own route inventory rather than to a list of the paths that have it
+// today.
 //
-// The inventory is the table (routes_table.go, the route files) with its test hooks in, read from
-// the source so that each row's handler is read with it, joined to the Go types each
-// route takes (mountedRequests): its shape's request, or each arm of a state or kind union, whose
-// shape leaves the request out. Every route has a shape, since register refuses a table holding
-// one with none (shapelessRoutes). A route is in scope when register keys it (keyedMethod: a POST
+// The inventory is table, every module's routes with the test hooks in, read from the source that
+// declares them (tableRowsInSource) so that each row's handler is read with it, joined to the Go
+// types each route takes (mountedRequests): its shape's request, or each arm of a state or kind
+// union, whose shape leaves the request out. Every route has a shape, since register refuses a
+// table holding one with none (shapelessRoutes). A route is in scope when register keys it
+// (keyedMethod: a POST
 // or a PATCH, and a PUT or a DELETE too on a /api/v2 route the rules of /api/v2 bind, which no row
 // of the INFRA-979 tree and no test hook is) and a type it takes carries a `body` string,
 // the field every stored comment, message, broadcast and handoff body is written into. A row in
@@ -115,16 +118,15 @@ var decisionBlockGuardSees = []string{
 // on the route's path, not that it is reached on every branch of it: a handler that calls it under
 // a condition passes here, as it does in the other static guards of this package
 // (keyed_write_guard_test.go), and the route's own tests hold the branch.
-func TestEveryRouteThatTakesABodyRefusesADecisionBlock(t *testing.T) {
-	t.Parallel()
+func everyRouteThatTakesABodyRefusesADecisionBlock(t *testing.T, table []apiRoute) {
 	graph := copyLockGraph(t)
 	for _, function := range []string{sharedBodyCheck, sharedBodyRefusal} {
 		if graph.named[function] == nil {
 			t.Fatalf("%s, the check this guard reads a body route by, is gone: point the guard at its replacement", function)
 		}
 	}
-	routes := decisionBlockRouteHandlers(t, graph)
-	requests := mountedRequests()
+	routes := decisionBlockRouteHandlers(t, graph, table)
+	requests := mountedRequests(table)
 
 	var unchecked, stale []string
 	for _, name := range slices.Sorted(maps.Keys(routes)) {
@@ -163,15 +165,15 @@ func TestEveryRouteThatTakesABodyRefusesADecisionBlock(t *testing.T) {
 	}
 }
 
-// TestTheDecisionBlockGuardSeesWhatItGuards holds the guard to what it must see, so that a walk
-// that found nothing — a table it could not read, a handler it could not follow — could not pass
-// as a server that checks everything: the three writes the issue exists for, at each version, are
-// in its inventory, each taking a body and each reaching the check.
-func TestTheDecisionBlockGuardSeesWhatItGuards(t *testing.T) {
-	t.Parallel()
+// theDecisionBlockGuardSeesWhatItGuards is TestTheDecisionBlockGuardSeesWhatItGuards's walk of
+// table, the composed routes with their test hooks in. It holds the guard to what it must see, so
+// that a walk that found nothing — a table it could not read, a handler it could not follow — could
+// not pass as a server that checks everything: the three writes the issue exists for, at each
+// version, are in its inventory, each taking a body and each reaching the check.
+func theDecisionBlockGuardSeesWhatItGuards(t *testing.T, table []apiRoute) {
 	graph := copyLockGraph(t)
-	routes := decisionBlockRouteHandlers(t, graph)
-	requests := mountedRequests()
+	routes := decisionBlockRouteHandlers(t, graph, table)
+	requests := mountedRequests(table)
 	for _, name := range decisionBlockGuardSees {
 		handlers, mounted := routes[name]
 		if !mounted {
@@ -226,29 +228,29 @@ func TestTheGuardReadsABodyStringOffARequestType(t *testing.T) {
 	}
 }
 
-// decisionBlockRouteHandlers is every keyed write route of the table (keyedRouteNames), by
+// decisionBlockRouteHandlers is every keyed write route of table (keyedRouteNames), by
 // "<method> <pattern>", with the handler bodies its row mounts (routeTableHandlers).
-func decisionBlockRouteHandlers(t *testing.T, graph *lockGraph) map[string][]*lockFunction {
+func decisionBlockRouteHandlers(t *testing.T, graph *lockGraph, table []apiRoute) map[string][]*lockFunction {
 	t.Helper()
-	keyed := keyedRouteNames()
-	routes := routeTableHandlers(t, graph, func(name string) bool { return keyed[name] })
+	keyed := keyedRouteNames(table)
+	routes := routeTableHandlers(t, graph, table, func(name string) bool { return keyed[name] })
 	if len(routes) == 0 {
 		t.Fatal("the guard reads no keyed write row off the routes table")
 	}
 	return routes
 }
 
-// routeTableHandlers is every route of the table, its test hooks in, whose "<method> <pattern>"
-// keep keeps, by that name, with the handler bodies its row mounts: none for a handler the graph
-// does not resolve, which its caller judges. Every /api/v1 and /api/v2 mount of a row is a route
-// of its own here. It is read from the source of the functions that declare the rows
+// routeTableHandlers is every route of table, the composed routes with their test hooks in, whose
+// "<method> <pattern>" keep keeps, by that name, with the handler bodies its row mounts: none for a
+// handler the graph does not resolve, which its caller judges. Every /api/v1 and /api/v2 mount of a
+// row is a route of its own here. It is read from the source of the functions that declare the rows
 // (tableRowsInSource) rather than from a server's own table so that each row's handler comes with
 // it: a handler read at run time is a function value, and what a guard asks is what that
 // function's source runs.
-func routeTableHandlers(t *testing.T, graph *lockGraph, keep func(name string) bool) map[string][]*lockFunction {
+func routeTableHandlers(t *testing.T, graph *lockGraph, table []apiRoute, keep func(name string) bool) map[string][]*lockFunction {
 	t.Helper()
 	routes := map[string][]*lockFunction{}
-	for _, row := range tableRowsInSource(t, graph) {
+	for _, row := range tableRowsInSource(t, graph, table) {
 		for _, name := range row.names {
 			if keep(name) {
 				routes[name] = graph.functionValue(row.handler)
@@ -258,13 +260,13 @@ func routeTableHandlers(t *testing.T, graph *lockGraph, keep func(name string) b
 	return routes
 }
 
-// mountedRequests is, for every route the table mounts with its test hooks in, by "<method>
-// <pattern>", the zero value of each Go type its request may be: what the guard reads a route's
-// body off. That is its shape's request (apiRoute.shape), or for a state or kind union, whose shape
-// leaves the request out, each of its arms.
-func mountedRequests() map[string][]any {
+// mountedRequests is, for every route of table, the composed routes with their test hooks in, by
+// "<method> <pattern>", the zero value of each Go type its request may be: what the guard reads a
+// route's body off. That is its shape's request (apiRoute.shape), or for a state or kind union,
+// whose shape leaves the request out, each of its arms.
+func mountedRequests(table []apiRoute) map[string][]any {
 	requests := map[string][]any{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		name := route.Method + " " + route.Pattern
 		switch route.Body.Kind {
 		case bodyStateUnion, bodyKindUnion:

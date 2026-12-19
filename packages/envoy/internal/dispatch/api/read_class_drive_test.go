@@ -434,23 +434,22 @@ func holdsReadAndNotApprove(answer map[string]any) string {
 	return ""
 }
 
-// TestEveryGETRowHasADrive holds the two registries of drives to the read class: every GET row of
-// the table with its test hooks in (readOnlyTable), read off the table, so a GET row added later
-// fails here until it is driven. It fails for each read row with no drive in readRowDrives, each
-// GET that writes with no drive in getWriteDrives, each GET route stating no read class that
-// has a drive in neither, each drive that names no GET row of its class or whose target its
-// row's pattern does not match, each read's drive that names neither a statement its handler runs
-// nor why it reads from memory, or names both, and each drive of a GET that writes that names no
-// write. Every problem is collected first and the test fails once, naming each of them, so one
-// run lists all that is missing.
-func TestEveryGETRowHasADrive(t *testing.T) {
-	t.Parallel()
+// everyGETRowHasADrive is TestEveryGETRowHasADrive's walk of table, the composed routes with their
+// test hooks in. It holds the two registries of drives to the read class: every GET row of the
+// table, read off the table, so a GET row added later, in any module, fails here until it is
+// driven. It fails for each read row with no drive in readRowDrives, each GET that writes with no
+// drive in getWriteDrives, each GET route stating no read class that has a drive in neither, each
+// drive that names no GET row of its class or whose target its row's pattern does not match, each
+// read's drive that names neither a statement its handler runs nor why it reads from memory, or
+// names both, and each drive of a GET that writes that names no write. Every problem is collected
+// first and the test fails once, naming each of them, so one run lists all that is missing.
+func everyGETRowHasADrive(t *testing.T, table []apiRoute) {
 	// Each GET route's pattern and class, as the read-only gate reads it: a route file's declared
 	// Read, and a routeRow mount's own row's Read (mountRow).
 	patterns := map[string]string{}
 	classes := map[string]readWrites{}
 	var problems []string
-	for _, route := range readOnlyTable() {
+	for _, route := range table {
 		if route.Method != http.MethodGet {
 			continue
 		}
@@ -476,6 +475,7 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 	if len(patterns) == 0 {
 		t.Fatal("the table with its test hooks in holds no GET row, so the walk read nothing")
 	}
+	rows := getRowsOf(table)
 	for _, registry := range []struct {
 		name   string
 		class  readWrites
@@ -490,7 +490,7 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 			switch {
 			case !mounted || classes[name] != registry.class:
 				problems = append(problems, name+": "+registry.name+" drives it, and it is no "+registry.rows+" of the table")
-			case !sendsItsRow(pattern, drive.target):
+			case !sendsItsRow(rows, pattern, drive.target):
 				problems = append(problems, name+": "+registry.name+" drives it at "+drive.target+", which its pattern does not match")
 			case registry.class == readWritesNothing && (drive.statement == nil) == (drive.fromMemory == ""):
 				problems = append(problems, name+": its drive must name either a statement its handler runs or why it reads from memory, and not both")
@@ -507,27 +507,29 @@ func TestEveryGETRowHasADrive(t *testing.T) {
 	}
 }
 
-// getRows is a mux holding every GET row of the table with its test hooks in (readOnlyTable),
-// each answering nothing, made once: what a drive's target is routed by, as the server's own mux
-// routes it.
-var getRows = sync.OnceValue(func() *http.ServeMux {
+// getRows is the GET rows of the table with its test hooks in (readOnlyTable, getRowsOf), made
+// once: what a drive's target is routed by, as the server's own mux routes it.
+var getRows = sync.OnceValue(func() *http.ServeMux { return getRowsOf(readOnlyTable()) })
+
+// getRowsOf is a mux holding every GET row of table, each answering nothing.
+func getRowsOf(table []apiRoute) *http.ServeMux {
 	mux := http.NewServeMux()
-	for _, route := range readOnlyTable() {
+	for _, route := range table {
 		if route.Method == http.MethodGet {
 			mux.HandleFunc(route.Method+" "+route.Pattern, func(http.ResponseWriter, *http.Request) {})
 		}
 	}
 	return mux
-})
+}
 
-// sendsItsRow reports whether a GET of target reaches the row of pattern: the table's GET rows
-// (getRows) route the request to that row and to no other.
-func sendsItsRow(pattern, target string) bool {
+// sendsItsRow reports whether a GET of target reaches the row of pattern: the GET rows of rows
+// (getRowsOf) route the request to that row and to no other.
+func sendsItsRow(rows *http.ServeMux, pattern, target string) bool {
 	request, err := http.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
 		return false
 	}
-	_, matched := getRows().Handler(request)
+	_, matched := rows.Handler(request)
 	return matched == http.MethodGet+" "+pattern
 }
 
@@ -868,7 +870,7 @@ func (w *driveWorld) driveRead(t *testing.T, name string, drive rowDrive, tally 
 	t.Helper()
 	target := w.fill(t, drive.target)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
-	if !sendsItsRow(pattern, target) {
+	if !sendsItsRow(getRows(), pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}
 	status := drive.status

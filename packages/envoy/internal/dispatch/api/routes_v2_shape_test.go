@@ -584,13 +584,13 @@ func actionWordOf(segment string) string {
 	return ""
 }
 
-// TestTheV2TableKeepsTheOneShape is this file's /api/v2 half: every route the rules of /api/v2 bind
-// keeps every rule, the test names each route it checked and each row marked OfINFRA979 it left
-// out, and for each rule a made-up row that breaks it alone is refused by it alone.
-func TestTheV2TableKeepsTheOneShape(t *testing.T) {
-	t.Parallel()
+// theV2TableKeepsTheOneShape is TestTheV2TableKeepsTheOneShape's walk of routes, the composed
+// routes, and is this file's /api/v2 half: every route the rules of /api/v2 bind keeps every rule,
+// the test names each route it checked and each row marked OfINFRA979 it left out, and for each
+// rule a made-up row that breaks it alone is refused by it alone.
+func theV2TableKeepsTheOneShape(t *testing.T, routes []apiRoute) {
 	var checked []apiRoute
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
+	for _, route := range servedAt(apiV2, routes) {
 		if route.OfINFRA979 {
 			t.Logf("left out, a row of the INFRA-979 tree: %s %s", route.Method, route.Pattern)
 			continue
@@ -690,7 +690,8 @@ var v1ActionWordPaths = []string{
 	"PUT /api/v1/me/threads/{id}/read",
 }
 
-// TestTheShapeRulesRefuseTheV1Rows is this file's /api/v1 half: three rules of R1, run on each v1
+// theShapeRulesRefuseTheV1Rows is TestTheShapeRulesRefuseTheV1Rows's walk of routes, the composed
+// routes, and is this file's /api/v1 half: three rules of R1, run on each v1
 // row read as a /api/v2 row at its path under /api/v2 with the columns of R1 its path and shape
 // decide (a v1 row declares none), refuse the action-word paths v1ActionWordPaths lists, every
 // list that answers a bare array at a path the route map keeps, and the 16 slug addresses. The
@@ -698,14 +699,13 @@ var v1ActionWordPaths = []string{
 // path as a collection. The one-address rule reads a path naming {slug} as an item of the noun
 // before its last wildcard, keyed by that wildcard, or as a collection of its last noun, in the
 // /api/v2 table with that row beside it.
-func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
-	t.Parallel()
+func theShapeRulesRefuseTheV1Rows(t *testing.T, routes []apiRoute) {
 	rules := map[string]shapeRule{}
 	for _, rule := range shapeRules() {
 		rules[rule.name] = rule
 	}
 	var v2 []apiRoute
-	for _, route := range servedAt(apiV2, (&server{}).routes()) {
+	for _, route := range servedAt(apiV2, routes) {
 		if route.v2Bound() {
 			v2 = append(v2, route)
 		}
@@ -714,7 +714,7 @@ func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
 		return len(rules[rule].faults(route, table)) > 0
 	}
 	var actions, lists, bare, slugAddresses, slugs []string
-	for _, row := range v1Declarations() {
+	for _, row := range v1Declarations(routes) {
 		name := row.Method + " " + row.Pattern
 		route := v1Route(&server{}, row)
 		route.Pattern = "/api/v2" + strings.TrimPrefix(row.Pattern, "/api/v1")

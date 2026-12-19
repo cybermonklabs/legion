@@ -46,7 +46,7 @@ func TestEveryGoingWriteIsBoundOrExcluded(t *testing.T) {
 		}
 	}
 	for _, write := range writes {
-		if _, isBound := bound[write]; !isBound && !slices.Contains(api.GoingMutatingRoutesWithNoTool, write) {
+		if _, isBound := bound[write]; !isBound && !slices.Contains(api.GoingMutatingRoutesWithNoTool(), write) {
 			t.Errorf("%s is a write no tool row binds and no exclusion names", write)
 		}
 	}
@@ -68,7 +68,7 @@ func TestTheMutatingRoutesNoToolSpecNames(t *testing.T) {
 		}
 	}
 	t.Logf("%d writes of the composed server no dispatch tool performs:\n%s", len(gap), strings.Join(gap, "\n"))
-	if !slices.Equal(gap, api.GoingMutatingRoutesWithNoTool) {
+	if !slices.Equal(gap, api.GoingMutatingRoutesWithNoTool()) {
 		t.Fatalf("the writes no tool performs are:\n%s\n\nupdate goingMutatingRoutesWithNoTool, or give the new write a tool in goingToolRoutes", strings.Join(gap, "\n"))
 	}
 }

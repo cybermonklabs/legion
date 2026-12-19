@@ -130,6 +130,8 @@ type keyedWriteGuard struct {
 	// writingCall matches a call of any SQL function the migrations define to write a row
 	// (writingFunctions): a statement that selects one writes as an insert does.
 	writingCall *regexp.Regexp
+	// table is the composed routes the guard reads the keyed routes of (keyedRouteNames).
+	table []apiRoute
 }
 
 // writingFunctions is every SQL function the module's migrations create whose body, as the latest
@@ -175,7 +177,9 @@ func writingCallOf(functions []string) *regexp.Regexp {
 	return regexp.MustCompile(`\b(?:` + strings.Join(functions, "|") + `)\s*\(`)
 }
 
-// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks enforces what KEY_COMMITTED rests on
+// everyKeyedWriteCommitsInsideATransactionTheMarkHooks is
+// TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks's walk of table, the composed routes with
+// their test hooks in, and enforces what KEY_COMMITTED rests on
 // (markRequestKeyCommitted): every write a keyed route makes (keyedMethod: a POST or a PATCH, and a
 // PUT or a DELETE of a route the rules of /api/v2 bind, apiRoute.v2Bound, which leaves out the
 // INFRA-979 tree's rows and the test hooks) commits in a transaction the shared pool opens, so the
@@ -183,7 +187,8 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // statement commits on its own and marks nothing; the process dying after it, before the answer is
 // kept, leaves a key a repeat takes over, and the write is made twice.
 //
-// It reads each route's handler from the routes table and follows it through the copy-lock guard's
+// It reads each route's handler from the source that declares it in a package of the module list
+// (tableRowsInSource) and follows it through the copy-lock guard's
 // graph (TestCopyLockComesBeforeEveryPendingRowAndEvent says how a call is resolved) through
 // everything the handler runs while its commit step is live: its own calls, a go statement's, and
 // the functions it hands a Go method (errgroup, WaitGroup) or anything else, since a handler that
@@ -207,10 +212,9 @@ func writingCallOf(functions []string) *regexp.Regexp {
 // issueCoverage (coverage.go:121) and loadArtifactDetails (artifacts.go:2447).
 // Reading the SQL a batch queues through a function-typed parameter, from the arguments its reached
 // callers pass, would bring them in.
-func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
-	t.Parallel()
+func everyKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T, table []apiRoute) {
 	var offences []string
-	for _, offence := range newKeyedWriteGuard(t).offences() {
+	for _, offence := range newKeyedWriteGuard(t, table).offences() {
 		offences = append(offences, offence.at+" in "+offence.function+": "+offence.why)
 	}
 	slices.Sort(offences)
@@ -224,18 +228,18 @@ func TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks(t *testing.T) {
 	}
 }
 
-// TestTheKeyedWriteGuardSeesWhatItGuards holds the guard to what it must see, so it cannot pass by
-// seeing nothing: every keyed write route of the table, the writes behind the comment and send
-// routes, the bare reads those handlers do make, the statement a caller names for a function that
-// takes its SQL as a parameter, a statement sent through queryer on the pool and none sent on a
-// transaction, the work a handler hands a Go method or starts with a go statement, and a select of
-// a SQL function that writes.
-func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
-	t.Parallel()
-	guard := newKeyedWriteGuard(t)
+// theKeyedWriteGuardSeesWhatItGuards is TestTheKeyedWriteGuardSeesWhatItGuards's walk of table, the
+// composed routes with their test hooks in. It holds the guard to what it must see, so it cannot
+// pass by seeing nothing: every keyed write route of the table, the writes behind the comment and
+// send routes, the bare reads those handlers do make, the statement a caller names for a function
+// that takes its SQL as a parameter, a statement sent through queryer on the pool and none sent on
+// a transaction, the work a handler hands a Go method or starts with a go statement, and a select
+// of a SQL function that writes.
+func theKeyedWriteGuardSeesWhatItGuards(t *testing.T, table []apiRoute) {
+	guard := newKeyedWriteGuard(t, table)
 	guard.offences()
 	var want []string
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		if keyedMethod(route) {
 			want = append(want, route.Method+" "+route.Pattern)
 		}
@@ -289,14 +293,15 @@ func TestTheKeyedWriteGuardSeesWhatItGuards(t *testing.T) {
 	}
 }
 
-// TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes holds the guard to the
+// theKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes is
+// TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes's walk of table, the composed
+// routes with their test hooks in. It holds the guard to the
 // mention sender's lane worker, which a keyed comment or delivery route starts through the sender's
 // own duty.Work (queueLocked, unpark). Only the server's background tracker (server.detached) runs
 // its work after the handler's commit step has ended, so the guard follows the Go of every other
 // Work.
-func TestTheKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T) {
-	t.Parallel()
-	guard := newKeyedWriteGuard(t)
+func theKeyedWriteGuardFollowsAKeyedHandlerIntoTheMentionSendersLanes(t *testing.T, table []apiRoute) {
+	guard := newKeyedWriteGuard(t, table)
 	guard.offences()
 	if !guard.reaches("api.mentionSender.serve") {
 		t.Error("the guard does not follow a keyed handler into the mention sender's lane worker " +
@@ -314,13 +319,15 @@ func (g *keyedWriteGuard) reachesLiteralIn(name string) bool {
 	return false
 }
 
-func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
+// newKeyedWriteGuard is the guard over the keyed routes of table, the composed routes with their
+// test hooks in.
+func newKeyedWriteGuard(t *testing.T, table []apiRoute) *keyedWriteGuard {
 	t.Helper()
 	graph := copyLockGraph(t)
 	guard := &keyedWriteGuard{
 		graph: graph, objects: map[*lockFunction]*types.Func{}, routes: map[string]*lockFunction{},
 		reached: map[*lockFunction]bool{}, poolStatements: map[string]int{}, interfaceStatements: map[string]int{},
-		carriers: map[*types.Func]int{},
+		carriers: map[*types.Func]int{}, table: table,
 	}
 	for object, fn := range graph.declared {
 		guard.objects[fn] = object
@@ -330,8 +337,8 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 		t.Fatalf("read the SQL functions the migrations define: %v", err)
 	}
 	guard.writingCall = writingCallOf(writing)
-	keyed := keyedRouteNames()
-	for _, row := range tableRowsInSource(t, graph) {
+	keyed := keyedRouteNames(table)
+	for _, row := range tableRowsInSource(t, graph, table) {
 		names := slices.DeleteFunc(slices.Clone(row.names), func(name string) bool { return !keyed[name] })
 		if len(names) == 0 {
 			continue
@@ -346,13 +353,13 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	return guard
 }
 
-// keyedRouteNames is the "<method> <pattern>" of every route register keys (keyedMethod), its test
-// hooks in: what a guard over keyed writes reads. A row's mounts are judged one by one, since
-// /api/v2 keys the PUT and the DELETE of a row outside the INFRA-979 tree that /api/v1 serves
-// unkeyed.
-func keyedRouteNames() map[string]bool {
+// keyedRouteNames is the "<method> <pattern>" of every route of table, the composed routes with
+// their test hooks in, that register keys (keyedMethod): what a guard over keyed writes reads. A
+// row's mounts are judged one by one, since /api/v2 keys the PUT and the DELETE of a row outside
+// the INFRA-979 tree that /api/v1 serves unkeyed.
+func keyedRouteNames(table []apiRoute) map[string]bool {
 	keyed := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		if keyedMethod(route) {
 			keyed[route.Method+" "+route.Pattern] = true
 		}
@@ -368,23 +375,23 @@ type sourceRow struct {
 	handler ast.Expr
 }
 
-// tableRowsInSource reads the table's routes from the source that declares them, since a handler
-// read at run time is a function value and what these guards ask is what that function's source
-// runs: each route file's routeDecl, whose method, pattern and handler fields name an http.Method
-// constant, a pattern and a method expression of the server, and each routeRow, whose method,
-// pattern and handler columns name an http.Method constant, a version-free pattern and a method
-// of the server. A route is named by every route the server mounts it as, read off the table with
-// its test hooks in: a route file at its pattern, a hook at its /api/v1 and its /api/v2/_test
-// path, a routeRow at /api/v1 and /api/v2 where it is mounted there. Every route the table mounts
-// is named by one route read here, so a declaration the read misses fails rather than leaving its
-// route out.
-func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
+// tableRowsInSource reads the routes of table, the composed routes with their test hooks in, from
+// the source that declares them in each package of the module list (moduleListPackages), since a
+// handler read at run time is a function value and what these guards ask is what that function's
+// source runs: each route file's routeDecl, whose method, pattern and handler fields name an
+// http.Method constant, a pattern and a method expression of the server, and each routeRow, whose
+// method, pattern and handler columns name an http.Method constant, a version-free pattern and a
+// method of the server. A route is named by every route of table it is mounted as: a route file
+// at its pattern, a hook at its /api/v1 and its /api/v2/_test path, a routeRow at /api/v1 and
+// /api/v2 where it is mounted there. Every route of table is named by one route read here, so a
+// declaration the read misses fails rather than leaving its route out.
+func tableRowsInSource(t *testing.T, graph *lockGraph, table []apiRoute) []sourceRow {
 	t.Helper()
 	// Each mounted route, and whether it is the mount of a routeRow rather than a route file's, so
 	// a routeRow is never named by a /api/v1 route at the same path (GET /api/v1 is a route file;
 	// the routeRow of the index at /api/v2 writes no /api/v1 path).
 	mounted := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+	for _, route := range table {
 		mounted[route.Method+" "+route.Pattern] = route.columns
 	}
 	// methodOf is the method an http.Method constant names; any other expression, such as the
@@ -416,8 +423,9 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 		}
 		rows = append(rows, row)
 	}
+	packages := moduleListPackages(t, graph.root)
 	for _, source := range graph.sources {
-		if source.file.Name.Name != "api" || strings.HasSuffix(source.path, "_test.go") {
+		if !slices.Contains(packages, graph.packageDir(source)) || strings.HasSuffix(source.path, "_test.go") {
 			continue
 		}
 		// declare reads one declaration, a routeDecl or a routeRow literal, kind naming which, and
@@ -438,7 +446,7 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 			if !ok {
 				return
 			}
-			pattern, readable := literalText(columns["Pattern"], "api", graph.constants)
+			pattern, readable := literalText(columns["Pattern"], source.file.Name.Name, graph.constants)
 			if !readable {
 				t.Errorf("%s holds a %s %s whose pattern the guard cannot read", source.path, method, kind)
 				return
@@ -489,6 +497,16 @@ func tableRowsInSource(t *testing.T, graph *lockGraph) []sourceRow {
 		t.Fatal("the guard reads no route off the source (route files, routeRows)")
 	}
 	return rows
+}
+
+// packageDir is the directory of source's package from the module's root, as the module list's
+// packages are named (moduleListPackages).
+func (g *lockGraph) packageDir(source moduleSource) string {
+	dir, err := filepath.Rel(g.root, filepath.Dir(source.path))
+	if err != nil {
+		return ""
+	}
+	return filepath.ToSlash(dir)
 }
 
 // walk marks fn and everything it runs while its request's commit step is live reached.

@@ -327,17 +327,16 @@ func typeHoldsIssue(typ reflect.Type, seen map[reflect.Type]bool) bool {
 	return false
 }
 
-// TestEveryRouteAnsweringAnIssueCarriesItsDueDate walks every declared route whose Response type
-// holds model.Issue or model.IssueSummary (through slices, page[T], and embedding) and proves that
-// every such route — including every listing form — carries due_date "2026-12-03" for an issue
-// holding that day.
-func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
-	t.Parallel()
+// everyRouteAnsweringAnIssueCarriesItsDueDate is TestEveryRouteAnsweringAnIssueCarriesItsDueDate's
+// walk of routes, the composed routes: it walks every route whose Response type holds model.Issue
+// or model.IssueSummary (through slices, page[T], and embedding) and proves that every such route —
+// including every listing form — carries due_date "2026-12-03" for an issue holding that day.
+func everyRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T, routes []apiRoute) {
 	const day = "2026-12-03"
 	want := new(day)
 
 	walked := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range routes {
 		if route.Shape.Response == nil {
 			continue
 		}
