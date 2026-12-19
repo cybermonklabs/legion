@@ -1,7 +1,8 @@
-// dispatch-proxy.ts as the rig runs it: a real process between a client and a stub of the run's
-// Dispatch, serving a planted recording of the plans read. The recording has the shape of the
-// body the plan ratings proof keeps (`plan_ratings_live_test.go`'s capture): the project key and
-// each issue key stand in `project`, `issues[i].issue` and `issues[i].plan.issue`.
+// dispatch-proxy.ts as the rig runs it: a real process. With --writes it stands between a client
+// and a stub of the run's Dispatch and logs write evidence; given a planted recording of the plans
+// read (--plans) that it must refuse, it stops before it listens. The recording has the shape of
+// the body the plan ratings proof keeps (`plan_ratings_live_test.go`'s capture): the project key
+// and each issue key stand in `project`, `issues[i].issue` and `issues[i].plan.issue`.
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -42,9 +43,7 @@ function goJson(value: unknown): string {
   return `${JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("&", "\\u0026")}\n`;
 }
 
-/** A plans answer of the captured shape, under `project` with its issues mapped by `key`. A
- *  reason names `<project>-12`, a key the map does not hold that starts with one it holds, which
- *  must stay as it is. */
+/** A plans answer of the captured shape, under `project` with its issues mapped by `key`. */
 function plansAnswer(project: string, key: (n: number) => string, planIds: readonly string[]) {
   return {
     project,
@@ -69,7 +68,7 @@ function plansAnswer(project: string, key: (n: number) => string, planIds: reado
       ratings: [
         {
           rating: 3,
-          reason: `The plan fit; ${CAPTURED}-12 stays, in <1 day & with no new task.`,
+          reason: "The plan fit.",
           step_id: planIds[i],
           ended_at: "2026-11-24T12:03:46.233434374Z",
         },
