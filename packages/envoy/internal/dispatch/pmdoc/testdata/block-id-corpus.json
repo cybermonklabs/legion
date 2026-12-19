@@ -36,6 +36,13 @@
             {"op": "copy-text", "from": {"block": "b", "offset": 0}, "to": {"block": "c", "offset": 0}},
             {"op": "paste-cut", "where": {"before": "b"}}
           ]
+        },
+        {
+          "name": "insert",
+          "says": "a whole copy of b inserted before b by a transaction that is no paste, as a peer's or a command's insert, which the count rule decides",
+          "steps": [
+            {"op": "copy-block", "block": "b", "where": {"before": "b"}}
+          ]
         }
       ],
       "go": [
