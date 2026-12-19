@@ -65,7 +65,13 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 		if rule.Kind == callerUndeclared {
 			t.Errorf("the socket %s states no caller rule", socket)
 		}
-		t.Logf("the socket GET %s: %s", socket, ruleText(rule))
+		text := ruleText(rule)
+		if socket == documentSocketPath.Pattern() {
+			// The socket's gate (gateBrowserCaller) refuses a credential at no browser 401, as the
+			// document service does, and not with the 403 a browser rule gives on a row.
+			text = rule.Kind.String() + " (refuses 401, as the document service does)"
+		}
+		t.Logf("the socket GET %s: %s", socket, text)
 	}
 }
 
