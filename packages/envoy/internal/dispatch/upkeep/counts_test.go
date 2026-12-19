@@ -100,6 +100,10 @@ func TestNoWriteDoesUpkeepInItsOwnTransactionWithoutTheKeptTriggers(t *testing.T
 		t.Fatal("the dropped schema still has kept coverage tables")
 	}
 	drain(t, w, f)
+	// The work after the commit queues each written item's text, and the counts alone cannot see a
+	// missed enqueue: an unqueued item counts as a queued one.
+	requireQueue(t, f, issue.Key, currentText(t, f, issue.Key))
+	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
 }
 
