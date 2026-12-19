@@ -403,14 +403,11 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
 	// A search walks meaning_vectors only where DISPATCH_MEANING_VECTOR_ARMS is on, through the
-	// residency configureRuntime made, which startStoreLoops prewarms (api.RunMeaningVectorPrewarm);
-	// a caller that made none gets one here. Off, the residency is nil, a server with no arm
-	// (api.Deps.MeaningVectors), whatever the caller handed in.
-	switch {
-	case !boot.MeaningVectorArms:
+	// residency configureRuntime made, which startStoreLoops prewarms (api.RunMeaningVectorPrewarm).
+	// Off, the residency is nil, a server with no arm (api.Deps.MeaningVectors), whatever the caller
+	// handed in.
+	if !boot.MeaningVectorArms {
 		built.MeaningVectors = nil
-	case built.MeaningVectors == nil:
-		built.MeaningVectors = api.NewMeaningVectorResidency()
 	}
 	// main starts the search items worker (startStoreLoops, api.RunSearchItemsWorker) before it
 	// serves, in every process, so no search drains the queue itself (api.Deps.SearchItemsWorkerRuns).

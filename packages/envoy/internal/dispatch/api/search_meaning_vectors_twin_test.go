@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -120,15 +120,6 @@ func twinDifference(subject, twin statementAnswer, subjectCopies, twinCopies str
 		differences = append(differences, fmt.Sprintf("walked copies %q against the twin's %q", subjectCopies, twinCopies))
 	}
 	return strings.Join(differences, "; ")
-}
-
-// vectorLiteral is v as pgvector's text form.
-func vectorLiteral(v []float32) string {
-	parts := make([]string, len(v))
-	for index, value := range v {
-		parts[index] = strconv.FormatFloat(float64(value), 'f', -1, 32)
-	}
-	return "[" + strings.Join(parts, ",") + "]"
 }
 
 // hiddenComment writes a comment on the world's issue whose windows, windows of them, are each
@@ -259,7 +250,7 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		seedExec(t, w.database, "embed the conversation file's comment, nearer the query than every readable window",
 			`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at, covers)
 			 select 'comment_block', 'comment/' || $1 || '#b1~' || g, 'Zebraquill wording here.', 'h', 'h', $2::vector, $3, now(), array['b1']
-			   from generate_series(1, $4::int) g`, hidden, vectorLiteral(angledVector(0.99, 5)), w.embedder.Identity(), windows)
+			   from generate_series(1, $4::int) g`, hidden, embed.Literal(angledVector(0.99, 5)), w.embedder.Identity(), windows)
 		subjectAnswer, twinAnswer := twinRead(t, w.database, w, reader, "", walked, true, nil), twinRead(t, twin, w, reader, "", walked, true, nil)
 		if !slices.Contains(subjectAnswer.items, "comment/"+w.comment) {
 			t.Fatalf("the reader read %v, without the readable comment %s, so this compares nothing", subjectAnswer.items, w.comment)

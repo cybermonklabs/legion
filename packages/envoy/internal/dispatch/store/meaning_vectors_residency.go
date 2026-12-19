@@ -137,9 +137,9 @@ const MeaningVectorRemovalMinimumCopies = 10
 // row (migration 20261219021500): an observation, not a count. A surviving owner's large shrink
 // leaves its old entries dead with no live near-duplicate beside them, the shape that traps a walk
 // (store README "Dead graph entries and recall"), but how often it happens could not be read from
-// production within its read bound on 2026-12-19, so the write path records it instead. The
-// decision it waits on, read from the table through INFRA's controller after #9339 deploys (the
-// dated plan line on INFRA-8556):
+// production within its read bound on 2026-12-19, so the write path records it instead. Which
+// design follows depends on what the table records in production (INFRA-8556's dated plan names
+// when it is read):
 //   - rare: wire meaning_vectors_net_removed into meaning_vectors_count_removal, so a surviving
 //     owner's shrink feeds the rebuild want too, with a per-partition cooldown;
 //   - frequent: a rebuild-rate design instead of a count.

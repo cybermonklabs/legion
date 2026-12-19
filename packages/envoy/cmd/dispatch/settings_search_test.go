@@ -39,10 +39,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_MEANING_VECTOR_ARMS": func(t *testing.T) {
-		// on hands the router a meaning vector residency, the one it was handed where there is one,
-		// so the prewarm and the search share it; unset or off hands it none, whatever it was
-		// handed (a server with no arm, api.Deps.MeaningVectors). Any other value refuses the boot,
-		// naming the variable and the value.
+		// on hands the router the meaning vector residency it was handed, the one configureRuntime
+		// made, so the prewarm and the search share it; unset or off hands it none, whatever it was
+		// handed (a server with no arm, api.Deps.MeaningVectors). appContextOptions makes none of its
+		// own. Any other value refuses the boot, naming the variable and the value.
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_VECTOR_ARMS": value})
 			if boot.MeaningVectorArms != on {
@@ -53,8 +53,8 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q: the router is handed the residency %t, any residency %t; want %t and %t",
 					value, options.MeaningVectors == handed, options.MeaningVectors != nil, on, on)
 			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); (options.MeaningVectors != nil) != on {
-				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q with no residency made: the router is handed one %t, want %t", value, options.MeaningVectors != nil, on)
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.MeaningVectors != nil {
+				t.Errorf("DISPATCH_MEANING_VECTOR_ARMS=%q with no residency made: the router is handed one, want none: configureRuntime makes it", value)
 			}
 		}
 		for _, value := range []string{"ON", "On", " on", "1", "true", "yes", "enabled"} {

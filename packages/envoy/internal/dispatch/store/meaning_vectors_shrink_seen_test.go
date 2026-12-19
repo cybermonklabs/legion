@@ -116,8 +116,10 @@ func TestASurvivingOwnersShrinkIsObservedAndCountsNothing(t *testing.T) {
 }
 
 // TestTheShrinkObservationIsOneNumber holds MeaningVectorShrinkObservedCopies to the SQL that applies
-// it (migration 20261219021500's meaning_vectors_embedding_delete_stmt): the net shrink is compared
-// with it once, so a change to one without the other fails here.
+// it (migration 20261219021500's meaning_vectors_embedding_delete_stmt), which compares it twice:
+// first with the copies the statement deleted, so a smaller removal computes no net shrink, then
+// with the net shrink. A change to the constant without both lines, or to one line alone, fails
+// here.
 func TestTheShrinkObservationIsOneNumber(t *testing.T) {
 	t.Parallel()
 	var text string
@@ -129,9 +131,13 @@ func TestTheShrinkObservationIsOneNumber(t *testing.T) {
 	if text == "" {
 		t.Fatal("no migration 20261219021500")
 	}
-	observed := fmt.Sprintf("if v_net >= %d then", MeaningVectorShrinkObservedCopies)
-	if got := strings.Count(text, observed); got != 1 {
-		t.Errorf("migration 20261219021500 holds %q %d times, want once", observed, got)
+	for _, observed := range []string{
+		fmt.Sprintf("elsif r.copies >= %d then", MeaningVectorShrinkObservedCopies),
+		fmt.Sprintf("if v_net >= %d then", MeaningVectorShrinkObservedCopies),
+	} {
+		if got := strings.Count(text, observed); got != 1 {
+			t.Errorf("migration 20261219021500 holds %q %d times, want once", observed, got)
+		}
 	}
 }
 
