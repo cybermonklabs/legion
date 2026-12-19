@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,14 +30,15 @@ const spendToken = "ghs_spend"
 // spendRig is a Dispatch built as main builds it against a GitHub of one installation. It counts
 // the merge bot's calls charged to that installation as the rate counter tells them
 // (githubrate.Counter.SetRecorder), the same calls envoy_dispatch_github_requests_total counts
-// under caller merge_bot; the listings of a commit's check runs; and the GitHub proxy's reads of
-// acme/widgets#1, the path an agent's gh call takes through Dispatch.
+// under caller merge_bot; the listings of a commit's check runs; the asks for a commit's pull
+// requests; and the GitHub proxy's reads of acme/widgets#1, the path an agent's gh call takes
+// through Dispatch.
 type spendRig struct {
-	database                   *store.Store
-	boot                       bootConfig
-	app                        *routes.AppContext
-	charged, listings, proxied atomic.Int64
-	handler                    http.Handler
+	database                               *store.Store
+	boot                                   bootConfig
+	app                                    *routes.AppContext
+	charged, listings, proxied, pullsAsked atomic.Int64
+	handler                                http.Handler
 }
 
 func newSpendRig(t *testing.T) *spendRig {
@@ -75,6 +75,9 @@ func newSpendRig(t *testing.T) *spendRig {
 		}
 		if r.URL.Path == "/repos/acme/widgets/pulls/1" {
 			rig.proxied.Add(1)
+		}
+		if strings.Contains(r.URL.Path, "/commits/") && strings.HasSuffix(r.URL.Path, "/pulls") {
+			rig.pullsAsked.Add(1)
 		}
 	}})
 	counter := githubrate.NewCounter()
@@ -260,30 +263,21 @@ var spendUnheaded = fmt.Sprintf("%040d", 99)
 // The merge bot stops at its budget of GitHub calls, and nothing else does. With the bot's budget
 // on the installation spent, a step whose reads would call GitHub sends none of those calls,
 // records no group and keeps the judgement; an agent's read through the GitHub proxy under the
-// same installation still reaches GitHub. Once the budget refills, the next step records the kept
-// judgement with the members the control recorded: the held read left no failed mark behind. The
-// control, the same step with budget left, calls GitHub and records members.
+// same installation still reaches GitHub. Once the budget refills, the next step asks GitHub again
+// for the commit whose ask the budget held, which left no failed mark, and records the kept
+// judgement. The control, the same step with budget left, asks GitHub for that commit and records
+// its judgement.
 func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 	t.Parallel()
 	rig := newSpendRig(t)
 	records := mergebotstore.New(rig.database.Pool)
-	judged := func(repo string) (int64, []int) {
+	judged := func(repo string) int64 {
 		t.Helper()
 		latest, err := records.LatestJudgement(t.Context(), repo)
 		if err != nil {
 			t.Fatal(err)
 		}
-		group, held, err := records.LastGroup(t.Context(), repo)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var members []int
-		if held {
-			for _, m := range group.Members {
-				members = append(members, m.Number)
-			}
-		}
-		return latest, members
+		return latest
 	}
 	stack := func(repo string) (mergewindow.Snapshot, mergewindow.Evaluation) {
 		t.Helper()
@@ -294,12 +288,12 @@ func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 
 	const control = "acme/spent-control"
 	cs, ce := stack(control)
+	asked := rig.pullsAsked.Load()
 	charged, _ := rig.step(t, rig.bot(control), cs, ce)
-	latest, want := judged(control)
-	if charged == 0 || latest != ce.Judgement || len(want) == 0 {
-		t.Fatalf("the control step made %d calls charged to the installation and recorded judgement %d (want %d) with members %v; "+
-			"want calls, so that a spent budget has a call to hold, and members, so that a group built on a held read differs",
-			charged, latest, ce.Judgement, want)
+	if asked = rig.pullsAsked.Load() - asked; charged == 0 || asked == 0 || judged(control) != ce.Judgement {
+		t.Fatalf("the control step made %d calls charged to the installation, %d asks for a commit's pull requests, and recorded judgement %d "+
+			"(want %d); want calls and asks, so that a spent budget has an ask to hold, and the judgement recorded",
+			charged, asked, judged(control), ce.Judgement)
 	}
 
 	// Spent: no call left, and none refilled for the next hour.
@@ -319,7 +313,7 @@ func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 	if charged != 0 {
 		t.Errorf("the step with the bot's budget spent made %d calls charged to the installation; want none", charged)
 	}
-	if latest, _ := judged(repo); latest == e.Judgement {
+	if latest := judged(repo); latest == e.Judgement {
 		t.Errorf("the step with the bot's budget spent recorded judgement %d; want none recorded, the judgement kept for a later step", latest)
 	}
 	proxied := rig.proxied.Load()
@@ -329,11 +323,14 @@ func TestASpentMergeBotBudgetHoldsTheBotsStepAndNoOtherCaller(t *testing.T) {
 	}
 
 	spend(75)
+	asked = rig.pullsAsked.Load()
 	bot.OnPass(t.Context(), repo)
 	bot.Step(t.Context())
-	if latest, members := judged(repo); latest != e.Judgement || !slices.Equal(members, want) {
-		t.Errorf("once the budget refilled, the next step recorded judgement %d (want %d) with members %v; want the control's %v",
-			latest, e.Judgement, members, want)
+	if asked = rig.pullsAsked.Load() - asked; asked == 0 {
+		t.Error("once the budget refilled, the next step asked GitHub nothing for the commit whose ask the budget held; want it asked again, with no failed mark left")
+	}
+	if latest := judged(repo); latest != e.Judgement {
+		t.Errorf("once the budget refilled, the next step recorded judgement %d; want the kept judgement %d", latest, e.Judgement)
 	}
 }
 
