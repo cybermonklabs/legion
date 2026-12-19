@@ -125,10 +125,8 @@ async function answerOnHeldClock(options: {
 /**
  * The limit of a command whose row is not about the limit: the time left before the row's
  * deadline (`timeLeft`). Only that deadline then stops a command that never answers, and a shell
- * this machine starts late is answered late rather than stopped. A real-clock limit of the row's
- * own (10 s, and 20 s for the row that prints 20,000 characters) decided these rows on a machine
- * that started the shell later than that: the command was stopped before it printed anything. A
- * row about the limit holds it on Bun's fake clock instead (`answerOnHeldClock`).
+ * this machine starts late is answered late rather than stopped. A row about the limit holds it on
+ * Bun's fake clock instead (`answerOnHeldClock`).
  */
 function deadlineLimitMs(): number {
   return Math.floor(timeLeft());

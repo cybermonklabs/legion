@@ -79,9 +79,12 @@ beforeAll(async () => {
  *  check names (`ENVOY_CONTEXT_FRAME_INTERVAL_MS`). */
 const CONTEXT_INTERVAL_MS = 2_000;
 
-/** How long a `!command` runs in the shell session before it is stopped
+/** How long a `!command` runs before it is stopped in the session of a row about that limit
  *  (`ENVOY_SHELL_COMMAND_LIMIT_MS`), the limit the check names. */
 const SHELL_LIMIT_MS = 2_000;
+
+/** The command's one guard: the `--timeout 266000` each test command of package.json sets. */
+const COMMAND_GUARD_MS = 266_000;
 
 /** The limit a session stops a `!command` at when nothing sets `ENVOY_SHELL_COMMAND_LIMIT_MS`:
  *  two minutes (`SHELL_COMMAND_LIMIT_MS` in extensions/envoy.ts). */
@@ -94,13 +97,29 @@ afterAll(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
 });
 
+/** Runs every step of `steps`, the last registered first, whichever step failed before it, and
+ *  throws the failures once every step has run: one as it is, several together. A step that fails
+ *  must not leave running the Oh My Pi a later step stops. */
+async function runSteps(steps: Cleanup): Promise<void> {
+  const failures: unknown[] = [];
+  for (const step of steps.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`);
+  }
+}
+
 /** A session of one case's own is torn down as that case ends (`startSession`'s `teardown`): each
  *  is a whole Oh My Pi, 630 to 800 MiB resident in an issue pod, and the cases that start one of
  *  their own would otherwise hold every one of them to the file's end. */
 const caseCleanup: Cleanup = [];
-afterEach(async () => {
-  for (const step of caseCleanup.splice(0).reverse()) await step();
-});
+afterEach(() => runSteps(caseCleanup));
 
 function text(reply: string): Block {
   return { type: "text", text: reply };
@@ -1117,40 +1136,23 @@ test.skipIf(skip)(
   }
 );
 
-/** The shell session, booted once: the `ENVOY_SHELL_COMMAND_LIMIT_MS` the check names, and a
- *  viewer attached, since a `!command`'s own frame is the live view's copy of it. The row about
- *  that limit runs its command here, and so do the rows that run none; a row whose command must
- *  answer runs it in a session of its own (`rowShellSession`). */
+/** The shell session, booted once, with a viewer attached, since a `!command`'s own frame is the
+ *  live view's copy of it. Its `!command` limit is the command's one guard: a command starts
+ *  inside its row, so counted from that start the limit runs past the row's deadline and Bun's
+ *  guard, and the session stops no command while a row waits on it. A machine that starts the
+ *  shell late answers the command late rather than stopped, and a row that runs long fails at the
+ *  wait it ran out on. The plugin reads one limit for all of a session's commands as it loads, so
+ *  the row about the limit runs its command in a session of its own. */
 let shellSessionPromise: Promise<SurfaceSession> | undefined;
 async function shellSession(): Promise<SurfaceSession> {
   shellSessionPromise ??= (async () => {
     const session = await startSession({
-      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(SHELL_LIMIT_MS) },
+      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(COMMAND_GUARD_MS) },
     });
     await session.arm();
     return session;
   })();
   return shellSessionPromise;
-}
-
-/**
- * A shell session of the calling row's own, with a viewer attached as the shell session has one,
- * whose `!command` limit is the time the row has left as the session starts. Counted from the
- * command's own later start, that limit runs past the row's deadline, so the session stops no
- * command while the row waits on it: a machine that starts the shell late answers the command
- * late rather than stopped, and a row that runs long fails at the wait it ran out on. The shell
- * session's 2 s limit stopped such a command before it printed anything once the shell started
- * later than that. The plugin reads one limit for all of a session's commands as it loads, so a
- * row that needs this limit cannot share the shell session, whose 2 s limit its own row reads.
- * The session ends with its row (`caseCleanup`).
- */
-async function rowShellSession(): Promise<SurfaceSession> {
-  const session = await startSession({
-    env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
-    teardown: caseCleanup,
-  });
-  await session.arm();
-  return session;
 }
 
 /** What the agent is told above a command and its output (`src/typed-shell.ts`). */
@@ -1210,7 +1212,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `!printf hi` is run by the session, and all three answers carry it",
   async () => {
-    const session = await rowShellSession();
+    const session = await shellSession();
     const turnsBefore = session.turns.length;
 
     const sent = await session.send("!printf hi");
@@ -1257,7 +1259,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `! printf hi` keeps the space after the mark in the reply and in the frame",
   async () => {
-    const session = await rowShellSession();
+    const session = await shellSession();
     const sent = await session.send("! printf hi");
     const reply = await session.reply(sent, "the reply to `! printf hi`");
     expect(reply).toStartWith("! printf hi\n\n");
@@ -1270,7 +1272,7 @@ test.skipIf(skip)(
 
 // The command runs where the session runs: `SessionContext.cwd`, not the test's directory.
 test.skipIf(skip)("a Send of `!pwd` answers the session's own directory", async () => {
-  const session = await rowShellSession();
+  const session = await shellSession();
   const sent = await session.send("!pwd -P");
   expect(await session.reply(sent, "the reply to `!pwd -P`")).toBe(
     `!pwd -P\n\n\`\`\`\n${realpathSync(session.workspace)}\n\`\`\``
@@ -1282,7 +1284,7 @@ test.skipIf(skip)("a Send of `!pwd` answers the session's own directory", async 
 test.skipIf(skip)(
   "a Send of a command reading the host's own variables answers with them set",
   async () => {
-    const session = await rowShellSession();
+    const session = await shellSession();
     const command = `!printf '%s|%s|%s|%s' "$OMPCODE" "$CLAUDECODE" "$GIT_EDITOR" "$GPG_TTY"`;
     const sent = await session.send(command);
     expect(await session.reply(sent, "the reply to the command reading the host's variables")).toBe(
@@ -1300,7 +1302,7 @@ test.skipIf(skip)(
 // limit, which the session's own record says it armed the command with, where the default is two
 // minutes. That limit is the time the row has left as the session starts (one millisecond more
 // where the two are equal), so a machine that starts the shell late answers the command late
-// rather than stopped. The second session's `.env` holds the shell session's 2 s limit alone, and
+// rather than stopped. The second session's `.env` holds the 2 s limit the check names alone, and
 // the session stops a `!sleep 600` at it, which its stop message names: a limit a `.env` sets
 // holds for a command that does not end. One limit holds for every command of a session, so the
 // two commands run in two sessions.
@@ -1309,10 +1311,7 @@ test.skipIf(skip)(
   async () => {
     let limitMs = 0;
     const firstCleanup: Cleanup = [];
-    const closeFirst = async () => {
-      for (const step of firstCleanup.splice(0).reverse()) await step();
-    };
-    caseCleanup.push(closeFirst);
+    caseCleanup.push(() => runSteps(firstCleanup));
     const session = await startSession({
       env: { GIT_DIR: "/elsewhere/.git" },
       teardown: firstCleanup,
@@ -1332,7 +1331,7 @@ test.skipIf(skip)(
     );
     // The session's one command, armed with the `.env`'s limit, and ended by its own end.
     expect(await session.shellRecord()).toEqual([{ index: 0, armedMs: limitMs, endedBy: "exit" }]);
-    await closeFirst();
+    await runSteps(firstCleanup);
 
     const limited = await startSession({
       teardown: caseCleanup,
@@ -1353,11 +1352,15 @@ test.skipIf(skip)(
 // No login shell: a login shell reads the profile of the HOME it runs with, and this session's
 // HOME holds one that prints a banner and runs a `cd` of its own, under each of the three names
 // the shells this machine resolves read. The command answers with the session's own directory
-// and with nothing but its own output, which is what R4 asks of it.
+// and with nothing but its own output, which is what R4 asks of it. The session's limit on a
+// `!command` is the time the row has left as it starts, so counted from the command's own later
+// start it runs past the row's deadline: a machine that starts the shell late answers the
+// command late rather than stopped, and a row that runs long fails at the wait it ran out on.
 test.skipIf(skip)(
   "a Send of `!pwd -P` answers the session's directory, though its HOME holds a profile",
   async () => {
     const session = await startSession({
+      env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(Math.ceil(timeLeft())) },
       prepare: async ({ home }) => {
         const profile = `printf 'a banner\\n'\ncd ${shellQuote(home)}\n`;
         for (const name of [".profile", ".bash_profile", ".zprofile"]) {
@@ -1374,7 +1377,7 @@ test.skipIf(skip)(
 
 // An Aside is the person's turn too, so it takes the same path and is answered the same way.
 test.skipIf(skip)("an Aside of `!printf hi` behaves as the Send does", async () => {
-  const session = await rowShellSession();
+  const session = await shellSession();
   const turnsBefore = session.turns.length;
 
   const sent = await session.send("!printf aside", { mode: "aside" });
@@ -1390,7 +1393,7 @@ test.skipIf(skip)("an Aside of `!printf hi` behaves as the Send does", async () 
 // Every `!` message is answered, one whose command printed nothing included: silence is an answer
 // a person must be given, or the message looks lost.
 test.skipIf(skip)("a Send of `!true` is answered, saying there was no output", async () => {
-  const session = await rowShellSession();
+  const session = await shellSession();
   const sent = await session.send("!true");
   expect(await session.reply(sent, "the reply to `!true`")).toBe(
     "!true\n\nThe command printed nothing."
@@ -1403,7 +1406,7 @@ test.skipIf(skip)("a Send of `!true` is answered, saying there was no output", a
 test.skipIf(skip)(
   "a Send of a command printing a NUL is answered with the NUL dropped",
   async () => {
-    const session = await rowShellSession();
+    const session = await shellSession();
     const sent = await session.send("!printf 'a\\0b'");
     expect(await session.reply(sent, "the reply to the command printing a NUL")).toBe(
       "!printf 'a\\0b'\n\n```\nab\n```"
@@ -1417,7 +1420,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `!exit 3` names the status in the frame and in the reply",
   async () => {
-    const session = await rowShellSession();
+    const session = await shellSession();
     const sent = await session.send("!exit 3");
     const answer =
       "!exit 3\n\nThe command printed nothing.\n\nThe command ended with exit status 3.";
@@ -1429,7 +1432,9 @@ test.skipIf(skip)(
 );
 
 // A command that would run for ten minutes is stopped at the session's limit, and the answer says
-// so rather than leaving the person waiting. That the command ran to the limit rather than being
+// so rather than leaving the person waiting. One limit holds for every command of a session, and
+// the shell session's is the command's guard, so this row's command runs in a session of its own
+// whose limit is the 2 s the check names. That the command ran to the limit rather than being
 // cut short is the session's own record of it (`SHELL_RECORD_FILE`, src/typed-shell.ts), written
 // as the command ends and so before the reply is posted: the delay the session armed the limit
 // for, and that the limit's timer, not a stop or the command's own end, is what ended it (the
@@ -1438,7 +1443,10 @@ test.skipIf(skip)(
 // all, inside the deadline every wait in this file shares. src/typed-shell.test.ts holds the
 // limit's timer on a fake clock.
 test.skipIf(skip)("a Send of `!sleep 600` is stopped at the limit and says when", async () => {
-  const session = await shellSession();
+  const session = await startSession({
+    env: { ENVOY_SHELL_COMMAND_LIMIT_MS: String(SHELL_LIMIT_MS) },
+    teardown: caseCleanup,
+  });
   const recorded = (await session.shellRecord()).length;
   const sent = await session.send("!sleep 600");
   const reply = await session.reply(sent, "the reply to `!sleep 600`");
@@ -1457,12 +1465,10 @@ test.skipIf(skip)("a Send of `!sleep 600` is stopped at the limit and says when"
 // time the row has left as the session starts, so it is still running when the second is taken
 // however long that takes: from the first command's own start that limit runs past the row's
 // deadline, so the session never stops it while the row waits, and a row that runs long fails at
-// the wait it ran out on. The default two minutes stopped the first once the row took longer than
-// that, and its reply then read as stopped. On the shell session's 2 s limit the first
-// `!sleep 600` could end before the second was taken, and the second then ran; the limit's own
-// answer is the row above's. The case releases the first in a `finally`, and its loop also ends
-// once the workspace is gone with the `holding` it wrote, so a case that fails leaves no shell
-// spinning after the binary is stopped.
+// the wait it ran out on. On the 2 s limit of the row above, the first command could end before
+// the second was taken, and the second then ran; the limit's own answer is that row's. The case
+// releases the first in a `finally`, and its loop also ends once the workspace is gone with the
+// `holding` it wrote, so a case that fails leaves no shell spinning after the binary is stopped.
 test.skipIf(skip)(
   "a second `!` sent while one runs is answered naming the command still running",
   async () => {
@@ -1494,7 +1500,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send whose command prints 20000 characters is cut at 8000 in the frame and the model's copy",
   async () => {
-    const session = await rowShellSession();
+    const session = await shellSession();
     const command = "!printf 'a%.0s' $(seq 1 20000)";
     const sent = await session.send(command);
     const cut = `${command}\n\n\`\`\`\n${"a".repeat(SHELL_OUTPUT_MAX)}\n\`\`\`\n\nThe output was cut at ${SHELL_OUTPUT_MAX} characters.`;
@@ -1513,7 +1519,7 @@ test.skipIf(skip)(
 test.skipIf(skip)(
   "a Send of `!!printf hi` runs `!printf hi` and answers with that shell's failure",
   async () => {
-    const session = await rowShellSession();
+    const session = await shellSession();
     const sent = await session.send("!!printf hi");
     const reply = await session.reply(sent, "the reply to `!!printf hi`");
     expect(reply).toStartWith("!!printf hi\n\n```\n");

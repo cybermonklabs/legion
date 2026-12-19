@@ -114,7 +114,7 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { settled, until } from "@legion/test-fixtures/wait";
+import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
 import { decode } from "@toon-format/toon";
@@ -18842,20 +18842,26 @@ describe("envoy OMP extension", () => {
       /**
        * Boots ses_delivery on a host that runs typed input, in a working directory of its own and
        * with a viewer watching its live stream. The limit a command is stopped after is read when
-       * the extension instance is made, so it is set before the boot; `afterEach` clears it.
+       * the extension instance is made, so it is set before the boot; the harness deletes it after
+       * every row (`rowSetVariables`). A row that names no `limitMs` gives its commands the time the
+       * row has left as the session boots: counted from a command's own later start, that limit
+       * runs past the row's deadline, so the session stops no command while the row waits on it,
+       * and a row that runs long fails at the wait it ran out on.
        *
        * The session shuts down when its row ends (`rowSessionShutdown`), and its shutdown kills the
        * command it still runs, as a host's does; the row's end then waits for each loop the row
        * recorded (`loopRunning`) to have ended. A row that fails before it lets its command go
-       * would otherwise leave that command running into the rows after it, until its limit (two
-       * minutes by default) or bun's exit ends it.
+       * would otherwise leave that command running into the rows after it, until its limit or
+       * bun's exit ends it.
        *
        * `loopRunning` waits for a loop command that writes its own pid to `file` as its first act
-       * (`echo $$ > FILE`) to be running. The shell creates the file when it opens it for `echo`,
-       * before `echo` writes to it, so the pid is read once the file holds it as one whole line.
-       * Its end is taken while the loop still waits for its row, so it names the loop's own
-       * process: `processEnded` tells a zombie, and a pid the kernel has given another process
-       * since, from the loop itself.
+       * (`echo $$ > FILE`) to be running, and answers that pid. The shell creates the file when it
+       * opens it for `echo`, before `echo` writes to it, so the pid is read once the file holds it
+       * as one whole line: an empty read is pid 0, and `kill(0, 0)` asks about this process's own
+       * group, not the command, which Linux answers is there and gVisor, answering with the last
+       * answer of the group, can answer EPERM. Its end is taken while the loop still waits for its
+       * row, so it names the loop's own process: `processEnded` tells a zombie, and a pid the
+       * kernel has given another process since, from the loop itself.
        */
       const bootShellSession = async (
         query: string,
@@ -18885,9 +18891,7 @@ describe("envoy OMP extension", () => {
       ) => {
         const work = mkdtempSync(join(tmpdir(), "envoy-shell-case-"));
         workDirectories.push(work);
-        if (options.limitMs !== undefined) {
-          process.env.ENVOY_SHELL_COMMAND_LIMIT_MS = String(options.limitMs);
-        }
+        process.env.ENVOY_SHELL_COMMAND_LIMIT_MS = String(options.limitMs ?? Math.ceil(timeLeft()));
         const session = await bootDirectSession(query, {
           cwd: work,
           sendUserInput: async () => ({ handled: "prompt" }),
@@ -18911,7 +18915,13 @@ describe("envoy OMP extension", () => {
             const text = existsSync(file) ? readFileSync(file, "utf8") : "";
             return /^\d+\n$/u.test(text) ? text : undefined;
           });
-          loopEnds.push(processEnded(Number(written)));
+          const pid = Number(written);
+          const ended = processEnded(pid);
+          // The row's end reads this promise. Handled from now, a row that hangs before it lets
+          // its loop go fails at its own wait, not at this one's deadline.
+          ended.catch(() => undefined);
+          loopEnds.push(ended);
+          return pid;
         };
         natsState.controls
           .get("agentstream.ses_delivery.control")
@@ -20241,27 +20251,18 @@ describe("envoy OMP extension", () => {
       // the kill ends the group is `src/typed-shell.ts`'s own contract, proven in its own rows,
       // one of which starts a real shell in a process that exits and shows nothing survives it.
       test("ends a running command when the session shuts down", async () => {
-        const { agent, context, fixture, replied, replies, work } = await bootShellSession(
-          "shell-command-shutdown-kill",
-          // Written in the session's own working directory, which the command runs in: the pid
-          // is the group's leader, and `exec` leaves the shell's own pid to `sleep`.
-          { accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }) }
-        );
-        const pidFile = join(work, "pid");
+        const { agent, context, fixture, loopRunning, replied, replies, work } =
+          await bootShellSession(
+            "shell-command-shutdown-kill",
+            // Written in the session's own working directory, which the command runs in: the pid
+            // is the group's leader, and `exec` leaves the shell's own pid to `sleep`.
+            { accept: () => ({ accepted: true, body: "!echo $$ > pid; exec sleep 600" }) }
+          );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-shutdown-kill"));
         // The command itself, not the agent's copy of its report: nothing is sent until the
-        // command ends, and this one would run for ten minutes. The shell creates `pid` when it
-        // opens it for `echo`, before `echo` writes to it, so the file can be there and empty; the
-        // pid is read once the file holds it as one whole line, as `echo` writes it. An empty read
-        // is pid 0, and `alive(0)` asks about this process's own group, not the command: Linux
-        // answers that it is there, and gVisor, which answers kill(0, 0) with the last answer of
-        // the group, can answer EPERM.
-        const written = await until("the command to write its pid", () => {
-          const text = existsSync(pidFile) ? readFileSync(pidFile, "utf8") : "";
-          return /^\d+\n$/u.test(text) ? text : undefined;
-        });
-        const pid = Number(written);
+        // command ends, and this one would run for ten minutes.
+        const pid = await loopRunning(join(work, "pid"), "the command to write its pid");
         expect(pid).toBeGreaterThan(0);
         // The command is still running: nothing but the shutdown below ends it.
         expect(alive(pid)).toBe(true);
