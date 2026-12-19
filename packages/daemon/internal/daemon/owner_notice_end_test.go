@@ -63,12 +63,17 @@ func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Cont
 }
 
 // deliver runs the outbox once at the moment at over the rig's due rows, as the daemon's executor
-// does, with publisher answering each publish and the owner's claim supervised idle in its session.
+// does, with publisher answering each publish and the owner's claim supervised idle in its session,
+// and settles with Envoy's receipt each notice the publish left held: a publish its holder answered
+// 200 holder ends its notice only on that receipt (the core's stored answer), which this rig's
+// publisher does not send of its own.
 func (r *acceptanceRig) deliver(at time.Time, publisher outboxNotices) {
 	r.t.Helper()
-	if err := r.runner(&heldClock{at: at}, publisher).RunOnce(r.ctx); err != nil {
+	runner := r.runner(&heldClock{at: at}, publisher)
+	if err := runner.RunOnce(r.ctx); err != nil {
 		r.t.Fatalf("run the outbox at %s: %v", at.Format(time.RFC3339), err)
 	}
+	sessionsTakeHeldNotices(r.t, runner, at)
 }
 
 // runner is the daemon's executor on clock, with publisher answering each publish and the owner's
@@ -425,18 +430,17 @@ func newEndCase(t *testing.T, shape endShape, state supervise.ClaimState, starts
 	return &endCase{ownerBase: base, sup: sup, key: key, architect: architect, clock: &heldClock{at: base.at}}
 }
 
-// deliver queues notice, an owner-step of run 1, and runs the outbox over it, which finishes its
-// row; a run more posts the message the notice core wrote it on its issue as, where it moved, and
-// no row is left.
+// deliver queues notice, an owner-step of run 1, and runs the outbox over it: the run publishes it
+// or writes it on its issue, Envoy's receipt settles a publish its holder answered 200 holder, and
+// a run more posts the message the notice core wrote a moved notice on its issue as. No row is left.
 func (c *endCase) deliver(notice record.Notice, publisher outboxNotices) {
 	c.t.Helper()
 	enqueueOutbox(c.t, c.pool, c.records, mustOutboxRow(c.t, c.key, notice, c.at.Add(-time.Minute)))
 	runner := ownerRunner(c.pool, c.records, publisher, c.sup, c.clock.Now)
-	for range 2 {
-		if err := runner.RunOnce(context.Background()); err != nil {
-			c.t.Fatalf("run the outbox: %v", err)
-		}
+	if err := runner.RunOnce(context.Background()); err != nil {
+		c.t.Fatalf("run the outbox: %v", err)
 	}
+	sessionsTakeHeldNotices(c.t, runner, c.clock.Now())
 	if rows := outboxRows(c.t, c.pool); rows != 0 {
 		c.t.Fatalf("%d rows are left after the owner-step's end, want none", rows)
 	}

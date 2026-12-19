@@ -2,10 +2,13 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -225,6 +228,56 @@ func (r *coreRig) report(kind, topic string, row int64) {
 		r.t.Fatalf("apply Envoy's %s of row %d on %s: %v", kind, row, topic, err)
 	}
 	r.run()
+}
+
+// sessionsTakeHeldNotices applies Envoy's receipt that a session of its recipient took each notice
+// runner's core still holds, as the notice-report consumer applies one (noticeReports), and runs
+// the outbox once more. A publish its holder answered 200 holder leaves the notice held until that
+// receipt comes (the core's stored answer), so a rig whose publisher answers 200 holder and that
+// sends no report of its own settles its rows with this.
+func sessionsTakeHeldNotices(t *testing.T, runner *outbox, at time.Time) {
+	t.Helper()
+	ctx := context.Background()
+	var run noticeRun
+	if err := store.TransactWith(ctx, runner.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var body []byte
+		err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`,
+			noticeCoreName, runner.dispatchProject).Scan(&body)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return json.Unmarshal(body, &run)
+	}); err != nil {
+		t.Fatalf("read the notice core's state: %v", err)
+	}
+	for _, x := range run.State.Notices {
+		row, ok := strings.CutPrefix(x.ID, "outbox/")
+		if !ok {
+			continue
+		}
+		id, err := strconv.ParseInt(row, 10, 64)
+		if err != nil {
+			t.Fatalf("read the row of notice %s: %v", x.ID, err)
+		}
+		role := x.To.Role()
+		if x.To.Controller() {
+			role = string(claim.ControllerToken(runner.project))
+		}
+		report := intake.NoticeReport{Kind: intake.NoticeReportTaken, Role: role, Key: record.OutboxKey(id), At: at,
+			Report: fmt.Sprintf("taken-%s-%d", role, id)}
+		if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := noticeReports{r: runner}.Apply(ctx, tx, report)
+			return err
+		}); err != nil {
+			t.Fatalf("apply Envoy's receipt of row %d on %s: %v", id, role, err)
+		}
+	}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the outbox after the receipts: %v", err)
+	}
 }
 
 // noticeBound is the notice core's bound at each target: Envoy's keep and its longest expiry lag

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // The two notices of a pod no path can read each write how they ended on the store's record of
@@ -89,7 +91,13 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
 			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
 
-			if err := runner.notice(ctx, architectRow, architect); err != nil {
+			// A publish its holder answered 200 holder leaves its notice held for Envoy's receipt,
+			// so the row waits; the record of its delivery is written at the publish either way.
+			err = runner.notice(ctx, architectRow, architect)
+			if tc.delivered && !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the architect's row = %v, want it held for Envoy's receipt", err)
+			}
+			if !tc.delivered && err != nil {
 				t.Fatalf("run the architect's row: %v", err)
 			}
 			got := observed()
@@ -117,8 +125,15 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			}
 			publisher.holds(legionController, "ses_controller")
 			clock = clock.Add(time.Minute)
+			if err := runner.controllerNotice(ctx, controllerRow, controller); !errors.Is(err, wait.ErrWaiting) {
+				t.Fatalf("the controller's row once the controller holds its role = %v, want it held for Envoy's receipt", err)
+			}
+			// The controller's session took it: the receipt ends the notice, and the row's next run
+			// writes the record, since a publish its holder answered 200 holder ends on the receipt
+			// alone.
+			sessionsTakeHeldNotices(t, runner, clock)
 			if err := runner.controllerNotice(ctx, controllerRow, controller); err != nil {
-				t.Fatalf("run the controller's row once the controller holds its role: %v", err)
+				t.Fatalf("run the controller's row after Envoy's receipt: %v", err)
 			}
 			done := observed()
 			if done.Controller.Outcome != store.NoReaderDelivered || !done.Controller.DeliveredAt.Equal(clock) {
