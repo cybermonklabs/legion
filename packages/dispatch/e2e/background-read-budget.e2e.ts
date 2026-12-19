@@ -5,8 +5,6 @@
  *  real writes and PostgreSQL answers every read */
 import { setTimeout as delay } from "node:timers/promises";
 
-import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/features/credentials/pending";
-
 import { createComment, createIssue, patchIssue } from "./api";
 import {
   admissionClaims,
@@ -38,7 +36,6 @@ import {
   validWebIdentifier,
 } from "./server-request-log";
 import { type Browser, type BrowserContext, expect, test } from "./test";
-import { TIMED_POLL_COUNT, TIMED_POLL_HEADER, tagTimedPolls } from "./timed-polls";
 import { asUser } from "./users";
 
 test.setTimeout(180_000);
@@ -553,73 +550,61 @@ test("an event that arrives during a wait or a flight is still owed and read aft
   }
 });
 
-// `refetch-budget.e2e.ts` leaves a poll's own tick out of its windows by `tagTimedPolls`. A
-// background read now waits for admission before its fetch, so the tick's read reaches transport
-// after the interval callback has returned. This row holds the tag to the tick across that wait,
-// and holds a read of the same path that a real incomplete replay causes to no tag at all.
-// SLOW(>=2s): a page loads, its credential poll's tick waits behind the held admission lock, and
-// a reconnect the server answers with an incomplete replay refreshes the same path.
-test("a poll's own tick stays tagged through the admission wait, and a replay's read of the same path does not", async ({
+/** The interval both polls the list views replaced read at: the credential requests and the agent
+ *  states, each a background read every 15 s while a page was open. */
+const REPLACED_POLL_MS = 15_000;
+
+/** The paths those two polls read. */
+const REPLACED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents/states"];
+
+// The credential requests and the agent states reach the page through their list views, which
+// replaced the two reads it sent on a timer. So a page left alone sends neither however far its
+// clock runs: two background reads fewer each 15 s than when this row held a poll's tick to its
+// tag (`tagTimedPolls`, which `refetch-budget.e2e.ts` left the ticks out of its windows by). No
+// poll remains to tag, and no window leaves a read out. The row's control: a read of each path the
+// page sends from a timer of its own, on the same clock, is counted, so a count that could not see
+// a timer's read of those paths fails here.
+// SLOW(>=2s): a page loads, and its clock runs two of the replaced polls' intervals.
+test("a page left alone sends no timed read of the credential requests or the agent states, which their views replaced", async ({
   browser,
 }) => {
   const scene = await seedBudgetScene(4);
   const alice = await asUser(browser, "alice");
   try {
-    let recover: (() => Promise<void>) | undefined;
-    const { page, traffic } = await openBudgetPage(alice, scene, async (opening) => {
-      // The clock first, as the rows that count with the tag install it, so the tag wraps the
-      // clock's own interval.
-      await opening.clock.install();
-      await tagTimedPolls(opening);
-      recover = await recoveryControl(opening);
-    });
-    if (recover === undefined) throw new Error("recovery control was not installed");
-    const polls: { at: number; purpose: string | undefined; tagged: boolean }[] = [];
-    page.on("request", (request) => {
-      if (new URL(request.url()).pathname !== "/api/v1/credential-requests") return;
-      const headers = request.headers();
-      polls.push({
-        at: Date.now(),
-        purpose: headers["dispatch-web-read"],
-        tagged: headers[TIMED_POLL_HEADER] === "1",
-      });
-    });
-    expect(
-      await page.evaluate((count) => Reflect.get(window, count)?.started, TIMED_POLL_COUNT),
-      "poll intervals the timed-poll tag wrapped"
-    ).toBeGreaterThan(0);
-
-    const release = await holdAdmission(page);
-    const tickFrom = polls.length;
-    await page.clock.runFor(CREDENTIAL_POLL_INTERVAL_MS);
-    await expect
-      .poll(() => admissionClaims(page), { message: "the tick's read waits for admission" })
-      .toBeGreaterThan(1);
-    expect(polls.slice(tickFrom), "the held tick sends nothing yet").toEqual([]);
-    const releasedAt = Date.now();
-    await release();
-    await expect.poll(() => polls.length).toBeGreaterThan(tickFrom);
-    const tick = polls[tickFrom];
-    expect(tick.at, "the tick's read went out after its callback returned").toBeGreaterThanOrEqual(
-      releasedAt
+    const { page, traffic } = await openBudgetPage(alice, scene, (opening) =>
+      opening.clock.install()
     );
-    expect(tick).toMatchObject({ purpose: "background", tagged: true });
-
-    const replayFrom = polls.length;
-    const startsFrom = traffic.feedStarts.length;
-    await recover();
-    await expect
-      .poll(() => traffic.feedStarts.slice(startsFrom).includes(false), {
-        message: "UNKNOWN: the server did not answer with an incomplete replay",
-      })
-      .toBe(true);
-    await expect.poll(() => polls.length).toBeGreaterThan(replayFrom);
-    expect(polls[replayFrom]).toMatchObject({ purpose: "background", tagged: false });
-    report("timed poll tag", {
-      replayRead: polls[replayFrom],
-      tickDelayAfterReleaseMs: tick.at - releasedAt,
-      tickRead: tick,
+    await settledBrowser(traffic);
+    const replaced = (from: number) =>
+      traffic.starts.slice(from).filter((start) => REPLACED_POLLS.includes(start.path));
+    const idleFrom = traffic.starts.length;
+    await page.clock.runFor(2 * REPLACED_POLL_MS);
+    await settledBrowser(traffic);
+    const idle = traffic.starts.slice(idleFrom);
+    report("replaced polls", {
+      backgroundStarts: idle.filter((start) => start.purpose === "background").length,
+      replacedPollReads: replaced(idleFrom).length,
+      starts: idle.map((start) => `${start.purpose} ${start.method} ${start.path}`),
     });
+    expect(replaced(idleFrom), "reads of the replaced polls' paths while the page idles").toEqual(
+      []
+    );
+
+    const controlFrom = traffic.starts.length;
+    await page.evaluate(
+      ({ delay, paths }) => {
+        setTimeout(() => {
+          for (const path of paths) void fetch(path);
+        }, delay);
+      },
+      { delay: REPLACED_POLL_MS, paths: REPLACED_POLLS }
+    );
+    await page.clock.runFor(REPLACED_POLL_MS);
+    await settledBrowser(traffic);
+    expect(
+      replaced(controlFrom).map((start) => start.path),
+      "the control's timed reads of the same paths are counted"
+    ).toEqual([...REPLACED_POLLS]);
   } finally {
     await alice.close();
   }

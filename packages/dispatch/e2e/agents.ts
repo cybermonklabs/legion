@@ -294,9 +294,7 @@ export async function spendPageTime(page: Page, ms: number): Promise<void> {
  * the retry policy's two retries of the refused read are out, and each retry waits on a page
  * timer armed when the refusal before it comes back over the real network, so no single jump
  * fires both: a jump fires the retry whose refusal is in, and the pause between two jumps lets
- * the next refusal come back. A page that polls the agent list every 15 s
- * (`AGENT_REGISTRY_POLL_MS`) polls as the jumps pass its interval. `message` names what is waited
- * for, for a failure to say.
+ * the next refusal come back. `message` names what is waited for, for a failure to say.
  */
 export async function spendPageTimeUntil(
   page: Page,

@@ -594,7 +594,7 @@ func TestTheReadAheadCountsOpenGapsAgainstItsLimit(t *testing.T) {
 }
 
 // marksBothWays is the marks of every committed event above after, read both ways: as the ordered
-// feed builds them (markOf of each event the relay's page reads), in id order, and as the read
+// feed builds them (listMarkOf of each event the relay's page reads), in id order, and as the read
 // ahead reads them (readMarksAhead), by id. The page is read first, so the read ahead, a later
 // statement, reads every event the page holds, and maybe events that committed since.
 func marksBothWays(t *testing.T, served *server, database *store.Store, after int64) ([]listMark, map[int64]listMark) {
@@ -611,7 +611,7 @@ func marksBothWays(t *testing.T, served *server, database *store.Store, after in
 	}
 	ordered := make([]listMark, len(page))
 	for index, event := range page {
-		ordered[index] = markOf(event)
+		ordered[index] = listMarkOf(event)
 	}
 	read, err := served.readMarksAhead(t.Context(), after, maxEventReplay, nil, 0, time.Time{})
 	if err != nil {
@@ -630,7 +630,7 @@ func describeMark(mark listMark) string {
 }
 
 // A mark the read ahead reads (readMarksAhead) is the mark the ordered feed builds of the same
-// event (markOf of the event the relay's page reads), field for field, for every event of a write
+// event (listMarkOf of the event the relay's page reads), field for field, for every event of a write
 // of each kind a list kind's rule reads: an ask event (its ask, its session actor, its issue and
 // project), a comment that names its ask (ask_id), an issue.updated (changed), a document's event
 // (its document, and its project through the document), the reader's snooze (login, changed), a

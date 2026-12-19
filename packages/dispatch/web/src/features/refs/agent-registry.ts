@@ -286,12 +286,10 @@ const seenAgentsList: LiveList<"agents", AgentsRead<SeenAgentRow>> = {
   fallback: async (reader) => routeAnswer((await reader.listAgents()).map(seenRowOf)),
 };
 
-/** The key of the read the view of every session with `seen` lands in (`useAgentRows`): what a
- *  person's opening of a reader of every session asks for (`requestQueryRead`), so its route read
- *  after a refusal, where one is out, goes as theirs. */
-export function agentRowsReadKey(): QueryKey {
-  return seenAgentsList.readQuery.queryKey;
-}
+/** The read the view of every session with `seen` lands in (`useAgentRows`), as `agentStatesQuery`
+ *  is a chunk's: what a person's opening of a reader of every session asks for by its key
+ *  (`requestQueryRead`), so its route read after a refusal, where one is out, goes as theirs. */
+export const agentRowsQuery = () => projectedReadQuery(seenAgentsList);
 
 /** The view of every session without `seen`: the state rows alone, read from `GET /api/v1/agents`
  *  after a refusal. The route orders its rows by seen time, so they are sorted into the view's

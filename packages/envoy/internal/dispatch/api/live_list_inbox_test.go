@@ -782,7 +782,7 @@ func TestAnInboxViewTakesEveryReferencesPublication(t *testing.T) {
 		projects: map[string]struct{}{"TEST": {}},
 	}}
 	// The event has no owner, so the relay's mark of it names no issue, document, project or ask
-	// (markOf).
+	// (listMarkOf).
 	mark := listMark{Type: "references.published"}
 	if !inboxTakesMark(view, mark) {
 		t.Error("a references.published that names nothing the view lists takes a mark = false, want true")

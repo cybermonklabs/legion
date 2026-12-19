@@ -25,7 +25,7 @@ import { WordedLinksMarked } from "./RefLink";
 import { ReferenceHostIs } from "./reference-host";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { shortForm } from "./routes";
-import { WHOLE_TEXT, WHOLE_TEXT } from "./task-comments";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
