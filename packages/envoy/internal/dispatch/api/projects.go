@@ -29,7 +29,7 @@ const projectListQuery = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, ` + deliveryrank.SettingColumn + ` as rank_order, ` + store.ProjectRankRevisionColumn + ` as rank_revision
 		from projects p` + deliveryrank.SettingJoin + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
-		order by p.key
+		where current_user <> 'dispatch_app' order by p.key
 	`
 
 // projectOpenAsksJoin joins each project row `p` to its open asks' count, open_asks.total, in one

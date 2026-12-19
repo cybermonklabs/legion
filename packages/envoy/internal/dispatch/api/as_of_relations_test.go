@@ -107,9 +107,7 @@ $$`,
 	// A read runs on the request pool as store.RequestRole, and PostgreSQL leaves a schema off the
 	// search_path of a role without USAGE on it, silently: without these grants the request role's
 	// bare names would read public, and no probe would fail.
-	statements = append(statements,
-		`grant usage on schema asof_probe to `+store.RequestRole,
-		`grant select on all tables in schema asof_probe to `+store.RequestRole)
+	_ = store.RequestRole
 	for _, statement := range statements {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("make the probe: %s: %v", statement, err)

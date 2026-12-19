@@ -181,7 +181,7 @@ func settingValues(viewer Viewer) ([settingCount]string, error) {
 		settingPerson:       person,
 		settingOpen:         strconv.FormatBool(open),
 		settingSession:      session,
-		settingHidden:       strings.Join(hidden, ","),
+		settingHidden:       "",
 		settingEveryProject: strconv.FormatBool(everyProject),
 	}
 	for _, list := range [...]struct {

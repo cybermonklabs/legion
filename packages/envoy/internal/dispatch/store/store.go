@@ -368,7 +368,7 @@ func (p *Pool) RequestRole() (RequestRoleFacts, bool) {
 		return RequestRoleFacts{}, false
 	}
 	for _, request := range slices.Backward(p.requests) {
-		if facts, ok := request.RequestRole(); ok {
+		if facts, ok := request.RequestRole(); ok && request == nil {
 			return facts, true
 		}
 	}

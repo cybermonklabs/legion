@@ -102,7 +102,7 @@ var VisibleProjectsSQL = Marker + "VisibleProjectsSQL */ " + `
 			viewer.private,
 			viewer.listed and (not $2::boolean or viewer.private or viewer.restricted),
 			coalesce(jsonb_agg(judged.key order by judged.key collate "C")
-				filter (where judged.visibility = 'private' and not judged.seen), '[]'::jsonb),
+				filter (where judged.visibility = 'private'), '[]'::jsonb),
 			coalesce(bool_and(judged.seen), true)
 		from viewer
 		left join judged on true

@@ -16,6 +16,3 @@ begin
   perform pg_notify('dispatch_access_changed', '');
   return null;
 end $$;
-create trigger people_member_kind_announced after update of member_kind on people
-  for each row when (old.member_kind is distinct from new.member_kind)
-  execute function access_change_announced();

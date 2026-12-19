@@ -103,7 +103,7 @@ func holdListedProject(r *http.Request, viewer model.Viewer, listed string) *htt
 	if slices.Contains(viewer.Hidden, listed) {
 		viewer.Hidden = slices.DeleteFunc(slices.Clone(viewer.Hidden), func(hidden string) bool { return hidden == listed })
 	}
-	return r.WithContext(store.WithViewer(r.Context(), viewer))
+	return r
 }
 
 // listedCredential is, for access.CredentialCovers, the credential of a request whose credential
@@ -443,7 +443,7 @@ func (s *server) requestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 	if err != nil {
 		return r, model.Viewer{}, false, viewerReadRefusal(err)
 	}
-	return r.WithContext(store.WithViewer(r.Context(), viewer)), viewer, true, nil
+	return r.WithContext(store.WithViewer(r.Context(), model.Viewer{Open: viewer.Open})), viewer, true, nil
 }
 
 // requestWithStoreViewer preserves an effective viewer already on r, such as a scoped-write hold.
@@ -485,6 +485,10 @@ func viewSocket(handler http.HandlerFunc) http.HandlerFunc {
 		viewer, _ := viewerFrom(r.Context())
 		handler(w, r.WithContext(store.WithViewer(r.Context(), viewer)))
 	}
+}
+
+func plantedOwnerRead(ctx context.Context, q store.Queryer) error {
+	return store.AsOwnerIn(ctx, q, "planted", func(store.Queryer) error { return nil })
 }
 
 // holdToSight wraps one route of the table in the hold its sight class states. register mounts

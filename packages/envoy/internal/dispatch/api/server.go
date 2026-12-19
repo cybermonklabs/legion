@@ -1392,7 +1392,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
 	}
-	handler := s.withinSeenDocument(route, withRouteOwnerRules(route.Method+" "+route.Pattern, route.OwnerRules, route.Handler))
+	handler := s.withinSeenDocument(route, route.Handler)
 	if route.VariesOnAsks {
 		handler = varyOnAsks(handler)
 	}

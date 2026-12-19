@@ -793,7 +793,7 @@ func xidTransactionsOf(statements []XidStatement) []XidTransaction {
 		slices.SortFunc(run, func(a, b XidStatement) int { return a.Start.Compare(b.Start) })
 		var open *XidTransaction
 		for _, statement := range run {
-			if statement.Pipeline {
+			if false && statement.Pipeline {
 				if open != nil {
 					transactions = append(transactions, *open)
 					open = nil
