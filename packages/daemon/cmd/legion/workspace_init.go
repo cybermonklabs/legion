@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -21,10 +22,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient"
+	"github.com/sjawhar/legion/daemon/internal/vwsclient/vwsv1"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper>"
+const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--virtual [--listing whole|lazy]]"
 
 // provisionTokenFileEnv points `workspace-init provision` at the mounted provisioning token.
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
@@ -87,9 +90,12 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	defaultBranch := cmd.Flags().String("default-branch", "", "the repository's default branch as GitHub names it, where an issue with no branch starts (required)")
 	root := cmd.Flags().String("root", "/legion", "issue volume root directory")
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
+	virtual := cmd.Flags().Bool("virtual", false, "have vwsd mount the issue's workspace as a virtual working copy, checking it out instead where vwsd cannot")
+	listing := cmd.Flags().String("listing", "", "how vwsd lists the mounted commit's tree with --virtual: whole (the default) or lazy")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
-		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, stdout), stderr)
+		mode := provisionMode{virtual: *virtual, listing: *listing}
+		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, mode, stdout), stderr)
 	})
 	return cmd
 }
@@ -128,11 +134,15 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 // provisionInputs: a refusal there ends no step and leaves stdout empty. A later failure logs
 // `workspace-init: step <name> failed after <seconds>s` for the step it ended, ahead of the error
 // its caller writes last; a run that succeeds logs `workspace-init: steps took <seconds>s` and then
-// its last line, `workspace-init: <dir> on <bookmark> from <default branch>`.
-func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, stdout io.Writer) error {
+// its last line, `workspace-init: <dir> on <bookmark> from <default branch>`. mode picks the
+// checkout or, with --virtual, vwsd's mount (provisionMode).
+func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, mode provisionMode, stdout io.Writer) error {
 	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
 	steps := workspace.NewSteps(ws.clock, log)
 	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper)
+	if err == nil {
+		err = mode.check(inputs)
+	}
 	if err != nil {
 		// Every check before the first write to the volume is provisionInputs', so this one mark
 		// covers each of them, and a check added there later too (issuePodInitExit).
@@ -150,7 +160,7 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	run := ws.runner(programbound.Of(&commandBudget), inputs.tools)
 	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
 	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
-	provisioned, err := workspace.Provision(ctx, run, workspace.Request{
+	provisioned, err := mode.provisioner(ws)(ctx, run, workspace.Request{
 		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
 		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, inputs.cacheCA, ws.clock, ws.fetchBound, procgroup.NoReaper, log), Log: log,
 		Origin: inputs.origin,
@@ -163,6 +173,44 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	steps.End()
 	fmt.Fprintf(stdout, "workspace-init: %s on %s from %s\n", provisioned.Dir, provisioned.Bookmark, provisioned.DefaultBranch)
 	return nil
+}
+
+// provisionMode is how `provision` makes the issue's workspace: a checkout (workspace.Provision),
+// or with --virtual vwsd's mount of it (workspace.ProvisionVirtual), whose tree vwsd lists as
+// --listing says.
+type provisionMode struct {
+	virtual bool
+	listing string
+}
+
+// check refuses a --listing that is neither whole nor lazy, a --listing without --virtual, and a
+// --virtual with no repository cache, which K9 and vwsd read from.
+func (m provisionMode) check(inputs provisionInput) error {
+	switch {
+	case m.listing != "" && m.listing != "whole" && m.listing != "lazy":
+		return fmt.Errorf("--listing must be whole or lazy (got %q)", m.listing)
+	case m.listing != "" && !m.virtual:
+		return errors.New("--listing is --virtual's alone")
+	case m.virtual && inputs.cacheURL == "":
+		return errors.New("--virtual needs a repository cache: " + cacheURLEnv + " is not set")
+	}
+	return nil
+}
+
+// provisioner is workspace.Provision, or for --virtual workspace.ProvisionVirtual through vwsd's
+// client in ws's vwsd run directory, mounting under ws's virtual root with the mode's listing.
+func (m provisionMode) provisioner(ws workspaceProcess) func(context.Context, workspace.Runner, workspace.Request) (workspace.Workspace, error) {
+	if !m.virtual {
+		return workspace.Provision
+	}
+	return func(ctx context.Context, run workspace.Runner, request workspace.Request) (workspace.Workspace, error) {
+		request.WorkspaceRoot = cmp.Or(ws.virtualRoot, workspace.VirtualRoot)
+		request.Listing = vwsv1.Listing_WHOLE
+		if m.listing == "lazy" {
+			request.Listing = vwsv1.Listing_LAZY
+		}
+		return workspace.ProvisionVirtual(ctx, run, request, vwsclient.New(cmp.Or(ws.vwsRun, vwsclient.RunDir)))
+	}
 }
 
 // provisionInput is what `provision` reads before it touches the volume: the repository, the

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `legion workspace-init provision --virtual [--listing whole|lazy]` makes an issue pod's workspace a virtual one: it asks the pod's `vws` sidecar (vwsd, on `/vws/run/admin.sock`) for its state, fills a shallow clone with no blobs from GitHub, finds the issue branch's fork point with the default branch (asking the repository cache's `POST /v1/independent` where the branch merged it more than once), has vwsd mount the fork point's tree at `/vws/workspaces/<owner>/<repo>/<issue>`, and registers the workspace with `jj workspace add --working-copy vws`, which writes only what the issue's commit changes, with no git worktree entry and no file monitor.
+  A sidecar that is not ready, a branch with no one fork point, or a mount vwsd refuses gives the pod the checkout at `/legion/workspaces/…` instead, with the virtual path a symlink to it; the init log says `virtual workspace unavailable (<reason>); checking out` and `virtual-miss reason=<reason>`. Without `--virtual`, provisioning is unchanged.
+  The daemon API contract gains the entry `provision-virtual` (id 20261219182747); the floor does not move.
+time: 2026-12-19T17:55:47Z
+custom:
+    Issue: INFRA-759

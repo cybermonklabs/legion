@@ -451,36 +451,9 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 	// Cache readiness, streaming, verification and GitHub each have their own bounds.
 	// Only the Jujutsu setup below spends this clone budget.
-	source.steps().Begin("jj-init")
 	steps.deadline = steps.clock.Now().Add(steps.bound)
-	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
-	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
-	// Keep HEAD unborn until the clone excludes every path from its working copy.
-	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+	if err := initIssueJJ(ctx, run, steps, source.steps(), temporary, defaults); err != nil {
 		return err
-	}
-	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
-		return err
-	}
-	source.steps().Begin("jj-clone-working-copy")
-	if err := steps.runIn(ctx, run, temporary, []string{"jj", "sparse", "set", "--clear", "--color=never", "-R", temporary}, nil); err != nil {
-		return err
-	}
-	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", "refs/heads/"+defaults[0]); err != nil {
-		return err
-	}
-	if err := steps.runIn(ctx, run, temporary, []string{"jj", "abandon", "@", "--color=never", "-R", temporary}, nil); err != nil {
-		return err
-	}
-	source.steps().Begin("jj-track")
-	for _, branch := range defaults {
-		track, err := onClone(temporary, "bookmark", "track", originRow(branch))
-		if err != nil {
-			return err
-		}
-		if err := steps.runIn(ctx, run, temporary, track, nil); err != nil {
-			return err
-		}
 	}
 	issue.fetched = true
 	if issue.cacheURL == "" {
@@ -493,6 +466,46 @@ func issuePodClone(ctx context.Context, run Runner, steps cloneSteps, temporary 
 	}
 	issue.log(fmt.Sprintf("%s bytes from the repository cache %s in %s, its history verified in %s; %s bytes from GitHub for the delta (%s)",
 		groupedBytes(size), cache, took.Round(time.Millisecond), stream.VerifyDuration.Round(time.Millisecond), groupedBytes(bytes), refCount(refs)))
+	return nil
+}
+
+// initIssueJJ makes the git clone at temporary, which holds no files, a colocated Jujutsu
+// repository with no working copy, on defaults[0], tracking origin's row of each of defaults: the
+// issue pod's fill (issuePodClone) and a virtual provision's shallow clone (ProvisionVirtual). It
+// begins jj-init, jj-clone-working-copy and jj-track on clock, each where it starts, and runs each
+// command under steps' bound.
+func initIssueJJ(ctx context.Context, run Runner, steps cloneSteps, clock Steps, temporary string, defaults []string) error {
+	gitDir := filepath.Join(temporary, ".git")
+	clock.Begin("jj-init")
+	// The clone has no files. Importing its populated HEAD before clearing the sparse patterns
+	// makes jj record a deletion of every tracked path, only for the abandon below to undo it.
+	// Keep HEAD unborn until the clone excludes every path from its working copy.
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", strings.TrimPrefix(rootHeadRef, "ref: ")); err != nil {
+		return err
+	}
+	if err := steps.run(ctx, run, []string{"jj", "git", "init", "--colocate", temporary}, nil); err != nil {
+		return err
+	}
+	clock.Begin("jj-clone-working-copy")
+	if err := steps.runIn(ctx, run, temporary, []string{"jj", "sparse", "set", "--clear", "--color=never", "-R", temporary}, nil); err != nil {
+		return err
+	}
+	if _, err := CacheGit(ctx, run, gitDir, "symbolic-ref", "HEAD", "refs/heads/"+defaults[0]); err != nil {
+		return err
+	}
+	if err := steps.runIn(ctx, run, temporary, []string{"jj", "abandon", "@", "--color=never", "-R", temporary}, nil); err != nil {
+		return err
+	}
+	clock.Begin("jj-track")
+	for _, branch := range defaults {
+		track, err := onClone(temporary, "bookmark", "track", originRow(branch))
+		if err != nil {
+			return err
+		}
+		if err := steps.runIn(ctx, run, temporary, track, nil); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
