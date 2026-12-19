@@ -1030,6 +1030,7 @@ A result whose call started a subagent or background work goes out with the stat
 The pinned to-do list folds the task tools' updates of the session and of each subagent, in the order Claude Code applied them (`src/claude-session-records.ts`).
 A subagent's create carries no record of its task's id, so the plugin reads it from Claude Code's task store, `<Claude config>/tasks/<native session id>/`, which is also the list a session taken up again pins.
 Each subagent is found by its meta file beside the transcript (`<native session id>/subagents/agent-<agent id>.meta.json`, whose `toolUseId` names its call) or by its call's result (`toolUseResult.agentId`), and its own rows are followed while it runs.
+A subagent a subagent's own call starts in the background is listed too, under that call and with its own page: Claude Code keeps its files beside its parent's, and that call's result names it (`agentId: <id>`).
 Its state, and the status of the call that started it, are derived in pi-shared (`AgentWork`) from Claude Code's own records, which the plugin maps to lifecycle events (`src/claude-session-records.ts`, `src/claude-subagents.ts`).
 A subagent run in the background reads running past its final response until a record of Claude Code's says how it ended, its outcome is its own last words, and a `SendMessage` call that resumes it after it ended runs it again as that call's work.
 Background work a call started that runs on past the call's result, such as a command or a watch of the session's or of a subagent's, keeps that call in progress until a record of Claude Code's ends it.
@@ -1037,7 +1038,7 @@ A subagent the session stops with `TaskStop` reads incomplete from that call's r
 Once a subagent has ended, a call of its own with no result reads incomplete on its card and on its page.
 Work with no end reads running while the session runs, and incomplete once the session's events end or the Claude Code process that wrote its records is gone; a restart of the plugin inside one Claude Code process ends nothing.
 A subagent's entry carries a cursor that **Load earlier turns** of its transcript sends back, and the plugin answers with pages of the subagent's rows, finding the subagent among the ones the session's records hold.
-An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the transcript's row, one piece of a page's budget at a time.
+An image a prompt or a tool result holds goes out as its type, its size and a cursor, which the plugin answers with its bytes, read from the row that holds it, the transcript's or a subagent's own file's, one piece of a page's budget at a time.
 
 The live view draws each of a Codex session's tool calls by its kind (`src/codex/codex-tool-kinds.ts`); its title and view come from its arguments, and its result's view from the record Codex completes for it (`item_completed`); its result's status and end come from that record where the call started no work, and from the work where it started some.
 A code-mode script's nested call is a call and a result of its own at its record's place.

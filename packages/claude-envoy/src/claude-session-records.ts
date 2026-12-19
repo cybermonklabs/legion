@@ -36,6 +36,7 @@ import {
   CLAUDE_MONITOR_TOOL,
   claudeResultView,
   fieldsOf,
+  holdsImage,
   imageSource,
   isClaudeSubagentTool,
   stringOf,
@@ -51,8 +52,8 @@ export interface ClaudeRowAt {
 
 /**
  * Background work that is no child, which a call started: a command's background task, a
- * `Monitor`'s watch, or a subagent a child's own call launched to run on. The session's work keeps
- * it as a job under the call's own id.
+ * `Monitor`'s watch, or a subagent a child's own call launched to run on whose result's words name
+ * no agent. The session's work keeps it as a job under the call's own id.
  */
 interface Job {
   /** The child whose own call started it, whose end ends it too; undefined for the session's. */
@@ -89,15 +90,6 @@ export interface ClaudeSessionRecordsOptions {
 function notifiedEnd(status: string): AgentWorkEnd {
   if (status === "completed") return "completed"
   return status === "killed" || status === "stopped" ? "incomplete" : "failed"
-}
-
-/** Whether a row's content holds an image block, itself or inside a tool result. */
-function holdsImage(content: readonly unknown[]): boolean {
-  return content.some((value) => {
-    if (imageSource(value) !== undefined) return true
-    const inner = fieldsOf(value)?.["content"]
-    return Array.isArray(inner) && inner.some((block) => imageSource(block) !== undefined)
-  })
 }
 
 /** The row at `at` of the file `path`, or undefined where it no longer reads as one. */
@@ -185,7 +177,7 @@ export class ClaudeSessionRecords {
       },
       jobStarted: (agent, toolCallId, { task, watch }, at) =>
         this.#jobStarted(toolCallId, { at, owner: agent, task, watch }),
-      notice: (agent, text, at) => this.#notification(text, at, agent),
+      notice: (text, at) => this.#notification(text, at),
       ...(options.pollMs === undefined ? {} : { pollMs: options.pollMs }),
       publisher: options.publisher,
       sessionId: options.sessionId,
@@ -302,25 +294,33 @@ export class ClaudeSessionRecords {
     return body.startsWith("s:") ? this.#subagents.page(sessionID, body.slice(2)) : undefined
   }
 
-  /** The base64 bytes of the image `claudeImages` listed as `locator`, read again from the
-   *  transcript row that holds it, among the rows the records hold; undefined for any other. */
+  /** The base64 bytes of the image `claudeImages` listed as `locator`, read again from the row
+   *  that holds it: among the session's transcript rows the records hold, or, for a locator under
+   *  `s:<agentId>:`, among the rows of that subagent's file its page read (`ClaudeSubagents`'
+   *  `imageRow`); undefined for any other. */
   async imageData(locator: string): Promise<string | undefined> {
-    const [uuid, toolCallId, indexText, ...extra] = locator.split(":")
-    const at = uuid === undefined ? undefined : this.#imageRows.get(uuid)
+    const parts = locator.split(":")
+    const child = parts[0] === "s" ? parts[1] : undefined
+    const [uuid, toolCallId, indexText, ...extra] = child === undefined ? parts : parts.slice(2)
+    const found =
+      uuid === undefined
+        ? undefined
+        : child === undefined
+          ? { at: this.#imageRows.get(uuid), path: this.#transcript }
+          : this.#subagents.imageRow(child, uuid)
     const index = Number(indexText)
-    const path = this.#transcript
     if (
       uuid === undefined ||
       toolCallId === undefined ||
-      at === undefined ||
-      path === undefined ||
+      found?.at === undefined ||
+      found.path === undefined ||
       extra.length > 0 ||
       !Number.isSafeInteger(index) ||
       index < 0
     ) {
       return undefined
     }
-    const row = await rowAt(path, at)
+    const row = await rowAt(found.path, found.at)
     if (row?.["uuid"] !== uuid) return undefined
     const content = fieldsOf(row["message"])?.["content"]
     const holder =
@@ -404,14 +404,15 @@ export class ClaudeSessionRecords {
   }
 
   /**
-   * A `TaskStop` call's result, the session's or a subagent's, which is no error: the job the
-   * call's own `task_id` names stopped, at the result's time, since Claude Code writes no notice of
-   * a job's stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job
+   * A `TaskStop` call's result, the session's or a subagent's. One that is no error stopped the job
+   * the call's own `task_id` names, at the result's time, since Claude Code writes no notice of a
+   * job's stop a call asked for (2.1.310). A stop says nothing of how the work went, so the job
    * ends `incomplete`, as Claude Code's `killed` does. The result's words never name the task here.
    * Where the session's own result's record (`toolUseResult`) says it stopped an agent
    * (`task_type: local_agent`) and the task is a child this session started, that child stopped,
    * as `incomplete`: Claude Code hands the session its notice of that stop only once the session's
-   * running call returns.
+   * running call returns. Only a stop that succeeded has such a record: Claude Code records an
+   * error as its words alone.
    */
   #taskStopped(
     call: CallRecord,
@@ -419,32 +420,28 @@ export class ClaudeSessionRecords {
     at: number | undefined,
     record?: Record<string, unknown>,
   ): void {
-    if (call.name !== "TaskStop" || failed) return
+    if (call.name !== "TaskStop") return
     const task = stringOf(fieldsOf(call.input)?.["task_id"])
     if (task === undefined) return
     if (record?.["task_type"] === "local_agent" && this.#subagents.stopped(task, at)) return
-    const job = this.#taskCalls.get(task)
+    const job = failed ? undefined : this.#taskCalls.get(task)
     if (job !== undefined) this.#work.ended(job, { state: "incomplete", ...when(at) })
   }
 
   /**
-   * A task notification Claude Code delivered to the session, or, as a row of its own, to its
-   * subagent `agent`. The session's tells how a child of its stopped (`ClaudeSubagents`'
-   * `notified`). Either names a job by its call (`<tool-use-id>`) or its task (`<task-id>`): a
-   * subagent's own subagent, which a `completed` one whose summary says it waits on background work
-   * of its own runs again, as the session's does its child; else it ends the job as its `<status>`
-   * says (`notifiedEnd`). A notice with no status is an event of work that runs on, but where it
-   * says Claude Code ended a watch itself (`taskNotificationWatchEnd`).
+   * A task notification Claude Code delivered to the session, or, as a row of its own, to a
+   * subagent. It tells how a child stopped (`ClaudeSubagents`' `notified`), a subagent of a child's
+   * own included. It names a job by its call (`<tool-use-id>`) or its task (`<task-id>`), and ends
+   * it as its `<status>` says (`notifiedEnd`). A notice with no status is an event of work that
+   * runs on, but where it says Claude Code ended a watch itself (`taskNotificationWatchEnd`).
    */
-  #notification(text: string, at: number | undefined, agent?: string): void {
+  #notification(text: string, at: number | undefined): void {
     const toolCallId = taskNotificationField(text, "tool-use-id")
     const task = taskNotificationField(text, "task-id")
     const status = taskNotificationField(text, "status")
     const ended = status === undefined ? undefined : notifiedEnd(status)
     const waits = ended === "completed" && taskNotificationWaits(text)
-    if (agent === undefined && ended !== undefined) {
-      this.#subagents.notified(toolCallId, task, ended, at, waits)
-    }
+    if (ended !== undefined) this.#subagents.notified(toolCallId, task, ended, at, waits)
     const job =
       toolCallId !== undefined && this.#jobs.has(toolCallId)
         ? toolCallId

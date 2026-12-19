@@ -47,9 +47,13 @@ body: |-
   with no result reads incomplete once Claude Code's own records show its turn ended - a response
   that ends the turn, the row a stop that interrupts the turn writes, or the end of the Claude Code
   process that ran it - in the live view, in a session taken up later and on a page of earlier
-  turns; a prompt, a delivery or a task notification that comes while a call runs ends no turn. A
-  subagent's call with no result reads incomplete on its card and on its page once the subagent
-  ended.
+  turns; a prompt, a delivery or a task notification that comes while a call runs ends no turn,
+  even one whose words are those of the row a stop writes. A subagent's call with no result reads
+  incomplete on its card and on its page once the subagent ended. A subagent a subagent starts in
+  the background is now listed under that subagent's call, with its own card and page, and ends
+  with Claude Code's notice of it, where it was only a job of its parent's; and an image a
+  subagent's own row holds now goes out on its page with a cursor that answers its bytes, where the
+  page showed `[image]` alone.
 time: 2026-12-18T23:30:00Z
 custom:
   Issue: LINUX-2501

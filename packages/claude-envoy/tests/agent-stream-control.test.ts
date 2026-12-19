@@ -5056,15 +5056,20 @@ test("a command still running in the background when the session's events end re
 })
 
 /** The row of a foreground `Bash` call of the session's main chain, stamped `at`, after the row
- *  `parent`, as Claude Code writes the response that holds it (`stop_reason` `tool_use`). */
-function bashCallLine(call: string, parent: string | null, at: number): string {
+ *  `parent`, as Claude Code writes the response that holds it, which stopped for `stopReason`. */
+function bashCallLine(
+  call: string,
+  parent: string | null,
+  at: number,
+  stopReason = "tool_use",
+): string {
   return journalLine(SESSION, `${call}-call`, at, {
     message: {
       content: [{ id: call, input: { command: "make all" }, name: "Bash", type: "tool_use" }],
       id: `msg_${call}`,
       model: "claude-haiku-4-5",
       role: "assistant",
-      stop_reason: "tool_use",
+      stop_reason: stopReason,
     },
     parentUuid: parent,
     type: "assistant",
@@ -5123,6 +5128,13 @@ test.each([
     },
   ],
   [
+    "the row a stop that interrupts the turn writes",
+    {
+      message: { content: [{ text: "[Request interrupted by user]", type: "text" }], role: "user" },
+      type: "user",
+    },
+  ],
+  [
     "a response that ends the turn",
     {
       message: {
@@ -5172,6 +5184,15 @@ test("a session taken up after its process was killed during a Bash call, with n
   expect(await takenUpCallStatus(path, options, call, 1_500)).toBe("incomplete")
 })
 
+// Claude Code runs the calls a response holds whatever stopped it, so a response cut at its token
+// limit runs the call it holds, and the turn goes on.
+test("a Bash call held by a response cut at its token limit stays in progress", async () => {
+  const { options, path } = await followedSession()
+  const call = "toolu_cut_short"
+  await writeFile(path, bashCallLine(call, null, 1_000, "max_tokens"))
+  expect(await takenUpCallStatus(path, options, call)).toBe("in_progress")
+})
+
 // A task notification, or any other row a delivery puts in, can come while a call runs, before its
 // result: it ends no turn, so the call it follows stays in progress.
 test("a task notification and a delivery's row written while a Bash call runs leave the call in progress", async () => {
@@ -5191,6 +5212,75 @@ test("a task notification and a delivery's row written while a Bash call runs le
       }),
   )
   expect(await takenUpCallStatus(path, options, call)).toBe("in_progress")
+})
+
+// A prompt a person types, or one the bridge puts in, whose whole text is the words of Claude Code's
+// interrupt row, carries the source Claude Code took it from, which its own interrupt row never
+// does: it ends no turn.
+test.each(["typed", "sdk"])(
+  "a prompt with the source %s whose whole text is the interrupt row's words, written while a Bash call runs, leaves the call in progress",
+  async (promptSource) => {
+    const { options, path } = await followedSession()
+    const call = "toolu_still_running"
+    await writeFile(
+      path,
+      bashCallLine(call, null, 1_000) +
+        journalLine(SESSION, "typed-marker", 2_000, {
+          message: { content: "[Request interrupted by user]", role: "user" },
+          parentUuid: `${call}-call`,
+          promptSource,
+          type: "user",
+        }),
+    )
+    expect(await takenUpCallStatus(path, options, call)).toBe("in_progress")
+  },
+)
+
+// The runner sends the turn idle when the mod's link connects again, since it knows no turn then;
+// that is no record of a turn's end, and a call that runs across it stays in progress, until a
+// record Claude Code writes where the turn ends, here a response that ends it.
+test("a Bash call running across a reconnect of the mod's link stays in progress, and reads incomplete only from a record that ends its turn", async () => {
+  const { options, path } = await followedSession()
+  const call = "toolu_across_reconnect"
+  await writeFile(path, bashCallLine(call, null, 1_000))
+  const live = running(undefined, SESSION, options)
+  const status = async (reply: string) =>
+    toolCalls((await replayOf(live, reply)).frames).get(call)?.status
+  try {
+    live.mod.push({ kind: "turn-start", turnId: "across" })
+    await watchRestored(live)
+    expect(await status("_INBOX.running")).toBe("in_progress")
+    expect(live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)?.running).toBe(true)
+
+    live.mod.setConnected(false)
+    live.mod.setConnected(true)
+    await settle()
+    expect(live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)?.running).toBe(false)
+    expect(await status("_INBOX.reconnected")).toBe("in_progress")
+
+    await appendFile(
+      path,
+      journalLine(SESSION, "turn-ended", 2_000, {
+        message: {
+          content: [{ text: "Done.", type: "text" }],
+          id: "msg_done",
+          model: "claude-haiku-4-5",
+          role: "assistant",
+          stop_reason: "end_turn",
+        },
+        parentUuid: `${call}-call`,
+        type: "assistant",
+      }),
+    )
+    await waitFor(
+      async () => toolCalls(live.frames(SESSION)).get(call)?.status === "incomplete",
+      "the call once a record ends its turn",
+    )
+    expect(await status("_INBOX.ended")).toBe("incomplete")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
 })
 
 /** A `Monitor` call Claude Code answered at once with its watch's task `task`, after the row

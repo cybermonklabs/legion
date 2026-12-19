@@ -1237,3 +1237,75 @@ test.each([
     }
   },
 )
+
+/**
+ * A real Claude Code 2.1.310 session (`./fixtures/claude-2.1.310-nested`), whose fixture holds only
+ * user, assistant and queue-operation rows and each subagent's meta file: the session starts a
+ * subagent in the background, which starts a subagent of its own in the background and replies;
+ * Claude Code keeps the second one's files beside the first's, its meta file naming its parent
+ * (`parentAgentId`) and the call that started it, and tells the session that each finished.
+ */
+const NESTED = join(import.meta.dir, "fixtures", "claude-2.1.310-nested")
+const NESTED_SESSION = "638c00e3-d9d8-4734-b383-e82cc5632720"
+const CHILD_G = "a1086db7cc924ddaf"
+const GRANDCHILD_G = "a9fc88c7afdbdae4f"
+/** The child's own call that starts the grandchild. */
+const OWN_START_G = "toolu_017jFhwmbDzb4zew1yXNvFMJ"
+
+test("from a fixture of user, assistant and queue-operation rows read whole, a subagent a background subagent started in the background is listed under that subagent's call, with its own page, and ends with Claude Code's notice of it", async () => {
+  const configDir = temp()
+  await cp(NESTED, configDir, { recursive: true })
+  const rows = await recordedRows(join(NESTED, "projects", PROJECT, `${NESTED_SESSION}.jsonl`))
+  const notified = rows.find(
+    (row) =>
+      (row["origin"] as Row | undefined)?.["kind"] === "task-notification" &&
+      String((row["message"] as Row | undefined)?.["content"]).includes(
+        `<task-id>${GRANDCHILD_G}</task-id>`,
+      ),
+  )
+  const live = running(undefined, NESTED_SESSION, {
+    transcript: { configDir, sessionId: NESTED_SESSION },
+  })
+  let replies = 0
+  const replay = () => replayNaming(live, `_INBOX.nested-${replies++}`, NESTED_SESSION)
+  const page = async (cursor: string | undefined): Promise<AgentStreamHistoryPage> => {
+    const reply = `_INBOX.nested-page-${replies++}`
+    await live.control(NESTED_SESSION, historyRequest(cursor ?? ""), reply)
+    await waitFor(async () => live.answered(reply) !== undefined, `the page on ${reply}`)
+    return live.answered(reply) as AgentStreamHistoryPage
+  }
+  const listed = async (id: string) =>
+    subagentsOf((await replay()).frames).find((child) => child.id === id)
+  try {
+    await live.control(NESTED_SESSION, watchRequest)
+    await waitFor(
+      async () => (await listed(GRANDCHILD_G))?.outcome === "DONE-G",
+      "the subagent's own subagent read",
+    )
+    const grandchild = await listed(GRANDCHILD_G)
+    expect(grandchild).toMatchObject({
+      agent: "general-purpose",
+      endedAt: timeOfRow(notified),
+      state: "completed",
+      title: "grandchild-g",
+      toolCallId: OWN_START_G,
+    })
+    const ownPage = await page(grandchild?.transcript)
+    expect(
+      ownPage.frames.flatMap((frame) =>
+        frame.kind === "message"
+          ? frame.message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []))
+          : [],
+      ),
+    ).toContain("DONE-G")
+
+    const childPage = await page((await listed(CHILD_G))?.transcript)
+    expect(toolResults(childPage.frames).get(OWN_START_G)).toMatchObject({
+      status: "completed",
+      view: { children: [GRANDCHILD_G], kind: "subagent" },
+    })
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})

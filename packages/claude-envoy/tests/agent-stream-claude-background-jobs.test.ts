@@ -474,6 +474,44 @@ test("from a fixture of user, assistant, queue-operation and queued-notice rows 
   }
 })
 
+// A call a result answered keeps on the subagent's card the status its result or its work gives,
+// also once the subagent has ended: case f's command is changed into one Claude Code runs on in
+// the background, whose result came after the stop, so its work runs on until a record ends it.
+test("from a fixture of user, assistant, queue-operation and queued-notice rows read whole, a stopped background subagent's command answered after the stop, which runs on in the background, reads in progress on its card", async () => {
+  const { childRows: recorded } = await caseFChild()
+  const childRows = recorded.map((row) =>
+    resultRow(COMMAND_F)(row)
+      ? {
+          ...row,
+          message: {
+            content: [
+              {
+                content: "Command running in background with ID: bf1. Output is being written.",
+                tool_use_id: COMMAND_F,
+                type: "tool_result",
+              },
+            ],
+            role: "user",
+          },
+        }
+      : row,
+  )
+  const { child, command, fed, launched, records, rows, stopped } = await caseF(
+    childRows,
+    childRows.length - 1,
+  )
+  try {
+    fed(...rows.slice(launched + 1))
+    await waitFor(async () => records.result(COMMAND_F, OWN).status === "in_progress", "the job")
+    expect(child()).toMatchObject({ endedAt: timeOfRow(rows[stopped]), state: "incomplete" })
+    // The records publish a change they schedule on the next microtask.
+    await Promise.resolve()
+    expect(command()).toBe("in_progress")
+  } finally {
+    records.stop()
+  }
+})
+
 // Claude Code answers a `TaskStop` it could not carry out with an error, and stops nothing.
 test("from a fixture of user, assistant and queue-operation rows, a TaskStop of a background subagent whose result is an error ends nothing", async () => {
   const { childRows, commanded } = await caseFChild()

@@ -353,11 +353,12 @@ export function claudeResultView(
 
 /** Each base64 image block of `content`, a row's content or a result block's, in its order: its
  *  type, decoded size and where its bytes are, never the bytes. The locator is
- *  `<row uuid>:<tool call id, or empty>:<index among the content's images>`: the session's
- *  transcript row that holds it, the result block of that row by its call where a tool result
- *  holds it, and which image of that content it is (`ClaudeSessionRecords`' `imageData`). */
+ *  `<row>:<tool call id, or empty>:<index among the content's images>`: the row that holds it (the
+ *  uuid of the session's transcript row, or `s:<agentId>:<uuid>` for a row of a subagent's own
+ *  file), the result block of that row by its call where a tool result holds it, and which image
+ *  of that content it is (`ClaudeSessionRecords`' `imageData`). */
 export function claudeImages(
-  uuid: string,
+  row: string,
   toolCallId: string | undefined,
   content: unknown,
 ): AgentStreamHostImage[] | undefined {
@@ -370,7 +371,7 @@ export function claudeImages(
     const padding = data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0
     images.push({
       bytes: Math.max(0, Math.floor((data.length * 3) / 4) - padding),
-      locator: `${uuid}:${toolCallId ?? ""}:${images.length}`,
+      locator: `${row}:${toolCallId ?? ""}:${images.length}`,
       mimeType,
     })
   }
@@ -387,6 +388,15 @@ export function imageSource(value: unknown): { data: string; mimeType: string } 
   return source?.["type"] === "base64" && typeof data === "string" && mimeType !== undefined
     ? { data, mimeType }
     : undefined
+}
+
+/** Whether a row's content holds an image block, itself or inside a tool result. */
+export function holdsImage(content: readonly unknown[]): boolean {
+  return content.some((value) => {
+    if (imageSource(value) !== undefined) return true
+    const inner = fieldsOf(value)?.["content"]
+    return Array.isArray(inner) && inner.some((block) => imageSource(block) !== undefined)
+  })
 }
 
 /** What the table reads from the session's own records: the view a result row recorded, which a
