@@ -2067,6 +2067,7 @@ go_test(
         "writing_check_test.go",
         "writing_check_upload_test.go",
         "writing_rules_authorization_test.go",
+        "writing_rules_hidden_document_test.go",
         "writing_rules_test.go",
         "xid_fixture_test.go",
         "xid_window_test.go",
