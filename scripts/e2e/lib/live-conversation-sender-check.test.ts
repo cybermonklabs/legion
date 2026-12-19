@@ -24,6 +24,7 @@ import {
 } from "./live-conversation-browser";
 import {
   assess,
+  type Baseline,
   bindingProblems,
   type Check,
   dispatchLogRefusals,
@@ -45,7 +46,6 @@ import {
   replaySize,
   rowWatchProblems,
   type SendTake,
-  stillUndrawn,
   takePlaceInversions,
 } from "./live-conversation-check";
 import {
@@ -90,7 +90,12 @@ import {
   peerLanding,
   unansweredReplies,
 } from "./live-conversation-send-order";
-import { busyPaneFailure, paneDelivery, paneSendRow } from "./live-conversation-sender-origin";
+import {
+  busyPaneFailure,
+  paneCardRow,
+  paneDelivery,
+  paneSendRow,
+} from "./live-conversation-sender-origin";
 import { liveSocketURL } from "./live-socket";
 
 const temporary = temporaryDirectories("live-conversation-sender-check");
@@ -150,7 +155,7 @@ function inspect(
   frames: Fields[],
   rows: Row[],
   selected: Fields & { line: number } = { line: 1, type: "event_msg" },
-  expected: "shown" | "missing" = "shown",
+  expected: Baseline = "shown",
   baseline = false,
   olderWeb = false
 ) {
@@ -854,65 +859,70 @@ test("Transcript order compares every pair of cases, and a bundle's items on the
   ).toEqual([]);
 });
 
-/**
- * Whether the checker presses "Load earlier turns" again for `check`, whose native row the journal
- * wrote at `line`, while the thread draws `drawn` from the frames `sent`.
- */
-function pressesAgain(check: Check, line: number, sent: Fields[], drawn: Row[]) {
-  return stillUndrawn(
-    check,
-    { row: { line, type: "event_msg" } },
-    drawn,
-    {
-      messages: new Map(sent.map((value) => [String(fields(value.message).id), value])),
-      results: new Map(),
-    },
-    "shown",
-    new Set(),
-    false,
-    false
-  );
-}
-
-test("Load earlier turns presses again while only Dispatch's copy of a stored Send is drawn, and stops once the session's row of it is", () => {
+test("Before any press of Load earlier turns, Dispatch's own copy of a stored Send that no frame of the session's row takes over is no row of the Send, on the head's web and on main's", () => {
   const replayed = replayWires.map(({ frame }) => frame);
-  // The opening draws Send a's copy above the replay's rows, and the assessor counts that copy as
-  // the Send's row, but no frame of the session's row of it has come: its page is still unread.
-  const copy = inspect(sendCase, replayed, opening, { line: 20, type: "event_msg" });
-  expect(copy.count).toBe(1);
-  expect(copy.transport).toBe(false);
-  expect(pressesAgain(sendCase, 20, replayed, opening)).toBe(true);
-  // The page that holds the session's row of Send a is in, and the thread draws that row.
-  const paged = [older, p1, sendA, p2, sendB, p3, r1, sendC, r2];
-  expect(pressesAgain(sendCase, 20, historyFrames, paged)).toBe(false);
+  // The Send's case also reads its row by its words, as each Dispatch Send's does.
+  const send: Check = { ...sendCase, marker: wordsA };
+  const opened = (frames: Fields[], rows: Row[], baseline: boolean, olderWeb: boolean) => {
+    const { count, transport } = inspect(
+      send,
+      frames,
+      rows,
+      { line: 20, type: "event_msg" },
+      "withheld",
+      baseline,
+      olderWeb
+    );
+    return { count, transport };
+  };
+  for (const [baseline, olderWeb] of [
+    [false, false],
+    [true, true],
+  ] as const) {
+    // The opening draws Send a's copy above the replay's rows, and no frame of the session's row.
+    expect(opened(replayed, opening, baseline, olderWeb)).toEqual({ count: 0, transport: false });
+    // The opening replay holds the session's row of the Send, which takes the copy's place.
+    const taken = [...replayed, frame("native-a", wordsA, "send-a")];
+    expect(opened(taken, opening, baseline, olderWeb)).toEqual({ count: 1, transport: true });
+    // A row of the Send's words under a key of its own.
+    const another = [row("u-another", wordsA), ...opening];
+    expect(opened(replayed, another, baseline, olderWeb)).toEqual({ count: 1, transport: false });
+  }
 });
 
 test("Load earlier turns requires the session's replay rows of a baseline that answers no page too", () => {
-  const observation = (ids: string[], replayed: string[], presses: number) => ({
+  const observation = (ids: string[], replayed: string[], presses: number, start = false) => ({
     opening: { ids, replayed },
     presses,
-    start: false,
+    start,
   });
   // A baseline view that drew Dispatch's own copy of a Send and none of the session's replay.
   expect(
-    earlierTurnsProblems("opening replay", observation(["dispatch:send-a"], [], 0), false, true)
+    earlierTurnsProblems("opening replay", observation(["dispatch:send-a"], [], 0), false)
   ).toEqual(["opening replay: the thread drew no row of the session's replay"]);
   // One that drew the replay and read no page: only the pages are missing.
   expect(
-    earlierTurnsProblems(
-      "opening replay",
-      observation(["dispatch:send-a", "r1"], ["r1"], 0),
-      false,
-      true
-    )
+    earlierTurnsProblems("opening replay", observation(["dispatch:send-a", "r1"], ["r1"], 0), false)
   ).toEqual([]);
-  expect(
-    earlierTurnsProblems("reload replay", observation(["r1"], ["r1"], 1), false, true)
-  ).toEqual(["reload replay: a press of Load earlier turns read a page"]);
+  expect(earlierTurnsProblems("reload replay", observation(["r1"], ["r1"], 1), false)).toEqual([
+    "reload replay: a press of Load earlier turns read a page",
+  ]);
   // The head, which offers pages, is held to the replay as before.
   expect(
-    earlierTurnsProblems("reload replay", observation(["dispatch:send-a"], [], 2), true, false)
+    earlierTurnsProblems("reload replay", observation(["dispatch:send-a"], [], 2, true), true)
   ).toEqual(["reload replay: the thread drew no row of the session's replay"]);
+});
+
+test("Load earlier turns presses back to the session's start, though every case is drawn before it", () => {
+  const observation = (presses: number, start: boolean) => ({
+    opening: { ids: ["dispatch:send-a", "r1"], replayed: ["r1"] },
+    presses,
+    start,
+  });
+  expect(earlierTurnsProblems("opening replay", observation(2, true), true)).toEqual([]);
+  expect(earlierTurnsProblems("opening replay", observation(1, false), true)).toEqual([
+    "opening replay: earlier turns were still offered after 1 presses",
+  ]);
 });
 
 test("Each phase's cases are judged again in the earlier turns from that phase's own rows, a baseline's Send out of order live there in its place", () => {
@@ -1153,6 +1163,76 @@ test("A person's input quoted by a separate event, which an older web draws as a
   );
   expect(problems(doubled, "shown")).toContain("2 matching rendered rows, expected one");
   expect(problems(doubled, "shown")).toContain("duplicate wire identities");
+});
+
+test("A case's row is its own by its id and kind, never a compaction whose summary quotes its words", () => {
+  const source = "Legion";
+  const words = "CONVERSATION-CC-FG: run the held Bash call, then reply.";
+  const id = "e:a1a663cc-882a-45ca-8b3e-6cee1e6ad436";
+  const prompt: Check = {
+    baseline: "shown",
+    eventBody: () => [words],
+    id,
+    kind: "bridge RPC prompt",
+    marker: "CONVERSATION-CC-FG",
+    operation: "Claude Code native foreground Bash",
+    role: "user",
+    source,
+    testId: "agent-message-user",
+  };
+  // An event's frame: its source heading, then its body, and a compaction's names its kind.
+  const eventFrame = (frameId: string, heading: string, body: string, eventKind?: string) => {
+    const sent = frame(frameId, "");
+    const parts = [`${heading}:`, body].map((part) => ({ text: part, type: "text" }));
+    return {
+      ...sent,
+      message: { ...fields(sent.message), parts, ...(eventKind && { eventKind }) },
+    };
+  };
+  const eventRow = (rowId: string, heading: string, body: string, olderWeb: boolean): Row =>
+    olderWeb
+      ? { ...row(rowId, ""), text: [`${heading}:`, body] }
+      : {
+          ...row(rowId, ""),
+          event: { source: `${heading}:`, body, expanded: "true" },
+          testId: "agent-message-event",
+        };
+  const compactionId = "e:b560788c-b772-4f38-849d-c131bd000894";
+  const summary = `The person asked: ${words} The session ran the call and replied.`;
+  const heading = "Claude Code compaction";
+  const judged = (sent: Fields[], drawn: Row[], olderWeb: boolean) =>
+    problems(
+      assess(
+        prompt,
+        { row: { line: 67, type: "user", uuid: id.slice(2) }, body: [words] },
+        drawn,
+        {
+          messages: new Map(sent.map((value) => [String(fields(value.message).id), value])),
+          results: new Map(),
+        },
+        "shown",
+        new Set(),
+        false,
+        olderWeb
+      ),
+      "shown"
+    );
+  for (const olderWeb of [false, true]) {
+    const own = eventRow(id, source, words, olderWeb);
+    // The compaction's opened summary quotes the prompt.
+    const compacted = [
+      eventFrame(id, source, words),
+      eventFrame(compactionId, heading, summary, "compaction"),
+    ];
+    expect(
+      judged(compacted, [own, eventRow(compactionId, heading, summary, olderWeb)], olderWeb)
+    ).toEqual([]);
+    // Another event of its words is the case drawn twice.
+    const again = [eventFrame(id, source, words), eventFrame("e:another", source, words)];
+    const twice = judged(again, [own, eventRow("e:another", source, words, olderWeb)], olderWeb);
+    expect(twice).toContain("2 matching rendered rows, expected one");
+    expect(twice).toContain("duplicate wire identities");
+  }
 });
 
 /** The record that bound a pending Send to its stored message `to`, by a record of its own
@@ -1521,7 +1601,7 @@ test("On main, a picture is the person's row of its words and `[image]`, under i
   expect(judged(`u1794614355037:${uuid}`, [words, "[image]"])).toContain(unattributed);
 });
 
-test("A person's picture Send is the session's row of its words and `[image]` under the Send's stored message, never beside Dispatch's own copy", () => {
+test("A person's picture Send is the session's row under the Send's stored message, its words alone on a web that draws the picture and with `[image]` on one that does not, never beside Dispatch's own copy", () => {
   const words = "Reply CONVERSATION-CLAUDE-PICTURE-SEND-ACK. Do not call tools.";
   const body = `${words} ![conversation-picture.png](dispatch://agent/0f3c2f4e-5b0a-4d47-9a51-0c6a1c8e7d21/artifact/conversation-picture-png@v1)`;
   const uuid = "6a1f3e2b-8c4d-4e5f-9a0b-1c2d3e4f5a6b";
@@ -1538,7 +1618,11 @@ test("A person's picture Send is the session's row of its words and `[image]` un
   };
   // The row Claude Code wrote of the Send: the stored body as its text, then the picture.
   const crossed = [body, "[image]"];
-  const judged = (parts: string[], drawn: Row[], tag = stored.id, check = picture) => {
+  const judged = (
+    parts: string[],
+    drawn: Row[],
+    { tag = stored.id, check = picture, olderWeb = false } = {}
+  ) => {
     const sent = frame(id, "", tag);
     const message = {
       ...fields(sent.message),
@@ -1552,7 +1636,7 @@ test("A person's picture Send is the session's row of its words and `[image]` un
       "shown",
       new Set(),
       false,
-      false
+      olderWeb
     );
     return problems(observed, "shown");
   };
@@ -1562,30 +1646,80 @@ test("A person's picture Send is the session's row of its words and `[image]` un
     text,
   });
   const wrong = "wrong frame shape, source or rendered content";
-  // The row draws the picture's line as a picture, which has no words, and then `[image]`.
-  expect(judged(crossed, [drawn([words, "[image]"])])).toEqual([]);
+  // The head's web draws the picture's line as the picture, which has no words, and the picture
+  // again in the place of the `[image]` part the frame keeps for older viewers.
+  expect(judged(crossed, [drawn([words])])).toEqual([]);
+  expect(judged(crossed, [drawn([words, "[image]"])])).toContain(wrong);
+  // An older web draws that part as words.
+  expect(judged(crossed, [drawn([words, "[image]"])], { olderWeb: true })).toEqual([]);
+  expect(judged(crossed, [drawn([words])], { olderWeb: true })).toContain(wrong);
   // A frame without the `[image]` the picture became, or without the line the row holds.
-  expect(judged([body], [drawn([words, "[image]"])])).toContain(wrong);
-  expect(judged([words, "[image]"], [drawn([words, "[image]"])])).toContain(wrong);
-  // Drawn as Dispatch's own copy draws the body, with no `[image]`, or the line drawn as words.
-  expect(judged(crossed, [drawn([words])])).toContain(wrong);
-  expect(judged(crossed, [drawn([body, "[image]"])])).toContain(wrong);
+  expect(judged([body], [drawn([words])])).toContain(wrong);
+  expect(judged([words, "[image]"], [drawn([words])])).toContain(wrong);
+  // The picture's line drawn as words.
+  expect(judged(crossed, [drawn([body])])).toContain(wrong);
   // Under another stored message's key, or from a frame tagged with another message.
-  expect(judged(crossed, [drawn([words, "[image]"], "dispatch:send-other")])).toContain(wrong);
-  expect(judged(crossed, [drawn([words, "[image]"])], "send-other")).toContain(wrong);
+  expect(judged(crossed, [drawn([words], "dispatch:send-other")])).toContain(wrong);
+  expect(judged(crossed, [drawn([words])], { tag: "send-other" })).toContain(wrong);
   // The session's row drawn on its own beside Dispatch's own copy of the Send.
   const copy: Row = { ...row(`dispatch:${stored.id}`, ""), text: [words] };
-  expect(judged(crossed, [copy, drawn([words, "[image]"], null)])).toContain(
+  expect(judged(crossed, [copy, drawn([words], null)])).toContain(
     "2 matching rendered rows, expected one"
   );
-  // On the head the row must draw the picture's bytes too: its `[image]` and its words stand also
-  // where the picture drew its failed state.
-  const drawnPicture = { ...picture, picture: true };
+  // On the head the row must draw the picture's bytes too: its words stand also where the picture
+  // drew its failed state.
+  const check = { ...picture, picture: true };
   const undrawn = "the row did not draw its picture's bytes";
-  const withPictures = (pictures: boolean[]) => [{ ...drawn([words, "[image]"]), pictures }];
-  expect(judged(crossed, withPictures([true]), stored.id, drawnPicture)).toEqual([]);
-  expect(judged(crossed, withPictures([false]), stored.id, drawnPicture)).toEqual([undrawn]);
-  expect(judged(crossed, withPictures([]), stored.id, drawnPicture)).toEqual([undrawn]);
+  const withPictures = (pictures: boolean[]) => [{ ...drawn([words]), pictures }];
+  expect(judged(crossed, withPictures([true]), { check })).toEqual([]);
+  expect(judged(crossed, withPictures([false]), { check })).toEqual([undrawn]);
+  expect(judged(crossed, withPictures([]), { check })).toEqual([undrawn]);
+});
+
+test("A person's picture is drawn as its words alone on a web that draws the picture in its `[image]` part's place, and with that part on one that does not", () => {
+  const input = "CONVERSATION-PI-IMAGE: describe the picture, then reply OK.";
+  const id = "u1797636081431";
+  const picture: Check = {
+    baseline: "shown",
+    exactPart: "[image]",
+    kind: "user picture",
+    marker: input,
+    operation: "Pi image input",
+    picture: true,
+    role: "user",
+    testId: "agent-message-user",
+  };
+  // The publisher keeps the `[image]` part for older viewers beside the picture itself.
+  const sent = frame(id, "");
+  const message = {
+    ...fields(sent.message),
+    parts: [input, "[image]"].map((part) => ({ text: part, type: "text" })),
+  };
+  const judged = (text: string[], baseline: boolean, olderWeb: boolean) =>
+    problems(
+      inspect(
+        picture,
+        [{ ...sent, message }],
+        [{ ...row(id, ""), text, pictures: [true] }],
+        { line: 31, type: "message" },
+        "shown",
+        baseline,
+        olderWeb
+      ),
+      "shown"
+    );
+  // The head's plugins on the head's web.
+  expect(judged([input], false, false)).toEqual([]);
+  expect(judged([input, "[image]"], false, false)).toContain(wrongShape);
+  // The head's plugins on main's web, and main's plugins, which send no picture, on either web.
+  for (const [baseline, olderWeb] of [
+    [false, true],
+    [true, true],
+    [true, false],
+  ] as const) {
+    expect(judged([input, "[image]"], baseline, olderWeb)).toEqual([]);
+    expect(judged([input], baseline, olderWeb)).toContain(wrongShape);
+  }
 });
 
 test("A picture Send's row in Claude Code's journal is a person's row whose text says the Send's words and that holds an image block", () => {
@@ -2071,6 +2205,56 @@ test("A held turn's fold opens only once a person could click it, or the read fa
   expect((await readHeld({ fold: shownLater }))[1]?.reasoning).toEqual(["reasoned"]);
 });
 
+test("A turn the window drew after the browser's clicks looked, with a fold the read opens still closed, is opened before it is read", async () => {
+  const window = new happyDom.Window();
+  const { document } = window;
+  const globals = globalThis as { HTMLElement?: typeof HTMLElement };
+  globals.HTMLElement = window.HTMLElement;
+  try {
+    // Two long event rows drawn with their folds closed: the read opens e:1's, a case's, and
+    // leaves e:2's, which no case reads.
+    const event = (id: string) =>
+      `<div data-message-id="${id}" data-testid="agent-message-event"><p data-testid="agent-event-source">Claude Code skill list change:</p><div data-testid="agent-event-body">${id} preview…</div><button data-testid="agent-event-toggle" aria-expanded="false"><span>Show full event</span></button></div>`;
+    document.body.innerHTML = `<div data-testid="agent-thread">${event("e:1")}${event("e:2")}</div>`;
+    const root = document.querySelector('[data-testid="agent-thread"]') as HTMLElement;
+    let pointed: Element | null = null;
+    Object.assign(document, { elementFromPoint: () => pointed });
+    for (const toggle of root.querySelectorAll<HTMLElement>('[data-testid="agent-event-toggle"]')) {
+      toggle.scrollIntoView = () => {
+        pointed = toggle.firstElementChild;
+      };
+      toggle.addEventListener("click", () => {
+        toggle.setAttribute("aria-expanded", "true");
+        const body = toggle.parentElement?.querySelector('[data-testid="agent-event-body"]');
+        if (body)
+          body.textContent = `${toggle.parentElement?.getAttribute("data-message-id")} whole body`;
+      });
+    }
+    const thread = {
+      evaluate: (read: (root: Element, arg: unknown) => unknown, arg: unknown) => read(root, arg),
+      // The browser's clicks found no closed fold: the window drew both rows after they looked.
+      getByTestId: () => ({ and: () => ({ count: async () => 0, evaluateAll: async () => [] }) }),
+      locator: () => ({}),
+    };
+    const view = new ConversationPage(
+      Object.assign(new EventEmitter(), { getByTestId: () => thread }) as unknown as Page,
+      "http://127.0.0.1:41867",
+      new AbortController().signal
+    );
+    const budget = { signal: new AbortController().signal, remaining: () => 5000 };
+    const rows = await view.rows(budget, false, new Set(["e:1"]));
+    expect(
+      rows.map(({ id, event, foldedBody }) => [id, event.body, event.expanded, foldedBody])
+    ).toEqual([
+      ["e:1", "e:1 whole body", "true", "e:1 preview…"],
+      ["e:2", "e:2 preview…", "false", undefined],
+    ]);
+  } finally {
+    delete globals.HTMLElement;
+    await window.happyDOM.close();
+  }
+});
+
 test("The older Codex host's step counts frames with a tool call that names no kind or a result that names no status, which the merge base's host writes and the head's never does, from a host built from the merge base", () => {
   const mergeBase = "41c4cb205bd10c29ca5af3219fbe3de985dc4195";
   const host = { revision: mergeBase, mergeBase };
@@ -2315,10 +2499,11 @@ test("The Codex host's revision is the merge base with origin's main of now, not
   expect(await codexMergeBase(clone, gitEnvironment(home))).toBe(main);
 });
 
-test("A pasted card's case reads the pane's row written after the Send, never the card's own row", () => {
+test("A pasted card's case reads the pane's row written after the Send, never the card's own row or a row the card's inbox line put in", () => {
+  const event = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
   const card = [
     "Envoy message from conversation-driver",
-    "  id: 019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c",
+    `  id: ${event}`,
     "CONVERSATION-ORIGIN-PANE-CARD-1a2b3c4d",
   ].join("\n");
   const userRow = (line: number, uuid: string, words: string): TranscriptRow => ({
@@ -2329,17 +2514,30 @@ test("A pasted card's case reads the pane's row written after the Send, never th
   });
   const cardRow = userRow(4, "card-row", card);
   const pasted = userRow(9, "pasted-row", card);
+  // The bridge's inputs watch: the inbox line that put each row in.
+  const lines: Record<string, string> = {
+    "card-row": "card-line",
+    "pasted-row": "send-line",
+    "redelivered-row": "card-line",
+  };
+  const owner = { uuid: "card-row", line: "card-line" };
   // The journal held 6 lines when the person sent the card's words.
-  const select = (rows: TranscriptRow[]) =>
-    rows.find((row) => paneSendRow(row, card, 6, "card-row"));
+  const select = (rows: TranscriptRow[], known = owner) =>
+    rows.find((row) => paneSendRow(row, card, 6, known, lines[text(row.uuid)]));
   // Before the pane writes the paste, the case has no native witness.
   expect(select([cardRow])).toBeUndefined();
   expect(select([cardRow, pasted])).toBe(pasted);
-  // A row of those words written before the Send, or the card's own row however late, is no row
-  // of the Send.
+  // A row of those words written before the Send, the card's own row however late, or a row its
+  // inbox line put in again, as the bridge's redelivery of the card does, is no row of the Send.
   expect(select([userRow(5, "earlier-row", card)])).toBeUndefined();
   expect(select([userRow(8, "card-row", card)])).toBeUndefined();
   expect(select([userRow(8, "other-words", `${card} and more`)])).toBeUndefined();
+  const redelivered = userRow(8, "redelivered-row", card);
+  expect(select([cardRow, redelivered, pasted])).toBe(pasted);
+  // That redelivery carries the card, as its own row does, and the person's paste does not.
+  const ofCard = (row: TranscriptRow) =>
+    paneCardRow(row, event, 6, "card-line", lines[text(row.uuid)]);
+  expect([cardRow, redelivered, pasted].filter(ofCard)).toEqual([cardRow, redelivered]);
 });
 
 // A pane Send of a Claude Code block, which main's bridge redelivers, and its two transcript rows.
@@ -2360,7 +2558,7 @@ const paneCarriers = [
   paneRow(7, "first-delivery"),
   paneRow(9, "second-delivery"),
   paneRow(10, "meta-row", { isMeta: true }),
-].filter((row) => paneSendRow(row, paneSend.body, 5, undefined));
+].filter((row) => paneSendRow(row, paneSend.body, 5, undefined, undefined));
 
 test("A pane Send's deliveries are counted from the bridge's logs of the plugin's inbox lines that carried it, Dispatch's accepts and the transcript, and fail nothing by themselves", () => {
   const line = (id: string, form: string) => `[claude-bridge] Envoy delivery ${id} ${form}`;
@@ -2400,6 +2598,10 @@ test("A pane Send's deliveries are counted from the bridge's logs of the plugin'
   // under the Send's Dispatch message, which no line of the plugin's is written under, is none.
   const once = [`${line(first, "starts a turn")}\n${line(paneSend.id, "starts a turn")}\n`];
   expect(paneDelivery(paneSend.id, [first], once, dispatch, 1).bridgeDeliveries).toBe(1);
+  // A row that carried the Send but whose inbox line the watch never mapped leaves the count
+  // unknown, never 0 or the other rows' count alone.
+  expect(paneDelivery(paneSend.id, [], bridge, dispatch, 1).bridgeDeliveries).toBe("unknown");
+  expect(paneDelivery(paneSend.id, [first], bridge, dispatch, 2).bridgeDeliveries).toBe("unknown");
   // A card records no accepts.
   expect(paneDelivery("evt-card", [other], bridge, undefined, 1)).toEqual({
     deliveryId: "evt-card",
@@ -3101,10 +3303,12 @@ test("A native turn ends at its turn/completed, and at its rollout's task_comple
 /**
  * A Codex session's rollout and inbox in `directory`, and what Codex and the plugin do there:
  * each attempt's held call becomes a tool call of the turn (`hold`), the plugin puts a delivery in
- * the inbox (`wait`), a call returns (`returned`), and a PostToolUse hook takes deliveries into a
- * context of their words (`hook`). Attempt `n`'s deliveries are `card-<n>`, named by its listener
- * event, and `message-<n>`, a person's message named by its Dispatch message, which came as an
- * Envoy event too.
+ * the inbox (`wait`), a PostToolUse hook takes deliveries into a context of their words (`hook`),
+ * and a call returns (`returned`): its hook takes `taken`, and Codex records that hook's context
+ * inside the call's dispatch, before the call's output row (`record_additional_contexts` in
+ * `codex-rs/core/src/tools/registry.rs` at rust-v0.171.0). Attempt `n`'s deliveries are
+ * `card-<n>`, named by its listener event, and `message-<n>`, a person's message named by its
+ * Dispatch message, which came as an Envoy event too.
  */
 function heldTurn(directory: string) {
   const inbox = join(directory, "inbox");
@@ -3142,11 +3346,13 @@ function heldTurn(directory: string) {
     },
     wait: (name: string) =>
       writeFileSync(join(inbox, "waiting", `${name}.json`), JSON.stringify(item(name))),
-    returned: (attempt: number) =>
+    returned: (attempt: number, taken: string[] = []) => {
+      if (taken.length > 0) turn.hook(taken);
       append({
         type: "response_item",
         payload: { type: "function_call_output", call_id: `call-${attempt}`, output: "" },
-      }),
+      });
+    },
     hook: (names: string[]) => {
       for (const name of names) {
         renameSync(join(inbox, "waiting", `${name}.json`), join(inbox, "taken", `${name}.json`));
@@ -3187,8 +3393,7 @@ test("A tool call held on its gate keeps an agent's card and a person's message 
   const turn = heldTurn(temporary());
   const codex = (async () => {
     await until("the driver to write the gate", () => existsSync(turn.gate(1)));
-    turn.returned(1);
-    turn.hook(["card-1", "message-1"]);
+    turn.returned(1, ["card-1", "message-1"]);
   })();
   const noted: HoldAttempt[] = [];
   const found = await holdForOneHook({
@@ -3219,8 +3424,8 @@ test("Holding a card and a person's message for one hook fails as the defect whe
   const turn = heldTurn(temporary());
   const codex = (async () => {
     await until("the driver to write the gate", () => existsSync(turn.gate(1)));
-    turn.returned(1);
-    turn.hook(["card-1"]);
+    // The held call's hook takes the card alone, and a later call's hook the person's message.
+    turn.returned(1, ["card-1"]);
     turn.hook(["message-1"]);
   })();
   const found = await holdForOneHook({
@@ -3230,7 +3435,7 @@ test("Holding a card and a person's message for one hook fails as the defect whe
     signal: new AbortController().signal,
   });
   await codex;
-  expect(found).toMatchObject({ verdict: "split", carried: 1, context: { line: 3 } });
+  expect(found).toMatchObject({ verdict: "split", carried: 1, context: { line: 2 } });
   expect(found.attempts.map(({ reached }) => reached)).toEqual([true]);
 });
 
@@ -3251,8 +3456,7 @@ test("An attempt whose call returned before both deliveries waited is not reache
     card: async () => {
       if (turn.attempt > 1) return turn.promptly.card();
       turn.wait("card-1");
-      turn.returned(1);
-      turn.hook(["card-1"]);
+      turn.returned(1, ["card-1"]);
       return "event-card-1";
     },
     message: async () => (turn.attempt > 1 ? turn.promptly.message() : "dispatch-message-1"),
@@ -3261,8 +3465,7 @@ test("An attempt whose call returned before both deliveries waited is not reache
     await until("the driver to give attempt 1 up", () => existsSync(turn.gate(1)));
     turn.wait("message-1");
     await until("the driver to write attempt 2's gate", () => existsSync(turn.gate(2)));
-    turn.returned(2);
-    turn.hook(["card-2", "message-2"]);
+    turn.returned(2, ["card-2", "message-2"]);
   })();
   const found = await holdForOneHook({
     ...turn,
@@ -3312,6 +3515,44 @@ test("Holding a card and a person's message for one hook reports not reached, wi
     expect(attempt.card.arrived).toBeNumber();
     expect(attempt.message.arrived).toBeNumber();
   }
+});
+
+test("An attempt that stops before its call returns still writes its gate, so the session's held command ends", async () => {
+  const turn = heldTurn(temporary());
+  const stop = new AbortController();
+  // Neither delivery reaches the inbox and the call never returns, so the attempt waits until
+  // the run stops it.
+  const nowhere = { card: async () => "event-card-1", message: async () => "dispatch-message-1" };
+  const held = holdForOneHook({
+    ...turn,
+    deliver: nowhere,
+    note: () => undefined,
+    signal: stop.signal,
+  });
+  await until("the attempt's held call", () => readFileSync(turn.rollout, "utf8") !== "");
+  stop.abort(new Error("the run stopped"));
+  await expect(held).rejects.toThrow("the run stopped");
+  expect(existsSync(turn.gate(1))).toBe(true);
+});
+
+test("An attempt's wait for a delivery that never answers its id ends with the run, not with the delivery", async () => {
+  const turn = heldTurn(temporary());
+  const stop = new AbortController();
+  // The held call returns at once, so the attempt writes its gate and then waits for its
+  // deliveries' ids, and the person's message never answers its own.
+  const held = holdForOneHook({
+    ...turn,
+    hold: async (gate) => {
+      await turn.hold(gate);
+      turn.returned(turn.attempt);
+    },
+    deliver: { card: turn.promptly.card, message: () => new Promise<string>(() => undefined) },
+    note: () => undefined,
+    signal: stop.signal,
+  });
+  await until("the driver to write the gate", () => existsSync(turn.gate(1)));
+  stop.abort(new Error("the run stopped"));
+  await expect(held).rejects.toThrow("the run stopped");
 });
 
 test("A context's taken files are removed by its deliveries' ids, never by their words", async () => {

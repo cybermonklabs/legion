@@ -77,21 +77,46 @@ function judged(reports: Report[], failed: (report: Report) => string | undefine
 /**
  * Whether journal row `row` is the pane's row of a person's Send of `body`: a user row, no meta row
  * and no tool result, of its exact words, that the pane wrote after the Send was made, when the
- * journal held `after` lines, and not the card's own row (`card`, its uuid), whose words a Send of
- * the card's text repeats. Each such row carries the Send, a redelivery's among them.
+ * journal held `after` lines, and neither the card's own row (`card.uuid`), whose words a Send of
+ * the card's text repeats, nor a row the card's inbox line (`card.line`) put in, as the bridge's
+ * redelivery of the card does; `line` is the inbox line that put `row` in, where the bridge's
+ * inputs watch mapped one. Each such row carries the Send, a redelivery's among them.
  */
 export function paneSendRow(
   row: TranscriptRow,
   body: string,
   after: number,
-  card: string | undefined
+  card: { uuid: string; line: string | undefined } | undefined,
+  line: string | undefined
 ): boolean {
   return (
     row.type === "user" &&
     row.isMeta !== true &&
     row.line > after &&
-    text(row.uuid) !== card &&
+    text(row.uuid) !== card?.uuid &&
+    (card?.line === undefined || line !== card.line) &&
     exactUserText(row, body)
+  );
+}
+
+/**
+ * Whether journal row `row` carries the pane's Envoy card of listener event `event`: a user row, no
+ * meta row, that holds the card, which the pane wrote before the person pasted the card's words,
+ * when the journal held `pasteAt` lines, or which the card's own inbox line (`card`) put in, as the
+ * bridge's redelivery of it does later; `line` is the inbox line that put `row` in.
+ */
+export function paneCardRow(
+  row: TranscriptRow,
+  event: string,
+  pasteAt: number,
+  card: string | undefined,
+  line: string | undefined
+): boolean {
+  return (
+    row.type === "user" &&
+    row.isMeta !== true &&
+    holdsCard(row, event) &&
+    (row.line <= pasteAt || (card !== undefined && line === card))
   );
 }
 
@@ -99,13 +124,14 @@ export function paneSendRow(
  * What the bridge, Dispatch and the transcript hold of one delivery to the pane, which a case's
  * report records and nothing is judged by: the delivery's id, a Send's stored message or the
  * card's listener event; the id of each inbox line the plugin wrote that put in a row carrying
- * it, as the bridge reported the row's input; the bridge's deliveries of those lines; a Send's
- * accepts in Dispatch's log, each `[attempt, status]`; and the transcript rows that carry it.
+ * it, as the bridge reported the row's input; the bridge's deliveries of those lines, unknown
+ * where the watch mapped no line for some row that carries it; a Send's accepts in Dispatch's
+ * log, each `[attempt, status]`; and the transcript rows that carry it.
  */
 export type PaneDelivery = {
   deliveryId: string;
   lines: string[];
-  bridgeDeliveries: number;
+  bridgeDeliveries: number | "unknown";
   accepts?: [attempt: number, status: number][];
   transcriptRows: number;
 };
@@ -114,10 +140,11 @@ export type PaneDelivery = {
  * `PaneDelivery` of `deliveryId` from the ids of the plugin's inbox lines that carried it
  * (`lines`), the bridge's log of each launch of the pane (`bridge`), Dispatch's log for a Send
  * (`dispatch`, undefined for the card) and the count of transcript rows that carry the delivery
- * (`carriers`). The bridge logs each line it takes once, under the id the plugin wrote it with:
- * `Envoy delivery <line> starts a turn` where the pane is idle, and `Envoy delivery <line> waits
- * for the next step` where a turn runs (`deliver` in packages/daemon/internal/claudebridge/
- * bridge.go).
+ * (`carriers`), which the inputs watch maps each to one line: with fewer lines than carriers, a row
+ * came in by a line no count can name, so the bridge's deliveries are unknown. The bridge logs
+ * each line it takes once, under the id the plugin wrote it with: `Envoy delivery <line> starts a
+ * turn` where the pane is idle, and `Envoy delivery <line> waits for the next step` where a turn
+ * runs (`deliver` in packages/daemon/internal/claudebridge/bridge.go).
  */
 export function paneDelivery(
   deliveryId: string,
@@ -136,7 +163,11 @@ export function paneDelivery(
       sum + log.split("\n").filter((line) => logged.some((form) => line.includes(form))).length,
     0
   );
-  const named = { deliveryId, lines: [...lines], bridgeDeliveries };
+  const named = {
+    deliveryId,
+    lines: [...lines],
+    bridgeDeliveries: lines.length < carriers ? ("unknown" as const) : bridgeDeliveries,
+  };
   if (dispatch === undefined) return { ...named, transcriptRows: carriers };
   const path = ` path=/api/v1/messages/${encodeURIComponent(deliveryId)}/deliveries/`;
   const accepts = dispatch.split("\n").flatMap((line): [number, number][] => {
@@ -160,7 +191,7 @@ export function busyPaneFailure(
 ): string {
   const again = deliveries.filter(
     ({ delivery }) =>
-      delivery.bridgeDeliveries > 1 ||
+      (delivery.bridgeDeliveries !== "unknown" && delivery.bridgeDeliveries > 1) ||
       delivery.transcriptRows > 1 ||
       (delivery.accepts?.length ?? 0) > 1
   );
@@ -226,16 +257,19 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     send: boolean;
     carriers: (rows: TranscriptRow[]) => TranscriptRow[];
   }[] = [];
+  // The inbox line that put `row` in, as a watch of the bridge's inputs mapped it.
+  const lineOf = (row: TranscriptRow) => {
+    for (const { lines } of watches) {
+      const line = lines.get(text(row.uuid));
+      if (line !== undefined) return line;
+    }
+    return undefined;
+  };
+  const cardLine = () => (cardRow === undefined ? undefined : lineOf(cardRow));
   // The journal's length when the person sent the card's words, which repeat the card's own.
   let pasteAt = Number.POSITIVE_INFINITY;
   const cardCarriers = (rows: TranscriptRow[]) =>
-    rows.filter(
-      (row) =>
-        row.type === "user" &&
-        row.isMeta !== true &&
-        row.line <= pasteAt &&
-        holdsCard(row, cardEvent)
-    );
+    rows.filter((row) => paneCardRow(row, cardEvent, pasteAt, cardLine(), lineOf(row)));
   deliveries.push({
     kind: "pane Envoy card",
     operation: cardOperation,
@@ -270,7 +304,13 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     const after = (await journal.read()).length;
     if (pasteAt === Number.POSITIVE_INFINITY) pasteAt = after;
     const ofSend = (row: TranscriptRow, body: string) =>
-      paneSendRow(row, body, after, cardRow === undefined ? undefined : text(cardRow.uuid));
+      paneSendRow(
+        row,
+        body,
+        after,
+        cardRow === undefined ? undefined : { uuid: text(cardRow.uuid), line: cardLine() },
+        lineOf(row)
+      );
     await attempt(operation, async () => {
       const body = message.body();
       if (body === "") throw new Error("No card text to paste");
@@ -314,9 +354,7 @@ async function claudeOrigin(view: ConversationPage, rig: Rig, tag: string): Prom
     return deliveries.flatMap(({ kind, operation, deliveryId, send, carriers }) => {
       if (deliveryId() === "") return [];
       const carried = carriers(scoped);
-      const lines = carried.flatMap((row) =>
-        watches.flatMap(({ lines }) => lines.get(text(row.uuid)) ?? [])
-      );
+      const lines = carried.flatMap((row) => lineOf(row) ?? []);
       return [
         {
           kind,

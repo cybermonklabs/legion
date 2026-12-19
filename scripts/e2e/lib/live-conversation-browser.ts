@@ -1157,10 +1157,11 @@ export class ConversationPage {
    * holds every other one in its place undrawn; each such turn is scrolled into view, read once it
    * has drawn there, and never read as a row while held. A held turn that does not draw, or that
    * draws away from its placeholder's place among the thread's turns, fails the read with its id.
-   * Its folds open with a click in the page, so before each the read makes the checks Playwright
-   * waits on before its own click, that the fold is visible, is enabled and takes the pointer, and
-   * a fold that still fails one at the read's bound fails the read with its turn's id and that
-   * check.
+   * Its folds open with a click in the page, and so do those of a drawn turn whose fold the read
+   * opens is still closed, as a turn the window drew after the browser's clicks looked: before each
+   * click the read makes the checks Playwright waits on before its own click, that the fold is
+   * visible, is enabled and takes the pointer, and a fold that still fails one at the read's bound
+   * fails the read with its turn's id and that check.
    */
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     const thread = this.page.getByTestId("agent-thread");
@@ -1246,6 +1247,26 @@ export class ConversationPage {
               return { id, key: `${nth} ${id}`, node };
             });
           };
+          const events = new Set(openEvents);
+          const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
+          const folds = [
+            '[data-testid="agent-reasoning-toggle"][aria-expanded="false"]',
+            ...(openTools
+              ? [
+                  'button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]',
+                  '[data-testid="agent-tool-call"] button[aria-expanded="false"]',
+                ]
+              : []),
+          ].join(", ");
+          // Each fold of drawn turn `node` that the read opens and that is still closed: its
+          // event's (`event`), where the read opens that, among them.
+          const closedFolds = (id: string, node: Element) => {
+            const event = events.has(id) ? node.querySelector(eventFold) : null;
+            return {
+              event,
+              all: [...node.querySelectorAll(folds), ...(event === null ? [] : [event])],
+            };
+          };
           const opening = turns().filter(
             ({ node }) => held(node) || node.getClientRects().length > 0
           );
@@ -1253,8 +1274,8 @@ export class ConversationPage {
           const places = new Map(order.map((key, index) => [key, index]));
           const rows = new Map<string, Row>();
           const pending = new Set<string>();
-          for (const { key, node } of opening) {
-            if (held(node)) pending.add(key);
+          for (const { id, key, node } of opening) {
+            if (held(node) || closedFolds(id, node).all.length > 0) pending.add(key);
             else rows.set(key, rowOf(node));
           }
           const previews: [string, string][] = [];
@@ -1262,13 +1283,14 @@ export class ConversationPage {
             return { kind: "read" as const, order, rows: [...rows], previews };
           }
           // A fold's state is its turn's own and goes when the window lets the turn go, so each
-          // read opens every held turn's folds again. They open here, in the page, the folds
-          // `#openFolds` opens with the browser's clicks, which on every held turn of a long
-          // thread would outlast an observation's bound. So before each click it makes the checks
-          // Playwright waits on before its own: the fold has a box, is enabled, and is what the
-          // pointer finds at its centre once scrolled into view, first as little as that takes and
-          // then centred, as Playwright scrolls again where something covers the fold. Answers
-          // the check it fails, and a later pass clicks the fold once it passes them.
+          // read opens every held turn's folds again, and those of a turn the window drew after
+          // `#openFolds` looked. They open here, in the page, the folds `#openFolds` opens with
+          // the browser's clicks, which on every held turn of a long thread would outlast an
+          // observation's bound. So before each click it makes the checks Playwright waits on
+          // before its own: the fold has a box, is enabled, and is what the pointer finds at its
+          // centre once scrolled into view, first as little as that takes and then centred, as
+          // Playwright scrolls again where something covers the fold. Answers the check it fails,
+          // and a later pass clicks the fold once it passes them.
           const unclickable = (fold: HTMLElement): string | undefined => {
             if (fold.getClientRects().length === 0) return "is visible";
             if (fold.hasAttribute("disabled") || fold.getAttribute("aria-disabled") === "true") {
@@ -1285,17 +1307,6 @@ export class ConversationPage {
             }
             return "takes the pointer";
           };
-          const events = new Set(openEvents);
-          const eventFold = 'button[data-testid="agent-event-toggle"][aria-expanded="false"]';
-          const folds = [
-            '[data-testid="agent-reasoning-toggle"][aria-expanded="false"]',
-            ...(openTools
-              ? [
-                  'button[data-testid="agent-tool-group-toggle"][aria-expanded="false"]',
-                  '[data-testid="agent-tool-call"] button[aria-expanded="false"]',
-                ]
-              : []),
-          ].join(", ");
           const end = performance.now() + ms;
           const tick = () => {
             const { promise, resolve } = Promise.withResolvers<void>();
@@ -1348,11 +1359,7 @@ export class ConversationPage {
                     pending.delete(drawnKey);
                     continue;
                   }
-                  const eventClosed = events.has(id) ? node.querySelector(eventFold) : null;
-                  const closed = [
-                    ...node.querySelectorAll(folds),
-                    ...(eventClosed === null ? [] : [eventClosed]),
-                  ];
+                  const { event: eventClosed, all: closed } = closedFolds(id, node);
                   if (closed.length === 0) {
                     rows.set(drawnKey, rowOf(node));
                     pending.delete(drawnKey);

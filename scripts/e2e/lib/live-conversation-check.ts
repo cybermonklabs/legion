@@ -4,6 +4,7 @@ import {
   agentStreamCardOrigin,
   isAgentStreamEventId,
   isAgentStreamPiCardId,
+  PICTURE_PLACEHOLDER,
   pictureSyntax,
 } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
@@ -43,7 +44,6 @@ import {
   text,
   WaitTimeout,
   waitFor,
-  within,
 } from "./live-conversation-runtime";
 
 export type Baseline = "shown" | "missing" | "wrong source" | "withheld" | "wrong order";
@@ -136,8 +136,8 @@ export type Check = {
   heldTurn?: HeldTurnWitness;
   reasoning?: boolean;
   /** Whether the case is a picture: on the head its row must draw the picture's bytes
-   *  (`Row.pictures`), since the `[image]` part and the row's words stand also where every
-   *  picture draws its failed state. */
+   *  (`Row.pictures`), since the row's words stand also where every picture draws its failed
+   *  state. */
   picture?: boolean;
   nativeOrder?: number;
 };
@@ -605,6 +605,20 @@ export function assess(
     marker !== undefined && (check.exactPart === marker ? part === marker : part.includes(marker));
   const label = check.source === undefined ? undefined : `${check.source}:`;
   const modeEnd = hook?.kind === "native message_end" ? hook : undefined;
+  // The head's web draws a message's pictures in place of the `[image]` part its publisher writes
+  // for older viewers (`toThreadMessages`); an older web keeps that part among the row's words,
+  // and so does any web for a baseline's older plugins, which send no picture.
+  const picturesDrawn = !baseline && !olderWeb;
+  const drawnPart = (part: string) => !picturesDrawn || part !== PICTURE_PLACEHOLDER;
+  // A compaction's summary can quote any earlier row's words, and its row is no case's but its own.
+  const summaries = new Set(
+    [...frames.messages.values()].flatMap(({ message: value }) => {
+      const message = fields(value);
+      return message.eventKind === "compaction" && message.id !== nativeId
+        ? [text(message.id)]
+        : [];
+    })
+  );
   // Still refuse the old generic heading in the baseline, even under a different row ID.
   const oldAttachmentLabel =
     baseline && check.attachment?.version !== undefined
@@ -623,6 +637,7 @@ export function assess(
     digest(value.slice(0, piModePrefixChars)) === modeEnd.prefixDigest;
   const matches = [...frames.messages.values()].filter(({ message: value }) => {
     const message = fields(value);
+    if (summaries.has(text(message.id))) return false;
     const parts = blocks(message.parts);
     if (tool) {
       return parts.some((part) => part.type === "tool-call" && part.toolCallId === tool.id);
@@ -677,17 +692,19 @@ export function assess(
   const call = callParts[slot];
   const resultFrame = tool?.kind === "result" ? frames.results.get(tool.id) : undefined;
   const result = fields(resultFrame?.result);
+  const taken =
+    dispatch !== undefined &&
+    matches.some(({ message }) => fields(message).dispatchMessageId === dispatch.id);
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
+    if (summaries.has(shown.id)) return [];
     // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
-    // session's row of it is expected missing or absent (`withheld`), that copy is not counted.
-    if (
-      dispatch &&
-      expected !== "missing" &&
-      expected !== "withheld" &&
-      dispatchKey(shown) === `dispatch:${dispatch.id}`
-    ) {
-      return [index];
+    // session's row of it is expected missing, that copy is not counted, and where it must be
+    // absent (`withheld`), as before any press of "Load earlier turns", it is counted only once a
+    // frame of the session's row takes it over (`replayedRowIds`).
+    if (dispatch && dispatchKey(shown) === `dispatch:${dispatch.id}`) {
+      if (expected === "withheld") return taken ? [index] : [];
+      if (expected !== "missing") return [index];
     }
     if (typed) return [];
     if (
@@ -843,7 +860,8 @@ export function assess(
     } else if (dispatch) {
       // The session's row of the Send carries the stored body as its one text part, or, where the
       // case reads the row's own parts (`body`), those: a picture Send's text, then the `[image]`
-      // its image block became. The row draws a picture's line as the picture, with no words.
+      // its image block became. The row draws a picture's line as the picture, with no words, and
+      // that `[image]` as words only where the web does not draw the picture in its place.
       const said = body ?? [dispatch.body];
       source =
         message.role === "user" &&
@@ -853,7 +871,12 @@ export function assess(
         parts.every((part, at) => part.type === "text" && part.text === said[at]) &&
         dispatchKey(dom) === `dispatch:${dispatch.id}` &&
         normalize(domText.join(" ")) ===
-          normalize(said.map((words) => words.replace(pictureSyntax(), "")).join(" "));
+          normalize(
+            said
+              .filter(drawnPart)
+              .map((words) => words.replace(pictureSyntax(), ""))
+              .join(" ")
+          );
     } else {
       source =
         ids.has(dom.id) &&
@@ -865,7 +888,8 @@ export function assess(
         wireText.some((part) => part.includes(marker)) &&
         domText.some((part) => part.includes(normalize(marker))) &&
         (check.exactPart === undefined ||
-          (wireText.includes(check.exactPart) && domText.includes(normalize(check.exactPart)))) &&
+          (wireText.includes(check.exactPart) &&
+            domText.includes(normalize(check.exactPart)) === drawnPart(check.exactPart))) &&
         (check.personText === undefined ||
           (parts.length === 1 &&
             first === check.personText &&
@@ -879,7 +903,7 @@ export function assess(
     }
   }
   const pictureDrawn =
-    check.picture === true && !baseline && !olderWeb && dom !== undefined
+    check.picture === true && picturesDrawn && dom !== undefined
       ? dom.pictures.length > 0 && dom.pictures.every((drawn) => drawn)
       : undefined;
   const projected = dom
@@ -1053,29 +1077,6 @@ export function problems(observed: Result, expected: Baseline): string[] {
     failures.push("the row did not draw its picture's bytes");
   }
   return failures;
-}
-
-/**
- * Whether "Load earlier turns" must still be pressed for `check`: the phase's journal holds its
- * native witness (`selected`), and `assess` finds no row of the thread (`rows`, drawn from
- * `frames`) that draws the case under `expected`. Dispatch draws its own copy of a stored Send
- * whatever the session does, and `assess` can count that copy as the Send's row, so a Send is
- * drawn only once a frame of it has come too (`Result.transport`): the session's own row of the
- * Send comes as a frame, and the copy never does.
- */
-export function stillUndrawn(
-  check: Check,
-  selected: Selected,
-  rows: Row[],
-  frames: Captured,
-  expected: Baseline,
-  modeIds: ReadonlySet<string>,
-  baseline: boolean,
-  olderWeb: boolean
-): boolean {
-  if (selected.row === undefined && selected.hook === undefined) return false;
-  const result = assess(check, selected, rows, frames, expected, modeIds, baseline, olderWeb);
-  return result.count === 0 || (check.dispatch !== undefined && !result.transport);
 }
 
 /**
@@ -1547,8 +1548,8 @@ export function sendWatchProblems(watch: SendWatch, heldTurn: boolean): string[]
 
 /**
  * Why one observation's presses of "Load earlier turns" (`when`) fail, where the session offers
- * history pages (`historyOffered`) or answers none, as a baseline's does. `undrawn`: some case
- * with a native witness is drawn nowhere in the settled observation.
+ * history pages (`historyOffered`), which the presses must read back to its start, or answers
+ * none, as a baseline's does.
  */
 export function earlierTurnsProblems(
   when: string,
@@ -1560,8 +1561,7 @@ export function earlierTurnsProblems(
   }: Pick<EarlierTurns, "failure" | "presses" | "start"> & {
     opening: Pick<Observation, "ids" | "replayed">;
   },
-  historyOffered: boolean,
-  undrawn: boolean
+  historyOffered: boolean
 ): string[] {
   const failures: string[] = [];
   if (failure !== undefined) failures.push(`${when}: ${failure}`);
@@ -1576,7 +1576,7 @@ export function earlierTurnsProblems(
     if (presses > 0) failures.push(`${when}: a press of Load earlier turns read a page`);
   } else if (presses === 0) {
     failures.push(`${when}: no press of Load earlier turns read a page`);
-  } else if (!start && undrawn) {
+  } else if (!start) {
     failures.push(`${when}: earlier turns were still offered after ${presses} presses`);
   }
   return failures;
@@ -2011,9 +2011,8 @@ export async function checkPhase({
   // Absent from what the view opened on: no frame of the row's own identity and no row of it or
   // of its words (`withheld`). Its heading alone does not count, as a newer row can share it.
   const absent = cases.map((): Baseline => "withheld");
-  /** The opening replay without the rows, then presses of "Load earlier turns" until the thread
-   *  draws each case from its native row (`stillUndrawn`) or reaches the conversation's start
-   *  (`pages`). */
+  /** The opening replay without the rows, then presses of "Load earlier turns" back to the
+   *  conversation's start, at most `limit`. */
   const observeEarlier = async (transport: "frame" | "replay", limit: number) => {
     const earlier: Omit<EarlierTurns, "opening" | "replay"> = { presses: 0, start: false };
     try {
@@ -2032,26 +2031,6 @@ export async function checkPhase({
     const opened = replaySize(view.frames);
     try {
       while (earlier.presses < limit) {
-        const frames = currentFrames(view.frames, transport);
-        const rows = await within(
-          "the thread's rows",
-          (budget) => view.rows(budget, false, new Set()),
-          15000,
-          view.signal
-        );
-        const undrawn = cases.some((check, index) =>
-          stillUndrawn(
-            check,
-            selected[index] ?? {},
-            rows,
-            frames,
-            expected[index] ?? "shown",
-            modeIds,
-            baseline,
-            olderWeb
-          )
-        );
-        if (!undrawn) break;
         const more = await view.loadEarlier();
         if (more === undefined) break;
         earlier.presses++;
@@ -2336,9 +2315,9 @@ export async function checkPhase({
       beforeReload: undefined,
       afterReload: undefined,
     };
-    for (const [key, when, earlier, settledView] of [
-      ["beforeReload", "opening replay", liveEarlier, live],
-      ["afterReload", "reload replay", replayEarlier, replay],
+    for (const [key, when, earlier] of [
+      ["beforeReload", "opening replay", liveEarlier],
+      ["afterReload", "reload replay", replayEarlier],
     ] as const) {
       if (!earlier) {
         failures.push(`${when}: no observation`);
@@ -2346,11 +2325,7 @@ export async function checkPhase({
       }
       const { opening, presses, start, replay: opened } = earlier;
       earlierTurns[key] = { presses, start, openingRows: opening.ids.length, replay: opened };
-      const undrawn =
-        settledView?.results.some(
-          (result, index) => (selected[index]?.row || selected[index]?.hook) && result.count === 0
-        ) ?? false;
-      failures.push(...earlierTurnsProblems(when, earlier, historyOffered, undrawn));
+      failures.push(...earlierTurnsProblems(when, earlier, historyOffered));
     }
     reports.push({
       baseline: historyOffered ? "shown" : "missing",

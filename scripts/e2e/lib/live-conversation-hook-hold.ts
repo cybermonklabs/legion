@@ -100,9 +100,9 @@ export type HoldAttempt = {
 
 /**
  * What `holdForOneHook` found. `one context`: an attempt had both deliveries waiting before its
- * call returned, and the first hook context after that call carried both. `split`: an attempt
- * had both waiting, and that context did not carry both, or the hook did not take both: the
- * defect. `not reached`: no attempt had both waiting before its call returned, which proves
+ * call returned, and the hook context Codex recorded for that call carried both. `split`: an
+ * attempt had both waiting, and that context did not carry both, or the hook did not take both:
+ * the defect. `not reached`: no attempt had both waiting before its call returned, which proves
  * neither.
  */
 export type OneHook =
@@ -111,9 +111,10 @@ export type OneHook =
       attempts: HoldAttempt[];
       /** The card's and the person's inbox items as they waited when the gate was written. */
       held: Fields[];
-      /** The first hook context after the call, and how many of `held` it carried and the hook
+      /** The call's hook context, which Codex records inside the call's dispatch, before its
+       *  output row, where the hook wrote one, and how many of `held` it carried and the hook
        *  took. */
-      context: TranscriptRow;
+      context: TranscriptRow | undefined;
       carried: number;
       took: number;
     }
@@ -129,12 +130,14 @@ const latency = ({ started, arrived }: HoldDelivery) =>
  * call (`hold`), waits for that call in the session's rollout (`rollout`), and only then starts the
  * two deliveries (`deliver`, each making a new delivery and answering its id), the one that took
  * longer to reach the inbox in the attempt before first. Once both wait in the inbox (`inbox`)
- * while no tool call has returned since the held call began, it writes the gate, and the first
- * hook context after the call must carry each delivery's words, which the hook took. An attempt
- * whose call returns first, as a held `exec_command` does at its 30 s yield, is not reached: its
- * gate is written, it waits until both deliveries reached the inbox to measure them, and the next
- * attempt starts with a new gate and new deliveries, at most `HOLD_ATTEMPTS`. `note` is handed each
- * attempt as it ends, with its ids and timings, so a reading can tell which rows are whose.
+ * while no tool call has returned since the held call began, it writes the gate, and the hook
+ * context Codex records for the call before its output row must carry each delivery's words,
+ * which the hook took. An attempt whose call returns first, as a held `exec_command` does at its
+ * 30 s yield, is not reached: its gate is written, it waits until both deliveries reached the
+ * inbox to measure them, and the next attempt starts with a new gate and new deliveries, at most
+ * `HOLD_ATTEMPTS`. Each attempt writes its gate whatever stops it, so no held command outlives it.
+ * `note` is handed each attempt as it ends, with its ids and timings, so a reading can tell which
+ * rows are whose.
  */
 export async function holdForOneHook({
   inbox,
@@ -160,41 +163,9 @@ export async function holdForOneHook({
   for (let number = 1; number <= HOLD_ATTEMPTS; number++) {
     const gate = join(gates, `gate-${number}`);
     const floor = (await journal.read()).length;
-    await hold(gate);
-    const call = await waitFor(
-      `attempt ${number}'s tool call that waits for its gate`,
-      async () => {
-        const row = (await journal.read()).find((row) => {
-          const payload = payloadOf(row);
-          return (
-            row.line > floor &&
-            payload.type === "function_call" &&
-            text(payload.arguments).includes(gate)
-          );
-        });
-        return row && { line: row.line, callId: text(payloadOf(row).call_id) };
-      },
-      120000,
-      signal
-    );
-    const since = performance.now();
+    let since = performance.now();
     const at = () => Math.round(performance.now() - since);
-    const previous = attempts.at(-1);
-    const order: Path[] =
-      previous !== undefined && latency(previous.message) > latency(previous.card)
-        ? ["message", "card"]
-        : ["card", "message"];
     const sent: Partial<Record<Path, HoldDelivery>> = {};
-    const delivered = Promise.all(
-      order.map((path) => {
-        const started = at();
-        return deliver[path]().then((id) => {
-          sent[path] = { id, started };
-        });
-      })
-    );
-    // A failed delivery is thrown once the attempt has its gate written.
-    delivered.catch(() => undefined);
     // The keys of each delivery an inbox item is: a card's by its listener event, a person's
     // message by its Dispatch message, which a message that came as an Envoy event also names.
     const keysOf = (item: Fields) => [
@@ -208,27 +179,82 @@ export async function holdForOneHook({
     const arrive = (items: Fields[]) => {
       for (const key of items.flatMap(keysOf)) if (!arrivals.has(key)) arrivals.set(key, at());
     };
-    const reached = await waitFor(
-      `attempt ${number}'s card and person's message waiting, or a return of its call`,
-      async () => {
-        const waiting = await inboxItems(inbox, "waiting");
-        arrive(waiting);
-        arrive(await inboxItems(inbox, "taken"));
-        arrive(await inboxItems(inbox, "queued"));
-        // Read after the inbox: where no call had returned, no hook has run since both waited.
-        const returned = (await journal.read()).some(
-          (row) => row.line > call.line && payloadOf(row).type === "function_call_output"
-        );
-        if (returned) return { reached: false as const, returned: at() };
-        const held = [...of(waiting, "card"), ...of(waiting, "message")];
-        return of(waiting, "card").length > 0 && of(waiting, "message").length > 0
-          ? { reached: true as const, held }
-          : undefined;
-      },
+    let delivered: Promise<unknown> = Promise.resolve();
+    let answered = true;
+    let call: { line: number; callId: string };
+    let order: Path[];
+    let reached: { reached: true; held: Fields[] } | { reached: false; returned: number };
+    try {
+      await hold(gate);
+      call = await waitFor(
+        `attempt ${number}'s tool call that waits for its gate`,
+        async () => {
+          const row = (await journal.read()).find((row) => {
+            const payload = payloadOf(row);
+            return (
+              row.line > floor &&
+              payload.type === "function_call" &&
+              text(payload.arguments).includes(gate)
+            );
+          });
+          return row && { line: row.line, callId: text(payloadOf(row).call_id) };
+        },
+        120000,
+        signal
+      );
+      since = performance.now();
+      const previous = attempts.at(-1);
+      order =
+        previous !== undefined && latency(previous.message) > latency(previous.card)
+          ? ["message", "card"]
+          : ["card", "message"];
+      answered = false;
+      delivered = Promise.all(
+        order.map((path) => {
+          const started = at();
+          return deliver[path]().then((id) => {
+            sent[path] = { id, started };
+          });
+        })
+      );
+      // A failed delivery is thrown once the attempt has its gate written.
+      delivered.then(
+        () => {
+          answered = true;
+        },
+        () => {
+          answered = true;
+        }
+      );
+      reached = await waitFor(
+        `attempt ${number}'s card and person's message waiting, or a return of its call`,
+        async () => {
+          const waiting = await inboxItems(inbox, "waiting");
+          arrive(waiting);
+          arrive(await inboxItems(inbox, "taken"));
+          arrive(await inboxItems(inbox, "queued"));
+          // Read after the inbox: where no call had returned, no hook has run since both waited.
+          const returned = (await journal.read()).some(
+            (row) => row.line > call.line && payloadOf(row).type === "function_call_output"
+          );
+          if (returned) return { reached: false as const, returned: at() };
+          const held = [...of(waiting, "card"), ...of(waiting, "message")];
+          return of(waiting, "card").length > 0 && of(waiting, "message").length > 0
+            ? { reached: true as const, held }
+            : undefined;
+        },
+        60000,
+        signal
+      );
+    } finally {
+      await writeFile(gate, "");
+    }
+    await waitFor(
+      `attempt ${number}'s deliveries answering their ids`,
+      async () => (answered ? true : undefined),
       60000,
       signal
     );
-    await writeFile(gate, "");
     await delivered;
     if (!reached.reached) {
       await waitFor(
@@ -261,19 +287,35 @@ export async function holdForOneHook({
     note(attempt);
     if (!reached.reached) continue;
     const { held } = reached;
-    const context = await waitFor(
-      `the hook context after attempt ${number}'s call`,
+    const { context } = await waitFor(
+      `attempt ${number}'s call returning`,
       async () => {
         const rows = await journal.read();
-        const output = rows.find(
-          (row) => row.line > call.line && payloadOf(row).type === "function_call_output"
+        const output = rows.find((row) => {
+          const payload = payloadOf(row);
+          return (
+            row.line > call.line &&
+            payload.type === "function_call_output" &&
+            text(payload.call_id) === call.callId
+          );
+        });
+        // Codex records the call's PostToolUse hook context inside the call's dispatch, before
+        // its output row (`record_additional_contexts` in codex-rs/core/src/tools/registry.rs at
+        // rust-v0.171.0).
+        return (
+          output && {
+            context: rows.findLast(
+              (row) =>
+                row.line > call.line && row.line < output.line && hookContextParts(row).length > 0
+            ),
+          }
         );
-        return output && rows.find((row) => row.line > output.line && hookContextParts(row).length);
       },
       60000,
       signal
     );
-    const words = hookContextParts(context).map((part) => text(part.text));
+    const words =
+      context === undefined ? [] : hookContextParts(context).map((part) => text(part.text));
     const taken = await inboxItems(inbox, "taken");
     const paths = ["card", "message"] as const;
     const carried = paths.filter((path) =>
