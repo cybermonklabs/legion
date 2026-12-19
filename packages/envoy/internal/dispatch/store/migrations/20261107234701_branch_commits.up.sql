@@ -13,7 +13,7 @@
 --                issue's own repository and a project's default repository are stored under
 --                (refs.ExternalRepo). Every writer and reader lowercases (delivery/branch.go,
 --                readBranchCommit and writeBranchCommit).
---   sha          the 40-hex commit asked about.
+--   sha          the whole commit asked about, 40 or 64 hex digits (commitid.Valid).
 --   branch       the branch it was asked about, as GitHub names it ("main", "infra-138"), not
 --                lowercased: a git branch name is case-sensitive.
 --   on_branch    GitHub's answer. A yes is kept for good: a rewrite of a branch does not undo
@@ -42,6 +42,7 @@
 -- replaces: 20261107234701_branch_commits.up.sql sha256:544e5f82281b023a0e83a098416fdb9d3792761eb6752868ef1c6a0ee4934440
 -- replaces: 20261107234701_branch_commits.up.sql sha256:5358f3b7d63ed3472227290e393d54fdd3992ed60cd6515620686153af4d78b2
 -- replaces: 20261107234701_branch_commits.up.sql sha256:bf4d90e688e88295ca9eb38dd7a95895ff8595c43b680c86ef62ad1c0f87b407
+-- replaces: 20261107234701_branch_commits.up.sql sha256:31c0a9045a9c5731e8d5dbad8df396cc904365ba329643bacdd45addc9266d2a
 --
 -- The primary key is `(repo, branch, sha)`. If an integration base is deleted after a squash
 -- merge to the default branch, a later
