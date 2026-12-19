@@ -195,7 +195,10 @@
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
 #               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
 #               the dispatch-readme source: packages/envoy/cmd/dispatch/README.md and the pages and
-#               code comments its sections moved to, the migration log's homes excepted
+#               code comments its sections moved to, except the homes of its "Database migrations"
+#               section, which stay unread: the migration headers, pgmigrate's doc.go, the store
+#               README, and server/project-ownership.md, store-census.md, backfills.md,
+#               adding-a-lens-kind.md and converting-a-pre-mortem.md
 #               (dispatch_readme_homes; skipping removed-settings lists and printing each skipped line),
 #               packages/envoy/infra/README.md and docs/site/src/content/docs/broker/concepts.md.
 #               Prints every hit with its source, entry and line:
@@ -3305,9 +3308,11 @@ run_text() {
   # the error codes, the access log's and the agent stop line's fields, the fields left out at a
   # cut, the element weights, and each background loop's own code with the loop tags of
   # cmd/dispatch. Route declarations stay out: their text reaches this driver through the API
-  # index and OpenAPI sources. The migration log moved to the migration headers, which hold
-  # history and stay unread, as the log was. Lists of removed settings are skipped by
-  # heading/paragraph and every skipped line is printed.
+  # index and OpenAPI sources. The homes of the README's "Database migrations" section stay
+  # unread: the migration headers, which hold history, pgmigrate's doc.go, the store README, and
+  # the pages project-ownership.md, store-census.md, backfills.md, adding-a-lens-kind.md and
+  # converting-a-pre-mortem.md. Lists of removed settings are skipped by heading/paragraph and
+  # every skipped line is printed.
   local -a dispatch_readme_homes=(
     docs/site/src/content/docs/dispatch/server/access-log.md
     docs/site/src/content/docs/dispatch/server/answering-a-question.md

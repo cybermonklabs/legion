@@ -474,6 +474,25 @@ func TestMergeGroupREADMEEntryIsHeldToItsOwnMigrations(t *testing.T) {
 	}
 }
 
+// A README entry ahead of the entry that adds a migration is held to the
+// migrations up to its own commit, not to the migration a later entry adds.
+func TestMergeGroupREADMEEntryIsNotHeldToALaterEntrysMigration(t *testing.T) {
+	f := newGuardFixture(t)
+	mergedRangeRun(t)
+	root, base := scratchHistory(t)
+	readmeEntry := commitScratch(t, root, "entry 1: edit the README", map[string]string{
+		readme: "Edited README.\n", "packages/envoy/plain.txt": "a plain file\n",
+	})
+	f.revisionLikeHead(readmeEntry)
+	commitScratch(t, root, "entry 2: add a migration", map[string]string{
+		migrationsDir + "999996_readme_guard_later_entry.up.sql": "SELECT 1;\n",
+	})
+	assertRun(t, []string{"--base", base}, gitWithFixtures(f), f.build, 0, "ok")
+	if !slices.Equal(f.built, []string{"base", readmeEntry}) {
+		t.Errorf("built %v, want [base %s]: the base and the README entry", f.built, readmeEntry)
+	}
+}
+
 // A merged range of one member is judged as an entry too: one that changes
 // only the README is judged without a build.
 func TestOneMemberGroupREADMEOnlyEntryBuildsNothing(t *testing.T) {

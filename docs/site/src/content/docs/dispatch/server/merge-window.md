@@ -26,7 +26,8 @@ A repository's cutover is the step at which its rules require the check, and not
 Dispatch refuses to start with one set without the other, an App id that is not a positive whole number or is above 2147483647, the most GitHub's GraphQL `Int` holds, the name `merge-window`, or either one set while `DISPATCH_MERGE_WINDOW_REPOS` names no repository, naming the settings.
 Set both, and run a Dispatch release that reads the check, before any repository's rules require it.
 From the first complete pass after the restart that reads the settings, each pull request the reconcile reads holds a read of the check, or the check marked unread where GitHub's answer is no read of it, in review mode too.
-The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`).
+The complete pass lists every open pull request but reads only those with an approving review at any commit or with reviews past the list's first page, and those Dispatch holds approved, queued or with their reviews unread (`readOpen`, `readRetained`), unless the repository's merge bot mode is not `off`.
+There it reads every open pull request: each one the list answers, and each whose head row Dispatch holds open (`WindowReconcile.WithEveryPullRequest`).
 So at its cutover a repository's other pull requests hold no read of the check: in check mode the window takes the check as unread where the head's checks name a run of it, and the complete pass reads each of those.
 
 Roll the listener before Dispatch.
@@ -55,7 +56,7 @@ Eight tables hold the facts, beside `pull_request_heads`, which stays the record
 With an approval check configured, it also stores the reconcile's last read of that check (migration `20261207014407`): the head the read was at, the check's name, and GitHub's newest run of it by the configured App there, its id, App, conclusion and completion time, or none.
 Beside that read it keeps the greatest run id of the check that a read has answered (`approval_check_answered`), which only the reconcile's write of a read writes, the greatest run id that a checks settlement asked a read for (`approval_check_asked`), which no read writes, and when the last ask was recorded, until a read of the open pull request that began after the ask, or the refresh that took the ask, ends it.
 `pull_request_window_checks` holds checks by pull request and head, including a settlement received before its push.
-`merge_window_repositories` holds the default branch, its head, its required check names, what its pull_request rules require of reviews (migration `20261219115016`: the most approvals any rule requires, and whether any requires a code owner's review, an approval of the last push or every thread resolved), and the time of the last complete read.
+`merge_window_repositories` holds the default branch, its head, its required check names, the App each rule pins a required check to and whether a merge_queue rule applies (`required_check_apps` and `merge_queue`, migration `20261218084107`), what its pull_request rules require of reviews (migration `20261219115016`: the most approvals any rule requires, and whether any requires a code owner's review, an approval of the last push, every thread resolved or, through a `required_reviewers` entry, at least one approval), and the time of the last complete read.
 `merge_window_merge_groups` holds each merge group until it is destroyed and the webhook replay period has passed.
 A queue read supplies only fallback group metadata; a later GitHub event replaces that fallback, and neither another event nor another queue read replaces already recorded GitHub metadata (`delivery.recordWindowMergeGroup`).
 [`TestedBases`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/mergebotstore/tested_bases.go) accepts the event's base, not the queue fallback.
@@ -79,7 +80,7 @@ A writer's approval therefore counts a refresh after its event: about two second
 
 Readiness also holds the pull_request rules of the base (`mergewindow.Ready`, which the merge bot shares): no writer's request for changes standing, as many approvals proven at the head as the rules require, by distinct reviewers, and, where they require a code owner's review, an approval by an owner of each owned file the pull request changes, a user the CODEOWNERS file names, or, for a file a team owns, GitHub's review decision `APPROVED` at the head (`pull_request_window_facts.review_decision`).
 A CODEOWNERS file or file list the window could not read, a review decision no read at the head answered where a team owns a changed file, and review rules no complete read of this release recorded (`merge_window_repositories.reviews_read`) leave readiness unread, so the pull request neither joins a group nor holds others; so does `require_last_push_approval`, `required_review_thread_resolution` or a `required_reviewers` entry turned on, which readiness does not enforce, and, in check mode, any review rule.
-A required check that failed at the head answers before those, so such a pull request is not ready and holds nothing.
+A required check that failed at the head answers before an unread CODEOWNERS file, file list, review decision or review rules, so such a pull request is not ready and holds nothing; a turned-on rule that readiness does not enforce (`unenforcedRule`), and a review not ready, answer before the checks.
 
 An approval or a request for changes recorded by an event stays unconfirmed until Dispatch records a writers-only read of the pull request's reviews.
 During that interval, the window keeps the pull request in its snapshot with its reviews unread.
@@ -260,12 +261,12 @@ These times do not measure production attribution repairs.
 
 ### The `merge-window` check run
 
-The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
-In a repository whose `DISPATCH_MERGE_BOT_MODES` entry is not `off`, it posts one to the head of each open pull request that is not a draft and lands on the default branch, approved or not.
+The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that may land on the default branch and that is queued, or is not a draft and is approved at any commit or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit; in a repository in check mode, a run of the approval check read at its head, or that check not read, takes the place of an approval and of reviews not read.
+A pull request may land on the default branch where its trunk is the default branch or was not read, or where the default branch was not read (`mergewindow.window.subject`, `mayLandOnDefault`).
+In a repository whose `DISPATCH_MERGE_BOT_MODES` entry is not `off`, it posts one to the head of each open pull request that may land on the default branch and is queued or not a draft, approved or not.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and five minutes after a pass at most (`mergewindow.PassInterval`); a pass is also due at the moment a repository turns unread and the window gives way on it (below).
-Each row of the decision journal (`merge_window_events`, below) notifies `dispatch_merge_window` as it is written, so a change of an issue's results, plan, acceptance runs or design gates and the start or end of a merge-bot group wake it too.
-Each pass first reads every project's delivery-rank setting (`deliveryrank.SettingColumn`), and while one holds a value `deliveryrank.ParseSetting` refuses (a value a later release stored), or the read fails, the pass stands down: it judges no repository, posts nothing, and logs the project and the value, or the error.
-Each process retries a pass until one of its own runs, so a process of the release that stored the value takes the `merge-window` lease for its own pass, and only that release posts verdicts.
+Each statement that inserts rows into the decision journal (`merge_window_events`, below) notifies `dispatch_merge_window`, so the start or end of a merge-bot group, which writes its journal rows directly, wakes it too.
+A change of an issue's results, plan, acceptance runs or design gates wakes it through `merge_window_dispatch_changes`: the change's own trigger writes a record there where the window has read a repository, that insert notifies `dispatch_merge_window`, and the evaluator's next pass takes every record and turns it into a journal row for each open pull request it touches (`merge_window_journal_dispatch_changes`), so a record that touches none leaves no row.
 A pass reads each repository's snapshot (`delivery.Attributor.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database) and proves approval evidence before judging heads.
 For a repository whose merge bot mode is not `off`, that read takes every open pull request that is not a draft (`delivery.Attributor.LoadEveryWindowSnapshot`), and the pass adds the merge bot's facts of the repository (`mergebot.View`): the members of its groups in flight, the heads it excluded and each pull request's revision of its issue's results, plan, acceptance runs and design gates, all part of the completed input.
 An event of an issue's conversation, delivery or people's state (an ask, a comment, a message, a thread, a claim, among others) moves no revision.
@@ -279,9 +280,8 @@ Answered questions are reused while their commits remain relevant; transient fai
 Outside a confirmed queue place, readiness in review mode needs a standing approval at the head, or one carried there through merges of the base branch.
 The approved head must be an ancestor of the current head.
 Every commit the current head reaches that neither the approved head nor the base reaches must have exactly two parents, one of which the base branch contains, in either parent order.
-A fresh `git merge-tree --write-tree` of those parents must write the commit's tree or report a conflict.
 A merge that resolved a conflict therefore carries the approval without another review.
-An ordinary commit, a merge whose parents merge cleanly to a different tree, and a merge with three or more parents do not carry it.
+An ordinary commit and a merge with three or more parents do not carry it.
 Carry requires no identity comparison, linked GitHub account for a merge's actors or read of a resolution.
 
 With such an approval, the pull request is ready only once every check the repository requires has passed at its current head: a check run concluded `success`, `neutral` or `skipped`, or a commit status in state `success`.
@@ -319,7 +319,7 @@ It is the input of one build: the commit the image build stamps (`buildversion.C
 While replicas of two releases share the lease, a pass of one release after a pass of the other judges again.
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
-A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's effective rank in Dispatch's one board-rank order across projects, in which an issue's priority orders nothing (`compareEffective`); two different issues that share an effective rank hold neither the other, and a pull request with no issue ranks lowest.
 Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
 Its approvals do not make it a holder.
 A pull request whose read queue place matches its head stays ready and retains its hold.
@@ -382,7 +382,7 @@ Every verdict is `completed`:
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, a fact of a pull request's readiness that a read did not answer (`the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the approval check of #<n> at <sha7>` or `the queue of #<n>`), `the stack of #<n>`, `the approval carry of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), or GitHub itself.
+A fact not read can be an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), `the delivery rank of #<n>`, an issue's delivery rank (`the delivery rank of the Dispatch issue of #<n> (<why>)`), a fact of a pull request's readiness that a read did not answer (`the state of #<n> at <sha7>`, `the reviews of #<n>`, `the checks of #<n> at <sha7>`, `the approval check of #<n> at <sha7>` or `the queue of #<n>`), its base's review rules (`the review rules of #<n>'s base`), a turned-on rule that readiness does not enforce (`the rule <rule> of #<n>'s base`), its code owners (`the code owners of #<n>`), GitHub's review decision where a team owns a changed file (`GitHub's review decision of #<n> at <sha7>`), the owners of a path that names an email as an owner (`the owners of <path> in #<n>`), `the stack of #<n>`, `the approval carry of #<n>`, a conflict the worker did not answer (`the conflict of #<x> with #<q>`), the merge bot's facts (`the merge bot's groups, exclusions and issue results of <repo>`), a fact the merge bot could not read of a pull request that may hold others by rank (`the Dispatch results of #<n>'s issue`, `the <fact> of #<n>` with the fact as `mergebot.factWords` names it, or `GitHub's mergeable answer of #<n>`; `window.botUnread`), or GitHub itself.
 None of these justifies a new success.
 A fact not read of a pull request of any rank that may land on the default branch is named the same way in the verdict of each pull request it may hold, and such a pull request with no head is named `the state of #<q>` (`unreadFact`).
 An unread queue place of a pull request of any rank that may land on the default branch is unread readiness too; an unconfirmed approval leaves its reviews unread, and an unread queue record says `the merge queue of <repo>`.
@@ -411,7 +411,7 @@ While all Dispatch processes are down, the existing check stays.
 After a complete read stores a `read_at` within the bound, the window judges every head again.
 A hold that applies then stands again, a new entry waits for a place while the queue is at its cap, and no queued entry is removed.
 The Legion merger merges on that success (`packages/daemon/internal/prompts/roles/merger.md`, step 1).
-The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>`, `approved at <sha7>, carried across merges of <base>` for an approval of an earlier head that the head carries, or `queued`), and a held line names each holder, its rank, its readiness and the files git names; it holds 60,000 bytes at most.
+The summary has a line per pull request at the head, with its rank and its readiness (`approved at <sha7>`, `approved at <sha7>, carried across merges of <base>` for an approval of an earlier head that the head carries, `approval check <name> passed at <sha7>` in check mode, or `queued`), and a held line names each holder, its rank, its readiness, which for a member of a merge-bot group in flight is `in a group the merge bot tests or merges`, and the files git names; it holds 60,000 bytes at most.
 Unread readiness says `<fact> not read`.
 Otherwise it says `not ready`, with the refusal reason when one exists.
 For example: `not ready: GitHub answers that #<n> at <sha7> conflicts with <base>`.
@@ -465,7 +465,7 @@ Failures post first among planned new runs, which post before every patch.
 Within each conclusion, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their verdict holds the queue, and their check has no delivery rank.
 Groups post by the smallest positive queue position recorded for an entry naming their head, with placed groups before groups without a recorded position.
 Equal positions and unplaced groups use the repository's name, then the head, to break a tie.
-Ordinary pull-request heads keep the higher delivery rank first: each head at the highest effective rank of its pull requests (`mergewindow.postOrder`, which keeps `CompareRank`'s order and puts two projects at one priority by board rank), then the repository's name and the head.
+Ordinary pull-request heads keep the higher delivery rank first: each head at the highest effective rank of its pull requests (`mergewindow.postOrder`, which puts a rank read before one not read, then follows `CompareRank`'s one board-rank order across projects), then the repository's name and the head.
 
 That create order applies only to planned creates across all repositories on one App installation, which share its limits.
 An unplanned sibling failure cannot be compared.
