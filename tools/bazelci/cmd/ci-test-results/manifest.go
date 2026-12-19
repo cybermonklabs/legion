@@ -139,7 +139,8 @@ type pullRequestInput struct {
 	BaseRef string `json:"base_ref"`
 }
 
-// suiteInput is a suite the consumer's check needs: a ci.yaml caller job.
+// suiteInput is a suite the consumer's check needs: a ci.yaml test job, named without its matrix
+// suffix.
 type suiteInput struct {
 	Suite string `json:"suite"`
 }
