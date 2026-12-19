@@ -61,6 +61,9 @@ interface Work {
   /** When the process that ended it with no record of its end ended (`processGone`): no record
    *  from that process or undated runs it again. */
   goneAt: number | undefined;
+  /** Whether a record of it says how it ended (`ended`, or a child's end where it says how its
+   *  jobs went), not the process's end or a failed child's, which say nothing of how it went. */
+  recorded: boolean;
 }
 
 /** The work one call started. */
@@ -89,13 +92,13 @@ function ownedEnd(end: AgentWorkEnd): AgentWorkEnd {
   return end === "failed" ? "incomplete" : end;
 }
 
-/** Whether `end` may end `work`: work with no end, or work that ended with no record of how and
- *  no time (`incomplete` from the process's end), which a recorded end replaces. An `incomplete`
- *  end a dated record gave, such as a stop, is final as any recorded end is. */
+/** Whether `end` may end `work`: work with no end, or work that ended `incomplete` with no record
+ *  of how (the process's end, or a failed child's), which a recorded end replaces. A stop a record
+ *  says (`incomplete` by `ended`) is final as any recorded end is. */
 function ends(work: Work, end: AgentWorkEnd): boolean {
   return (
     !agentStreamSubagentEnded(work.state) ||
-    (work.state === "incomplete" && work.endedAt === undefined && end !== "incomplete")
+    (work.state === "incomplete" && !work.recorded && end !== "incomplete")
   );
 }
 
@@ -165,6 +168,7 @@ export class AgentWork<T> {
       child: true,
       endedAt: undefined,
       goneAt: undefined,
+      recorded: false,
       id,
       message: undefined,
       owner: undefined,
@@ -187,14 +191,24 @@ export class AgentWork<T> {
    * again (it waits on work of its own, or its records go on past its end), so its end and the
    * message of its end are gone. Work the process's end ended runs again only by a record dated
    * after that end, since a record of the ended process may be read after it, from another file;
-   * a record dated before it still gives the work the start it had. Whether its state changed.
+   * a record dated before it still gives the work the start it had, and where it is newer than the
+   * end a record gave the work, the work ran on when that process ended, so it ends `incomplete`
+   * with no record of how. Whether its state changed.
    */
   running(id: string, at?: number): boolean {
     const work = this.#work(id);
     if (work === undefined || older(work, at)) return false;
-    if (work.goneAt !== undefined && (at === undefined || at <= work.goneAt)) {
+    const gone = work.goneAt ?? this.#goneAt;
+    if (gone !== undefined && (at === undefined ? work.goneAt !== undefined : at <= gone)) {
       work.startedAt ??= at;
-      return false;
+      if (!work.recorded || at === undefined || at <= (work.stateAt ?? Number.NEGATIVE_INFINITY)) {
+        return false;
+      }
+      work.endedAt = undefined;
+      this.#end(work, "incomplete", undefined, undefined, false);
+      work.stateAt = at;
+      this.#report();
+      return true;
     }
     work.stateAt = at ?? work.stateAt;
     if (work.state === "running") return false;
@@ -225,6 +239,7 @@ export class AgentWork<T> {
       child: false,
       endedAt: undefined,
       goneAt: undefined,
+      recorded: false,
       id,
       message: undefined,
       owner,
@@ -247,7 +262,14 @@ export class AgentWork<T> {
         agentStreamSubagentEnded(parent.state) &&
         (at === undefined || parent.endedAt === undefined || at <= parent.endedAt)
       ) {
-        this.#end(work, ownedEnd(parent.state), parent.endedAt, undefined);
+        const owned = ownedEnd(parent.state);
+        this.#end(
+          work,
+          owned,
+          parent.endedAt,
+          undefined,
+          parent.recorded && owned !== "incomplete"
+        );
       }
     }
     this.#report();
@@ -257,10 +279,10 @@ export class AgentWork<T> {
   /**
    * The child or job `id` ended at `at` as `end.state` says, with `end.message`. A child's end ends
    * each job it owns that has no end, or none on record, with the same end, but a failed child's
-   * as `incomplete`, whenever that job started. An end is final, but for an undated `incomplete`
-   * one, the process's end, which a recorded end replaces; a stop a dated record says is final.
-   * Whether it ended: false for an id the module does not know, older news, and work that has
-   * ended already.
+   * as `incomplete` with no record of how the job went, whenever that job started. An end is
+   * final, but for an `incomplete` one no record says (the process's end, a failed child's), which
+   * a recorded end replaces; a stop this event records is final. Whether it ended: false for an id
+   * the module does not know, older news, and work that has ended already.
    */
   ended(
     id: string,
@@ -268,12 +290,14 @@ export class AgentWork<T> {
   ): boolean {
     const work = this.#work(id);
     if (work === undefined || older(work, end.at) || !ends(work, end.state)) return false;
-    this.#end(work, end.state, end.at, end.message);
+    this.#end(work, end.state, end.at, end.message, true);
     if (work.child) {
       const owned = ownedEnd(end.state);
       for (const jobId of this.#owned.get(id) ?? []) {
         const job = this.#remembered.get(jobId);
-        if (job !== undefined && ends(job, owned)) this.#end(job, owned, end.at, undefined);
+        if (job !== undefined && ends(job, owned)) {
+          this.#end(job, owned, end.at, undefined, owned !== "incomplete");
+        }
       }
     }
     this.#report();
@@ -303,7 +327,7 @@ export class AgentWork<T> {
       ...this.#remembered.values(),
     ]) {
       if (agentStreamSubagentEnded(work.state)) continue;
-      this.#end(work, "incomplete", undefined, undefined);
+      this.#end(work, "incomplete", undefined, undefined, false);
       work.goneAt = goneAt;
       changed = true;
     }
@@ -446,7 +470,14 @@ export class AgentWork<T> {
     work.state = state;
   }
 
-  #end(work: Work, end: AgentWorkEnd, at: number | undefined, message: string | undefined): void {
+  #end(
+    work: Work,
+    end: AgentWorkEnd,
+    at: number | undefined,
+    message: string | undefined,
+    recorded: boolean
+  ): void {
+    work.recorded = recorded;
     work.endedAt = at ?? work.endedAt;
     work.message = message;
     work.stateAt = at ?? work.stateAt;
@@ -457,7 +488,7 @@ export class AgentWork<T> {
    *  ended: dated at or before the newest dated end of the process. */
   #endIfGone(work: Work, at: number | undefined): void {
     if (this.#goneAt === undefined || at === undefined || at > this.#goneAt) return;
-    this.#end(work, "incomplete", undefined, undefined);
+    this.#end(work, "incomplete", undefined, undefined, false);
     work.goneAt = this.#goneAt;
   }
 

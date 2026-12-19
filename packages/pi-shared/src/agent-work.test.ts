@@ -366,6 +366,53 @@ const ROWS: readonly (readonly [string, Row])[] = [
     },
   ],
   [
+    "a failed child's job, which its end says nothing of, takes its own later recorded end",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 2, call: "J", job: "j1", owner: "c1" },
+        { at: 5, ended: "c1", state: "failed" },
+        { at: 6, ended: "j1", state: "completed" },
+      ],
+      returned: [true, true, true, true],
+      calls: { A: "failed", J: "completed" },
+      states: {
+        c1: { endedAt: 5, startedAt: 1, state: "failed" },
+        j1: { endedAt: 6, startedAt: 2, state: "completed" },
+      },
+    },
+  ],
+  [
+    "work a record ended that the ended process ran again after reads incomplete",
+    {
+      steps: [
+        { processGone: 10 },
+        { at: 1, call: "A", child: "c1" },
+        { at: 3, ended: "c1", state: "completed" },
+        { at: 5, running: "c1" },
+        { at: 4, running: "c1" },
+      ],
+      returned: [false, true, true, true, false],
+      calls: { A: "incomplete" },
+      states: { c1: { startedAt: 1, state: "incomplete" } },
+    },
+  ],
+  [
+    "a run the ended process recorded, read after its end, leaves ended work incomplete, and the next process runs it",
+    {
+      steps: [
+        { at: 1, call: "A", child: "c1" },
+        { at: 3, ended: "c1", state: "completed" },
+        { processGone: 10 },
+        { at: 5, running: "c1" },
+        { at: 12, running: "c1" },
+      ],
+      returned: [true, true, false, true, true],
+      calls: { A: "in_progress" },
+      states: { c1: { startedAt: 1, state: "running" } },
+    },
+  ],
+  [
     "a record of the ended process read after its end leaves the work it ended incomplete",
     {
       steps: [
