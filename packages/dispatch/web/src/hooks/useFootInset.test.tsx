@@ -8,16 +8,18 @@ import {
   DOCUMENT_SCROLL_ATTRIBUTE,
   footPassNow,
   MARK_ATTRIBUTE,
+  SCROLL_SETTLE_MS,
   useFootInset,
 } from "./useFootInset";
 
 // happy-dom lays nothing out and has no hit test, so the harness is the geometry. The float, in
 // the foot's status layer as Pending changes is, stands 1rem above the foot of the screen, and so
 // does the tall float beside it; every point of either hits the float and then the element a row
-// names (`under`). Each row gives the boxes it needs (`boxes`), by `data-testid`, each a top and a
-// bottom edge on the screen, and sizes each scroll container's padding box and content (`sized`).
-// Every other element has no box. happy-dom computes no initial value for `top` and `bottom`, so
-// each sticky element states its own, as a browser's computed style reads them.
+// names (`under`), and, where a row names one, an element above the float first (`over`). Each
+// row gives the boxes it needs (`boxes`), by `data-testid`, each a top and a bottom edge on the
+// screen, and sizes each scroll container's padding box and content (`sized`). Every other
+// element has no box. happy-dom computes no initial value for `top` and `bottom`, so each sticky
+// element states its own, as a browser's computed style reads them.
 /** The height of each float, by its testid. */
 const FLOAT_HEIGHTS: Readonly<Record<string, number>> = { float: 48, "tall-float": 96 };
 const REM = 16;
@@ -27,6 +29,19 @@ let boxes: Record<string, { readonly top: number; readonly bottom: number }> = {
 
 /** The testid of the element under every point of the float. */
 let under = "";
+
+/** The testid of an element above the float, where a row names one: at every point of it, or only
+ *  at the points `overAt` lists. */
+let over: string | null = null;
+
+/** The points the element above the float covers, by their index among the nine a pass asks
+ *  about (0 to 2 the top row), or every point where this is null. */
+let overAt: readonly number[] | null = null;
+
+/** Whether the hit test passes through the corners of the float, the first, third, seventh and
+ *  ninth of the nine points the hook asks about in a pass, as through the corners a button's
+ *  rounding leaves out. */
+let corners = false;
 
 /** How many points the hook has asked the hit test about. */
 let points = 0;
@@ -50,6 +65,9 @@ function rect(top: number, bottom: number, left: number, right: number): DOMRect
 beforeEach(() => {
   boxes = {};
   under = "";
+  over = null;
+  overAt = null;
+  corners = false;
   points = 0;
   const spy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
@@ -67,7 +85,14 @@ beforeEach(() => {
     configurable: true,
     value: () => {
       points += 1;
-      return [screen.getByTestId("float"), screen.getByTestId(under)];
+      const index = (points - 1) % 9;
+      const above =
+        over !== null && (overAt === null || overAt.includes(index))
+          ? [screen.getByTestId(over)]
+          : [];
+      const corner = corners && [0, 2, 6, 8].includes(index);
+      const float = corner ? [] : [screen.getByTestId("float")];
+      return [...above, ...float, screen.getByTestId(under)];
     },
   });
 });
@@ -405,8 +430,9 @@ test("footPassNow runs a foot pass immediately, releases kept room once a box le
     await nextFrame();
     expect(main.style.paddingBottom).toBe("80px");
 
-    // Moving the box off its end asks for a pass at the next frame; `footPassNow` cancels that
-    // frame and takes the kept room away at once in the same task.
+    // Moving the box off its end asks for the scroll's update at the next frame; `footPassNow`
+    // runs the pass in its place, cancels that frame, and takes the kept room away at once in the
+    // same task.
     scrollBox(box, 1300);
     expect(main.style.paddingBottom).toBe("80px");
     cancel.mockClear();
@@ -441,10 +467,10 @@ test("footPassNow drops a float whose box is gone before its ResizeObserver runs
 });
 
 // A float's `ResizeObserver` can arrive after the frame that runs the pass: the status corner's
-// box went to 0 as the selection bar went, before its observer ran. The frame's pass reads every
-// held float's box again before it gives any room, so a float that lost its box gets none, and a
-// float whose box stands as it was gets the room it had. The reader stays at the start of the
-// box's scroll, out of any room, so room no float needs goes at that pass.
+// box went to 0 as the selection bar went, before its observer ran. A scroll's update reads every
+// held float's box again before it gives any room, and runs the pass where one changed, so a
+// float that lost its box gets none. The reader stays at the start of the box's scroll, out of
+// any room, so room no float needs goes at that pass.
 
 test("the frame's pass gives no end room for a float whose box went to 0 before its ResizeObserver ran, and the float beside it keeps its room", async () => {
   await withTheTable({ float: true, tall: true }, async (box) => {
@@ -461,17 +487,266 @@ test("the frame's pass gives no end room for a float whose box went to 0 before 
   });
 });
 
-test("the frame's pass gives a float whose box stands as it was the same end room as before", async () => {
+// A scroll asks for no pass in its frames: its update gives the scrollers the last pass found
+// their room again from their boxes, and hit-tests nothing. The pass runs once no scroll has
+// arrived for `SCROLL_SETTLE_MS`, after a scroll that can move what lies under a float: the
+// document's, or a box's that reaches a float. A page element a scroll moves, which publishes
+// again, asks for no pass either while every float stands where it stood.
+
+/** Past the moment a scroll settles (`SCROLL_SETTLE_MS`), and the frame of the pass it asks for. */
+async function afterTheScrollSettles(): Promise<void> {
+  const settled = Promise.withResolvers<void>();
+  setTimeout(settled.resolve, SCROLL_SETTLE_MS + 20);
+  await settled.promise;
+  await nextFrame();
+}
+
+test("a scroll under a float hit-tests nothing in its frames and keeps the end room, and hit-tests the page once it settles", async () => {
   await withTheTable({ float: true }, async (box) => {
     const room = box.getAttribute("style");
     expect(room).toContain("80px");
     const asked = points;
-    scrollBox(box, 0);
-    await nextFrame();
-    expect(points).toBeGreaterThan(asked);
-    expect(box).toHaveAttribute(MARK_ATTRIBUTE);
+    for (const top of [100, 200, 300]) {
+      scrollBox(box, top);
+      await nextFrame();
+      expect(points).toBe(asked);
+      expect(box).toHaveAttribute(MARK_ATTRIBUTE);
+      expect(box.getAttribute("style")).toBe(room);
+    }
+    await afterTheScrollSettles();
+    // One pass: the float's nine points.
+    expect(points).toBe(asked + 9);
     expect(box.getAttribute("style")).toBe(room);
   });
+});
+
+test("a scroll that carries a scroller under a float gives it the room its foot now needs in that frame, with no hit test", async () => {
+  boxes = { "table-box": { bottom: window.innerHeight - 30, top: 100 } };
+  under = "pinned";
+  const view = render(<TableUnderFloats float />);
+  const box = screen.getByTestId("table-box");
+  try {
+    await nextFrame();
+    // The float's band reaches 34px above the box's foot: 50px of room with the 1rem gap.
+    expect(box.getAttribute("style")).toContain("50px");
+    const asked = points;
+    // The document's scroll carries the box down to the foot of the screen.
+    boxes = { "table-box": { bottom: window.innerHeight, top: 130 } };
+    window.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(points).toBe(asked);
+    expect(box.getAttribute("style")).toContain("80px");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a scroll that brings a box of rows under a float gives it the end room once the scroll settles", async () => {
+  boxes = {
+    line: { bottom: window.innerHeight, top: window.innerHeight - 20 },
+    rows: { bottom: window.innerHeight, top: 100 },
+  };
+  under = "line";
+  const view = render(<PageWithReply listed />);
+  const main = screen.getByTestId("main");
+  const rows = screen.getByTestId("rows");
+  try {
+    await nextFrame();
+    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    expect(rows).not.toHaveAttribute(MARK_ATTRIBUTE);
+    // The document's scroll carries the box of rows under the float.
+    under = "row";
+    window.dispatchEvent(new Event("scroll"));
+    await afterTheScrollSettles();
+    expect(rows).toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the scroll of a box that reaches no float hit-tests nothing, even once it settles", async () => {
+  boxes = {
+    side: { bottom: 300, top: 0 },
+    "table-box": { bottom: window.innerHeight, top: 100 },
+  };
+  under = "pinned";
+  const view = render(
+    <>
+      <nav data-testid="side" ref={sized(300, 1200)} style={{ overflowY: "auto" }}>
+        <p>A link of the Navigation.</p>
+      </nav>
+      <TableUnderFloats float />
+    </>
+  );
+  const side = screen.getByTestId("side");
+  try {
+    await nextFrame();
+    expect(screen.getByTestId("table-box")).toHaveAttribute(MARK_ATTRIBUTE);
+    const asked = points;
+    side.scrollTop = 400;
+    side.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    await afterTheScrollSettles();
+    expect(points).toBe(asked);
+    expect(screen.getByTestId("table-box")).toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
+});
+
+/** A page element in the page's flow, not fixed, so a scroll of the document moves it, as one
+ *  moves the Agents page's broadcast composer at the end of its list. */
+function FlowingPageElement() {
+  const ref = useRef<HTMLDivElement>(null);
+  useFootInset(ref, true, "page");
+  return <div data-testid="flowing" ref={ref} />;
+}
+
+test("a scroll that moves a page element and leaves every float where it stood hit-tests nothing in its frames", async () => {
+  boxes = {
+    flowing: { bottom: 260, top: 200 },
+    "table-box": { bottom: window.innerHeight, top: 100 },
+  };
+  under = "pinned";
+  const view = render(
+    <>
+      <FlowingPageElement />
+      <TableUnderFloats float />
+    </>
+  );
+  try {
+    await nextFrame();
+    await nextFrame();
+    expect(screen.getByTestId("table-box")).toHaveAttribute(MARK_ATTRIBUTE);
+    const asked = points;
+    for (const top of [180, 160, 140]) {
+      boxes = { ...boxes, flowing: { bottom: top + 60, top } };
+      // The document's scroll, which holds the page element: its measure runs at the next frame
+      // and publishes, and what that asks for runs at the frame after.
+      document.dispatchEvent(new Event("scroll"));
+      await nextFrame();
+      await nextFrame();
+      expect(points).toBe(asked);
+    }
+  } finally {
+    view.unmount();
+  }
+});
+
+// A `<textarea>` draws no `::after`, so the spacer never lands in it. Here the reply box's lines
+// overflow it by 2px under the float. The walk passes it by to `main`, which the document
+// scrolls, and a pass with nothing changed writes no mark.
+test("a float over a reply box whose lines overflow it marks no form control, gives main the end room, and a pass with nothing changed writes no mark", async () => {
+  const height = window.innerHeight;
+  boxes = { reply: { bottom: height, top: height - 517 } };
+  under = "reply";
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <textarea
+          aria-label="Reply"
+          data-testid="reply"
+          defaultValue={"line 1\nline 2"}
+          ref={sized(517, 519)}
+          style={{ display: "block", overflowY: "auto" }}
+        />
+      </main>
+      <Float />
+    </>
+  );
+  const main = screen.getByTestId("main");
+  const reply = screen.getByTestId("reply");
+  const writes: MutationRecord[] = [];
+  const watch = new MutationObserver((records) => writes.push(...records));
+  try {
+    await nextFrame();
+    expect(reply).not.toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    watch.observe(document.body, { attributes: true, subtree: true });
+    expect(footPassNow()).toBe(false);
+    expect(footPassNow()).toBe(false);
+    expect(reply).not.toHaveAttribute(MARK_ATTRIBUTE);
+    await Promise.resolve();
+    expect(writes.map((record) => record.attributeName)).toEqual([]);
+  } finally {
+    watch.disconnect();
+    view.unmount();
+  }
+});
+
+// Another layer over the float: the Review sheet, a modal dialog over the page, over `Jump to
+// latest`, a button whose rounding leaves its four corner points out of the hit test. At each of
+// its other points an element of the sheet stands above the button, so the button lies under the
+// sheet whole and gives no scroller room, at its corners neither. With nothing above it, the
+// button over the same sheet gives the sheet its room, its corners included.
+test("a float another layer covers wherever it is hit gives that layer no end room, at its corners neither, and the float over it uncovered does", async () => {
+  boxes = { sheet: { bottom: window.innerHeight, top: 100 } };
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <p data-testid="line">The last line of the page.</p>
+      </main>
+      <aside
+        aria-modal="true"
+        data-testid="sheet"
+        ref={sized(600, 2000)}
+        role="dialog"
+        style={{ overflowY: "auto", position: "fixed" }}
+      >
+        <article data-testid="card">A comment of the margin.</article>
+      </aside>
+      <Float />
+    </>
+  );
+  const sheet = screen.getByTestId("sheet");
+  const main = screen.getByTestId("main");
+  try {
+    corners = true;
+    over = "card";
+    under = "line";
+    footPassNow();
+    expect(sheet).not.toHaveAttribute(MARK_ATTRIBUTE);
+    expect(main).not.toHaveAttribute(MARK_ATTRIBUTE);
+    over = null;
+    under = "card";
+    footPassNow();
+    expect(sheet).toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A layer that covers only part of a float, as a tooltip over the top of `Jump to latest`: the
+// points it covers count for nothing, so the layer gets no room for the float, and the points it
+// leaves uncovered still give the scroller under them its room.
+test("a float another layer covers at some points gives no room for those points and keeps the room of the rest", () => {
+  boxes = { sheet: { bottom: window.innerHeight, top: 100 } };
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <p data-testid="line">The last line of the page.</p>
+      </main>
+      <aside
+        data-testid="sheet"
+        ref={sized(600, 2000)}
+        style={{ overflowY: "auto", position: "fixed" }}
+      >
+        <article data-testid="card">A comment of the margin.</article>
+      </aside>
+      <Float />
+    </>
+  );
+  try {
+    over = "card";
+    overAt = [0, 1, 2];
+    under = "line";
+    footPassNow();
+    expect(screen.getByTestId("main")).toHaveAttribute(MARK_ATTRIBUTE, "padding");
+    expect(screen.getByTestId("sheet")).not.toHaveAttribute(MARK_ATTRIBUTE);
+  } finally {
+    view.unmount();
+  }
 });
 
 // What wakes a pass between scrolls: elements that join or leave the page. A reply box whose text
