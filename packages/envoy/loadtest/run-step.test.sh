@@ -31,8 +31,9 @@
 # window, each leave a not-run record beside the step directory with their exit status, their
 # reason and their last lines; (j) a run of a step's name after its not-run record is not refused
 # for it, opens its window and leaves no record; (k) common.sh's wait_for_window on a run-step.sh
-# prints the start of the window it opens, and, for one that the stack.sh setup refuses, returns
-# non-zero within a second of the refusal, giving the record's exit status and reason; on the
+# prints the start of the window it opens, and, for one that the stack.sh setup refuses while the
+# wait polls it, returns non-zero at its first check after the step ended, having asked to sleep
+# under a second from its last poll before the end, with the record's exit status and reason; on the
 # quiet-box gate, its readings faked through the faked stack's `loadgen box-busy`: (l) a step whose
 # box reads at or under LOADTEST_MAX_BUSY_BEFORE starts at once, after one reading, and loadgen run
 # gets that reading and the bar beside the step's own box_busy_before, read after it; (m) a step
@@ -308,14 +309,15 @@ expect_record "a step refused at a flag check before its --out" "${temporary_dir
 # generic failure. The stack is faked: run-step.sh and common.sh are copied beside a stack.sh
 # whose every command succeeds but `loadgen run`, which writes that meta.json and exits 1. The fake
 # does what the steps after this one need under three variables: LOADTEST_TEST_SETUP=refuse refuses
-# the setup 1.5 s in, as stack.sh refuses a port that another process holds, and
-# LOADTEST_TEST_LOADGEN=early ends `loadgen run` before it writes meta.json, as a failed dashboard
-# probe does, while LOADTEST_TEST_LOADGEN=window opens a window 1.2 s in and holds it until the test
-# creates end-window in the root (10 s at most); LOADTEST_TEST_BUSY names a file of readings, the
-# Nth `loadgen box-busy` printing its Nth line, and 0 past its end or without it, as an idle box
-# reads. Each `loadgen box-busy` is counted in box-busy-calls in the root, and each `loadgen run`
-# writes its arguments, one a line, to loadgen-run-args there, and the LOADTEST_GENERATOR_CPUS it
-# got ("unset" for none) to loadgen-run-generator-cpus.
+# the setup, as stack.sh refuses a port that another process holds, once wait-polls is in the root
+# (the first poll of the test's wait_window writes it), or after 1,200 looks for it 0.05 s apart
+# when no poll comes; LOADTEST_TEST_LOADGEN=early ends `loadgen run` before it writes meta.json, as
+# a failed dashboard probe does, while LOADTEST_TEST_LOADGEN=window opens a window 1.2 s in and
+# holds it until the test creates end-window in the root (10 s at most); LOADTEST_TEST_BUSY names a
+# file of readings, the Nth `loadgen box-busy` printing its Nth line, and 0 past its end or without
+# it, as an idle box reads. Each `loadgen box-busy` is counted in box-busy-calls in the root, and
+# each `loadgen run` writes its arguments, one a line, to loadgen-run-args there, and the
+# LOADTEST_GENERATOR_CPUS it got ("unset" for none) to loadgen-run-generator-cpus.
 readonly relay_dir="${temporary_dir}/relay"
 readonly relay_root="${temporary_dir}/root-d"
 mkdir -p "$relay_dir" "${relay_root}/replay" "${relay_root}/logs"
@@ -329,8 +331,10 @@ printf '%s\n' "$*" >>"${LOADTEST_ROOT}/stack-calls"
 case "$1" in
   setup)
     if [ "${LOADTEST_TEST_SETUP:-}" = refuse ]; then
-      sleep 1.5
-      printf '%s\n' "$EPOCHREALTIME" >"${LOADTEST_ROOT}/setup-refused-at"
+      for ((i = 0; i < 1200; i++)); do
+        [ ! -e "${LOADTEST_ROOT}/wait-polls" ] || break
+        sleep 0.05
+      done
       die "port 10004 (listener, for envoy-listener) is already in use by pid 1 (sleep)"
     fi
     ;;
@@ -409,37 +413,69 @@ expect_record "a step loadgen run refused before its window for its GOMAXPROCS" 
   "loadgen run: refused before the window"
 
 # wait_window STEP PID: common.sh's wait_for_window STEP PID on the faked stack's root. Sets rc,
-# window (what it printed) and said (what it said on stderr).
+# window (what it printed) and said (what it said on stderr). Each sleep wait_for_window asks for
+# between its checks of PID is one of its polls, which wait_window appends to wait-polls in the root
+# as "<seconds asked> ran", or "<seconds asked> ended" when PID had ended (gone, or a zombie) as the
+# poll began. A wait still polling 10 polls after PID ended is stopped there, with status 3, and
+# wait-polls then ends with "stopped".
 wait_window() {
   rc=0
-  window=$(LOADTEST_ROOT="$relay_root" bash -c 'source "$1"; resolve_paths; wait_for_window "$2" "$3"' wait \
-    "${relay_dir}/common.sh" "$1" "$2" 2>"${temporary_dir}/wait-said") || rc=$?
+  window=$(LOADTEST_ROOT="$relay_root" bash -c '
+    source "$1"
+    resolve_paths
+    test_step_pid=$3 test_polls_after_end=0
+    sleep() {
+      local stat state=ended
+      { read -r stat <"/proc/$test_step_pid/stat"; } 2>/dev/null && [[ ${stat##*) } != Z* ]] && state=ran
+      printf "%s %s\n" "$1" "$state" >>"$ROOT/wait-polls"
+      if [[ $state == ended ]] && ((++test_polls_after_end >= 10)); then
+        printf "stopped\n" >>"$ROOT/wait-polls"
+        exit 3
+      fi
+      command sleep "$@"
+    }
+    wait_for_window "$2" "$3"' wait "${relay_dir}/common.sh" "$1" "$2" 2>"${temporary_dir}/wait-said") || rc=$?
   said=$(<"${temporary_dir}/wait-said")
 }
 
-# A step that its stack.sh setup refuses 1.5 s in, while wait_for_window waits on it: the wait
-# returns non-zero within a second of the refusal, giving the record's exit status and the message
-# stack.sh died with, which the record holds as its reason.
+# A step that its stack.sh setup refuses while wait_for_window waits on it. The setup refuses once
+# the wait has polled the step, so the step ends while the wait polls it however slowly the box
+# starts either; a wait whose polls wait_window cannot see gets the refusal after the setup's 1,200
+# looks, and fails here on its zero polls rather than hanging. The wait returns non-zero at its
+# first check after the step ended, giving the record's exit status and the message stack.sh died
+# with, which the record holds as its reason. How soon is judged by what the wait asks for, not by
+# the clock, which also counts the box's time to run the step's exit and the wait's read of the
+# record: from the start of its last poll while the step ran, through its polls after the end, it
+# asks to sleep under a second in all.
+rm -f "${relay_root}/wait-polls"
 "${relay_env[@]}" LOADTEST_TEST_SETUP=refuse bash "${relay_dir}/run-step.sh" refused-step --replay \
   >"${temporary_dir}/refused-output" 2>&1 &
 refused_pid=$!
 wait_window refused-step "$refused_pid"
-returned=$EPOCHREALTIME
+# A wait that returned before its first poll left the setup waiting for one: release it.
+: >>"${relay_root}/wait-polls"
 wait "$refused_pid" || true
 expect_record "a step its stack.sh setup refused" "${relay_root}/runs/refused-step.not-run.json" 1 \
   "stack.sh: port 10004 (listener, for envoy-listener) is already in use"
-refused_at=$(cat "${relay_root}/setup-refused-at" 2>/dev/null || echo 0)
-after=$(awk -v a="$refused_at" -v b="$returned" 'BEGIN { printf "%.2f", b - a }')
-if ((rc == 0)) || [[ -n $window ]] ||
+# polls: the wait's polls while the step ran; asked: the seconds it asked to sleep from the start of
+# the last of them through its return; stopped: 1 when wait_window stopped the wait.
+read -r polls asked stopped < <(awk '$1 == "stopped" { s = 1; next } $2 == "ran" { n++; last = $1; after = 0; next }
+  { after += $1 } END { printf "%d %.2f %d\n", n, last + after, s }' "${relay_root}/wait-polls")
+if ((rc == 0 || polls == 0 || stopped == 1)) || [[ -n $window ]] ||
   [[ $said != *"run-step.sh exited 1 at "*"stack.sh: port 10004 (listener, for envoy-listener) is already in use"* ]] ||
-  ! awk -v s="$after" 'BEGIN { exit !(s < 1) }'; then
+  ! awk -v s="$asked" 'BEGIN { exit !(s < 1) }'; then
   cat "${temporary_dir}/refused-output" >&2
   printf 'wait_for_window said: %s\n' "$said" >&2
-  printf 'FAIL: wait_for_window on a step its setup refused returned %d, %s s after the refusal, not non-zero within a second with the record'"'"'s exit status and reason\n' \
-    "$rc" "$after" >&2
+  printf 'its polls (seconds asked, and whether the step had ended as each began):\n' >&2
+  cat "${relay_root}/wait-polls" >&2
+  printf 'FAIL: wait_for_window on a step its setup refused returned %d after %d polls while the step ran, asking to sleep %s s from the last of them on, not non-zero under a second with the record'"'"'s exit status and reason' \
+    "$rc" "$polls" "$asked" >&2
+  ((polls > 0)) || printf ' (with no poll while the step ran, this row cannot see how soon it noticed the end)' >&2
+  ((stopped == 0)) || printf ' (stopped at its 10th poll after the end)' >&2
+  printf '\n' >&2
   exit 1
 fi
-printf 'PASS: wait_for_window returns within a second (%s s) of a refused step'"'"'s end, with its record'"'"'s exit status and reason\n' "$after"
+printf 'PASS: wait_for_window returns at its first check after a refused step ends, asking to sleep %s s from its last poll while the step ran, with its record'"'"'s exit status and reason\n' "$asked"
 
 # A step refused at a flag check, then run again with its flags right: its record does not make
 # the run refuse its step directory, wait_for_window prints the start of the window the run opens,
@@ -698,6 +734,7 @@ fi
 # executable.
 ln -s "$(type -P bash)" "$native_bin/postgres"
 mkfifo "${temporary_dir}/native-pg/hold"
+# shellcheck disable=SC2016 # $1 belongs to the fake's bash, which expands it.
 "$native_bin/postgres" -c 'read -r _ <"$1"' _ "${temporary_dir}/native-pg/hold" -D "${temporary_dir}/native-pg/other-data" &
 foreign_pid=$!
 mkdir -p "$native_root/run"
