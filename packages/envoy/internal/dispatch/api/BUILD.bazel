@@ -1628,6 +1628,7 @@ go_test(
         "priority_read_plan_stable_test.go",
         "priority_speed_seed_test.go",
         "priority_speed_test.go",
+        "priority_speed_timing_test.go",
         "priority_test.go",
         "private_project_cascade_test.go",
         "private_project_document_credentials_test.go",
