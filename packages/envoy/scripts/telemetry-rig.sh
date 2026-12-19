@@ -34,7 +34,7 @@
 # stored once, a workflow_job redelivery within the CI stream's 2-minute window stored once and
 # after it twice, an idempotency_key stored once, and a topic no stream captures refused.
 # A test that sends the cases through a real route, and reads TELEMETRY_RIG_EVENTS, is a row of
-# `runs`.
+# `runs`, and so is a test that sends a fixture of its own, such as c-github-use's below.
 #
 # c-github-use's views half: TestGithubUseViewsGiveTheHandCount
 # publishes the fixture of packages/envoy/internal/dispatch/telemetry/testdata/github-use, three
@@ -68,7 +68,8 @@
 set -euo pipefail
 
 # The tests the rig runs, each with the package that holds it, one sender each. A test that sends
-# the cases through a real route is a row here, and telemetry-rig.test.sh records its output.
+# the cases through a real route, or a fixture of its own, is a row here, and telemetry-rig.test.sh
+# records its output.
 runs=(
   "TestOneRecord ./internal/dispatch/telemetry/"
   "TestOneRecordThroughTheListener ./cmd/listener/"

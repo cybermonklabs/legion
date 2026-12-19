@@ -34,10 +34,13 @@
 -- insert whose views stopped before the last fails, and the reader writes it again, a copy then.
 --
 -- events.github_use_hourly gives the 35 days up to the newest hour of the tables, or up to now if
--- that is sooner, and reads 7 days more: so a read stays the same size as the tables grow, and the
--- panel reads 30 days at most. It gives, for each hour by read_at and each scope (an installation,
--- an App's own key, or a program's none scope), each program's and caller's calls by rate resource
--- and status class. It never reads a figure the messages do not give as zero:
+-- that is sooner, and reads 7 days more, so a read grows only by the few rows a day of its tables
+-- that it reads whole (stream_days before the window, the hours of hour_callers, listed_callers);
+-- the panel reads 30 days at most. events.github_refused_hourly writes the same window again for its
+-- refused calls, so a change of the window changes both views. events.github_use_hourly gives,
+-- for each hour by read_at and each scope (an installation, an App's own key, or a program's none
+-- scope), each program's and caller's calls by rate resource and status class. It never reads a
+-- figure the messages do not give as zero:
 --   - a caller reads zero only where the hour's messages list it with no call to GitHub;
 --   - an hour of a program on a scope is "not collected", for each caller the program has listed on
 --     that scope, with no figure, where a seq of one (program, deployment, process,
@@ -46,11 +49,13 @@
 --     and the last it sent before the hour did not carry leaving.
 -- A missing seq's hour is read from the message after it: its previous_read_at is the read_at of
 -- the last message missing, so one missing message's hour is known, and two or more span the hours
--- from the message before them to that time. A seq missing between the first and the last seq of
--- one hour is in that hour. The seqs of an hour are counted from a mask of the seqs modulo 256,
--- exact while the hour spans fewer than 256 (60 at one message a minute); an hour of a process's
--- scope that spans more reads "not collected", and its calls are read by seq. A read_at that steps
--- back across an hour can make both hours "not collected".
+-- from the message before them to that time, even where that message is older than the view
+-- reads, so a program's hours start at its first such hour in the window where that is earlier
+-- than its first message there. A seq missing between the first and the last seq of one hour is in
+-- that hour. The seqs of an hour are counted from a mask of the seqs modulo 256, exact while the
+-- hour spans fewer than 256 (60 at one message a minute); an hour of a process's scope that spans
+-- more reads "not collected", and its calls are read by seq. A read_at that steps back across an
+-- hour can make both hours "not collected".
 -- A call of status class refused is one the program refused locally under a hold: it never
 -- reached GitHub. events.github_use_hourly counts it in no call and no status class;
 -- events.github_refused_hourly gives it apart, for each caller and hour that
@@ -421,6 +426,12 @@ WITH
         )
         ARRAY JOIN gap_hours AS gap_hour
     ),
+    first_gaps AS (
+        SELECT program, scope_kind, scope_id, min(gap_hour) AS first_gap
+        FROM gaps
+        WHERE gap_hour >= first_hour
+        GROUP BY program, scope_kind, scope_id
+    ),
     heard AS (
         SELECT program, scope_kind, scope_id,
             arraySort(x -> tupleElement(x, 1), groupArray((hour, left_after))) AS seen
@@ -439,8 +450,13 @@ WITH
             before > 0 AND tupleElement(seen[before], 1) >= slot - INTERVAL 7 DAY AND tupleElement(seen[before], 2) = 0 AS expected,
             (program, scope_kind, scope_id, slot) IN (SELECT program, scope_kind, scope_id, gap_hour FROM gaps) AS in_gap,
             multiIf(in_gap, 'not collected', has_figures, 'collected', expected, 'not collected', '') AS state
-        FROM heard
-        ARRAY JOIN arrayMap(s -> toDateTime(s, 'UTC'), range(toUInt32(tupleElement(seen[1], 1)),
+        FROM (
+            SELECT program, scope_kind, scope_id, seen, first_gap
+            FROM heard
+            LEFT JOIN first_gaps USING (program, scope_kind, scope_id)
+        )
+        ARRAY JOIN arrayMap(s -> toDateTime(s, 'UTC'), range(
+            toUInt32(if(toUInt32(first_gap) > 0, least(tupleElement(seen[1], 1), first_gap), tupleElement(seen[1], 1))),
             toUInt32(least(toStartOfHour(now('UTC')), tupleElement(seen[-1], 1) + INTERVAL 7 DAY)) + 1, 3600)) AS slot
         WHERE slot >= first_hour
     )
