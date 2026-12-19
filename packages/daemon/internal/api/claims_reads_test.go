@@ -15,11 +15,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// pagedListSeed writes 2,500 claims of project legion and 3,000 of project other, a queued and
-// a failed legion claim among them past the first 1,000, and two claims whose tokens differ only
+// pagedListSeed writes 2,500 claims of project legion and 3,000 of project other, an over and a
+// failed legion claim among them past the first 1,000, and two claims whose tokens differ only
 // where one holds `a-c` and the other `ab`, which Go's byte order and a database collation can put
-// in either order.
-const pagedListSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+// in either order. The over claim is queued on LEGION-2500, a done issue the seed writes, whose
+// tree is neither open nor lingering, so the shown claims leave it out.
+const pagedListSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+	values ('LEGION-2500', 'LEGION-2500', 'legion', 'finished issue 2500', 'done', 0, 'done', 'z', 0);
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', 1000 + n), 'legion', 'LEGION-' || (1000 + n), 'LEGION-' || (1000 + n),
 	'implementer', 0, '', '', case n when 1500 then 'queued' when 1600 then 'failed' else 'idle' end, 0, 0, 0, 0
