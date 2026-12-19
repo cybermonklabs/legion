@@ -148,13 +148,13 @@ func ValidateIssue(issue string) error {
 
 // ValidateRoleToken refuses a token that is neither the claim token of an agent of an issue
 // (legionclaim.CutClaimToken) nor a project controller's, legion-<legion_project>-controller
-// (cutControllerToken).
+// (legionclaim.CutControllerToken) of a project token ValidateProject takes.
 func ValidateRoleToken(token string) error {
 	if limit := len("legion-") + maxProjectBytes + 1 + maxIssueBytes + 1 + maxRoleBytes; len(token) > limit {
 		return invalid("role_token is %d bytes, past %d", len(token), limit)
 	}
-	if _, ok := cutControllerToken(token); ok {
-		return nil
+	if project, ok := legionclaim.CutControllerToken(token); ok {
+		return ValidateProject(project)
 	}
 	if _, _, _, ok := legionclaim.CutClaimToken(token); !ok {
 		return invalid("role_token %q is not legion-<legion_project>-<issue>-<role> or legion-<legion_project>-controller", token)
@@ -165,24 +165,6 @@ func ValidateRoleToken(token string) error {
 // controllerRole is the role of a project's controller, an agent of its project and of no issue.
 const controllerRole = "controller"
 
-// controllerToken is the role token of legion project's controller.
-func controllerToken(project string) string { return "legion-" + project + "-" + controllerRole }
-
-// cutControllerToken reads a project controller's token back to its Legion project token, ok
-// false for any other token: legion-<legion_project>-controller, the project a valid project token
-// (ValidateProject), so a claim token whose role is controller is not one.
-func cutControllerToken(token string) (project string, ok bool) {
-	rest, found := strings.CutPrefix(token, "legion-")
-	if !found {
-		return "", false
-	}
-	project, found = strings.CutSuffix(rest, "-"+controllerRole)
-	if !found || ValidateProject(project) != nil {
-		return "", false
-	}
-	return project, true
-}
-
 // RoleTokenParts reads a role token back to the Legion project token and the issue key
 // legionclaim.RoleToken built it from: legion-<legion_project>-<issue lower-cased>-<role>
 // (legionclaim.CutClaimToken), the role one of Legion's six or a role the deployment or the
@@ -192,7 +174,7 @@ func RoleTokenParts(token string) (project, issue string) {
 	if ValidateRoleToken(token) != nil {
 		return "", ""
 	}
-	if project, ok := cutControllerToken(token); ok {
+	if project, ok := legionclaim.CutControllerToken(token); ok {
 		return project, ""
 	}
 	project, issue, _, _ = legionclaim.CutClaimToken(token)
@@ -213,8 +195,8 @@ func Validate(entry Entry) error {
 		if entry.Issue != "" {
 			return invalid("issue %q is named by a controller's entry, which is of no issue", entry.Issue)
 		}
-		if want := controllerToken(entry.LegionProject); entry.RoleToken != want {
-			return invalid("role_token %q is not the controller's legion-<legion_project>-controller, %q", entry.RoleToken, want)
+		if project, ok := legionclaim.CutControllerToken(entry.RoleToken); !ok || project != entry.LegionProject {
+			return invalid("role_token %q is not legion-<legion_project>-controller of legion_project %q", entry.RoleToken, entry.LegionProject)
 		}
 		return validateDescription(entry)
 	}
