@@ -228,7 +228,7 @@ func TestAVerifyPublicationRequiresItsMatchingWait(t *testing.T) {
 				z.keepWait(verifyRecordKey, replaced)
 			}
 			outcome := z.publish(pub, logging.New("test"), verifyRecordKey, recordRunsSHA,
-				wait.generation, wait.hash, wait.claimedAt, wait.requested, fake.Now().UnixMilli())
+				wait.generation, wait.hash, wait.claimID, wait.claimedAt, wait.requested, fake.Now().UnixMilli())
 			if outcome != publishRefused || pub.count() != 0 {
 				t.Fatalf("the publication without its matching wait ended %v and published %d settlements; want refused and none", outcome, pub.count())
 			}

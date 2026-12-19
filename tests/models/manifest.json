@@ -249,6 +249,65 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "intake-processor",
+      "kind": "quint",
+      "protocol": "This model covers how webhook intake's processor handles a stored delivery to its acknowledgement, with its held records, pending copies and counted CI-lane gaps, wherever a crash falls, and how its reads answer or retire a verify request.",
+      "owner": "INFRA-8421",
+      "dir": "tests/models/intake-processor",
+      "code": [
+        "packages/envoy/internal/intake/processor",
+        "packages/envoy/internal/intake/held",
+        "packages/envoy/internal/intake/pending",
+        "packages/envoy/internal/intake/cilane",
+        "packages/envoy/internal/intake/reads"
+      ],
+      "quint": { "main": "intake_processor.qnt", "module": "intake_processor", "tests": [] },
+      "properties": [
+        { "name": "processedToItsEnd", "kind": "hold" },
+        { "name": "retiredOnlyWithEvidence", "kind": "hold" },
+        { "name": "answeredOrRetired", "kind": "hold", "temporal": true },
+        { "name": "ackAfterPendingCopy", "kind": "witness" },
+        { "name": "replayAgrees", "kind": "hold", "go_test": "replay" }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./modelreplay/intakeprocessor",
+          "run": "^TestTheProcessorAgreesWithTheIntakeProcessorModel$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "ack-without-obligation",
+          "patch": "tests/models/intake-processor/faults/ack-without-obligation.patch",
+          "violates": "processedToItsEnd"
+        },
+        {
+          "name": "verify-dropped-while-open",
+          "patch": "tests/models/intake-processor/faults/verify-dropped-while-open.patch",
+          "violates": "answeredOrRetired"
+        },
+        {
+          "name": "verify-dropped-while-open-safety",
+          "patch": "tests/models/intake-processor/faults/verify-dropped-while-open.patch",
+          "violates": "retiredOnlyWithEvidence"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x8421", "samples": 10000, "steps": 30 },
+          "exhaustive": { "workers": 1, "heap": "2G", "module": "intake_processor_tlc" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G", "module": "intake_processor_tlc" }
+        }
+      },
+      "inputs": []
     }
   ]
 }

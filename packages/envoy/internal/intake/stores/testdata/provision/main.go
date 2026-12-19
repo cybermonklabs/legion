@@ -1,11 +1,25 @@
-// Command provision makes the receiver's declared stores: the delivery stream, its two route
-// durables and the body store, each with -copies copies, on the NATS server or cluster -url names,
-// through the connection of the user -creds names. It uses stores.Declared, as the receiver's
-// startup check does. The proof and the load harness use this command; production's topology
-// provisioning makes the stores. The receiver itself creates no store or durable, so provisioning
-// uses a separate user's connection:
+//go:build unix
+
+// Command provision makes webhook intake's stores as stores.Declared declares them, the
+// processor's three durables among them (its two on the delivery stream and its one on the
+// pending stream), each with -copies copies, on the NATS server or cluster -url names, through the
+// connection of the user -creds names. It is the fixture of the proof at the head and of the load
+// harness, whose three-server clusters hold the stores with stores.Copies copies: in production
+// the hub's topology provisioning makes them, and once that provisioning's code is in this module
+// this command calls it instead. Neither intake program makes a store (R3 of the intake spec) and
+// neither program's grant may (R2), so the stores are made through a provisioning user's
+// connection alone:
 //
 //	go run ./internal/intake/stores/testdata/provision -url nats://127.0.0.1:4222 -creds provision.seed -copies 3
+//
+// With -ci-events it also makes ENVOY_CI_EVENTS, the CI lane's stream, from the tests' one
+// declaration of it (proctest.CIEvents), with the same -copies, for the proof and the harness,
+// whose processor publishes the CI lane: the hub's topology provisioning makes that stream in
+// production, no intake program makes or checks it, and this command holds no declaration of its
+// own. Without the flag it makes the declared stores alone. -ci-events-max-bytes gives that stream
+// a byte limit of the run's own in place of the declaration's: a native proof whose prescribed
+// publications exceed the declaration's small limit sets it from its run descriptor, before any
+// program starts. It changes the byte limit alone; every other setting is the declaration's.
 //
 // Before creating a resource, the command reads its declared settings. An existing resource
 // with matching settings is kept without another create request; a difference is refused,
@@ -27,6 +41,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/intake/proctest"
 	"github.com/sjawhar/envoy/internal/intake/stores"
 )
 
@@ -37,14 +52,16 @@ func main() {
 	}
 }
 
-// run parses args, connects, and makes each declared store, writing a line for each to out and
-// the usage to usage.
+// run parses args, connects, and makes each declared store, and with -ci-events the CI lane's
+// stream after them, writing a line for each to out and the usage to usage.
 func run(args []string, out, usage io.Writer) error {
 	flags := flag.NewFlagSet("provision", flag.ContinueOnError)
 	flags.SetOutput(usage)
 	url := flags.String("url", nats.DefaultURL, "the NATS server, or the cluster's servers separated by commas, to make the stores on")
 	creds := flags.String("creds", "", "the file of the provisioning user's credential: a NATS credentials file (a user JWT and its seed) or an nkey seed file; none connects with no credential")
 	copies := flags.Int("copies", stores.Copies, "the copies of each store and durable: one on a single server, three on the proof's and the harness's clusters")
+	ciEvents := flags.Bool("ci-events", false, "also make ENVOY_CI_EVENTS, the CI lane's stream, as the tests declare it, with -copies copies")
+	ciEventsMaxBytes := flags.Int64("ci-events-max-bytes", 0, "with -ci-events, the CI lane stream's byte limit in place of the declaration's; 0 keeps the declaration's")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -56,6 +73,9 @@ func run(args []string, out, usage io.Writer) error {
 	}
 	if *copies < 1 {
 		return fmt.Errorf("-copies %d: a store holds at least one copy", *copies)
+	}
+	if *ciEventsMaxBytes < 0 || (*ciEventsMaxBytes > 0 && !*ciEvents) {
+		return fmt.Errorf("-ci-events-max-bytes %d: a positive byte limit of the CI lane's stream, given with -ci-events", *ciEventsMaxBytes)
 	}
 	options := []nats.Option{nats.Name("intake-provision")}
 	if *creds != "" {
@@ -74,7 +94,15 @@ func run(args []string, out, usage io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("open JetStream on %s: %w", *url, err)
 	}
-	for _, store := range stores.Declared(*copies) {
+	declared := stores.Declared(*copies)
+	if *ciEvents {
+		stream := proctest.CIEvents(*copies)
+		if *ciEventsMaxBytes > 0 {
+			stream.MaxBytes = *ciEventsMaxBytes
+		}
+		declared = append(declared, stores.Store{Name: stream.Name, Stream: &stream})
+	}
+	for _, store := range declared {
 		if err := makeStore(js, store); err != nil {
 			return err
 		}

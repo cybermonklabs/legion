@@ -1,0 +1,57 @@
+# h-v-memory at the head: R4's stepped schedule [1, 2, 4, 6, 8, 10] of the one-times profile, each
+# step 5 minutes after its 1-minute ramp, with R4's reads at each step's end and no subscriber to
+# $JS.EVENT.ADVISORY.API (no audit). runs/h-v-api-audit.yaml states the same profile version,
+# seed, builds, programs, sessions, ramp and step duration; TestEveryCheckHasItsRunFilesAndControls
+# fails where the two differ. The step duration holds at least 2,000 API advisories in the
+# one-times step at the one-times API rate that t-proof measures in runs/h-v-events.yaml; a change
+# of that rate changes both files. README "The checks of side A".
+checks: [h-v-memory]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+phases:
+  - name: stepped
+    profile: provisional-measure-2026-12-01
+    steps: [1, 2, 4, 6, 8, 10]
+    ramp: 1m
+    step_duration: 5m
+settle:
+  bound: 2m
+expect_fail: []

@@ -27,14 +27,17 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	// Only a configuration error ends boot in the constructor: for example, an unusable seed
 	// or proxy setting, or a server on another machine without ENVOY_ALLOW_REMOTE_NATS.
 	// The publisher's bounded start check refuses only a definitive answer that the
-	// notification stream does not exist.
+	// notification stream does not exist. Every client that sends JetStream API requests takes
+	// the process's one bank in its connect options (state.apiBank, made in prepareStartup), so a
+	// request its background connect sends at once counts too; the agent conversation relay's core
+	// connection takes none.
 	var natsClient *bus.Client
 	var presence *streamPresence
 	if boot.NATSDisabled {
 		slog.Info("dispatch: NATS publisher disabled")
 	} else {
 		var err error
-		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName("dispatch"))...)
+		natsClient, err = bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(append(dispatchPublisherOptions(env), bus.WithJetStreamAPIBank(state.apiBank))...)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
 			os.Exit(1)
@@ -101,6 +104,23 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentPublisher = agentPublisher
 	returned = true
 	return closeStream, closeNATS
+}
+
+// dispatchPublisherOptions are the options the Dispatch server's publisher connects with: its
+// name, the settings table's lookup for NATS's reach and nkey, and the inbox prefix
+// DISPATCH_NATS_INBOX_PREFIX names (natsInboxPrefix). main and the tests of its connect both take
+// them from here; main adds the process's JetStream API bank.
+func dispatchPublisherOptions(env settingValues) []bus.ConnectOption {
+	return []bus.ConnectOption{
+		bus.WithEnvironment(env.lookup),
+		bus.WithName("dispatch"),
+		natsInboxPrefix(env),
+	}
+}
+
+// A recorder can attribute every Dispatch API request by its reply subject.
+func natsInboxPrefix(env settingValues) bus.DialOption {
+	return bus.WithInboxPrefix(env.get("DISPATCH_NATS_INBOX_PREFIX"))
 }
 
 // serverBus is the options every NATS connection of the server is made with: it connects in the

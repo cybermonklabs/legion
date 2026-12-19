@@ -7,21 +7,24 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
 // tscSnapshot copies the prepared filesystem, including ignored/generated inputs and installed
-// dependencies, with POSIX cp: -R copies each tree, -P copies a symbolic link as a link (its text
-// kept), and -p keeps mode and times. It makes no hard link, which would let a compiler output
-// overwrite the original. The sibling placement preserves ancestor resolution and relative paths
-// that leave the root. No Git repository or second package install is needed. A nonempty return
-// belongs to this call, even when cp fails partway through it.
+// dependencies, preserving symlinks verbatim, file modes, and modification times. It makes no
+// hard link, which would let a compiler output overwrite the original. The sibling placement
+// preserves ancestor resolution and relative paths that leave the root. No Git repository or
+// second package install is needed. A nonempty return belongs to this call, even when copying
+// fails partway through it.
 func tscSnapshot(ctx context.Context, root string) (string, error) {
 	root, err := filepath.Abs(root)
 	if err != nil {
@@ -38,30 +41,174 @@ func tscSnapshot(ctx context.Context, root string) (string, error) {
 	if err != nil {
 		return "", &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot beside %s: %v", root, err)}
 	}
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return twin, &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot entries of %s: %v", root, err)}
-	}
-	options := []string{"-R", "-P", "-p", "--"}
-	args := slices.Clone(options)
-	for _, entry := range entries {
-		// Version-control administration is not a compiler input. A program that explicitly
-		// reaches into it is refused by the reached-file comparison, not silently shortened.
-		if entry.Name() != ".git" && entry.Name() != ".jj" {
-			args = append(args, filepath.Join(root, entry.Name()))
-		}
-	}
-	if len(args) == len(options) {
-		return twin, nil
-	}
-	out, err := command(ctx, root, nil, "cp", append(args, twin)...)
-	if err != nil {
+	if err := tscCopyTree(ctx, root, twin); err != nil {
 		return twin, &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot of %s: %v", root, err)}
 	}
-	if out.Exit != 0 {
-		return twin, &run.Unreadable{Reason: fmt.Sprintf("tsc snapshot of %s: cp exited %d: %s", root, out.Exit, lastLines(out.Stderr, 20))}
-	}
 	return twin, nil
+}
+
+type tscCopyFile struct {
+	src, dst string
+	mode     fs.FileMode
+	mtime    time.Time
+}
+
+type tscCopyDirMeta struct {
+	path  string
+	mode  fs.FileMode
+	mtime time.Time
+}
+
+// tscCopyTree mirrors root into dst using parallel workers for regular files while creating
+// directories and symlinks in walk order. Directory modes and timestamps are restored in reverse
+// walk order after all files land so read-only directories stay writable during the copy.
+func tscCopyTree(ctx context.Context, root, dst string) error {
+	topEntries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	copyCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	workers := max(4, runtime.GOMAXPROCS(0)*2)
+	files := make(chan tscCopyFile, workers*8)
+	var (
+		errMu    sync.Mutex
+		firstErr error
+	)
+	recordErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		errMu.Unlock()
+		cancel()
+	}
+
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range files {
+				if copyCtx.Err() != nil {
+					return
+				}
+				if err := tscCopyRegular(job); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+	}
+
+	var dirs []tscCopyDirMeta
+	walkOne := func(topName string) error {
+		topSrc := filepath.Join(root, topName)
+		return filepath.WalkDir(topSrc, func(srcPath string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if err := copyCtx.Err(); err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(root, srcPath)
+			if err != nil {
+				return err
+			}
+			dstPath := filepath.Join(dst, rel)
+			typ := d.Type()
+			if typ&fs.ModeSymlink != 0 {
+				target, err := os.Readlink(srcPath)
+				if err != nil {
+					return err
+				}
+				return os.Symlink(target, dstPath)
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if err := os.Mkdir(dstPath, info.Mode().Perm()|0o700); err != nil {
+					return err
+				}
+				dirs = append(dirs, tscCopyDirMeta{path: dstPath, mode: info.Mode().Perm(), mtime: info.ModTime()})
+				return nil
+			}
+			if !typ.IsRegular() {
+				return fmt.Errorf("unsupported file type %s for %s", info.Mode(), srcPath)
+			}
+			select {
+			case files <- tscCopyFile{src: srcPath, dst: dstPath, mode: info.Mode().Perm(), mtime: info.ModTime()}:
+				return nil
+			case <-copyCtx.Done():
+				return copyCtx.Err()
+			}
+		})
+	}
+
+	for _, entry := range topEntries {
+		// Version-control administration is not a compiler input. A program that explicitly
+		// reaches into it is refused by the reached-file comparison, not silently shortened.
+		if entry.Name() == ".git" || entry.Name() == ".jj" {
+			continue
+		}
+		if err := walkOne(entry.Name()); err != nil {
+			recordErr(err)
+			break
+		}
+	}
+	close(files)
+	wg.Wait()
+
+	if firstErr != nil {
+		return firstErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		dir := dirs[i]
+		if err := os.Chtimes(dir.path, dir.mtime, dir.mtime); err != nil {
+			return err
+		}
+		if err := os.Chmod(dir.path, dir.mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func tscCopyRegular(job tscCopyFile) error {
+	in, err := os.Open(job.src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(job.dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, job.mode|0o200)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := os.Chtimes(job.dst, job.mtime, job.mtime); err != nil {
+		return err
+	}
+	// Always chmod so process umask (e.g. 022) cannot strip group/other bits on owner-writable files.
+	if err := os.Chmod(job.dst, job.mode); err != nil {
+		return err
+	}
+	return nil
 }
 
 type tscExecution struct {

@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "admission",
+    srcs = ["admission.go"],
+    importpath = "github.com/sjawhar/envoy/internal/intake/admission",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/intake/delivery"],
+)
+
+go_test(
+    name = "admission_test",
+    srcs = ["admission_test.go"],
+    deps = [
+        ":admission",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/testwait",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -1,0 +1,15 @@
+Captured: a real answer of GitHub's REST API, read without a token, on a public head of kubernetes/kubernetes, not of cybermonklabs/legion.
+
+# head-status-history-statuses.txt
+
+- Command: `curl -sS -i -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' 'https://api.github.com/repos/kubernetes/kubernetes/commits/0313e485ce721a36c07d1b1f41a108c3620adecb/statuses?per_page=100'`
+- Time: 2026-12-07T12:08:19Z (`date -u +%FT%TZ` just before the call; the answer's `date` header is `Mon, 07 Dec 2026 12:08:20 GMT`).
+- Why not cybermonklabs/legion: no head of it holds a commit status (its CI reports through check runs; head-open-status.txt.source.md gives the reads that found none). kubernetes/kubernetes reports its Prow jobs as commit statuses, and a job retested after a failure leaves a pending, a failure and a success of one context on one head.
+- Why curl and no token: the pod's `gh` (the `legion gh` wrapper) reads kubernetes/kubernetes without `-i`, but refuses `gh api -i` there with `legion gh: the role's GitHub App is not installed on "kubernetes"` (2026-12-07T12:07:46Z). The repository is public, so the read needs no token; the rate-limit headers are therefore those of an unauthenticated caller (`x-ratelimit-limit: 60`).
+- The head: 0313e485ce721a36c07d1b1f41a108c3620adecb, the head of kubernetes/kubernetes#144430, merged at 2026-12-05T03:23:10Z. Found with `gh api graphql -f query='query{search(type:ISSUE,first:15,query:"repo:kubernetes/kubernetes is:pr is:merged retest sort:updated-desc"){nodes{... on PullRequest{number mergedAt headRefOid}}}}'` (2026-12-07T12:07:16Z), then one `gh api "repos/kubernetes/kubernetes/commits/<sha>/statuses?per_page=100"` read for each of the first six heads, grouping each list by `context`; three of the six had a context holding all three states, and this one's whole list fits one page.
+- What it holds: `HTTP/2 200` and the head's 73 statuses, newest first, on one page (no `link` header), each with its `creator` (`kubernetes-prow[bot]` for the Prow jobs, `linux-foundation-easycla[bot]` for the CLA check), `context`, `state`, `description`, `target_url`, `created_at` and `updated_at`: 48 pending, 24 success and 1 failure over 14 contexts. The context `pull-publishing-bot-validate` holds, oldest first: pending (`Job triggered.`, 2026-11-23T18:02:14Z), failure (`Job failed.`, 18:03:14Z), pending (2026-12-04T22:26:46Z), pending (`Job triggered.`, 22:26:47Z) and success (`Job succeeded.`, 22:27:54Z).
+- Form: curl's output, byte for byte: `HTTP/2 200 ` and each header line in lower case ending in `\r\n`, an empty `\r\n` line, then the body as GitHub sends it to a caller without a token, indented JSON with a newline at its end. This differs from the gh captures beside it (`HTTP/1.1`, canonical header names, compact JSON with no final newline).
+
+## Redactions
+
+None: the bodies name no private repository, host, account or key of the deployment; `legion leak-check text` and `.github/scripts/check-private-names.sh` passed on the file.

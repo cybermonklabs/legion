@@ -27,15 +27,16 @@ func publishes(grant natsgrant.Permissions, subject string) bool {
 
 // Check, over natsgrant's own grants, which a hub renders and the auth
 // service answers a connection with: only Dispatch's NATS user may publish directly on Dispatch's
-// lane, and only the user of the listener that receives GitHub's webhook may publish directly on
-// GitHub's lane and on the CI lane, which Dispatch's grant also keeps open (natsgrant.Dispatch says
-// why). The rows are infra/core's lanes_test.go rows, each set named by the natsgrant
+// lane, and only the user of the listener that receives GitHub's webhook and intake's processor may
+// publish directly on GitHub's lane and on the CI lane, which Dispatch's grant also keeps open
+// (natsgrant.Dispatch says why); intake's receiver publishes no lane. The rows are infra/core's
+// lanes_test.go rows, each set named by the natsgrant
 // grant core wraps, then the rows of WebhookListener, the webhook listener's grant as the auth
 // service answers it, then the rows of Edge, the edge listener's grant, to which the spec gives
-// no lane. A session on a shared host user can still have a message stored under each lane, by a
-// stream update that adds a subject transform or a republish, until each session of the host
-// connects through the auth service with its own broker token, in place of the host user it
-// shares with the listener; this test checks the deny alone. Every other grant built
+// no lane, then the intake grants'. A session on a shared host user can still have a message stored
+// under each lane, by a stream update that adds a subject transform or a republish, until each
+// session of the host connects through the auth service with its own broker token, in place of the
+// host user it shares with the listener; this test checks the deny alone. Every other grant built
 // on the listener grant still publishes the rest of notifications.>, a role lane among them.
 // Dispatch's user may not publish the listener's resume lane, and still publishes the kept lane,
 // the wake topic and a session's agent subject. The listener sets keep the resume and kept lanes,
@@ -90,6 +91,11 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"Edge may not publish Dispatch's lane", edge, dispatch, false},
 		{"Edge may not publish GitHub's lane", edge, github, false},
 		{"Edge may publish the resume lane", edge, resume, true},
+		{"IntakeReceiver may not publish Dispatch's lane", func(string) natsgrant.Permissions { return natsgrant.IntakeReceiver() }, dispatch, false},
+		{"IntakeReceiver may not publish GitHub's lane", func(string) natsgrant.Permissions { return natsgrant.IntakeReceiver() }, github, false},
+		{"IntakeProcessor may publish GitHub's lane", func(string) natsgrant.Permissions { return natsgrant.IntakeProcessor() }, github, true},
+		{"IntakeProcessor may not publish Dispatch's lane", func(string) natsgrant.Permissions { return natsgrant.IntakeProcessor() }, dispatch, false},
+		{"IntakeProcessor may not publish a role lane", func(string) natsgrant.Permissions { return natsgrant.IntakeProcessor() }, role, false},
 		{"Listener may not publish the CI lane", natsgrant.Listener, ci, false},
 		{"ListenerHost may not publish the CI lane", natsgrant.ListenerHost, ci, false},
 		{"Host, the user a host's sessions share, may not publish the CI lane", natsgrant.Host, ci, false},
@@ -97,6 +103,8 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"Dispatch may publish the CI lane, which its grant keeps open", natsgrant.Dispatch, ci, true},
 		{"WebhookListener may publish the CI lane", natsgrant.WebhookListener, ci, true},
 		{"WebhookListenerHost may publish the CI lane", natsgrant.WebhookListenerHost, ci, true},
+		{"IntakeReceiver may not publish the CI lane", func(string) natsgrant.Permissions { return natsgrant.IntakeReceiver() }, ci, false},
+		{"IntakeProcessor may publish the CI lane", func(string) natsgrant.Permissions { return natsgrant.IntakeProcessor() }, ci, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			grant := row.grant(machine)
@@ -156,6 +164,7 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"IntakeProcessor()":   natsgrant.IntakeProcessor(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)

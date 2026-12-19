@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -63,10 +62,11 @@ import (
 // listener publishes the episode. That covers a restarted listener, which holds no wait of its
 // own, and another listener that finds the claim of one whose loop stalled. A wait whose claim ran
 // out with no takeover takes the claim again itself and keeps its request (checkVerify).
-// A new incarnation, or a claim whose ID an older writer dropped, cannot adopt the old request.
-// TakeOverClaim refuses a claim with no ID; the summary loop reclaims such a claim once it is
-// stale (settle, ReclaimSettlement), which clears the claim and moves Generation, and a later
-// verify claim of the record (ClaimSettlement) gets a new ID and asks again. Strict ID equality
+// A new incarnation, a claim whose ID an older writer dropped, and a claim whose ID an older build
+// minted without claimIDPrefix cannot adopt the old request. TakeOverClaim refuses a claim with no
+// ID or an older build's (ownBasis); the summary loop reclaims such a claim once it is stale
+// (settle, ReclaimSettlement), which clears the claim and moves Generation, and a later verify
+// claim of the record (ClaimSettlement) gets a new ID and asks again. Strict ID equality
 // also refuses an old wait if an answer drops the claim's ID. While an older writer keeps dropping
 // IDs, waits may refuse answers and ask again until that writer upgrades.
 //
@@ -85,21 +85,22 @@ import (
 // which Dispatch has held its answer since the last one, because GitHub still runs a check suite
 // of the head (Writer.MarkHeld), logs an INFO in place of the WARN and starts that count again, so
 // a head GitHub keeps running logs no such ERROR, however long. An answer that authorizes
-// publishes. An observation that changes the record, but a run of the merge window's own, takes
-// the claim away, and the record's next claim, of a new episode, asks again. A record that
-// overflowed under the claim never settles, since the overflow moves no snapshot: the wait is
-// dropped and the claim let go (ReleaseClaim). A wait whose record is gone from the cache, expired
-// or deleted, is dropped and publishes nothing. A wait whose claim has run out its life, or is
-// within claimMargin of it (claimLive), as after a stall of the loop or a failed refresh, takes
-// the claim again (refreshClaim) where the record still carries it as the wait last wrote it, and
-// waits on with its request; it is dropped where another listener has taken the claim over, and
-// the request stays for that listener (dropWait). A request the bucket no longer holds, which no
-// answer reached, is one Dispatch deleted when it gave its read up: the loop gives the episode up
-// (giveUp), logs one ERROR naming the head, lets the claim go and marks the record (VerifyStopped,
-// VerifyStops, VerifyRetryAt). No listener claims the head again until the give-up's backoff runs
-// out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the same snapshot up to 30), a
-// new observation moves its snapshot, or Dispatch clears the stop (Writer.ClearVerifyStop), and
-// then a new episode asks again (verifyStopped). And a head
+// publishes; a publication the bus did not take keeps the claim, and the wait publishes again
+// under it after authorizationRetry (authorize). An observation that changes the record, but a
+// run of the merge window's own, takes the claim away, and the record's next claim, of a new
+// episode, asks again. A record that overflowed under the claim never settles, since the overflow
+// moves no snapshot: the wait is dropped and the claim let go (ReleaseClaim). A wait whose record
+// is gone from the cache, expired or deleted, is dropped and publishes nothing. A wait whose claim
+// has run out its life, or is within claimMargin of it (claimLive), as after a stall of the loop
+// or a failed refresh, takes the claim again (refreshClaim) where the record still carries it as
+// the wait last wrote it, and waits on with its request; it is dropped where another listener has
+// taken the claim over, and the request stays for that listener (dropWait). A request the bucket
+// no longer holds, which no answer reached, is one Dispatch deleted when it gave its read up: the
+// loop gives the episode up (giveUp), logs one ERROR naming the head, lets the claim go and marks
+// the record (VerifyStopped, VerifyStops, VerifyRetryAt). No listener claims the head again until
+// the give-up's backoff runs out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the
+// same snapshot up to 30), a new observation moves its snapshot, or Dispatch clears the stop
+// (Writer.ClearVerifyStop), and then a new episode asks again (verifyStopped). And a head
 // whose last observation is the bucket's TTL old is given up for good, so its record expires.
 // Dispatch backs off its own reads of a head it fails to read, doubling, and gives an episode up
 // only for a failure no later read mends (cireconcile's verifyRetryAfter and
@@ -194,7 +195,8 @@ func claimLive(claim *SettlementClaim, now int64, debounce time.Duration) bool {
 // observation having changed it since, and the give-up's backoff has not run out (VerifyRetryAt),
 // or the give-up is for good (VerifyRetryAt zero).
 func verifyStopped(r cachedRecord, now int64) bool {
-	return r.stopped && (r.VerifyRetryAt == 0 || now < r.VerifyRetryAt)
+	retryAt := r.verifyRetryAt()
+	return r.stopped && (retryAt == 0 || now < retryAt)
 }
 
 // verifyBackoffAfter is how long no listener claims a head after the stops-th give-up in a row of
@@ -240,15 +242,16 @@ func (s *Store) requestVerify(ctx context.Context, head contracts.CIHead, genera
 
 // dropRequest deletes the verify request of the record under key where the bucket still holds it
 // at revision, the summary loop's own: a request written since is another listener's, or a later
-// one, and stays. The delete is sent within ctx, the summary loop's, and RecordWait on the store's
-// clock (bus.KeyValue.DeleteWithin). A delete the loop's end cancels leaves the request in the
-// bucket until its TTL, as one that fails does: the delete is a cleanup (dropWait).
+// one, and stays, whoever stored it. The delete is the one strict delete at revision, sent within
+// ctx, the summary loop's, and RecordWait on the store's clock (bus.KeyValue.DeleteExactWithin). A
+// delete the loop's end cancels leaves the request in the bucket until its TTL, as one that fails
+// does: the delete is a cleanup (dropWait).
 func (s *Store) dropRequest(ctx context.Context, key string, revision uint64) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := s.kv()
 	_, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, verifyKeyPrefix+"."+key, jetstream.LastRevision(revision))
+		return struct{}{}, kv.DeleteExactWithin(ctx, verifyKeyPrefix+"."+key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.logger.Warn("checks verify request not deleted", slog.String("key", key), slog.Uint64("request", revision), slog.String("error", err.Error()))
@@ -451,6 +454,62 @@ func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revisi
 	})
 }
 
+// VerifyComparison is the durable result of an Actions quiet comparison. Refusal does not
+// authorize deletion or a successful exception log; an unchanged, already-recorded answer does.
+type VerifyComparison int
+
+const (
+	VerifyComparisonRefused VerifyComparison = iota
+	VerifyComparisonRecorded
+	VerifyComparisonAnswered
+)
+
+// MarkVerifyComparison records only the request captured before a quiet comparison. Unlike
+// MarkVerified's ordinary-read semantics, every CAS attempt requires the same nonempty claim ID
+// and generation. A newer request revision is never substituted for request.Revision.
+// An absent record stays absent. Only Recorded or Answered permits deleting that exact request.
+func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIVerifyRequest) (VerifyComparison, error) {
+	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
+	defer cancel()
+	kv := w.store.kv()
+	if _, err := w.checkStream(ctx, kv, request.Stream); err != nil {
+		return VerifyComparisonRefused, err
+	}
+	if request.ClaimID == "" || request.Revision == 0 {
+		return VerifyComparisonRefused, nil
+	}
+	outcome := VerifyComparisonRefused
+	head := request.Head
+	update := func(key string, value []byte, last uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, last)
+	}
+	_, _, changed, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, func(state *State) (bool, error) {
+		outcome = VerifyComparisonRefused
+		claim := state.Claim
+		if claim == nil || !claim.Verify || state.SettledEmitted ||
+			claim.ID != request.ClaimID ||
+			claim.Generation != request.Episode || state.Generation != request.Episode {
+			return false, nil
+		}
+		if state.VerifiedStream == request.Stream && state.VerifiedRev >= request.Revision {
+			outcome = VerifyComparisonAnswered
+			return false, nil
+		}
+		state.VerifiedRev, state.VerifiedStream = request.Revision, request.Stream
+		return true, nil
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return VerifyComparisonRefused, nil
+	}
+	if err != nil {
+		return VerifyComparisonRefused, err
+	}
+	if changed {
+		return VerifyComparisonRecorded, nil
+	}
+	return outcome, nil
+}
+
 // casHead is the compare-and-swap of head's record a Writer makes outside the batched observation
 // writes (RetireVerify, MarkHeld): casRecord on kv, the handle the caller read the stream through,
 // each write sent under ctx (bus.KeyValue.UpdateWithin) and within RecordWait on the writer's
@@ -470,18 +529,19 @@ func (w *Writer) casHead(ctx context.Context, kv bus.KeyValue, head contracts.CI
 
 // DoneVerifying deletes head's verify request if the bucket still holds it at revision, the one
 // the caller answered or gave up. A request written since is a newer one, which the delete leaves
-// for the next read, and a request already gone is no error. A request it deleted, or found gone,
-// leaves the process's watch of the requests at once (VerifyWatch.drop): one gone with no delete
-// marker brings the watch nothing that would take it out. The delete is sent under ctx
-// (bus.KeyValue.DeleteWithin), within RecordWait on the writer's clock, as casHead's writes are and
-// for the same reason: Dispatch's verify loop deletes holding its ci-verify lease.
+// for the next read, whoever stored it, and a request already gone is no error. A request it
+// deleted, or found gone, leaves the process's watch of the requests at once (VerifyWatch.drop):
+// one gone with no delete marker brings the watch nothing that would take it out. The delete is the
+// one strict delete at revision, sent under ctx (bus.KeyValue.DeleteExactWithin), within RecordWait
+// on the writer's clock, as casHead's writes are and for the same reason: Dispatch's verify loop
+// deletes holding its ci-verify lease.
 func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	key := verifyKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+		return struct{}{}, kv.DeleteExactWithin(ctx, key, revision)
 	})
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		return err
@@ -736,8 +796,8 @@ func claimHeldFor(r cachedRecord, wait verifyWait) bool {
 // stream's leader holds it (episodeRequest). Only a request with the surviving claim's nonempty ID
 // and generation is adopted. This covers a takeover after a restart or stall, and recovery when a
 // request's Put landed but its reply was lost. Generation alone proves no incarnation: a recreated
-// record can repeat it. A claim whose ID an older writer dropped never reaches ask: TakeOverClaim
-// refuses it, the summary loop reclaims it (settle, ReclaimSettlement), which clears the claim and
+// record can repeat it. A claim whose ID an older writer dropped, or an older build minted without
+// claimIDPrefix, never reaches ask: TakeOverClaim refuses it (ownBasis), the summary loop reclaims it (settle, ReclaimSettlement), which clears the claim and
 // moves Generation, and a later verify claim of the record gets a new ID and asks again. Where the
 // read finds no such request, ask writes one, and it is the one place that writes one. Before
 // either, it reads the identity of the stream the bucket is held in (waitStream), which the wait
@@ -814,7 +874,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	if !claimLive(st.Claim, now, z.debounce) {
 		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
 		if err != nil {
-			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.SHA), slog.String("error", err.Error()))
+			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.shaString()), slog.String("error", err.Error()))
 			wait.retryAt = now + authorizationRetry.Milliseconds()
 			z.keepWait(key, wait)
 			return
@@ -826,7 +886,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		wait.claimedAt, retaken = claimedAt, true
 	}
 	if wait.requested == 0 {
-		z.ask(ctx, logger, key, st.CIHead, now, wait)
+		z.ask(ctx, logger, key, st.head(), now, wait)
 		return
 	}
 	if !st.ready {
@@ -834,12 +894,12 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		// the claim is let go rather than asked about for ever.
 		z.dropWait(ctx, key, wait)
 		if _, err := z.store.ReleaseClaim(key, wait.generation, wait.claimID, wait.claimedAt); err != nil {
-			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.SHA))
+			logger.Warn("checks release failed", slog.String("error", err.Error()), slog.String("sha", st.shaString()))
 		}
 		return
 	}
 	wait.retryAt = 0
-	if st.VerifiedRev >= wait.requested && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
+	if st.VerifiedRev >= wait.requested && z.authorize(ctx, pub, logger, key, st.shaString(), wait, now) {
 		return
 	}
 	// No answer yet, or one the bucket refuses whatever the cache said (an answer of another stream
@@ -856,29 +916,31 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	held, err := z.store.requestHeld(key)
 	if err != nil {
 		logger.Warn("checks verify request not read",
-			slog.String("sha", st.SHA), slog.Uint64("request", wait.requested), slog.String("error", err.Error()))
+			slog.String("sha", st.shaString()), slog.Uint64("request", wait.requested), slog.String("error", err.Error()))
 	} else if !held {
-		if !z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
+		if !z.authorize(ctx, pub, logger, key, st.shaString(), wait, now) {
 			z.giveUp(ctx, logger, key, st, wait, now, "Dispatch deleted the verify request unanswered")
 		}
 		return
 	}
+	head := st.head()
 	fields := []slog.Attr{
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.Uint64("request", wait.requested),
 		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
 	}
 	if wait.stream == 0 {
-		wait.stream = z.waitStream(ctx, logger, st.CIHead)
+		wait.stream = z.waitStream(ctx, logger, head)
 	}
-	if st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested && st.VerifyHeldAt != wait.heldAt {
-		wait.heldAt, wait.timeouts = st.VerifyHeldAt, 0
+	heldRev, heldStream, heldAt := st.verifyHeld()
+	if heldStream == wait.stream && heldRev >= wait.requested && heldAt != wait.heldAt {
+		wait.heldAt, wait.timeouts = heldAt, 0
 		logger.Info("checks verify request held; Dispatch read that GitHub still runs a check suite of the head",
-			append(fields, slog.String("held_at", time.UnixMilli(st.VerifyHeldAt).UTC().Format(time.RFC3339Nano)))...)
+			append(fields, slog.String("held_at", time.UnixMilli(heldAt).UTC().Format(time.RFC3339Nano)))...)
 	} else {
 		wait.timeouts++
 		logger.Warn("checks verify request unanswered; the head is not announced until Dispatch answers", fields...)
@@ -889,7 +951,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 	if !retaken {
 		claimedAt, refreshed, err := z.store.refreshClaim(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt)
 		if err != nil {
-			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.SHA), slog.String("error", err.Error()))
+			logger.Warn("checks verify claim not refreshed", slog.String("sha", st.shaString()), slog.String("error", err.Error()))
 		} else if !refreshed {
 			z.dropWait(ctx, key, wait)
 			return
@@ -905,15 +967,17 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 // leader holds it, read once, and only while it carries the claim waited on, its generation and
 // ID and hash as this loop last wrote it (verifyWait.claimedAt), and an answer at or past the episode's
 // request (ClaimStillHeld). It answers whether that ended the look at the wait: a publication
-// made, or one that failed and let the claim go or marked the record overflowed, drops the wait
-// (dropWait), and a read of the record that failed keeps it, due again after authorizationRetry
-// with its claim held. It answers false when the authorization point refused the settlement, and
-// leaves the wait to its caller.
+// made, or one that ended for good or marked the record overflowed, drops the wait (dropWait). A
+// read of the record that failed, and a publication the bus did not take, keep the wait, due again
+// after authorizationRetry with its claim held as this loop wrote it: the claim keeps its ID, so
+// the holder publishes again under the same claim and the same EventID (settlementEventID). It
+// answers false when the authorization point refused the settlement, and leaves the wait to its
+// caller.
 func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *logging.Logger, key, sha string, wait verifyWait, now int64) bool {
-	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimedAt, wait.requested, now) {
+	switch z.publish(pub, logger, key, sha, wait.generation, wait.hash, wait.claimID, wait.claimedAt, wait.requested, now) {
 	case publishEnded:
 		z.dropWait(ctx, key, wait)
-	case publishUnread:
+	case publishUnread, publishFailed:
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 	default:
@@ -934,7 +998,7 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {
-		logger.Warn("checks verify give-up not written", slog.String("sha", st.SHA), slog.String("error", err.Error()))
+		logger.Warn("checks verify give-up not written", slog.String("sha", st.shaString()), slog.String("error", err.Error()))
 		wait.retryAt = now + authorizationRetry.Milliseconds()
 		z.keepWait(key, wait)
 		return
@@ -947,11 +1011,12 @@ func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key str
 	if stopped.VerifyRetryAt != 0 {
 		next = "in " + (time.Duration(stopped.VerifyRetryAt-now) * time.Millisecond).String() + " or at its next observation"
 	}
+	head := st.head()
 	logger.Error("checks verify gave up; the head is not announced until Dispatch answers a later episode",
-		slog.String("owner", st.Owner),
-		slog.String("repo", st.Repo),
-		slog.String("number", st.Number),
-		slog.String("sha", st.SHA),
+		slog.String("owner", head.Owner),
+		slog.String("repo", head.Repo),
+		slog.String("number", head.Number),
+		slog.String("sha", head.SHA),
 		slog.String("reason", reason),
 		slog.Uint64("request", wait.requested),
 		slog.Uint64("verified", st.VerifiedRev),

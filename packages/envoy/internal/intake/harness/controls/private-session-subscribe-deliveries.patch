@@ -1,0 +1,20 @@
+# Negative control for ip-v-private: overbroad session delivery-stream subscribe.
+# Applies to an application copy of the head, never the shared harness.
+# Expected failures in TestIntakePrivateNative:
+#   - subscribe-refused/session/deliveries (protected_read_succeeded=true, server_refusal="")
+#   - subscribe-refused/host/deliveries    (protected_read_succeeded=true, server_refusal=""; Host composes SessionPattern)
+# Both must fail because the actual receiver-stored receipt under
+# envoy.intake.deliveries.> is read, not because of a timeout or missing error.
+
+diff --git a/packages/envoy/natsgrant/natsgrant.go b/packages/envoy/natsgrant/natsgrant.go
+index 1111111..2222222 100644
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -797,6 +797,7 @@ func session(sessionID, replies string) Permissions {
+ 		Subscribe: []string{
+ 			bus.DeliverSubject(sessionID),
+ 			contracts.AgentStreamControlSubject(sessionID),
++			bus.IntakeDeliverySubjects + ".>",
+ 		},
+ 	}
+ }

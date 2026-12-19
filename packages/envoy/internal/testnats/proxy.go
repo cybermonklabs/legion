@@ -33,7 +33,7 @@ import (
 // (ProxyClock).
 type Proxy struct {
 	listener net.Listener
-	target   string
+	target   func() (string, error)
 	url      string
 	// clock is the clock the delay and the rate run on: clock.Real for a test that takes the
 	// latency as it comes, and a clocktest.Fake for one that asserts what the proxy holds back.
@@ -71,6 +71,12 @@ type Proxy struct {
 	withholds []*Withheld
 	// replies holds independently gated server messages, not client publishes.
 	replies []*Withheld
+	// subs records each client SUB subject parsed by clientOperations, in wire order.
+	subs []string
+	// clientEOFs counts client-to-server readers that have finished reading their client side to
+	// EOF or error, and clientEOFCh is closed and replaced on each increment.
+	clientEOFs  int
+	clientEOFCh chan struct{}
 	// keepServerEnds is set from KeepServerEnds on: the server's end of a connection whose client
 	// goes stays open (keepServerEnd).
 	keepServerEnds bool
@@ -114,6 +120,20 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	if err != nil || server.Host == "" {
 		t.Fatalf("read the NATS URL %q the proxy relays to: %v", target, err)
 	}
+	return startProxy(t, server, func() (string, error) { return server.Host, nil }, options...)
+}
+
+// StartRouteProxy holds a route listener until the test ends and resolves the server's
+// bound route address on each connection. It can start before the server binds its own
+// kernel-chosen port; an unresolved target closes that connection until a later dial.
+// Cut and Restore control only this proxy's edge, as they do for StartProxy.
+func StartRouteProxy(t testing.TB, target func() (string, error)) *Proxy {
+	t.Helper()
+	return startProxy(t, &url.URL{Scheme: "nats-route"}, target)
+}
+
+func startProxy(t testing.TB, server *url.URL, target func() (string, error), options ...ProxyOption) *Proxy {
+	t.Helper()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen for the NATS proxy: %v", err)
@@ -122,15 +142,16 @@ func StartProxy(t testing.TB, target string, options ...ProxyOption) *Proxy {
 	proxied.Host = listener.Addr().String()
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Proxy{
-		listener: listener,
-		target:   server.Host,
-		url:      proxied.String(),
-		clock:    clock.Real(),
-		ctx:      ctx,
-		stop:     stop,
-		conns:    map[net.Conn]struct{}{},
-		atGate:   map[string]bool{},
-		changed:  make(chan struct{}),
+		listener:    listener,
+		target:      target,
+		url:         proxied.String(),
+		clock:       clock.Real(),
+		ctx:         ctx,
+		stop:        stop,
+		conns:       map[net.Conn]struct{}{},
+		clientEOFCh: make(chan struct{}),
+		atGate:      map[string]bool{},
+		changed:     make(chan struct{}),
 	}
 	for _, option := range options {
 		option(p)
@@ -168,6 +189,47 @@ func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 		return p.delay, p.replies
 	}
 	return p.delay, p.withholds
+}
+
+// Subscriptions returns every SUB subject clients have sent through the proxy, in wire order.
+func (p *Proxy) Subscriptions() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.subs)
+}
+
+// ClientEOFs returns how many client-to-server connections have reached EOF or read error.
+func (p *Proxy) ClientEOFs() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clientEOFs
+}
+
+// WaitClientEOF waits until at least want client-to-server connections have reached EOF or error,
+// or ctx ends. Every byte flushed before Close has been parsed by clientOperations before it returns.
+func (p *Proxy) WaitClientEOF(ctx context.Context, want int) error {
+	for {
+		p.mu.Lock()
+		if p.clientEOFs >= want {
+			p.mu.Unlock()
+			return nil
+		}
+		ch := p.clientEOFCh
+		p.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Proxy) recordClientEOF() {
+	p.mu.Lock()
+	p.clientEOFs++
+	close(p.clientEOFCh)
+	p.clientEOFCh = make(chan struct{})
+	p.mu.Unlock()
 }
 
 // Cut closes every connection the proxy is relaying and every one it accepts until Restore, as a
@@ -307,10 +369,19 @@ type withheldOp struct {
 // the server has not received it.
 func (w *Withheld) Held() <-chan struct{} { return w.held }
 
+// Count returns how many publishes are currently held back by this Withhold.
+func (w *Withheld) Count() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.ops)
+}
+
 // Release ends the Withhold and sends each publish it held back on to the server, in the order it
 // held them, each on its own connection after whatever the proxy had already queued there, as a
 // network delivers a delayed message late; a publish whose connection has closed is dropped.
 // Release acts once however often it is called.
+// If another operation has already crossed in part, its remaining bytes cross
+// first. A complete released operation is injected only at a protocol boundary.
 func (w *Withheld) Release() {
 	w.proxy.stopWithholding(w)
 	w.mu.Lock()
@@ -431,11 +502,13 @@ func (p *Proxy) recordKept(c *proxyConn, line []byte) {
 }
 
 // recordSubscription records that c's client subscribed to subject under sid, so a kept delivery
-// on c names the subscription it reached (recordKept).
+// on c names the subscription it reached (recordKept), and adds subject to the wire-order list
+// Subscriptions reads.
 func (p *Proxy) recordSubscription(c *proxyConn, sid, subject []byte) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	c.subscriptions[string(sid)] = string(subject)
+	p.subs = append(p.subs, string(subject))
 }
 
 // recorded closes the channel Traffic hands out, at each record, and makes the next one. The
@@ -463,7 +536,12 @@ func (p *Proxy) join(client net.Conn, number int) {
 	if !p.track(client) {
 		return
 	}
-	server, err := net.Dial("tcp", p.target)
+	target, err := p.target()
+	if err != nil {
+		p.untrack(client)
+		return
+	}
+	server, err := net.Dial("tcp", target)
 	if err != nil || !p.track(server) {
 		if err == nil {
 			_ = server.Close()
@@ -531,20 +609,47 @@ type proxyChunk struct {
 // its Withhold held back from the connection, so one writer writes the connection. It closes once
 // its reader ends, and takes nothing after.
 type relayQueue struct {
-	chunks chan proxyChunk
-	mu     sync.Mutex
-	closed bool
+	chunks  chan proxyChunk
+	mu      sync.Mutex
+	closed  bool
+	partial bool
+	pending [][]byte
 }
 
-// put queues data, which the reader did not queue, to write as it comes; a queue that has closed
-// drops it.
+// put injects a complete released operation. A partially forwarded control line
+// or payload must finish before that operation can enter the byte stream.
 func (q *relayQueue) put(data []byte) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.closed {
 		return
 	}
+	if q.partial {
+		q.pending = append(q.pending, data)
+		return
+	}
 	q.chunks <- proxyChunk{data: data}
+}
+
+// forward streams the reader's bytes without collecting whole publications.
+// boundary marks the final CRLF of a complete protocol operation. Serializing
+// that marker with put prevents Release from entering a fragmented payload.
+func (q *relayQueue) forward(data []byte, due time.Time, boundary bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed {
+		return
+	}
+	if len(data) != 0 {
+		q.chunks <- proxyChunk{data: data, due: due}
+	}
+	q.partial = !boundary
+	if boundary {
+		for _, released := range q.pending {
+			q.chunks <- proxyChunk{data: released}
+		}
+		q.pending = nil
+	}
 }
 
 // close ends the queue: its reader calls it once it reads nothing more, and the writer, which
@@ -553,6 +658,7 @@ func (q *relayQueue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	q.pending = nil
 	close(q.chunks)
 }
 
@@ -625,10 +731,15 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 	} else {
 		reader = src.RemoteAddr().String()
 		operations.pulled = func(pull PullRequest) { p.recordPull(c, pull) }
-		operations.subscribed = func(sid, subject []byte) { p.recordSubscription(c, sid, subject) }
+		operations.subscribed = func(sid, subject []byte) {
+			p.recordSubscription(c, sid, subject)
+		}
 	}
 	go func() {
 		defer queue.close()
+		if !serverToClient {
+			defer p.recordClientEOF()
+		}
 		buffer := make([]byte, proxyReadBuffer)
 		for {
 			p.pass(serverToClient, reader)
@@ -647,7 +758,7 @@ func (p *Proxy) relay(c *proxyConn, serverToClient bool) {
 				// Withholds, so data is what crossed after the last: none where every byte is
 				// kept for a Withhold to judge, held back or queued by split.
 				if len(data) > 0 {
-					queue.chunks <- proxyChunk{data: data, due: due}
+					queue.forward(data, due, false)
 				}
 				if p.rate > 0 {
 					if err := p.clock.Sleep(p.ctx, time.Duration(read)*time.Second/time.Duration(p.rate)); err != nil {
@@ -767,6 +878,10 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 			}
 			data = data[len(piece):]
 			out = s.readLine(out, piece, withholds)
+			if !s.broken && piece[len(piece)-1] == '\n' && s.payload == 0 {
+				queue.forward(out, due, true)
+				out = out[len(out):]
+			}
 			continue
 		}
 		taken := min(s.payload, len(data))
@@ -785,13 +900,17 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 			// split runs on the reader, the queue's only closer, which closes it only once its
 			// reads have ended, so the queue is open for this send.
 			if len(out) > 0 {
-				queue.chunks <- proxyChunk{data: out, due: due}
-				out = make([]byte, 0, len(data))
+				queue.forward(out, due, true)
+				out = out[len(out):]
 			}
 			if !s.withhold(withholds, queue) {
 				out = append(out, s.message...)
 			}
 			s.message = nil
+		}
+		if s.payload == 0 {
+			queue.forward(out, due, true)
+			out = out[len(out):]
 		}
 	}
 	return out

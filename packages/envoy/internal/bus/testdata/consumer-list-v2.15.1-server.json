@@ -1,0 +1,228 @@
+{
+  "capture": "go test -count=1 -run '^TestCaptureTheConsumerListAnswers$' ./internal/bus/ -capture",
+  "server": "nats-server v2.15.1",
+  "pin": "6mnPM6Bi6k4th2AuR5GM3l",
+  "wake_floor": 1,
+  "ephemeral": "Rsj4F5ho",
+  "reply": {
+    "type": "io.nats.jetstream.api.v1.consumer_list_response",
+    "total": 6,
+    "offset": 0,
+    "limit": 256,
+    "consumers": [
+      {
+        "stream_name": "ENVOY_NOTIFICATIONS",
+        "name": "Rsj4F5ho",
+        "created": "2026-12-10T08:27:34.530392307Z",
+        "config": {
+          "name": "Rsj4F5ho",
+          "deliver_policy": "all",
+          "ack_policy": "none",
+          "max_deliver": -1,
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "inactive_threshold": 3600000000000,
+          "num_replicas": 0,
+          "metadata": {
+            "_nats.req.level": "0"
+          }
+        },
+        "delivered": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "ack_floor": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "num_ack_pending": 0,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 2,
+        "ts": "2026-12-10T08:27:35.536609827Z"
+      },
+      {
+        "stream_name": "ENVOY_NOTIFICATIONS",
+        "name": "capture-multi",
+        "created": "2026-12-10T08:27:34.523938647Z",
+        "config": {
+          "durable_name": "capture-multi",
+          "name": "capture-multi",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "filter_subjects": ["notifications.team.capture-a", "notifications.team.capture-b"],
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "max_ack_pending": 1000,
+          "num_replicas": 0,
+          "metadata": {
+            "_nats.req.level": "0"
+          }
+        },
+        "delivered": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "ack_floor": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "num_ack_pending": 0,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 0,
+        "ts": "2026-12-10T08:27:35.536910087Z"
+      },
+      {
+        "stream_name": "ENVOY_NOTIFICATIONS",
+        "name": "envoy-stream-census",
+        "created": "2026-12-10T08:27:34.519195208Z",
+        "config": {
+          "durable_name": "envoy-stream-census",
+          "name": "envoy-stream-census",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 3000000000,
+          "max_deliver": -1,
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "max_ack_pending": 256,
+          "num_replicas": 0,
+          "metadata": {
+            "_nats.req.level": "1"
+          },
+          "priority_groups": ["census"],
+          "priority_policy": "pinned_client",
+          "priority_timeout": 3000000000
+        },
+        "delivered": {
+          "consumer_seq": 2,
+          "stream_seq": 2,
+          "last_active": "2026-12-10T08:27:34.534624217Z"
+        },
+        "ack_floor": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "num_ack_pending": 2,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 0,
+        "ts": "2026-12-10T08:27:35.537069467Z",
+        "priority_groups": [
+          {
+            "group": "census",
+            "pinned_client_id": "6mnPM6Bi6k4th2AuR5GM3l",
+            "pinned_ts": "2026-12-10T08:27:34.534603177Z"
+          }
+        ]
+      },
+      {
+        "stream_name": "ENVOY_NOTIFICATIONS",
+        "name": "legion-go-acme-wake",
+        "created": "2026-12-10T08:27:34.521716167Z",
+        "config": {
+          "durable_name": "legion-go-acme-wake",
+          "name": "legion-go-acme-wake",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "filter_subject": "notifications.team.capture-wake",
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "max_ack_pending": 1000,
+          "num_replicas": 0,
+          "metadata": {
+            "_nats.req.level": "0"
+          }
+        },
+        "delivered": {
+          "consumer_seq": 1,
+          "stream_seq": 1,
+          "last_active": "2026-12-10T08:27:34.533351757Z"
+        },
+        "ack_floor": {
+          "consumer_seq": 1,
+          "stream_seq": 1,
+          "last_active": "2026-12-10T08:27:34.533696037Z"
+        },
+        "num_ack_pending": 0,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 1,
+        "ts": "2026-12-10T08:27:35.537070537Z"
+      },
+      {
+        "stream_name": "ENVOY_NOTIFICATIONS",
+        "name": "p-capture",
+        "created": "2026-12-10T08:27:34.528248697Z",
+        "config": {
+          "name": "p-capture",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "filter_subject": "notifications.team.capture-wake",
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "max_ack_pending": 1000,
+          "inactive_threshold": 5000000000,
+          "num_replicas": 0,
+          "metadata": {
+            "_nats.req.level": "0"
+          }
+        },
+        "delivered": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "ack_floor": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "num_ack_pending": 0,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 2,
+        "ts": "2026-12-10T08:27:35.537071197Z"
+      },
+      {
+        "stream_name": "ENVOY_NOTIFICATIONS",
+        "name": "s-ses_capture",
+        "created": "2026-12-10T08:27:34.526142967Z",
+        "config": {
+          "durable_name": "s-ses_capture",
+          "name": "s-ses_capture",
+          "deliver_policy": "all",
+          "ack_policy": "explicit",
+          "ack_wait": 30000000000,
+          "max_deliver": -1,
+          "filter_subject": "notifications.team.capture-wake",
+          "replay_policy": "instant",
+          "max_waiting": 512,
+          "max_ack_pending": 1000,
+          "num_replicas": 0,
+          "metadata": {
+            "_nats.req.level": "0"
+          }
+        },
+        "delivered": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "ack_floor": {
+          "consumer_seq": 0,
+          "stream_seq": 0
+        },
+        "num_ack_pending": 0,
+        "num_redelivered": 0,
+        "num_waiting": 0,
+        "num_pending": 2,
+        "ts": "2026-12-10T08:27:35.537260407Z"
+      }
+    ]
+  }
+}

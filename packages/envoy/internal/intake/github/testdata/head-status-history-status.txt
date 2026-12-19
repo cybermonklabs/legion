@@ -1,0 +1,272 @@
+HTTP/2 200 
+date: Mon, 07 Dec 2026 12:08:19 GMT
+content-type: application/json; charset=utf-8
+cache-control: public, max-age=60, s-maxage=60
+vary: Accept,Accept-Encoding, Accept, X-Requested-With
+etag: W/"ceaabaa19b8ab009be5c85738a1164390b5e88ca32cdaaaaf4e2daed03946c24"
+x-github-media-type: github.v3; format=json
+x-github-api-version-selected: 2022-11-28
+access-control-expose-headers: ETag, Link, Location, Retry-After, X-GitHub-OTP, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Used, X-RateLimit-Resource, X-RateLimit-Reset, X-OAuth-Scopes, X-Accepted-OAuth-Scopes, X-Poll-Interval, X-GitHub-Media-Type, X-GitHub-SSO, X-GitHub-Request-Id, Deprecation, Sunset, Warning
+access-control-allow-origin: *
+strict-transport-security: max-age=31536000; includeSubdomains; preload
+x-frame-options: deny
+x-content-type-options: nosniff
+x-xss-protection: 0
+referrer-policy: origin-when-cross-origin, strict-origin-when-cross-origin
+content-security-policy: default-src 'none'
+server: github.com
+accept-ranges: bytes
+x-ratelimit-limit: 60
+x-ratelimit-remaining: 59
+x-ratelimit-used: 1
+x-ratelimit-resource: core
+x-ratelimit-reset: 1796648899
+content-length: 14999
+x-github-request-id: 3806:D88D0:1126878:1BCFE8B:6B16A1B3
+x-github-edge-region: westus2
+
+{
+  "state": "success",
+  "statuses": [
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/17893?v=4",
+      "id": 59682989460,
+      "node_id": "SC_kwDOAToIks8AAAAN5WIllA",
+      "state": "success",
+      "description": "EasyCLA check passed. You are authorized to contribute.",
+      "target_url": "https://easycla.lfx.linuxfoundation.org/#/?version=2",
+      "context": "EasyCLA",
+      "created_at": "2026-11-23T18:02:17Z",
+      "updated_at": "2026-11-23T18:02:17Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 59683999968,
+      "node_id": "SC_kwDOAToIks8AAAAN5XGQ4A",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:43cbb94ee845ad387717fe851bf5f421b7284329",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-linter-hints/2124926511394852864",
+      "context": "pull-kubernetes-linter-hints",
+      "created_at": "2026-11-23T18:12:38Z",
+      "updated_at": "2026-11-23T18:12:38Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60714032160,
+      "node_id": "SC_kwDOAToIks8AAAAOItacIA",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-publishing-bot-validate/2128979352283516928",
+      "context": "pull-publishing-bot-validate",
+      "created_at": "2026-12-04T22:27:54Z",
+      "updated_at": "2026-12-04T22:27:54Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60727133446,
+      "node_id": "SC_kwDOAToIks8AAAAOI56FBg",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-dependencies/2129041857416531968",
+      "context": "pull-kubernetes-dependencies",
+      "created_at": "2026-12-05T02:37:00Z",
+      "updated_at": "2026-12-05T02:37:00Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60727150193,
+      "node_id": "SC_kwDOAToIks8AAAAOI57GcQ",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-typecheck/2129041857999540224",
+      "context": "pull-kubernetes-typecheck",
+      "created_at": "2026-12-05T02:37:29Z",
+      "updated_at": "2026-12-05T02:37:29Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60727394706,
+      "node_id": "SC_kwDOAToIks8AAAAOI6KBkg",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-cmd/2129041857345228800",
+      "context": "pull-kubernetes-cmd",
+      "created_at": "2026-12-05T02:44:15Z",
+      "updated_at": "2026-12-05T02:44:15Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60727600151,
+      "node_id": "SC_kwDOAToIks8AAAAOI6WkFw",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-conformance-kind-ga-only-parallel/2129041857756270592",
+      "context": "pull-kubernetes-conformance-kind-ga-only-parallel",
+      "created_at": "2026-12-05T02:49:55Z",
+      "updated_at": "2026-12-05T02:49:55Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60727939003,
+      "node_id": "SC_kwDOAToIks8AAAAOI6rPuw",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-unit/2129041857827573760",
+      "context": "pull-kubernetes-unit",
+      "created_at": "2026-12-05T02:59:28Z",
+      "updated_at": "2026-12-05T02:59:28Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60728007159,
+      "node_id": "SC_kwDOAToIks8AAAAOI6vZ9w",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-verify/2129041858104397824",
+      "context": "pull-kubernetes-verify",
+      "created_at": "2026-12-05T03:01:15Z",
+      "updated_at": "2026-12-05T03:01:15Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60728090459,
+      "node_id": "SC_kwDOAToIks8AAAAOI60fWw",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-e2e-kind/2129041857676578816",
+      "context": "pull-kubernetes-e2e-kind",
+      "created_at": "2026-12-05T03:03:28Z",
+      "updated_at": "2026-12-05T03:03:28Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60728342321,
+      "node_id": "SC_kwDOAToIks8AAAAOI7D3MQ",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-integration/2129041857605275648",
+      "context": "pull-kubernetes-integration",
+      "created_at": "2026-12-05T03:10:22Z",
+      "updated_at": "2026-12-05T03:10:22Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60728407218,
+      "node_id": "SC_kwDOAToIks8AAAAOI7H0sg",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-node-e2e-containerd/2129041857928237056",
+      "context": "pull-kubernetes-node-e2e-containerd",
+      "created_at": "2026-12-05T03:12:13Z",
+      "updated_at": "2026-12-05T03:12:13Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60728715824,
+      "node_id": "SC_kwDOAToIks8AAAAOI7aqMA",
+      "state": "success",
+      "description": "Job succeeded.                     BaseSHA:6892fb29c376b8129f9ee6de0e3ca531cc0af443",
+      "target_url": "https://prow.k8s.io/view/gs/kubernetes-ci-logs/pr-logs/pull/144430/pull-kubernetes-e2e-gce/2129041857513000960",
+      "context": "pull-kubernetes-e2e-gce",
+      "created_at": "2026-12-05T03:20:55Z",
+      "updated_at": "2026-12-05T03:20:55Z"
+    },
+    {
+      "url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/0313e485ce721a36c07d1b1f41a108c3620adecb",
+      "avatar_url": "https://avatars.githubusercontent.com/in/992787?v=4",
+      "id": 60728756809,
+      "node_id": "SC_kwDOAToIks8AAAAOI7dKSQ",
+      "state": "success",
+      "description": "In merge pool (despite BLOCKED).",
+      "target_url": "https://prow.k8s.io/pr?query=is%3Apr+repo%3Akubernetes%2Fkubernetes+author%3Aaibarbetta+head%3Apublishing-rules-1.38",
+      "context": "tide",
+      "created_at": "2026-12-05T03:22:09Z",
+      "updated_at": "2026-12-05T03:22:09Z"
+    }
+  ],
+  "sha": "0313e485ce721a36c07d1b1f41a108c3620adecb",
+  "total_count": 14,
+  "repository": {
+    "id": 20580498,
+    "node_id": "MDEwOlJlcG9zaXRvcnkyMDU4MDQ5OA==",
+    "name": "kubernetes",
+    "full_name": "kubernetes/kubernetes",
+    "private": false,
+    "owner": {
+      "login": "kubernetes",
+      "id": 13629408,
+      "node_id": "MDEyOk9yZ2FuaXphdGlvbjEzNjI5NDA4",
+      "avatar_url": "https://avatars.githubusercontent.com/u/13629408?v=4",
+      "gravatar_id": "",
+      "url": "https://api.github.com/users/kubernetes",
+      "html_url": "https://github.com/kubernetes",
+      "followers_url": "https://api.github.com/users/kubernetes/followers",
+      "following_url": "https://api.github.com/users/kubernetes/following{/other_user}",
+      "gists_url": "https://api.github.com/users/kubernetes/gists{/gist_id}",
+      "starred_url": "https://api.github.com/users/kubernetes/starred{/owner}{/repo}",
+      "subscriptions_url": "https://api.github.com/users/kubernetes/subscriptions",
+      "organizations_url": "https://api.github.com/users/kubernetes/orgs",
+      "repos_url": "https://api.github.com/users/kubernetes/repos",
+      "events_url": "https://api.github.com/users/kubernetes/events{/privacy}",
+      "received_events_url": "https://api.github.com/users/kubernetes/received_events",
+      "type": "Organization",
+      "user_view_type": "public",
+      "site_admin": false
+    },
+    "html_url": "https://github.com/kubernetes/kubernetes",
+    "description": "Production-Grade Container Scheduling and Management",
+    "fork": false,
+    "url": "https://api.github.com/repos/kubernetes/kubernetes",
+    "forks_url": "https://api.github.com/repos/kubernetes/kubernetes/forks",
+    "keys_url": "https://api.github.com/repos/kubernetes/kubernetes/keys{/key_id}",
+    "collaborators_url": "https://api.github.com/repos/kubernetes/kubernetes/collaborators{/collaborator}",
+    "teams_url": "https://api.github.com/repos/kubernetes/kubernetes/teams",
+    "hooks_url": "https://api.github.com/repos/kubernetes/kubernetes/hooks",
+    "issue_events_url": "https://api.github.com/repos/kubernetes/kubernetes/issues/events{/number}",
+    "events_url": "https://api.github.com/repos/kubernetes/kubernetes/events",
+    "assignees_url": "https://api.github.com/repos/kubernetes/kubernetes/assignees{/user}",
+    "branches_url": "https://api.github.com/repos/kubernetes/kubernetes/branches{/branch}",
+    "tags_url": "https://api.github.com/repos/kubernetes/kubernetes/tags",
+    "blobs_url": "https://api.github.com/repos/kubernetes/kubernetes/git/blobs{/sha}",
+    "git_tags_url": "https://api.github.com/repos/kubernetes/kubernetes/git/tags{/sha}",
+    "git_refs_url": "https://api.github.com/repos/kubernetes/kubernetes/git/refs{/sha}",
+    "trees_url": "https://api.github.com/repos/kubernetes/kubernetes/git/trees{/sha}",
+    "statuses_url": "https://api.github.com/repos/kubernetes/kubernetes/statuses/{sha}",
+    "languages_url": "https://api.github.com/repos/kubernetes/kubernetes/languages",
+    "stargazers_url": "https://api.github.com/repos/kubernetes/kubernetes/stargazers",
+    "contributors_url": "https://api.github.com/repos/kubernetes/kubernetes/contributors",
+    "subscribers_url": "https://api.github.com/repos/kubernetes/kubernetes/subscribers",
+    "subscription_url": "https://api.github.com/repos/kubernetes/kubernetes/subscription",
+    "commits_url": "https://api.github.com/repos/kubernetes/kubernetes/commits{/sha}",
+    "git_commits_url": "https://api.github.com/repos/kubernetes/kubernetes/git/commits{/sha}",
+    "comments_url": "https://api.github.com/repos/kubernetes/kubernetes/comments{/number}",
+    "issue_comment_url": "https://api.github.com/repos/kubernetes/kubernetes/issues/comments{/number}",
+    "contents_url": "https://api.github.com/repos/kubernetes/kubernetes/contents/{+path}",
+    "compare_url": "https://api.github.com/repos/kubernetes/kubernetes/compare/{base}...{head}",
+    "merges_url": "https://api.github.com/repos/kubernetes/kubernetes/merges",
+    "archive_url": "https://api.github.com/repos/kubernetes/kubernetes/{archive_format}{/ref}",
+    "downloads_url": "https://api.github.com/repos/kubernetes/kubernetes/downloads",
+    "issues_url": "https://api.github.com/repos/kubernetes/kubernetes/issues{/number}",
+    "pulls_url": "https://api.github.com/repos/kubernetes/kubernetes/pulls{/number}",
+    "milestones_url": "https://api.github.com/repos/kubernetes/kubernetes/milestones{/number}",
+    "notifications_url": "https://api.github.com/repos/kubernetes/kubernetes/notifications{?since,all,participating}",
+    "labels_url": "https://api.github.com/repos/kubernetes/kubernetes/labels{/name}",
+    "releases_url": "https://api.github.com/repos/kubernetes/kubernetes/releases{/id}",
+    "deployments_url": "https://api.github.com/repos/kubernetes/kubernetes/deployments"
+  },
+  "commit_url": "https://api.github.com/repos/kubernetes/kubernetes/commits/0313e485ce721a36c07d1b1f41a108c3620adecb",
+  "url": "https://api.github.com/repos/kubernetes/kubernetes/commits/0313e485ce721a36c07d1b1f41a108c3620adecb/status"
+}

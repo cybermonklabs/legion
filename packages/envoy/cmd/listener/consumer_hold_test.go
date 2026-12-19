@@ -168,7 +168,8 @@ func (r *holdRig) end(t *testing.T, taken bool) {
 	if err := r.harness.sessions.Delete(ctx, r.target); err != nil {
 		t.Fatalf("delete the record of %s: %v", r.target, err)
 	}
-	floor, err := r.consumers.Delete(ctx, r.target, nil)
+	deleted, err := r.consumers.Delete(ctx, r.target, nil)
+	floor := deleted.Floor
 	if err != nil {
 		t.Fatalf("delete the consumer of %s: %v", r.target, err)
 	}

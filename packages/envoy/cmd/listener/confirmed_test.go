@@ -110,9 +110,9 @@ func withRoleClaimDrain(t *testing.T, d *listenerDeps) *listenerDeps {
 		roleKeptExpired:     metrics.New().NewCounter("test_role_kept_expired", "test"),
 		roleDeadLetters:     metrics.New().NewCounter("test_role_dead_letters", "test"),
 		roleKeptUndecodable: metrics.New().NewCounter("test_role_kept_undecodable", "test"),
-		publishDeadLetter:   d.client.PublishStoredAs,
-		publishExpiryNotice: d.client.PublishKeptCopyExpiry,
-		keepPublish:         d.client.PublishStoredAckKeptFor,
+		publishDeadLetter:   d.client.PublishStoredAsBy,
+		publishExpiryNotice: d.client.PublishKeptCopyExpiryBy,
+		keepPublish:         d.client.PublishStoredAckKeptForBy,
 		roleKeepDrains:      newRoleKeepGuards(),
 		followedWakes:       &followedWakeMemo{},
 		now:                 time.Now,
@@ -597,7 +597,7 @@ func TestDurableDecidesAStoredForwardCopyByItsSubjectAndDeliversNothing(t *testi
 	const topic = "notifications.team.stored-copy"
 	harness.registerFanoutTarget(t, "ses_subscriber", topic, nil)
 	consumer := "listener-forward-copy-" + id.New()
-	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler)
+	subscription, err := startListenerSubscription(t.Context(), harness.client, consumer, harness.handler, nil)
 	if err != nil {
 		t.Fatalf("start the durable: %v", err)
 	}

@@ -53,7 +53,7 @@ func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
 
 func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 	t.Parallel()
-	c := &Client{keptBuckets: []string{"extra"}}
+	c := &Client{kept: []string{"extra"}}
 	for subject, want := range map[string]bool{
 		"$JS.API.STREAM.INFO.KV_" + KnownSessionBucket:             true,
 		"$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + ".id": true,
@@ -79,7 +79,7 @@ func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 
 func TestCopiedAndKeptBucketRefusalsAreBoundedByRequestKind(t *testing.T) {
 	t.Parallel()
-	c := &Client{keptBuckets: []string{"kept"}}
+	c := &Client{kept: []string{"kept"}}
 	for _, bucket := range []string{KnownSessionBucket, "kept"} {
 		for _, row := range []struct{ prefix, kind string }{
 			{"$KV." + bucket + ".", "KV"},

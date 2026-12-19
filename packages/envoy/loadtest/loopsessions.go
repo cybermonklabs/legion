@@ -27,9 +27,11 @@ import (
 // A unit session is what the loop's spec work is made of: it starts, registers on its listener
 // with consumer delivery, follows exactly one proposal's issue topic, heartbeats while it lives,
 // lives -unit-life, publishes one exit message on a topic of the run's own, unsubscribes its
-// topics and stops heartbeating. There is no deregistration route: the listener's registry drops
-// a session 300 s after its last write, so a session stops by unsubscribing and going quiet
-// (packages/envoy/cmd/listener/api.go, POST /v1/interests/unsubscribe).
+// topics and stops heartbeating. The listener serves a session delete (DELETE /v1/sessions/<id>,
+// deleteSessionHandler in packages/envoy/cmd/listener/api.go), which a unit session does not send:
+// it stops by unsubscribing its topics (POST /v1/interests/unsubscribe) and going quiet, so it
+// reads live until 300 s after its last registration (session.LiveWindow), and the session reaper
+// deletes its record no sooner than an hour after that registration (session.GoneHorizon).
 //
 // Beside them one driver session follows -driver-topics issue topics and the units' exit topic
 // for the whole step, as the loop's own driver does.
@@ -732,9 +734,9 @@ func (lp *loopSessions) publishExit(ctx context.Context, s *loopSession) {
 	lp.exits.Add(1)
 }
 
-// unsubscribe drops the topics the session held, which is how a session stops: there is no
-// deregistration route, and the registry drops a session 300 s after its last write. It answers
-// the topics the listener says it removed.
+// unsubscribe drops the topics the session held, which is how a unit session stops: it sends no
+// session delete (DELETE /v1/sessions/<id>) and goes quiet. It answers the topics the listener says
+// it removed.
 func (lp *loopSessions) unsubscribe(ctx context.Context, s *loopSession) ([]string, error) {
 	return s.listener.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: s.id, Topics: s.topics})
 }

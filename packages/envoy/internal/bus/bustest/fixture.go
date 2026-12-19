@@ -40,11 +40,13 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 // server is a fixture's (MarkerStream). A rig runs it on its own server before it starts a listener,
 // which creates none of those buckets. It acts once per server: a server that holds the marker
 // already is left as it is, so a test that deletes a bucket and starts a listener again on the same
-// server finds the bucket still missing. Its requests take nats.go's own wait and its creates no
-// bound but the bus's, as a program with no test deadline, the fixturebuckets command, needs; a
-// test takes ProvisionURL, whose waits are the test's.
-func Provision(conn *natsgo.Conn, replicas int) error {
-	return provision(context.Background(), conn, replicas, createCopied)
+// server finds the bucket still missing. Its requests take nats.go's own wait, or the one opts
+// configure for the legacy JetStream context its requests use, and its creates no bound but the
+// bus's, as a program with no test deadline, the fixturebuckets command, needs. A test that
+// provisions a connection of its own passes testnats.MaxWait(t), so a server that answers late on a
+// loaded machine costs the test time and not its result; ProvisionURL's waits are the test's.
+func Provision(conn *natsgo.Conn, replicas int, opts ...natsgo.JSOpt) error {
+	return provision(context.Background(), conn, replicas, createCopied, opts...)
 }
 
 // copiedOpen opens bucket, one a listener copies, at replicas copies on conn, creating it when it

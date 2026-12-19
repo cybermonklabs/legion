@@ -198,21 +198,48 @@ type Status struct {
 // Claims prevent replicas from publishing the same episode concurrently.
 // Verify says the claim waits for a GitHub read before it publishes (verify.go),
 // which gives it a longer life before another replica may reclaim it or take it
-// over (claimWindow). ID identifies that claim across refresh and takeover, even
-// if a deleted record is recreated with the same generation, snapshot and clock.
-// A verify request names that ID and generation; only their surviving claim may
-// adopt it. Claims with no request keep an empty ID. ClaimedAt is when the holder
-// last wrote the claim, at its claim, takeover (TakeOverClaim) or last refresh:
-// a takeover writes a later one to fence the earlier holder out.
-// An older writer drops fields it does not know. A missing ID proves no ownership.
-// ReclaimSettlement moves an unidentified claim's generation before a listener claims it again
-// with a fresh ID and request. With verify on, an older Dispatch that drops IDs settles no head.
+// over (claimWindow). ID identifies every claim this build writes across refresh
+// and takeover, even if a deleted record is recreated with the same generation,
+// snapshot and clock. A verify request names that ID and generation; only their
+// surviving claim may adopt it. ClaimedAt is when the holder last wrote the
+// claim, at its claim, takeover (TakeOverClaim) or last refresh: a takeover
+// writes a later one to fence the earlier holder out.
+// Every claim this build writes has an ID that begins with claimIDPrefix (ClaimSettlement). A
+// claim whose ID lacks that prefix comes from an older build: a writer of a release before the
+// record-writer release drops the ID, as it drops every field it does not know, and an older
+// listener minted IDs of another form and gave each publication a random EventID. Such a build may
+// already have published the claim's settlement under an EventID this build cannot reproduce, so
+// with verify on or off no listener of this build publishes under that claim or takes it over
+// (ownBasis): once it is stale ReclaimSettlement clears it and moves the record's Generation, which
+// also fences a holder that checks only generation and snapshot, before a listener claims the
+// record again with an ID of its own. With verify off, a head settles once a claim keeps its ID
+// until it publishes. With verify on, a publication also needs Dispatch's answer to the request of
+// that claim's ID, and a Dispatch that drops IDs drops the ID of the claim it answers for, so no
+// head settles with such a Dispatch.
 type SettlementClaim struct {
 	ID         string `json:"id,omitempty"`
 	Hash       string `json:"hash"`
 	Generation uint64 `json:"generation"`
 	ClaimedAt  int64  `json:"claimed_at"`
 	Verify     bool   `json:"verify,omitempty"`
+}
+
+// claimIDPrefix begins the ID of every claim this build writes (ClaimSettlement), and marks the
+// claim as one whose settlements' EventID hashes that ID (settlementEventID). An id.New ID is 32
+// lowercase hex digits, and neither 's' nor '-' is a hex digit, so no ID an older build drew from
+// id.New alone begins with it. A claim ID travels only as JSON text (the record's claim,
+// a verify request's claim_id, Dispatch's guards on it) and as a log field, never in a subject or
+// a key, so the prefix needs no other encoding.
+const claimIDPrefix = "cs1-"
+
+// ownBasis reports whether c is a claim this build wrote, its ID begun with claimIDPrefix: a claim
+// whose settlement this build publishes again under the EventID it gave it before. Only such a
+// claim is taken over with its Generation kept (TakeOverClaim, settle) or released with its
+// Generation kept (ReleaseClaim). Any other claim, with no ID or with an older build's, is
+// reclaimed once stale (ReclaimSettlement) or released with a generation advance, so no settlement
+// of this build shares a generation with one an older build may have published.
+func (c *SettlementClaim) ownBasis() bool {
+	return c != nil && strings.HasPrefix(c.ID, claimIDPrefix)
 }
 
 // sameHolder reports whether c is the claim of claimID and generation as its holder last wrote
@@ -359,6 +386,9 @@ func encodeRecord(st *State) ([]byte, error) {
 // deploy of a listener with the GitHub webhook route takes from the old listener's SIGTERM to the
 // new one's first pass, so a head that finished during a degraded handover still settles; a wider
 // grace would only make admitted settlements later. That doc holds the derivation, its constants and the dated measurements.
+// It is a historical record: its account of claims predates claim IDs, and its release of a claim
+// after a failed publication moved the generation, where a failed publication now keeps its claim
+// (publish).
 const handoverGrace = 5 * time.Minute
 
 // legacyBacklog reports whether r is a head-gated listener's leftover: it has no schema and its
@@ -374,7 +404,7 @@ const handoverGrace = 5 * time.Minute
 // wall time reaches its band. Raising ENVOY_CI_DEBOUNCE moves the band's far edge with it, so a
 // restart with a larger debounce admits the records whose last event falls in the added slice.
 func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
-	return r.Schema == 0 && now-r.LastEventAt >= (debounce+handoverGrace).Milliseconds()
+	return r.legacySchema && now-r.LastEventAt >= (debounce+handoverGrace).Milliseconds()
 }
 
 // due reports whether r is waiting to settle at now: unsettled, not given up at now
@@ -517,9 +547,15 @@ type Store struct {
 	// its handle from it (write, ClaimStillHeld, CarriesHead), and casState takes the same handle
 	// with the epoch it fences on from the watcher itself (kvwatch.Watcher.Handle). The
 	// listener's store (Open) takes the cache watcher's handle, which Rewatch moves to the new
-	// connection on every reconnect, so each attempt takes the handle installed last; a writer
-	// (OpenWriter) has no watcher and holds one bound handle instead.
+	// connection on every reconnect, so each attempt takes the handle installed last, marked with
+	// the store's mark; a writer (OpenWriter) has no watcher and holds one bound handle instead.
 	kv func() bus.KeyValue
+	// mark is the writer the handle a store was opened on marks its writes with (WithKeyValue,
+	// bus.KeyValue.MarkedBy), and the zero mark for every other store. The cache watcher opens each
+	// handle after its first without a mark (kvwatch.Watcher.Rewatch, bus.OpenKeyValue), so the
+	// store marks every handle it takes from the watcher with it (kv, casState): a store opened on
+	// a marked handle writes marked after every reopen too.
+	mark bus.WriterMark
 
 	// The change feed, guarded by mu. feedAttached says a summary loop consumes it
 	// (attachSummary). While it is set, changed holds the keys whose cached record changed since
@@ -593,11 +629,23 @@ type openOpts struct {
 	clock           clock.Clock
 	verify          bool
 	summaryObserver SummaryObserver
+	kv              *bus.KeyValue
 	mergeWindowApp  string
 }
 
 // Option configures Open.
 type Option func(*openOpts)
+
+// WithKeyValue opens the store on kv, a handle of the CI state bucket its caller has opened
+// already, a marked one among them (bus.KeyValue.MarkedBy), in place of the one Open would open:
+// Open then makes and changes no bucket (no bus.EnsureKeyValue), so the bucket's copies and its TTL
+// stay its owner's and WithReplicas changes nothing, while WithTTL still sets the age the summary
+// loop gives a verify wait up at (Store.ttl). The store writes with kv's mark, and with the same
+// mark through every handle a Rewatch opens on a new connection (Store.mark). Open refuses a handle
+// that is not open, or that is of another bucket.
+func WithKeyValue(kv bus.KeyValue) Option {
+	return func(o *openOpts) { o.kv = &kv }
+}
 
 // WithReplicas sets the deployment's replica count (bus.ReplicasEnvVar, default 1) for the CI
 // state bucket: the count a new bucket is created at, and the count an existing bucket with fewer
@@ -659,21 +707,13 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 // (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
 // the cache is populated asynchronously by watch() so Open never blocks on per-key Gets. The store
 // and its cache watcher log through logger. ctx bounds the bucket's open (bus.EnsureKeyValue).
+// A store given its handle (WithKeyValue) opens nothing and reads nothing of nc.
 func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Option) (*Store, error) {
 	o := openOpts{replicas: 1, ttl: bus.CIStateBucketMaxAge, clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
-	js, err := bus.JetStreamOn(nc, nats.MaxWait(10*time.Second))
-	if err != nil {
-		return nil, err
-	}
-	kv, err := bus.EnsureKeyValue(ctx, nc, js, &nats.KeyValueConfig{
-		Bucket:   bus.CIStateBucket,
-		Replicas: o.replicas,
-		Storage:  nats.FileStorage,
-		TTL:      o.ttl,
-	})
+	kv, err := openBucket(ctx, nc, o)
 	if err != nil {
 		return nil, err
 	}
@@ -686,17 +726,49 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
 		ttl:             o.ttl,
+		mark:            kv.Mark(),
 		mergeWindowApp:  o.mergeWindowApp,
 	}
 	s.cache = newCICopy(s)
 	s.watcher = kvwatch.New("cistore", kv, ciCache{s}, kvwatch.WithLogger(logger.Slog()))
 	// The cache watcher holds the handle, so the seam asks it on every call: Rewatch moves the
-	// watcher's handle to the new connection on every reconnect. It reads the field rather than
-	// holding the watcher, as the calls it replaced did, so a watcher rebuilt over the same store
-	// is the one asked.
-	s.kv = func() bus.KeyValue { return s.watcher.KV() }
+	// watcher's handle to the new connection on every reconnect, unmarked, and the seam marks it
+	// with the store's mark. It reads the field rather than holding the watcher, as the calls it
+	// replaced did, so a watcher rebuilt over the same store is the one asked.
+	s.kv = func() bus.KeyValue { return s.watcher.KV().MarkedBy(s.mark) }
 	s.watcher.Start()
 	return s, nil
+}
+
+// openBucket is the handle Open starts its store on: the one o was given (WithKeyValue), once
+// givenHandle takes it, and otherwise the CI state bucket opened on nc, created at o's copies and
+// TTL where it is missing (bus.EnsureKeyValue).
+func openBucket(ctx context.Context, nc *nats.Conn, o openOpts) (bus.KeyValue, error) {
+	if o.kv != nil {
+		return *o.kv, givenHandle(*o.kv)
+	}
+	js, err := bus.JetStreamOn(nc, nats.MaxWait(10*time.Second))
+	if err != nil {
+		return bus.KeyValue{}, err
+	}
+	return bus.EnsureKeyValue(ctx, nc, js, &nats.KeyValueConfig{
+		Bucket:   bus.CIStateBucket,
+		Replicas: o.replicas,
+		Storage:  nats.FileStorage,
+		TTL:      o.ttl,
+	})
+}
+
+// givenHandle refuses kv, a handle a caller gave for the CI state bucket (WithKeyValue,
+// WithWriterKeyValue), unless it is an open handle of that bucket.
+func givenHandle(kv bus.KeyValue) error {
+	if !kv.Opened() {
+		return fmt.Errorf("cistore: the handle given for KV bucket %s is not open", bus.CIStateBucket)
+	}
+	if bucket := kv.Bucket(); bucket != bus.CIStateBucket {
+		return fmt.Errorf("cistore: the handle given for KV bucket %s is a handle of bucket %s", bus.CIStateBucket, bucket)
+	}
+	return nil
 }
 
 // Writer is the CI record bucket as a process that only writes it holds it: exactly RecordRuns,
@@ -716,6 +788,7 @@ type Writer struct {
 
 type writerOpts struct {
 	clock clock.Clock
+	kv    *bus.KeyValue
 }
 
 // WriterOption configures OpenWriter.
@@ -732,6 +805,15 @@ func WithWriterClock(c clock.Clock) WriterOption {
 			o.clock = c
 		}
 	}
+}
+
+// WithWriterKeyValue binds the writer to kv, a handle of the CI state bucket its caller has opened
+// already, a marked one among them (bus.KeyValue.MarkedBy), in place of the one OpenWriter would
+// open, as WithKeyValue does for Open's store: the writer opens and creates nothing, and every
+// write it makes, its request deletes among them, carries kv's mark. OpenWriter refuses a handle
+// that is not open, or that is of another bucket.
+func WithWriterKeyValue(kv bus.KeyValue) WriterOption {
+	return func(o *writerOpts) { o.kv = &kv }
 }
 
 // OpenWriter binds the existing CI state bucket for a process that writes records and reads none
@@ -759,15 +841,16 @@ func WithWriterClock(c clock.Clock) WriterOption {
 // caller's context ends. The handle stays usable across a reconnect, since nats.go reconnects the
 // same *nats.Conn under it.
 //
-// Its options are WriterOptions alone (WithWriterClock). The listener's Open owns the bucket's
-// copies and TTL, verify, the merge-window App and the summary observer.
-// No Option of Open's reaches a Writer.
+// Its options are WriterOptions alone (WithWriterClock, WithWriterKeyValue). The listener's Open
+// owns the bucket's copies and TTL, verify, the merge-window App and the summary observer; no
+// Option of Open's reaches a Writer. A writer given its handle (WithWriterKeyValue) opens nothing
+// and reads neither conn nor js.
 func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logger, requests *VerifyWatch, opts ...WriterOption) (*Writer, error) {
 	o := writerOpts{clock: clock.Real()}
 	for _, f := range opts {
 		f(&o)
 	}
-	kv, err := bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
+	kv, err := writerBucket(conn, js, o)
 	if err != nil {
 		return nil, err
 	}
@@ -781,6 +864,16 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 	// rewatch. The cache stays its zero value, since nothing a writer calls reads or writes it.
 	s.kv = func() bus.KeyValue { return kv }
 	return &Writer{store: s, requests: requests}, nil
+}
+
+// writerBucket is the handle OpenWriter binds its writer to: the one o was given
+// (WithWriterKeyValue), once givenHandle takes it, and otherwise the existing CI state bucket
+// opened on conn through js, which creates nothing (bus.OpenKeyValue).
+func writerBucket(conn *nats.Conn, js nats.JetStreamContext, o writerOpts) (bus.KeyValue, error) {
+	if o.kv != nil {
+		return *o.kv, givenHandle(*o.kv)
+	}
+	return bus.OpenKeyValue(context.Background(), conn, js, bus.CIStateBucket)
 }
 
 // RecordRuns folds every check run of one head into the head's record in one compare-and-swap
@@ -797,7 +890,8 @@ func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObse
 // RecordSuite folds one check_suite observation into the head's record and reports whether that
 // changed it, as RecordRuns does.
 func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	return w.store.recordSuite(ctx, observation, byRead)
+	changed, _, err := w.store.recordSuite(ctx, observation, byRead)
+	return changed, err
 }
 
 // RecordStatus folds one commit status into the head's record and reports whether that changed
@@ -1488,15 +1582,41 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 	return s.watcher.WaitReady(ctx)
 }
 
+// Decision is what the record's rules decided about one check observation of a webhook
+// (Store.Record, Store.RecordSuite): the webhook handler counts each in
+// envoy_ci_observations_total, whose `outcome` values these are.
+type Decision string
+
+const (
+	// DecisionNew is an observation of a check run or a suite the record did not hold.
+	DecisionNew Decision = "new"
+	// DecisionTransition is an observation of a held check run or suite whose state the record took
+	// as new: a newer run of the check's name, or a later state of the same run or suite.
+	// The merge window's own run preserves a waiting claim (applyCheckRun).
+	DecisionTransition Decision = "transition"
+	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
+	// redelivery, a duplicate or a late copy. It changes no state of the head; one that restores
+	// only what an earlier writer dropped (a run's AppID, a suite's NoPullRequest) is written and is
+	// a repeat too.
+	DecisionRepeat Decision = "repeat"
+)
+
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
-// use for.
-func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
+// what the record's rules decided (applyCheckRun), which the webhook handler counts, or the error
+// of a write that failed, with no decision. The decision is the one of the apply whose record was
+// written, a retry's included, which the outcome of update follows.
+func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
+	var decision Decision
 	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
-		return s.applyCheckRun(st, observation)
+		changed, decided := s.applyCheckRun(st, observation)
+		decision = decided
+		return changed
 	}))
-	return err
+	if err != nil {
+		return "", err
+	}
+	return decision, nil
 }
 
 // recordRuns folds every check run of observations, all of one head, into that head's record as
@@ -1520,7 +1640,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
 		for _, observation := range observations {
-			if s.applyCheckRun(st, observation) {
+			if applied, _ := s.applyCheckRun(st, observation); applied {
 				changed = true
 			}
 		}
@@ -1528,14 +1648,16 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	}))
 }
 
-// applyCheckRun folds one check run into st and reports whether that changed it. An observation of
-// the same run that may not replace the held one (observationMayReplace, which ranks a finished run
-// over a running or queued one) changes nothing, and neither does one st already holds. A run older
-// than the one st holds of its name (checkRunIDIsOlder) changes nothing either, unless it concludes
-// (concludes) while the held run does not and may replace the check's concluded run
-// (concludedMayReplace): it is then that concluded run (Check.Concluded). A newer run keeps the
-// held run as its concluded run where the held run concludes, and the held run's concluded run
-// where it does not; a run that concludes keeps none, since it decides its check alone.
+// applyCheckRun folds one check run into st and reports whether that changed it, and what it
+// decided (Decision): new for a name st did not hold, transition for a changed run it did hold,
+// and repeat for an unchanged run, a refused older observation or a change of AppID alone.
+// An observation of the same run that may not replace the held one (observationMayReplace,
+// which ranks a finished run over a running or queued one) changes nothing, and neither does one
+// st already holds. A run older than the one st holds of its name (checkRunIDIsOlder) changes
+// nothing either, unless it concludes (concludes) while the held run does not and may replace the
+// check's concluded run (concludedMayReplace): it is then that concluded run (Check.Concluded).
+// A newer run keeps the held run as its concluded run where the held run concludes, and the
+// held run's concluded run where it does not; a run that concludes keeps none.
 //
 // A change stamps the record's LastEventAt on the store's clock. The record keeps the App that
 // posted each run (Check.AppID). An observation that differs from the held run only in the App it
@@ -1566,7 +1688,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // of a run of its name that was not (a run of that name from another App, or an earlier run that
 // holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes a held claim
 // away, and clears SettledHash, whether or not rearm acted.
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
+func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (bool, Decision) {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
@@ -1591,13 +1713,13 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		case checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)):
 			run := next
 			if !concludes(run) || concludes(current) || !concludedMayReplace(run, current.Concluded) {
-				return false
+				return false, DecisionRepeat
 			}
 			next = current
 			next.Concluded = run.concludedRun()
 		case observation.CheckRunID == uint64(current.CheckRunID):
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status) {
-				return false
+				return false, DecisionRepeat
 			}
 			next.Concluded = current.Concluded
 		case concludes(current):
@@ -1609,26 +1731,30 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 			next.Concluded = ConcludedRun{}
 		}
 		if current == next {
-			return false
+			return false, DecisionRepeat
 		}
 		named := current
 		named.AppID = next.AppID
 		if named == next {
 			st.Checks[key] = next
-			return true
+			return true, DecisionRepeat
 		}
 	}
 	st.Checks[key] = next
 	st.LastEventAt = s.clock.Now().UnixMilli()
+	decision := DecisionNew
+	if held {
+		decision = DecisionTransition
+	}
 	if next.MergeWindow && (!held || current.MergeWindow) {
 		if st.SettledEmitted {
 			rearm(st)
 		}
-		return true
+		return true, decision
 	}
 	rearm(st)
 	st.SettledHash = ""
-	return true
+	return true, decision
 }
 
 // concludes reports whether c is a run that concluded with a word other than skipped: completed,
@@ -1665,20 +1791,24 @@ func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// the error alone, as Record does.
-func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	_, err := s.recordSuite(ctx, observation, byWebhook)
-	return err
+// what the record's rules decided (recordSuite), or the error of a write that failed, as Record
+// does.
+func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
+	_, decision, err := s.recordSuite(ctx, observation, byWebhook)
+	return decision, err
 }
 
 // recordSuite is the one body both forms of RecordSuite share, and reports whether the
-// observation changed the head's record: an observation that repeats the stored suite changes
-// nothing. One that differs from the stored suite only in whether GitHub listed a pull request on
-// it (NoPullRequest) is written and moves neither the settlement nor the quiet period, as a newer
-// commit status in the same state does (recordStatus): the snapshot (Hash) leaves that fact out,
+// observation changed the head's record, and what the record's rules decided (Decision), the
+// latter only when the write succeeded: an observation that repeats the stored suite, or one older
+// than it, changes nothing and is a repeat. One that differs from the stored suite only in whether
+// GitHub listed a pull request on it (NoPullRequest) is a repeat too, written, and moves neither
+// the settlement nor the quiet period, as a newer commit status in the same state does
+// (recordStatus): the snapshot (Hash) leaves that fact out,
 // and a listener of the release before writes the record without it, so a Dispatch writing it
 // back after each such write must not re-arm a head that listener has claimed or settled.
-// Every other change re-arms the head, clears SettledHash and restarts the quiet period.
+// Every other change re-arms the head, clears SettledHash and restarts the quiet period: new for a
+// suite the record did not hold, and a transition for one it did.
 //
 // A workflow run waiting for a person to approve it (awaitsApproval), from either source, is
 // written with the status waiting (approvalWaitStatus), its conclusion action_required and
@@ -1691,8 +1821,9 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
 // mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
 // change of the listing alone.
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
+func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, Decision, error) {
+	var decision Decision
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
 		if st.Suites == nil {
 			st.Suites = map[string]Suite{}
 		}
@@ -1707,7 +1838,9 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 		if awaitsApproval(next) {
 			next.Status = approvalWaitStatus
 		}
+		decision = DecisionNew
 		if current, ok := st.Suites[observation.SuiteID]; ok {
+			decision = DecisionRepeat
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
 				return false
 			}
@@ -1717,6 +1850,7 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 				st.Suites[observation.SuiteID] = next
 				return true
 			}
+			decision = DecisionTransition
 		}
 		st.Suites[observation.SuiteID] = next
 		rearm(st)
@@ -1724,6 +1858,10 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 		st.LastEventAt = s.clock.Now().UnixMilli()
 		return true
 	}))
+	if err != nil {
+		return false, "", err
+	}
+	return changed, decision, nil
 }
 
 // recordStatus folds one commit status into the head's record and reports whether that changed
@@ -2039,8 +2177,12 @@ func casBackoff(attempt int) time.Duration {
 // bucket the write went to is the one the watcher reads: a revision of a bucket since recreated
 // would fence out the new bucket's, which number from 1 again.
 func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
-	kv, epoch := s.watcher.Handle()
-	state, revision, ok, err := s.casRecord(context.Background(), kv, key, kv.Update, func(st *State) (bool, error) {
+	handle, epoch := s.watcher.Handle()
+	kv := handle.MarkedBy(s.mark)
+	update := func(key string, value []byte, last uint64) (uint64, error) {
+		return kv.UpdateWithin(context.Background(), key, value, last)
+	}
+	state, revision, ok, err := s.casRecord(context.Background(), kv, key, update, func(st *State) (bool, error) {
 		ok, err := apply(st)
 		if ok && err == nil {
 			st.Schema = recordSchema
@@ -2139,10 +2281,17 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 
 // ClaimSettlement atomically acquires the right to publish a ready state
 // generation without changing that generation, after re-reading the durable
-// state. It applies due to the durable record, not the cache snapshot. A store
-// with verify on marks the claim Verify, so every replica gives it the longer
-// life a claim waiting for a GitHub read needs (claimWindow), unless the claim
-// settles the head again with no read (resettles).
+// state. It applies due to the durable record, not the cache snapshot. Every
+// claim written by this build carries an ID that begins with claimIDPrefix
+// (ownBasis), so takeover and retry can preserve Generation while fencing
+// earlier holders. The ID is made once the record passes the guards, and every
+// retry of the compare-and-swap writes that same ID. Every settlement published
+// under the claim hashes that ID into its EventID (settlementEventID), so the
+// basis of the EventID is durable in the write that grants the claim, before
+// any publication. A store with verify on marks the claim Verify, so every
+// replica gives it the longer life a claim waiting for a GitHub read needs
+// (claimWindow), unless the claim settles the head again with no read
+// (resettles).
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
 	var claimID string
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
@@ -2153,18 +2302,16 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
-		verify := s.verify && !resettles(state.SettledHash, expectedHash)
-		if verify && claimID == "" {
-			claimID = id.New()
+		if claimID == "" {
+			claimID = claimIDPrefix + id.New()
 		}
+		verify := s.verify && !resettles(state.SettledHash, expectedHash)
 		state.Claim = &SettlementClaim{
+			ID:         claimID,
 			Hash:       expectedHash,
 			Generation: expectedGeneration,
 			ClaimedAt:  s.clock.Now().UnixMilli(),
 			Verify:     verify,
-		}
-		if verify {
-			state.Claim.ID = claimID
 		}
 		return true, nil
 	})
@@ -2233,6 +2380,9 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // settles again, superseding this one. A merge window run that lands after this read and before
 // the settlement is marked re-arms the record at the mark (MarkSettled).
 func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID string, claimedAt int64, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
+	if claimID == "" {
+		return State{}, false, nil
+	}
 	kv := s.kv()
 	entry, err := kv.GetFromLeader(context.Background(), key)
 	if err != nil {
@@ -2263,16 +2413,20 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 	return state, state.VerifiedStream == stream, nil
 }
 
-// TakeOverClaim takes over the claim the record under key carries for generation and the snapshot
-// hash: a claim waiting for a GitHub read (Verify) whose life has run out, its ClaimedAt before
-// staleBefore, which the caller reads from the claim's window (claimWindow). It is a
+// TakeOverClaim takes over a stale claim of this build's basis (ownBasis) the record under key
+// carries for generation and the snapshot hash whose Verify mode matches this store's mode for that
+// record, and whose ClaimedAt is before staleBefore (read from claimWindow). It is a
 // compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
 // the record is still at that generation and hashes to that snapshot, unsettled and due at now
-// (due). It preserves the claim's ID, generation, hash and Verify, so a request with that same
-// nonempty ID and generation still stands for it (ask). It rejects a legacy claim or one whose ID
-// an older writer dropped. ReclaimSettlement must first move that record's generation so an
-// earlier holder that checks only generation and hash can no longer publish or change its claim.
-// For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
+// (due). It preserves the claim's ID, generation, hash and Verify, so a verify request with that
+// same nonempty ID and generation still stands for it (ask) and a non-verify retry settles under
+// the same Generation and EventID, which hashes that ID (settlementEventID).
+// It rejects a legacy claim, one whose ID an older writer dropped, and one whose ID an older build
+// minted without claimIDPrefix, which may have published under an EventID this build cannot
+// reproduce. ReclaimSettlement must first move that record's generation, so this build's
+// settlement never shares a generation with such a publication, and an earlier holder that checks
+// only generation and hash can no longer publish or change its claim.
+// For a claim of this build's basis, takeover writes a ClaimedAt later than the one it replaces.
 // The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
 // A publication already authorized can still finish after the takeover; ReleaseClaim and
 // MarkSettled also compare ClaimedAt, so its delayed completion cannot change the successor's
@@ -2282,7 +2436,8 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
 	state, taken, err := s.casState(key, func(state *State) (bool, error) {
 		claim := state.Claim
-		if claim == nil || claim.ID == "" || !claim.Verify || claim.Generation != generation || claim.Hash != hash ||
+		if !claim.ownBasis() || claim.Verify != (s.verify && !resettles(state.SettledHash, hash)) ||
+			claim.Generation != generation || claim.Hash != hash ||
 			state.Generation != generation || claim.ClaimedAt >= staleBefore {
 			return false, nil
 		}
@@ -2304,9 +2459,11 @@ func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleB
 // own generation whose life has run out, its ClaimedAt before staleBefore, which
 // the caller reads from its configured debounce and the claim's kind
 // (claimWindow). It moves the record's Generation, so the record's next claim is
-// a new episode. A listener with verify on takes an identified claim waiting for a GitHub read
-// over instead (TakeOverClaim), where the record is still at its generation and snapshot.
-// An unidentified claim must be reclaimed to fence an earlier generation-only holder.
+// a new episode. A listener takes a stale claim of this build's basis (ownBasis), with verify on or
+// off, over instead (TakeOverClaim), where the record is still at its generation and snapshot. A
+// claim with no ID, or with an older build's ID, must be reclaimed: that fences an earlier
+// generation-only holder, and the generation advance keeps this build's settlement off the
+// generation an older build may already have published under another EventID.
 func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int64) (bool, error) {
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||
@@ -2321,34 +2478,41 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 	return reclaimed, err
 }
 
-// ReleaseClaim clears the claim of generation and claimID as its caller last wrote it at claimedAt,
-// after a failed publication or a record overflow. A takeover or refresh changes ClaimedAt, and a
-// new incarnation changes ID, so a delayed release leaves that claim unchanged.
+// ReleaseClaim clears the claim of generation and claimID as its caller last wrote it at claimedAt.
+// Its caller is a verify wait whose record overflowed under the claim (checkVerify): the overflow
+// moves no snapshot, so the record never settles. A failed publication does not release its claim
+// (publish). A takeover or refresh changes ClaimedAt, and a new incarnation changes ID, so a
+// delayed release leaves that claim unchanged. For a claim of this build's basis (ownBasis) it
+// keeps Generation; for any other claim, with no ID or an older build's, it advances Generation to
+// fence generation-only holders and every settlement an older build may have published.
 func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, claimedAt int64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) {
 			return false, nil
 		}
+		ownBasis := state.Claim.ownBasis()
 		state.Claim = nil
-		bumpGeneration(state)
+		if !ownBasis {
+			bumpGeneration(state)
+		}
 		return true, nil
 	})
 	return released, err
 }
 
 // MarkSettled records a successfully published claim only while the durable claim still matches
-// published's claim ID, generation and ClaimedAt. If published has no claim, or the durable claim
-// belongs to another holder, it leaves the record unchanged. An observation that re-armed the
-// record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
-// fact that the obsolete snapshot emitted. published is the record the settlement was built from
-// (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
-// A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
-// Every other publication clears it. A merge-window run that arrived after the authorization
+// published's nonempty claim ID, generation and ClaimedAt. If published has no identified claim, or
+// the durable claim belongs to another holder, it leaves the record unchanged. An observation that
+// re-armed the record without replacing its holder keeps its newer snapshot unsettled, but does not
+// erase the fact that the obsolete snapshot emitted. published is the record the settlement was
+// built from (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes
+// SettledHash. A no-request publication preserves only an existing SettledHash equal to its claim's
+// Hash. Every other publication clears it. A merge-window run that arrived after the authorization
 // read moved no generation, so the mark re-arms the record to include that run in another
 // settlement. Only an already-verified snapshot can settle again without a verify request.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
-	if published.Claim == nil || published.Claim.Generation != generation {
+	if published.Claim == nil || published.Claim.ID == "" || published.Claim.Generation != generation {
 		return false, nil
 	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {

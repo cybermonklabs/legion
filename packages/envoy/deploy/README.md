@@ -363,10 +363,25 @@ Keep the claim-ID fence enabled throughout the rollout.
    The architect accepts the listener PR only after Dispatch's `/healthz` reports a commit that includes the record-writer PR's merge.
    Only then may this listener deploy.
 
-With an older Dispatch that drops claim IDs, this listener settles no head with `ENVOY_CI_VERIFY=on`.
+Every claim this listener writes has an ID.
+A writer that drops the ID leaves a claim that no listener of this release publishes under or takes over.
+With `ENVOY_CI_VERIFY` on or off, once that claim is stale, the listener reclaims it, moves the record's generation and claims the record again with a fresh ID.
+With `ENVOY_CI_VERIFY=off`, the head settles once a claim keeps its ID until it publishes.
+With `ENVOY_CI_VERIFY=on`, a settlement also waits for Dispatch's answer to its claim's request, and a Dispatch older than the record-writer release drops the ID of the claim it answers for, so this listener settles no head with such a Dispatch.
 Before a Dispatch rollback below the record-writer release, roll the listener back first.
 A first-release replica can still hold a claim during a rolling listener update.
 After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
+
+A settlement's `event_id` hashes the ID of the claim it is published under with its `dedupe_key`.
+Every claim ID this listener writes begins with `cs1-`.
+A claim keeps its ID through a takeover and through a failed publication, until its mark.
+A claim that waits for Dispatch's verify answer, which with `ENVOY_CI_VERIFY=on` is every claim but one that settles an already-verified snapshot again, is published again by its holder's wait a second after the failure.
+Any other claim, every claim with `ENVOY_CI_VERIFY=off` and a resettlement with it on, is taken over by a replica once it lapses, after twice the summary debounce (`ENVOY_CI_DEBOUNCE`).
+A claim whose holder stopped is taken over once it lapses: after twice the summary debounce, or, for a claim that waits for a verify answer, the greater of twice `ENVOY_CI_DEBOUNCE` and `verifyClaimWindow` (4 minutes).
+So every copy of one generation's settlement carries one `event_id`.
+A claim whose ID lacks the `cs1-` prefix comes from an older build, which may already have published that generation's settlement under an `event_id` this listener cannot reproduce.
+This listener never takes such a claim over: once it is stale, the listener reclaims it, moves the record's generation and claims the record again with an ID of its own, so its settlement carries the new generation's `dedupe_key`.
+A record made again after it expired or was deleted starts at generation 0, and its first claim has a new ID, so the daemon, which keeps every `event_id` it applied, applies its settlements.
 
 ### Listener settings
 
@@ -374,6 +389,8 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 | --- | --- | --- |
 | `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata, and the name of the listener's durable consumer (`listener-<machine id>`). A space in the id is a hyphen in that name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses to start with an id that holds `%`, since that id can name another machine's durable, and with an id whose durable name is over NATS's 255-byte limit. In the fresh naming mode (`ENVOY_CONSUMER_NAMES=fresh`) the durable is `listener-<machine id>~` and 22 characters, so the start refuses an id whose fresh name is over that limit, a plain id over 223 bytes, naming the mode. |
 | `NATS_URLS` | yes | Comma-separated NATS URLs. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`; otherwise the start refuses the list, naming the URL by its position. |
+| `ENVOY_INBOX_PREFIX` | no | NATS API/request inbox prefix for every listener connection, and for envoy-mcp and natstail, passed unchanged through `bus.WithInboxPrefix`. Session receipts do not take this prefix: non-edge relays and connection probes use a plain `nats.NewInbox()` (`_INBOX.<nuid>`), and edge relays and probes use the machine's `natsgrant.EdgeRelayReplyPrefix(machineID)` receipt family. Unset or empty keeps NATS's default for API/request inboxes, except an edge listener keeps `natsgrant.EdgeInboxPrefix(machineID)`. An explicit edge prefix must fit that machine's existing inbox grant; it is not rewritten, the grant does not widen and no new startup refusal is added. Use a distinct prefix for each process when recording JetStream API traffic; edge tests use distinct children of the machine's root. |
+| `ENVOY_METRICS_ADDR` | no | Optional `host:port` on which natstail serves its JetStream API bank at `/metrics` (`internal/metrics.Serve`); unset or empty opens no server. Port `0` lets the kernel choose, and the process logs the bound address. Listener metrics stay on its API mux, and envoy-mcp metrics on its existing HTTP mux (`PORT`, default `9012`). Dispatch's `redeliver-webhooks` reads the same variable (see the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/)). |
 | `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach a NATS that is not this host's own. The listener owns the `ENVOY_NOTIFICATIONS` stream, so every start reconciles it; without this the start refuses a non-loopback `NATS_URLS`, naming the URL by its position (`NATS server URL 1 of 2 names another machine`). `compose/listener.compose.yml` sets it. |
 | `NATS_NKEY_SEED_FILE` | no | A file holding the NATS nkey user seed this process connects as (trimmed); wins over `NATS_NKEY_SEED`. A set but empty, missing, unreadable, blank or non-user-seed value refuses startup naming the variable; a file that could not be read is named by the variable and the system's reason, never its path, and one that was read by its path too. Neither set connects without a credential. A NATS server that refuses the seed's user at start, as a hub does until its servers reload a new nkey, or whose grant refuses the `ENVOY_NOTIFICATIONS` stream's reconcile, is waited out for up to 180 seconds from the start's first try (each wait doubling from 1 to 10 seconds), at the main connect and at the role lane's and the session consumers' connects that follow it, while `/healthz` answers `503` naming the refusal and `/livez` `204`, until that connect gets in. A try in progress at 180 seconds may still succeed, and none begins after it on a refusal; when the last try begun by then is refused, the listener exits `1`, its last line naming the user's public key and the last refusal. A dial that fails for another reason still gets ten tries a second apart, however near the 180 seconds it starts. A reconcile that fails for another reason, or a step after a connect that got in, ends the start at once, and its last line names the step, and the user only when a server refused it. An edge listener (`ENVOY_EDGE_PROJECTS`) only reads the stream: it waits out a refused user, and a grant that refuses that read, the same way, and a stream the server does not hold, a read that times out or any other failure of the read ends its start at once. |
 | `NATS_NKEY_SEED` | no | The NATS nkey user seed itself, when `NATS_NKEY_SEED_FILE` is unset. |
@@ -388,6 +405,9 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 | `ENVOY_LISTEN_HOST` | no | Defaults to `127.0.0.1`. |
 | `ENVOY_LISTEN_FD` | no | An inherited listening TCP socket, by descriptor number, the listener serves on instead of binding, for a process a test harness starts: the harness opens the socket on port 0 and holds the port the kernel chose until the listener serves on it. Not for a container, since Docker cannot pass a host descriptor into one. `ENVOY_LISTEN_HOST` and the listener's `PORT` (which the compose files set from `ENVOY_LISTENER_PORT`), when set, must name the socket's address (`PORT=0` never does); a descriptor that is not a listening TCP socket, or a setting that names another address, refuses startup naming the variable, with nothing bound in its place. The API auth rule below judges the socket's own address. |
 | `ENVOY_PROXY_PORT` | no | A second port on the same listen address, with the same IPv6-only or dual-stack mode as the primary socket. Unset, the listener opens no second port. The second port requires a PROXY protocol v1 or v2 TCP header with a peer address. It serves the same routes and applies the same authentication as the main port. Restrict network access to trusted proxies before you enable it. |
+| `ENVOY_PROFILE_PORT` | no | The port of the listener's profile server: `net/http/pprof`'s `/debug/pprof/` routes (the index, with `heap` and the other named profiles, `cmdline`, `profile` for a CPU profile, `symbol` and `trace`) on a mux of their own, bound on `ENVOY_LISTEN_HOST`. Unset, no profile server starts. `0` binds a port the kernel chooses, and the start logs the address it bound, for a test. A value outside 0 to 65535 refuses startup naming the variable. Neither the API port nor `ENVOY_PROXY_PORT` serves a profile route. The in-cluster listener's profile port is `6060`: a deployment that serves the listener's profiles sets `ENVOY_PROFILE_PORT=6060`; the listener's Deployment in `infra/gcp` (`dispatch_kube.go`) sets no profile port. The profile server checks no credential, so a deployment must restrict its port to trusted callers with a NetworkPolicy or an equivalent network rule before enabling it. The compose files do not pass it: add it to the `listener` service's environment in an override. `docs/architecture.md` ("Profile server") describes it. |
+| `ENVOY_RELAY_LOG` | no | `1` makes the listener write its relay log records: one INFO line `session relay record` at each relay start, run replacement, consumer recreation, forget of frames and relay end, and at each bind of the machine's binding, which a load harness reads (`docs/architecture.md`, "Relay log records"). Unset or `0`, the default, writes none, and the relay's lifecycle logs the lines it logs without the records. Any other value refuses startup naming the variable. The compose files do not pass it: add it to the `listener` service's environment in an override. |
+| `ENVOY_STREAM_CENSUS_LIST_INTERVAL` | no | How often the stream census reads the `ENVOY_NOTIFICATIONS` consumer list (`CONSUMER.LIST`, 256 consumers a page); defaults to `5m`. Any value that is not a positive Go duration (`90s`, `10m`) refuses startup naming the variable. Each read gives the service durables the census counts as recipients, each one's acknowledgement floor (`envoy_service_durable_ack_floor`) and the messages each floor passed, proves the removal of awaited messages, and runs the census's tail rule (`docs/architecture.md`, "Recipients of a stored message" and "Service durables"). `envoy_stream_census_list_reads_total` counts each read. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | no | Comma-separated CIDRs of the proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet; each is written as the network it names, none is `/0` and none is an IPv4-mapped IPv6 prefix, or the listener refuses to start, naming the entry's position. From a peer in them, the caller is the second-to-last entry of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; entries left of it choose nothing. That address is the caller record's `peer` and the broker-token check's per-address bucket. A request from such a peer without that line gets `400`, logged as `listener: request from a forwarding proxy without the address it forwards`. A request from such a peer without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) gets `401`, counted in `envoy_listener_proxy_refusals_total{path}` and logged as `listener: request through a trusted proxy without a broker token` with its forwarded `caller`, the class it `presented` and the `reason`, since every machine that reaches the proxy reaches the listener through it; a peer outside the ranges is served as before. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. The boot line `listener API forwarding proxies:` names the ranges read. Every listener keeps an idle client connection open for 650 seconds, above the 600 seconds such a balancer keeps one to a backend, so the balancer never sends a request on a connection the listener has closed. |
 | `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | no | Set to `1` for older daemons that publish without `source_session`. If there is no live holder or successful handoff, an otherwise eligible publish without a `dispatch_post` or a `keep_for` can be kept for one hour and answered `202`. The listener skips the stopped-agent handoff for such a publish unless it explicitly requests one. Unset, an otherwise eligible publish with no live holder, successful handoff, source session, Dispatch post or keep time (`keep_for`) gets `404` with nothing kept. A publish with a `dispatch_post` or a `keep_for` is kept either way. |
 | `ENVOY_API_TOKEN` | conditional | Required when the listen address (`ENVOY_LISTEN_HOST`, or the `ENVOY_LISTEN_FD` socket's) is not loopback and neither the OIDC pair nor the Google pair is set; matching bearer token for Listener API requests. Empty no longer opens `/v1` while a verifier is configured. Each request it admits is counted as `credential="shared_token"` in `envoy_listener_requests_total` and logs `listener: request admitted on the shared token` at most once a minute. |
@@ -421,6 +441,23 @@ A harness reads its port there, with `jq -r 'select(.msg == "envoy-listener list
 A process is given a NATS nkey seed only after its NATS server has nkey users (the server's stage 1,
 which keeps a `no_auth_user` fallback): a server with no users sends no nonce, and the Go client
 refuses the nkey (`nats: nkeys not supported by the server`) instead of connecting without it.
+
+The stream census (`docs/architecture.md`, "Recipients of a stored message") runs only in a listener that is no edge listener and whose NATS user actually holds its private grants.
+Those are the session-consumer calls, which the listener checks with a real read before it starts the census (`sessionDelivery.holdsConsumerGrant`), and the calls of the bucket `envoy_census`.
+A listener that connects as a Host or Dispatch user holds neither and runs no census.
+It serves no `envoy_stream_` series and no `envoy_service_durable_` series except `envoy_service_durable_acknowledgements_total`.
+Its process lifetime and census-record sequence metrics remain served.
+The census store's bounded open creates the private bucket `envoy_census` where it is absent, with file storage, one entry of history, no maximum age and `ENVOY_NATS_REPLICAS` copies, so no operator step creates it.
+Once the grant and that open succeed, the listener registers the bucket with the keeper it already runs, which raises the bucket's copies with the other buckets' every 30 seconds: no second keeper runs.
+The census is telemetry: a grant that lacks the bucket, or a bucket the store cannot open, changes no delivery and does not make the listener unhealthy.
+The listener logs the failure, retries the bounded open at its connection and recovery events, and serves no committed census total until it reads a valid record.
+
+Only listener grants hold the bucket: `natsgrant.Listener` and the listener-host and webhook-listener grants built on it, with `natsgrant.Census`: the subjects of `natsgrant.KVWrite` for the bucket and the purge of its stream, `$JS.API.STREAM.PURGE.KV_envoy_census`.
+The store sends that purge only to remove a deleted chunk's marker, filtered to that one chunk's subject, since the bucket has no maximum age to remove it; a grant that lacks the purge keeps the markers, and the store purges them at a later pass once the grant carries it.
+The bucket is not in `bus.ListenerBuckets`, and the Host, Dispatch, session, edge (`natsgrant.Edge`) and measurement (`natsgrant.Measure`) grants hold none of its writes or its purge.
+A deployment carries the grant in both places a listener's NATS user takes one: the static listener authorization that the hub renders, and the build of the NATS auth service that answers an auth-callout connection from the same `natsgrant` table.
+An existing listener connection takes the new grant by a reload of the static authorization or, under the auth service, by a reconnect (`infra/README.md`, "Permission sets").
+The deployment repository deploys the matching grant together with the listener image that runs the census, and the measurement Job reads no census total from production before both are deployed.
 
 ## Recreating a listener's durable
 
@@ -609,3 +646,67 @@ restore tooling. `scripts/autodeploy.sh` still takes its own pre-deploy dump of
 This ships only `deploy/`; the remote runs a pinned image and does not build
 the listener or Dispatch image locally. `compose/single-node.compose.yml` is not
 for such a host: its `buckets` image builds from the whole checkout.
+
+## Webhook intake receiver
+
+`envoy-intake-receiver` runs separately from the session listener.
+Provision its delivery stream, body store and both processor durables before starting it;
+the receiver checks them and creates none.
+It needs the receiver's NATS grant, not the notification publisher's grant.
+Its explicit NATS reach authorization applies only to the operator's `NATS_URLS`;
+it reads no listener remote-reach or proxy setting.
+
+The public HTTP address defaults to `:8080`; metrics and health default to `:9090`.
+Both ports must be from 1 to 65535.
+`ENVOY_INTAKE_BODY_BUDGET` defaults to `67108864` bytes and must be a positive decimal integer.
+GitHub and Slack signing secrets are required, each with an authoritative `_FILE` form.
+The receiver refuses other programs' settings, GitHub credentials and private-name term lists.
+The [receiver's README](../cmd/intake-receiver/README.md) lists all twelve settings, request bounds, metrics and JSON log fields.
+
+Health starts at `/healthz` 200 and `/readyz` 503 while NATS, stores and durables are checked.
+Both answer 200 once ready.
+The first SIGINT or SIGTERM makes readiness 503 immediately, keeps serving for five seconds,
+then drains requests and NATS within a total of thirteen seconds.
+A second signal terminates at once; a drain deadline exits nonzero.
+Allow at least eighteen seconds of termination grace in the deployment.
+
+## Webhook intake processor
+
+`envoy-intake-processor` processes each delivery the receiver stored, apart from the session listener and from the receiver.
+`envoy-infra:gcp:Intake` runs it in namespace `envoy`, one replica by default with `Recreate`, under the service account `envoy-intake-processor` (`infra/README.md`, "gcp:Intake").
+Provision its stores before starting it: `ENVOY_INTAKE_DELIVERIES` with its durables `envoy-intake-github` and `envoy-intake-slack`, `envoy_intake_bodies`, `envoy_intake_held`, `ENVOY_INTAKE_CI_PENDING` with its durable `envoy-intake-ci-pending`, `envoy_intake_ci_pending_bodies`, `envoy_intake_state`, `envoy_webhook_redelivery` and `envoy_ci_state`.
+The processor checks these stores and durables at start, refuses to start while one is absent, and creates none.
+Provision the CI lane's stream `ENVOY_CI_EVENTS` too.
+The processor does not check that stream at startup: while it is absent, CI publications fail and the lane uses its pending-copy and probe path.
+It needs the processor's NATS grant, under the NATS service kind `intake-processor`, and its identity at Dispatch and at Cipher is the account `system:serviceaccount:envoy:envoy-intake-processor`.
+The [processor's README](../cmd/intake-processor/README.md) lists all twenty-one settings, its metrics, its log lines and its admin requests.
+
+An installation supplies these settings of the processor, each an input of `gcp:Intake`:
+
+| Var | `gcp:Intake` input | Notes |
+| --- | --- | --- |
+| `ENVOY_INTAKE_HOOK_LIST` | `hookList` | Required: the hook list, the key `hooks.json` of the ConfigMap `envoy-intake-processor-hooks` in namespace `envoy`, which the component mounts read-only at `/etc/envoy-intake/hooks.json` (the processor's README, "The hook list"). |
+| `ENVOY_INTAKE_GITHUB_READ_PROFILE` | `githubReadProfile` | Required, with no default since each installation names its own: the Cipher profile entry the processor asks its GitHub read grants of, whose token reads checks, commit statuses, pull requests, GitHub Actions workflow runs and jobs, and metadata alone. |
+| `DISPATCH_URL` | `dispatchUrl` | Required, with no default: Dispatch's base URL, whose covered-repositories route the processor reads. |
+| `ENVOY_MERGE_WINDOW_APP_ID` | `mergeWindowAppId` | Optional: Dispatch's `DISPATCH_APP_ID`, the App that posts the merge window's `merge-window` runs, read as the listener reads it. |
+| `ENVOY_INTAKE_FAULT_REPOSITORIES` | `faultRepositories` | Optional: the repositories the admin port's fault point may be armed for, comma-joined. |
+| `ENVOY_VERDICT_APP_ID`, `ENVOY_GITHUB_MENTION_TRIGGER`, `ENVOY_GITHUB_REPOSITORY_RENAMES`, `ENVOY_CI_VERIFY` | `verdictAppId`, `mentionTrigger`, `repositoryRenames`, `ciVerify` | The listener's CI settings, under the listener's names, with the listener's values. |
+| `AGENT_SECRETS_URL`, `AGENT_SECRETS_POD_TOKEN_FILE`, `AGENT_SECRETS_MACHINE_IDENTITY`, `AGENT_SECRETS_MACHINE_TOKEN_FILE` | `agentSecretsUrl`, `agentSecretsAudience`, `agentSecretsExchangeAudience` | The secrets broker, the pod's projected token for the broker's pod audience, and its `kubernetes` machine identity token for the exchange audience traded for its Dispatch credential. |
+| `NATS_URLS`, `NATS_SERVICE_TOKEN_FILE` | `natsUrls`, `natsAudience` | Required `NATS_URLS` and the projected service token for NATS auth callout. |
+
+Outside `gcp:Intake`, the standalone binary also accepts `NATS_NKEY_SEED`, `NATS_NKEY_SEED_FILE`, or `NATS_SERVICE_GOOGLE_AUDIENCE` in place of `NATS_SERVICE_TOKEN_FILE`, and `AGENT_SECRETS_MACHINE_AUDIENCE` for the `metadata` broker identity; `gcp:Intake` does not expose those inputs.
+The hook list names the installation's one App, its webhook id, its installations and the Cipher profile entry that sweeps its webhook.
+`legion-envoy` is one deployment's App profile entry, an example and no default.
+`cmd/intake-hooks` lists the repository and organization hooks that deliver to intake, in the hook list's format ([its README](../cmd/intake-hooks/README.md)).
+
+Dispatch runs its three CI loops, the CI reconcile pass, the CI verify loop and the webhook redelivery sweep, until a replica starts with `DISPATCH_CI_LOOPS=intake` (`cmd/dispatch/README.md`, "The hand-over to intake").
+Such a replica needs `ENVOY_MACHINE_ID`, the machine id its NATS user is granted under, the Envoy listener's beside it, which names the reply subjects of its coverage asks; unset, the replica refuses to start.
+It runs none of the three loops, holds their locks, and once no live process runs them writes the stopped marker, the key `stopped` of `envoy_webhook_redelivery`.
+The processor starts its reconcile, its verify and read answers and its App-hook sweep once it reads the marker, writes the key `handover.taken` of `envoy_intake_state`, and from then on never waits for the marker again.
+Under the locks it holds, the replica still reconciles and answers each repository the processor does not cover.
+
+`ENVOY_INTAKE_METRICS_LISTEN` defaults to `:9090`, and `ENVOY_INTAKE_ADMIN_LISTEN` defaults to `127.0.0.1:9091`, on the loopback address alone, which an operator reaches through `kubectl -n envoy port-forward deploy/envoy-intake-processor 9091:9091`.
+Health starts at `/healthz` 200 and `/readyz` 503 while NATS, stores and durables are checked, and both answer 200 once the processor runs.
+The first SIGINT or SIGTERM makes readiness 503 at once, and the processor drains its deliveries in hand, its leases and NATS within thirty seconds.
+A second signal terminates at once; a drain deadline exits nonzero.
+Allow at least thirty-five seconds of termination grace in the deployment.

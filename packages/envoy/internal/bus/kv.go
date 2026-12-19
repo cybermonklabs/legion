@@ -44,8 +44,10 @@ import (
 // nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
 // history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead, and so do the
 // reads and writes a caller bounds by a context of its own (GetWithin, CreateWithin, UpdateWithin,
-// PutWithin and DeleteWithin, and DeleteAt's and DeleteAtRead's deletes, which are DeleteWithin's),
-// since the legacy handle's take none and wait out its JetStream MaxWait.
+// PutWithin, DeleteWithin and DeleteExactWithin, and DeleteAt's and DeleteAtRead's deletes, which
+// are sent as DeleteWithin's), since the legacy handle's take none and wait out its JetStream
+// MaxWait. Each write of a marked handle (MarkedBy), under a context or not, is instead a publish
+// of its own through the connection's jetstream context (streams), which carries the writer's mark.
 // ReadStreamState, tooLarge's read of the bucket's largest value and internal/kvchunk's
 // PurgeMarkers, which purges chunk markers, reach the bucket's stream through the connection's
 // jetstream context (streams), while Status reads the stream through the legacy handle. The
@@ -77,7 +79,8 @@ import (
 //
 // EnsureKeyValue and OpenKeyValue are how the listener and Dispatch open their buckets, except the
 // known-session store's, which OpenKeyValueWaiting opens with a wait of its own, and WrapKeyValue
-// pairs a legacy handle a caller already holds with its connection. A test that injects faults
+// pairs a legacy handle a caller already holds with its connection; each opens a handle that marks
+// none of its writes, and MarkedBy marks a handle's writes with their writer. A test that injects faults
 // builds its handle with NewKeyValue, from the legacy handle (Legacy), the jetstream one
 // (WatchHandle) and the jetstream context (Streams) it wraps. A write fault goes into both handles:
 // a write under its caller's context (CreateWithin, UpdateWithin, PutWithin, DeleteWithin) goes
@@ -96,12 +99,16 @@ type KeyValue struct {
 	// bucket's largest value and internal/kvchunk's PurgeMarkers (through Streams) reach the
 	// bucket's stream through it, each fetching the stream afresh; Status reads it through the
 	// legacy handle instead. leaderMessage, and newestMessage for GetLatest's marker read, take
-	// its connection for their reads of one key's messages.
+	// its connection for their reads of one key's messages, and each write of a marked handle is
+	// published through it (publishMarked).
 	streams jetstream.JetStream
 	// owner is the client that owns the connection streams is on, found once when the handle is
 	// built (clientOwning), whose record of the server's refusals the handle's calls read
 	// (refusedOn, refusedAfterOn, watchRefused); nil on a connection no client owns.
 	owner *Client
+	// mark is the writer each write of the handle names (MarkedBy), the zero WriterMark for a
+	// handle whose writes go through the legacy and jetstream handles unmarked.
+	mark WriterMark
 	// noStreamWait is how long a write the server answers "no response from stream" is sent again
 	// (writtenOn): RequestTimeout when zero, as every constructor leaves it. A test sets its own.
 	noStreamWait time.Duration
@@ -270,6 +277,9 @@ const (
 // the owning client's default timeout (WithJetStreamDefaultTimeout), and that client's request
 // wait where it sets none, which a connection no client owns waits too (jetStreamOptions); a wait
 // among opts, set after it, wins.
+// Its jetstream context carries the trace of that client's bank (NewJetStreamOn), and so do the
+// jetstream handle it opens and the legacy push context nats.go derives from that handle for each
+// watch.
 //
 // created says this start has just created the bucket, so the STREAM.INFO that opens the
 // jetstream handle is taken again until the member answering has applied that create
@@ -298,7 +308,7 @@ func wrapKeyValue(ctx context.Context, conn *nats.Conn, kv nats.KeyValue, create
 	// line when no client owns it: every caller of this function wants that one reading.
 	logger := loggerOwning(conn)
 	owner := clientOwning(conn)
-	js, err := jetstream.New(conn, append(owner.jetStreamOptions(), opts...)...)
+	js, err := NewJetStreamOn(conn, append(owner.jetStreamOptions(), opts...)...)
 	if err != nil {
 		return KeyValue{}, err
 	}
@@ -351,8 +361,12 @@ func NewKeyValue(kv nats.KeyValue, watch jetstream.KeyValue, streams jetstream.J
 // Legacy is the legacy handle kv's checked reads go through, and the writes a caller does not bound
 // by its context, for a test that wraps it to inject a fault (NewKeyValue): a write under its
 // caller's context goes through WatchHandle instead, so a write fault needs a twin there too.
-// Production code calls kv's own methods, which check the key first.
+// Production code calls kv's own methods, which check the key first. A marked handle answers nil
+// (MarkedBy): every write through the legacy handle is unmarked.
 func (kv KeyValue) Legacy() nats.KeyValue {
+	if kv.marked() {
+		return nil
+	}
 	return kv.legacy
 }
 
@@ -364,13 +378,22 @@ func (kv KeyValue) Opened() bool {
 
 // WatchHandle is the jetstream handle kv's watches and its calls under a context (GetWithin,
 // CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and so DeleteAt's and DeleteAtRead's
-// deletes) go through, for a test that wraps it to inject a fault (NewKeyValue).
+// deletes) go through, for a test that wraps it to inject a fault (NewKeyValue). A marked handle
+// answers nil (MarkedBy): every write through the jetstream handle is unmarked, its PurgeDeletes
+// among them.
 func (kv KeyValue) WatchHandle() jetstream.KeyValue {
+	if kv.marked() {
+		return nil
+	}
 	return kv.watch
 }
 
-// Streams is the jetstream context kv's stream is read through.
+// Streams is the jetstream context kv's stream is read through. A marked handle answers nil
+// (MarkedBy): the context publishes and purges the bucket's stream with no mark.
 func (kv KeyValue) Streams() jetstream.JetStream {
+	if kv.marked() {
+		return nil
+	}
 	return kv.streams
 }
 
@@ -914,6 +937,7 @@ func boundedBeside[T any](ctx context.Context, log func() *slog.Logger, watch fu
 	// never ready.
 	pending := (<-chan connWatch)(watches)
 	run := startBounded(call)
+	defer run.stopped()
 	// lost stays nil, and so never ready, until the watch is taken on a connection, which followed
 	// then holds.
 	var lost <-chan struct{}
@@ -1202,6 +1226,15 @@ func watchedOn[T any](ctx context.Context, owner *Client, conn *nats.Conn, call 
 	return value, onHandle(err, conn)
 }
 
+// watchedRemoval is watched for a removal's send (removal), which answers an error alone.
+func watchedRemoval(kv KeyValue, send func() error) func() error {
+	call := watched(kv, func() (struct{}, error) { return struct{}{}, send() })
+	return func() error {
+		_, err := call()
+		return err
+	}
+}
+
 // watched is call, a request kv makes of its bucket or its stream, as a request waited for beside
 // the watch of kv's connection (watchedOn), and otherwise until it answers within its own bound:
 // nats.go's MaxWait, or the context call hands it. Every call of kv's that waits on the server's
@@ -1304,7 +1337,13 @@ func (kv KeyValue) Put(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) }))
+	write := watched(kv, func() (uint64, error) { return kv.legacy.Put(key, value) })
+	if kv.marked() {
+		write = func() (uint64, error) {
+			return kv.publishMarked(context.Background(), key, value, nats.KeyValuePut, unfenced)
+		}
+	}
+	revision, err := writtenOn(kv, kv.keySubjects(key), write)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -1312,7 +1351,13 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) }))
+	write := watched(kv, func() (uint64, error) { return kv.legacy.PutString(key, value) })
+	if kv.marked() {
+		write = func() (uint64, error) {
+			return kv.publishMarked(context.Background(), key, []byte(value), nats.KeyValuePut, unfenced)
+		}
+	}
+	revision, err := writtenOn(kv, kv.keySubjects(key), write)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -1321,12 +1366,20 @@ func (kv KeyValue) PutString(key string, value string) (uint64, error) {
 // again and updates at the marker's revision (nats.go@v1.55.0 kv.go:729-739). So it is the write
 // of a caller to which a deleted key is a key never written - a spent DPoP proof - and not of one
 // whose write must land only over the entry a read of its own found: such a caller reads with
-// GetLatest and writes with Update at the revision that read answered, 0 for no entry at all.
+// GetLatest and writes with Update at the revision that read answered, 0 for no entry at all. A
+// marked handle creates with the same semantics, its read of the marker a stream message get
+// (markedCreate).
 func (kv KeyValue) Create(key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Create(key, value) }))
+	write := watched(kv, func() (uint64, error) { return kv.legacy.Create(key, value) })
+	if kv.marked() {
+		write = func() (uint64, error) {
+			return kv.markedCreate(context.Background(), key, value)
+		}
+	}
+	revision, err := writtenOn(kv, kv.keySubjects(key), write)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, err))
 }
 
@@ -1342,7 +1395,14 @@ func (kv KeyValue) Update(key string, value []byte, last uint64) (uint64, error)
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
-	revision, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) }))
+	write := watched(kv, func() (uint64, error) { return kv.legacy.Update(key, value, last) })
+	if kv.marked() {
+		write = func() (uint64, error) {
+			revision, err := kv.publishMarked(context.Background(), key, value, nats.KeyValuePut, at(last))
+			return revision, revisionMismatch(err)
+		}
+	}
+	revision, err := writtenOn(kv, kv.keySubjects(key), write)
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(err)))
 }
 
@@ -1397,7 +1457,8 @@ func (kv KeyValue) GetWithin(ctx context.Context, key string) (nats.KeyValueEntr
 // ErrTooLarge (tooLarge), and a key holding a live value refused with nats.ErrKeyExists under
 // either wrong-last-sequence code, 10071 or 10164 (legacyAnswer), which IsCASConflict reads. A
 // handle that reads every key from the stream's leader (readsFromLeader) reads the marker from
-// the leader instead (createFromLeader), as its legacy Create does (streamMessageReads.Create).
+// the leader instead (createFromLeader), as its legacy Create does (streamMessageReads.Create). A
+// marked handle sends Create's marked writes under the same bound (markedCreate).
 func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
@@ -1405,7 +1466,10 @@ func (kv KeyValue) CreateWithin(ctx context.Context, key string, value []byte) (
 	create := func(sends context.Context) (uint64, error) {
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Create(sends, key, value) })
 	}
-	if kv.readsFromLeader() {
+	switch {
+	case kv.marked():
+		create = func(sends context.Context) (uint64, error) { return kv.markedCreate(sends, key, value) }
+	case kv.readsFromLeader():
 		create = func(sends context.Context) (uint64, error) { return kv.createFromLeader(sends, key, value) }
 	}
 	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), create)
@@ -1448,12 +1512,16 @@ func (kv KeyValue) createFromLeader(ctx context.Context, key string, value []byt
 // context that ends noStreamMargin before ctx's deadline (writtenWithin). Its checks and answers are
 // Update's: the write bound on key, a value the bus refuses for its size named ErrTooLarge, and a
 // refusal matching nats.ErrKeyExists and nats.ErrKeyRevisionMismatch whichever wrong-last-sequence
-// code the stream sent.
+// code the stream sent. A marked handle sends Update's marked write under the same bound.
 func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) {
+		if kv.marked() {
+			revision, err := kv.publishMarked(sends, key, value, nats.KeyValuePut, at(last))
+			return revision, revisionMismatch(err)
+		}
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Update(sends, key, value, last) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, existsOnMismatch(legacyAnswer(err))))
@@ -1463,12 +1531,15 @@ func (kv KeyValue) UpdateWithin(ctx context.Context, key string, value []byte, l
 // write of value under key whatever the key holds, held to the write bound, and a value the bus
 // refuses for its size named ErrTooLarge (tooLarge). A put no stream took is sent again within
 // ctx and the handle's noStreamWait, each send under a context that ends noStreamMargin before
-// ctx's deadline (writtenWithin).
+// ctx's deadline (writtenWithin). A marked handle sends Put's marked write under the same bound.
 func (kv KeyValue) PutWithin(ctx context.Context, key string, value []byte) (uint64, error) {
 	if err := kv.write(key); err != nil {
 		return 0, err
 	}
 	revision, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (uint64, error) {
+		if kv.marked() {
+			return kv.publishMarked(sends, key, value, nats.KeyValuePut, unfenced)
+		}
 		return watchedOn(sends, kv.owner, kv.Conn(), func() (uint64, error) { return kv.watch.Put(sends, key, value) })
 	})
 	return revision, kv.tooLarge(key, len(value), kvAnswer(key, legacyAnswer(err)))
@@ -1547,7 +1618,7 @@ func (e legacyNamed) Unwrap() []error { return e.errs }
 
 // IsCASConflict reports whether err is JetStream's refusal of a conditional write over a record
 // another write moved, as opposed to a transport or storage failure: a Create of a key that is
-// there, an Update, Delete or Purge at a revision that is no longer the key's last
+// there, an Update, Delete, DeleteExact or Purge at a revision that is no longer the key's last
 // (nats.LastRevision), or a publish whose expected last sequence for its subject did not match
 // (PublishCursorAt). JetStream answers each with wrong last sequence, error 10071; the leader of a
 // stream of more than one copy answers 10164 instead to a write that meets another write of the
@@ -1561,20 +1632,112 @@ func (e legacyNamed) Unwrap() []error { return e.errs }
 // and never of nats.ErrKeyExists. A publish's 10164 nats.go names nothing, so it is matched by its
 // code.
 func IsCASConflict(err error) bool {
-	return errors.Is(err, nats.ErrKeyExists) || errors.Is(err, nats.ErrKeyRevisionMismatch) || errors.Is(err, wrongLastSequenceReplicated)
+	return errors.Is(err, nats.ErrKeyExists) || errors.Is(err, nats.ErrKeyRevisionMismatch) || errors.Is(err, wrongLastSequenceReplicated) ||
+		errors.Is(err, jetstream.ErrKeyExists) || errors.Is(err, jetstreamWrongLastSequence) || errors.Is(err, jetstreamWrongLastSequenceReplicated)
 }
 
 // wrongLastSequenceReplicated is JetStream's wrong last sequence as the leader of a replicated
 // stream answers a write that met another write of its subject still being replicated: error
 // 10164, which nats.APIError's Is matches by code.
-var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
+var (
+	wrongLastSequenceReplicated          = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
+	jetstreamWrongLastSequence           = &jetstream.APIError{Code: 400, ErrorCode: jetstream.JSErrCodeStreamWrongLastSequence}
+	jetstreamWrongLastSequenceReplicated = &jetstream.APIError{Code: 400, ErrorCode: jetstream.ErrorCode(nats.JSErrCodeStreamWrongLastSequenceConstant)}
+)
 
+// Delete writes a delete marker of key, at the revision a nats.LastRevision among opts names and
+// at none without one. A marked handle sends its delete with no option alone, and refuses one given
+// an option (ErrUnmarkable), whose revision it cannot read: a delete at a revision is DeleteExact,
+// DeleteExactWithin or DeleteAt there.
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
+	if kv.marked() {
+		if err := unmarkable("delete", key, opts); err != nil {
+			return err
+		}
+		return kv.deleteAt(key, 0)
+	}
+	return kv.removal(key, watchedRemoval(kv, func() error { return kv.legacy.Delete(key, opts...) }))
+}
+
+// DeleteExact deletes key only while the key's newest message is the one at revision, the message
+// its caller read and answered: one delete, fenced on revision, and nothing more. A delete the
+// bucket refuses because another write has moved the key since (IsCASConflict) is returned as the
+// bucket refused it, with no read of the key and no second delete, so the newer message stays
+// whoever wrote it: a writer's record, a marker, or a message the server wrote, which DeleteAt
+// would read from the stream's leader and delete at the sequence it is stored at. It is the delete
+// of a caller to which any message stored since is a newer one it must not take: cistore's request
+// deletes, whose newer request asks for a read of its own.
+//
+// revision 0 names no message, and a delete at it would be fenced on nothing (nats.LastRevision(0)
+// sets no expected sequence), a delete of whatever the key holds; so it is refused (ErrNoRevision)
+// before anything is sent. On an unmarked handle the one delete is nats.go's Delete with
+// nats.LastRevision(revision); on a marked one, the marked delete marker fenced at revision
+// (MarkedBy). Its refusals of the key are Delete's. A caller that bounds the delete by its context
+// deletes with DeleteExactWithin.
+func (kv KeyValue) DeleteExact(key string, revision uint64) error {
+	if revision == 0 {
+		return fmt.Errorf("%w: a strict delete of key %q names revision 0", ErrNoRevision, key)
+	}
+	return kv.deleteAt(key, revision)
+}
+
+// DeleteExactWithin is DeleteExact under ctx: the same one delete fenced on revision, with no read
+// and no second delete after a conflict, and the same refusal of revision 0 before anything is
+// sent, its delete sent as DeleteWithin sends its own (deleteAtWithin): DeleteWithin's fenced form
+// on an unmarked handle, and the marked delete marker fenced at revision on a marked one.
+func (kv KeyValue) DeleteExactWithin(ctx context.Context, key string, revision uint64) error {
+	if revision == 0 {
+		return fmt.Errorf("%w: a strict delete of key %q names revision 0", ErrNoRevision, key)
+	}
+	return kv.deleteAtWithin(ctx, key, revision)
+}
+
+// deleteAt sends one delete of key fenced on revision, and on none at 0, as nats.LastRevision
+// fences an unmarked delete: nats.go's Delete on an unmarked handle, the marked delete marker on a
+// marked one (lastRevision).
+func (kv KeyValue) deleteAt(key string, revision uint64) error {
+	return kv.removal(key, func() error {
+		if kv.marked() {
+			_, err := kv.publishMarked(context.Background(), key, nil, nats.KeyValueDelete, lastRevision(revision))
+			return revisionMismatch(err)
+		}
+		return watchedRemoval(kv, func() error { return kv.legacy.Delete(key, nats.LastRevision(revision)) })()
+	})
+}
+
+// deleteAtWithin is deleteAt under ctx: DeleteWithin's fenced form, DeleteWithin(ctx, key,
+// jetstream.LastRevision(revision)), on an unmarked handle, and the marked delete marker fenced on
+// revision, and on none at 0 (lastRevision), on a marked one, each sent as DeleteWithin sends its
+// delete (removalWithin).
+func (kv KeyValue) deleteAtWithin(ctx context.Context, key string, revision uint64) error {
+	if !kv.marked() {
+		return kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+	}
+	return kv.removalWithin(ctx, key, func(sends context.Context) error {
+		_, err := kv.publishMarked(sends, key, nil, nats.KeyValueDelete, lastRevision(revision))
+		return revisionMismatch(err)
+	})
+}
+
+// removal is send, one delete or purge of key, held to the subject it builds and read for the
+// server's refusal once it is left unanswered, as every delete and purge of the handle is.
+func (kv KeyValue) removal(key string, send func() error) error {
 	if err := kv.deleteCheck(key); err != nil {
 		return err
 	}
-	_, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Delete(key, opts...) }))
+	_, err := writtenOn(kv, kv.keySubjects(key), func() (struct{}, error) { return struct{}{}, send() })
 	return kvAnswer(key, err)
+}
+
+// removalWithin is removal under ctx: send, one delete of key, held to the subject it builds and
+// sent under ctx and again while no stream takes it (writtenWithin), its answer Delete's (kvAnswer,
+// legacyAnswer).
+func (kv KeyValue) removalWithin(ctx context.Context, key string, send func(context.Context) error) error {
+	if err := kv.deleteCheck(key); err != nil {
+		return err
+	}
+	_, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (struct{}, error) { return struct{}{}, send(sends) })
+	return kvAnswer(key, legacyAnswer(err))
 }
 
 // DeleteWithin is Delete under ctx, made through the bucket's jetstream handle as GetWithin is
@@ -1592,16 +1755,24 @@ func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 //     wrong-last-sequence code, 10071 or 10164, which IsCASConflict reads (legacyAnswer). It
 //     makes no second delete: a caller that may meet a record the server wrote deletes with
 //     DeleteAt, which sends each of its deletes through this form.
+//
+// A marked handle sends the first form as its marked delete marker under the same bound
+// (deleteAtWithin), and refuses the second, or any option, with ErrUnmarkable before anything is
+// sent, as Delete refuses a nats.DeleteOpt: a delete at a revision is DeleteExactWithin or DeleteAt
+// there.
 func (kv KeyValue) DeleteWithin(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
-		return err
+	if kv.marked() {
+		if err := unmarkable("delete", key, opts); err != nil {
+			return err
+		}
+		return kv.deleteAtWithin(ctx, key, 0)
 	}
-	_, err := writtenWithin(kv, ctx, kv.keySubjects(key), func(sends context.Context) (struct{}, error) {
-		return watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
+	return kv.removalWithin(ctx, key, func(sends context.Context) error {
+		_, err := watchedOn(sends, kv.owner, kv.Conn(), func() (struct{}, error) {
 			return struct{}{}, kv.watch.Delete(sends, key, opts...)
 		})
+		return err
 	})
-	return kvAnswer(key, legacyAnswer(err))
 }
 
 // ReadStored is key's newest record, read by a direct get and read again from the stream's leader
@@ -1656,7 +1827,8 @@ func (kv KeyValue) ReadStored(ctx context.Context, key string, readable func(val
 // Every delete it makes goes under ctx: the one after a refused read is DeleteWithin's unfenced
 // form, DeleteWithin(ctx, key), and the rest are DeleteAt's, so none of it is sent once ctx is
 // canceled, nor after ctx's deadline while the lag of a deadline's timer stays under
-// noStreamMargin (writtenWithin).
+// noStreamMargin (writtenWithin). On a marked handle each delete it sends is marked (MarkedBy):
+// DeleteAt's, and DeleteWithin's of a key it may not read, with no fence, as on an unmarked one.
 func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, error) {
 	leader, err := kv.ReadFromLeader(ctx, key)
 	switch {
@@ -1686,12 +1858,16 @@ func (kv KeyValue) DeleteAtRead(ctx context.Context, key string) (LeaderEntry, e
 // stream's sequence however its value reads, is deleted at the sequence it is stored at and that
 // sequence returned; any other compare-and-swap refusal is returned as its error with revision, a
 // write that landed between the read and the delete being kept. A delete refused for any other
-// reason is that error. Each of its deletes, the first and the one after that read, is
-// DeleteWithin's fenced form under ctx, DeleteWithin(ctx, key, jetstream.LastRevision(revision)),
-// so none of it is sent once ctx is canceled, nor after ctx's deadline while the lag of a
-// deadline's timer stays under noStreamMargin (writtenWithin).
+// reason is that error. Each of its deletes, the first and the one after that read, goes under ctx
+// (deleteAtWithin): DeleteWithin's fenced form, DeleteWithin(ctx, key,
+// jetstream.LastRevision(revision)), on an unmarked handle, and on a marked one a marked delete
+// fenced there (MarkedBy); so none of it is sent once ctx is canceled, nor after ctx's deadline
+// while the lag of a deadline's timer stays under noStreamMargin (writtenWithin). revision 0 fences
+// nothing, as nats.LastRevision(0) does not, and DeleteAtRead never passes it (it deletes nothing
+// it read absent). A caller to which a newer message of the key, the server's included, must stay
+// deletes with DeleteExact or DeleteExactWithin instead.
 func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (uint64, error) {
-	err := kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+	err := kv.deleteAtWithin(ctx, key, revision)
 	if err == nil || !IsCASConflict(err) {
 		return revision, err
 	}
@@ -1704,17 +1880,25 @@ func (kv KeyValue) DeleteAt(ctx context.Context, key string, revision uint64) (u
 		return revision, readErr
 	}
 	if leader.WrittenByServer() {
-		return leader.Revision, kv.DeleteWithin(ctx, key, jetstream.LastRevision(leader.Revision))
+		return leader.Revision, kv.deleteAtWithin(ctx, key, leader.Revision)
 	}
 	return revision, err
 }
 
+// Purge writes a purge marker of key, which removes every earlier message of the key, at the
+// revision a nats.LastRevision among opts names and at none without one. A marked handle sends its
+// purge with no option alone, and refuses one given an option (ErrUnmarkable).
 func (kv KeyValue) Purge(key string, opts ...nats.DeleteOpt) error {
-	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
-		return err
+	if kv.marked() {
+		if err := unmarkable("purge", key, opts); err != nil {
+			return err
+		}
+		return kv.removal(key, func() error {
+			_, err := kv.publishMarked(context.Background(), key, nil, nats.KeyValuePurge, unfenced)
+			return err
+		})
 	}
-	_, err := writtenOn(kv, kv.keySubjects(key), watched(kv, func() (struct{}, error) { return struct{}{}, kv.legacy.Purge(key, opts...) }))
-	return kvAnswer(key, err)
+	return kv.removal(key, watchedRemoval(kv, func() error { return kv.legacy.Purge(key, opts...) }))
 }
 
 // Status reads the bucket's status through the legacy handle, which waits out that handle's
@@ -1798,6 +1982,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 	}
 	log := func() *slog.Logger { return loggerOwning(conn) }
 	run := startBounded(call)
+	defer run.stopped()
 	select {
 	case got := <-run.answers:
 		got.raise(log)
@@ -1820,6 +2005,9 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 // with, as if it had never recovered it.
 type boundedRun[T any] struct {
 	answers chan boundedAnswer[T]
+	// stopped ends the hand-over of the waiting goroutine's JetStream API observation to call's
+	// goroutine (observeCallAside), which a test build's bank reads; the wait defers it.
+	stopped func()
 	// left is set, under mu, once the wait has left without call's answer.
 	mu   sync.Mutex
 	left bool
@@ -1837,7 +2025,7 @@ type boundedAnswer[T any] struct {
 // startBounded starts call on a goroutine of its own.
 func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 	run := &boundedRun[T]{answers: make(chan boundedAnswer[T], 1)}
-	go func() {
+	aside, stopped := observeCallAside(func() {
 		defer func() {
 			panicked := recover()
 			if panicked == nil {
@@ -1856,7 +2044,9 @@ func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 		}()
 		value, err := call()
 		run.answers <- boundedAnswer[T]{value: value, err: err}
-	}()
+	})
+	run.stopped = stopped
+	go aside()
 	return run
 }
 

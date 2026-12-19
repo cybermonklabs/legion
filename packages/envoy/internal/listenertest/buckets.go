@@ -1,0 +1,87 @@
+// Package listenertest opens the listener's buckets for tests that run without a listener.
+package listenertest
+
+import (
+	"strings"
+	"testing"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// OpenCIStore opens the listener's CI store and stops its watcher when the test ends.
+func OpenCIStore(t testing.TB, conn *natsgo.Conn, opts ...cistore.Option) *cistore.Store {
+	t.Helper()
+	opened, err := cistore.Open(testwait.Context(t), conn, logging.New("listener"), opts...)
+	if err != nil {
+		t.Fatalf("open the listener's CI store: %v", err)
+	}
+	t.Cleanup(opened.StopWatch)
+	return opened
+}
+
+// OpenRoleRegistry opens the listener's interest and role claim buckets and stops their watchers
+// when the test ends.
+func OpenRoleRegistry(t testing.TB, conn *natsgo.Conn) *store.Registry {
+	t.Helper()
+	opened, err := store.Open(testwait.Context(t), conn)
+	if err != nil {
+		t.Fatalf("open the listener's role registry: %v", err)
+	}
+	t.Cleanup(opened.StopWatch)
+	return opened
+}
+
+// OpenSessionRegistry opens the listener's session registry and stops its watcher when the test
+// ends.
+func OpenSessionRegistry(t testing.TB, conn *natsgo.Conn, opts ...session.SessionRegistryOption) *session.SessionRegistry {
+	t.Helper()
+	opened, err := session.OpenSessionRegistry(testwait.Context(t), conn, opts...)
+	if err != nil {
+		t.Fatalf("open the listener's session registry: %v", err)
+	}
+	t.Cleanup(opened.StopWatch)
+	return opened
+}
+
+// Provision creates the buckets a listener copies on the test's own server, at the replica count
+// in env, using its nkey seed when set. The fixture marker makes it act once per server, so a
+// restart after a bucket was deleted still finds it missing. Its connection closes before return.
+func Provision(t testing.TB, uri string, env []string) {
+	t.Helper()
+	replicas := 1
+	var seed string
+	for _, setting := range env {
+		name, value, _ := strings.Cut(setting, "=")
+		switch name {
+		case bus.ReplicasEnvVar:
+			n, err := bus.ParseNATSReplicas(value)
+			if err != nil {
+				t.Fatalf("%s: %v", setting, err)
+			}
+			replicas = n
+		case bus.NkeySeedEnvVar:
+			seed = value
+		}
+	}
+	if seed == "" {
+		bustest.ProvisionURL(t, uri, replicas)
+		return
+	}
+	conn, err := testnats.ConnectSeed(t, uri, seed)
+	if err != nil {
+		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
+	}
+	defer conn.Close()
+	if err := bustest.Provision(conn, replicas, testnats.MaxWait(t)); err != nil {
+		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
+	}
+}

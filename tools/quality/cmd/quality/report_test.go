@@ -454,6 +454,114 @@ func TestReportDeadlineFailsTheToolStillRunning(t *testing.T) {
 	}
 }
 
+func TestReportRunsFileToolsBeforeWholeTreeTools(t *testing.T) {
+	for _, stopWholeTree := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stop whole-tree tool=%v", stopWholeTree), func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			stopped := errors.New("planted report deadline")
+			wholeTreeStarted := make(chan struct{})
+			if stopWholeTree {
+				go func() {
+					select {
+					case <-wholeTreeStarted:
+						cancel(stopped)
+					case <-ctx.Done():
+					}
+				}()
+			}
+			var executed []string
+			var all []run.Tool
+			for _, name := range census.ToolNames {
+				tool := &fakeTool{name: name}
+				if name == census.Golangci || name == census.Tsc || name == census.Depcruise || name == census.Knip {
+					tool.units = []string{"."}
+				}
+				tool.run = func(callCtx context.Context, _ run.Env, side run.Side, _ run.Plan) (run.Result, error) {
+					executed = append(executed, name+" "+side.Name)
+					if stopWholeTree && name == census.Golangci {
+						close(wholeTreeStarted)
+						<-callCtx.Done()
+						return run.Result{}, callCtx.Err()
+					}
+					return run.Result{Version: "1.0.0", Inputs: len(side.Files)}, nil
+				}
+				all = append(all, tool)
+			}
+			useTools(t, all...)
+			attributes := testCensus + "*.ts quality-class=typescript\n*.sql quality-class=sql\n"
+			repo := testgit.Init(t, map[string]string{
+				".gitattributes": attributes,
+				"a.go":           "package a\n",
+				"a.ts":           "export const a = 1;\n",
+				"a.sh":           "echo base\n",
+				"a.sql":          "select 1;\n",
+				"a.yaml":         "a: 1\n",
+				"a.md":           "# base\n",
+			})
+			base := testgit.Git(t, repo, "rev-parse", "HEAD")
+			testgit.Commit(t, repo, map[string]string{
+				"a.go":   "package a\nvar A = 1\n",
+				"a.ts":   "export const a = 2;\n",
+				"a.sh":   "echo head\n",
+				"a.sql":  "select 2;\n",
+				"a.yaml": "a: 2\n",
+				"a.md":   "# head\n",
+			}, nil, "change")
+			out := t.TempDir()
+			var summary bytes.Buffer
+			failedRow, err := runReport(ctx, reportFlags{
+				repo: repo, base: base, head: "HEAD", out: out, deadline: time.Minute,
+			}, &summary, noEnv, nil)
+			if err != nil || failedRow != stopWholeTree {
+				t.Fatalf("failed %v, err %v; want failed %v", failedRow, err, stopWholeTree)
+			}
+			data, err := os.ReadFile(filepath.Join(out, "report.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r report.Report
+			if err := json.Unmarshal(data, &r); err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, row := range r.Rows {
+				names = append(names, row.Tool)
+			}
+			if !slices.Equal(names, census.ToolNames) {
+				t.Fatalf("row order %v, want %v", names, census.ToolNames)
+			}
+			want := []string{
+				"shellcheck base", "shellcheck head", "sqruff base", "sqruff head",
+				"ryl base", "ryl head", "markdownlint base", "markdownlint head",
+				"golangci-lint base",
+			}
+			if !stopWholeTree {
+				want = append(want, "golangci-lint head", "tsc base", "tsc head",
+					"dependency-cruiser base", "dependency-cruiser head", "knip base", "knip head")
+			}
+			if !slices.Equal(executed, want) {
+				t.Errorf("executed %v, want %v", executed, want)
+			}
+			for _, name := range []string{census.ShellCheck, census.Sqruff, census.Ryl, census.Markdownlint} {
+				if row := rowOf(t, r, name); row.Status != run.StatusRan || row.Inputs != [2]int{1, 1} {
+					t.Errorf("%s row %+v, want both sides read before the whole-tree tool", name, row)
+				}
+			}
+			for _, name := range []string{census.Golangci, census.Tsc, census.Depcruise, census.Knip} {
+				row := rowOf(t, r, name)
+				if stopWholeTree {
+					if row.Status != run.StatusFailed || !strings.Contains(row.Reason, stopped.Error()) {
+						t.Errorf("%s row %+v, want FAILED naming the report deadline", name, row)
+					}
+				} else if row.Status != run.StatusRan || row.Inputs != [2]int{1, 1} {
+					t.Errorf("%s row %+v, want both sides read", name, row)
+				}
+			}
+		})
+	}
+}
+
 func TestReportRemovesTheBaseWorktree(t *testing.T) {
 	useTools(t, &fakeTool{name: census.Golangci, units: []string{"."}})
 	repo, _ := mergeRepo(t, map[string]string{"a.go": "package a\n"})

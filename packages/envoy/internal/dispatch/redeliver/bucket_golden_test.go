@@ -173,6 +173,11 @@ func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 		t.Fatalf("the sweep at 10:01:50 decided %d deliveries, want the undone claim's alone: %+v", len(report.Decisions), report.Decisions)
 	}
 
+	// The stopped replica uses this writer beside the sweep's records.
+	if _, err := redeliver.WriteStopped(h.state, "example-stopped-replica", goldenStart.Add(80*time.Second)); err != nil {
+		t.Fatalf("write the stopped marker beside the golden records: %v", err)
+	}
+
 	held := h.bucketValues()
 	got := make(map[string]any, len(held))
 	for key, value := range held {

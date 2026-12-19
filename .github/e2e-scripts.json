@@ -14,9 +14,9 @@
     "job's limit, measured from the script's header with headroom. A hosted row may carry",
     "`dispatch_only: true`: the nightly passes over it, and only a `workflow_dispatch` at a",
     "branch runs it, on that branch's head, since what it proves is that head alone: it runs the",
-    "image of its checkout's own commit, which main's head may not have yet, or it holds the head's",
-    "answer to a frozen baseline commit's, which a later intended change of that answer would fail",
-    "(each row's why_hosted says which).",
+    "image of its checkout's own commit, which main's head may not have yet, it holds the head's",
+    "answer to a frozen baseline commit's, which a later intended change of that answer would fail,",
+    "or it is a CI-only compile proof run on demand (each row's why_hosted says which).",
     "Such a row may also carry `head_worker_image: true` when its proof reads the worker image of",
     "its checkout's own commit: e2e.yaml then has worker-image.yaml build that image before the",
     "proof starts.",
@@ -891,6 +891,18 @@
       "head_worker_image": true
     },
     {
+      "script": "intake-deployment-grace.sh",
+      "go_version_file": "packages/envoy/infra/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "INTAKE_DEPLOYMENT_GRACE_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "Compiles packages/envoy/infra/gcp twice on a GitHub-hosted runner (pristine and with an overlay setting intakeProcessorGraceSeconds = 30) and runs TestTheIntakeDeploymentsGracePeriodsAreTheirDrainLimitsPlusFive alone; packages/envoy/infra imports pulumi-gcp compute so it runs only on CI, needs no secret and is dispatch_only so pull requests, merge groups and nightlies skip it.",
+      "jj": false,
+      "dispatch_only": true
+    },
+    {
       "script": "role-profile-kind.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -941,6 +953,7 @@
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
+
     }
   ],
   "elsewhere": [

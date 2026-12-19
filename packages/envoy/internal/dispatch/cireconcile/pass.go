@@ -683,7 +683,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		if writer, err := r.Open(); err != nil {
 			r.markDueWithoutBucket(ctx, &c)
 		} else {
-			r.checkExpired(ctx, writer, &c, false)
+			r.checkExpired(ctx, r.gated(writer), &c, false)
 		}
 		githubreads.NoteFailure(ctx, at.ended("before it took up any head"))
 		r.report(&c, at, time.Since(started))
@@ -693,7 +693,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	// a connection the bus dials a replacement and installs it under the client, and a writer
 	// held from before that would write through the connection nats.go gave up on.
 	writer, err := r.Open()
-	if err != nil {
+	if err != nil && r.Covered == nil {
 		// The listener makes the CI bucket and Dispatch's NATS connects in the background, and
 		// every pass binds the writer afresh, so a pass before either, or one while NATS is down,
 		// is no fault: it takes up nothing, logs no pass line, and a later pass binds the writer
@@ -705,19 +705,30 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		return
 	}
 	r.checkApp(ctx)
-	marks := r.readMarks(ctx, writer, &c)
-	now := r.clock()
-	c.marks = r.besideMarks(now)
-	expired := r.checkExpired(ctx, writer, &c, true)
-	if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
-		hooks.expiryChecked()
-	}
-	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
-	// The heads until headsUntil, then the CI-results runs, then the heads headsUntil left, in what
-	// is left of the bound. A rate limit ends all three where it stands.
 	var rest []unreadHead
 	var where string
-	rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
+	// The heads whose record checkExpired found gone; none under Covered, which checks no expiry.
+	var expired map[headKey]unreadHead
+	if err != nil {
+		// Under DISPATCH_CI_LOOPS=intake (Covered) the pass still repairs the CI-results runs an
+		// event missed, which writes Dispatch's own spec-check results and nothing of the CI
+		// bucket: it takes up no head, since it could write none, reads no marks and checks no
+		// expiry.
+		r.Logger.Info("ci reconcile pass bound no CI record writer; it takes up no head and reads the CI-results runs an event missed alone", "error", err)
+	} else {
+		writer = r.gated(writer)
+		marks := r.readMarks(ctx, writer, &c)
+		now := r.clock()
+		c.marks = r.besideMarks(now)
+		expired = r.checkExpired(ctx, writer, &c, true)
+		if hooks := r.hooks; hooks != nil && hooks.expiryChecked != nil {
+			hooks.expiryChecked()
+		}
+		heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
+		// The heads until headsUntil, then the CI-results runs, then the heads headsUntil left, in
+		// what is left of the bound. A rate limit ends all three where it stands.
+		rest, at, where = r.takeUp(ctx, writer, heads, &c, headsUntil, expired)
+	}
 	if at == nil {
 		at, where = r.readCIResultsRuns(ctx, &c)
 	}
@@ -833,6 +844,13 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.giveUp(ctx, writer, head)
 		return nil
 	}
+	if r.covers(owner, name) {
+		// The intake processor covers the repository (Covered): its reconcile reads and writes the
+		// head, so this pass reads nothing of it and stamps nothing, and a pass after the coverage
+		// ends takes the head up as an unread one.
+		c.covered++
+		return nil
+	}
 	number := strconv.Itoa(head.number)
 	first, carried, ok := r.carriesHead(writer, owner, name, number, head, c)
 	if !ok {
@@ -904,6 +922,12 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	// listener's webhook records are keyed by, which the row may spell in another case.
 	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.repo, answer.suites); ok {
 		pull.owner, pull.repo = gitHubOwner, gitHubName
+	}
+	if r.covers(pull.owner, pull.repo) {
+		// Coverage began while the head was read: the processor's reconcile writes it, and this
+		// pass writes nothing of it. Each write below asks again just before it is sent (gated).
+		c.covered++
+		return nil
 	}
 	// before is the record the read's writes are judged against (noteRepair): the record under the
 	// key the writes go to, GitHub's name for the repository, as the bucket held it before them

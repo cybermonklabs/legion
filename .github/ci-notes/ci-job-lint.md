@@ -14,6 +14,30 @@ The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:ch
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The test inventory is a whole-graph check in the `targets` job or a test leg.
 
+## Why file-only report tools run before whole-tree tools
+
+The report runs ShellCheck, sqruff, ryl and markdownlint before golangci-lint, tsc, dependency-cruiser and Knip (`tools/quality/cmd/quality/report.go#rows`).
+A whole-tree tool can consume the report's remaining time, so file-only tools must not wait behind it.
+Tools still run one at a time, and the report stores each row in census order rather than execution order.
+Both sides, tool selection, busy-job skips, the six-minute phase deadline and the report's 14-minute deadline stay unchanged.
+This order prevents whole-tree tools from starving file-only tools; it does not make a slow golangci-lint invocation finish sooner.
+
+The golangci-lint adapter requests verbose output (`tools/quality/internal/tools/golangci.go#golangciRunCall`).
+On a command timeout, the existing error capture retains the last 20 available lines of standard error, which can identify the last linter stage that logged progress.
+An invocation that ends before a stage logs its timing supplies no measurement of that stage.
+
+## Why the Go adapter sets -trimpath
+
+The Go adapter replaces caller `GOFLAGS` with `-trimpath` for both package inventory and golangci-lint (`tools/quality/internal/tools/golangci.go#run`).
+Without `-trimpath`, Go includes the absolute package directory in compiler cache identities, so unchanged workspace packages miss the cache when disposable worktree roots differ.
+With `-trimpath`, Go can reuse their export data when the other build inputs match; changed sources, dependencies, build settings and toolchains still invalidate the cache.
+This uses Go's build cache, not stored linter verdicts, and moves no compilation outside the existing phase deadline.
+Each side keeps its module and `GOWORK`, default build tags, selected packages and tests, and the base configuration.
+Source finding paths remain governed by the base configuration's `run.relative-path-mode: wd` and the existing JSON parser; the adapter adds no diagnostic path rewrite.
+
+Go caches built without `-trimpath` do not match these compiler actions.
+Removing the worktree path from cache identity does not establish that a cold base run or the complete report finishes within its bounds.
+
 ## Why every buildx step skips the builder's teardown
 
 `.github/scripts/check-action-pins.sh` holds every `docker/setup-buildx-action` step of the repository to `cleanup: false` under `with:`.

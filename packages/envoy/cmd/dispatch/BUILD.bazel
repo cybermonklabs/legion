@@ -189,6 +189,7 @@ go_library(
         "//packages/envoy/listenfd",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",
@@ -301,7 +302,11 @@ go_test(
         # (merge_bot_runtime_control_anchors_test.go).
         "//:.github/workflows/ci.yaml",  # keep
         "//packages/envoy/cmd/github-native-cost",  # keep
+        # jsapi_commands_test.go's inventory runs go list over every command of this module and of
+        # envoy-infra's, and the dependencies of each, in the checkout (testcheckout).
+        "//packages/envoy:tree",  # keep
         "//packages/envoy/githubrate:all_files",  # keep
+        "//packages/envoy/infra:tree",  # keep
         "//packages/envoy/infra/gcp:dispatch.go",  # keep
         "//packages/envoy/infra/gcp:testdata/dispatch-pod.golden",  # keep
         # document_gone_test.go's apiFunctions parses every non-test Go file of
@@ -322,6 +327,9 @@ go_test(
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+        # ci_handover_test.go's natsgrantGrants parses every non-test Go file of natsgrant, so a
+        # grant function added there fails the coverage ask's walk until it has a row.
+        "//packages/envoy/natsgrant:go_files",  # keep
     ],
     deadline = 3600,  # keep
     embed = [":dispatch_lib"],
@@ -424,10 +432,13 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/jsapitap",
         "//packages/envoy/internal/listenertest",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pgmigrate",
@@ -443,11 +454,13 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsurl",
         "//packages/envoy/poolguard",
+        "//packages/envoy/servicedurables",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
@@ -460,12 +473,148 @@ go_test(
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_reearth_ygo//crdt",
         "@com_github_reearth_ygo//encoding",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@in_gopkg_yaml_v3//:yaml_v3",
-    ],
+    ] + select({
+        "@rules_go//go/platform:aix": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:android": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:darwin": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:dragonfly": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:freebsd": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:illumos": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:ios": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:linux": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:netbsd": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:openbsd": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "@rules_go//go/platform:solaris": [
+            "//packages/envoy/internal/cipher/ciphertest",
+            "//packages/envoy/internal/cipher/policy",
+            "//packages/envoy/internal/cipher/policy/policytest",
+            "//packages/envoy/internal/cipherclient",
+            "//packages/envoy/internal/intake/handover",
+            "//packages/envoy/internal/intake/hooks",
+            "//packages/envoy/internal/intake/intaketest",
+            "//packages/envoy/internal/intake/proctest",
+            "//packages/envoy/internal/intake/reconcile",
+            "//packages/envoy/internal/intake/sweep",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # The tests of dispatch_test's //go:build memory files, in its build with that tag. exclusive:
@@ -757,14 +906,20 @@ filegroup(
 # staging proof build with the declared go in their tree (source_tree_git), and the two-build
 # scenarios with the host go in the checkout; the broker the two-build forward repair builds; and
 # the merge window worker and checker the staging proof builds beside the server.
+# The jsapi tests also build cmd/listener (acks_live_test.go, jsapi_commands_test.go,
+# jsapi_live_test.go, recipients_live_test.go and traffic_live_test.go, through
+# listenertest.Binary), and cmd/mcp and cmd/natstail (jsapi_commands_test.go), from source the same way.
 # keep
 go_srcs(
     name = "commands_go_srcs",
     deps = [
         ":dispatch",
         "//packages/envoy/cmd/cipherd",
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/cmd/mcp",
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-window",
+        "//packages/envoy/cmd/natstail",
     ],
 )
 

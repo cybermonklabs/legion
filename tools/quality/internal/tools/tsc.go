@@ -241,7 +241,7 @@ func (t *tsc) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan
 			result, err = run.Result{}, cleanErr
 		}
 	}()
-	// A snapshot the side's context ended holds cp's error and tails; the original could only
+	// A snapshot the side's context ended holds the copy error; the original could only
 	// fail to start under that context.
 	if snapshotErr != nil && ctx.Err() != nil {
 		return run.Result{}, snapshotErr

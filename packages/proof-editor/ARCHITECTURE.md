@@ -70,7 +70,7 @@ The package is private; `docs/upstream.md` says how to move the fork pin.
 
 The notes in `.dispatch/architecture/` at the repository root that describe this package and what it serves:
 
-- `.dispatch/architecture/proof-editor.md`: the document editor.
+- `.dispatch/architecture/proof-editor.md`: the editor and its Milkdown input-rule patch.
 
 - `.dispatch/architecture/dispatch-web.md`: the web app.
 

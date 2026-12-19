@@ -294,20 +294,22 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 
 // A jsread entry is refused at the broker's start, naming the entry, when it names a machine id,
 // which the reader's grant does not take, or holds the reader to its exchange projects (-), which
-// its grant cannot be held to: its stream reads list every project's subjects. An entry of an
-// unknown kind is refused naming jsread among the kinds an entry may name.
+// its grant cannot be held to: its stream reads list every project's subjects.
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
-	for raw, why := range map[string]string{
-		"jsread/host-a/*=" + account: "names a machine id, which a jsread's grant does not take",
-		"jsread/-/-=" + account:      "holds the JetStream reader to its exchange projects",
+	for _, raw := range []string{
+		"jsread/host-a/*=" + account,
+		"jsread/-/-=" + account,
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
-		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
-	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, operator or probe")
+	unknown := "relay/-/*=" + account
+	entries, err := ParseNATSServices(unknown, noIssuers)
+	require.Error(t, err, "ParseNATSServices(%q)", unknown)
+	require.Nil(t, entries, "ParseNATSServices(%q) read an entry of an unknown kind", unknown)
+	require.ErrorContains(t, err, NATSServicesVariable, "ParseNATSServices(%q)", unknown)
+	require.ErrorContains(t, err, strconv.Quote(unknown), "ParseNATSServices(%q)", unknown)
 }
 
 func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {

@@ -26,26 +26,23 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/helper"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/brokercall"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // proofSigner signs one broker call and returns the compact JWS for its Proof header: all a call
-// that asks for no secret needs, such as the machine and grant commands' (launcherSigner).
-type proofSigner interface {
-	Sign(method, url string) (string, error)
-}
+// that asks for no secret needs, such as the machine and grant commands' (launcherSigner,
+// brokercall.ProofSigner).
+type proofSigner = brokercall.ProofSigner
 
 // Signer is a session's proofSigner, which also builds and signs a credential-request object
 // naming the secrets the session is asking for, the lifetime its grant lasts (lifetimeSeconds, or
 // nil when it lasts until the session ends) and the target that narrows its one secret
-// (locations, record.TargetLocations, nil for none). audience is the broker the object is for.
-type Signer interface {
-	proofSigner
-	SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error)
-}
+// (locations, record.TargetLocations, nil for none). audience is the broker the object is for
+// (brokercall.Signer).
+type Signer = brokercall.Signer
 
 // fileSigner signs with the key and enrollment id an agent box or pod keeps under
 // AGENT_SECRETS_KEY_DIR.
@@ -68,7 +65,12 @@ type fileSigner struct {
 }
 
 func (f *fileSigner) Sign(method, url string) (string, error) {
-	return proof.Sign(f.key, f.enrollmentID, method, url, time.Now())
+	return f.keySigner().Sign(method, url)
+}
+
+// keySigner is f's key and enrollment as they are now, brokercall's signer of one enrollment.
+func (f *fileSigner) keySigner() *brokercall.KeySigner {
+	return &brokercall.KeySigner{Key: f.key, EnrollmentID: f.enrollmentID}
 }
 
 // Reenroll registers this session again and signs with the key and enrollment it gets from here
@@ -87,7 +89,7 @@ func (f *fileSigner) Reenroll(ctx context.Context) error {
 }
 
 func (f *fileSigner) SignRequestObject(audience cipheraddr.Address, names []string, reason string, lifetimeSeconds *int, locations []string) (string, error) {
-	return record.Sign(f.key, audience.Raw(), record.SecretDetails(names, locations), reason, "", lifetimeSeconds, time.Now())
+	return f.keySigner().SignRequestObject(audience, names, reason, lifetimeSeconds, locations)
 }
 
 // helperSigner asks agent-secrets-helper, over its unix socket, to sign for this process's
@@ -212,7 +214,7 @@ func (h *helperSigner) SignRequestObject(audience cipheraddr.Address, names []st
 	}
 	if len(locations) > 0 {
 		if signed, err := record.SignedLocations(resp.RequestObject); err != nil || !slices.Equal(signed, locations) {
-			return "", &refusedBeforeCall{fmt.Sprintf("agent-secrets-helper at %s signed the request without its --target, as a helper from before --target does; nothing was sent: restart the helper so it runs this release", h.sock)}
+			return "", &refusedBeforeCall{Text: fmt.Sprintf("agent-secrets-helper at %s signed the request without its --target, as a helper from before --target does; nothing was sent: restart the helper so it runs this release", h.sock)}
 		}
 	}
 	return resp.RequestObject, nil

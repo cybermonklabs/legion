@@ -22,15 +22,16 @@ func publishes(r core.Rules, subject string) bool {
 	return matches(r.Allow) && !matches(r.Deny)
 }
 
-// Only Dispatch's NATS user may publish directly on Dispatch's lane, and only the user of the
-// listener that receives GitHub's webhook may publish directly on GitHub's lane and on the CI lane,
-// which Dispatch's set also keeps open (natsgrant.Dispatch says why). The Legion daemon trusts an
-// event on Dispatch's lane or GitHub's as its source's. The grants are
-// natsgrant's: this test reads them through core's wrapper, as a hub renders them, and
-// natsgrant's own TestOnlyDispatchMayPublishItsLane holds the same rows over natsgrant. A session
-// on a shared host user can still have a message stored under each lane, by a stream update that
-// adds a subject transform or a republish, until the host's sessions connect through the auth
-// service; this test checks the deny alone. Every other set built on the listener
+// Only Dispatch's NATS user may publish directly on Dispatch's lane. The user of the listener that
+// receives GitHub's webhook and intake's processor may publish directly on GitHub's lane, and the
+// webhook listener's user also on the CI lane, which Dispatch's set also keeps open
+// (natsgrant.Dispatch says why); intake's receiver publishes neither lane. The Legion daemon trusts
+// an event on Dispatch's lane or GitHub's as its source's. The grants are natsgrant's: this test
+// reads them through core's wrappers, as a hub renders them, and natsgrant's own
+// TestOnlyDispatchMayPublishItsLane holds the same rows over natsgrant. A session on a shared host
+// user can still have a message stored under each lane, by a stream update that adds a subject
+// transform or a republish, until the host's sessions connect through the auth service
+// (dispatch://INFRA-840); this test checks the deny alone. Every other set built on the listener
 // grant still publishes the rest of notifications.>, a role lane among them. Dispatch's user may
 // not publish the listener's resume lane, which only a listener holding the session consumers'
 // calls writes; it still publishes the kept lane and the wake topic, as the outbox and the
@@ -78,6 +79,13 @@ func TestOnlyDispatchMayPublishItsLane(t *testing.T) {
 		{"ListenerPermissions may publish the kept lane", core.ListenerPermissions, kept, true},
 		{"ListenerHostPermissions may publish the resume lane", core.ListenerHostPermissions, resume, true},
 		{"ListenerHostPermissions may publish the kept lane", core.ListenerHostPermissions, kept, true},
+		{"IntakeReceiverPermissions may not publish Dispatch's lane", func(string) core.Permissions { return core.IntakeReceiverPermissions() }, dispatch, false},
+		{"IntakeReceiverPermissions may not publish GitHub's lane", func(string) core.Permissions { return core.IntakeReceiverPermissions() }, github, false},
+		{"IntakeProcessorPermissions may publish GitHub's lane", func(string) core.Permissions { return core.IntakeProcessorPermissions() }, github, true},
+		{"IntakeProcessorPermissions may not publish Dispatch's lane", func(string) core.Permissions { return core.IntakeProcessorPermissions() }, dispatch, false},
+		{"IntakeProcessorPermissions may not publish a role lane", func(string) core.Permissions { return core.IntakeProcessorPermissions() }, role, false},
+		{"IntakeReceiverPermissions may not publish the CI lane", func(string) core.Permissions { return core.IntakeReceiverPermissions() }, ci, false},
+		{"IntakeProcessorPermissions may publish the CI lane", func(string) core.Permissions { return core.IntakeProcessorPermissions() }, ci, true},
 		{"ListenerPermissions may not publish the CI lane", core.ListenerPermissions, ci, false},
 		{"ListenerHostPermissions may not publish the CI lane", core.ListenerHostPermissions, ci, false},
 		{"HostPermissions may not publish the CI lane", core.HostPermissions, ci, false},

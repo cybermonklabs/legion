@@ -38,6 +38,7 @@ go_test(
         "listing_window_test.go",
         "main_test.go",
         "parallel_rule_test.go",
+        "stopped_test.go",
         "sweep_backoff_test.go",
         "sweep_lease_test.go",
         "sweep_test.go",

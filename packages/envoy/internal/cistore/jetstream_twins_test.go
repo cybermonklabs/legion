@@ -78,6 +78,15 @@ func (j *interleavingJS) Update(ctx context.Context, key string, value []byte, r
 	return updated, err
 }
 
+// watching is the twin of the handle staleOnceKV is laid over (watchHandleFor): a method of that
+// handle's type is no method of staleOnceKV, which embeds it as a nats.KeyValue, so
+// staleOnceKV{interleavingKV{…}} runs interleavingKV's afterUpdate on an update sent through the
+// jetstream handle too. Its own fault, the stale Get, stays on the legacy handle, which the store's
+// reads of a record go through.
+func (kv *staleOnceKV) watching(inner jetstream.KeyValue) jetstream.KeyValue {
+	return watchHandleFor(kv.KeyValue, inner)
+}
+
 func (kv *recordFieldsRequests) watching(inner jetstream.KeyValue) jetstream.KeyValue {
 	return &recordFieldsRequestsJS{KeyValue: inner, kv: kv}
 }

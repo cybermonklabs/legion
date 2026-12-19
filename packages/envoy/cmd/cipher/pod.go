@@ -20,21 +20,17 @@ package main
 import (
 	"context"
 	"crypto/ecdsa"
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
-	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipherclient/brokercall"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/shellword"
@@ -45,113 +41,10 @@ import (
 // projection needs no --pod-token-file at all.
 const defaultPodTokenFile = "/var/run/legion/agent-secrets-token/token"
 
-// podIdentity is what a pod's projected token says about the pod, as the broker reads it too
-// (identity.AccountClaims).
-type podIdentity struct {
-	// Subject is the ServiceAccount the token was minted for,
-	// system:serviceaccount:<namespace>:<name>; the broker names the launcher credential after it.
-	Subject string
-	// PodUID is the UID of the pod the token is bound to, the broker's runtime id for it.
-	PodUID string
-}
-
-// runtimeID is the one string that names this pod at the broker: its enrollment's runtime_id. A
-// pod UID is unique across the cluster and across time, so it names one pod by itself.
-func (p podIdentity) runtimeID() string { return p.PodUID }
-
-// String names the pod in a refusal, so an operator reading the pod's log knows which pod the
-// broker refused and under which ServiceAccount.
-func (p podIdentity) String() string {
-	return fmt.Sprintf("account %s, pod uid %s", p.Subject, p.PodUID)
-}
-
-// podClaims reads the projected token's claims without verifying anything: the broker verifies the
-// signature, the issuer, the audience and the expiry against the cluster's OIDC issuer, and this
-// process has no key to check them with. It reads only what names the pod, and the broker refuses
-// an enrollment whose runtime_id is not the pod UID its own verification of this same token found,
-// so a claim read here can name this pod and nothing else.
-//
-// Reading the UID from the token rather than taking it as a flag is what spares the pod a
-// downwardAPI entry for its own UID: the one thing the broker will accept is already in the file
-// the pod must read anyway.
-//
-// A token it cannot read is refused in fixed text naming --pod-token-file, never in the decoder's
-// words, which describe the token: the file holds a credential.
-func podClaims(token string) (podIdentity, error) {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return podIdentity{}, errors.New("the projected service-account token in the file --pod-token-file names is not a JWT")
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return podIdentity{}, errors.New("the claims of the projected token in the file --pod-token-file names are not base64url")
-	}
-	var claims struct {
-		Subject    string `json:"sub"`
-		Kubernetes struct {
-			Pod struct {
-				UID string `json:"uid"`
-			} `json:"pod"`
-		} `json:"kubernetes.io"`
-	}
-	if err := json.Unmarshal(payload, &claims); err != nil {
-		return podIdentity{}, errors.New("the claims of the projected token in the file --pod-token-file names are not JSON")
-	}
-	id := podIdentity{Subject: claims.Subject, PodUID: claims.Kubernetes.Pod.UID}
-	if id.PodUID == "" {
-		return podIdentity{}, errors.New("the projected token is bound to no pod (it names no kubernetes.io.pod.uid), so it enrolls nothing: a pod must present the token its own projection mounts, not one `kubectl create token` minted")
-	}
-	if id.Subject == "" {
-		return podIdentity{}, errors.New("the projected token names no subject (sub), so it names no ServiceAccount to log in as")
-	}
-	return id, nil
-}
-
-// podLauncherSigner signs the pod's one enrollment call with the ephemeral launcher key the token
-// login bound its credential to. The key never leaves this process's memory.
-type podLauncherSigner struct {
-	key          *ecdsa.PrivateKey
-	credentialID string
-}
-
-func (s *podLauncherSigner) Sign(method, url string) (string, error) {
-	return proof.SignLauncher(s.key, s.credentialID, method, url, time.Now())
-}
-
 // CreatePodEnrollment is POST /v1/enrollments of kind `pod`, authenticated by the launcher proof
-// of the credential the token login just issued, and carrying the same projected token again so
-// the broker checks the runtime id against the pod the token names. A key already holding this
-// pod's live enrollment is answered 200 with that enrollment, so re-running enroll on a key dir
-// that already has key.pem gets its own enrollment back; alreadyLive reports that answer, because
-// the broker returns such an enrollment without extending its lease and the caller must renew it.
-// projects are the Dispatch projects the pod names, sent only when it names one, as a session's
-// enrollment sends them: the broker takes them from a person's pod, checked against its person,
-// and refuses them from any other pod (PROJECTS_NEED_A_PERSON).
+// of the credential the token login just issued (brokercall.Client.CreatePodEnrollment).
 func (c *client) CreatePodEnrollment(ctx context.Context, signer proofSigner, runtimeID, thumbprint, podToken string, projects []string) (enrollmentID string, alreadyLive bool, err error) {
-	body, err := json.Marshal(struct {
-		Kind       string   `json:"kind"`
-		RuntimeID  string   `json:"runtime_id"`
-		Thumbprint string   `json:"thumbprint"`
-		PodToken   string   `json:"pod_token"`
-		Projects   []string `json:"projects,omitempty"`
-	}{Kind: "pod", RuntimeID: runtimeID, Thumbprint: thumbprint, PodToken: podToken, Projects: projects})
-	if err != nil {
-		return "", false, err
-	}
-	status, raw, err := c.doProofStatus(ctx, signer, http.MethodPost, "/v1/enrollments", body)
-	if err != nil {
-		return "", false, err
-	}
-	var result struct {
-		EnrollmentID string `json:"enrollment_id"`
-	}
-	if err := c.decode(raw, &result, "decode enrollment response"); err != nil {
-		return "", false, err
-	}
-	if result.EnrollmentID == "" {
-		return "", false, errors.New("the broker's enrollment answered no enrollment_id")
-	}
-	return result.EnrollmentID, status == http.StatusOK, nil
+	return c.calls().CreatePodEnrollment(ctx, signer, runtimeID, thumbprint, podToken, projects)
 }
 
 // cmdEnrollPod implements "enroll --pod --service <name> [--pod-token-file <file>] [--out <dir>]
@@ -243,7 +136,7 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
 		return 1
 	}
-	identity, err := podClaims(token)
+	identity, err := brokercall.PodClaims(token)
 	if err != nil {
 		refuse(fmt.Sprintf("%s --pod: %v", prefix, err))
 		return 1
@@ -261,9 +154,7 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 	var credentialID string
 	var signErr error
 	err = outages.call(func() error {
-		request, err := record.Sign(launcherKey, base.Raw(), []record.AuthorizationDetail{
-			{Type: "launcher_credential", Identifier: identity.PodUID, Service: service},
-		}, "", "", nil, time.Now())
+		request, err := brokercall.SignPodLogin(launcherKey, base, identity.PodUID, service, time.Now())
 		if err != nil {
 			signErr = err
 			return err
@@ -289,11 +180,11 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 		refuse(fmt.Sprintf("%s --pod: thumbprint: %v", prefix, err))
 		return 1
 	}
-	launcher := &podLauncherSigner{key: launcherKey, credentialID: credentialID}
+	launcher := &brokercall.PodLauncherSigner{Key: launcherKey, CredentialID: credentialID}
 	var enrollmentID string
 	var alreadyLive bool
 	err = outages.call(func() (err error) {
-		enrollmentID, alreadyLive, err = c.CreatePodEnrollment(ctx, launcher, identity.runtimeID(), thumbprint, token, projects.keys)
+		enrollmentID, alreadyLive, err = c.CreatePodEnrollment(ctx, launcher, identity.PodUID, thumbprint, token, projects.keys)
 		return err
 	})
 	if err != nil {
@@ -341,11 +232,11 @@ func enrolPod(clk podClock, service, tokenFile, out string, projects podProjects
 
 // podRefusal is the one stderr line a refused login or enrolment prints: what was refused, which
 // pod the token names, the HTTP status, the broker's code and message - the status and Message
-// alone where the answer's text is withheld (apiError.withheld) - and the broker it asked. It
+// alone where the answer's text is withheld (apiError.Withheld) - and the broker it asked. It
 // never prints the token. An outage the run waited out for the whole of its budget is no refusal,
 // and prints as what it is (podOutage): what the broker could not do, its answer as a refusal's
 // words print it, and how long the run tried.
-func podRefusal(prefix, what string, identity podIdentity, base cipheraddr.Address, err error) string {
+func podRefusal(prefix, what string, identity brokercall.PodIdentity, base cipheraddr.Address, err error) string {
 	var outage *podOutage
 	if errors.As(err, &outage) {
 		return fmt.Sprintf("%s --pod: this pod (%s) could not %s: %v; asked %s", prefix, identity, what, outage, brokerSource(base))
@@ -424,9 +315,9 @@ func (e *podOutage) Unwrap() error { return e.answer }
 
 // refusalWords is a refusal of the broker's as every line of a renewer or an enrolment prints it:
 // the HTTP status, the broker's code and message - the status and Message alone where the answer's
-// text is withheld (apiError.withheld) - with UNKNOWN for a refusal that names no code.
+// text is withheld (apiError.Withheld) - with UNKNOWN for a refusal that names no code.
 func refusalWords(refused *apiError) string {
-	if refused.withheld {
+	if refused.Withheld() {
 		return fmt.Sprintf("HTTP %d: %s", refused.Status, refused.Message)
 	}
 	// The code is the broker's, so it prints on one line as Message does.
@@ -464,27 +355,9 @@ func (p podProjects) refusal(err error) string {
 }
 
 // TokenLogin is POST /v1/launcher-credentials/token, the public route a service logs in at with
-// a token its own issuer signed: no proof, no person. It answers the launcher credential the
-// signed request object's key now holds.
+// a token its own issuer signed (brokercall.Client.TokenLogin).
 func (c *client) TokenLogin(ctx context.Context, token, request string) (string, error) {
-	body, err := json.Marshal(map[string]string{"token": token, "request": request})
-	if err != nil {
-		return "", err
-	}
-	raw, err := c.do(ctx, http.MethodPost, c.route("/v1/launcher-credentials/token"), body, nil)
-	if err != nil {
-		return "", err
-	}
-	var result struct {
-		CredentialID string `json:"credential_id"`
-	}
-	if err := c.decode(raw, &result, "decode token login response"); err != nil {
-		return "", err
-	}
-	if result.CredentialID == "" {
-		return "", errors.New("the broker's token login answered no credential_id")
-	}
-	return result.CredentialID, nil
+	return c.calls().TokenLogin(ctx, token, request)
 }
 
 // enrollSessionKey is the session key in dir: the one already there, so re-running enroll on a dir

@@ -18,7 +18,6 @@ package bus
 
 import (
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -95,7 +94,7 @@ func TestCaptureStreamInfoAnswers(t *testing.T) {
 		want[i] = subjectsPrefix(captureBucket) + key
 	}
 	whole := func(page subjectsPage) error {
-		if subjects := slices.Sorted(maps.Keys(page.State.Subjects)); !slices.Equal(subjects, want) {
+		if subjects := page.sortedSubjects(); !slices.Equal(subjects, want) {
 			return fmt.Errorf("the answer lists %v, want %v", subjects, want)
 		}
 		return nil

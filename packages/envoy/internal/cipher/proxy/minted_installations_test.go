@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -103,7 +102,7 @@ func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T
 	r := newRig(t, Options{Grants: grants})
 	r.answerWith(stand.Answer)
 
-	enrollmentID, key := ciphertest.InsertSession(t, st.Pool, profileOperator)
+	enrollmentID, key := storetest.InsertSession(t, st.Pool, profileOperator)
 	signed, err := record.Sign(key, profileAudience, []record.AuthorizationDetail{{
 		Type: record.KindAgentSecret, Identifier: profileName, Actions: []string{"inject"}, Locations: []string{"https://github.com/ada"},
 	}}, "read the proofs repository", "", nil, time.Now())

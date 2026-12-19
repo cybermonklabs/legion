@@ -1,5 +1,6 @@
 package importtest
 
+//ci:builds packages/envoy ./internal/intake/... ./cmd/intake-receiver ./cmd/intake-processor ./cmd/intake-hooks TestTheProcessorsPackagesImportNoInternalCipherOrDispatchPackage goList reads each intake package's imports with go list
 //ci:builds packages/envoy ./cmd/intake-receiver TestTheReceiverImportsNoCIStoreOrGitHubClient goList reads the receiver's dependencies with go list -deps
 //ci:builds packages/envoy ./cmd/listener TestTheListenerImportsNoIntakePackage goList reads the listener's dependencies with go list -deps
 
@@ -51,6 +52,31 @@ func internalUnder(importPath, dir string) bool {
 	return strings.HasPrefix(importPath, envoyModule+"/internal/"+dir+"/")
 }
 
+// No package of the two programs, and none of the inventory command's, imports a package under
+// internal/cipher/ or internal/dispatch/ (R1 and R13 of dispatch://INFRA-8421): cipherclient is
+// their route to Cipher, and Dispatch is reached by its API. It reads the direct imports of each
+// package under internal/intake/ and under cmd/intake-, so a package added later is held to it with
+// no edit here.
+func TestTheProcessorsPackagesImportNoInternalCipherOrDispatchPackage(t *testing.T) {
+	t.Parallel()
+	lines := goList(t, "-f", `{{.ImportPath}}{{range .Imports}},{{.}}{{end}}`, "./internal/intake/...", "./cmd/intake-...")
+	for _, line := range lines {
+		fields := strings.Split(line, ",")
+		for _, imported := range fields[1:] {
+			if internalUnder(imported, "cipher") || internalUnder(imported, "dispatch") {
+				t.Errorf("%s imports %s, a package of Cipher's or Dispatch's internals", fields[0], imported)
+			}
+		}
+	}
+	for _, program := range []string{"cmd/intake-receiver", "cmd/intake-processor", "cmd/intake-hooks"} {
+		if !slices.ContainsFunc(lines, func(line string) bool {
+			return strings.HasPrefix(line, envoyModule+"/"+program+",") || line == envoyModule+"/"+program
+		}) {
+			t.Errorf("go list named no %s, so the rule did not read it", program)
+		}
+	}
+}
+
 // oauthwireExemption is a pure wire contract used by the bus's connection proof.
 const oauthwireExemption = envoyModule + "/internal/cipher/oauthwire"
 
@@ -69,7 +95,8 @@ func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 		case dep == envoyModule+"/internal/cistore", strings.HasPrefix(dep, envoyModule+"/internal/cistore/"),
 			dep == envoyModule+"/cievidence/kvask", strings.HasPrefix(dep, envoyModule+"/cievidence/kvask/"),
 			internalUnder(dep, "dispatch"), internalUnder(dep, "cipher"),
-			strings.HasPrefix(dep, "github.com/google/go-github/"):
+			strings.HasPrefix(dep, "github.com/google/go-github/"),
+			dep == envoyModule+"/internal/intake/github":
 			return true
 		}
 		return false
@@ -81,7 +108,9 @@ func TestTheReceiverImportsNoCIStoreOrGitHubClient(t *testing.T) {
 	}
 }
 
-// The session listener links no package of webhook intake.
+// The session listener links no package of webhook intake (R1 of dispatch://INFRA-8421), so a
+// restart or a rollout of one has no effect on the other's code: go list -deps ./cmd/listener names
+// no package under internal/intake/.
 func TestTheListenerImportsNoIntakePackage(t *testing.T) {
 	t.Parallel()
 	deps := goList(t, "-deps", "./cmd/listener")

@@ -16,9 +16,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -441,7 +441,7 @@ type listenerProcess struct {
 // server first (provisionListenerServer), since no listener creates a bucket it copies. It serves
 // on a loopback port the kernel chose and the test holds from that moment, which the process
 // inherits as ENVOY_LISTEN_FD and serves on, so no other program can take the port before it
-// serves. PORT names the same port, which the listener checks against the socket.
+// serves. PORT names the same port, which the listener checks against the socket (listenertest.Start).
 func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
 	provisionListenerServer(t, uri, env)
@@ -454,17 +454,8 @@ func startListenerProcess(t *testing.T, binary, uri, machineID string, env ...st
 // that means the listener to start on a server holding no bucket.
 func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env ...string) *listenerProcess {
 	t.Helper()
-	held := cmdtest.HoldPort(t)
-	cmd := exec.Command(binary)
-	cmd.Env = append([]string{
-		"PORT=" + strconv.Itoa(held.Port),
-		"ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=" + machineID,
-		"NATS_URLS=" + uri,
-		"ENVOY_API_TOKEN=" + listenerTestToken,
-	}, env...)
-	held.Pass(cmd, "ENVOY_LISTEN_FD")
-	return &listenerProcess{Process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port}
+	listener := listenertest.StartAsIs(t, listenertest.Options{Binary: binary, NATSURL: uri, MachineID: machineID, Token: listenerTestToken, Env: env})
+	return &listenerProcess{Process: listener.Process, port: listener.Port}
 }
 
 // provisionListenerServer creates, on the test's own server at uri, every bucket a listener copies
@@ -478,33 +469,7 @@ func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env .
 // connections as the test left them.
 func provisionListenerServer(t *testing.T, uri string, env []string) {
 	t.Helper()
-	replicas := 1
-	var seed string
-	for _, setting := range env {
-		name, value, _ := strings.Cut(setting, "=")
-		switch name {
-		case bus.ReplicasEnvVar:
-			n, err := bus.ParseNATSReplicas(value)
-			if err != nil {
-				t.Fatalf("%s: %v", setting, err)
-			}
-			replicas = n
-		case bus.NkeySeedEnvVar:
-			seed = value
-		}
-	}
-	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas)
-		return
-	}
-	conn, err := testnats.ConnectSeed(t, uri, seed)
-	if err != nil {
-		t.Fatalf("connect to %s with the listener's seed: %v", uri, err)
-	}
-	defer conn.Close()
-	if err := bustest.Provision(conn, replicas); err != nil {
-		t.Fatalf("provision the listener's NATS server %s with the buckets it copies: %v", uri, err)
-	}
+	listenertest.Provision(t, uri, env)
 }
 
 // A harness that holds the port hands the listener the listening socket and sets neither

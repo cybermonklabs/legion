@@ -142,12 +142,19 @@ func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nat
 // ctx's error when ctx ends first, and a flush on nats.go's own FlushTimeout takes no ctx, so
 // nothing else carries that end. Every other answer is publishConfirmed's.
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
+	return c.publishConfirmedOnWith(ctx, requestCtx, watch, msg, watch.conn.PublishMsg)
+}
+
+// publishConfirmedOnWith is publishConfirmedOn with the publish it confirms: watch.conn.PublishMsg,
+// or a forward's wrapper of it that records what nats.go did with the message for the forward's
+// publish observer (startStoredForward).
+func (c *Client) publishConfirmedOnWith(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg, publish func(*nats.Msg) error) error {
 	if c != nil {
 		if begins := c.beforeConfirmedPublish.Load(); begins != nil {
 			(*begins)(requestCtx)
 		}
 	}
-	err := c.publishConfirmed(requestCtx, watch.conn, msg, watch.conn.PublishMsg)
+	err := c.publishConfirmed(requestCtx, watch.conn, msg, publish)
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
 	lost := flushed && lostWithConnection(requestCtx)

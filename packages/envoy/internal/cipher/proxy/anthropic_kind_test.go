@@ -25,7 +25,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -197,7 +196,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	// lines are the proxy's logger's: both go to the one capture, so one search reads every line
 	// the broker wrote.
 	logtest.SetDefault(t, k.logs)
-	enrollmentID, key := ciphertest.InsertSession(t, k.st.Pool, profileOperator)
+	enrollmentID, key := storetest.InsertSession(t, k.st.Pool, profileOperator)
 	k.enrollmentID = enrollmentID
 	k.sign = func(name string) string {
 		lifetime := 3600

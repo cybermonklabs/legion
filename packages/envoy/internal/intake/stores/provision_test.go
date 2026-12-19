@@ -26,7 +26,18 @@ import (
 func TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain(t *testing.T) {
 	// Not parallel: the driver uses the exact declared reservations on its own server.
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "intake-provision", Target: "./testdata/provision"})
-	capacity := int64(stores.DeliveriesBytes + stores.BodiesBytes + 1<<20)
+	// The server holds one declared set's reservations, each positive byte limit of
+	// stores.Declared(1), and a margin below any one of them, so a rerun that reserved a store
+	// again would be refused for want of storage.
+	const margin = 1 << 20
+	capacity, resources := int64(margin), 0
+	for _, store := range stores.Declared(1) {
+		if reserved := declaredBytes(store); reserved > 0 {
+			require.Greater(t, reserved, int64(margin), "%s's reservation fits in the margin, so a rerun could reserve it again unrefused", store.Name)
+			capacity += reserved
+		}
+		resources += 1 + len(store.Consumers)
+	}
 	_, url := testnats.StartConfig(t, fmt.Sprintf("jetstream {\n max_file_store: %d\n max_memory_store: 16777216\n}\n", capacity), nil, true)
 	conn := testnats.Connect(t, url)
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -40,7 +51,7 @@ func TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain(t *te
 	}
 	first, err := run()
 	require.NoError(t, err, "%s", first)
-	require.Len(t, strings.Split(strings.TrimSpace(first), "\n"), 4, "%s", first)
+	require.Len(t, strings.Split(strings.TrimSpace(first), "\n"), resources, "%s", first)
 	held := a.held(t)
 	second, err := run()
 	require.NoError(t, err, "%s", second)

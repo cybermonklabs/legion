@@ -57,7 +57,7 @@ func TestAListenerStartsAndServesWithTheKnownSessionBucketMissing(t *testing.T) 
 			t.Parallel()
 			uri := testnats.URL(t)
 			conn := bustest.Connect(t, uri)
-			if err := bustest.Provision(conn, 1); err != nil {
+			if err := bustest.Provision(conn, 1, testnats.MaxWait(t)); err != nil {
 				t.Fatalf("provision the server: %v", err)
 			}
 			js, err := conn.JetStream()

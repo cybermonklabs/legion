@@ -977,7 +977,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.issueCreateScope {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_SCOPE", "on"))
 	}
-	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"),
+	// ENVOY_MACHINE_ID is the listener's own machine id (dispatchMachineID), which Dispatch's NATS
+	// user is granted under, ahead of NATS_URLS as in the listener's environment. Dispatch requires
+	// it under DISPATCH_CI_LOOPS=intake, where it names the coverage asks' reply subjects, and holds
+	// it to the listener's rule wherever it is set, so the apply that turns that mode on sets
+	// nothing more.
+	appEnv = append(appEnv, valueEnv("DISPATCH_LISTEN_HOST", "0.0.0.0"), valueEnv("ENVOY_MACHINE_ID", dispatchMachineID(s)),
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL}, valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"), nats.env)
 	// The proxy renders only in the SOCKS5 mode. The replica count follows it, only when set.
 	// The stream's byte limit renders in the listener's environment alone (dispatchListenerEnv).

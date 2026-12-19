@@ -41,6 +41,7 @@ go_test(
     srcs = [
         "burst_test.go",
         "callers_loss_recovery_test.go",
+        "ci_observations_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",
@@ -53,6 +54,7 @@ go_test(
         "jetstream_twins_test.go",
         "legacy_test.go",
         "loop_test.go",
+        "marked_handle_test.go",
         "marks_test.go",
         "merge_window_test.go",
         "read_requests_test.go",
@@ -74,6 +76,7 @@ go_test(
         "summary_loop_test.go",
         "summary_request_context_test.go",
         "verdict_app_suite_test.go",
+        "verify_comparison_test.go",
         "verify_held_test.go",
         "verify_retire_test.go",
         "verify_stop_label_test.go",

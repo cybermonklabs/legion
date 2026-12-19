@@ -461,8 +461,9 @@ filegroup(
 )
 
 # The scripts the image targets' builds copy (//packages/daemon:worker_image,
-# //packages/envoy:merge_window_image, //packages/envoy:smoke_image), and the notices script the
-# notices check runs (//.github/scripts:go_release_notices).
+# //packages/envoy:merge_window_image, //packages/envoy:smoke_image and
+# //packages/envoy:intake_processor_image_{arm64,amd64}), and the notices script the notices check
+# runs (//.github/scripts:go_release_notices).
 # keep
 exports_files(
     [

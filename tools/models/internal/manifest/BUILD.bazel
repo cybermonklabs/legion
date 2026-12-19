@@ -45,7 +45,13 @@ go_test(
         "//packages/envoy:go.mod",  # keep
         "//packages/envoy/internal/cipher/proxyrules:tree",  # keep
         "//packages/envoy/internal/fold:tree",  # keep
+        "//packages/envoy/internal/intake/cilane:all_files",  # keep
+        "//packages/envoy/internal/intake/held:all_files",  # keep
+        "//packages/envoy/internal/intake/pending:all_files",  # keep
+        "//packages/envoy/internal/intake/processor:all_files",  # keep
+        "//packages/envoy/internal/intake/reads:all_files",  # keep
         "//packages/envoy/modelreplay/fixturelock:tree",  # keep
+        "//packages/envoy/modelreplay/intakeprocessor:all_files",  # keep
         "//packages/envoy/scripts:airlock-lean-axioms.sh",  # keep
         "//tests/models:tree",  # keep
         "//tools:go.mod",  # keep

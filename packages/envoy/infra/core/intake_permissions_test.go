@@ -22,6 +22,7 @@ func TestIntakePermissionsAreTheirGrantsAndGoldens(t *testing.T) {
 		grant       natsgrant.Permissions
 	}{
 		{"receiver", core.IntakeReceiverPermissions(), natsgrant.IntakeReceiver()},
+		{"processor", core.IntakeProcessorPermissions(), natsgrant.IntakeProcessor()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			require.Equal(t, row.grant.Publish, row.permissions.Publish.Allow)

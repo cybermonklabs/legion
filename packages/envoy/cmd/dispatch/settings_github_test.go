@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -307,6 +309,30 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				t.Errorf("the sync answered %d %s, and the GitHub API DISPATCH_GITHUB_API_BASE names received no call", response.Code, response.Body.String())
 			}
 		})
+	},
+	// DISPATCH_CI_LOOPS reaches bootConfig, which startGitHubLoops starts the three loops or the
+	// hold by (TestTheDefaultSettingRunsTheThreeLoops, TestAStoppedReplicaHoldsEachLoopsLock) and
+	// the registry registers (processes.Instance.CILoops); intake needs ENVOY_MACHINE_ID, and every
+	// other value is refused.
+	"DISPATCH_CI_LOOPS": func(t *testing.T) {
+		for _, value := range []string{"", "dispatch", " dispatch "} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_CI_LOOPS": value}); boot.CILoops != processes.CILoopsDispatch {
+				t.Errorf("DISPATCH_CI_LOOPS=%q: CILoops = %q, want %q", value, boot.CILoops, processes.CILoopsDispatch)
+			}
+		}
+		boot := resolveWith(t, map[string]string{"DISPATCH_CI_LOOPS": "intake", "ENVOY_MACHINE_ID": "example-dispatch"})
+		if boot.CILoops != processes.CILoopsIntake || boot.NATSMachineID != "example-dispatch" {
+			t.Errorf("DISPATCH_CI_LOOPS=intake: CILoops = %q, NATSMachineID = %q, want %q and example-dispatch", boot.CILoops, boot.NATSMachineID, processes.CILoopsIntake)
+		}
+		for _, value := range []string{"Intake", "on", "processor"} {
+			refusedWith(t, map[string]string{"DISPATCH_CI_LOOPS": value, "ENVOY_MACHINE_ID": "example-dispatch"}, fmt.Sprintf("DISPATCH_CI_LOOPS=%q (expected dispatch, intake or unset)", value))
+		}
+		if got := ciLoopsOf(boot.CILoops, true, true); got != (ciLoopsMember{Setting: "intake", CIReconcile: "off", CIVerify: "off", WebhookRedelivery: "off"}) {
+			t.Errorf("/healthz's ci_loops under intake = %+v, want every loop off", got)
+		}
+		if got := ciLoopsOf(processes.CILoopsDispatch, true, true); got != (ciLoopsMember{Setting: "dispatch", CIReconcile: "on", CIVerify: "on", WebhookRedelivery: "on"}) {
+			t.Errorf("/healthz's ci_loops under dispatch = %+v, want every loop on", got)
+		}
 	},
 	// The link's settings reach the router through the boot (readGitHubLink, appContextOptions):
 	// values given are trimmed, unset is GitHub's own origin and no callback or client secret,

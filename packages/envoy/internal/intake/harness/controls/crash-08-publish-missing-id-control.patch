@@ -1,0 +1,34 @@
+diff --git a/packages/envoy/internal/intake/processor/deliveries.go b/packages/envoy/internal/intake/processor/deliveries.go
+index 1111111..2222222 100644
+--- a/packages/envoy/internal/intake/processor/deliveries.go
++++ b/packages/envoy/internal/intake/processor/deliveries.go
+@@ -441,12 +441,28 @@ func (h *handling) slack(ctx context.Context, d delivery.Delivery, payload map[s
+ 	kind, _ := payload["type"].(string)
+ 	eventID, _ := payload["event_id"].(string)
+ 	if kind != "event_callback" || eventID == "" {
++		token := receiptLabel(d)
+ 		if kind == "event_callback" && !h.callbackDiagnosed {
+ 			p.config.Logger.Info("intake slack callback without event id", slog.String("route", string(d.Route)),
+-				slog.String("delivery", receiptLabel(d)))
++				slog.String("delivery", token))
+ 			h.callbackDiagnosed = true
+ 		}
+ 		h.mapped(ctx, &d)
++		// Negative control (ip-v-crash): publish a notification for missing-ID Slack objects.
++		item := contracts.Envelope{
++			EventID:        id.New(),
++			Source:         "slack",
++			SourceEventID:  token,
++			Topic:          contracts.SlackSubject("T01234567", "control", "missing_id"),
++			DedupeKey:      "slack." + token,
++			IssuedAt:       contracts.NowMillis(),
++			PayloadSummary: "missing-id slack publication negative control",
++			Payload:        `{"type":"missing_id_control"}`,
++			TraceID:        id.New(),
++		}
++		if err := p.config.Publisher.PublishEachWithin(ctx, item, nil); err != nil {
++			return nil, err
++		}
+ 		return nil, nil
+ 	}
+ 	items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})

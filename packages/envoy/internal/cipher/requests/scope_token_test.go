@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -205,7 +204,7 @@ func newScopeFixture(t *testing.T, unversioned bool) *scopeFixture {
 // grant it is granted at once and that session.
 func (f *scopeFixture) grant(t *testing.T, name, target string) (grantID, enrollmentID string) {
 	t.Helper()
-	enrollmentID, key := ciphertest.InsertSession(t, f.Store.Pool, checkOperator)
+	enrollmentID, key := storetest.InsertSession(t, f.Store.Pool, checkOperator)
 	signed, err := record.Sign(key, checkAudience, []record.AuthorizationDetail{{
 		Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: []string{target},
 	}}, "read a repository", "", nil, time.Now())

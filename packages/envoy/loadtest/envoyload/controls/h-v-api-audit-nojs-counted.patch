@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/loadtest/envoyload/api_audit.go b/packages/envoy/loadtest/envoyload/api_audit.go
+--- a/packages/envoy/loadtest/envoyload/api_audit.go
++++ b/packages/envoy/loadtest/envoyload/api_audit.go
+@@ -100,7 +100,7 @@
+ 
+ // auditCountNoJSInTotal is whether the advisories of accounts without JetStream count in the
+ // comparison with api.total. h-v-api-audit-nojs-counted.patch counts them.
+-func auditCountNoJSInTotal() bool { return false }
++func auditCountNoJSInTotal() bool { return true }
+ 
+ // auditHoldDelay is how long the harness's own receive path holds a server's seq-th advisory
+ // before the tally takes it; later messages of that connection, its marker among them, wait

@@ -14,13 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
@@ -60,7 +60,7 @@ func carriedToken(t *testing.T, seen seenRequest) string {
 // four tokens are minted, the two reads carry two tokens, and the second carries no ETag.
 func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{GitHubAPIHost: boundHost})
-	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
+	otherSession, otherKey := storetest.InsertSession(t, pr.st.Pool, profileOperator)
 	before := len(pr.mintsAsked(t))
 	firstGrant, first := pr.grant(t, profileName, profileTarget)
 	secondGrant, second := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, nil)
@@ -120,7 +120,7 @@ func TestTwoGrantsOfOneScopeShareOneTokenAndItsRevalidations(t *testing.T) {
 // call is carried after the lower max-grant.
 func TestALoweredMaxGrantEndsTheLongerGrantOfAScopeAndTheShorterKeepsItsToken(t *testing.T) {
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, scopeAllow), readWorld(), Options{})
-	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
+	otherSession, otherKey := storetest.InsertSession(t, pr.st.Pool, profileOperator)
 	shorterLife, longerLife := 30*60, 2*60*60
 	shorterGrant, shorter := pr.grantAs(t, pr.enrollmentID, pr.key, profileName, profileTarget, &shorterLife)
 	longerGrant, longer := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, &longerLife)
@@ -202,7 +202,7 @@ func TestAGrantCannotRevokeItsScopesTokenThroughTheProxy(t *testing.T) {
 	world := readWorld()
 	world.stored[0] = policytest.Proxied(policytest.TypeSecret(profileSource, profileOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), profileKind)
 	pr := newProfileRig(t, readProfile(githubname.ValueToken, readOnly, "null"), world, Options{})
-	otherSession, otherKey := ciphertest.InsertSession(t, pr.st.Pool, profileOperator)
+	otherSession, otherKey := storetest.InsertSession(t, pr.st.Pool, profileOperator)
 	_, holding := pr.grant(t, profileName, profileTarget)
 	_, revoking := pr.grantAs(t, otherSession, otherKey, profileName, profileTarget, nil)
 	repository := "https://" + boundHost + profileRepository

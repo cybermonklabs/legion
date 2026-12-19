@@ -148,7 +148,7 @@ func TestARelayReplyTokenCannotBeGuessed(t *testing.T) {
 	victimReply := func(token string) string { return relays.replyPrefix + sessions[1] + "." + token }
 	done := func(subject string) {
 		t.Helper()
-		if err := forger.Publish(subject, []byte(relayReplyDone)); err != nil {
+		if err := forger.Publish(subject, []byte(bus.RelayReplyDone)); err != nil {
 			t.Fatalf("publish done on %s: %v", subject, err)
 		}
 		if err := forger.Flush(); err != nil {

@@ -1,0 +1,19 @@
+Captured: a real answer of GitHub's REST API to the pod's GitHub App, on cybermonklabs/legion, a public repository.
+
+# pulls-open.txt
+
+- Command: `gh api -i 'repos/cybermonklabs/legion/pulls?state=open&per_page=10'`
+- Time: 2026-12-07T12:04:44Z (`date -u +%FT%TZ` just before the call).
+- `per_page=10`: the plan's command names `per_page=100`, whose answer was 1.68 MB once redacted (a capture at 2026-12-07T11:20:46Z, replaced by this one); ten pull requests keep the same shape, a full page with a real `Link`, at a tenth of the size.
+- What it holds: `HTTP/1.1 200 OK` and the first page of the open pull requests, 10 of them (none a draft; one comes from a fork, so its `head.repo` is the fork's), with
+  `Link: <https://api.github.com/repositories/1146927990/pulls?state=open&per_page=10&page=2>; rel="next", <https://api.github.com/repositories/1146927990/pulls?state=open&per_page=10&page=47>; rel="last"`.
+  The rate-limit headers are whole.
+- Form: gh's own output, as head-open-check-runs.txt.source.md says: the header block byte for byte, the body written back with `jq -c` after the redactions below, every other byte as GitHub sent it.
+
+## Redactions
+
+- R1, issue keys: 25 occurrences, of 10 distinct keys (6 of the occurrences written in lower case, as in a branch `drill/acme-<n>-…`), in `title`, `head.ref`, `head.label`, `base.ref` and `base.label`. Each issue key of a Dispatch project (a key `dispatch projects` listed at 2026-12-07T11:52:08Z, then `-` and digits, in any letter case, standing as a token of its own) became `ACME-<n>`, or `acme-<n>` where it was written in lower case. The numbers <n> count the distinct keys over all fifteen captures of this directory (head-open, head-merged, head-two-pages, pulls-open, pulls-closed, each in document order, outside the bodies), so one key is one `ACME-<n>` in every file here. The original keys are written nowhere in this repository.
+- R2, the fork's owner: 68 occurrences of the fork owner's login, in any letter case, became `example-fork-org`: in `head.label`, `head.user` and `head.repo` (its `full_name`, its `owner` and every URL that names the owner). That login spells the name of the company that runs the private deployment, which this public repository does not name. The fork itself is public (`"private": false`); its ids and the rest of its fields are as GitHub sent them.
+- R3, the bodies: each of the 10 pull requests' `body` (none was null) became the string `[removed from this fixture: a pull request body names private infrastructure; see the .source.md beside this file]`. This repository's pull request bodies name a private repository, a storage bucket, a cloud project and build Jobs of the deployment, and their prose cannot be checked whole against the deployment's private-name list, so none is kept.
+- Fields checked, in each of the 10 pull requests, for a private repository, bucket, cloud project, host, account or Dispatch key of the deployment (dispatch://INFRA-8421/comment/432634de-7f0b-44f7-acdb-ddd40b75d5f5): every string field of the object, the free-text ones among them `title`, `body`, `head.ref`, `base.ref`, `head.label`, `base.label`, each `labels[].name` and `labels[].description`, `milestone` (null in all 10), `auto_merge` (null in all 10, so no `commit_title` or `commit_message`), `requested_teams` (empty), `head.repo` and `base.repo` (`name`, `full_name`, `description` null, `homepage` `https://cybermonklabs.github.io/legion/` or null, `topics` empty, `language`, `license`), every login and every URL. Only issue keys (R1) and the fork owner's login (R2) were found outside the bodies; after R1 and R2 no field names any of these, and a scan of the file for the deployment's private repository, bucket, cloud project, hosts below `.internal` and `.ts.net`, `gs://`, `projects/`, `roles/` and the company's name finds none.
+- Nothing else was changed.

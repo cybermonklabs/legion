@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/loadtest/envoyload/evaluator.go b/packages/envoy/loadtest/envoyload/evaluator.go
+--- a/packages/envoy/loadtest/envoyload/evaluator.go
++++ b/packages/envoy/loadtest/envoyload/evaluator.go
+@@ -563,6 +563,9 @@
+ 	for i := range e.rules {
+ 		if e.rules[i].Status != ruleNotRun {
+ 			e.rules[i].Status, e.rules[i].MissingSeries = ruleStatus(e.rules[i].Series, served)
++			if len(e.rules[i].Series) > 0 && len(e.rules[i].MissingSeries) == len(e.rules[i].Series) {
++				e.rules[i].Status, e.rules[i].Program, e.rules[i].MissingSeries = ruleNotRun, strings.Join(rulePrograms(e.rules[i].Series), ","), []string{}
++			}
+ 		}
+ 	}
+ 	return nil

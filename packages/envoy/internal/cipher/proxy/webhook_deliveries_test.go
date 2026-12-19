@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -234,7 +234,7 @@ func TestWebhookDeliveryAppsStaySeparate(t *testing.T) {
 		{"github.alice.deliveries", appPerson, 73},
 		{"github.bob.deliveries", "bob@example.com", 84},
 	} {
-		pr.enrollmentID, pr.key = ciphertest.InsertSession(t, pr.st.Pool, row.person)
+		pr.enrollmentID, pr.key = storetest.InsertSession(t, pr.st.Pool, row.person)
 		_, released := pr.grant(t, row.name, "")
 		held := placeholderOf(t, released, row.name, requests.SlotValue)
 		client := pr.client(released.ProxyPassword)
@@ -273,7 +273,7 @@ func TestWebhookDeliveryServicesStaySeparate(t *testing.T) {
 		"system:serviceaccount:example:worker": "legion-worker",
 	}
 	serviceSession := func(service, account string) {
-		pr.enrollmentID, pr.key = ciphertest.InsertSession(t, pr.st.Pool, appPerson)
+		pr.enrollmentID, pr.key = storetest.InsertSession(t, pr.st.Pool, appPerson)
 		if _, err := pr.st.Pool.Exec(t.Context(), `update enrollments set kind='pod', operator=null, subject=$2 where id=$1`, pr.enrollmentID, account); err != nil {
 			t.Fatal(err)
 		}

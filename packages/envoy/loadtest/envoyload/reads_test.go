@@ -1,0 +1,241 @@
+package envoyload
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func capturedStepReader(t *testing.T) func(context.Context, StepServer, string) ([]byte, error) {
+	t.Helper()
+	fixtures := map[string][]byte{
+		"/debug/pprof/heap":         capturedBytes(t, "nats/heap.pb.gz"),
+		"/debug/pprof/heap?debug=1": capturedBytes(t, "nats/heap-debug1.txt"),
+		"/varz":                     capturedBytes(t, "nats/varz.json"),
+		"/raftz":                    capturedBytes(t, "nats/raftz.json"),
+		"memory.current":            capturedBytes(t, "node/memory.current"),
+		"memory.stat":               capturedBytes(t, "node/memory.stat"),
+	}
+	page0, terminal := capturedBytes(t, "nats/jsz-page-0.json"), capturedBytes(t, "nats/jsz-page-1.json")
+	return func(_ context.Context, _ StepServer, path string) ([]byte, error) {
+		if strings.HasPrefix(path, "/jsz?") {
+			u, err := url.Parse(path)
+			if err != nil {
+				return nil, err
+			}
+			if u.Query().Get("offset") == "0" {
+				return page0, nil
+			}
+			return terminal, nil
+		}
+		if raw, ok := fixtures[path]; ok {
+			return raw, nil
+		}
+		return nil, fmt.Errorf("unexpected required read %s", path)
+	}
+}
+
+func TestAStepWhoseReadsLieMoreThanFiveSecondsApartIsFailed(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"within bound", "delayed start", "delayed response", "delayed terminal page", "missing read", "missing memstats", "incorrect memstats sum"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			clock := &eventTestClock{at: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+			readFixture := capturedStepReader(t)
+			collector := &StepCollector{Now: clock.Now, RequireEmptyTerminalPage: true, Servers: []StepServer{{Name: "nats-0"}, {Name: "nats-1"}, {Name: "nats-2"}}, PublishAckSamples: []time.Duration{time.Millisecond, 2 * time.Millisecond}, FetchSamples: []time.Duration{3 * time.Millisecond}}
+			collector.BeforeRead = func(ctx context.Context, server StepServer, path string) error {
+				if name == "delayed start" && server.Name == "nats-0" && path == "/varz" {
+					return clock.Sleep(ctx, 6*time.Second)
+				}
+				return nil
+			}
+			collector.Read = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+				if server.Name == "nats-0" {
+					if name == "delayed response" && path == "/varz" || name == "delayed terminal page" && strings.Contains(path, "terminal=true") {
+						if err := clock.Sleep(ctx, 6*time.Second); err != nil {
+							return nil, err
+						}
+					}
+					if name == "missing read" && path == "/raftz" {
+						return nil, errors.New("required response was missing")
+					}
+				}
+				raw, err := readFixture(ctx, server, path)
+				if server.Name == "nats-0" && path == "/debug/pprof/heap?debug=1" {
+					if name == "missing memstats" {
+						raw = bytes.Replace(raw, []byte("# runtime.MemStats"), nil, 1)
+					}
+					if name == "incorrect memstats sum" {
+						raw = bytes.Replace(raw, []byte("# GCSys = "), []byte("# GCSys = 1"), 1)
+					}
+				}
+				return raw, err
+			}
+			record, err := collector.Collect(context.Background(), "memory", 0, 1)
+			wantPass := name == "within bound"
+			if wantPass != (err == nil) || record.Collection.Within5S != wantPass {
+				t.Fatalf("step %s: within_5s=%t error=%v failures=%+v", name, record.Collection.Within5S, err, record.Failures)
+			}
+			if len(record.Servers) != 3 || record.PublishAck.Count != 2 || record.Fetch.Count != 1 {
+				t.Fatalf("missing server or latency summaries: %+v", record)
+			}
+			if strings.HasPrefix(name, "delayed") && (record.Collection.SpanS == nil || *record.Collection.SpanS < 6) {
+				t.Fatalf("delayed interval excluded from collection: %+v", record.Collection)
+			}
+			for _, server := range record.Servers {
+				if len(server.JSZPages) != 3 {
+					t.Fatalf("%s terminal page was not read: %+v", server.Server, server.JSZPages)
+				}
+				for _, read := range allStepReads(server) {
+					if read.StartedAt.IsZero() || read.FinishedAt.IsZero() {
+						t.Fatalf("missing timestamps for %s %s", server.Server, read.Path)
+					}
+					if read.Error == nil && read.CompletedAt == nil {
+						t.Fatalf("successful read has no completion: %+v", read)
+					}
+				}
+			}
+			if wantPass {
+				if record.Servers[0].MemStats == nil || record.Servers[0].MemStatsSumHolds == nil || !*record.Servers[0].MemStatsSumHolds {
+					t.Fatal("MemStats sum was not checked")
+				}
+				if rate, err := KVWriteRate(10, 30, 10*time.Second); err != nil || rate != 2 {
+					t.Fatalf("KV writes/s=%v %v", rate, err)
+				}
+				if got := StreamBytesPerDeliveredMessage(1000, 4); got == nil || *got != 250 {
+					t.Fatalf("stream bytes/delivery=%v", got)
+				}
+				var resources ProcessResourceSummary
+				at := clock.Now()
+				if err := resources.Observe(at, 100, time.Second); err != nil {
+					t.Fatal(err)
+				}
+				if err := resources.Observe(at.Add(time.Second), 80, 1500*time.Millisecond); err != nil {
+					t.Fatal(err)
+				}
+				if *resources.PeakMemoryBytes != 100 || *resources.EndMemoryBytes != 80 || *resources.PeakCPUCores != 0.5 || *resources.EndCPUCores != 0.5 {
+					t.Fatalf("peak/end resources: %+v", resources)
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				var times []time.Time
+				err := CollectConsumerReads(ctx, clock.Now, clock.Sleep, func(context.Context) (any, error) { return "consumer positions", nil }, func(read ConsumerReadRecord) error {
+					times = append(times, read.At)
+					if len(times) == 3 {
+						cancel()
+					}
+					return nil
+				})
+				if !errors.Is(err, context.Canceled) || len(times) != 3 || times[1].Sub(times[0]) != 10*time.Second || times[2].Sub(times[1]) != 10*time.Second {
+					t.Fatalf("10-second consumer reads: %v, %v", times, err)
+				}
+			}
+		})
+	}
+	t.Run("servers collect concurrently", func(t *testing.T) {
+		t.Parallel()
+		fixture := capturedStepReader(t)
+		var mu sync.Mutex
+		started := map[string]bool{}
+		ready := make(chan struct{})
+		collector := &StepCollector{Servers: []StepServer{{Name: "first"}, {Name: "second"}, {Name: "third"}}}
+		collector.Read = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+			if path == "/debug/pprof/heap" {
+				mu.Lock()
+				started[server.Name] = true
+				if len(started) == 3 {
+					close(ready)
+				}
+				mu.Unlock()
+				select {
+				case <-ready:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return fixture(ctx, server, path)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := collector.Collect(ctx, "memory", 0, 1); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestTheMemoryRunHasNoAuditSubscriber(t *testing.T) {
+	t.Parallel()
+	for _, present := range []bool{false, true} {
+		t.Run(fmt.Sprintf("subscriber_present=%t", present), func(t *testing.T) {
+			t.Parallel()
+			before := capturedBytes(t, "audit/subsz-ENVOY-before.json")
+			after := capturedBytes(t, "audit/subsz-ENVOY-after.json")
+			fixture := capturedStepReader(t)
+			var accounts []string
+			collector := &StepCollector{CheckNoAuditSubscribers: true, Servers: []StepServer{{Name: "nats-0", Accounts: []string{"ENVOY", "SYS", "NOJS", "AUDIT"}}}}
+			collector.Read = func(ctx context.Context, server StepServer, path string) ([]byte, error) {
+				if strings.HasPrefix(path, "/subsz?") {
+					u, err := url.Parse(path)
+					if err != nil {
+						return nil, err
+					}
+					if u.Query().Get("subs") != "1" || u.Query().Get("test") != "$JS.EVENT.ADVISORY.API" {
+						return nil, fmt.Errorf("wrong advisory filter: %s", path)
+					}
+					account := u.Query().Get("acc")
+					accounts = append(accounts, account)
+					if present && account == "ENVOY" {
+						return after, nil
+					}
+					return before, nil
+				}
+				return fixture(ctx, server, path)
+			}
+			record, err := collector.Collect(context.Background(), "memory", 0, 1)
+			if present != (err != nil) || record.Collection.Within5S == present {
+				t.Fatalf("audit subscriber present=%t: %v %+v", present, err, record.Failures)
+			}
+			if !slices.Equal(accounts, []string{"ENVOY", "SYS", "NOJS", "AUDIT"}) {
+				t.Fatalf("not every account checked: %v", accounts)
+			}
+			read := record.Servers[0].AdvisorySubscribers[0]
+			if read.Subscriptions == nil || (*read.Subscriptions > 0) != present {
+				t.Fatalf("subscriber evidence: %+v", read)
+			}
+		})
+	}
+}
+
+func TestTheSteppedScheduleHasSixPointsFromOneToTenTimes(t *testing.T) {
+	t.Parallel()
+	if !reflect.DeepEqual(SteppedSchedulePoints, []int{1, 2, 4, 6, 8, 10}) {
+		t.Fatalf("stepped points: %v", SteppedSchedulePoints)
+	}
+	profiles, err := CommittedProfiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range profiles.Versions {
+		base, err := ResolveProfile(profiles, version.Name, "1", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, factor := range SteppedSchedulePoints {
+			resolved, err := ResolveProfile(profiles, version.Name, strconv.Itoa(factor), nil)
+			if err != nil {
+				t.Fatalf("%s at %dx: %v", version.Name, factor, err)
+			}
+			if resolved.Axes.LiveSessions.Value != base.Axes.LiveSessions.Value*float64(factor) || !reflect.DeepEqual(resolved.Axes.TopicsPerSession.Value, base.Axes.TopicsPerSession.Value) || !reflect.DeepEqual(resolved.Axes.RecipientsPerMessageByKind.Value, base.Axes.RecipientsPerMessageByKind.Value) {
+				t.Fatalf("%s at %dx did not resolve independent axes", version.Name, factor)
+			}
+		}
+	}
+}

@@ -1,0 +1,9 @@
+diff --git a/packages/envoy/cmd/listener/apart_control_import.go b/packages/envoy/cmd/listener/apart_control_import.go
+new file mode 100644
+--- /dev/null
++++ b/packages/envoy/cmd/listener/apart_control_import.go
+@@ -0,0 +1,4 @@
++package main
++
++// Negative control for ip-v-apart: cmd/listener must not import internal/intake.
++import _ "github.com/sjawhar/envoy/internal/intake/processor"

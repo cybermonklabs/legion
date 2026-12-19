@@ -448,9 +448,9 @@ func TerminalStatusState(state string) bool {
 // the record does not keep (TerminalStatusState): a pending status is never recorded, so a newer
 // pending status leaves the recorded one in place.
 //
-// Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
-// GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener drops it.
+// Its callers are the CI reconcile's githubRepoStatusObservation and the intake's head reads
+// (GithubStatusObservation), for each status of GET /repos/{owner}/{repo}/commits/{sha}/status. No
+// webhook maps a status: GitHub's status event carries no pull request, and the listener drops it.
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)
@@ -461,6 +461,21 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	obs.URL = truncateWithEllipsis(obs.URL, maxEnvelopeTextRunes)
 	obs.Description = truncateWithEllipsis(obs.Description, maxEnvelopeTextRunes)
 	return obs, true
+}
+
+// GithubStatusObservation maps one commit status object, in the shape GitHub's REST answer
+// GET /repos/{owner}/{repo}/commits/{ref}/status lists each status in (context, state, created_at,
+// target_url, description), to the observation the CI store records under owner/repo, pull request
+// number and head sha, as NormalizeStatusObservation keeps it. The sha and the number come from the
+// caller, because a listed status carries neither. The intake's head reads (internal/intake/reads)
+// read statuses as such objects.
+func GithubStatusObservation(object map[string]any, owner, repo, number, sha string) (StatusObservation, bool) {
+	return NormalizeStatusObservation(StatusObservation{
+		Owner: owner, Repo: repo, Number: number, SHA: sha,
+		Context: stringValue(object["context"]), State: stringValue(object["state"]),
+		CreatedAt: stringValue(object["created_at"]), URL: stringValue(object["target_url"]),
+		Description: stringValue(object["description"]),
+	})
 }
 
 // LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
@@ -588,7 +603,7 @@ func SlackEnvelope(input SlackEnvelopeInput) Envelope {
 		EventID:        input.EventID,
 		Source:         "slack",
 		SourceEventID:  stringValue(input.Body["event_id"]),
-		Topic:          SlackSubject(team, channel, slackKind(input.Body)),
+		Topic:          SlackSubject(team, channel, SlackKind(input.Body)),
 		DedupeKey:      "slack." + stringValue(input.Body["event_id"]),
 		IssuedAt:       NowMillis(),
 		PayloadSummary: slackSummary(input.Body, text),
@@ -607,7 +622,7 @@ func SlackEnvelopes(input SlackEnvelopeInput) []Envelope {
 		channel := stringValue(event["channel"])
 		if team != "" && channel != "" {
 			threaded := item
-			threaded.Topic = SlackThreadSubject(team, channel, thread, slackKind(input.Body))
+			threaded.Topic = SlackThreadSubject(team, channel, thread, SlackKind(input.Body))
 			// Thread copy FIRST, sharing the base dedupe key: per-(key, session)
 			// dedupe + publish-order delivery means a dual-subscribed session gets
 			// one push labeled with the most specific topic, while thread-only and
@@ -1407,7 +1422,10 @@ func mentionWord(ch rune) bool {
 	return false
 }
 
-func slackKind(body map[string]any) string {
+// SlackKind is a Slack event's kind: `mention` for an app_mention, and `message` for every other
+// event. Its subjects end in it (SlackSubject), its payload names it, and the webhook handler
+// counts a delivery's event by it (internal/webhook), so all three read one function.
+func SlackKind(body map[string]any) string {
 	event := mapValue(body["event"])
 	if stringValue(event["type"]) == "app_mention" {
 		return "mention"
@@ -1477,7 +1495,7 @@ func slackPayload(body map[string]any, text string) string {
 	event := mapValue(body["event"])
 	message := slackMessage(event)
 	subtype := stringValue(event["subtype"])
-	data := map[string]string{"kind": slackKind(body)}
+	data := map[string]string{"kind": SlackKind(body)}
 	data["event_type"] = stringValue(event["type"])
 	data["subtype"] = subtype
 	data["team_id"] = stringValue(body["team_id"])
@@ -1717,60 +1735,95 @@ func (w *slackTextWalk) walk(value any) {
 // object that is read is read with measure cleared, so every rich_text nested inside it is read as
 // part of it, and a chain of them costs one pass and not one per level.
 func slackWalkPieces(value any, measure string, visit func(string) bool) bool {
-	switch node := value.(type) {
-	case map[string]any:
-		if measure != "" && stringValue(node["type"]) == "rich_text" {
-			if slackOwnWordsOnly(node, measure) {
-				return true
-			}
-			measure = ""
-		}
-		if fallback, isString := node[slackFallbackField].(string); isString && strings.TrimSpace(fallback) != "" {
-			return slackWalkFallback(node, fallback, measure, visit)
-		}
-		return slackWalkObject(node, measure, visit)
-	case []any:
-		for _, item := range node {
-			if !slackWalkPieces(item, measure, visit) {
-				return false
-			}
-		}
+	type walkFrame struct {
+		isObj        bool
+		node         map[string]any
+		keys         []string
+		arr          []any
+		index        int
+		measure      string
+		yielded      []string
+		fallback     string
+		fallbackSaid bool
 	}
-	return true
-}
-
-// slackWalkFallback reads an object that carries fallback, a string holding a word: every other key
-// of it first, through slackWalkObject, with visit wrapped to note whether the subtree yields
-// fallback, then fallback itself unless it did. Only such an object pays for the wrapper, so every
-// other object's pieces reach visit with no call in between.
-func slackWalkFallback(node map[string]any, fallback, measure string, visit func(string) bool) bool {
-	said := false
-	if !slackWalkObject(node, measure, func(piece string) bool {
-		said = said || piece == fallback
+	var stack []walkFrame
+	var activeFallbacks []int
+	emit := func(piece string) bool {
+		for _, idx := range activeFallbacks {
+			if stack[idx].fallback == piece {
+				stack[idx].fallbackSaid = true
+			}
+		}
 		return visit(piece)
-	}) {
-		return false
 	}
-	return said || visit(fallback)
-}
+	push := func(v any, m string) {
+		switch node := v.(type) {
+		case map[string]any:
+			if m != "" && stringValue(node["type"]) == "rich_text" {
+				// slackOwnWordsOnly passes measure == "", so it cannot recurse back here.
+				if slackOwnWordsOnly(node, m) {
+					return
+				}
+				m = ""
+			}
+			var fb string
+			if s, isString := node[slackFallbackField].(string); isString && strings.TrimSpace(s) != "" {
+				fb = s
+			}
+			stack = append(stack, walkFrame{
+				isObj:    true,
+				node:     node,
+				keys:     slackWalkKeys(node),
+				measure:  m,
+				fallback: fb,
+			})
+			if fb != "" {
+				activeFallbacks = append(activeFallbacks, len(stack)-1)
+			}
+		case []any:
+			if len(node) > 0 {
+				stack = append(stack, walkFrame{arr: node, measure: m})
+			}
+		}
+	}
 
-// slackWalkObject reads an object's keys in the order slackWalkKeys gives them, as slackWalkPieces
-// describes: a string under a display name is a piece unless the object has already yielded it
-// under another, and every other value is descended into.
-func slackWalkObject(node map[string]any, measure string, visit func(string) bool) bool {
-	var yielded []string
-	for _, key := range slackWalkKeys(node) {
-		text, isString := node[key].(string)
+	push(value, measure)
+	for len(stack) > 0 {
+		top := &stack[len(stack)-1]
+		if !top.isObj {
+			if top.index >= len(top.arr) {
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			item := top.arr[top.index]
+			m := top.measure
+			top.index++
+			push(item, m)
+			continue
+		}
+		if top.index >= len(top.keys) {
+			fb, said := top.fallback, top.fallbackSaid
+			stack = stack[:len(stack)-1]
+			if fb != "" {
+				activeFallbacks = activeFallbacks[:len(activeFallbacks)-1]
+				if !said && !emit(fb) {
+					return false
+				}
+			}
+			continue
+		}
+		key := top.keys[top.index]
+		top.index++
+		child := top.node[key]
+		text, isString := child.(string)
 		switch {
 		case !isString:
-			if !slackWalkPieces(node[key], measure, visit) {
-				return false
-			}
-		case strings.TrimSpace(text) == "" || slices.Contains(yielded, text):
+			push(child, top.measure)
+		case strings.TrimSpace(text) == "" || slices.Contains(top.yielded, text):
 			// No word to read, or this object's own word under a second of its names.
 		default:
-			yielded = append(yielded, text)
-			if !visit(text) {
+			top.yielded = append(top.yielded, text)
+			if !emit(text) {
 				return false
 			}
 		}

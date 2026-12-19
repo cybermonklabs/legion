@@ -80,3 +80,11 @@ Each target's outputs, kept in its leg's artifact, hold the normal and control c
 
 On a runner with Docker, `bazel test --config=ci //packages/envoy:intake_receiver_image_amd64` (or `_arm64` on arm64) runs it.
 It needs Docker, so it does not run in an issue pod.
+
+## The intake processor's image
+
+`//packages/envoy:intake_processor_image_amd64`, tagged `x86_64`, and `//packages/envoy:intake_processor_image_arm64`, untagged and so of the arm64 class, build `packages/envoy/docker/intake-processor.Dockerfile` the same way, each on a runner of its own architecture.
+Their data declare each Dockerfile input, the command's non-test `go_srcs` (`intake_processor_go_srcs`) among them, and their deps (`intake_processor_image_check`) hold the wrapper, `.github/scripts/test-intake-processor-image.sh`, the checker, `.github/scripts/check-intake-processor-image.sh`, and `//packages/envoy/cmd/intake-receiver:intake-receiver`.
+The wrapper's negative control copies that receiver executable into a disposable processor container and requires the checker to refuse it with exit 65, as the receiver's does with the listener.
+
+On a runner with Docker, `bazel test --config=ci //packages/envoy:intake_processor_image_amd64` (or `_arm64` on arm64) runs it.

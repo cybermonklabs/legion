@@ -107,9 +107,20 @@
       "!packages/envoy/internal/dispatch/api/testdata/broker-refusals.json",
       "!packages/envoy/internal/dispatch/api/testdata/search_split/**",
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
+      "!packages/envoy/cmd/intake-hooks/testdata/orgs-hooks.json",
+      "!packages/envoy/cmd/intake-hooks/testdata/repos-hooks-1.json",
+      "!packages/envoy/cmd/intake-hooks/testdata/repos-hooks-2.json",
+      "!packages/envoy/internal/intake/processor/testdata/ci-lane/*.golden.json",
+      "!packages/envoy/internal/intake/receiver/testdata/slack/event_callback.json",
+      "!packages/envoy/internal/webhook/testdata/slack-*.json",
+      "!packages/envoy/internal/intake/reconcile/testdata/covered-repositories-*.json",
       "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/infra/aws/testdata/legacy/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!packages/envoy/loadtest/envoyload/testdata/captured/**",
+      "!packages/envoy/loadtest/envoyload/testdata/generator-corpus/**",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-*.json",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record*.json"
     ]
   },
   "linter": {

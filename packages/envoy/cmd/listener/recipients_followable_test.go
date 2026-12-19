@@ -51,65 +51,12 @@ func countRecipientsOf(t *testing.T, d *listenerDeps, subject string) *int {
 // into a subject reaching another session.
 func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 	t.Parallel()
-	const sessionID = "ses_judged_topics"
-	victimOld := contracts.LegacyAgentSubject("ses_judged_victim")
-	const victimNew = "notifications.agent.PRIV.ses_judged_victim"
-	const team = "notifications.team.judged-squad"
-	exception := bus.ExceptionTopicPrefix + team
-	const (
-		pairFoo     = "notifications.envoy.exceptions.foo.*"
-		pairBar     = "notifications.envoy.exceptions.*.bar"
-		pairSubject = "notifications.envoy.exceptions.foo.bar"
-		pairMerge   = "notifications.envoy.exceptions.>"
-	)
-	for _, row := range []struct {
-		name     string
-		topics   []string
-		subject  string
-		held     bool
-		narrowed bool
-		// merge, when set, is the subject the filter's reduction merges topics into.
-		merge string
-		want  int
-	}{
-		{"a controller lane whose role the session does not hold", []string{lostLane}, lostLane, false, false, "", 0},
-		{"another session's inbox in the old form", []string{victimOld}, victimOld, false, false, "", 0},
-		{"another session's inbox in the new form", []string{victimNew}, victimNew, false, false, "", 0},
-		{"a failed-delivery exception lane", []string{exception}, exception, false, false, "", 0},
-		{"a wildcard reaching a private stream subject", []string{"notifications.>"}, team, false, false, "", 0},
-		{"a topic that does not begin with notifications.", []string{"*.team.>"}, team, false, false, "", 0},
-		{"a topic the deployed stream does not capture", []string{team}, team, false, true, "", 1},
-		{"a wildcard the deployed stream does not capture", []string{"notifications.team.*"}, team, false, true, "", 1},
-		{"a pair of wildcards the filter merges into another session's subjects", []string{pairFoo, pairBar}, pairSubject, false, false, pairMerge, 0},
-		{"control: the lane of the role the session holds", []string{lostLane}, lostLane, true, false, "", 1},
-		{"control: a team topic", []string{team}, team, false, false, "", 1},
-	} {
-		for _, store := range []string{"interest row", "known-session record"} {
+	for _, row := range judgedTopicRows() {
+		for _, store := range judgedTopicStores {
 			t.Run(row.name+", in its "+store, func(t *testing.T) {
-				url := testnats.URL(t)
-				client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
-				if err != nil {
-					t.Fatalf("connect the listener: %v", err)
-				}
-				t.Cleanup(client.Close)
-				rig := newKnownSessionRigOn(t, client, url)
-				waitForRegistry(t, rig.harness.registry)
-				if row.held {
-					claimRoles(t, rig.harness.registry, sessionID, lostLaneRole)
-				}
-				if store == "interest row" {
-					storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, row.topics...)
-				} else {
-					if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: sessionID, Topics: row.topics}); err != nil {
-						t.Fatalf("write %s's known-session record naming %v: %v", sessionID, row.topics, err)
-					}
-					waitFor(t, "the known-session store to hold "+sessionID+"'s record", func() bool {
-						record, ok := rig.known.Get(sessionID)
-						return ok && !slices.ContainsFunc(row.topics, func(topic string) bool { return !slices.Contains(record.Topics, topic) })
-					})
-				}
+				rig, client := newJudgedTopicRig(t, row, store)
 				if row.narrowed {
-					conn := testnats.Connect(t, url)
+					conn := testnats.Connect(t, rig.url)
 					t.Cleanup(conn.Close)
 					js, err := conn.JetStream()
 					if err != nil {
@@ -125,23 +72,7 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 				} else if row.want == 1 && !client.DeployedStreamCaptures(row.subject) {
 					t.Fatalf("UNKNOWN: the deployed stream does not capture %s in a row that does not narrow it", row.subject)
 				}
-				if row.merge != "" {
-					for _, topic := range row.topics {
-						if bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
-							t.Fatalf("UNKNOWN: %s reaches a private stream subject by itself, so the row is no merge", topic)
-						}
-					}
-					if got := bus.SessionConsumerFilters(row.topics); !slices.Equal(got, []string{row.merge}) || !bus.ReachesPrivateStreamSubject(sessionID, row.merge, nil) {
-						t.Fatalf("UNKNOWN: %v reduce to %v, want %s alone, which reaches another session's subjects", row.topics, got, row.merge)
-					}
-				}
-				filter, err := rig.deps.consumers.storedRowFilter(t.Context(), rig.harness.registry, sessionID, row.topics)
-				if err != nil {
-					t.Fatalf("build the filter of %s from %v: %v", sessionID, row.topics, err)
-				}
-				if delivers := slices.ContainsFunc(filter, func(subject string) bool { return bus.SubjectContains(subject, row.subject) }); delivers != (row.want == 1) {
-					t.Fatalf("UNKNOWN: the filter built from %v is %v, which delivers %s: %t, against the row's want of %d recipients", row.topics, filter, row.subject, delivers, row.want)
-				}
+				filter := requireJudgedTopicPremises(t, rig, row)
 				recipients := countRecipientsOf(t, rig.deps, row.subject)
 				if row.merge != "" {
 					// No stream subject captures the pair's subject, so its publish takes core NATS
@@ -150,11 +81,121 @@ func TestTheCountAndTheFilterJudgeAStoredTopicByOneRule(t *testing.T) {
 					recipients, _ = recipientCounts(t.Context(), rig.deps, row.subject, lostLaneSender, true)
 				}
 				if recipients == nil || *recipients != row.want {
-					t.Fatalf("a publish on %s counts %v recipients with %s's %s naming %v, want %d: the filter built from those topics is %v", row.subject, countOrNone(recipients), sessionID, store, row.topics, row.want, filter)
+					t.Fatalf("a publish on %s counts %v recipients with %s's %s naming %v, want %d: the filter built from those topics is %v", row.subject, countOrNone(recipients), judgedTopicSession, store, row.topics, row.want, filter)
 				}
 			})
 		}
 	}
+}
+
+// judgedTopicSession is the session whose topics each row of judgedTopicRows stores.
+const judgedTopicSession = "ses_judged_topics"
+
+// judgedTopicStores are the two stores a row of judgedTopicRows names its session's topics in.
+var judgedTopicStores = []string{"interest row", "known-session record"}
+
+// judgedTopicRow is one row of judgedTopicRows: the topics judgedTopicSession's store names, the
+// subject a message is stored on, whether the session holds lostLaneRole, whether the row narrows
+// the deployed stream so that it no longer captures the subject, the subject the filter's
+// reduction merges the topics into where the row is a merge, and the recipients the judgment
+// counts.
+type judgedTopicRow struct {
+	name     string
+	topics   []string
+	subject  string
+	held     bool
+	narrowed bool
+	// merge, when set, is the subject the filter's reduction merges topics into.
+	merge string
+	want  int
+}
+
+// judgedTopicRows is the table of the one judgment of a stored topic that the publish route's
+// count and the stream census share with the filter built from a stored row: each kind of topic
+// that judgment drops, the narrowed stream's two rows, the pair the filter's reduction merges, and
+// the two controls (TestTheCountAndTheFilterJudgeAStoredTopicByOneRule says what each row is).
+func judgedTopicRows() []judgedTopicRow {
+	victimOld := contracts.LegacyAgentSubject("ses_judged_victim")
+	const victimNew = "notifications.agent.PRIV.ses_judged_victim"
+	const team = "notifications.team.judged-squad"
+	exception := bus.ExceptionTopicPrefix + team
+	const (
+		pairFoo     = "notifications.envoy.exceptions.foo.*"
+		pairBar     = "notifications.envoy.exceptions.*.bar"
+		pairSubject = "notifications.envoy.exceptions.foo.bar"
+		pairMerge   = "notifications.envoy.exceptions.>"
+	)
+	return []judgedTopicRow{
+		{"a controller lane whose role the session does not hold", []string{lostLane}, lostLane, false, false, "", 0},
+		{"another session's inbox in the old form", []string{victimOld}, victimOld, false, false, "", 0},
+		{"another session's inbox in the new form", []string{victimNew}, victimNew, false, false, "", 0},
+		{"a failed-delivery exception lane", []string{exception}, exception, false, false, "", 0},
+		{"a wildcard reaching a private stream subject", []string{"notifications.>"}, team, false, false, "", 0},
+		{"a topic that does not begin with notifications.", []string{"*.team.>"}, team, false, false, "", 0},
+		{"a topic the deployed stream does not capture", []string{team}, team, false, true, "", 1},
+		{"a wildcard the deployed stream does not capture", []string{"notifications.team.*"}, team, false, true, "", 1},
+		{"a pair of wildcards the filter merges into another session's subjects", []string{pairFoo, pairBar}, pairSubject, false, false, pairMerge, 0},
+		{"control: the lane of the role the session holds", []string{lostLane}, lostLane, true, false, "", 1},
+		{"control: a team topic", []string{team}, team, false, false, "", 1},
+	}
+}
+
+// newJudgedTopicRig is a listener over a fresh account of the shared server, whose client reads
+// the deployed stream's subjects every 100 ms, with row's topics stored for judgedTopicSession in
+// store, one of judgedTopicStores, and lostLaneRole claimed for that session where the row holds
+// it. It returns once the registry's caches are ready and the store holds the topics.
+func newJudgedTopicRig(t *testing.T, row judgedTopicRow, store string) (*knownSessionRig, *bus.Client) {
+	t.Helper()
+	url := testnats.URL(t)
+	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), bus.WithStreamSubjectsRefresh(100*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect the listener: %v", err)
+	}
+	t.Cleanup(client.Close)
+	rig := newKnownSessionRigOn(t, client, url)
+	waitForRegistry(t, rig.harness.registry)
+	if row.held {
+		claimRoles(t, rig.harness.registry, judgedTopicSession, lostLaneRole)
+	}
+	if store == "interest row" {
+		storeRawRow(t, rig.harness.registry, rig.harness.client, judgedTopicSession, row.topics...)
+	} else {
+		if err := rig.known.RecordWithin(t.Context(), session.KnownSession{SessionID: judgedTopicSession, Topics: row.topics}); err != nil {
+			t.Fatalf("write %s's known-session record naming %v: %v", judgedTopicSession, row.topics, err)
+		}
+		waitFor(t, "the known-session store to hold "+judgedTopicSession+"'s record", func() bool {
+			record, ok := rig.known.Get(judgedTopicSession)
+			return ok && !slices.ContainsFunc(row.topics, func(topic string) bool { return !slices.Contains(record.Topics, topic) })
+		})
+	}
+	return rig, client
+}
+
+// requireJudgedTopicPremises fails as UNKNOWN a row whose case does not hold, and answers the
+// filter of judgedTopicSession's consumer built from the row's topics, as a relay restart builds
+// it from a stored row (sessionDelivery.storedRowFilter): a merge row whose topics reach a private
+// stream subject by themselves, or do not reduce to its merge alone, which reaches another
+// session's subjects; and a row whose want that filter contradicts.
+func requireJudgedTopicPremises(t *testing.T, rig *knownSessionRig, row judgedTopicRow) []string {
+	t.Helper()
+	if row.merge != "" {
+		for _, topic := range row.topics {
+			if bus.ReachesPrivateStreamSubject(judgedTopicSession, topic, nil) {
+				t.Fatalf("UNKNOWN: %s reaches a private stream subject by itself, so the row is no merge", topic)
+			}
+		}
+		if got := bus.SessionConsumerFilters(row.topics); !slices.Equal(got, []string{row.merge}) || !bus.ReachesPrivateStreamSubject(judgedTopicSession, row.merge, nil) {
+			t.Fatalf("UNKNOWN: %v reduce to %v, want %s alone, which reaches another session's subjects", row.topics, got, row.merge)
+		}
+	}
+	filter, err := rig.deps.consumers.storedRowFilter(t.Context(), rig.harness.registry, judgedTopicSession, row.topics)
+	if err != nil {
+		t.Fatalf("build the filter of %s from %v: %v", judgedTopicSession, row.topics, err)
+	}
+	if delivers := slices.ContainsFunc(filter, func(subject string) bool { return bus.SubjectContains(subject, row.subject) }); delivers != (row.want == 1) {
+		t.Fatalf("UNKNOWN: the filter built from %v is %v, which delivers %s: %t, against the row's want of %d recipients", row.topics, filter, row.subject, delivers, row.want)
+	}
+	return filter
 }
 
 // A publish on a topic no stream subject captures, which the send takes over core NATS, leaves

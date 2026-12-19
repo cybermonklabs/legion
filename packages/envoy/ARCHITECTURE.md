@@ -29,6 +29,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
+- `cmd/intake-processor` with `internal/intake/{processor,cilane,pending,held,handover,github,reads,reconcile,sweep,admin,hooks,lease,admission,selective}`:
+  webhook intake's private processor, which consumes stored receipts, hosts the CI fold, publishes the CI lane and, once Dispatch hands its CI loops over, runs CI reconcile, verify and read answers and the App-hook sweep.
+  `cmd/intake-processor/README.md` holds its settings, metrics, log lines and admin requests, and `cmd/intake-hooks` lists the GitHub hooks that deliver to intake.
+
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
   A new route is a `/api/v2` row file; only a test hook is a new `/api/v1` file.
 

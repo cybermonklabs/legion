@@ -151,7 +151,10 @@ harness_test(
 harness_test(
     name = "dev_broker_test",
     src = "dev-broker.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//packages/envoy/internal/intake/sweep:testdata/app-deliveries-1.json",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )

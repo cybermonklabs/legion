@@ -66,7 +66,7 @@ func claimWindowHead(t *testing.T, listenerApp string) *windowHead {
 		window: windowRun(2, "failure", "2026-11-22T00:06:00Z", windowApp),
 	}
 	for _, run := range []contracts.CIObservation{h.ciOK, h.window} {
-		if err := h.s.Record(context.Background(), run); err != nil {
+		if _, err := h.s.Record(context.Background(), run); err != nil {
 			t.Fatalf("record %s: %v", run.CheckName, err)
 		}
 	}
@@ -93,7 +93,7 @@ func (h *windowHead) pass() {
 // store's cache holds the record with it.
 func (h *windowHead) observe(t *testing.T, run contracts.CIObservation) {
 	t.Helper()
-	if err := h.s.Record(context.Background(), run); err != nil {
+	if _, err := h.s.Record(context.Background(), run); err != nil {
 		t.Fatalf("record %s run %d: %v", run.CheckName, run.CheckRunID, err)
 	}
 	waitHeadCached(t, func(st State) bool { return uint64(st.Checks[run.CheckName].CheckRunID) == run.CheckRunID }, h.s)
@@ -571,7 +571,7 @@ func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 			t.Fatalf("the record is not marked Overflowed: %+v", overflowed)
 		}
 
-		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, 0, now)
 		if h.pub.count() != 1 {
 			t.Fatalf("no-request resettlement published an Overflowed record: %d settlements in all, want 1", h.pub.count())
 		}
@@ -597,7 +597,7 @@ func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 		inProg.AppID = windowApp
 		h.observe(t, inProg)
 
-		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ClaimedAt, 0, now)
+		h.z.publish(h.pub, logging.New("test"), verifyRecordKey, claimed.SHA, claimed.Generation, claimed.Hash(), claimed.Claim.ID, claimed.Claim.ClaimedAt, 0, now)
 		if h.pub.count() != 1 {
 			t.Fatalf("no-request resettlement published a head with an in_progress merge-window run: %d settlements in all, want 1", h.pub.count())
 		}

@@ -21,14 +21,16 @@ import (
 func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 	t.Parallel()
 	const receiverAccount = "system:serviceaccount:example-ns:intake-receiver"
-	listed, err := config.ParseNATSServices("intake-receiver/-/*="+receiverAccount, boot.Settings{})
+	const processorAccount = "system:serviceaccount:example-ns:intake-processor"
+	listed, err := config.ParseNATSServices("intake-receiver/-/*="+receiverAccount+" intake-processor/-/*="+processorAccount, boot.Settings{})
 	require.NoError(t, err)
 	for _, row := range []struct {
 		kind                             config.NATSServiceKind
 		account, inbox, allowed, refused string
 		grant                            natsgrant.Permissions
 	}{
-		{config.NATSIntakeReceiver, receiverAccount, bus.IntakeReceiverInbox, bus.IntakeDeliverySubjects + ".github.sender.attempt", "$KV." + bus.CIStateBucket + ".probe", natsgrant.IntakeReceiver()},
+		{config.NATSIntakeReceiver, receiverAccount, bus.IntakeReceiverInbox, bus.IntakeDeliverySubjects + ".github.sender.attempt", "$KV." + bus.IntakeStateBucket + ".probe", natsgrant.IntakeReceiver()},
+		{config.NATSIntakeProcessor, processorAccount, bus.IntakeProcessorInbox, "$KV." + bus.IntakeStateBucket + ".probe", bus.IntakeDeliverySubjects + ".github.sender.attempt", natsgrant.IntakeProcessor()},
 	} {
 		t.Run(string(row.kind), func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
@@ -40,6 +42,8 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 			js, err := admin.JetStream(testnats.MaxWait(t))
 			require.NoError(t, err)
 			_, err = js.AddStream(&nats.StreamConfig{Name: bus.IntakeDeliveriesStream, Subjects: []string{bus.IntakeDeliverySubjects + ".>"}})
+			require.NoError(t, err)
+			_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.IntakeStateBucket})
 			require.NoError(t, err)
 			_, err = js.CreateKeyValue(&nats.KeyValueConfig{Bucket: bus.CIStateBucket})
 			require.NoError(t, err)
@@ -68,6 +72,9 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 				return err
 			})
 			client.refused(t, row.refused, []byte("not stored"))
+			if row.kind == config.NATSIntakeReceiver {
+				client.refused(t, "$KV."+bus.CIStateBucket+".probe", []byte("not stored"))
+			}
 			_, err = client.SubscribeSync("_INBOX.>")
 			require.NoError(t, err)
 			require.NoError(t, client.Flush())
@@ -75,7 +82,8 @@ func TestAnIntakeServiceIsAnsweredWithItsGrant(t *testing.T) {
 			client.Close()
 			service.Close()
 
-			// An unlisted receiver token must not fall back to a listener or host grant.
+			// Leave this kind out while keeping the other one: an unknown token must not fall
+			// back to the other intake grant, the listener grant or the host grant.
 			var omitted []config.NATSService
 			for _, entry := range listed {
 				if entry.Kind != row.kind {

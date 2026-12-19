@@ -20,31 +20,14 @@ type CILane interface {
 	PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 }
 
-// GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
-// as any other event it does not record.
-type GitHubOption func(*githubOptions)
-
-type githubOptions struct {
-	ciLane    CILane
-	ciCounted *metrics.Counter
-}
-
 // WithCILane has GitHubHandler publish each workflow_job delivery, of every action, on lane, the
 // CI lane, and count each in counted by its action and its result (ciLaneStored and the other
 // results below). A nil lane leaves the route as it is without the option.
-func WithCILane(lane CILane, counted *metrics.Counter) GitHubOption {
-	return func(o *githubOptions) {
+func WithCILane(lane CILane, counted *metrics.Counter) HandlerOption {
+	return func(o *handlerOptions) {
 		o.ciLane = lane
 		o.ciCounted = counted
 	}
-}
-
-func githubHandlerOptions(opts []GitHubOption) githubOptions {
-	var o githubOptions
-	for _, opt := range opts {
-		opt(&o)
-	}
-	return o
 }
 
 // The results the CI lane's counter counts a workflow_job delivery under: stored by this
@@ -89,7 +72,7 @@ func githubDeliveryGUID(delivery string) bool {
 // envelope past the connected server's max payload (bus.ErrTooLarge) is published as a marker that
 // names the delivery without its body (contracts.GithubCIMarkerEnvelope), since the same body would
 // fail again on every redelivery.
-func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, action string, payload map[string]any, raw []byte) bool {
+func (o handlerOptions) publishCILane(ctx context.Context, w http.ResponseWriter, failures *failedDeliveries, delivery, action string, payload map[string]any, raw []byte) bool {
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"action", action}, [2]string{"result", result})
 	}

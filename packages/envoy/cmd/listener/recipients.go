@@ -122,31 +122,15 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 		holders = read
 	}
 	judged := judgmentOf(topic, holders)
-	visited, _ := ctx.Value(countVisitsKey{}).(func(from countStore, sessionID string))
-	counted := map[string]struct{}{}
-	count := func(from countStore, sessionID string, topics []string) {
-		if visited != nil {
-			visited(from, sessionID)
-		}
-		if sessionID == sender {
-			return
-		}
-		if _, dup := counted[sessionID]; dup || !judged.keeps(sessionID, topics) {
-			return
-		}
-		counted[sessionID] = struct{}{}
+	judged.visited, _ = ctx.Value(countVisitsKey{}).(func(from countStore, sessionID string))
+	total := judged.eachRecipient(d, func(sessionID string) bool { return sessionID == sender }, func(sessionID string) {
 		if connected == nil {
 			return
 		}
 		if _, state := d.sessions.Lookup(sessionID); state == session.Live {
 			*connected++
 		}
-	}
-	d.known.MatchEach(topic, func(record session.KnownSession) { count(knownSessionRecords, record.SessionID, record.Topics) })
-	for _, interest := range d.registry.MatchAllMachines(topic) {
-		count(interestRows, interest.SessionID, interest.Topics)
-	}
-	total := len(counted)
+	})
 	return &total, connected
 }
 
@@ -171,9 +155,10 @@ const (
 	interestRows
 )
 
-// recipientJudgment is what recipientCounts judges each matched session's topics by: the holders
-// of the lane subject is published on (store.Registry.ReadLaneHolders), whether a session naming
-// subject itself follows it (literal), and what it has read of each topic it judged (facts).
+// recipientJudgment is what the publish route's count (recipientCounts) and the stream census
+// (censusCountOf) judge each matched session's topics by: the holders of the lane subject is
+// stored on (store.Registry.ReadLaneHolders), whether a session naming subject itself follows it
+// (literal), and what it has read of each topic it judged (facts).
 type recipientJudgment struct {
 	holders store.LaneHolders
 	subject string
@@ -185,6 +170,8 @@ type recipientJudgment struct {
 	// (topicFact): the followers of a broad topic share most of their topics, so one count reads
 	// each of those once rather than once for each follower.
 	facts map[string]topicFact
+	// visited is the test's matcher-output hook, before exclusions or deduplication.
+	visited func(from countStore, sessionID string)
 }
 
 // topicFact is what holds of one topic for every session that follows it, against the subject of
@@ -243,6 +230,36 @@ func (j recipientJudgment) filtered(sessionID, topic string) bool {
 		j.facts[topic] = fact
 	}
 	return fact.takes && (!fact.private || j.holders.Keeps(sessionID, topic))
+}
+
+// eachRecipient walks the candidates of a message on the judgment's subject, the known-session
+// records whose topics match it (session.KnownSessions.MatchEach) and then the interest rows of
+// every machine whose topics match it (store.Registry.MatchAllMachines), and calls visit, when
+// not nil, with each session once that skip leaves in and whose topics the judgment keeps. It
+// answers how many sessions it visited. visit runs under the known-session store's read lock for
+// the records, so it must not call back into that store or block (session.KnownSessions.MatchEach).
+func (j recipientJudgment) eachRecipient(d *listenerDeps, skip func(sessionID string) bool, visit func(sessionID string)) int {
+	counted := map[string]struct{}{}
+	count := func(from countStore, sessionID string, topics []string) {
+		if j.visited != nil {
+			j.visited(from, sessionID)
+		}
+		if skip(sessionID) {
+			return
+		}
+		if _, dup := counted[sessionID]; dup || !j.keeps(sessionID, topics) {
+			return
+		}
+		counted[sessionID] = struct{}{}
+		if visit != nil {
+			visit(sessionID)
+		}
+	}
+	d.known.MatchEach(j.subject, func(record session.KnownSession) { count(knownSessionRecords, record.SessionID, record.Topics) })
+	for _, interest := range d.registry.MatchAllMachines(j.subject) {
+		count(interestRows, interest.SessionID, interest.Topics)
+	}
+	return len(counted)
 }
 
 // keeps reports whether the filter built from the session's stored row would deliver a message

@@ -23,3 +23,7 @@ Read `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` before you change the
 
 - Above one replica, Dispatch and the broker can migrate at boot while the previous release still serves the same database:
   a migration that drops, renames or narrows waits a release (`cmd/dispatch/README.md`, "Database migrations").
+
+- A new service uses `internal/serviceboot` for its settings row type, decimal listen-port rule, early signal context and bounded drain.
+  The service owns its settings reader and drain order.
+  Use `listenerwire.Health` for health and readiness bodies; a starting answer may include an `Error` naming what the service waits for.

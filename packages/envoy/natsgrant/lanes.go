@@ -8,19 +8,24 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The three lanes of notifications.> that one user alone publishes. listenerGrant's publish deny
-// names all three. The grant of a lane's own publisher takes that lane off its deny (publishing),
+// The three lanes of notifications.> reserved for their source programs. listenerGrant's publish
+// deny names all three. A grant built on it takes off only the lanes its own program publishes,
 // and Dispatch's grant keeps the CI lane open too (Dispatch's comment says why):
 //   - Dispatch's lane: Dispatch's user (Dispatch). envoy-dispatch's outbox publishes every issue,
 //     document and project event there. The Legion daemon trusts an event there as Dispatch's.
 //   - GitHub's lane: the user of the listener that receives GitHub's webhook (WebhookListener,
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
-//     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
+//     GitHub event. Intake's processor publishes the same envelopes under its separate, explicitly
+//     scoped grant (IntakeProcessor). The Legion daemon applies a merge and a deciding review from
+//     an event there.
 //   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route
 //     publishes each workflow_job delivery there, and the CI events stream
-//     (topology.CIEventsStream) stores it.
+//     (topology.CIEventsStream) stores it. Intake's processor publishes its CI lane there too,
+//     under its own grant.
 //
-// No other program publishes any of the three. A listener without GitHub's webhook publishes
+// Intake's processor publishes GitHub's lane and the CI lane under a grant of its own, not built on
+// listenerGrant, and intake's receiver publishes neither; no other program publishes any of the
+// three. A listener without GitHub's webhook publishes
 // neither GitHub's lane nor the CI lane, and Dispatch asks GitHub to send a missed delivery again
 // rather than publish it itself. So the deny refuses a direct publish on each lane by a session on
 // a host. A caller of a listener's /v1/messages/publish publishes with the listener's user, so the

@@ -15,17 +15,28 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// intakeCarriers carries delivery bytes or receiver replies.
+// The subjects that carry webhook intake's stored bytes, each as the pattern of every subject a
+// subscription under it could take: the delivery subjects, the pending subjects, the body store's
+// and the pending body store's chunk and meta subjects, the held bucket's keys, and each intake
+// program's reply inbox, where a JetStream read's answer comes back.
 var intakeCarriers = []string{
 	bus.IntakeDeliverySubjects + ".>",
+	bus.IntakeCIPendingSubjects + ".>",
 	"$O." + bus.IntakeBodiesBucket + ".>",
+	"$O." + bus.IntakeCIPendingBodiesBucket + ".>",
+	"$KV." + bus.IntakeHeldBucket + ".>",
 	bus.IntakeReceiverInbox + ".>",
+	bus.IntakeProcessorInbox + ".>",
 }
 
-// intakeStreams are the streams behind those subjects.
+// intakeStreams are the streams behind those subjects: the delivery stream, the pending stream,
+// the body store's, the pending body store's and the held bucket's.
 var intakeStreams = []string{
 	bus.IntakeDeliveriesStream,
+	bus.IntakeCIPendingStream,
 	"OBJ_" + bus.IntakeBodiesBucket,
+	"OBJ_" + bus.IntakeCIPendingBodiesBucket,
+	"KV_" + bus.IntakeHeldBucket,
 }
 
 // intakeStreamReads is each JetStream call that hands a client what one of intakeStreams stores:
@@ -50,9 +61,10 @@ func intakeStreamReads() []string {
 }
 
 // intakeGrants are the rows of grantTable the rule does not hold, by the grant function's name,
-// each with why: only the receiver's own grant reads intake's stores.
+// each with why: only the two intake programs' own grants read intake's stores.
 var intakeGrants = map[string]string{
-	"IntakeReceiver": "puts and deletes body objects, whose stream-wide message get can read any body-stream message",
+	"IntakeReceiver":  "puts and deletes body objects, whose stream-wide message get can read any body-stream message",
+	"IntakeProcessor": "consumes deliveries and pending copies, and reads body objects, pending bodies and held records",
 }
 
 // deliveryStoreReaches is each way grant can read intake's stored bytes: a subscribe allow entry
@@ -86,12 +98,12 @@ func deliveryStoreReaches(grant natsgrant.Permissions) []string {
 	return found
 }
 
-// No grant but the receiver's own can read intake's stored bytes: none may subscribe a
-// subject of intakeCarriers, under the delivery subjects, the body store's subjects or the
-// receiver's reply inbox, and none may publish a JetStream call that reads one of intakeStreams.
-// The walk takes every row of grantTable but intakeGrants',
+// No grant but the two intake programs' own can read intake's stored bytes: none may subscribe a
+// subject of intakeCarriers, under the delivery subjects, the pending subjects, either object
+// store's or the held bucket's, or either program's reply inbox, and none may publish a JetStream
+// call that reads one of intakeStreams. The walk takes every row of grantTable but intakeGrants',
 // so a grant added later is held to it with no edit here. Stream create/update copy routes of
-// pre-existing grants are closed by the provisioning cut, independently of the receiver grant's
+// pre-existing grants are closed by the provisioning cut, independently of the two intake grants'
 // own prohibition of those calls. The controls are a grant of every subject, which reaches each
 // carrier and each read, and one deny entry over a carrier, which refuses it.
 func TestNoSessionOrDaemonGrantReadsTheDeliveryStore(t *testing.T) {

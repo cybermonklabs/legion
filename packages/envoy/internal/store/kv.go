@@ -601,7 +601,7 @@ func (c WatcherCache) Rewatch(ctx context.Context, conn *nats.Conn) error {
 	if !c.roles {
 		return c.r.watcher.Rewatch(ctx, conn)
 	}
-	js, err := bus.JetStreamOn(conn, nats.MaxWait(10*time.Second))
+	js, err := bus.JetStreamOn(conn, nats.MaxWait(c.r.requestWait))
 	if err != nil {
 		return fmt.Errorf("open role registry JetStream: %w", err)
 	}

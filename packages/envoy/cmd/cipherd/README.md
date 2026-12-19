@@ -51,6 +51,18 @@ This kind takes no machine ID, requires the all-projects scope `*`, and receives
 Its replies use `_INBOX_envoy._intake_receiver`, outside other serving grants' inbox families.
 The receiver's own settings and credential choices are in `packages/envoy/cmd/intake-receiver/README.md`.
 
+Intake's two programs connect through the NATS auth callout with separate platform identities.
+Their `BROKER_NATS_SERVICES` entries are
+`intake-receiver/-/*=system:serviceaccount:<namespace>:<receiver-account>` and
+`intake-processor/-/*=system:serviceaccount:<namespace>:<processor-account>` (or the corresponding
+`google:<service account email>` accounts).
+Both take no machine id and the whole grant (`*`) alone: their stores cannot be scoped to
+exchange projects.
+The callout answers them with `natsgrant.IntakeReceiver()` and `natsgrant.IntakeProcessor()`,
+respectively, never a listener or host grant.
+Each client sets its own inbox prefix, `bus.IntakeReceiverInbox` or `bus.IntakeProcessorInbox`;
+neither grant subscribes another client's replies or creates intake's stores.
+
 `envoy-broker` with no argument serves.
 It takes four subcommands in place of serving; one of them, `envoy-broker versions`, is in the
 operate page's "A migration recorded under another file".

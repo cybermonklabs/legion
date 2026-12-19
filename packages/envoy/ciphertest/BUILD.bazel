@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "ciphertest",
@@ -8,5 +8,27 @@ go_library(
     deps = [
         "//packages/envoy/internal/cipher/ciphertest",
         "//packages/envoy/internal/cipher/oauthwire",
+    ],
+)
+
+go_test(
+    name = "ciphertest_test",
+    srcs = [
+        "airlock_test.go",
+        "service_airlock_test.go",
+    ],
+    # TestTheRigsProxiedEntryReleasesNoValue serves intake's captured CI-head check runs
+    # (../internal/intake/github/testdata) through the rig's GitHub stand.
+    data = ["//packages/envoy/internal/intake/github:testdata/head-open-check-runs.txt"],  # keep
+    deps = [
+        ":ciphertest",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipher/ciphertest/podclient",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/testwait",
     ],
 )

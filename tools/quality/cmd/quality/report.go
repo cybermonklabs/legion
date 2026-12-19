@@ -408,16 +408,22 @@ func baseTree(ctx context.Context, env *run.Env, all []run.Tool, selected map[st
 // rows is each tool's row: FAILED "could not run" with its reason for a tool jobLimits skipped, so
 // a tool that never ran fails the report rather than reading as clean; FAILED with ctx's cause
 // when the report's deadline ended before it started; else what Execute read.
+// File-only tools must not wait behind whole-tree tools that can consume the report's deadline.
 func rows(ctx context.Context, all []run.Tool, selected map[string]bool, skipped map[string]string, env run.Env, changes []gitx.Change) []run.Row {
-	var out []run.Row
-	for _, t := range all {
-		switch {
-		case skipped[t.Name()] != "":
-			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: "could not run: " + skipped[t.Name()]})
-		case selected[t.Name()] && ctx.Err() != nil:
-			out = append(out, run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()})
-		default:
-			out = append(out, run.Execute(ctx, t, env, changes))
+	out := make([]run.Row, len(all))
+	for _, wholeTree := range []bool{false, true} {
+		for i, t := range all {
+			if tools.WholeTree(t.Name()) != wholeTree {
+				continue
+			}
+			switch {
+			case skipped[t.Name()] != "":
+				out[i] = run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: "could not run: " + skipped[t.Name()]}
+			case selected[t.Name()] && ctx.Err() != nil:
+				out[i] = run.Row{Tool: t.Name(), Status: run.StatusFailed, Reason: context.Cause(ctx).Error()}
+			default:
+				out[i] = run.Execute(ctx, t, env, changes)
+			}
 		}
 	}
 	return out

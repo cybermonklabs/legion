@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/nats-io/nkeys"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // A made-up credential pasted where a file's path goes is named in no refusal of the broker's two
@@ -18,7 +20,7 @@ func TestTheBrokersFileRefusalsNameNoPath(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, contents string, mode os.FileMode) string {
 		path := filepath.Join(dir, pasted+"-"+name)
-		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+		if err := testexec.WriteFile(path, []byte(contents), mode); err != nil {
 			t.Fatal(err)
 		}
 		return path

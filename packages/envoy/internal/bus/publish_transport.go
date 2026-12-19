@@ -158,6 +158,13 @@ func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetS
 // publishAckOn publishes on the caller's chosen transport without judging it again, with header
 // on the stored path.
 func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
+	if observer := publishObserver(ctx); observer != nil {
+		transport := TransportCore
+		if jetStream {
+			transport = TransportJetStream
+		}
+		observer(PublishObservation{EventID: item.EventID, Subject: item.Topic, Transport: transport})
+	}
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
 		return StoredAck{}, subjectNotDeployed(item.Topic)
 	}

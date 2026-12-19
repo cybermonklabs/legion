@@ -118,6 +118,7 @@ func (startup *startupState) buildAppContext() (closeWatch func(), ok bool) {
 	startup.appCtx = appCtx
 	startup.ciReconcileInterval = ciReconcileInterval
 	startup.ciInstance = ciInstance
+	startup.ciVerifyWatch = ciVerifyWatch
 	startup.reconciler = reconciler
 	startup.windowRecords = windowRecords
 	returned = true

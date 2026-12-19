@@ -159,16 +159,18 @@ func (w *Writer) ReadRequests(ctx context.Context) ([]contracts.CIReadRequest, e
 
 // DoneReading deletes head's read request if the bucket still holds it at revision, the one the
 // caller read and answered. A request written since is a newer one, which the delete leaves for
-// the next read, and a request already gone is no error. The delete is sent under ctx
-// (bus.KeyValue.DeleteWithin), within RecordWait on the writer's clock, as DoneVerifying's is and
-// for the same reason: Dispatch's verify loop deletes holding its ci-verify lease.
+// the next read, and a request already gone is no error. The delete is the one strict delete at
+// revision, sent under ctx (bus.KeyValue.DeleteExactWithin), within RecordWait on the writer's clock,
+// as DoneVerifying's is and for the same reason: Dispatch's verify loop deletes holding its
+// ci-verify lease. No read follows a refused one, so a newer request is never deleted at a revision
+// of its own, a request the server stored among them.
 func (w *Writer) DoneReading(ctx context.Context, head contracts.CIHead, revision uint64) error {
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := w.store.kv()
 	key := readKey(head.Owner, head.Repo, head.Number, head.SHA)
 	_, err := kvCall(ctx, w.store.logger, w.store.nextRewatch(), func() (struct{}, error) {
-		return struct{}{}, kv.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
+		return struct{}{}, kv.DeleteExactWithin(ctx, key, revision)
 	})
 	if err == nil || bus.IsCASConflict(err) || errors.Is(err, nats.ErrKeyNotFound) {
 		return nil
@@ -209,7 +211,7 @@ func (z *summarizer) oweReadLocked(key string, r cachedRecord, now int64) {
 	if now >= ask.nextAt {
 		ask.asks++
 		ask.nextAt = now + readAskAfter(ask.asks).Milliseconds()
-		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.CIHead, asks: ask.asks})
+		z.owedReads = append(z.owedReads, owedRead{key: key, head: r.head(), asks: ask.asks})
 	}
 	z.reads[key] = ask
 	z.queue.set(key, ask.nextAt)

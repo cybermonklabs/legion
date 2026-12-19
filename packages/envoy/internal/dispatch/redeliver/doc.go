@@ -101,6 +101,9 @@
 // the key layout, fails the test until the same change rewrites the golden (-args -update). Envoy
 // intake reads this format from the golden and from this comment, and imports no Dispatch package.
 //
+// The stopped replica's WriteStopped writer adds the hand-over marker beside these records.
+// Its key is stopped and its JSON value has replica (the registry instance id) and at (UTC).
+//
 // The App hook's state is six kinds of key, all under the bucket's 72-hour TTL (retention in
 // sweep.go, which OpenState gives the bucket), so a key nothing writes again expires 72 hours after
 // its last write. A named hook (Sweeper.Hook) keeps the same keys, each behind its hook and a dot

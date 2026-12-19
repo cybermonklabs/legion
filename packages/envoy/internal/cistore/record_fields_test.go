@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -68,7 +69,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 			}
 			for i := range runs {
 				runs[i].AppID = "15368"
-				if err := s.Record(t.Context(), runs[i]); err != nil {
+				if _, err := s.Record(t.Context(), runs[i]); err != nil {
 					t.Fatalf("record %s: %v", runs[i].CheckName, err)
 				}
 			}
@@ -349,7 +350,7 @@ func TestARunsMergeWindowMarkFollowsItsCheckRunID(t *testing.T) {
 			})
 			run := recordRunsCheck("merge-window", tc.id, "completed", "success", "2026-11-22T00:06:00Z")
 			run.AppID = "5341305"
-			if err := s.Record(t.Context(), run); err != nil {
+			if _, err := s.Record(t.Context(), run); err != nil {
 				t.Fatalf("record the later observation: %v", err)
 			}
 			st, _ := recordRunsStored(t, s)
@@ -367,7 +368,7 @@ func TestARunsAppAloneMovesNeitherSettlementNorQuietPeriod(t *testing.T) {
 	s := openVerifyingStore(t, conn, fake)
 	writer := dispatchWriter(t, conn, WithWriterClock(stampsOn(t, fake)))
 	run := recordRunsCheck("build", 1, "completed", "success", "2026-11-22T00:05:00Z")
-	if err := s.Record(t.Context(), run); err != nil {
+	if _, err := s.Record(t.Context(), run); err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
 	st, _ := recordRunsStored(t, s)
@@ -522,11 +523,11 @@ func TestACoalescedReturnToTheSameSnapshotClearsTheSettledHash(t *testing.T) {
 				case "a check conclusion":
 					observation := run
 					observation.Conclusion = conclusion
-					return s.Record(t.Context(), observation)
+					return errorOf(s.Record(t.Context(), observation))
 				case "a suite conclusion":
 					observation := suite
 					observation.Conclusion = conclusion
-					return s.RecordSuite(t.Context(), observation)
+					return errorOf(s.RecordSuite(t.Context(), observation))
 				case "a commit status":
 					at := []string{"2026-11-22T00:06:00Z", "2026-11-22T00:07:00Z"}[i-1]
 					_, err := s.recordStatus(t.Context(), h.status("ci/x", conclusion, at))
@@ -619,6 +620,71 @@ func TestRecordMetadataLeavesTheSnapshotUnchanged(t *testing.T) {
 	st.SettledHash = before
 	if st.Hash() != before {
 		t.Fatal("the saved settled hash moved the snapshot")
+	}
+}
+
+func TestCachedRecordRoundTripsStandardAndFallbackHeads(t *testing.T) {
+	t.Parallel()
+	if got := unsafe.Sizeof(cachedRecord{}); got > 128 {
+		t.Fatalf("sizeof(cachedRecord) = %d B, want <= 128 B so SwissMap stores rows inline", got)
+	}
+	for _, tc := range []struct {
+		name       string
+		state      State
+		wantLegacy bool
+	}{
+		{
+			name:       "standard PR and lowercase 40-hex SHA with schema 2",
+			state:      State{Owner: "theorem-labs", Repo: "legion", Number: "7752", SHA: "0123456789abcdef0123456789abcdef01234567", Schema: 2},
+			wantLegacy: false,
+		},
+		{
+			name:       "legacy schema 0 with empty PR number",
+			state:      State{Owner: "theorem-labs", Repo: "legion", Number: "", SHA: "0123456789abcdef0123456789abcdef01234567", Schema: 0},
+			wantLegacy: true,
+		},
+		{
+			name:       "schema 65536 stays non-legacy without uint16 truncation",
+			state:      State{Owner: "theorem-labs", Repo: "legion", Number: "7752", SHA: "0123456789abcdef0123456789abcdef01234567", Schema: 65536},
+			wantLegacy: false,
+		},
+		{
+			name:       "int32-overflow PR number round-trips verbatim",
+			state:      State{Owner: "o", Repo: "r", Number: "2147483648", SHA: "0123456789abcdef0123456789abcdef01234567", Schema: 1},
+			wantLegacy: false,
+		},
+		{
+			name:       "leading-zero PR number and uppercase hex SHA round-trip verbatim",
+			state:      State{Owner: "o", Repo: "r", Number: "01", SHA: "ABCDEF0123456789abcdef0123456789abcdef01", Schema: 1},
+			wantLegacy: false,
+		},
+		{
+			name:       "standard head with retry backoff does not retain fallback strings",
+			state:      State{Owner: "o", Repo: "r", Number: "42", SHA: "0123456789abcdef0123456789abcdef01234567", Schema: 2, VerifyRetryAt: 123456789},
+			wantLegacy: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			row := cachedOf(tc.state, 9)
+			if got := row.head(); got != tc.state.head() {
+				t.Fatalf("head() = %+v, want %+v", got, tc.state.head())
+			}
+			if got := row.verifyRetryAt(); got != tc.state.VerifyRetryAt {
+				t.Fatalf("verifyRetryAt() = %d, want %d", got, tc.state.VerifyRetryAt)
+			}
+			if row.legacySchema != tc.wantLegacy {
+				t.Fatalf("legacySchema = %t, want %t (Schema=%d)", row.legacySchema, tc.wantLegacy, tc.state.Schema)
+			}
+			if tc.state.VerifyRetryAt != 0 && row.extra != nil && (row.extra.number != "" || row.extra.sha != "") {
+				t.Fatalf("retry-only extra retained fallback strings: %+v", row.extra)
+			}
+			const debounce = 10 * time.Second
+			now := tc.state.LastEventAt + (debounce + handoverGrace).Milliseconds()
+			if got := legacyBacklog(row, now, debounce); got != tc.wantLegacy {
+				t.Fatalf("legacyBacklog() = %t, want %t", got, tc.wantLegacy)
+			}
+		})
 	}
 }
 
