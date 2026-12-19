@@ -1155,6 +1155,7 @@ step_test(
     tags = [
         "exclusive",
         "leg-prepare:dispatch-host",
+        "leg-prepare:dispatch-previous",
         "no-sandbox",
         "requires-network",
         "x86_64",
