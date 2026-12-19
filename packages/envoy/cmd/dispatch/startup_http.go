@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -87,6 +88,7 @@ func (state *startupState) prepareServer() {
 		slog.Info(searchFillDeferredLine, append([]any{"setting", "DISPATCH_SEARCH_FILL", "value", "off"},
 			searchFillTableRows(ctx, database.Pool, clock.Real(), bounds)...)...)
 	} else {
+		// Held duty.
 		go func() {
 			defer close(fillStopped)
 			if err := textversions.Run(ctx, textversions.Config{
@@ -124,11 +126,13 @@ func (state *startupState) prepareServer() {
 		embedqueue.FailCoverageFillsForTest(boot.CoverageFillFailures)
 	}
 	countsStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(countsStopped)
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	upkeepRecountStopped := make(chan struct{})
+	// Timer that stays.
 	go func() {
 		defer close(upkeepRecountStopped)
 		embedqueue.RunUpkeepRecount(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
@@ -191,7 +195,9 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
+	// Every route's request is timed into the request series as its line is written; the probes
+	// and /metrics write no line, so neither they nor a scrape are timed.
+	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.
@@ -216,6 +222,8 @@ func (state *startupState) serve() {
 	if embedder != nil {
 		embedderIdentity = embedder.Identity()
 	}
+	// joinRegistry starts this process's heartbeat, prune loop and startup announcer;
+	// registry.go classifies each start.
 	registration, err := joinRegistry(ctx, database, processes.Instance{
 		Commit:             buildCommit,
 		DashboardBuild:     dashboardBuild.Build,
@@ -268,6 +276,7 @@ func (state *startupState) serve() {
 	// like the keyword fill's (boot.SearchFillReleaseTimeout), which only a test process shortens.
 	close(serving)
 	upkeepStopped := make(chan struct{})
+	// Held duty, woken by its marks.
 	go func() {
 		defer close(upkeepStopped)
 		upkeep.Run(ctx, upkeep.Config{Leases: upkeepLeases, Wake: upkeepWake, ReleaseTimeout: boot.SearchFillReleaseTimeout})
@@ -315,6 +324,7 @@ func (state *startupState) startEmbeddingQueue() <-chan struct{} {
 		slog.Info("dispatch: starting embedding queue")
 	}
 	stopped := make(chan struct{})
+	// Held duty with a woken scan and a coverage pass while it holds, after registry admission.
 	go func() {
 		defer close(stopped)
 		embedqueue.Run(state.ctx, embedqueue.Deps{

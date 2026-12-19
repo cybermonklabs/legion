@@ -218,10 +218,10 @@ interface Drop {
   recorded: boolean;
 }
 
-/** Scrolls `node` inside itself so its caret - the end its selection moves from - is in view. A
- *  box that does not scroll has nothing to move. Its text is laid out up to the caret in a mirror
- *  in its own text layout and at its own width, which `setSelectionRange` does not do in every
- *  engine. */
+/** Scrolls `node` inside itself so its caret's line - the end its selection moves from - is in
+ *  view. A box that does not scroll has nothing to move. Its text is laid out up to the caret in a
+ *  mirror in its own text layout and at its own width, which `setSelectionRange` does not do in
+ *  every engine. */
 function revealCaret(node: HTMLTextAreaElement): void {
   if (node.scrollHeight <= node.clientHeight) return;
   const page = node.ownerDocument;
@@ -238,8 +238,14 @@ function revealCaret(node: HTMLTextAreaElement): void {
   mirror.style.visibility = "hidden";
   mirror.style.width = `${Math.max(0, node.clientWidth - sides)}px`;
   mirror.textContent = node.value.slice(0, caret);
+  // A text's own box is only as tall as its font, short of the line by the line height's spare
+  // room, so a reveal to it leaves part of the caret's line out of view. A block one line high at
+  // the line's top spans the line itself.
   const mark = page.createElement("span");
-  mark.textContent = "\u200b";
+  mark.style.display = "inline-block";
+  mark.style.height = "1lh";
+  mark.style.verticalAlign = "top";
+  mark.style.width = "0";
   mirror.append(mark);
   page.body.append(mirror);
   const top = mark.offsetTop;

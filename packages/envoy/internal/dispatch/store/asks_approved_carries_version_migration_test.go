@@ -12,6 +12,8 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -229,8 +231,8 @@ func TestCarriesVersionMigrationRefusesUnreadableStoredApprovals(t *testing.T) {
 
 	before := storedApprovals(t, database)
 	err := database.MigrateSet(ctx, migrationsThrough(t, asksApprovedCarriesVersionVersion))
-	if !isSQLState(err, "23514") {
-		t.Fatalf("the migration over ten unreadable requests answered %v, want its refusal (SQLSTATE 23514)", err)
+	if !ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+		t.Fatalf("the migration over ten unreadable requests answered %v, want its refusal (SQLSTATE %s)", err, pgerrcode.CheckViolation)
 	}
 	refusal := err.Error()
 	if want := "20261210180602 refuses: 10 approval request(s) lack approval.approved.carries_version"; !strings.Contains(refusal, want) {
@@ -305,8 +307,8 @@ func TestCarriesVersionMigrationMeasuresTheWholeAsksRelationAgainstItsBound(t *t
 	err := database.MigrateSet(ctx, carriesVersionMigrationsWithLimit(t, sizes.total-1))
 	wantBytes := fmt.Sprintf("asks is %d bytes by pg_total_relation_size", sizes.total)
 	wantLimit := fmt.Sprintf("above the %d bytes", sizes.total-1)
-	if !isSQLState(err, "54000") || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
-		t.Fatalf("the migration over asks of %+v under a bound one byte below its whole answered %v, want its refusal (SQLSTATE 54000) saying %q and %q", sizes, err, wantBytes, wantLimit)
+	if !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
+		t.Fatalf("the migration over asks of %+v under a bound one byte below its whole answered %v, want its refusal (SQLSTATE %s) saying %q and %q", sizes, err, pgerrcode.ProgramLimitExceeded, wantBytes, wantLimit)
 	}
 	requireCarriesVersionMigrationLeftNothing(t, database, before)
 
@@ -436,15 +438,15 @@ func TestCarriesVersionMigrationRefusesARealAsksTableAboveOneGiB(t *testing.T) {
 	err = database.MigrateSet(ctx, migrationsThrough(t, asksApprovedCarriesVersionVersion))
 	wantBytes := fmt.Sprintf("asks is %d bytes by pg_total_relation_size", sizes.total)
 	wantLimit := fmt.Sprintf("above the %d bytes", asksBackfillLimit)
-	if !isSQLState(err, "54000") || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
-		t.Fatalf("the migration over asks of %+v answered %v, want its refusal (SQLSTATE 54000) saying %q and %q", sizes, err, wantBytes, wantLimit)
+	if !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) || !strings.Contains(err.Error(), wantBytes) || !strings.Contains(err.Error(), wantLimit) {
+		t.Fatalf("the migration over asks of %+v answered %v, want its refusal (SQLSTATE %s) saying %q and %q", sizes, err, pgerrcode.ProgramLimitExceeded, wantBytes, wantLimit)
 	}
 	requireCarriesVersionMigrationLeftNothing(t, database, before)
 	if got := carriesVersionStored(t, database, carried); got != "absent" {
 		t.Errorf("after the refusal the carried request stores carries_version %s, want it absent: the backfill ran", got)
 	}
-	t.Logf("carries-version-size: asks %d bytes (heap %d, indexes %d, toast %d), above the %d-byte bound; refused with SQLSTATE 54000 and left nothing",
-		sizes.total, sizes.heap, sizes.indexes, sizes.toast, asksBackfillLimit)
+	t.Logf("carries-version-size: asks %d bytes (heap %d, indexes %d, toast %d), above the %d-byte bound; refused with SQLSTATE %s and left nothing",
+		sizes.total, sizes.heap, sizes.indexes, sizes.toast, asksBackfillLimit, pgerrcode.ProgramLimitExceeded)
 
 	// With one empty index fewer, asks is exactly at the bound, which the migration admits.
 	if _, err := database.Pool.Exec(ctx, `drop index asks_size_pad_0`); err != nil {

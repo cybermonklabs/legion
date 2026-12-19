@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -290,11 +289,14 @@ func testCrossRankKeyCollation(t *testing.T) {
 func deploymentCollationStore(t *testing.T) *store.Store {
 	t.Helper()
 	ctx := context.Background()
-	adminURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if adminURL == "" {
-		t.Fatal("DISPATCH_TEST_DATABASE_URL must name the test server")
+	raw, set, err := testdb.Server()
+	if !set {
+		t.Fatal(testdb.DatabaseURLEnv + " must name the test server")
 	}
-	adminURL = testdb.WithConnectDeadline(t, adminURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminURL := testdb.WithConnectDeadline(t, raw)
 	server, err := url.Parse(adminURL)
 	if err != nil {
 		t.Fatal("the admin URL of the Postgres server does not parse")

@@ -38,14 +38,13 @@ go_library(
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
 go_test(
     name = "embedqueue_test",
-    timeout = "long",  # keep
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 343.9 s
     srcs = [
         "active_test.go",
         "call_bound_test.go",
@@ -72,6 +71,7 @@ go_test(
         "queue_backoff_test.go",
         "queue_test.go",
         "recount_gap_draw_test.go",
+        "sqlstate_sites_test.go",
         "vector_versions_test.go",
     ],
     args = [
@@ -113,6 +113,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -122,6 +123,7 @@ go_test(
 # keep
 go_test_part(
     name = "embedqueue_alone_test",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     of = "embedqueue_test",
     args = [
         "-test.run",
