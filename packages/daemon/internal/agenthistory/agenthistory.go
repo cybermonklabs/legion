@@ -44,14 +44,14 @@ func Title(role claim.Role, issue string) string {
 // daemon has an `envoy_url`.
 type Recorder struct {
 	Store Store
-	// Harness is the harness a role runs on for a claim of issue (internal/daemon's roleBackends),
-	// which may read the issue's plan: the registering process runs on it.
+	// Harness is the harness a role runs on for a claim of issue: the registering process runs on
+	// it.
 	Harness func(ctx context.Context, issue string, role claim.Role) runtime.Backend
 	// RoleHarness is the harness the deployment names for role (config.Config.BackendFor), which
 	// Restore records: it reads nothing, so the boot's cost does not grow with the project's issues.
 	RoleHarness func(claim.Role) runtime.Backend
-	// Roles are the deployment's issue roles (config.Config.IssueRoles): a numbered agent's name
-	// (implementer-2) is read back to the role it is of among them (claim.NumberedAgentRole).
+	// Roles are Legion's issue roles (claim.Roles): a numbered agent's name (implementer-2) is read
+	// back to the role it is of among them (claim.NumberedAgentRole).
 	Roles []claim.Role
 	Now   func() time.Time
 	// Mirror is the registry mirror, nil when the daemon has no Envoy listener to write to.

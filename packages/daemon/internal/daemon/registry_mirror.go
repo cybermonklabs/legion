@@ -21,21 +21,12 @@ import (
 // was: Dispatch holds a send to a stopped session by its id to the reach of the agent the registry
 // names. So the mirror runs whether or not an answer loop does, and its heartbeat says none does,
 // so the listener hands nothing off to this daemon. With no envoy_url there is no listener to write
-// to, and the recorder keeps the table alone. A registration is recorded on the harness its role
-// runs on for its issue (backends, roleBackends), or, where the read of the issue's plan fails, on
-// the harness the deployment names for the role; the boot's restore records the deployment's
-// (cfg.BackendFor), which reads nothing.
-func registryRecorder(cfg config.Config, p plan, st *store.Store, backends roleBackend, log *slog.Logger) agenthistory.Recorder {
-	harness := func(ctx context.Context, issue string, role claim.Role) runtime.Backend {
-		backend, err := backends(ctx, issue, role)
-		if err != nil {
-			log.Warn("legion daemon could not read the harness of a role to record its conversation; it records the harness the deployment names",
-				"issue", issue, "role", role, "error", err)
-			return cfg.BackendFor(role)
-		}
-		return backend
-	}
-	recorder := agenthistory.Recorder{Store: st, Harness: harness, RoleHarness: cfg.BackendFor, Roles: cfg.IssueRoles(), Now: time.Now, Log: log}
+// to, and the recorder keeps the table alone. A registration is recorded on the harness the
+// deployment names for its role (cfg.BackendFor), which reads nothing: worker_backends names
+// Legion's roles alone, and a role of an issue's plan runs on the default harness.
+func registryRecorder(cfg config.Config, p plan, st *store.Store, log *slog.Logger) agenthistory.Recorder {
+	harness := func(_ context.Context, _ string, role claim.Role) runtime.Backend { return cfg.BackendFor(role) }
+	recorder := agenthistory.Recorder{Store: st, Harness: harness, RoleHarness: cfg.BackendFor, Roles: claim.Roles, Now: time.Now, Log: log}
 	if cfg.EnvoyURL == "" {
 		return recorder
 	}

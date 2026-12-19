@@ -453,7 +453,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	// restored into the record before the mirror's first batch reads it, so the registry names each
 	// of those sessions too (agenthistory.Recorder.Restore). So is the session the project's
 	// controllers row records, the operator's controller's, which holds no claim (controllerOfRecord).
-	recorder := registryRecorder(cfg, p, st, backends, log)
+	recorder := registryRecorder(cfg, p, st, log)
 	recorder.Restore(boot, p.project, append(slices.Clip(claims), controllerOfRecord(boot, st, p.project, log)...))
 	sup.deps.Registered = recorder.Registered
 	if pauses != nil {

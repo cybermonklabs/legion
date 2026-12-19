@@ -699,8 +699,8 @@ var secretNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
 // are each refused naming the entry: the role's forwarder would ask for it at every generation and
 // be refused every time. A name the broker could hold no secret under is named as written only
 // where it has a key's shape (entryNamed), and a name given twice only where it holds no token's
-// run. Whether a key is a role, Legion's or one of `roles`, is checkDeploymentRoleKeys', once both
-// keys are read: it is the one refusal of a name that is none.
+// run. Whether a key is one of Legion's roles is checkDeploymentRoleKeys', once both keys are read:
+// it is the one refusal of a name that is none.
 func readGitHubProxy(value *yaml.Node, key string) (map[claim.Role][]string, error) {
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping of a role to the secret names its GitHub access goes through the broker's proxy under, e.g. {implementer: [LEGION_IMPLEMENT_APP]}", key)
@@ -710,7 +710,7 @@ func readGitHubProxy(value *yaml.Node, key string) (map[claim.Role][]string, err
 		roleNode, listNode := value.Content[i], value.Content[i+1]
 		role := claim.Role(roleNode.Value)
 		if !nameShape(roleNode.Value) {
-			return nil, fmt.Errorf("%s: it must be a Legion role (%s) or a role of the deployment", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
+			return nil, fmt.Errorf("%s: it must be a Legion role (%s)", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
 		}
 		if _, seen := names[role]; seen {
 			return nil, fmt.Errorf("%s names %s twice", key, role)
