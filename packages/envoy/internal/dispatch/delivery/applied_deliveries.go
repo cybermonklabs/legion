@@ -115,20 +115,16 @@ func claimEffect(ctx context.Context, tx pgx.Tx, effect string) (bool, error) {
 	if delivery == "" {
 		return true, nil
 	}
-	bounds := &pgx.Batch{}
-	bounds.Queue(claimSaveTimeout)
-	bounds.Queue(claimSetTimeout, strconv.FormatInt(claimLockTry.Milliseconds(), 10))
-	err := tx.SendBatch(ctx, bounds).Close()
+	batch := &pgx.Batch{}
+	batch.Queue(claimSaveTimeout)
+	batch.Queue(claimSetTimeout, strconv.FormatInt(claimLockTry.Milliseconds(), 10))
 	claimed := false
-	if err == nil {
-		batch := &pgx.Batch{}
-		batch.Queue(claimInsert, delivery, effect).Exec(func(tag pgconn.CommandTag) error {
-			claimed = tag.RowsAffected() == 1
-			return nil
-		})
-		batch.Queue(claimRestoreTimeout)
-		err = tx.SendBatch(ctx, batch).Close()
-	}
+	batch.Queue(claimInsert, delivery, effect).Exec(func(tag pgconn.CommandTag) error {
+		claimed = tag.RowsAffected() == 1
+		return nil
+	})
+	batch.Queue(claimRestoreTimeout)
+	err := tx.SendBatch(ctx, batch).Close()
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
