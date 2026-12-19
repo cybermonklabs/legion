@@ -25,7 +25,6 @@ packages/daemon/internal/claudebridge/bridge_test.go 2
 packages/daemon/internal/daemon/admission_liveness_test.go 1
 packages/daemon/internal/daemon/admission_load_live_test.go 12
 packages/daemon/internal/daemon/admission_load_rig_live_test.go 3
-packages/daemon/internal/daemon/adoption_delivery_live_test.go 2
 packages/daemon/internal/daemon/approved_version_news_live_test.go 1
 packages/daemon/internal/daemon/approved_version_news_part_one_steps_live_test.go 4
 packages/daemon/internal/daemon/approved_version_news_sessions_live_test.go 1
@@ -82,8 +81,7 @@ packages/daemon/internal/daemon/late_count_fact_turn_test.go 1
 packages/daemon/internal/daemon/left_issue_reads_live_test.go 7
 packages/daemon/internal/daemon/left_session_claims_live_test.go 1
 packages/daemon/internal/daemon/listener_credential_test.go 1
-packages/daemon/internal/daemon/live_agent_proof_test.go 2
-packages/daemon/internal/daemon/long_hold_told_live_test.go 3
+packages/daemon/internal/daemon/live_agent_proof_test.go 1
 packages/daemon/internal/daemon/lost_role_test.go 1
 packages/daemon/internal/daemon/merge_state_batches_test.go 6
 packages/daemon/internal/daemon/merge_state_gate_test.go 1
@@ -133,7 +131,6 @@ packages/daemon/internal/daemon/sub_architect_live_test.go 1
 packages/daemon/internal/daemon/supervision_test.go 1
 packages/daemon/internal/daemon/tasks_joined_live_test.go 2
 packages/daemon/internal/daemon/tasks_live_test.go 2
-packages/daemon/internal/daemon/turn_hold_delivery_live_test.go 1
 packages/daemon/internal/daemon/two_tree_live_test.go 1
 packages/daemon/internal/daemon/wake_test.go 1
 packages/daemon/internal/ghtool/standin_test.go 1
@@ -244,7 +241,7 @@ packages/envoy/cmd/dispatch/keyed_kill_multiprocess_test.go 2
 packages/envoy/cmd/dispatch/main_test.go 3
 packages/envoy/cmd/dispatch/memory_harness_test.go 1
 packages/envoy/cmd/dispatch/memory_profile_test.go 5
-packages/envoy/cmd/dispatch/multiprocess_test.go 36
+packages/envoy/cmd/dispatch/multiprocess_test.go 41
 packages/envoy/cmd/dispatch/nats_unreachable_test.go 3
 packages/envoy/cmd/dispatch/one_answer_test.go 6
 packages/envoy/cmd/dispatch/outbox_load_steps_test.go 1
