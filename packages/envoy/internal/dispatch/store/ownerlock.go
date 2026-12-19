@@ -919,24 +919,19 @@ func ownerRowWaits(owners []Owner, level *ownerLockLevel) []ownerRowLock {
 	return rows
 }
 
-// ownerRowTryStatementBound bounds an owner row try's row statement whole (waitForOwnerRow), set
-// local to the try's transaction as sessionLockTryBound sets its lock_timeout, so the session's
-// own setting is back once the try ends. A row statement can wait on several locks in turn - the
-// table, the tuple behind an earlier waiter, then each transaction it finds holding the row, one
-// after another - and lock_timeout bounds each of those waits apart, starting again at each;
-// statement_timeout runs from the statement's start to its end.
-const ownerRowTryStatementBound = `select set_config('statement_timeout', $1, true)`
-
 // waitForOwnerRow waits on conn for row, one owner's row, in tries. Each try is a transaction of
 // its own that it rolls back: its first round trip begins it and sets its lock_timeout and its
-// statement_timeout, both local to it, and the row statement follows in a round trip of its own,
-// so both bounds are in force when that statement is parsed (sendAlone); the try's end gives the
-// row back. Both bounds are SessionLockTry, or what is left before ctx's deadline where that is
-// less (at least a millisecond, since 0 turns a bound off), so a try ends at its own bound, never at
-// ctx's, which would close the connection. A try that ends at either bound (55P03, 57014; a
-// pg_cancel_backend of the try answers 57014 too) took nothing, and the next try begins at once,
-// from the back of the row's queue, while ctx lasts. It answers nil once a try has taken the row,
-// ctx's own error once ctx has ended, and any other error as it is.
+// statement_timeout, both local to it (BeginTry, RowTryBound), and the row statement follows in a
+// round trip of its own, so both bounds are in force when that statement is parsed; the try's end
+// gives the row back. A row statement can wait on several locks in turn - the table, the tuple
+// behind an earlier waiter, then each transaction it finds holding the row, one after another -
+// and lock_timeout bounds each of those waits apart, starting again at each; statement_timeout
+// runs from the statement's start to its end. Both bounds are SessionLockTry, or what is left
+// before ctx's deadline where that is less (at least a millisecond, since 0 turns a bound off), so
+// a try ends at its own bound, never at ctx's, which would close the connection. A try that ends at
+// either bound (55P03, 57014; a pg_cancel_backend of the try answers 57014 too) took nothing, and
+// the next try begins at once, from the back of the row's queue, while ctx lasts. It answers nil
+// once a try has taken the row, ctx's own error once ctx has ended, and any other error as it is.
 func waitForOwnerRow(ctx context.Context, conn *pgxpool.Conn, name string, row ownerRowLock) error {
 	deadline, bounded := ctx.Deadline()
 	for {
@@ -952,17 +947,12 @@ func waitForOwnerRow(ctx context.Context, conn *pgxpool.Conn, name string, row o
 			}
 			bound = min(bound, left)
 		}
-		timeout := strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10)
-		bounds := &pgx.Batch{}
-		bounds.BeginTx(pgx.TxOptions{})
-		bounds.Queue(sessionLockTryBound, timeout)
-		bounds.Queue(ownerRowTryStatementBound, timeout)
-		if name != "" {
-			bounds.Queue(sessionLockTryName, name)
+		tx, err := BeginTry(ctx, conn, name, RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		if err == nil {
+			lock := &pgx.Batch{}
+			lock.Queue(row.statement, row.keys)
+			err = EndTry(ctx, tx, false, conn.SendBatch(ctx, lock).Close())
 		}
-		lock := &pgx.Batch{}
-		lock.Queue(row.statement, row.keys)
-		err := runAlone(ctx, conn.SendBatch(ctx, bounds), false, lock)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

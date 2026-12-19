@@ -674,13 +674,15 @@ func claimCycles() []claimCycle {
 
 // claimSitePause traces a claim site's pool. It holds the call just before it sends the first
 // claim of effect, while its transaction holds every lock it takes before that claim, until release
-// closes, and it counts the rollback-only probes the call runs: the batches that claim under a
-// statement_timeout.
+// closes, and it counts the rollback-only probes the call runs: the batches that claim on a
+// connection whose batch before set a statement_timeout, the probe's bounds (probeClaim).
 type claimSitePause struct {
 	effect          string
 	once            sync.Once
 	paused, release chan struct{}
 	probes          atomic.Int64
+	// bounded holds each connection whose last batch set a statement_timeout and claimed nothing.
+	bounded sync.Map
 }
 
 func newClaimSitePause(effect string) *claimSitePause {
@@ -703,15 +705,19 @@ func (p *claimSitePause) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data 
 
 func (p *claimSitePause) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (p *claimSitePause) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (p *claimSitePause) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	claims, bounded := false, false
 	for _, query := range data.Batch.QueuedQueries {
 		claims = claims || strings.Contains(query.SQL, "insert into applied_deliveries")
 		bounded = bounded || strings.Contains(query.SQL, "statement_timeout")
 		p.claim(query.SQL, query.Arguments)
 	}
-	if claims && bounded {
+	_, boundedBefore := p.bounded.LoadAndDelete(conn)
+	switch {
+	case claims && (bounded || boundedBefore):
 		p.probes.Add(1)
+	case bounded && !claims:
+		p.bounded.Store(conn, struct{}{})
 	}
 	return ctx
 }

@@ -143,7 +143,7 @@ var movedWaitTransactions = map[string]inventoriedTransaction{
 	"internal/dispatch/architecture.(*Importer).markDue": {way: "Pool.Begin", bound: transactionBound{text: "none",
 		why: "one update of a repository branch's enabled sources, a try (store.TryWrite, lock_timeout 1 ms): a source row an import's write holds rolls it back, and readAtNextPass waits for that row outside it (store.Pool.WaitForRefusedTry) and writes again; no statement_timeout"}},
 	"internal/dispatch/store.(*Pool).TryExec": {way: acquiredBegin, bound: transactionBound{text: "none",
-		why: "one statement under a lock_timeout of 1 ms set in its transaction's first round trip, before the statement is parsed (store.sendAlone): the CI reconcile's head row writes (stampRead, keepExpiry, clearExpiry, advanceExpiry, leaveUnread, markDueWithoutBucket, which skips held rows), " +
+		why: "one statement under a lock_timeout of 1 ms set in its transaction's first round trip, before the statement is parsed (store.BeginTry): the CI reconcile's head row writes (stampRead, keepExpiry, clearExpiry, advanceExpiry, leaveUnread, markDueWithoutBucket, which skips held rows), " +
 			"the CI record watch's write of a put (writeRecord), and delivery's head row writes that take no head link read lock (MarkPullRequestHeadChecked, stampRefusedWindowHead, LeaveLinkedHeadsUnread, tryOweWindowReads, LeaveClosedHeadsUnread) " +
 			"refuse a held row at once and leave it for the next pass, the pull request's next event or, the watch's, the settle its mark starts; no statement_timeout"}},
 	"internal/dispatch/store.(*Pool).TryQueryRow": {way: acquiredBegin, bound: transactionBound{text: "none",

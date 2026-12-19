@@ -493,14 +493,16 @@ func TestACommitPastTheServerBoundRollsBackAndItsRowIsCommittedOnceItsClaimLapse
 }
 
 // A commit statement whose client gives up before it ends, with no CancelRequest reaching the
-// server, still commits there, as an HNSW insert that outlasts the client's deadline does. The
-// queue takes the client's error as it takes a rollback: it writes no retry and does not commit the
-// row again, and it writes no rollback warning, since the server's bound ended nothing. The row's
-// own state decides what a later pass owes it, and the commit landed, so the pass writes nothing to
-// it. The store the commit runs on opens two connections and then refuses every dial: a
-// CancelRequest goes on a connection of its own, so none reaches the server, while the queue's own
-// statements still have the store's other connection to write a retry or a second commit on.
-func TestACommitThatEndsAfterItsClientGaveUpIsNotWrittenAgain(t *testing.T) {
+// server, never commits: it runs in a transaction of its own whose COMMIT the client never sends
+// (runBoundTransaction), so once the statement ends the server finds the client gone and rolls the
+// transaction back. The guard stays that a write whose client gave up is never written twice: the
+// given-up write's transaction ends, rolled back, within the write's deadline, and no transaction
+// of the store's backends is left open; it wrote nothing; and the next attempt, once the row's
+// claim lapses, writes the row exactly once, and the pass after it nothing more. The queue takes
+// the client's error as it takes a rollback: it writes no retry and no rollback warning, since the
+// server's bound ended nothing. The store the commit runs on opens two connections and then refuses
+// every dial: a CancelRequest goes on a connection of its own, so none reaches the server.
+func TestACommitWhoseClientGaveUpRollsBackAndTheNextAttemptWritesItOnce(t *testing.T) {
 	// Not parallel: it reads that no rollback warning is written through the default logger (logtest.SetDefault).
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -526,41 +528,55 @@ func TestACommitThatEndsAfterItsClientGaveUpIsNotWrittenAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	backends := []int32{int32(first.Conn().PgConn().PID()), int32(second.Conn().PgConn().PID())}
 	first.Release()
 	second.Release()
 	holdFirstVectorWrite(t, database, 2*time.Second)
 	refuse.Store(true)
+	started := time.Now()
 	gaveUp, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if succeeded, _, _, _, err := ProcessBatch(gaveUp, Deps{Store: cut, Embedder: &fakeEmbedder{}}); err == nil || succeeded != 0 {
 		t.Fatalf("the commit past its client's deadline = %d committed, %v; want none committed as its client saw it, and an error", succeeded, err)
 	}
+	testwait.Until(t, "no transaction of the store's backends to be open", func() (int, bool) {
+		var open int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity where pid = any($1) and xact_start is not null`, backends).Scan(&open); err != nil {
+			t.Fatal(err)
+		}
+		return open, open == 0
+	})
+	if ended := time.Since(started); ended >= statementDeadline {
+		t.Errorf("the given-up write's transaction ended %v after the pass began, want within its %v deadline", ended, statementDeadline)
+	}
 	type rowState struct {
 		committed bool
 		attempts  int
-		version   string
 	}
 	read := func() rowState {
 		var row rowState
 		if err := database.Pool.QueryRow(ctx, `select embedded_hash is not distinct from content_hash and embedding is not null,
-			attempt_count, xmin::text from embeddings where kind = 'issue' and id = 'LATE-1'`).Scan(&row.committed, &row.attempts, &row.version); err != nil {
+			attempt_count from embeddings where kind = 'issue' and id = 'LATE-1'`).Scan(&row.committed, &row.attempts); err != nil {
 			t.Fatal(err)
 		}
 		return row
 	}
-	landed := testwait.Until(t, "the commit its client gave up on to commit at the server", func() (rowState, bool) {
-		row := read()
-		return row, row.committed
-	})
-	if writes := vectorWrites(t, database, issueKind, "LATE-1"); writes != 1 || landed.attempts != 0 {
-		t.Fatalf("LATE-1 was written its vector %d times and is at attempt %d once the commit landed, want once and no retry written", writes, landed.attempts)
+	if row, writes := read(), vectorWrites(t, database, issueKind, "LATE-1"); row.committed || row.attempts != 0 || writes != 0 {
+		t.Errorf("once its transaction ended LATE-1 is %+v and was written its vector %d times, want uncommitted, no retry written and no write: the given-up write rolled back", row, writes)
+	}
+	forceEligible(t, database, issueKind, "LATE-1")
+	if succeeded, failed, _, _, err := ProcessBatch(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}); err != nil || succeeded != 1 || failed != 0 {
+		t.Errorf("the next attempt = %d committed, %d failed, %v; want LATE-1 committed", succeeded, failed, err)
+	}
+	if row, writes := read(), vectorWrites(t, database, issueKind, "LATE-1"); !row.committed || writes != 1 {
+		t.Errorf("after the next attempt LATE-1 is %+v and was written its vector %d times, want committed and written exactly once", row, writes)
 	}
 	embedder := &fakeEmbedder{}
 	if succeeded, failed, _, _, err := ProcessBatch(ctx, Deps{Store: database, Embedder: embedder}); err != nil || succeeded+failed != 0 || len(embedder.calls) != 0 {
-		t.Fatalf("the pass after the late commit = %d committed, %d failed, %d embed calls, %v; want nothing owed", succeeded, failed, len(embedder.calls), err)
+		t.Errorf("the pass after the next attempt = %d committed, %d failed, %d embed calls, %v; want nothing owed", succeeded, failed, len(embedder.calls), err)
 	}
-	if row, writes := read(), vectorWrites(t, database, issueKind, "LATE-1"); row != landed || writes != 1 {
-		t.Errorf("after the next pass LATE-1 is %+v and was written its vector %d times, want it as the late commit left it, %+v, written once", row, writes, landed)
+	if writes := vectorWrites(t, database, issueKind, "LATE-1"); writes != 1 {
+		t.Errorf("LATE-1 was written its vector %d times in all, want once: a write whose client gave up was written twice", writes)
 	}
 	if lines := passRecords(records, slog.LevelWarn, serverBoundRollback); len(lines) != 0 {
 		t.Errorf("%d rollback warnings for a commit its client gave up on, want none: the server's bound ended nothing", len(lines))

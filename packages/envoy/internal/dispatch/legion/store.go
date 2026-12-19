@@ -228,7 +228,7 @@ const startCursor = `
 // awaitPosition waits for each readiness statement in turn, in the order the write takes their
 // rows, each in tries of its own on one connection of pool: every try is a transaction of its own,
 // bounded whole (store.RowTryBound) by store.SessionLockTry, or what is left before ctx's deadline
-// where that is less, set before the statement is parsed (store.TryAlone), so a try ends at its
+// where that is less, set before the statement is parsed (store.BeginTry), so a try ends at its
 // own bound, never at ctx's, and neither sequential statements nor sequential locks within one
 // statement add up in one transaction. Readiness keeps no row: the real attempt takes them again
 // in its own order. A try that ends at either bound (55P03, 57014) is followed by the next while
@@ -250,7 +250,11 @@ func awaitPosition(ctx context.Context, pool *store.Pool, project string, statem
 					}
 					bound = min(bound, left)
 				}
-				err := store.TryAlone(ctx, conn, bound, statement, project)
+				tx, err := store.BeginTry(ctx, conn, "", store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+				if err == nil {
+					_, err = conn.Exec(ctx, statement, project)
+					err = store.EndTry(ctx, tx, true, err)
+				}
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}

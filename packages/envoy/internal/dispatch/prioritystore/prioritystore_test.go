@@ -444,7 +444,7 @@ func tryWrite(pool *store.Pool, write func(pgx.Tx) error) error {
 }
 
 // A priority node's readiness (AwaitNode) sets each try's bound before its row statement is parsed
-// (store.TryAlone). While a migration holds priority_nodes in access exclusive mode past one try,
+// (store.BeginTry). While a migration holds priority_nodes in access exclusive mode past one try,
 // the readiness's statement, which its connection has never prepared, waits at its parse; each try
 // ends at its bound, so no sample of the readiness's backend shows a transaction older than
 // storetest.HeldWaitTransactionBound, and the readiness ends once the table is let go.

@@ -897,7 +897,7 @@ func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []Ho
 }
 
 // waitForHeldRows sends rows' wait statement in tries until one ends neither at its bound nor in a
-// deadlock. Each try is a transaction of its own bounded whole by RowTryBound (sendAlone), which
+// deadlock. Each try is a transaction of its own bounded whole by RowTryBound (BeginTry), which
 // commits where the wait succeeded. A name that is not empty is the application_name each try shows
 // while it waits (sessionLockTryName), local to the try's transaction.
 func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, name string, rows rowWait) error {
@@ -916,7 +916,11 @@ func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, name string, rows 
 				return ctx.Err()
 			}
 		}
-		err := sendAlone(ctx, conn, true, rowTryBounds(bound, name), batchOf(rows.wait, rows.args...))
+		tx, err := BeginTry(ctx, conn, name, RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		if err == nil {
+			_, err = conn.Exec(ctx, rows.wait, rows.args...)
+			err = EndTry(ctx, tx, true, err)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1028,104 +1032,77 @@ type BatchSender interface {
 }
 
 // aloneTryBound is the lock_timeout of a statement sent as a try of its own (Pool.TryExec), local
-// to the try's transaction (sendAlone), so the connection goes back to its pool as it came.
+// to the try's transaction (BeginTry), so the connection goes back to its pool as it came.
 const aloneTryBound = `select set_config('lock_timeout', '1ms', true)`
 
 // TryExec sends statement with args as a transaction of its own under a lock_timeout of 1 ms
-// (aloneTryBound), set in its first round trip, before the statement is parsed (sendAlone). A lock
+// (aloneTryBound), set in its first round trip, before the statement is parsed (BeginTry). A lock
 // another transaction holds is refused at once with the server's own error (IsLockNotAvailable),
 // and the statement writes nothing: a writer that leaves a held row for its next pass, rather than
 // wait for it inside the statement.
 func (p *Pool) TryExec(ctx context.Context, statement string, args ...any) (pgconn.CommandTag, error) {
-	var tag pgconn.CommandTag
-	batch := &pgx.Batch{}
-	batch.Queue(statement, args...).Exec(func(got pgconn.CommandTag) error {
-		tag = got
-		return nil
-	})
-	return tag, p.tryAlone(ctx, batch)
+	conn, err := p.Acquire(ctx)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	defer conn.Release()
+	tx, err := BeginTry(ctx, conn, "", aloneTryBound)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	tag, err := conn.Exec(ctx, statement, args...)
+	return tag, EndTry(ctx, tx, true, err)
 }
 
 // TryQueryRow is TryExec of a statement that answers one row, which scan reads; no row is
 // pgx.ErrNoRows.
 func (p *Pool) TryQueryRow(ctx context.Context, scan func(pgx.Row) error, statement string, args ...any) error {
-	batch := &pgx.Batch{}
-	batch.Queue(statement, args...).QueryRow(scan)
-	return p.tryAlone(ctx, batch)
-}
-
-// tryAlone sends batch on a connection of p in a transaction of its own under aloneTryBound, and
-// commits it where batch succeeded (sendAlone).
-func (p *Pool) tryAlone(ctx context.Context, batch *pgx.Batch) error {
 	conn, err := p.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	defer conn.Release()
-	return sendAlone(ctx, conn, true, func(bounds *pgx.Batch) { bounds.Queue(aloneTryBound) }, batch)
+	tx, err := BeginTry(ctx, conn, "", aloneTryBound)
+	if err != nil {
+		return err
+	}
+	return EndTry(ctx, tx, true, scan(conn.QueryRow(ctx, statement, args...)))
 }
 
-// TryAlone sends statement with args once on conn, outside any transaction of its caller's, as a
-// try bounded whole by bound (RowTryBound) in a transaction of its own, set before the statement is
-// parsed, which commits where the statement succeeded (sendAlone). A try that ends at its bound
-// answers TryEndedAtBound, and the caller tries again while it waits.
-func TryAlone(ctx context.Context, conn *pgxpool.Conn, bound time.Duration, statement string, args ...any) error {
-	return sendAlone(ctx, conn, true, rowTryBounds(bound, ""), batchOf(statement, args...))
-}
-
-// sendAlone sends batch on conn in a transaction of its own: its first round trip begins the
-// transaction and runs bound's statements, each a set_config local to it, and batch follows in a
-// round trip of its own, so every bound is in force when batch's statements are parsed. One batch
-// holding both would not give that: pgx describes a statement its connection has not prepared in a
-// round trip before the batch that runs it, outside that batch's implicit transaction, and that
-// parse takes the statement's table locks under the session's own lock_timeout. The transaction
-// commits where keep is set and batch succeeded, and rolls back otherwise, so no setting outlives
-// it on conn.
-func sendAlone(ctx context.Context, conn *pgxpool.Conn, keep bool, bound func(*pgx.Batch), batch *pgx.Batch) error {
+// BeginTry begins a try's transaction on conn, outside any transaction of its caller's, in one
+// round trip: BEGIN (pgx.Batch.BeginTx) and bound with args, a select of set_config calls local to
+// the transaction, and the try's application_name where name is not empty (sessionLockTryName).
+// The caller then sends its statement on conn in a round trip of its own, so bound is in force when
+// that statement is parsed: pgx describes a statement its connection has not prepared in a round
+// trip before the one that runs it, and that parse takes the statement's table locks under the
+// lock_timeout in force then, which a bound sent in the statement's own batch is not yet. EndTry
+// ends the transaction, and no setting outlives it on conn.
+func BeginTry(ctx context.Context, conn *pgxpool.Conn, name, bound string, args ...any) (pgx.Tx, error) {
 	bounds := &pgx.Batch{}
 	bounds.BeginTx(pgx.TxOptions{})
-	bound(bounds)
-	return runAlone(ctx, conn.SendBatch(ctx, bounds), keep, batch)
+	bounds.Queue(bound, args...)
+	if name != "" {
+		bounds.Queue(sessionLockTryName, name)
+	}
+	results := conn.SendBatch(ctx, bounds)
+	tx := results.Tx()
+	if err := results.Close(); err != nil {
+		return nil, EndTry(ctx, tx, false, err)
+	}
+	return tx, nil
 }
 
-// runAlone ends a try of sendAlone's once begun answers its first round trip, a batch that began
-// the try's transaction (pgx.Batch.BeginTx) and set its bounds: it sends batch in that
-// transaction, then commits where keep is set and both succeeded, or rolls back.
-func runAlone(ctx context.Context, begun pgx.BatchResults, keep bool, batch *pgx.Batch) error {
-	tx := begun.Tx()
-	defer func() {
-		rollback, cancel := duty.LeaseCall()
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
-	if err := begun.Close(); err != nil {
-		return err
+// EndTry ends a try BeginTry began, once its statement answered err: it commits tx where keep is
+// set and err is nil, and rolls tx back otherwise, on a context of its own (duty.LeaseCall) so a
+// rollback is sent whatever ctx did. It answers err, or the commit's error.
+func EndTry(ctx context.Context, tx pgx.Tx, keep bool, err error) error {
+	if keep && err == nil {
+		return tx.Commit(ctx)
 	}
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-	if !keep {
-		return nil
-	}
-	return tx.Commit(ctx)
-}
-
-// rowTryBounds queues RowTryBound at bound, and the try's application_name where name is not empty
-// (sessionLockTryName), into a try's first round trip (sendAlone).
-func rowTryBounds(bound time.Duration, name string) func(*pgx.Batch) {
-	return func(bounds *pgx.Batch) {
-		bounds.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
-		if name != "" {
-			bounds.Queue(sessionLockTryName, name)
-		}
-	}
-}
-
-// batchOf is a batch of statement with args alone.
-func batchOf(statement string, args ...any) *pgx.Batch {
-	batch := &pgx.Batch{}
-	batch.Queue(statement, args...)
-	return batch
+	rollback, cancel := duty.LeaseCall()
+	defer cancel()
+	_ = tx.Rollback(rollback)
+	return err
 }
 
 // rowTrySet and rowTryRestore are a try's bound within a transaction: rowTrySet keeps the
@@ -1183,7 +1160,7 @@ func (p *Pool) WaitForRefusedTry(ctx context.Context, err error) (bool, error) {
 }
 
 // probeHeldInsert waits for busy's insert in tries, each a transaction of its own that it rolls
-// back (sendAlone), until one ends neither at its bound nor in a deadlock. A name that is not empty
+// back (BeginTry), until one ends neither at its bound nor in a deadlock. A name that is not empty
 // is the application_name each try shows while it waits (sessionLockTryName).
 func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy *busyInsert) error {
 	for {
@@ -1198,7 +1175,11 @@ func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, name string, busy 
 				return ctx.Err()
 			}
 		}
-		err := sendAlone(ctx, conn, false, rowTryBounds(bound, name), batchOf(busy.statement, busy.args...))
+		tx, err := BeginTry(ctx, conn, name, RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		if err == nil {
+			_, err = conn.Exec(ctx, busy.statement, busy.args...)
+			err = EndTry(ctx, tx, false, err)
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

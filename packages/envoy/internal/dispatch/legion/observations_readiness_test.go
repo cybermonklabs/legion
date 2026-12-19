@@ -133,7 +133,7 @@ func TestPositionReadinessEndsAtItsCallersDeadline(t *testing.T) {
 }
 
 // TestPositionReadinessBoundsEachTryWhileItsStatementIsParsed: a readiness pass's try sets its
-// bound before its statement is parsed (store.TryAlone). While a migration holds legion_settings in
+// bound before its statement is parsed (store.BeginTry). While a migration holds legion_settings in
 // access exclusive mode past one try, the pass's statement, which its connection has never
 // prepared, waits at its parse; each try ends at its bound, so no sample of the pass's backend
 // shows a transaction older than storetest.HeldWaitTransactionBound, and the pass ends once the

@@ -176,14 +176,14 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/hold.go", "Pool.RunHolding"}, Reason: "runs its caller's attempt in a transaction of the shared pool that takes ctx's commit step, after lock and row waits that write no row but a missing comment watermark at the value it reads as"},
 	// The owner row wait a held attempt's retry makes once that attempt's transaction has ended
 	// (store.RetryHeld, through HoldRowsBusy.Wait and Pool.WaitForOwnerRows): one transaction per
-	// try, which it rolls back. Its first round trip, the one SendBatch on the connection, begins it
-	// and sets lock_timeout and statement_timeout local and the hold's application_name where it
-	// names one; the row's lock follows on the transaction - the owner's key selected at the
-	// no-key-update or the share level, one of a level's row locks (ownerLockLevel.rowLocks), which
-	// the try's end gives back. None of it writes a row. reportRowWait holds the function to that,
-	// in package store's own pass: its one pool statement is that SendBatch, every statement it
-	// queues reads as no write or is the row's statement, and package store sets that only from a
-	// level's row locks, each of which reads as no write.
+	// try, which it rolls back. Its first round trip (store.BeginTry) begins it and sets
+	// lock_timeout and statement_timeout local and the hold's application_name where it names one;
+	// the row's lock follows in a batch of its own - the owner's key selected at the no-key-update
+	// or the share level, one of a level's row locks (ownerLockLevel.rowLocks), which the try's end
+	// gives back. None of it writes a row. reportRowWait holds the function to that, in package
+	// store's own pass: its one pool statement is the row's SendBatch, every statement it queues
+	// reads as no write or is the row's statement, and package store sets that only from a level's
+	// row locks, each of which reads as no write.
 	{Function: Function{"internal/dispatch/store/ownerlock.go", "waitForOwnerRow"}, Reason: "waits for an owner row in a rolled-back transaction of set_config and a row lock, which writes no row"},
 	// A read of stored display trees (texttrees.Table.ReadKeys): each slice of at most a thousand
 	// keys is one batch, its own implicit transaction, of its statement_timeout set local and one

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -188,7 +189,7 @@ const nodeLock = `select 1 from priority_nodes where kind = '` + KindPriority + 
 // row, on one connection of pool: each try is a transaction of its own that locks the row and gives
 // it back as it ends, bounded whole by its own statement_timeout and lock_timeout
 // (store.RowTryBound) of store.SessionLockTry, or what is left before ctx's deadline where that is
-// less, set before the row statement is parsed (store.TryAlone), so a try ends at its own bound,
+// less, set before the row statement is parsed (store.BeginTry), so a try ends at its own bound,
 // never at ctx's. A row statement can wait on a table lock, on a tuple lock behind an earlier
 // waiter and on each transaction that holds the row in turn, and lock_timeout bounds each of those
 // waits apart; statement_timeout bounds the whole try. A try Postgres ends at either timeout (55P03
@@ -209,7 +210,11 @@ func AwaitNode(ctx context.Context, pool *store.Pool, id string) error {
 				}
 				bound = min(bound, left)
 			}
-			err := store.TryAlone(ctx, conn, bound, nodeLock, id)
+			tx, err := store.BeginTry(ctx, conn, "", store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+			if err == nil {
+				_, err = conn.Exec(ctx, nodeLock, id)
+				err = store.EndTry(ctx, tx, true, err)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

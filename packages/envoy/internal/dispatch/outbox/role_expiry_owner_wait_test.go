@@ -138,7 +138,7 @@ func TestAHolderTransactionWaitsForThePublisherHoldsRowOutsideIt(t *testing.T) {
 }
 
 // The publisher hold's row wait (waitForPublisherHoldRow) sets each try's bound before its
-// statement is parsed (store.TryAlone). While a migration holds duty_holds in access exclusive mode
+// statement is parsed (store.BeginTry). While a migration holds duty_holds in access exclusive mode
 // past one try, the wait's statement, which its connection has never prepared, waits at its parse;
 // each try ends at its bound, so no sample of the wait's backend shows a transaction older than
 // storetest.HeldWaitTransactionBound, and the wait ends once the table is let go.

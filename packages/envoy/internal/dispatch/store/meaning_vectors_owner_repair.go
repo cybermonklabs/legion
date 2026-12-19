@@ -177,11 +177,14 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 // migration 20261216010614); one gone has none to wait for. For a project with none it records the
 // project on the entry (awaiting_partition), so that no pass takes the entry again before the
 // partition is attached. It is one statement, a transaction of its own on conn whose first round
-// trip sets meaningVectorOwnerPartitionBounds, in force when the statement is parsed (sendAlone): an
+// trip sets meaningVectorOwnerPartitionBounds, in force when the statement is parsed (BeginTry): an
 // entry another transaction holds, or a table a migration holds, answers 55P03.
 func meaningVectorOwnerPartition(ctx context.Context, conn *pgxpool.Conn, repair meaningVectorOwnerRepair) (project string, attached bool, err error) {
-	batch := &pgx.Batch{}
-	batch.Queue(`with owner as (
+	tx, err := BeginTry(ctx, conn, "", meaningVectorOwnerPartitionBounds)
+	if err != nil {
+		return "", false, err
+	}
+	err = conn.QueryRow(ctx, `with owner as (
 		select o.project_key, public.meaning_vectors_partition_attached(o.project_key) as attached
 		  from public.meaning_vectors_owner($2::text, case when $2::text = 'issue' then $3::text else $3::text || '#' end) o
 		 limit 1
@@ -190,10 +193,8 @@ func meaningVectorOwnerPartition(ctx context.Context, conn *pgxpool.Conn, repair
 		  from owner where q.id = $1 and not owner.attached
 		returning q.id
 	)
-	select coalesce((select project_key from owner), ''), coalesce((select attached from owner), true)`, repair.id, repair.kind, repair.owner).QueryRow(func(row pgx.Row) error {
-		return row.Scan(&project, &attached)
-	})
-	if err := sendAlone(ctx, conn, true, func(bounds *pgx.Batch) { bounds.Queue(meaningVectorOwnerPartitionBounds) }, batch); err != nil {
+	select coalesce((select project_key from owner), ''), coalesce((select attached from owner), true)`, repair.id, repair.kind, repair.owner).Scan(&project, &attached)
+	if err := EndTry(ctx, tx, true, err); err != nil {
 		return "", false, err
 	}
 	return project, attached, nil

@@ -166,7 +166,7 @@ var errPublisherHoldWritten = errors.New("a statement of the publisher hold hold
 // end, outside any transaction, so that inHolderTransaction runs again only once its NOWAIT lock of
 // the row can succeed, and no transaction of the pass stays open across the wait. Each try is a
 // transaction of its own bounded as store.RowTryBound bounds one, set before its statement is
-// parsed (store.TryAlone), so no try outlasts that bound.
+// parsed (store.BeginTry), so no try outlasts that bound.
 func waitForPublisherHoldRow(ctx context.Context, deps Deps) error {
 	return deps.Store.Pool.AcquireFunc(ctx, func(conn *pgxpool.Conn) error {
 		for {
@@ -182,7 +182,11 @@ func waitForPublisherHoldRow(ctx context.Context, deps Deps) error {
 				}
 				bound = min(bound, left)
 			}
-			err := store.TryAlone(ctx, conn, bound, publisherHoldRowWait, publisherHold)
+			tx, err := store.BeginTry(ctx, conn, "", store.RowTryBound, strconv.FormatInt(store.StatementTimeout(bound).Milliseconds(), 10))
+			if err == nil {
+				_, err = conn.Exec(ctx, publisherHoldRowWait, publisherHold)
+				err = store.EndTry(ctx, tx, true, err)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
