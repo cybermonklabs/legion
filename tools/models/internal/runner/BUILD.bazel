@@ -90,7 +90,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":runner"],
     deps = [
-        "//tools/internal/testcheckout",
+        "//packages/envoy/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
         "//tools/models/internal/modeltools",
@@ -100,11 +100,12 @@ go_test(
     ],
 )
 
-# TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
-# (the checkout's copy of this package, where the package's TestMain runs the tests), copies a
-# model's tree and runs `go run ./models/cmd/models select` there with the host go, so it runs
-# outside the sandbox with the runner's module cache, and its data is the whole tree the manifest
-# names paths of.
+# TestActualNestedModelCommand: it loads the repository's committed manifest from source_tree's copy
+# of the declared files (the copy's directory of this package, where the package's TestMain runs
+# the tests), copies a model's tree and runs `go run ./models/cmd/models select` there with the
+# declared go and module tree. Its data is the whole tree: manifest.Load checks the paths of every
+# committed model and runs git apply --check on their mutants, and the nested go run builds the
+# tools module from source.
 # keep
 go_test_part(
     name = "runner_nested_command_test",
@@ -115,8 +116,8 @@ go_test_part(
     ],
     data = ["//:tree"],
     deadline = 900,
-    tags = [
-        "no-sandbox",
-        "requires-network",
+    tools = [
+        "go",
+        "source_tree",
     ],
 )
