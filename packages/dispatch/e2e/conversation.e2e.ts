@@ -33,8 +33,16 @@ import {
   resolveComment,
 } from "./api";
 import { conversationFilter, holdFirstRequest } from "./editor";
+import { resizeTo } from "./frames";
 import { openIssueDetails } from "./issue-details";
 import { expectNoneOf } from "./none-of";
+import {
+  BESIDE_THE_PAGE,
+  COLUMN_WIDTHS,
+  type ColumnAsk,
+  columnProblems,
+  PHONE_SIZE,
+} from "./page-column";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -712,6 +720,83 @@ test("Conversation marks unread conversations, sends with Ctrl+Enter, and jumps 
       contentType: "image/png",
       path: screenshot,
     });
+  } finally {
+    await alice.close();
+  }
+});
+
+/** How many messages the rows of the Conversation's floats seed: forty run the tab thousands of
+ *  pixels past a desktop window, so a reader at its end is away from the newest card, and Jump to
+ *  latest shows. Answers the issue's key. */
+async function seedLongConversation(): Promise<string> {
+  const issue = await createIssue({ project: "CORE", title: "A long conversation" });
+  // One at a time, so the tab lists them in the order they were written.
+  for (let index = 1; index <= 40; index += 1) {
+    await createMessage(issue.key, { body: `Long conversation message ${index}` }, agent);
+  }
+  return issue.key;
+}
+
+/** Scrolls the document to the end of the Conversation, where Jump to latest shows. */
+async function toConversationEnd(page: Page): Promise<void> {
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(page.getByTestId("jump-to-latest")).toBeVisible();
+}
+
+// Jump to latest stands at the right edge of the Conversation's column at every width, whichever
+// way the margin is drawn: beside the margin's column or its collapsed rail from `xl`, over
+// neither and over none of the rail's Show margin; and under the Review sheet opened below `xl`.
+// SLOW(>=2s): forty messages seeded one at a time, and the tab read at five widths and a phone's
+// with the margin shown and hidden, and with the Review sheet open.
+test("Jump to latest stands inside the Conversation's column, clear of the margin and its collapsed rail, at every width", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const key = await seedLongConversation();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1600 });
+    await page.goto(`/issues/${key}/conversation`);
+    await expect(turn(page, "Long conversation message 40")).toBeVisible();
+    const pill: ColumnAsk = {
+      beside: BESIDE_THE_PAGE,
+      column: "#main-content",
+      float: '[data-testid="jump-to-latest"]',
+    };
+    const problems: string[] = [];
+    for (const margin of ["shown", "hidden"] as const) {
+      if (margin === "hidden") {
+        await resizeTo(page, { height: 900, width: 1600 });
+        await page.getByRole("button", { name: "Hide margin" }).click();
+        await expect(page.getByTestId("margin-rail")).toBeVisible();
+      }
+      for (const size of [...COLUMN_WIDTHS.map((width) => ({ height: 900, width })), PHONE_SIZE]) {
+        await resizeTo(page, size);
+        await toConversationEnd(page);
+        const beside = margin === "shown" ? "the margin" : "the margin's rail";
+        problems.push(
+          ...(await columnProblems(
+            page,
+            `${size.width}x${size.height}, margin ${margin}`,
+            pill,
+            size.width >= 1280 ? [beside] : []
+          ))
+        );
+      }
+    }
+    await resizeTo(page, { height: 900, width: 1024 });
+    await toConversationEnd(page);
+    await page.locator("aside#review-margin button[aria-expanded]").first().click();
+    problems.push(
+      ...(await columnProblems(
+        page,
+        "1024x900, Review sheet open",
+        { ...pill, beside: {}, under: { "the Review sheet": "aside#review-margin" } },
+        ["the Review sheet"]
+      ))
+    );
+    expect(problems).toEqual([]);
   } finally {
     await alice.close();
   }
