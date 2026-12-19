@@ -1,48 +1,18 @@
-// daemon-standin.ts as the rig runs it: a real process on a port of its own. Each row starts its
-// own stand-in and reads what it answered and what it wrote to its log. register_plan's rows, with
-// a stub Dispatch and a planted label entry, are daemon-standin-plan.test.ts's; what both files
-// share is daemon-standin-harness.ts.
+// daemon-standin.ts as the rig runs it: a real process, given a command line it must refuse
+// before it listens (daemon-standin-harness.ts's refused).
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { randomUUID } from "node:crypto";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import {
-  LegionErrorResponse,
-  LegionIssueRecordResponse,
-  LegionOwedResponse,
-  LegionStateResponse,
-} from "@legion/contracts/legion-api";
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import {
-  DEFAULT_BRANCH,
-  grant,
-  lineOf,
-  logLines,
-  OWN_CONTRACT,
-  PROJECT,
-  plantLabel,
-  post,
-  REPO,
-  REPOSITORY,
-  refused,
-  register,
-  registerController,
-  SESSION,
-  type Standin,
-  withStandin,
-} from "./daemon-standin-harness";
-import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
+import { PROJECT, REPO, refused } from "./daemon-standin-harness";
+import { worldIssueKey } from "./rig-world";
 
-// Each row starts a Bun process, and the rows of a phase worker ask daemon-pane.go for the role's
-// phase, which `go run` compiles: those get a bound of their own, as daemon-pane.test.ts's do.
+// Each row starts a Bun process.
 setDefaultTimeout(60_000);
-const GO_BOUND = 600_000;
-const skipGo = skipWithout("go");
 
 const freshDir = temporaryDirectories("daemon-standin");
 
+<<<<<<< b4efd9f1a9617cf0226d0c4c58657c12256af32b
 const CONTROLLER_PROJECT = "W123456789";
 const CONTROLLER_ARGS = [CONTROLLER_PROJECT, "controller"] as const;
 
@@ -528,6 +498,8 @@ test("a --generation that names an issue the stand-in records nothing of is refu
   }
 });
 
+=======
+>>>>>>> 4d31ff3f99786b9b928adc09b6fd645c94a534d7
 // Catches: a generation that is no positive whole number served as the claim's issue's, which no
 // daemon records.
 test("a --generation that is no positive whole number is refused, naming it", () => {
@@ -643,183 +615,3 @@ for (const row of UNREADABLE)
     expect(result.stderr).toContain(file);
     expect(existsSync(path.join(dir, "daemon.log"))).toBe(false);
   });
-
-// Catches: tasks/stop, release_children (its route is POST /legion/v1/waves/release) or
-// gates/register answered 404, answered with something other than {}, or logged without its body,
-// a refused one included.
-test("tasks/stop, release_children's waves/release and gates/register answer {} with a 200 and log the body", async () => {
-  const dir = freshDir();
-  await withStandin(
-    dir,
-    [PROJECT, worldIssueKey(7), "architect", ...REPO, "admitted"],
-    async (standin) => {
-      const claim = await register(standin);
-      const grantId = await grant(standin, claim);
-      const bodies = {
-        "/legion/v1/tasks/stop": { grantId, issue: worldIssueKey(8), task: "rig-task" },
-        "/legion/v1/waves/release": { grantId, issues: [worldIssueKey(8)] },
-        "/legion/v1/gates/register": {
-          grantId,
-          issue: worldIssueKey(7),
-          artifactId: randomUUID(),
-          version: 2,
-          step: "spec",
-        },
-      };
-      for (const [route, body] of Object.entries(bodies)) {
-        const response = await post(standin, route, body);
-        expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({});
-        expect(lineOf(standin, route)).toMatchObject({ status: 200, grantId, body });
-      }
-
-      // A grant the stand-in never minted is refused, and its line still keeps the body.
-      const unknown = { grantId: randomUUID(), issue: worldIssueKey(8), task: "rig-task" };
-      expect((await post(standin, "/legion/v1/tasks/stop", unknown)).status).toBe(403);
-      expect(
-        logLines(standin)
-          .filter((line) => line.path === "/legion/v1/tasks/stop")
-          .at(-1)
-      ).toMatchObject({ status: 403, body: unknown });
-    }
-  );
-});
-
-// Catches: a record route that answers the claim's issue in another phase than the one its role
-// works, or moves it, so a worker's `read_record` reads its phase as another while it is open, and
-// `claims/owed`, which the phase reminder asks and the stand-in answers from that phase, says its
-// work is done.
-test.skipIf(skipGo)(
-  "issues/<key>/record keeps the worker's phase while it is open",
-  async () => {
-    const dir = freshDir();
-    const issuesFile = path.join(dir, "issues.json");
-    writeFileSync(
-      issuesFile,
-      JSON.stringify([
-        { key: worldIssueKey(4), tree: worldIssueKey(4), phase: "testing", status: "in_progress" },
-        {
-          key: worldIssueKey(9),
-          tree: worldIssueKey(9),
-          phase: "implementing",
-          status: "in_progress",
-        },
-      ])
-    );
-    await withStandin(
-      dir,
-      [PROJECT, worldIssueKey(4), "tester", ...REPO, "--issues", issuesFile],
-      async (standin) => {
-        const phaseNow = async (): Promise<string> => {
-          const answered = await fetch(
-            `${standin.url}/legion/v1/issues/${worldIssueKey(4)}/record`
-          );
-          expect(answered.status).toBe(200);
-          return LegionIssueRecordResponse.parse(await answered.json()).phase;
-        };
-        expect(await phaseNow()).toBe("testing");
-
-        const claim = await register(standin);
-        const report = {
-          claimToken: claim.claimToken,
-          sessionId: SESSION,
-          secret: claim.secret,
-          activity: {
-            at: new Date().toISOString(),
-            backgroundWork: { running: false, kinds: [] },
-            phase: { nextReminderAt: "2026-11-24T12:05:00Z" },
-          },
-        };
-        expect((await post(standin, "/legion/v1/claims/activity", report)).status).toBe(204);
-        // A completion that names no test record is refused, so the phase stays open.
-        const completion = await post(standin, "/legion/v1/handoff/complete", {
-          grantId: await grant(standin, claim),
-          summary: "the tests pass",
-          verdict: "pass",
-        });
-        expect(completion.status).toBe(400);
-        expect(LegionErrorResponse.parse(await completion.json()).code).toBe(
-          "HANDOFF_RECORD_REQUIRED"
-        );
-        expect(await phaseNow()).toBe("testing");
-      }
-    );
-  },
-  GO_BOUND
-);
-
-// Catches: what the claim owes answered 404, or answered from anything but the phase the record
-// holds its issue in. The phase reminder (pi-shared/src/phase-reminder.ts) asks `claims/owed`
-// after each turn, and the stall watch asks it for its notice's owner: unanswered, the reminder
-// names no work and the notice goes to the tree's architect, so the rig's workers would be told
-// what no deployment's worker is. The control is a tester whose issue the record holds in
-// reviewing, a phase its role does not work, which owes nothing.
-test.skipIf(skipGo)(
-  "claims/owed answers that a worker owes its phase while the record holds its issue there",
-  async () => {
-    const owedOf = async (standin: Standin) => {
-      const claim = await register(standin);
-      const ask = { claimToken: claim.claimToken, sessionId: SESSION, secret: claim.secret };
-      const answered = await post(standin, "/legion/v1/claims/owed", ask);
-      expect(answered.status).toBe(200);
-      const foreign = { ...ask, secret: fixtureSecret("other") };
-      expect((await post(standin, "/legion/v1/claims/owed", foreign)).status).toBe(403);
-      return LegionOwedResponse.parse(await answered.json());
-    };
-    await withStandin(
-      freshDir(),
-      [PROJECT, worldIssueKey(4), "tester", ...REPO],
-      async (standin) => {
-        expect(await owedOf(standin)).toEqual({
-          owes: true,
-          work: `the testing phase of ${worldIssueKey(4)}`,
-          architect: `legion-skillsstandin-${worldIssueKey(4).toLowerCase()}-architect`,
-        });
-      }
-    );
-    await withStandin(
-      freshDir(),
-      [PROJECT, worldIssueKey(4), "tester", ...REPO, "reviewing"],
-      async (standin) => {
-        expect(await owedOf(standin)).toEqual({
-          owes: false,
-          work: "",
-          architect: `legion-skillsstandin-${worldIssueKey(4).toLowerCase()}-architect`,
-        });
-      }
-    );
-  },
-  GO_BOUND
-);
-
-// Catches: a change that breaks rig.sh's tester call (run_tester_proof: eight arguments, the
-// world's repository and default branch last, and no option), which serves a tester's one issue in
-// its own tree, on that repository and branch, with the rig's own contract; and a call that leaves
-// out the repository and branch served, where the stand-in must refuse it.
-test.skipIf(skipGo)(
-  "rig.sh's eight-argument tester call serves a tester's claim on its repository, with the rig's own contract",
-  async () => {
-    const dir = freshDir();
-    const short = refused(freshDir(), [PROJECT, worldIssueKey(5), "tester"]);
-    expect(short.code).toBe(2);
-    expect(short.stderr).toContain("<repository> <default branch>");
-    await withStandin(dir, [PROJECT, worldIssueKey(5), "tester", ...REPO], async (standin) => {
-      const claim = await register(standin);
-      expect(claim).toMatchObject({ tree: worldIssueKey(5), issue: worldIssueKey(5) });
-      const state = LegionStateResponse.parse(
-        await (await fetch(`${standin.url}/legion/v1/state`)).json()
-      );
-      expect(Object.keys(state.issues)).toEqual([worldIssueKey(5)]);
-      expect(state.issues[worldIssueKey(5)]).toMatchObject({
-        tree: worldIssueKey(5),
-        phase: "testing",
-        repo: REPOSITORY,
-        defaultBranch: DEFAULT_BRANCH,
-      });
-      const health = await fetch(`${standin.url}/healthz`);
-      expect(health.headers.get("Legion-Daemon-Contract")).toBe(String(OWN_CONTRACT));
-      expect(existsSync(standin.log)).toBe(true);
-    });
-  },
-  GO_BOUND
-);

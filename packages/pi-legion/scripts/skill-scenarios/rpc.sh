@@ -9,9 +9,11 @@
 # label's Oh My Pi and the sha256 of its release archive (rig.sh's load_label); omp_pid and rpc_fd,
 # which launch_rpc sets and rpc_end clears; rig.sh's fail and rig_omp, with the pinned_omp and
 # pinned_omp_sha256 it calls and the work directory the latter keeps its answer in (work); and
-# scripts/e2e/lib/rig.sh's start_process and stop_tree. A test sets rpc_poll and rpc_ready_bound
-# again after it sources this file. rpc_cwd, empty unless the caller sets it, is the directory Oh My
-# Pi runs in in place of $R/cwd: an owner-cases run's case checkout (owner-cases.sh owner_cases_session).
+# scripts/e2e/lib/rig.sh's start_process and stop_tree; and LEGION_PROOF_DEADLINE_MS, epoch
+# milliseconds, the one deadline the caller sets (rig.sh's run_deadline), which rpc_ready waits
+# until. A test sets rpc_poll again after it sources this file. rpc_cwd, empty unless the caller
+# sets it, is the directory Oh My Pi runs in in place of $R/cwd: an owner-cases run's case checkout
+# (owner-cases.sh owner_cases_session).
 # rpc_session, empty unless the caller sets it, is the id Oh My Pi starts its session under
 # (`--session-id`) in place of one it makes: an owner-cases run's replay's session, whose reads of
 # itself the replay's Dispatch answers. rpc_sessions, empty unless the caller sets it, is the
@@ -34,9 +36,8 @@
 # once, naming its log (rpc_notice_check).
 
 # launch_rpc's clock: the most seconds between two looks at a run's end (a turn's agent_end wakes
-# the look sooner, rpc_rest), and the bound on the claim's claims/ready.
+# the look sooner, rpc_rest).
 rpc_poll=10
-rpc_ready_bound=300
 # The directory Oh My Pi runs in, when it is not $R/cwd, the id of its session, when it does not
 # make one, and the directory of its session, when it is not $R/sessions (the header).
 rpc_cwd=''
@@ -139,17 +140,23 @@ rpc_settled() {
   [[ $activity == "false null"* ]]
 }
 
-# rpc_ready waits, bounded (rpc_ready_bound), for the stand-in's log to show the claim's
-# claims/ready, and fails when Oh My Pi exits first.
+# rpc_ready waits until LEGION_PROOF_DEADLINE_MS for the stand-in's log to show the claim's
+# claims/ready. It fails when Oh My Pi exits first, and at the deadline, naming what it waited for.
 rpc_ready() {
-  local i
-  for ((i = 0; i < rpc_ready_bound * 2; i++)); do
+  local now left
+  [[ ${LEGION_PROOF_DEADLINE_MS:-} =~ ^[1-9][0-9]*$ ]] ||
+    fail "rpc_ready needs LEGION_PROOF_DEADLINE_MS, epoch milliseconds, not '${LEGION_PROOF_DEADLINE_MS:-}'"
+  while :; do
     [ -f "$evidence/daemon.log" ] &&
       jq -e -s 'any(.[]; .path == "/legion/v1/claims/ready" and .status < 300)' "$evidence/daemon.log" >/dev/null 2>&1 && return 0
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before its claim was ready; see $R/omp-stderr.txt"
-    sleep 0.5
+    now=$(rpc_now)
+    left=$((LEGION_PROOF_DEADLINE_MS - ${now#* }))
+    [ "$left" -gt 0 ] ||
+      fail "the session's claim was not ready by LEGION_PROOF_DEADLINE_MS ($LEGION_PROOF_DEADLINE_MS): $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
+    [ "$left" -lt 500 ] || left=500
+    sleep "$(printf '%d.%03d' "$((left / 1000))" "$((left % 1000))")"
   done
-  fail "the session's claim was not ready within ${rpc_ready_bound}s: $evidence/daemon.log holds no claims/ready; see $R/omp-stderr.txt"
 }
 
 # rpc_rest waits for the next turn's end, and rpc_poll seconds at most: the frame loop writes one
