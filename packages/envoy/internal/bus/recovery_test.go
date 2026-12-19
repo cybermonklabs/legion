@@ -59,24 +59,46 @@ var recoveryBackOffs = func() []time.Duration {
 
 // waitForRecovery waits for cond, as waitFor does, while the client's recovery runs on clock, the
 // client's clock (WithClock), which only this moves: at each ask, it moves clock to a back-off the
-// recovery has armed since the clock last moved, one of recoveryBackOffs from where it stands. So
-// a recovery whose attempt failed, as one whose run of the hooks the row superseded by closing the
-// connection under it, makes its next attempt at once rather than a back-off of the wall clock
-// later. A move fires every timer of the client's due by the moment it moves to, the back-off's and
-// any other armed on clock.
+// recovery has armed. So a recovery whose attempt failed, as one whose run of the hooks the row
+// superseded by closing the connection under it, makes its next attempt at once rather than a
+// back-off of the wall clock later.
+//
+// A recovery arms its back-off at a moment the clock stands at, one of recoveryBackOffs later, and
+// the clock stands at more moments than the present an ask reads: a move fires, in order, every
+// timer of the client's due by its target, each at its own deadline, a timeout or a recheck of the
+// client's at a back-off's offset among them, and the recovery can arm its next back-off while the
+// move stands at one of those. So the mover keeps the moments the clock has stood at, each ask's
+// present and every deadline a move passed through, back to RecoveryMaxBackoff before the present
+// (a back-off armed earlier has fired), and moves to the earliest armed deadline that lies one of
+// recoveryBackOffs after one of them. Read from the present alone, a back-off armed before a move
+// to another timer at a back-off's offset lies at an offset that is no back-off, and the recovery
+// waits on it for ever.
 func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func() bool) {
 	t.Helper()
+	var stood []time.Time
+	stand := func(at time.Time) {
+		if !slices.ContainsFunc(stood, at.Equal) {
+			stood = append(stood, at)
+		}
+	}
+	isBackOffEnd := func(end time.Time) bool {
+		return slices.ContainsFunc(stood, func(at time.Time) bool { return slices.Contains(recoveryBackOffs, end.Sub(at)) })
+	}
 	waitFor(t, desc, func() bool {
 		if cond() {
 			return true
 		}
 		clock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			for _, backOff := range recoveryBackOffs {
-				if end := now.Add(backOff); slices.ContainsFunc(armed, end.Equal) {
-					return end, true
-				}
+			stand(now)
+			stood = slices.DeleteFunc(stood, func(at time.Time) bool { return now.Sub(at) > bus.RecoveryMaxBackoff })
+			end := slices.IndexFunc(armed, isBackOffEnd)
+			if end < 0 {
+				return now, false
 			}
-			return now, false
+			for _, passed := range armed[:end+1] {
+				stand(passed)
+			}
+			return armed[end], true
 		})
 		return false
 	})
