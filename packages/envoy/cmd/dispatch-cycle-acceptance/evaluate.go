@@ -22,6 +22,14 @@ import (
 // (autovacuum_freeze_max_age): a reading or an interval's bound that reaches it fails.
 const ageLimit = 200_000_000
 
+// freezeThreshold is R1's threshold on production: autovacuum_freeze_max_age (ageLimit) less
+// hnswfreeze.Margin, 150,000,000. The freeze vacuums a relation whose age passes it.
+const freezeThreshold = ageLimit - hnswfreeze.Margin
+
+// freezeLine is the message of the freeze's line for each relation past the threshold
+// (hnswfreeze's Pass), whose outcome is done for a completed run.
+const freezeLine = "dispatch: HNSW freeze"
+
 // writeClasses are embeddings_write_counts' classes, each judged on its own.
 var writeClasses = []string{"insert", "delete", "update_embed", "update_vector", "update_keep"}
 
@@ -47,8 +55,8 @@ var rules = []string{
 	"missing:transaction-ids", "missing:wraparound-vacuums", "missing:write-counts", "missing:search-records",
 	"missing:index-scans", "missing:releases", "missing:statement-times", "missing:plans", "missing:growth",
 	"missing:platform-factor",
-	"cycle-deadline", "age-reading", "age-bound", "wraparound", "write-rate", "search-share", "release",
-	"replacement-scans", "statement-in-window", "plan-scan", "platform-factor",
+	"cycle-deadline", "age-reading", "age-bound", "wraparound", "freeze-each-past-threshold", "write-rate", "search-share",
+	"release", "replacement-scans", "statement-in-window", "plan-scan", "platform-factor",
 }
 
 // Failure is one failing rule of a verdict and what failed it.
@@ -189,6 +197,7 @@ func (e *evaluation) run() {
 			stamp(r.ServerLines.ReadFrom), stamp(r.ServerLines.ReadTo), stamp(meta.From), stamp(meta.CollectedAt))
 	}
 	e.reportLines()
+	e.freezes()
 	c, ok := deriveCycle(r)
 	if !ok {
 		if !meta.CollectedAt.Before(meta.CycleDueAt.Add(e.deadline)) {
@@ -435,6 +444,48 @@ func (e *evaluation) wraparounds() {
 	}
 }
 
+// freezes applies freeze-each-past-threshold, R4's "the job freezes each such relation that
+// passes R1's threshold": each relation the freeze may vacuum (a table or materialized view of the
+// daily ages) whose daily age reading passes R1's threshold, autovacuum_freeze_max_age less
+// 50,000,000 (150,000,000 on production), has a `dispatch: HNSW freeze` line naming it with
+// outcome=done after that reading and before its next daily reading, or its next daily reading no
+// longer passes the threshold. A TOAST table is judged through its table, whose reading is the
+// older of the two. A relation's last daily reading, which no reading follows, is left to the age
+// rules.
+func (e *evaluation) freezes() {
+	r := e.record
+	if r.Ages == nil {
+		return // missing:ages names the absence
+	}
+	done := map[string][]time.Time{}
+	for _, line := range r.ServerLines.Lines {
+		if line.Message == freezeLine && line.Fields["outcome"] == "done" {
+			done[line.Fields["table"]] = append(done[line.Fields["table"]], line.At)
+		}
+	}
+	byRelation := map[string][]AgeReading{}
+	for _, reading := range r.Ages.Readings {
+		if reading.Kind == "r" || reading.Kind == "m" {
+			byRelation[reading.Relation] = append(byRelation[reading.Relation], reading)
+		}
+	}
+	for _, relation := range slices.Sorted(maps.Keys(byRelation)) {
+		series := byRelation[relation]
+		sort.SliceStable(series, func(i, j int) bool { return series[i].ReadAt.Before(series[j].ReadAt) })
+		for at := 0; at+1 < len(series); at++ {
+			reading, next := series[at], series[at+1]
+			if reading.Age <= freezeThreshold || next.Age <= freezeThreshold {
+				continue
+			}
+			if slices.ContainsFunc(done[relation], func(t time.Time) bool { return t.After(reading.ReadAt) && t.Before(next.ReadAt) }) {
+				continue
+			}
+			e.fail("freeze-each-past-threshold", "%s's age read at %s is %d, past R1's threshold %d; no %q line with outcome=done names it before its next reading at %s, which reads %d",
+				relation, stamp(reading.ReadAt), reading.Age, int64(freezeThreshold), freezeLine, stamp(next.ReadAt), next.Age)
+		}
+	}
+}
+
 // cycleHours is each UTC hour the cycle runs in, from its start's hour to the hour of its end.
 func cycleHours(c cycle, collected time.Time) []time.Time {
 	var hours []time.Time
@@ -460,7 +511,9 @@ func baselineRead(from, to *time.Time, cycleFrom, cycleTo time.Time, hours []tim
 	return ""
 }
 
-// countOf is the committed writes of class in hour: the sum of its rows, none being zero.
+// countOf is the committed writes of class in hour: the sum of its rows, none being zero. writeRate
+// reads it only once each day of the seven and each hour of the cycle holds a row of some class
+// (rowsRead), so a read that returned no rows is a missing reading, never an hour of no writes.
 func countOf(hours []ClassHour, class string, hour time.Time) int64 {
 	var n int64
 	for _, row := range hours {
@@ -469,6 +522,29 @@ func countOf(hours []ClassHour, class string, hour time.Time) int64 {
 		}
 	}
 	return n
+}
+
+// rowsRead fails missing:write-counts for each day of the seven before the cycle's first hour, and
+// each hour of the cycle, that holds no row of any class, and reports whether every one holds one.
+func (e *evaluation) rowsRead(counts *WriteCounts, hours []time.Time) bool {
+	held := func(from, to time.Time) bool {
+		return slices.ContainsFunc(counts.Hours, func(row ClassHour) bool { return !row.Hour.Before(from) && row.Hour.Before(to) })
+	}
+	read := true
+	for day := 1; day <= baselineDays; day++ {
+		to := hours[0].Add(-time.Duration(day-1) * 24 * time.Hour)
+		if from := to.Add(-24 * time.Hour); !held(from, to) {
+			e.fail("missing:write-counts", "the write counts hold no row of any class from %s to %s, a day of the seven before the cycle", stamp(from), stamp(to))
+			read = false
+		}
+	}
+	for _, hour := range hours {
+		if !held(hour, hour.Add(time.Hour)) {
+			e.fail("missing:write-counts", "the write counts hold no row of any class in the cycle's hour %s", stamp(hour))
+			read = false
+		}
+	}
+	return read
 }
 
 // writeRate fails an hour of the cycle that holds fewer committed writes of a class than the same
@@ -489,6 +565,9 @@ func (e *evaluation) writeRate(c cycle) {
 			stampOf(counts.CoverageStart), stamp(*counts.BaselineFrom))
 		return
 	}
+	if !e.rowsRead(counts, hours) {
+		return
+	}
 	for _, hour := range hours {
 		for _, class := range writeClasses {
 			quietest, quietDay := int64(math.MaxInt64), time.Time{}
@@ -507,7 +586,9 @@ func (e *evaluation) writeRate(c cycle) {
 }
 
 // searchShare fails an hour of the cycle whose share of failed, timed-out or meaning-timeout
-// searches is higher than the same UTC hour's of the worst of the seven days before it.
+// searches is higher than the same UTC hour's of the worst of the seven days before it. An hour of
+// the cycle with no entry is a missing reading, never an hour with no bad search; an hour of the
+// seven days with none held no search.
 func (e *evaluation) searchShare(c cycle) {
 	searches := e.record.Searches
 	if searches == nil {
@@ -527,6 +608,16 @@ func (e *evaluation) searchShare(c cycle) {
 			return
 		}
 		byHour[hour.Hour.UTC()] = hour
+	}
+	read := true
+	for _, hour := range hours {
+		if _, ok := byHour[hour]; !ok {
+			e.fail("missing:search-records", "the search records hold no entry for the cycle's hour %s", stamp(hour))
+			read = false
+		}
+	}
+	if !read {
+		return
 	}
 	e.reported.SearchSteps = map[string]int64{}
 	for _, hour := range hours {
@@ -922,7 +1013,7 @@ func (e *evaluation) reportLines() {
 			e.reported.GaveWay = append(e.reported.GaveWay, line)
 		case indexupkeep.LineRefused:
 			e.reported.Refused++
-		case "dispatch: HNSW freeze":
+		case freezeLine:
 			e.reported.Freezes++
 		case hnswfreeze.OldestRelationMessage:
 			oldest := line

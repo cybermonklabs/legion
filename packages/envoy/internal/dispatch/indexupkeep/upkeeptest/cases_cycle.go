@@ -79,7 +79,15 @@ func (h Harness) caseL(ctx context.Context) (err error) {
 	if err = judgeDeadCleared(dead.DeadTuples, deadAfter.DeadTuples); err != nil {
 		return err
 	}
-	evidence["cycle"] = map[string]any{"by_size": bySize, "cleanup": cleanup, "dead_before": dead.DeadTuples, "dead_after": deadAfter.DeadTuples}
+	lpDead, err := h.DeadItems(ctx, name)
+	if err != nil {
+		return err
+	}
+	if err = judgeDeadEntriesGone(dead.DeadTuples, lpDead); err != nil {
+		return err
+	}
+	evidence["cycle"] = map[string]any{"by_size": bySize, "cleanup": cleanup, "dead_before": dead.DeadTuples, "dead_after": deadAfter.DeadTuples,
+		"lp_dead_after": lpDead}
 	// A cleanup ended by a give-way runs again at the next pass.
 	if err = h.slowVacuums(ctx, true); err != nil {
 		return err

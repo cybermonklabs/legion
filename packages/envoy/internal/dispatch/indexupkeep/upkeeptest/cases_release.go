@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -70,7 +71,8 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	}
 	defer stopped(&err, p)
 	// releaseArm holds the rebuild, runs waiter, and judges that the rebuild ended cancelled within
-	// one watch interval, that waiter finished, that the canceller recorded the give-way, and that the
+	// one watch interval, that waiter finished, that the canceller recorded the give-way of the
+	// rebuild's backend after the arm began (gaveWay holds every earlier arm's too), and that the
 	// next pass leaves no leftover. Where phase is set, waiter starts once the rebuild reports it: the
 	// retired drop's, at its wait for old snapshots, which the held snapshot keeps, so the drop is no
 	// transaction that wait outlasts (deadlockArm drives that case). The migration's starts at once,
@@ -84,7 +86,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 			return err
 		}
 		defer func() { _ = ignoreDone(release()) }()
-		mark := from(p)
+		mark, seen := from(p), len(h.gaveWay())
 		pid, err := h.backendOf(ctx, storeReindex, t.name)
 		if err != nil {
 			return err
@@ -112,7 +114,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		if err = judgeReleaseFirst(waited, interval, waiterErr, ended, h.gaveWay()); err != nil {
+		if err = judgeReleaseFirst(waited, interval, waiterErr, ended, h.gaveWay()[seen:], pid); err != nil {
 			return err
 		}
 		if err = release(); err != nil {
@@ -171,7 +173,8 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 		field("statement", string(indexupkeep.StatementCleanup))); err != nil {
 		return err
 	}
-	if _, err = h.backendOf(ctx, storeCleanup, t.name); err != nil {
+	cleanupPID, err := h.backendOf(ctx, storeCleanup, t.name)
+	if err != nil {
 		return err
 	}
 	// The running cleanup keeps the slow cost it started with; the one the next pass starts after
@@ -179,6 +182,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err = h.slowVacuums(ctx, false); err != nil {
 		return err
 	}
+	seen := len(h.gaveWay())
 	migrated, migrateErr := h.migrate(ctx, "g_alter_cleanup.up.sql", `alter table `+name+` add column g_cleanup integer`)
 	cleanupCtx, cancelCleanup := bounded(ctx, 5*time.Minute)
 	defer cancelCleanup()
@@ -186,7 +190,7 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err != nil {
 		return failed("release_first", "cleanup: %v", err)
 	}
-	if err = judgeReleaseFirst(migrated, migrationWatch, migrateErr, cleanupEnd, h.gaveWay()); err != nil {
+	if err = judgeReleaseFirst(migrated, migrationWatch, migrateErr, cleanupEnd, h.gaveWay()[seen:], cleanupPID); err != nil {
 		return err
 	}
 	evidence["cleanup"] = map[string]any{"waited_seconds": migrated.Seconds(), "ended": cleanupEnd}
@@ -232,11 +236,12 @@ func (h Harness) caseG(ctx context.Context) (err error) {
 	if err = p.Kill(); err != nil {
 		return err
 	}
+	seen = len(h.gaveWay())
 	orphanWaited, orphanErr := h.migrate(ctx, "g_alter_orphan.up.sql", `alter table `+name+` add column g_orphan integer`)
 	goneErr := h.waitGone(ctx, pid)
-	if orphanErr != nil || goneErr != nil || orphanWaited > migrationWatch+10*time.Second || !containsPID(h.gaveWay(), pid) {
+	if orphanErr != nil || goneErr != nil || orphanWaited > migrationWatch+10*time.Second || !containsPID(h.gaveWay()[seen:], pid) {
 		return failed("release_first", "the killed server's rebuild: the migration ended %v after %s, its backend %v, recorded give-ways %q",
-			orphanErr, orphanWaited, goneErr, h.gaveWay())
+			orphanErr, orphanWaited, goneErr, h.gaveWay()[seen:])
 	}
 	evidence["orphan"] = map[string]any{"pid": pid, "waited_seconds": orphanWaited.Seconds()}
 	if err = release(); err != nil {
@@ -481,9 +486,13 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 		return err
 	}
 	defer stopped(&err, p)
-	if _, err = h.waitLine(ctx, "the partial graph's rebuild start", p, 0, indexupkeep.LineStarted, name,
-		field("index", qualified(partial))); err != nil {
+	startLine, err := h.waitLine(ctx, "the partial graph's rebuild start", p, 0, indexupkeep.LineStarted, name, field("index", qualified(partial)))
+	if err != nil {
 		return err
+	}
+	pid, err := strconv.ParseInt(startLine.Field("backend"), 10, 32)
+	if err != nil {
+		return fmt.Errorf("the partial graph's start line names no backend: %s", startLine)
 	}
 	// The search index goes once the rebuild runs, so the booted server is the one that builds it:
 	// a server builds every missing search index at its boot, the arm's own server too.
@@ -509,7 +518,7 @@ func (h Harness) searchBuildArm(ctx context.Context, s table, evidence map[strin
 		bootLines = Lines(booted.Logs(), indexupkeep.LineGaveWay, "")
 	}
 	readyErr := h.wait(endCtx, "the booted server's search indexes built", func() (bool, error) { return h.DB.SearchIndexesReady(ctx) })
-	if err = judgeReleaseFirst(waited, buildWatch+20*time.Second, errors.Join(bootErr, readyErr), ended, bootLines); err != nil {
+	if err = judgeReleaseFirst(waited, buildWatch+20*time.Second, errors.Join(bootErr, readyErr), ended, bootLines, int32(pid)); err != nil {
 		return err
 	}
 	evidence["search_build"] = map[string]any{"seconds_to_end": waited.Seconds(), "ended": ended}

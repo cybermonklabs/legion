@@ -26,8 +26,7 @@ const HNSWIndexed = `exists (select 1 from pg_catalog.pg_index i
 // pg_class c left-joined to its TOAST table as t (t.oid = c.reltoastrelid).
 const Age = `greatest(pg_catalog.age(c.relfrozenxid), coalesce(pg_catalog.age(t.relfrozenxid), 0))::bigint`
 
-// Querier is what Oldest, Threshold and FreezeMaxAge read through: a pool, a connection or a
-// transaction.
+// Querier is what Oldest and FreezeMaxAge read through: a pool, a connection or a transaction.
 type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -57,18 +56,6 @@ func Oldest(ctx context.Context, q Querier) (Relation, error) {
 		return Relation{}, fmt.Errorf("read the oldest relation the freeze may vacuum: %w", err)
 	}
 	return r, nil
-}
-
-// Threshold is current_setting('autovacuum_freeze_max_age') − Margin, or override when override > 0.
-func Threshold(ctx context.Context, q Querier, override int64) (int64, error) {
-	if override > 0 {
-		return override, nil
-	}
-	limit, err := FreezeMaxAge(ctx, q)
-	if err != nil {
-		return 0, err
-	}
-	return limit - Margin, nil
 }
 
 // FreezeMaxAge is the server's autovacuum_freeze_max_age, the age at which PostgreSQL starts a

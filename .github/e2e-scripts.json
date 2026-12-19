@@ -1078,7 +1078,7 @@
     },
     {
       "script": "cycle-acceptance-probe.sh",
-      "needs": "a builds Job with go, git, jq and python3, a disk-backed TMPDIR, network access for Go's module downloads, an empty absolute --output directory, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1) whose login creates databases and extensions. It is cf-production's probe: a server built from the head with DISPATCH_TEST_EMBEDDER_FILE, the six probes of the evaluation's controls, and the passing record's twelve altered and two benign copies, as scripts/e2e/docs/cycle-acceptance.md states; run it in a builds Job, never in an issue pod or on a GitHub-hosted runner"
+      "needs": "a builds Job with go, git, jq and python3, a disk-backed TMPDIR, network access for Go's module downloads, an empty absolute --output directory, and DATABASE_URL naming a loopback PostgreSQL 18 with pgvector and preloaded pg_textsearch (pg_textsearch.compress_segments=off for pg_textsearch 1.5.1) whose login creates databases and extensions. It is cf-production's probe: a server built from the head with DISPATCH_TEST_EMBEDDER_FILE, the six probes of the evaluation's controls, and the passing record's eighteen altered and three benign copies, as scripts/e2e/docs/cycle-acceptance.md states; run it in a builds Job, never in an issue pod or on a GitHub-hosted runner"
     },
     {
       "script": "leading-mark-reads.sh",

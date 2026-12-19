@@ -52,8 +52,9 @@ func TestAnEmptyWindowIsAnError(t *testing.T) {
 
 // TestProvisionedIsTheSmallerOfQuotaAndSettings: Cloud Monitoring's disk quota and the Admin API's
 // configured disk size can differ after a resize (production read a quota of 850.31 GiB against
-// 864 GiB configured), and free disk is counted from the smaller; either alone is taken where the
-// other is not known (0).
+// 864 GiB configured), and free disk is counted from the smaller; settings of 0, which a fixed
+// gauge's file that names none leaves, take the quota alone. A quota of 0 is no reading of the
+// disk, an error, whatever the settings say.
 func TestProvisionedIsTheSmallerOfQuotaAndSettings(t *testing.T) {
 	t.Parallel()
 	readGiB := 850.31
@@ -64,11 +65,14 @@ func TestProvisionedIsTheSmallerOfQuotaAndSettings(t *testing.T) {
 		{quota, 864 * gib, quota},
 		{864 * gib, quota, quota},
 		{quota, 0, quota},
-		{0, 864 * gib, 864 * gib},
-		{0, 0, 0},
 	} {
-		if got := Provisioned(row.quota, row.settings); got != row.want {
-			t.Errorf("Provisioned(%d, %d) = %d, want %d", row.quota, row.settings, got, row.want)
+		if got, err := Provisioned(row.quota, row.settings); err != nil || got != row.want {
+			t.Errorf("Provisioned(%d, %d) = %d, %v, want %d", row.quota, row.settings, got, err, row.want)
+		}
+	}
+	for _, settings := range []int64{864 * gib, 0} {
+		if got, err := Provisioned(0, settings); err == nil {
+			t.Errorf("Provisioned(0, %d) = %d, nil, want an error: a quota of 0 is no reading", settings, got)
 		}
 	}
 }

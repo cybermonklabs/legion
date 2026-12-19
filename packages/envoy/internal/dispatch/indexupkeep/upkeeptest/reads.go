@@ -135,6 +135,21 @@ func (h Harness) TableCounters(ctx context.Context, table string) (Counters, err
 	return c, err
 }
 
+// DeadItems counts table's LP_DEAD line pointers, page by page with pageinspect's heap_page_items,
+// as scripts/e2e/index-upkeep-copy/summary.py does: a vacuum that skips the indexes leaves each
+// dead tuple it prunes as one, with its index entries, and n_dead_tup counts none of them. It
+// creates pageinspect in the case's database where it is missing.
+func (h Harness) DeadItems(ctx context.Context, table string) (int64, error) {
+	if err := h.exec(ctx, `create extension if not exists pageinspect with schema public`); err != nil {
+		return 0, err
+	}
+	var n int64
+	err := h.DB.Pool.QueryRow(ctx, `select count(*) filter (where p.lp_flags = 3)
+		from generate_series(0, (pg_catalog.pg_relation_size($1::text::regclass) / pg_catalog.current_setting('block_size')::bigint)::int - 1) b,
+		lateral public.heap_page_items(public.get_raw_page($1::text, b)) p`, table).Scan(&n)
+	return n, err
+}
+
 // IndexRecord is one row of index_upkeep.
 type IndexRecord struct {
 	Index, Table       string

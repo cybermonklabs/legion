@@ -41,7 +41,8 @@ type Config struct {
 	RebuildWait time.Duration
 	// OptionWait is an option change's lock wait; 0 = OptionWait.
 	OptionWait time.Duration
-	// FreezeThreshold is the freezing guard's age; 0 = hnswfreeze.Threshold's server value.
+	// FreezeThreshold is the freezing guard's age; 0 = the server's autovacuum_freeze_max_age less
+	// hnswfreeze.Margin, as the freeze takes it.
 	FreezeThreshold int64
 	// NearLimit is the near-limit age, absolute; 0 = hnswfreeze.FreezeMaxAge − NearLimitMargin.
 	NearLimit int64

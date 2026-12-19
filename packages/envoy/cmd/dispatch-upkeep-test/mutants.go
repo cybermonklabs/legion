@@ -37,8 +37,9 @@ const (
 	lockDeadlock    = "pgmigrate/deadlock.go"
 )
 
-// rebuildWrongBuilds are cf-rebuild's twenty-five wrong builds, each named as Verification's
-// negative control names it. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to
+// rebuildWrongBuilds are cf-rebuild's wrong builds: the twenty-five Verification's negative control
+// names, each named as it names them, and cleanup-without-index-cleanup, which case (l)'s
+// dead_entries_gone catches. scripts/e2e/lib/index-upkeep.sh builds each and requires its case to
 // fail on its named predicate.
 var rebuildWrongBuilds = []wrongBuild{
 	// The option goes off once the cycle is due, before its rebuilds.
@@ -79,6 +80,12 @@ var rebuildWrongBuilds = []wrongBuild{
 	{"cleanup-parallel", []substitution{{upkeepStatement,
 		"`VACUUM (INDEX_CLEANUP ON, PARALLEL 0) `",
 		"`VACUUM (INDEX_CLEANUP ON) `"}}},
+	// The cycle's cleanup vacuum names no INDEX_CLEANUP, so the table's vacuum_index_cleanup, which
+	// the upkeep set off, skips every index: the heap's dead tuples stay as LP_DEAD line pointers
+	// whose index entries remain, and n_dead_tup, which counts no LP_DEAD item, still reads near 0.
+	{"cleanup-without-index-cleanup", []substitution{{upkeepStatement,
+		"`VACUUM (INDEX_CLEANUP ON, PARALLEL 0) `",
+		"`VACUUM (PARALLEL 0) `"}}},
 	// A rebuild line names no OID it produced.
 	{"line-omits-produced-oid", []substitution{{upkeepStatement,
 		"\t\tproduced = oidAfter\n",

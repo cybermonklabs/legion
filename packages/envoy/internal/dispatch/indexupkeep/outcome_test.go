@@ -11,12 +11,13 @@ import (
 )
 
 // TestEachEndIsClassifiedByTheFirstMatchingRow holds Classify to the Design's table "How a rebuild
-// or a cleanup vacuum ends", one row of evidence for each of its rows and each statement, and to
-// the rows added beside it: a 53100, a build's refused shared-memory segment, is a failure as any
-// other error is, which the next pass tries again; a cycle's cleanup that no process saw end, on an
-// unchanged instance with no backend holding the key, is completed where its table's vacuum_count
+// or a cleanup vacuum ends", one row of evidence for each of its rows that Classify decides and
+// each statement, and to the rows added beside it: a 53100, a build's refused shared-memory
+// segment, is a failure as any other error is, which the next pass tries again; a cycle's cleanup
+// that no process saw end, on an unchanged instance, is completed where its table's vacuum_count
 // rose past its value at the cleanup's start, and unknown where it did not; and the end of the
-// caller's context, which cancels the statement, is a cancel too.
+// caller's context, which cancels the statement, is a cancel too. The table's first row, a backend
+// holding the key, is decided before Classify (decideStarts and the pass's key check).
 func TestEachEndIsClassifiedByTheFirstMatchingRow(t *testing.T) {
 	t.Parallel()
 	pgErr := func(code, message string) error {
@@ -33,9 +34,6 @@ func TestEachEndIsClassifiedByTheFirstMatchingRow(t *testing.T) {
 		cleanup  Outcome
 	}
 	for name, r := range map[string]row{
-		"a backend holds the key": {Evidence{KeyHeld: true}, OutcomeRunning, OutcomeRunning},
-		"a backend holds the key, whatever else the record says": {Evidence{KeyHeld: true, InstanceStartChanged: true, OIDChanged: true, VacuumCountRose: true},
-			OutcomeRunning, OutcomeRunning},
 		"response: success":                       {Evidence{Responded: true}, OutcomeCompleted, OutcomeCompleted},
 		"response: 57014":                         {Evidence{Responded: true, Err: cancelled}, OutcomeCancelled, OutcomeCancelled},
 		"response: the caller's context ended":    {Evidence{Responded: true, Err: fmt.Errorf("vacuum: %w", context.Canceled)}, OutcomeCancelled, OutcomeCancelled},

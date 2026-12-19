@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -99,19 +100,7 @@ func TestOldestReadsTheOlderOfATableAndItsToast(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
-	for _, sql := range []string{
-		`create table toasty (body text) with (autovacuum_enabled = false, toast.autovacuum_enabled = false)`,
-		`alter table toasty alter column body set storage external`,
-		`insert into toasty select string_agg(md5(g::text), '') from generate_series(1, 400) g`,
-	} {
-		if _, err := db.Pool.Exec(ctx, sql); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
-	}
-	var toasted bool
-	if err := db.Pool.QueryRow(ctx, `select pg_relation_size(reltoastrelid) > 0 from pg_class where oid = 'toasty'::regclass`).Scan(&toasted); err != nil || !toasted {
-		t.Fatalf("the fixture's TOAST table holds data = %t, %v, want true", toasted, err)
-	}
+	makeToasted(t, ctx, db, "toasty")
 	for range 5 {
 		if _, err := db.Pool.Exec(ctx, `select pg_current_xact_id()`); err != nil {
 			t.Fatal(err)
@@ -169,27 +158,88 @@ func TestOldestReadsTheOlderOfATableAndItsToast(t *testing.T) {
 	}
 }
 
-// TestThresholdIsTheServerLimitLessTheMarginOrTheOverride: the threshold is the server's
-// autovacuum_freeze_max_age less Margin, read from the server, unless an override is given; and
-// FreezeMaxAge is that setting itself.
-func TestThresholdIsTheServerLimitLessTheMarginOrTheOverride(t *testing.T) {
+// makeToasted creates public.<name>, one row whose 12,800-character body PostgreSQL keeps out of
+// line in the table's TOAST table, with autovacuum off on both, and fails the test unless that
+// TOAST table holds data.
+func makeToasted(t *testing.T, ctx context.Context, db *store.Store, name string) {
+	t.Helper()
+	ident := pgx.Identifier{name}.Sanitize()
+	for _, sql := range []string{
+		`create table ` + ident + ` (body text) with (autovacuum_enabled = false, toast.autovacuum_enabled = false)`,
+		`alter table ` + ident + ` alter column body set storage external`,
+		`insert into ` + ident + ` select string_agg(md5(g::text), '') from generate_series(1, 400) g`,
+	} {
+		if _, err := db.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	var toasted bool
+	if err := db.Pool.QueryRow(ctx, `select pg_relation_size(reltoastrelid) > 0 from pg_class where oid = $1::regclass`, ident).Scan(&toasted); err != nil || !toasted {
+		t.Fatalf("the fixture's TOAST table holds data = %t, %v, want true", toasted, err)
+	}
+}
+
+// TestTheAgeAfterAVacuumIsTheAgeItWasSelectedBy: R3's line compares age_before, the Age the pass
+// selected the relation by, the older of its own relfrozenxid and its TOAST table's, with the age
+// readFrozen reads after the VACUUM, so readFrozen reads Age too, beside the relation's own
+// relfrozenxid, which the line names beside the report's cutoff. With a table's heap frozen and
+// its TOAST table not, readFrozen's age is the TOAST table's; the control, the table's own
+// relfrozenxid's age, is the smaller. The reads run in one transaction, whose age() reads one
+// stable transaction ID.
+func TestTheAgeAfterAVacuumIsTheAgeItWasSelectedBy(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	db := storetest.Open(t)
+	makeToasted(t, ctx, db, "toasty_after")
+	for range 5 {
+		if _, err := db.Pool.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testwait.Eventually(t, "toasty_after's heap frozen younger than its TOAST table", func() bool {
+		if _, err := db.Pool.Exec(ctx, `vacuum (freeze, process_toast false) toasty_after`); err != nil {
+			t.Fatalf("freeze toasty_after's heap alone: %v", err)
+		}
+		var younger bool
+		if err := db.Pool.QueryRow(ctx, `select age(c.relfrozenxid) < age(t.relfrozenxid) from pg_class c join pg_class t on t.oid = c.reltoastrelid
+			where c.oid = 'toasty_after'::regclass`).Scan(&younger); err != nil {
+			t.Fatal(err)
+		}
+		return younger
+	})
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var oid uint32
+	var ownXID string
+	var ownAge, toastAge int64
+	if err := tx.QueryRow(ctx, `select c.oid, c.relfrozenxid::text, age(c.relfrozenxid), age(t.relfrozenxid) from pg_class c
+		join pg_class t on t.oid = c.reltoastrelid where c.oid = 'toasty_after'::regclass`).Scan(&oid, &ownXID, &ownAge, &toastAge); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readFrozen(ctx, tx, oid)
+	if err != nil {
+		t.Fatalf("readFrozen = %v", err)
+	}
+	if got.age != toastAge || got.xid != ownXID {
+		t.Errorf("readFrozen = relfrozenxid %s at age %d, want the table's own relfrozenxid %s at its TOAST table's age %d", got.xid, got.age, ownXID, toastAge)
+	}
+	if ownAge >= toastAge {
+		t.Errorf("control: the table's own relfrozenxid reads age %d, want less than its TOAST table's %d", ownAge, toastAge)
+	}
+}
+
+// TestFreezeMaxAgeIsTheServerSetting: FreezeMaxAge is the server's autovacuum_freeze_max_age, read
+// from the server.
+func TestFreezeMaxAgeIsTheServerSetting(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := storetest.Open(t)
 	var setting int64
 	if err := db.Pool.QueryRow(ctx, `select current_setting('autovacuum_freeze_max_age')::bigint`).Scan(&setting); err != nil {
 		t.Fatal(err)
-	}
-	if setting <= Margin {
-		t.Fatalf("the server's autovacuum_freeze_max_age is %d, at most the margin %d: this row proves nothing", setting, Margin)
-	}
-	for _, row := range []struct {
-		override, want int64
-	}{{0, setting - Margin}, {12345, 12345}} {
-		got, err := Threshold(ctx, db.Pool, row.override)
-		if err != nil || got != row.want {
-			t.Errorf("Threshold(override %d) = %d, %v, want %d", row.override, got, err, row.want)
-		}
 	}
 	if got, err := FreezeMaxAge(ctx, db.Pool); err != nil || got != setting {
 		t.Errorf("FreezeMaxAge = %d, %v, want %d", got, err, setting)

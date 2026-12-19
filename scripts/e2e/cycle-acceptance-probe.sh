@@ -61,7 +61,7 @@ rc=0
   --output "$output/probe" 2>&1 | tee "$output/probe.log" || rc=$?
 [ -f "$output/probe/verdict.json" ] || { echo "the probe wrote no verdict (exit $rc)" >&2; exit 1; }
 cp "$output/probe/verdict.json" "$output/verdict.json"
-jq -e '.check == "cf-production-probe" and .pass == true and .probes == 6 and .altered_copies_failed == 12 and .benign_copies_passed == 2' \
+jq -e '.check == "cf-production-probe" and .pass == true and .probes == 6 and .altered_copies_failed == 18 and .benign_copies_passed == 3' \
   "$output/verdict.json" > /dev/null || { echo "the probe's verdict is no pass: $(cat "$output/verdict.json")" >&2; exit 1; }
 [ "$rc" -eq 0 ] || { echo "the probe exited $rc beside a passing verdict" >&2; exit 1; }
 run_end

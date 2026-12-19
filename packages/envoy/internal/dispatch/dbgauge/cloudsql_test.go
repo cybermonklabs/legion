@@ -96,22 +96,32 @@ func sameReading(t *testing.T, got, want dbgauge.Reading) {
 // a 45 GiB graph, about production's main graph, at the default disk factor (2.0 times the graph),
 // judged at the reading's own time.
 func decide(reading dbgauge.Reading, bar float64) string {
-	admission := indexupkeep.Admit(indexupkeep.GuardInput{
+	return decideRead(reading, nil, bar)
+}
+
+// decideRead is decide on one Read's answer: a reading, or the gauge's error, which R8 takes as a
+// missing or failed reading.
+func decideRead(reading dbgauge.Reading, readErr error, bar float64) string {
+	in := indexupkeep.GuardInput{
 		Statement:       indexupkeep.StatementRebuild,
 		OldestAge:       1_000_000,
 		OldestName:      "public.t",
 		FreezeThreshold: 150_000_000,
-		Reading:         &reading,
 		Now:             reading.ReadAt,
 		CPUBar:          bar,
 		StatementCores:  1 + indexupkeep.DefaultBuildWorkers,
 		IndexBytes:      45 * gib,
 		DiskFactor:      indexupkeep.DefaultDiskFactor,
-	})
-	if admission.Admitted {
-		return "admitted"
 	}
-	return "refused by " + string(admission.Guard)
+	if readErr != nil {
+		in.GaugeErr = readErr
+	} else {
+		in.Reading = &reading
+	}
+	if admission := indexupkeep.Admit(in); !admission.Admitted {
+		return "refused by " + string(admission.Guard)
+	}
+	return "admitted"
 }
 
 // sameDecision fails the test when R8 decides the decoded reading otherwise than the hand-read
@@ -342,6 +352,33 @@ func TestFreeDiskUsesTheSmallerOfQuotaAndSettings(t *testing.T) {
 	got = read(t, dbgaugetest.Serve(t, editCopy(t, dbgaugetest.Admit, "instance.json", `"dataDiskSizeGb": "864"`, `"dataDiskSizeGb": "800"`)))
 	if got.ProvisionedBytes != 800*gib || got.FreeBytes != 800*gib-used {
 		t.Errorf("with 800 GiB in the settings: ProvisionedBytes %d and FreeBytes %d, want %d and %d", got.ProvisionedBytes, got.FreeBytes, 800*gib, 800*gib-used)
+	}
+}
+
+// TestAQuotaOfZeroIsNoReading: R8 takes the smaller of the configured disk size and Cloud
+// Monitoring's disk quota, so a quota that reads 0 is no reading of the disk, and R8 refuses the
+// start as it refuses any missing or failed reading: the gauge answers an error naming
+// database/disk/quota and no reading, never the configured 864 GiB alone. The control is the same
+// capture with its real quota, 850.31 GiB, on which R8 admits the rebuild.
+func TestAQuotaOfZeroIsNoReading(t *testing.T) {
+	t.Parallel()
+	dir := dbgaugetest.CopyCapture(t, dbgaugetest.Admit)
+	control, controlErr := dbgaugetest.Serve(t, dir).Read(context.Background())
+	if got := decideRead(control, controlErr, indexupkeep.DefaultCPUBar); got != "admitted" {
+		t.Fatalf("control: the capture with its real quota is %s (%v), want admitted", got, controlErr)
+	}
+	editPoints(t, filepath.Join(dir, "disk-quota-page-1.json"), func(points []any) []any {
+		for _, point := range points {
+			point.(map[string]any)["value"] = map[string]any{"doubleValue": 0}
+		}
+		return points
+	})
+	reading, err := dbgaugetest.Serve(t, dir).Read(context.Background())
+	if err == nil || reading != (dbgauge.Reading{}) || !strings.Contains(err.Error(), "database/disk/quota") {
+		t.Errorf("Read with a quota of 0 = %+v, %v, want an error naming database/disk/quota and no reading", reading, err)
+	}
+	if got := decideRead(reading, err, indexupkeep.DefaultCPUBar); got != "refused by "+string(indexupkeep.GuardGauge) {
+		t.Errorf("R8 on the capture with a quota of 0 is %s, want refused by %s", got, indexupkeep.GuardGauge)
 	}
 }
 

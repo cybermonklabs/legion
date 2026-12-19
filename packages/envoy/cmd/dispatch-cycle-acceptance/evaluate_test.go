@@ -17,9 +17,10 @@ const recordPass = "testdata/record-pass"
 // deadline is R4's: 20 h from the time the cycle became due.
 const deadline = 20 * time.Hour
 
-// alteredCopies is each altered copy cf-production's negative control lists, by the name alter
-// writes it under, with the one rule it must fail on. A copy that fails another rule beside its
-// own is a copy whose alteration broke more than the fault it stands for, and fails the test.
+// alteredCopies is each altered copy alter writes, by the name it writes it under, with the one rule
+// it must fail on: each copy cf-production's negative control lists, and the copies that keep a
+// reading's claimed spans and empty its rows. A copy that fails another rule beside its own is a
+// copy whose alteration broke more than the fault it stands for, and fails the test.
 var alteredCopies = map[string]string{
 	// a daily age of 200,000,000 for pg_type
 	"pg-type-age-at-limit": "age-reading",
@@ -41,18 +42,34 @@ var alteredCopies = map[string]string{
 	"explain-inside-window": "statement-in-window",
 	// a record missing its seven days of write counts
 	"write-counts-without-baseline": "missing:write-counts",
+	// write counts that claim the seven days and the cycle's hours and hold no row
+	"write-counts-rows-empty": "missing:write-counts",
+	// write counts with no row of any class on one day of the seven
+	"write-counts-baseline-day-empty": "missing:write-counts",
+	// write counts with no row of any class in one hour of the cycle
+	"write-counts-cycle-hour-empty": "missing:write-counts",
+	// search records that claim their spans and hold no hour
+	"search-records-rows-empty": "missing:search-records",
+	// search records with no entry for one hour of the cycle
+	"search-records-cycle-hour-empty": "missing:search-records",
 	// a record missing the measured platform factor
 	"platform-factor-missing": "missing:platform-factor",
 	// a record whose platform factor divides the two cycles' durations instead of their rebuild windows
 	"platform-factor-from-cycles": "platform-factor",
+	// a table whose daily age passed R1's threshold, with no done freeze line before its next reading,
+	// which is still past it
+	"relation-past-threshold-not-frozen": "freeze-each-past-threshold",
 }
 
-// benignCopies is each copy cf-production's negative control says passes.
+// benignCopies is each copy cf-production's negative control says passes, and the copy whose
+// relation past R1's threshold the freeze froze.
 var benignCopies = []string{
 	// an 11-minute wraparound vacuum of pg_authid, a shared catalog, reported
 	"pg-authid-wraparound-reported",
 	// statements inside the window that are only the catalog and statistics reads
 	"catalog-reads-inside-window",
+	// a table whose daily age passed R1's threshold, with a done freeze line before its next reading
+	"relation-past-threshold-frozen",
 }
 
 func evaluateDir(t *testing.T, dir string) Verdict {
@@ -139,10 +156,10 @@ func TestTheEvaluationFailsEachAlteredCopy(t *testing.T) {
 	}
 }
 
-// TestTheEvaluationPassesTheTwoBenignCopies: an 11-minute wraparound vacuum of pg_authid passes
-// and is reported, and so do statements inside the window that are only the catalog and
-// statistics reads.
-func TestTheEvaluationPassesTheTwoBenignCopies(t *testing.T) {
+// TestTheEvaluationPassesTheBenignCopies: an 11-minute wraparound vacuum of pg_authid passes and is
+// reported, and so do statements inside the window that are only the catalog and statistics reads,
+// and a table past R1's threshold that the freeze froze before its next daily reading.
+func TestTheEvaluationPassesTheBenignCopies(t *testing.T) {
 	t.Parallel()
 	into, made := copies(t)
 	var benign []string
@@ -371,6 +388,78 @@ func TestThePlatformReadingIsCheckedPartByPart(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestEachPastThresholdReadingNeedsADoneLineOrAReadingBelowIt: on the copy whose table passes R1's
+// threshold unfrozen, either clause of freeze-each-past-threshold alone passes it, a done line
+// between the two readings or a next reading back at the threshold; a done line after the next
+// reading, a line of another outcome, or one naming another relation is none, and the copy fails
+// on that rule alone. A TOAST table past the threshold is judged through its table.
+func TestEachPastThresholdReadingNeedsADoneLineOrAReadingBelowIt(t *testing.T) {
+	t.Parallel()
+	line := func(at time.Time, table, outcome string) ServerLine {
+		return ServerLine{At: at, Level: "INFO", Message: freezeLine, Fields: map[string]string{"table": table, "outcome": outcome}}
+	}
+	for name, row := range map[string]struct {
+		change func(r *Record, first, next *AgeReading)
+		fail   bool
+	}{
+		"no change": {func(*Record, *AgeReading, *AgeReading) {}, true},
+		"a done line between the readings": {func(r *Record, first, _ *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(first.ReadAt.Add(time.Hour), pastThresholdRelation, "done"))
+		}, false},
+		"the next reading at the threshold": {func(_ *Record, _, next *AgeReading) { next.Age = freezeThreshold }, false},
+		"a done line after the next reading": {func(r *Record, _, next *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(next.ReadAt.Add(time.Minute), pastThresholdRelation, "done"))
+		}, true},
+		"a lock_not_taken line between the readings": {func(r *Record, first, _ *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(first.ReadAt.Add(time.Hour), pastThresholdRelation, "lock_not_taken"))
+		}, true},
+		"a done line of another relation": {func(r *Record, first, _ *AgeReading) {
+			r.ServerLines.Lines = append(r.ServerLines.Lines, line(first.ReadAt.Add(time.Hour), "public.embeddings", "done"))
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			record, err := readRecord(recordPass)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := pastThreshold(record, false); err != nil {
+				t.Fatal(err)
+			}
+			var first, next *AgeReading
+			for at := range record.Ages.Readings {
+				if reading := &record.Ages.Readings[at]; reading.Relation == pastThresholdRelation {
+					if first == nil {
+						first = reading
+					} else {
+						next = reading
+					}
+				}
+			}
+			row.change(record, first, next)
+			rules := failedRules(evaluate(record, deadline))
+			if want := []string{"freeze-each-past-threshold"}; row.fail && !slices.Equal(rules, want) || !row.fail && len(rules) != 0 {
+				t.Fatalf("the record failed on %v, want a failure of freeze-each-past-threshold alone: %t", rules, row.fail)
+			}
+		})
+	}
+	t.Run("a TOAST table's own readings past the threshold", func(t *testing.T) {
+		t.Parallel()
+		record, err := readRecord(recordPass)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for at, reading := range record.Ages.Readings {
+			if reading.Kind == "t" {
+				record.Ages.Readings[at].Age = freezeThreshold + 2_000_000
+			}
+		}
+		if rules := failedRules(evaluate(record, deadline)); len(rules) != 0 {
+			t.Fatalf("a TOAST table's readings past the threshold failed the record on %v; its table's readings judge it", rules)
+		}
+	})
 }
 
 // TestTheEvaluationNamesEveryRuleItApplies keeps the rules the verdict can name in one list, so a

@@ -1041,7 +1041,7 @@ The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
 Each qualifying relation gets `msg="dispatch: HNSW freeze"`, `table`, `age_before`, `outcome=done|lock_not_taken|error`, `duration` and `verbose` with the raw heap VERBOSE summary.
-A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
+A completed line also has `age_after`, read after the VACUUM as `age_before` was read, the older of the relation's own age and its TOAST table's, the relation's actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
 The actual catalog value is still read and logged.
@@ -1184,7 +1184,7 @@ With no gauge configured, a rebuild's refusal is recorded but not logged: the no
 `DISPATCH_DATABASE_GAUGE` names the Cloud SQL instance whose disk and load the rebuild guards judge, by its connection name, `<project>:<region>:<instance>`.
 The server reads, as the Google identity it runs as (the metadata server's token: a pod's Workload Identity), Cloud Monitoring's `database/disk/bytes_used`, `database/disk/quota`, `database/cpu/utilization` and `database/cpu/reserved_cores` for the instance, and the Cloud SQL Admin API's instance for its tier and its disk size.
 That identity needs `monitoring.timeSeries.list` on the instance's project, which `roles/monitoring.viewer` grants, and `cloudsql.instances.get`, which `roles/cloudsql.client` grants.
-A reading the gauge cannot make whole is an error, never a zero, so a missing CPU series refuses the rebuild rather than reading as no load.
+A reading the gauge cannot make whole is an error, never a zero, so a missing CPU series refuses the rebuild rather than reading as no load, and a disk quota that reads 0 refuses it rather than leaving the configured disk size alone.
 Each pass reads the gauge once, and the record keeps its last good reading and its last error, from which the [telemetry warning](#warnings) follows.
 With the setting unset, the server starts no rebuild and logs `dispatch: index upkeep has no gauge; it starts no rebuild` once per process.
 

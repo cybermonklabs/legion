@@ -6,6 +6,7 @@ package dbgauge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -59,15 +60,18 @@ func Summarize(samples []Sample) (busy float64, newest time.Time, err error) {
 }
 
 // Provisioned is the smaller of the disk quota Cloud Monitoring reads and the disk size the
-// instance's settings hold, which differ after a resize, or either alone where the other is 0.
-func Provisioned(quotaBytes, settingsBytes int64) int64 {
-	switch {
-	case quotaBytes == 0:
-		return settingsBytes
-	case settingsBytes == 0:
-		return quotaBytes
+// instance's settings hold, which differ after a resize. R8 takes the smaller of the two, so a quota
+// of 0 or less is no reading of the disk: an error, never the settings alone. Settings of 0 leave
+// the quota alone, as a fixed gauge's file that names no settings does; the Cloud SQL gauge refuses
+// an instance whose settings carry no disk size before it reads the quota.
+func Provisioned(quotaBytes, settingsBytes int64) (int64, error) {
+	if quotaBytes <= 0 {
+		return 0, fmt.Errorf("the disk quota reads %d bytes, which is no reading of the disk", quotaBytes)
 	}
-	return min(quotaBytes, settingsBytes)
+	if settingsBytes <= 0 {
+		return quotaBytes, nil
+	}
+	return min(quotaBytes, settingsBytes), nil
 }
 
 // ReserveBytes is the disk Cloud SQL keeps free for a disk of provisionedBytes: its automatic

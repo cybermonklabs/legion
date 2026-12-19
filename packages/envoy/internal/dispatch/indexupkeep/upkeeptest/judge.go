@@ -371,12 +371,14 @@ func judgeLeftoverDropped(atEnd, after []Index, dropped []Line) error {
 }
 
 // judgeReleaseFirst: a release's waiter cancels the maintenance statement within one interval of
-// its lock watch and finishes, and the canceller logs the give-way.
-func judgeReleaseFirst(waited, interval time.Duration, waiterErr error, ended Line, gaveWay []Line) error {
-	if waiterErr != nil || waited > interval+10*time.Second || len(gaveWay) == 0 ||
+// its lock watch and finishes, and the canceller logs the give-way of that statement's backend,
+// pid. gaveWay is the arm's own window of give-way lines; a line of another backend, an earlier
+// arm's, is not this statement's give-way.
+func judgeReleaseFirst(waited, interval time.Duration, waiterErr error, ended Line, gaveWay []Line, pid int32) error {
+	if waiterErr != nil || waited > interval+10*time.Second || !containsPID(gaveWay, pid) ||
 		ended.Field("outcome") != string(indexupkeep.OutcomeCancelled) {
-		return failed("release_first", "the waiter ended %v after %s (watch %s), %d give-way lines, the statement ended %q",
-			waiterErr, waited, interval, len(gaveWay), ended.Field("outcome"))
+		return failed("release_first", "the waiter ended %v after %s (watch %s), the give-ways %q (one of backend %d wanted), the statement ended %q",
+			waiterErr, waited, interval, gaveWay, pid, ended.Field("outcome"))
 	}
 	return nil
 }
@@ -493,6 +495,18 @@ func judgeAllRebuiltFirst(bySize []string, statements []Line) error {
 func judgeDeadCleared(before, after int64) error {
 	if before == 0 || after > before/20 {
 		return failed("dead_cleared", "n_dead_tup %d before, %d after", before, after)
+	}
+	return nil
+}
+
+// judgeDeadEntriesGone: after the cleanup, the table's heap holds near zero LP_DEAD line pointers.
+// A vacuum that vacuums the indexes removes each dead tuple's index entries and then frees its
+// line pointer; one that skips them leaves each dead tuple it prunes as an LP_DEAD line pointer
+// whose index entries remain, which n_dead_tup does not count. The bound is dead_cleared's: the
+// dead tuples the cleanup could not yet remove may be pruned to LP_DEAD after it.
+func judgeDeadEntriesGone(deadBefore, lpDead int64) error {
+	if deadBefore == 0 || lpDead > deadBefore/20 {
+		return failed("dead_entries_gone", "%d LP_DEAD line pointers after the cleanup, of %d dead tuples before it", lpDead, deadBefore)
 	}
 	return nil
 }

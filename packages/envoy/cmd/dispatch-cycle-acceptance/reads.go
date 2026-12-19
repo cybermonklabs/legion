@@ -17,8 +17,10 @@ import (
 // write counts or legion_read.activity(): no row of embeddings or meaning_vectors.
 const (
 	// sqlAges is each relation the freeze may vacuum (hnswfreeze.FreezePopulation's kinds, r, m
-	// and t, never a shared catalog), with the older of its own and its TOAST table's age.
-	sqlAges = `select n.nspname || '.' || c.relname, c.relkind::text,
+	// and t, never a shared catalog), with the older of its own and its TOAST table's age. It names
+	// each relation as the freeze's lines do, format('%I.%I', schema, name), so a reading and its
+	// relation's lines share one name, a name that needs quotes included.
+	sqlAges = `select pg_catalog.format('%I.%I', n.nspname, c.relname), c.relkind::text,
        greatest(age(c.relfrozenxid), coalesce(age(t.relfrozenxid), 0))::bigint
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
   left join pg_class t on t.oid = c.reltoastrelid

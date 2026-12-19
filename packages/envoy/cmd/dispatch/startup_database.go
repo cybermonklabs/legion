@@ -56,16 +56,23 @@ func openServerStore(ctx context.Context, boot bootConfig, extra ...store.OpenOp
 	return database, nil
 }
 
-// openStore opens the server's store (openServerStore) with the give-way for every lock watch the
-// store runs: a migration and the server's own index builds each cancel a blocker that holds the
-// index upkeep's key (indexupkeep.KeyNamespace, key 0) and names itself a maintenance backend
-// (store.MaintenanceApplicationPrefix), and tell startup.giveWays.
-func (startup *startupState) openStore() (*store.Store, error) {
-	return openServerStore(startup.ctx, startup.boot, store.WithGiveWay(pgmigrate.GiveWay{
+// giveWayOption is the give-way every lock watch runs on a store this binary opens to migrate: a
+// migration and the server's own index builds each cancel a blocker that holds the index upkeep's
+// key (indexupkeep.KeyNamespace, key 0) and names itself a maintenance backend
+// (store.MaintenanceApplicationPrefix), and tell gave. The boot's store (openStore) and a DB
+// subcommand's (openMigratedWithoutBlockSchema) both take it.
+func giveWayOption(gave *indexupkeep.GiveWays) store.OpenOption {
+	return store.WithGiveWay(pgmigrate.GiveWay{
 		Namespace: indexupkeep.KeyNamespace, Key: 0,
 		ApplicationPrefix: store.MaintenanceApplicationPrefix,
-		Gave:              startup.giveWays.Gave,
-	}))
+		Gave:              gave.Gave,
+	})
+}
+
+// openStore opens the server's store (openServerStore) with the give-way (giveWayOption), which
+// tells startup.giveWays.
+func (startup *startupState) openStore() (*store.Store, error) {
+	return openServerStore(startup.ctx, startup.boot, giveWayOption(&startup.giveWays))
 }
 
 func (startup *startupState) openDatabase() {
