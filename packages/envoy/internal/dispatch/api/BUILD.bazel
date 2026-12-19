@@ -1723,6 +1723,7 @@ go_test(
         "reference_reads_test.go",
         "reference_targets_citation_test.go",
         "reference_targets_finding_test.go",
+        "reference_targets_private_project_test.go",
         "reference_targets_stored_project_test.go",
         "reference_targets_test.go",
         "references_in_plan_test.go",
