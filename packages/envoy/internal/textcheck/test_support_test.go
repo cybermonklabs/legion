@@ -102,6 +102,11 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/lint/capabilitycensus",
+		reason: "Part of CI's code-rule vettool, which only cmd/code-rules links: an analyzer that links internal/lint/internal/program and copylockorder, which read the test-support censuses of graphstoretest and censustest.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/lint/copylockorder",
 		reason: "Part of CI's code-rule vettool, which cmd/code-rules links, and of api's test binary through keyedwrite: an analyzer that links internal/lint/internal/program, which reads the test-support censuses of graphstoretest and censustest.",
 	},

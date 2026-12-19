@@ -254,6 +254,16 @@ const SCOPED_BODY = [
     fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
   },
   {
+    match: routes([["POST", "/api/v2/me/capability-checks"]]),
+    fields: exclusions(["command", "the command a read-only capability check judges"]),
+    // The member names of targets and policy are the judged call's own targets and arguments, so
+    // a member at any depth under either is left out by the map's name.
+    maps: exclusions([
+      "targets policy",
+      "the targets and arguments of the call a read-only capability check judges; it stores and shows nothing",
+    ]),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
@@ -374,8 +384,8 @@ export function dispatchTextExclusion(
       if (operation !== undefined) return operation;
     }
   }
-  for (const { match, fields } of SCOPED_BODY) {
-    const reason = fields.get(field);
+  for (const { match, fields, maps } of SCOPED_BODY) {
+    const reason = fields.get(field) ?? maps?.get(field.split(".", 1)[0] ?? field);
     if (reason !== undefined && match(method, segments) !== undefined) return reason;
   }
 }

@@ -159,10 +159,10 @@ func (s *server) lockedCommentForCorrection(
 }
 
 // commentCorrectionRefusal is the refusal of a correction of comment by writer, in the order every
-// write of this change takes them, which a capability check of a correction makes too: the author
-// first, so a caller that is not the author learns nothing else about the post; then a post
-// already deleted, since a delete is final. A comment has no kind to refuse on, which the message
-// twin refuses between the two. verb names the write in each refusal.
+// write that corrects a comment takes them, which a capability check of a correction makes too:
+// the author first, so a caller that is not the author learns nothing else about the post; then
+// a post already deleted, since a delete is final. A comment has no kind to refuse on, which the
+// message twin refuses between the two. verb names the write in each refusal.
 //
 // The author is compared as a writer and not field by field: a person's actor carries the
 // credential that acted beside them (model.ActorAct), so an agent correcting its person's
