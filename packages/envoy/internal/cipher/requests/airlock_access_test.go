@@ -72,10 +72,12 @@ func TestAnAccessPlaceholderIsMintedOnceAndGoesWithTheGrant(t *testing.T) {
 		t.Fatalf("AirlockAccessPlaceholder minted a %q slot; want a refusal", SlotValue)
 	}
 
-	// And it ends with the grant, as every placeholder of it does.
+	// And it ends with the grant, as every placeholder of it does, and goes with the grant's rows
+	// once the sweep no longer keeps them.
 	if err := m.RevokeGrant(t.Context(), grantID, enr); err != nil {
 		t.Fatalf("revoke the grant: %v", err)
 	}
+	endedLongAgo(t, m, grantID)
 	if deleted, err := m.deleteSpentPlaceholders(t.Context()); err != nil || deleted != int64(len(rows)) {
 		t.Fatalf("the sweep deleted %d rows of the revoked grant, %v; want its %d", deleted, err, len(rows))
 	}
