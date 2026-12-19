@@ -242,10 +242,12 @@ func openerOf(objects files.Store) FileObjectOpener {
 // bytes in its version rows (a server with no bucket) and one with them in the file store, are
 // owed the text of their latest version by the migration, and the extractor writes it, and
 // writes not_text for a binary file; an image and a document are owed nothing. The search queue's
-// migration, which runs after a release with the extractor may have written that text, puts both
-// text files in the search table and the binary file in none. After the migrations, a version the
-// previous build inserts, writing no file text, is owed by the trigger, and the extractor's next
-// batch writes its text, which the search table then holds.
+// migration, which runs after a release with the extractor may have written that text, queues
+// none of their items, so no person's write waits behind them, and owes each text file its item
+// in file_text_search_owed; queued one at a time (QueueOwedFileSearchItem), both text files reach
+// the search table and the binary file does not. After the migrations, a version the previous
+// build inserts, writing no file text, is owed by the trigger, and the extractor's next batch
+// writes its text, which the search table then holds.
 func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -290,6 +292,28 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextSearchQueueVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextSearchQueueVersion, err)
+	}
+	var queued int
+	if err := store.Pool.QueryRow(ctx, `select count(*) from search_items_queue where kind = 'document' and item_id = any($1)`,
+		[]string{inRow, inStore, binary}).Scan(&queued); err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Errorf("the migration queued %d items of the files whose text was written before it, want none: the backlog lane queues them one at a time", queued)
+	}
+	var owedItems []string
+	for range 3 {
+		result, err := store.QueueOwedFileSearchItem(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owedItems = append(owedItems, result.Wrote...)
+	}
+	want := []string{inRow, inStore}
+	slices.Sort(owedItems)
+	slices.Sort(want)
+	if !slices.Equal(owedItems, want) {
+		t.Errorf("QueueOwedFileSearchItem queued %v over three calls, want each text file once, %v", owedItems, want)
 	}
 	drainSearchItems(t, store)
 	for what, file := range map[string]struct{ id, text string }{

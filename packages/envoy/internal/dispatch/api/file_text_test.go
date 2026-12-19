@@ -225,8 +225,10 @@ func TestSearchReadsTheLatestFileVersionOnly(t *testing.T) {
 // owed row from before its Since, though the search items queue holds people's writes, writes its
 // text, and answers the file it wrote and the pause that text's size gives
 // (fileTextBacklogPausePerMiB); while the queue still holds that file's item it claims nothing,
-// and once the worker has written the item it claims the next. The fresh lane claims a row owed
-// since Since whatever the queue holds, and answers no pause.
+// and once the worker has written the item it claims the next. With no row owed, a batch queues
+// the item of a file whose text was written before the search queue's migration
+// (file_text_search_owed), with the same answer and the same wait. The fresh lane claims a row
+// owed since Since whatever the queue holds, and answers no pause.
 func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -273,6 +275,25 @@ func TestTheBacklogLaneWaitsForItsOwnItemAndPausesByItsText(t *testing.T) {
 	}
 	if pause, next := extractFileTexts(ctx, database, nil, backlog, queued); pause == 0 || !slices.Equal(next, []string{first}) || textRows() != 2 {
 		t.Fatalf("once its item was written, the backlog lane paused %v, answered %v and wrote %d texts, want the next file, %s", pause, next, textRows(), first)
+	}
+
+	// No row is owed now. A file whose text a release without the search queue's trigger wrote is
+	// queued instead, one at a time, with the pause of its text.
+	next := []string{first}
+	if _, err := database.Pool.Exec(ctx, `delete from search_items_queue where kind = 'document' and item_id = $1`, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into file_text_search_owed (artifact_id) values ($1)`, second); err != nil {
+		t.Fatal(err)
+	}
+	if pause, owed := extractFileTexts(ctx, database, nil, backlog, next); pause != fileTextBacklogPausePerMiB/2 || !slices.Equal(owed, []string{second}) {
+		t.Fatalf("with an owed search item and no owed row, the backlog lane paused %v and answered %v, want 5s and %s", pause, owed, second)
+	}
+	if waiting, err := database.DocumentItemsQueued(ctx, []string{second}); err != nil || !waiting {
+		t.Fatalf("the owed file's item is queued: %v (%v), want it queued", waiting, err)
+	}
+	if pause, again := extractFileTexts(ctx, database, nil, backlog, []string{second}); pause != 0 || !slices.Equal(again, []string{second}) {
+		t.Fatalf("with the owed file's item in the queue, the backlog lane paused %v and answered %v, want to wait for it", pause, again)
 	}
 
 	fresh := owe("fresh.log", "a version owed since the lanes started\n")

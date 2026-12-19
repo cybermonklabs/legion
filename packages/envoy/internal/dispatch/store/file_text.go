@@ -213,6 +213,37 @@ func (s *Store) ExtractFileTexts(ctx context.Context, objects FileObjectOpener, 
 	return result, nil
 }
 
+// queueOwedFileSearchItemQuery takes one file of file_text_search_owed (migration 20261218181249)
+// that no other batch holds, and queues its document item in the same statement, so a stopped
+// process loses no file: the row goes only with the queue row's commit. It answers the file and
+// the bytes of its text, 0 where the file has no text any more.
+const queueOwedFileSearchItemQuery = `
+	with taken as (
+	  delete from file_text_search_owed
+	   where artifact_id = (select artifact_id from file_text_search_owed limit 1 for update skip locked)
+	  returning artifact_id),
+	queued as (
+	  insert into search_items_queue (kind, item_id) select 'document', artifact_id::text from taken)
+	select t.artifact_id::text, coalesce(octet_length(f.text), 0)
+	  from taken t left join file_text f on f.artifact_id = t.artifact_id`
+
+// QueueOwedFileSearchItem queues the search item of one file whose text a release without
+// migration 20261218181249's trigger wrote, as one batch of the backlog lane does for a file it
+// reads (api's extractFileTexts): what it answers is that batch's FileTextBatchResult, with the
+// file in Wrote and the bytes of its text in TextBytes, and Claimed 0. With no file owed it
+// answers an empty result.
+func (s *Store) QueueOwedFileSearchItem(ctx context.Context) (FileTextBatchResult, error) {
+	var id string
+	var size int64
+	switch err := s.Pool.QueryRow(ctx, queueOwedFileSearchItemQuery).Scan(&id, &size); {
+	case errors.Is(err, pgx.ErrNoRows):
+		return FileTextBatchResult{}, nil
+	case err != nil:
+		return FileTextBatchResult{}, fmt.Errorf("queue the search item of a file whose text was written before its trigger: %w", err)
+	}
+	return FileTextBatchResult{Wrote: []string{id}, TextBytes: size}, nil
+}
+
 // claimFileTexts claims a batch of lane's owed rows (claimFreshFileTextsQuery,
 // claimBacklogFileTextsQuery): FileTextBatch of them, and FileTextBacklogBatch for the backlog
 // lane.

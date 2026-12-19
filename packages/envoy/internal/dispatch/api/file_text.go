@@ -127,8 +127,11 @@ func runFileTextLane(ctx context.Context, database *store.Store, open store.File
 // batch only once the search items worker has written the items of queued, the files its last
 // batch wrote (store.DocumentItemsQueued), so the backlog has at most one item of its own in the
 // queue, and people's writes beside it neither wait behind a queue of backlog items nor hold the
-// backlog back. After a batch that wrote text it answers the pause before its next one
-// (fileTextBacklogPausePerMiB), and the files it wrote; the fresh lane answers neither.
+// backlog back. A backlog batch that claims no owed row queues instead the item of one file whose
+// text was written before migration 20261218181249 (store.QueueOwedFileSearchItem), under the
+// same wait. After a batch that wrote text or queued an item it answers the pause before its next
+// one (fileTextBacklogPausePerMiB), and the files whose items it queued; the fresh lane answers
+// neither.
 func extractFileTexts(ctx context.Context, database *store.Store, open store.FileObjectOpener, lane store.FileTextLane, queued []string) (time.Duration, []string) {
 	full := store.FileTextBatch
 	if lane.Backlog {
@@ -149,6 +152,9 @@ func extractFileTexts(ctx context.Context, database *store.Store, open store.Fil
 			queued = nil
 		}
 		result, err := database.ExtractFileTexts(ctx, open, lane)
+		if err == nil && lane.Backlog && result.Claimed == 0 {
+			result, err = database.QueueOwedFileSearchItem(ctx)
+		}
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error("dispatch: a file text extractor batch failed; its claimed rows are claimed again once their claim lapses", "error", err)

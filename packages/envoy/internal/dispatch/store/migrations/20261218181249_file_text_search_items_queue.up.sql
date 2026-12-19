@@ -12,22 +12,30 @@
 -- queues nothing: the extractor claims each owed row every time it reads it.
 --
 -- The files whose text a release without this trigger wrote (an upload, or the extractor over the
--- files stored before 20261218080735) are queued here, once, after the trigger is created: create
--- trigger holds every write of file_text from then to the commit, so no write falls between the
--- two. A file whose text is still owed reaches the table through the trigger when the extractor
--- writes it. So the search items fill does not run again.
+-- files stored before 20261218080735) are owed their item in file_text_search_owed, once, after
+-- the trigger is created: create trigger holds every write of file_text from then to the commit,
+-- so no write falls between the two. They are not queued here: there may be thousands of them,
+-- each up to 1 MiB of text, and the worker writes the queue oldest first under the lock every
+-- search write waits for, so a person's write would wait behind all of them. The extractor's
+-- backlog lane queues them one at a time instead, with the wait and the pause of its own writes
+-- (store.QueueOwedFileSearchItem). A file whose text is still owed reaches the table through the
+-- trigger when the extractor writes it. So the search items fill does not run again.
+--
+-- file_text_search_owed has no foreign key, so creating it locks no other table: an artifact
+-- deleted before its item is queued leaves a row the lane queues and the worker reads as gone.
 --
 -- Locks. create trigger takes SHARE ROW EXCLUSIVE on file_text, which waits for the file text
 -- writes in flight and holds every later one until this transaction commits; the insert then reads
--- file_text and appends to search_items_queue, as every person's write does, and this migration
--- touches nothing else. lock_timeout is half a second, below deadlock_timeout, as
--- 20261201082432_search_items_queue's header gives the reason for.
+-- file_text into the new table, and this migration touches nothing else. lock_timeout is half a
+-- second, below deadlock_timeout, as 20261201082432_search_items_queue's header gives the reason
+-- for.
 --
 -- The way back is an image rollback alone: the release before reads no file item, and the worker
 -- of the release before deletes a file's item as it reads the artifact through a source that does
--- not name it. To drop it by hand:
+-- not name it; it reads no file_text_search_owed. To drop it by hand:
 --   drop trigger file_text_search_items_queue on file_text;
 --   drop function file_text_search_items_queue();
+--   drop table file_text_search_owed;
 --   delete from schema_migrations where version = 20261218181249;
 set local lock_timeout = '500ms';
 
@@ -49,5 +57,9 @@ create trigger file_text_search_items_queue
   after insert or delete or update on file_text
   for each row execute function file_text_search_items_queue();
 
-insert into search_items_queue (kind, item_id)
-select 'document', artifact_id::text from file_text where state = 'text';
+create table file_text_search_owed (
+  artifact_id uuid primary key
+);
+
+insert into file_text_search_owed (artifact_id)
+select artifact_id from file_text where state = 'text';
