@@ -88,13 +88,14 @@ func backupStream(nc *nats.Conn, stream string) (streamBackup, error) {
 	if err := json.Unmarshal(reply.Data, &answer); err != nil || answer.Error != nil {
 		return streamBackup{}, fmt.Errorf("snapshot %s (STREAM.SNAPSHOT): %s", stream, reply.Data)
 	}
-	select {
-	case err := <-done:
-		if err != nil {
-			return streamBackup{}, err
-		}
-	case <-time.After(30 * time.Second):
-		return streamBackup{}, fmt.Errorf("the snapshot of %s did not end within 30s", stream)
+	// The helper has no t, so it waits through ReceiveInHelper, which answers an error naming the
+	// snapshot where the shared wait gives up, and each caller fails on it.
+	ended, err := testwait.ReceiveInHelper("backupStream", "the end of the snapshot of "+stream, done)
+	if err != nil {
+		return streamBackup{}, err
+	}
+	if ended != nil {
+		return streamBackup{}, ended
 	}
 	var state struct {
 		Msgs uint64 `json:"messages"`
@@ -515,9 +516,9 @@ func deleteAnswered(t *testing.T, o *operatorConn, subject string) apiAnswer {
 // decision under held, restores every message. A second close stops the command, naming the
 // bucket and both errors, and the stream its cut leaves is deleted and does not come back.
 //
-// The close is a real server's, at the user's expiry, so the pacing keeps a wall-clock ceiling
-// (closeWait) but waits on the fact, the attempt's context ended by the disconnect, and holds no
-// attempt whose user lives longer than a minute (heldUntilClose).
+// The close is a real server's, at the user's expiry, so the pacing waits on the fact, the
+// attempt's context ended by the disconnect, with no span of its own, and holds no attempt whose
+// user lives longer than a minute (heldUntilClose).
 //
 // Run by hand, the control is the restore without its retry (one attempt): the stream is missing
 // after the cut, and the test fails naming the bucket.
@@ -614,23 +615,18 @@ func TestARestoreSurvivesOneReconnect(t *testing.T) {
 	})
 }
 
-// closeWait is the wall-clock ceiling of heldUntilClose's wait for the server to close the held
-// user's connection at its expiry.
-const closeWait = 30 * time.Second
-
 // heldUntilClose is a restore's pacing that holds it after each chunk while the operator's latest
 // decision expires within a minute, until the attempt's context ends, which the disconnect at that
-// expiry does, and fails t when the server has not closed the connection within closeWait. A
-// decision living longer holds nothing.
+// expiry does, and fails t when the shared wait for that end gives up. t can be a parent test's
+// whose subtest runs the restore, so the failure is an Errorf on a wait that returns (Received).
+// A decision living longer holds nothing.
 func heldUntilClose(t *testing.T, r *operatorRig) func(context.Context) {
 	return func(ctx context.Context) {
 		if latest := r.decisions.latest(operatorName); time.Until(latest.Expires) > time.Minute {
 			return
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(closeWait):
-			t.Errorf("the server did not close the held user's connection within %s of its decision", closeWait)
+		if _, closed := testwait.Received(t, ctx.Done()); !closed {
+			t.Errorf("the server did not close the held user's connection at the expiry of its decision")
 		}
 	}
 }

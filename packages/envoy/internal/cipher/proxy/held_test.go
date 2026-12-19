@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The two people of the hold's rows: ada, whom Dispatch holds once a row says so, and bob, whom it
@@ -407,26 +408,11 @@ func (h *heldRig) cutWithin(t *testing.T, s *side, status int, reason, when stri
 		t.Fatalf("the service read %q on %s's joined connection; want the one frame from before the hold", frames, s.who)
 	}
 
-	copied := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(io.Discard, s.stream)
-		copied <- err
-	}()
-	select {
-	case err := <-copied:
-		if err == nil {
-			t.Fatalf("%s's streamed answer %s ended cleanly; want it cut", s.who, when)
-		}
-	case <-time.After(cutWait):
-		t.Fatalf("%s's streamed answer %s was not cut within %v, the watch interval being %v: ada was served", s.who, when, cutWait, watchFast)
+	if err := streamEnd(t, fmt.Sprintf("%s's streamed answer %s to be cut by the watch, its interval being %v", s.who, when, watchFast), s.stream); err == nil {
+		t.Fatalf("%s's streamed answer %s ended cleanly; want it cut", s.who, when)
 	}
-	select {
-	case err := <-s.streamEnd:
-		if !errors.Is(err, context.Canceled) {
-			t.Errorf("the service's side of %s's stream ended with %v, want it cancelled", s.who, err)
-		}
-	case <-time.After(cutWait):
-		t.Fatalf("the service went on streaming to %s after the proxy cut the command's side", s.who)
+	if err := testwait.Receive(t, "the service's side of "+s.who+"'s stream to end once the proxy cut the command's side", s.streamEnd); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's side of %s's stream ended with %v, want it cancelled", s.who, err)
 	}
 
 	for _, lines := range [][]logLine{h.logs.joins(), h.logs.cuts()} {

@@ -412,23 +412,21 @@ func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testin
 	if err := recordCheck(store, owner, repo, "41", sha, "build", "810", "https://example.test/810", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record the first check: %v", err)
 	}
-	select {
-	case <-inPass:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first loop never began publishing")
-	}
+	testwait.Receive(t, "the first loop to begin publishing", inPass)
 	cancel()
-	select {
-	case <-done:
-		t.Fatal("the first loop reported itself done while its pass was still publishing")
-	case <-time.After(200 * time.Millisecond):
+	// A loop that let go of the store before its pass returned could close done late, past any
+	// span, so the row reads the state that says it, the store's change feed, once the span has
+	// given such a loop the time to let go.
+	testwait.Quiet(t, "the channel the first loop closes once it is done", done, 200*time.Millisecond,
+		"a loop that lets go of the store before its pass returns does so on no step the row can wait for, and synctest.Wait does not reach a loop on a real NATS connection")
+	store.mu.RLock()
+	attached := store.feedAttached
+	store.mu.RUnlock()
+	if !attached {
+		t.Fatal("the first loop let go of the store's change feed while its pass was still publishing")
 	}
 	close(release)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first loop never reported itself done after its pass returned")
-	}
+	testwait.Receive(t, "the first loop to report itself done after its pass returned", done)
 
 	second := &recPub{}
 	ctx2, cancel2 := context.WithCancel(context.Background())

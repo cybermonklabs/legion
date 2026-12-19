@@ -639,6 +639,18 @@ func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	}
 }
 
+// awaitJoined waits until want reads have joined the one call in flight for a person (SetJoined
+// counts them in joined), or until a second call reaches Dispatch (calls), which only reads that do
+// not share make. No clock decides it: the test's stand-in answers that call only once the test
+// lets it go.
+func awaitJoined(t *testing.T, joined *atomic.Int32, calls func() int, want int) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("%d reads to join the one in flight, or a second call to reach Dispatch", want), func() (string, bool) {
+		joinedReads, made := int(joined.Load()), calls()
+		return fmt.Sprintf("%d of %d reads joined, %d calls to Dispatch", joinedReads, want, made), joinedReads == want || made > 1
+	})
+}
+
 // TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall: reads of one person's member kind
 // that are in flight together make one call to Dispatch, and each gets its answer. No clock
 // decides it: the stand-in holds the first call until every other read has joined it (SetJoined)
@@ -676,10 +688,7 @@ func TestOnePersonsMemberKindReadsInFlightTogetherShareOneCall(t *testing.T) {
 			reads <- read{kind, err}
 		}()
 	}
-	testwait.Until(t, fmt.Sprintf("the other %d reads to join the one in flight, or a second call to reach Dispatch", readers-1), func() (string, bool) {
-		joinedReads, made := joined.Load(), called()
-		return fmt.Sprintf("%d of %d reads joined, %d calls to Dispatch", joinedReads, readers-1, made), joinedReads == readers-1 || made > 1
-	})
+	awaitJoined(t, &joined, called, readers-1)
 	free()
 	for range readers {
 		if got := testwait.Receive(t, "a read in flight with others to answer", reads); got.err != nil || got.kind != projectaccess.MemberRestricted {

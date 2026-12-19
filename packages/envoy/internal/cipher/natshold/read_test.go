@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -88,11 +89,10 @@ func TestTheHoldReadIsTheStoresRead(t *testing.T) {
 // transaction, whatever deadline its caller's context carries: a read held behind a lock on the row
 // fails with its deadline rather than waiting, though its caller's context has none.
 //
-// The lock is a real Postgres's, so the test keeps a wall-clock bound, but waits on the fact: the
-// read returns an error that is its deadline's, and the bound is a ceiling a loaded machine does
-// not reach (ReadDeadline and ten seconds), so the test fails only when the read waits on the lock,
-// which it then does until the holder's rollback when the test ends. The read is not shorter than
-// its deadline, since a timer does not fire early.
+// The lock is a real Postgres's, and the test waits on the fact: the read returns an error that is
+// its deadline's. A read that waited on the lock would wait until the holder's rollback when the
+// test ends, so the shared wait fails naming it, however slow the machine. The read is not shorter
+// than its deadline, since a timer does not fire early.
 func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 	pool, schema := testPool(t)
 	ctx := context.Background()
@@ -114,12 +114,7 @@ func TestTheHoldReadEndsAtItsDeadline(t *testing.T) {
 		_, _, err := natshold.Read(ctx, pool, schema)
 		done <- err
 	}()
-	const ceiling = natshold.ReadDeadline + 10*time.Second
-	select {
-	case err = <-done:
-	case <-time.After(ceiling):
-		t.Fatalf("a read held behind an exclusive lock had not returned after %s, its deadline being %s", ceiling, natshold.ReadDeadline)
-	}
+	err = testwait.Receive(t, "a read held behind an exclusive lock to return at its deadline of "+natshold.ReadDeadline.String(), done)
 	elapsed := time.Since(started)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a read held behind an exclusive lock answered %v after %s, want its deadline's error", err, elapsed)

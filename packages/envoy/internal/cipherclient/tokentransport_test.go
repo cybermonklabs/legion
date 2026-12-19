@@ -12,7 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -131,7 +130,7 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 
 	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
 	const requests = 3
-	for range requests {
+	for i := range requests {
 		answered := make(chan error, 1)
 		go func() {
 			response, err := caller.Get(server + "/api/v1/whoami")
@@ -140,13 +139,18 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 			}
 			answered <- err
 		}()
-		select {
-		case err := <-answered:
-			if err != nil {
-				t.Fatalf("the request answered %v, want the server's answer", err)
-			}
-		case <-time.After(2 * time.Second):
-			t.Fatal("the request waited on the hung renewal, though the token in hand is live for minutes yet")
+		// Waiting for the answer alone cannot tell "answered at once" from "answered once the
+		// renewal gave up": every trade ends at the product's own tradeTimeout (30 s), after which
+		// Run frees the client's lock and sleeps before it trades again, so a request that queued
+		// behind the renewal is answered then, carrying the same token. So each answer must come
+		// while the renewal still holds the lock it holds across its trade (Run, c.mu): a lock this
+		// row can take is one the renewal no longer holds.
+		if err := testwait.Receive(t, "the request to be answered while the renewal hangs, the token in hand being live for minutes yet", answered); err != nil {
+			t.Fatalf("the request answered %v, want the server's answer", err)
+		}
+		if client.mu.TryLock() {
+			client.mu.Unlock()
+			t.Fatalf("request %d was answered only after the hung renewal let go of the client, though the token in hand is live for minutes yet: the request queued behind the renewal", i+1)
 		}
 	}
 	mu.Lock()

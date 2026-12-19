@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -502,14 +503,16 @@ func TestTwoDaemonsFirstWritesOfOneNameAdmitOne(t *testing.T) {
 		stored, err := first.RegisterPodSession(ctx, registrarA, podA, session, kA, 1)
 		firstDone <- writeAnswer{stored, err}
 	}()
-	var pid uint32
-	select {
-	case pid = <-heldBy:
-	case a := <-firstDone:
-		t.Fatalf("%s's first write of %s = %+v, %v before it was held open, want it held after its insert", registrarA, session, a.stored, a.err)
-	case <-time.After(10 * time.Second):
-		t.Fatalf("%s's first write of %s was not held open after its insert within ten seconds", registrarA, session)
-	}
+	pid := testwait.Until(t, registrarA+"'s first write of "+session+" to be held open after its insert", func() (uint32, bool) {
+		select {
+		case pid := <-heldBy:
+			return pid, true
+		case a := <-firstDone:
+			t.Fatalf("%s's first write of %s = %+v, %v before it was held open, want it held after its insert", registrarA, session, a.stored, a.err)
+		default:
+		}
+		return 0, false
+	})
 
 	go func() {
 		stored, err := second.RegisterPodSession(ctx, registrarB, podB, session, kB, 1)
