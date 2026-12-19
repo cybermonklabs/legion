@@ -63,13 +63,13 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	// The two upgrades a browser's page opens: the live socket naming its page's build, and the
 	// document socket of the seed's notes at the schema version this build writes
 	// (TestARestrictedMemberIsRefusedEitherSocket).
-	add(http.MethodGet+" "+liveSocketPattern, func(_ *testing.T, w *callerWorld, _ callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(func(*testing.T) callerSend {
+	add(http.MethodGet+" "+liveSocketPattern, func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		return w.readsBuild(m, func(*testing.T) callerSend {
 			return callerSend{method: http.MethodGet, target: liveSocketPattern + "?" + contracts.LiveSocketWebBuildParam + "=dev"}
 		})
 	})
-	add(http.MethodGet+" "+documentSocketPath.Pattern(), func(_ *testing.T, w *callerWorld, _ callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(func(*testing.T) callerSend {
+	add(http.MethodGet+" "+documentSocketPath.Pattern(), func(_ *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+		return w.readsBuild(m, func(*testing.T) callerSend {
 			return callerSend{method: http.MethodGet, target: strings.Replace(documentSocketPath.Pattern(), "{room}", w.drive.values["notes"], 1) +
 				"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())}
 		})
@@ -97,17 +97,19 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 	return requests
 }
 
-// readsBuild is the build of a request of the reads' world: every row it names is in one of the
-// seed's projects, which a caller that lists projects lists.
-func (w *callerWorld) readsBuild(make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
-	projects := []string(nil)
+// readsBuild is the build of a request of the reads' world on mount: every row it names is in one
+// of the seed's projects, which a caller that lists projects lists.
+func (w *callerWorld) readsBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
+	projects, person := []string(nil), mount.needsPerson()
 	return func(t *testing.T) callerBuilt {
 		t.Helper()
 		if projects == nil {
 			projects = w.projectsOf(t)
 		}
 		send := make(t)
-		return callerBuilt{send: send, target: callerTarget{project: cmp.Or(callerPathProject(send.target), driveProject), projects: projects, session: callerPathSession(send.target)}}
+		return callerBuilt{send: send, target: callerTarget{
+			project: cmp.Or(callerPathProject(send.target), driveProject), projects: projects, session: callerPathSession(send.target), person: person,
+		}}
 	}
 }
 
@@ -115,6 +117,7 @@ func (w *callerWorld) readsBuild(make func(t *testing.T) callerSend) func(t *tes
 // each in a project of its own the tour makes, which the build then makes private and alice's;
 // a caller that lists projects lists those, and the project the request's path names.
 func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) callerSend) func(t *testing.T) callerBuilt {
+	person := mount.needsPerson()
 	return func(t *testing.T) callerBuilt {
 		t.Helper()
 		send := make(t)
@@ -138,7 +141,9 @@ func (w *callerWorld) writesBuild(mount callerMount, make func(t *testing.T) cal
 			projects = append(projects, project)
 		}
 		slices.Sort(projects)
-		return callerBuilt{send: send, target: callerTarget{project: project, projects: projects, session: cmp.Or(mount.sessionOf(send.target), callerBodySession(send.body))}}
+		return callerBuilt{send: send, target: callerTarget{
+			project: project, projects: projects, session: cmp.Or(mount.sessionOf(send.target), callerBodySession(send.body)), person: person,
+		}}
 	}
 }
 
@@ -191,8 +196,8 @@ func callerPathSession(target string) string {
 // the $names of its stored count, and each call makes a row of its own for each (freshGETValue),
 // so no caller reads what a caller before it wrote.
 func callerGET(drive rowDrive) callerRequest {
-	return func(_ *testing.T, w *callerWorld, _ callerMount) func(t *testing.T) callerBuilt {
-		return w.readsBuild(func(t *testing.T) callerSend {
+	return func(_ *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt {
+		return w.readsBuild(mount, func(t *testing.T) callerSend {
 			t.Helper()
 			values := w.drive.values
 			if drive.stored != "" {
