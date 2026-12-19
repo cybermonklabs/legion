@@ -122,13 +122,23 @@ func assertRef(t *testing.T, database *store.Store, fromKind, fromID, toKind, to
 // reconciliation, with no edit and no command run: the bare issue key a comment, an ask and a
 // document write, the `#id` a message writes for a settled question block, and the short id a
 // comment writes, each stored as an edge dated the time that source's text was written, and the
-// document mention keeping the excerpt its block is cut to. The queue is empty after it.
+// document mention keeping the excerpt its block is cut to. The queue is empty after it. The ask
+// that writes the bare key is one no block holds; the ask a document block settles writes no edge
+// of its own, as its question's one source is the document (INFRA-7366 R2, refs.AskIndexedText).
 func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	spec := createRawSpec(t, database, ":::ask{#q1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	ask := settleQuestion(t, database, spec, "q1", "Ship it after CORE-2?")
+	var standing string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into asks (issue_key, author, question, created_at)
+		values ('CORE-1', '{"kind":"session","id":"s1"}', 'Ship it after CORE-2?', $1)
+		returning id::text
+	`, refsGrammarWritten).Scan(&standing); err != nil {
+		t.Fatalf("write an ask no block holds: %v", err)
+	}
 	comment := createRawComment(t, database, "Blocked on CORE-2, see dispatch://CORE-1/ask/"+ask[:8]+".")
 	message := createRawMessage(t, database, "See #q1.")
 
@@ -185,7 +195,10 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "comment", comment, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
-	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
+	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
+	if refs := refsFrom(t, database, "ask", ask); len(refs) != 0 {
+		t.Fatalf("the ask block q1 settles has the edges %#v, want none: the document is its question's one source", refs)
+	}
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 	holder := holderOf(t, service, notes, "CORE-2")
 	var excerptVersion *int
