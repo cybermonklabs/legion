@@ -312,8 +312,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the row and the six words the helper serves" \
-  "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
+check "names the row and the seven words the helper serves" \
+  "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases, helm-releases and nodejs-dist.")"
 
 echo "case: rule 1 — a primary that does not hold the row's version"
 root=$(fixture shape-primary-version)
@@ -579,12 +579,12 @@ check "and says one admits what the other refuses" \
 GH=8293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b5c6d7e8f90718293a4b
 GH_ARCHIVE=93a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182
 
-# gh_row <root> <version>: appends a gh row at that version in the shape of the manifest's own,
+# gh_row <root> <version>: appends a gh-worker row at that version in the shape of the manifest's own,
 # its binary taken out of the release tarball, whose digest is $GH_ARCHIVE.
 gh_row() {
   cat >> "$1/.github/ci-tools.yaml" <<YAML
 
-  - name: gh
+  - name: gh-worker
     version: $2
     digest: $GH
     digest_of: the binary inside the release tarball
@@ -621,7 +621,7 @@ gh_pins "$root" gh@7.7.8 "$GH_ARCHIVE"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both values and both files" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gh row's version is 7.7.7 and packages/daemon/docker/worker.Dockerfile pins ARG GH_TOOL=gh@7.7.8, whose version is 7.7.8.")"
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the gh-worker row's version is 7.7.7 and packages/daemon/docker/worker.Dockerfile pins ARG GH_TOOL=gh@7.7.8, whose version is 7.7.8.")"
 check "and says which of the two to move" \
   "$(contains "$out" 'move this row to the ARG.s version, or the ARG to the row.s.')"
 
@@ -634,7 +634,7 @@ gh_pins "$root" gh@7.7.7 "$GH"
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names both digests and both files" \
-  "$(contains "$out" "the gh row's primary_digest is $GH_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG GH_SHA256=$GH")"
+  "$(contains "$out" "the gh-worker row's primary_digest is $GH_ARCHIVE and packages/daemon/docker/worker.Dockerfile pins ARG GH_SHA256=$GH")"
 check "and says one admits what the other refuses" \
   "$(contains "$out" 'one of the two admits bytes the other refuses')"
 
@@ -645,12 +645,12 @@ gh_pins "$root" "" ""
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the ARG GH_TOOL it lacks" \
-  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG GH_TOOL=<value>, and the gh row of .github/ci-tools.yaml carries what it pins")"
+  "$(contains "$out" "^packages/daemon/docker/worker.Dockerfile:1: this file declares no ARG GH_TOOL=<value>, and the gh-worker row of .github/ci-tools.yaml carries what it pins")"
 check "and the ARG GH_SHA256" \
   "$(contains "$out" "this file declares no ARG GH_SHA256=<value>")"
 
 echo "case: rule 2 — no gh row, and a Dockerfile with no gh ARG"
-# Every other fixture: the gh ARGs are read only where a gh row exists.
+# Every other fixture: the gh ARGs are read only where a gh-worker row exists.
 root=$(fixture pin-gh-absent)
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -1219,8 +1219,8 @@ cat >> "$root/.github/ci-tools.yaml" <<YAML
 YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
-check "names the row and the four words a primary is written in" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the copied row's primary_source is ghcr-mirror, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
+check "names the row and the five words a primary is written in" \
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the copied row's primary_source is ghcr-mirror, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary.")"
 check "and says why those two words are second sources" \
   "$(contains "$out" 'are no origin of the bytes, so ghcr-mirror and npm are written on the second side alone.')"
 
@@ -1245,7 +1245,7 @@ YAML
 run_gate "$root"
 check "fails" "$(is "$status" 1)"
 check "names the row, the word and the side it was written on" \
-  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the elsewhere-primary row's primary_source is s3, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases and helm-releases as a primary.")"
+  "$(contains "$out" "^.github/ci-tools.yaml:[0-9]*: the elsewhere-primary row's primary_source is s3, and .github/scripts/ci-tools.sh reads github-release, pypi, pulumi-releases, helm-releases and nodejs-dist as a primary.")"
 
 echo "case: rule 3 — an action that fetches a covered release asset no row names"
 root=$(fixture reach-unnamed-asset)
@@ -1759,6 +1759,55 @@ jobs:
 YAML
 run_gate "$root"
 check "exits 0" "$(is "$status" 0)"
+
+# node_row <root>: a row whose primary is written in nodejs-dist, the word Node's tarballs are read
+# with, and whose copy is filled from that same address, as the node rows of the manifest are.
+NODE_URL=https://nodejs.org/dist/v8.8.8/node-v8.8.8-linux-x64.tar.xz
+node_row() {
+  cat >> "$1/.github/ci-tools.yaml" <<YAML
+
+  - name: node
+    version: 8.8.8
+    digest: $SOLO
+    digest_of: the release tarball, whole
+    primary_source: nodejs-dist
+    primary: $NODE_URL
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ghcr-mirror
+    max_time: 60
+    mirror_from: $NODE_URL
+    mirror_member: ""
+YAML
+}
+
+echo "case: rule 1 — a nodejs-dist primary, its copy filled from that address"
+root=$(fixture shape-nodejs-dist)
+node_row "$root"
+run_gate "$root"
+check "exits 0" "$(is "$status" 0)"
+check "and counts the node row with the rest" \
+  "$(contains "$out" '^.github/ci-tools.yaml holds 6 row(s), each agreeing with the pin that installs it')"
+
+echo "case: rule 3 — a nodejs.org fetch no row names, beside the node row's own"
+# nodejs-dist is a URL word that is not github-release, so the node row's host is a download host
+# as get.pulumi.com is: the row's own address passes and another address on that host is refused.
+root=$(fixture reach-nodejs-dist)
+node_row "$root"
+cat > "$root/.github/scripts/fetch-node.sh" <<SCRIPT
+#!/usr/bin/env bash
+curl -fsSLO $NODE_URL
+curl -fsSLO https://nodejs.org/dist/v9.9.9/node-v9.9.9-linux-x64.tar.xz
+SCRIPT
+run_gate "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file, the line and the host" \
+  "$(contains "$out" "^.github/scripts/fetch-node.sh:3: this file fetches a download from nodejs.org at https://nodejs.org/dist/v9.9.9/node-v9.9.9-linux-x64.tar.xz, and no row of .github/ci-tools.yaml names that URL.")"
+check "names the row whose address put that host in the set" \
+  "$(contains "$out" "That host is named by the node row.s primary, and a tool CI installs from a service a row names is fetched at the row.s own address")"
+check "and refuses that one alone, so the row's own address passes" \
+  "$(contains "$out" '^::error::1 problem(s) between .github/ci-tools.yaml and the tools CI installs$')"
 
 echo "case: a no_second_source entry allows the one URL it names"
 root=$(fixture decline-allows)

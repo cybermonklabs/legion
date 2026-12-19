@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "testbin",
     srcs = [
+        "built.go",
         "dispatchjs.go",
         "fileurl.go",
         "gh.go",
@@ -29,14 +30,14 @@ go_test(
     ],
     # TestDispatchJSIsTheDispatchCommand runs the dispatch command's bundle (DispatchJS) with the
     # declared Bun.
-    data = ["//packages/envoy-client:dispatch_js"],  # keep
+    data = ["//packages/envoy-client:dispatch_cli_bundle"],  # keep
     deadline = 900,  # keep
     embed = [":testbin"],
-    env = {"LEGION_TEST_DISPATCH_JS": "$(rlocationpath //packages/envoy-client:dispatch_js)"},  # keep
+    env = {"LEGION_TEST_DISPATCH_JS": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)"},  # keep
     tags = ["x86_64"],
     tools = [
         "bun",
-        "gh",
+        "gh_worker",
     ],  # keep
     deps = ["//packages/envoy/testexec"],
 )

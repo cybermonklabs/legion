@@ -8,12 +8,12 @@ import (
 )
 
 // GHRelease is the gh release the worker image ships, which its agents and the daemon's gh tool
-// run: packages/daemon/docker/worker.Dockerfile's ARG GH_TOOL (gh@2.98.0). The gh row of
-// .github/ci-tools.yaml answers to that ARG, and the declared gh tool (bazel/tools/defs.bzl) is that
-// row's binary.
+// run: packages/daemon/docker/worker.Dockerfile's ARG GH_TOOL (gh@2.98.0). The gh-worker row of
+// .github/ci-tools.yaml answers to that ARG, and the declared gh_worker tool (bazel/tools/defs.bzl)
+// is that row's binary.
 const GHRelease = "2.98.0"
 
-// GH is the pinned gh LEGION_TEST_GH names: the declared gh tool of the test that runs it
+// GH is the pinned gh LEGION_TEST_GH names: the declared gh_worker tool of the test that runs it
 // (bazel/tools/defs.bzl). A gh of another release fails the test, since the stand-in GitHub is held
 // to the requests this release sends.
 func GH(t *testing.T) string {

@@ -1,3 +1,5 @@
+-- replaces: 0136_dashboard_assets.up.sql sha256:4a2f5cf7d0aa3c0d109a4f081acccdf758102fad4d4327b414bf164ec520ce95
+--
 -- INFRA-559: every server process keeps its build's dashboard assets in the database, so a page of
 -- one build is served its chunks by a process running another. A rolling update and a rollback run
 -- two builds behind one load balancer at once, and each image carries its own build's web dist
@@ -13,19 +15,28 @@
 -- the database clock. The boot's prune keeps the builds a live process runs and the 20 started most
 -- recently (dashboard.Prune), so last_started_at is what a restart renews.
 --
--- dashboard_assets holds each file once by its path below the dist (`assets/<relative path>`, the
--- key the static handler asks for), with its size and sha256: Vite writes a changed file under a
--- new name, so two builds that hold one path hold one file, and a path's bytes are written once
--- and never updated. A path stored with another hash is a collision the publish logs and leaves.
+-- At this release dashboard_assets held each file once by its path below the dist
+-- (`assets/<relative path>`, the key the static handler asked for), with its size and sha256: Vite
+-- wrote a changed file under a new name, so two builds that held one path held one file, and a
+-- path's bytes were written once and never updated. A path stored with another hash was a
+-- collision the publish logged and left.
 --
 -- dashboard_build_assets links each build to every file of its dist. A build row is written in the
 -- transaction that writes its links, so a build row present is a build complete, and a restart on
 -- it writes no bytes. The cascade drops a pruned build's links; the prune then deletes every asset
 -- no build links, and the asset's foreign key refuses to delete one a build still holds.
 --
--- Three new tables: nothing existing is read, locked or rewritten, and the release before this one
--- never reads or writes them, so it serves beside this one unchanged while both run, and a rollback
--- is an image rollback alone (cmd/dispatch/README.md, "Database migrations").
+-- Three new tables: nothing existing is read, locked or rewritten, and the release before this
+-- one never reads or writes them, so it serves beside this one unchanged while both run, and a
+-- rollback is an image rollback alone
+-- (`internal/dispatch/store/README.md`).
+--
+-- replaces: 0136_dashboard_assets.up.sql sha256:73b298f39e6b2c48a44f452158d436c9ade6fd94b0acf7becd52e4883b464df0
+-- replaces: 0136_dashboard_assets.up.sql sha256:b834477c101bf3615d628e3b13ecc826aa6b8d1ae2987e08f5c0351773e84a21
+-- replaces: 0136_dashboard_assets.up.sql sha256:7b35f616ece1d22a4e4189956693b9e9c72bd00bd1ce6ac8f8586bac05851c9a
+-- The preceding release still served its own pages from its image. An image
+-- rollback leaves these tables in place for the next release that uses them; that release's boot
+-- prunes unused assets subject to `dashboard.Prune`'s build retention rule.
 create table dashboard_builds (
     build text primary key,
     entry text not null,

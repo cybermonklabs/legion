@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "topology_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["topology_test.go"],
     data = glob(["testdata/**"]),
     deps = [

@@ -30,7 +30,10 @@ go_test(
     embed = [":githubtest"],
     env = {"LEGION_TEST_GHSHIM": "$(rlocationpath //packages/daemon/internal/githubtest/cmd/ghshim)"},  # keep
     tags = ["x86_64"],
-    tools = ["gh"],  # keep
+    tools = [
+        "gh_worker",
+        "jj",
+    ],  # keep
     deps = [
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",
