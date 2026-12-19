@@ -2,6 +2,8 @@ package inbox
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,7 +30,18 @@ func TestZZPrintCountingStatements(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("ZZSTATEMENT every=%t half=%d args=%v\nZZSQL %s\nZZEND", every, which, st.args, st.text)
+			texts := make([]string, len(st.args))
+			for index, arg := range st.args {
+				switch value := arg.(type) {
+				case []byte:
+					texts[index] = string(value)
+				case string:
+					texts[index] = value
+				default:
+					texts[index] = fmt.Sprint(value)
+				}
+			}
+			t.Logf("ZZSTATEMENT every=%t half=%d args=%s\nZZSQL %s\nZZEND", every, which, strings.Join(texts, "\x1f"), st.text)
 		}
 	}
 }
