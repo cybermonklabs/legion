@@ -703,8 +703,9 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
 // evidence (MergeUnreadNotice, workflow's tellMergeUnread), an issue whose next changes reached
 // a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount), or a parked tree's member a person moved into
-// a live tree, whose started records the controller writes todo (TreeMemberMovedNotice). An
+// (`next-change-count`, workflow's tellChangeCount), or a parked tree's member Dispatch shows under
+// a live tree, whose started records the controller runs again after a person's move and decides
+// on after an agent's (TreeMemberMovedNotice). An
 // escalation is an architect's hand-off:
 // the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment

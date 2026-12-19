@@ -83,8 +83,9 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		if err := e.tellReparented(ctx, tx, issue, fact); err != nil {
 			return intake.Result{}, err
 		}
-		// A member of a parked tree that a person moved under a live tree joins it on this event
-		// (takeParkedMember); what follows reads the record as the move wrote it.
+		// A member of a parked tree that Dispatch now shows under a live tree joins it on this
+		// event, whoever moved it (takeParkedMember); what follows reads the record as the move
+		// wrote it.
 		moved, err := e.takeParkedMember(ctx, tx, *issue, fact)
 		if err != nil {
 			return intake.Result{}, err

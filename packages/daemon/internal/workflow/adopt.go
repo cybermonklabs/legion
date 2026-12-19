@@ -231,11 +231,13 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 // takeParkedMember moves member, a member of a parked tree, into the live tree of the parent
 // Dispatch now shows it under, with every record of the parked tree beneath it, and says whether
 // it moved them (dispatch://INFRA-7180). Dispatch writes an issue's parent and the daemon's tree is
-// a copy of it, so the record must not keep in a parked tree the work a person moved under a live
-// one. A parked tree is one whose root left the workflow at phase done and stands in an
-// out-of-workflow status other than done (record.ParkedTree): nothing of it runs, and only the
-// root's re-admission would resume a member where it stands. A member of a live tree, of a closed
-// tree (its root done) and a root are no such member, and nothing moves for them.
+// a copy of it, so the record must not keep in a parked tree the work Dispatch shows under a live
+// one, whoever moved it there: a person, or an agent session whose re-parent Dispatch took, an
+// architect taking work in under its own tree among them. A parked tree is one whose root left
+// the workflow at phase done and stands in an out-of-workflow status other than done
+// (record.ParkedTree): nothing of it runs, and only the root's re-admission would resume a member
+// where it stands. A member of a live tree, of a closed tree (its root done) and a root are no
+// such member, and nothing moves for them.
 //
 // Each record moves as moveIntoTree writes every adopted record: a todo one enters the live tree
 // admitted, and any other stands parked at done, which a todo runs again (ReenterChild). The
@@ -243,9 +245,12 @@ func (e *Engine) Adopt(ctx context.Context, tx pgx.Tx, issue, root record.Issue,
 // an admission slot moves: the slot is work the daemon started, so nothing moves and both are
 // told which record holds it. The daemon writes nothing to Dispatch. The architect that owns the
 // member's new parent is told with a child-status notice (joinedTheTree), and the project's
-// controller with a tree-member-moved notice of the same words, which name each moved record
-// that had started: the architect writes a child's todo only from triage, so the controller
-// writes it todo with set_status to run it again, and a person may as well.
+// controller with a tree-member-moved notice of the same words, which name the mover (moverOf)
+// and each moved record that had started. The architect writes a child's todo only from triage,
+// so the restart of a started record is the controller's: after a person's move the notice tells
+// it to write that todo with set_status, and a person may as well; after an agent's move, or a
+// move by a writer the event does not name, the notice calls the move a request to move a child,
+// which the controller decides, as it decides an architect's escalation.
 func (e *Engine) takeParkedMember(ctx context.Context, tx pgx.Tx, member record.Issue, fact intake.DispatchIssue) (bool, error) {
 	if fact.Parent == "" || claim.IsTreeRoot(member.Key, member.Tree) {
 		return false, nil
@@ -300,10 +305,18 @@ func (e *Engine) takeParkedMember(ctx context.Context, tx pgx.Tx, member record.
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, *root); err != nil {
 		return false, err
 	}
+	mover, person := moverOf(fact)
 	notice := joinedTheTree(member.Key, root.Key, "the parked tree of "+own.Key)
+	notice.Reason += ", moved there by " + mover
 	if len(started) > 0 {
-		notice.Reason += fmt.Sprintf(". %s already started, so it stands parked at done: the controller writes %s todo with set_status to run it again, "+
-			"since its architect writes a child's todo only from triage", strings.Join(started, ", "), strings.Join(started, ", "))
+		named := strings.Join(started, ", ")
+		notice.Reason += fmt.Sprintf(". %s already started, so it stands parked at done", named)
+		if person {
+			notice.Reason += fmt.Sprintf(": the controller writes %s todo with set_status to run it again, since its architect writes a child's todo only from triage", named)
+		} else {
+			notice.Reason += fmt.Sprintf(". A move no person made is a request to move a child, which the controller decides: it writes %s todo with set_status "+
+				"to run it again only if it takes the request, since its architect writes a child's todo only from triage", named)
+		}
 	}
 	if err := e.notice(ctx, tx, member.Key, notice); err != nil {
 		return false, err
@@ -311,9 +324,23 @@ func (e *Engine) takeParkedMember(ctx context.Context, tx pgx.Tx, member record.
 	if err := e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: notice.Reason}); err != nil {
 		return false, err
 	}
-	e.logOnCommit(ctx, "workflow: a parked tree's member a person moved under a live tree joined it with the records beneath it", "issue", member.Key,
-		"tree", root.Tree, "from", own.Key, "moved", len(moving), "started", started, "generation", member.Generation+1)
+	e.logOnCommit(ctx, "workflow: a parked tree's member Dispatch shows under a live tree joined it with the records beneath it", "issue", member.Key,
+		"tree", root.Tree, "from", own.Key, "mover", mover, "person", person, "moved", len(moving), "started", started, "generation", member.Generation+1)
 	return true, nil
+}
+
+// moverOf names the writer of fact's re-parent and says whether it is a person: the person Dispatch
+// names (intake.DispatchIssue.PersonActor, a person's own credential or a session acting as one),
+// else the agent session that wrote it (ActorSession), else no named writer, which is no person.
+func moverOf(fact intake.DispatchIssue) (string, bool) {
+	switch {
+	case fact.PersonActor != "":
+		return fact.PersonActor + ", a person", true
+	case fact.ActorSession != "":
+		return "the session " + fact.ActorSession + ", not a person", false
+	default:
+		return "a writer Dispatch's event does not name, so no person", false
+	}
 }
 
 // treeStarted says whether a Dispatch status is one a child reaches only once it started: any

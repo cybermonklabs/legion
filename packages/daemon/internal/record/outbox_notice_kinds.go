@@ -146,14 +146,17 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // SQLSTATE and constraint, also across a restart (the daemon's claimWriteRefused). validNoticeKinds
 // says which architect is told, and for which claim none.
 //
-// A tree-member-moved notice names a member of a parked tree that a person made a child of a live
-// tree in Dispatch, which the daemon moved into that tree with every record of the parked tree
-// beneath it (workflow's takeParkedMember, dispatch://INFRA-7180). Its issue is the member, and its
-// Reason says where it came from and names each moved record that had already started, which the
-// controller writes todo with set_status to run again: the architect writes a child's todo only
-// from triage. A person may write it too, and nothing waits on one. The architect of the live tree
-// is told the same words in a child-status notice. No earlier release decodes the kind, so the way
-// back of migration 20261214080226_linger_and_promotion_deleted deletes its unsent rows.
+// A tree-member-moved notice names a member of a parked tree that Dispatch shows as a child of a
+// live tree, which the daemon moved into that tree with every record of the parked tree beneath it
+// (workflow's takeParkedMember, dispatch://INFRA-7180). Its issue is the member, and its Reason
+// says where it came from, who moved it (a person, an agent session, or a writer the event does
+// not name) and each moved record that had already started, which the architect cannot write todo
+// again: it writes a child's todo only from triage. After a person's move the Reason tells the
+// controller to write those records todo with set_status to run them again, and a person may as
+// well; after any other move it calls the move a request to move a child, which the controller
+// decides, writing that todo only if it takes the request. The architect of the live tree is told
+// the same words in a child-status notice. No earlier release decodes the kind, so the way back of
+// migration 20261214080226_linger_and_promotion_deleted deletes its unsent rows.
 const (
 	TreeMemberMovedNotice   NoticeKind = "tree-member-moved"
 	TriageNotice            NoticeKind = "triage"
