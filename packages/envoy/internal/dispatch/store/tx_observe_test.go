@@ -286,11 +286,13 @@ func TestTheCensusSamplesAgainOnANewConnectionOnceTheServerEndedItsOwn(t *testin
 		t.Fatalf("sample: %v", err)
 	}
 	var ended int
-	// The materialized CTE picks the census's backends before any terminate runs: in one WHERE the
-	// planner may call pg_terminate_backend ahead of the other conditions, on every backend. Under a
-	// census run the process's census can hold a connection here too, which the same retry reopens.
+	// The materialized CTE picks the census's backends of this test's own database, never this
+	// connection's, before any terminate runs: in one WHERE the planner may call pg_terminate_backend
+	// ahead of the other conditions, on every backend. Under a census run the process's census can
+	// hold a connection here too, which the same retry reopens.
 	if err := observed.QueryRow(ctx, `with census as materialized (
-			select pid from pg_stat_activity where datname = current_database() and application_name = $1)
+			select pid from pg_stat_activity
+			where datname = current_database() and pid <> pg_backend_pid() and application_name = $1)
 		select count(*) from census where pg_terminate_backend(pid, 10000)`,
 		txsample.ApplicationName).Scan(&ended); err != nil || ended < 1 {
 		t.Fatalf("end the census's own backend: ended %d (%v), want at least the sampler's", ended, err)
