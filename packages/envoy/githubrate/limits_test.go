@@ -33,7 +33,7 @@ func TestTheCounterNotesEachSecondaryLimitAsGitHubAsks(t *testing.T) {
 			base := refusingServer(t, status, header, string(body))
 			counter := NewCounterWithClock(func() time.Time { return now })
 			counter.Register("ghs_first", "7")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport(base, nil)}
 			call(t, client, base+"/repos/acme/widgets", "Bearer ghs_first", "api")
 			var want time.Time
 			if row.wait != 0 {
