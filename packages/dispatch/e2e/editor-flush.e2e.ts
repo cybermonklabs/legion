@@ -15,6 +15,7 @@ import {
   insertedText,
   keptEditsPanel,
   openWritable,
+  originPage,
   recordDocumentSockets,
   type SavedEditDocument,
   storedRows,
@@ -207,9 +208,13 @@ async function logUnloadInput(page: Page): Promise<void> {
   );
 }
 
-/** The input log the pages of `page`'s origin kept (`logUnloadInput`). */
+/** The input log the pages of `page`'s origin kept (`logUnloadInput`), read in the origin's page
+ *  (`originPage`), which a reload of `page` cannot end. */
 async function inputLog(page: Page): Promise<LoggedInput[]> {
-  return page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]"), INPUT_LOG_KEY);
+  return (await originPage(page)).evaluate(
+    (key) => JSON.parse(localStorage.getItem(key) ?? "[]"),
+    INPUT_LOG_KEY
+  );
 }
 
 /**

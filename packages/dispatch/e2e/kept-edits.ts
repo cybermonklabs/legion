@@ -12,6 +12,8 @@
  * keeps them key their own by `"\u0001"` and the id, a key `IDBKeyRange.bound([id], [id, []])`,
  * the range an older page deletes, never holds. A row read here is either form, so a row is known
  * by its client and its sequence number (`rowName`), whichever key the page that wrote it chose.
+ * Each read and write of the store runs in a page of the origin that runs none of the app
+ * (`originPage`), so a reload of a row's own page cannot end it.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -57,15 +59,55 @@ export function rowName(row: Pick<StoredEditRow, "clientId" | "seq">): string {
   return `${row.clientId}:${row.seq}`;
 }
 
+/** The path of the document `originPage` opens, which no Dispatch route serves: the page's own
+ *  route answers it, so its load reaches no server and no network. */
+const ORIGIN_PAGE_PATH = "/__e2e-origin-page";
+
+/** The page `originPage` opened for each origin of each browser context. */
+const originPages = new WeakMap<BrowserContext, Map<string, Promise<Page>>>();
+
+/**
+ * A page of `page`'s origin in `page`'s browser context that runs none of the app, opened once per
+ * context and origin: where this file reads and writes the browser's store, and a row reads the
+ * origin's `localStorage`. Both are the origin's, the same through any of its pages, while `page`
+ * may go in the middle of a read: the app reloads itself when a chunk it fetches fails to download
+ * (`web/index.html`, `DeploymentResilience`), as Chromium fails each request in flight when the
+ * machine's network changes (`net::ERR_NETWORK_CHANGED`), and a read run in `page` ends with the
+ * document it ran in. This page loads a document its own route answers, and never navigates again.
+ */
+export function originPage(page: Page): Promise<Page> {
+  const origin = new URL(page.url()).origin;
+  const context = page.context();
+  let pages = originPages.get(context);
+  if (pages === undefined) {
+    pages = new Map();
+    originPages.set(context, pages);
+  }
+  let opened = pages.get(origin);
+  if (opened === undefined) {
+    opened = (async () => {
+      const reader = await context.newPage();
+      const url = `${origin}${ORIGIN_PAGE_PATH}`;
+      await reader.route(url, (route) =>
+        route.fulfill({ body: "<!doctype html><title>origin</title>", contentType: "text/html" })
+      );
+      await reader.goto(url);
+      return reader;
+    })();
+    pages.set(origin, opened);
+  }
+  return opened;
+}
+
 /** Reads every row of the store of `page`'s origin, after writing `writes` into it (each update
- *  given as its bytes), in one page script. The store is opened at version 1 and made where it does
- *  not exist, as the page makes it, so a read before any page wrote leaves no database a page cannot
- *  open. */
-function inStore(
+ *  given as its bytes), in one script of the origin's page (`originPage`). The store is opened at
+ *  version 1 and made where it does not exist, as the page makes it, so a read before any page
+ *  wrote leaves no database a page cannot open. */
+async function inStore(
   page: Page,
   writes: readonly StoredEditRow[]
 ): Promise<(Omit<StoredEditRow, "update"> & { update: number[] })[]> {
-  return page.evaluate(async (writes) => {
+  return (await originPage(page)).evaluate(async (writes) => {
     const opened = Promise.withResolvers<IDBDatabase>();
     const request = indexedDB.open("dispatch-pending-edits", 1);
     request.onupgradeneeded = () => {
@@ -125,7 +167,8 @@ export interface PendingEditRow {
  *  document, never the page's own, and a writable admission of the document then restores each row
  *  and sends it in an Update frame of its own (`pending-sync.ts`, `admit`). `page` must be on the
  *  dashboard's origin, and its document not admitted yet: a page that has admitted restores
- *  nothing more until it opens the document again. */
+ *  nothing more until it opens the document again. The rows are written in the origin's page
+ *  (`originPage`). */
 export async function seedPendingEdits(
   page: Page,
   artifactId: string,
@@ -133,7 +176,7 @@ export async function seedPendingEdits(
   rows: readonly Uint8Array[]
 ): Promise<PendingEditRow["key"][]> {
   const storedId = keptKey(artifactId);
-  const seqs = await page.evaluate(
+  const seqs = await (await originPage(page)).evaluate(
     async ({ clientId, rows, storedId }) => {
       const decoded = rows.map((row) => Uint8Array.from(atob(row), (char) => char.charCodeAt(0)));
       const open = indexedDB.open("dispatch-pending-edits", 1);
@@ -179,9 +222,10 @@ export async function seedPendingEdits(
 }
 
 /** Every row of the page's store of unsent document edits that document `artifactId` holds, from
- *  every client and in either key form, in IndexedDB key order. */
+ *  every client and in either key form, in IndexedDB key order, read in the origin's page
+ *  (`originPage`). */
 export async function pendingEditRows(page: Page, artifactId: string): Promise<PendingEditRow[]> {
-  const rows = await page.evaluate(
+  const rows = await (await originPage(page)).evaluate(
     async (storedIds) => {
       const open = indexedDB.open("dispatch-pending-edits", 1);
       open.onupgradeneeded = () => {
@@ -246,9 +290,9 @@ export function olderBuildCopies(
 }
 
 /** Deletes `rows` from the store of `page`'s origin, each by its exact key, as the person's
- *  Discard of them would. */
+ *  Discard of them would, in the origin's page (`originPage`). */
 export async function deleteRows(page: Page, rows: readonly StoredEditRow[]): Promise<void> {
-  await page.evaluate(
+  await (await originPage(page)).evaluate(
     async (keys) => {
       const opened = Promise.withResolvers<IDBDatabase>();
       const request = indexedDB.open("dispatch-pending-edits", 1);
