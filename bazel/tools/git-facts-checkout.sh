@@ -19,11 +19,12 @@
 # repository's :base whose facts hold the base's listing (tree.z), the change base is a commit of
 # the base's tree, HEAD's parent: its files' bytes are not in the repository, since a diff of the
 # base and HEAD needs no file's bytes, but those of each repository LEGION_GIT_BASE_FILES names (a
-# space-separated list of the runfiles paths of their :base) are, each held to the object the
-# listing names for its path. A read of any other file of the base fails, as a read of an object
-# the facts do not hold. Both commits are made with a fixed author, committer and date, so their ids
-# are functions of the facts alone; the base commit's id is not the checkout's base's, whose id the
-# facts do not hold (bazel/git_facts.bzl says why).
+# space-separated list of the runfiles paths of their :base) are, from its files/ and its
+# archive.tar, each held to the object the listing names for its path. A runfile is a link to the
+# repository's file, which is read through the link. A read of any other file of the base fails, as
+# a read of an object the facts do not hold. Both commits are made with a fixed author, committer
+# and date, so their ids are functions of the facts alone; the base commit's id is not the
+# checkout's base's, whose id the facts do not hold (bazel/git_facts.bzl says why).
 #
 # It prints LEGION_GIT_BASE_STATE, the base's state (base, none or unset), and under base
 # LEGION_GIT_BASE, the base commit, and LEGION_GIT_BASE_TREE_ID, its tree. Facts that disagree
@@ -124,16 +125,37 @@ if [ -n "${LEGION_GIT_BASE_TREE:-}" ]; then
     GIT_INDEX_FILE=$work/base-index git update-index -z --index-info < "$listing" ||
       fail "could not read the base's listing"
     base_tree=$(GIT_INDEX_FILE=$work/base-index git write-tree --missing-ok) || fail "could not write the base's tree"
+    # hold <facts> <root> <path> <file>: writes the base's object of path from file, a runfile or an
+    # entry of an archive, after holding it to the object the listing names. A link that came out of
+    # an archive is the base's link: its object is its text.
+    hold() {
+      local want got
+      want=$(git rev-parse --verify --quiet "$base_tree:$3") || fail "$1 holds $3, which the base's listing does not"
+      if [ "$2" = archive ] && [ -L "$4" ]; then
+        got=$(readlink -- "$4" | tr -d '\n' | git hash-object -w --stdin) || fail "could not write the base's link $3"
+      else
+        got=$(git hash-object -w --no-filters --stdin < "$4") || fail "could not write the base's $3"
+      fi
+      [ "$got" = "$want" ] || fail "$1 holds $3 as object $got, and the base's listing names $want"
+      held=$((held + 1))
+    }
+    held=0
     for facts in ${LEGION_GIT_BASE_FILES:-}; do
-      root=$(dirname -- "$(runfile "$facts")")/files
-      [ -d "$root" ] || continue
-      while IFS= read -r -d '' file; do
-        path=${file#"$root"/}
-        want=$(git rev-parse --verify --quiet "$base_tree:$path") || fail "$facts holds $path, which the base's listing does not"
-        got=$(git hash-object -w --no-filters -- "$file") || fail "could not write the base's $path"
-        [ "$got" = "$want" ] || fail "$facts holds $path as object $got, and the base's listing names $want"
-      done < <(find "$root" -type f -print0)
+      dir=$(dirname -- "$(runfile "$facts")")
+      if [ -d "$dir/files" ]; then
+        while IFS= read -r -d '' file; do
+          hold "$facts" files "${file#"$dir/files"/}" "$file"
+        done < <(find "$dir/files" \( -type f -o -type l \) -print0)
+      fi
+      if [ -e "$dir/archive.tar" ]; then
+        unpacked=$(mktemp -d "$work/archive.XXXXXX")
+        tar -x -f "$dir/archive.tar" -C "$unpacked" || fail "could not read $facts's archive.tar"
+        while IFS= read -r -d '' file; do
+          hold "$facts" archive "${file#"$unpacked"/}" "$file"
+        done < <(find "$unpacked" \( -type f -o -type l \) -print0)
+      fi
     done
+    [ -z "${LEGION_GIT_BASE_FILES:-}" ] || echo "git-facts-checkout.sh: the base holds $held files of the facts $LEGION_GIT_BASE_FILES" >&2
     base=$(git commit-tree "$base_tree" -m 'The change base, as the facts hold it') || fail "could not commit the base's tree"
     git update-ref refs/legion/base "$base"
     parent=(-p "$base")

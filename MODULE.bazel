@@ -652,12 +652,12 @@ git_facts(
 # check's (version.go's numbered entries, each entry file and fixture, the frozen records), the
 # edited-migrations check's (each store's migrations, and the broker's under the directory they had
 # before they moved), and ShellCheck's, whose row in .github/ci-tools.yaml decides whether a change
-# moved its pin.
+# moved its pin. The daemon API's directory holds its BUILD.bazel, so its files are an archive.
 git_facts(
     name = "daemon_api_contract_base",
-    paths = [
-        "packages/contracts/fixtures/daemon-api/",
-        "packages/daemon/internal/api/",
+    archive = [
+        "packages/contracts/fixtures/daemon-api",
+        "packages/daemon/internal/api",
     ],
 )
 

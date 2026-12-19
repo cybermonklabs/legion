@@ -94,15 +94,23 @@ mkdir -p "$work/plain"
 run bash "$index_reader" "$work/plain" "$work/index-plain"
 check "a directory that is no checkout: it exits 1" "$(is "$status" 1)"
 
-# The facts a git_facts test holds, in a runfiles tree of their own: the index, the base's listing
-# and the base's bytes of dir/.
+# The facts a git_facts test holds: the index, the base's listing, the base's bytes of dir/, and the
+# base's dir/ and link as an archive, each a repository below $work/repos, and a runfiles tree of
+# links to their files, as Bazel lays runfiles out (a reader that skips links reads nothing there).
+repos=$work/repos
 runfiles=$work/runfiles
-mkdir -p "$runfiles/idx" "$runfiles/bt" "$runfiles/files"
-cp "$facts/index/index.z" "$runfiles/idx/index.z"
-bash "$base_reader" --tree "$checkout" "$base" "$runfiles/bt"
-printf 'base\n' > "$runfiles/bt/state"
-bash "$base_reader" "$checkout" "$base" "$runfiles/files" dir/
-printf 'base\n' > "$runfiles/files/state"
+mkdir -p "$repos/idx" "$runfiles"
+cp "$facts/index/index.z" "$repos/idx/index.z"
+bash "$base_reader" --tree "$checkout" "$base" "$repos/bt"
+printf 'base\n' > "$repos/bt/state"
+bash "$base_reader" "$checkout" "$base" "$repos/files" dir/
+printf 'base\n' > "$repos/files/state"
+bash "$base_reader" --archive=dir --archive=link "$checkout" "$base" "$repos/arch"
+printf 'base\n' > "$repos/arch/state"
+for repo in idx bt files arch; do
+  cp -rs "$repos/$repo" "$runfiles/$repo"
+done
+check "the runfiles are links, as Bazel's are" "$(is "$(find "$runfiles" -type f | wc -l),$([ -L "$runfiles/files/files/dir/inside.txt" ] && echo link)" "0,link")"
 
 # copy <name>: a copy of the checkout's working tree as a test declares it, links dereferenced.
 copy() {
@@ -121,7 +129,7 @@ make() {
 
 echo "case: git-facts-checkout.sh with a base"
 tree=$(copy copy-base)
-make "$tree" LEGION_GIT_BASE_TREE=bt/state LEGION_GIT_BASE_FILES=files/state TEST_BINARY=dir/the_test
+make "$tree" LEGION_GIT_BASE_TREE=bt/state LEGION_GIT_BASE_FILES="files/state arch/state" TEST_BINARY=dir/the_test
 check "it exits 0" "$(is "$status" 0)"
 check "it names the base's state" "$(contains "$out" 'LEGION_GIT_BASE_STATE=base')"
 facts_base=$(sed -n 's/^LEGION_GIT_BASE=//p' <<< "$out")
@@ -134,6 +142,8 @@ check "the attributes are the checkout's" \
   "$(is "$(git -C "$tree" diff --name-only "$facts_base" HEAD -- ':(attr:quality-class=shell)')" dir/added.sh)"
 check "HEAD's parent is the base" "$(is "$(git -C "$tree" rev-parse HEAD~1)" "$facts_base")"
 check "a base file the facts hold reads as the base holds it" "$(is "$(git -C "$tree" show "$facts_base:dir/inside.txt")" inside)"
+check "it says how many base files it held, through the runfile links" "$(contains "$err" "the base holds 3 files of the facts files/state arch/state")"
+check "a base link from an archive reads as the base's link" "$(is "$(git -C "$tree" cat-file -p "$facts_base:link")" top.txt)"
 status=0
 git -C "$tree" show "$facts_base:gone/gone.txt" > "$work/unheld" 2>&1 || status=$?
 check "a base file the facts do not hold fails to read, and never reads empty" "$(is "$([ "$status" -ne 0 ] && echo failed)" failed)"
@@ -205,10 +215,13 @@ printf 'routes\n' > "$history/packages/envoy/routes.txt"
 git -C "$history" init -q -b main
 range_base=$(commit "$history" base)
 range() { # range <name> <mode>: git-range.sh over the history into $work/range-<name>
-  run bash "$range_reader" "$history" "$range_base" "$work/range-$1" "$2" "$readme" -- go.work packages/envoy
+  run bash "$range_reader" --archive=go.work --archive=packages/envoy --module=go.work --module=missing.mod \
+    "$history" "$range_base" "$work/range-$1" "$2" "$readme"
 }
 steps() { tr '\0' '|' < "$work/range-$1/steps"; }
 trees() { (cd "$work/range-$1" && find trees -mindepth 1 -maxdepth 1 2> /dev/null | sort | paste -sd ' '); }
+# member <name> <label> <path>: the bytes of path in the tree of label.
+member() { tar -x -O -f "$work/range-$1/trees/$2.tar" "./$3"; }
 range unchanged merged-range
 check "the README is the base's: it exits 0" "$(is "$status" 0)"
 check "it says unchanged and holds no step" "$(is "$(cat "$work/range-unchanged/state"),$([ -e "$work/range-unchanged/steps" ] && echo steps)" "unchanged,")"
@@ -218,8 +231,10 @@ printf 'Edited README.\n' > "$history/$readme"
 entry2=$(commit "$history" "entry 2: edit the README")
 range whole head
 check "a run that does not split: one change, the working tree against the base" "$(is "$(steps whole)" "||base|head|1|0|")"
-check "with the base's tree" "$(is "$(trees whole)" trees/base)"
-check "the tree holds the archive's paths" "$([ -f "$work/range-whole/trees/base/go.work" ] && [ -f "$work/range-whole/trees/base/packages/envoy/routes.txt" ] && echo true || echo false)"
+check "with the base's tree" "$(is "$(trees whole)" trees/base.tar)"
+check "the tree holds the archive's paths" "$(is "$(member whole base go.work),$(member whole base packages/envoy/routes.txt)" "go 1.27,routes")"
+check "and the revision's module files, and nothing for a module path it lacks" \
+  "$(is "$(cat "$work/range-whole/modules/base/go.work"),$([ -e "$work/range-whole/modules/base/missing.mod" ] && echo written)" "go 1.27,")"
 range split merged-range
 check "a merged range: each entry against the one below it" \
   "$(is "$(steps split)" "$entry1|entry 1: add a route|base|entry-1|0|0|$entry2|entry 2: edit the README|entry-1|head|1|1|")"
@@ -230,9 +245,13 @@ entry3=$(commit "$history" "entry 3: edit the README beside a setting")
 range beside merged-range
 check "an entry that edits the README and more" \
   "$(is "$(steps beside | cut -d'|' -f13-)" "$entry3|entry 3: edit the README beside a setting|entry-2|head|1|0|")"
-check "takes the tree of the entry below it, and the head none" "$(is "$(trees beside)" trees/entry-2)"
-check "whose files are that entry's" "$(is "$(cat "$work/range-beside/trees/entry-2/packages/envoy/routes.txt")" "$(git -C "$history" show "$entry2:packages/envoy/routes.txt")")"
-run bash "$range_reader" "$history" 0123456789abcdef0123456789abcdef01234567 "$work/range-absent" head "$readme" -- go.work
+check "takes the tree of the entry below it, and the head none" "$(is "$(trees beside)" trees/entry-2.tar)"
+check "whose files are that entry's" "$(is "$(member beside entry-2 packages/envoy/routes.txt)" "$(git -C "$history" show "$entry2:packages/envoy/routes.txt")")"
+check "and that tree holds no commit id" "$(is "$(grep -c -a -F "$entry2" "$work/range-beside/trees/entry-2.tar" || true)" 0)"
+range beside-again merged-range
+check "the same revision makes the same tree, byte for byte" \
+  "$(cmp -s "$work/range-beside/trees/entry-2.tar" "$work/range-beside-again/trees/entry-2.tar" && echo true || echo false)"
+run bash "$range_reader" --archive=go.work "$history" 0123456789abcdef0123456789abcdef01234567 "$work/range-absent" head "$readme"
 check "a base the checkout lacks: it exits 1" "$(is "$status" 1)"
 check "it names the history step" "$(contains "$err" "fetch-main-history.sh")"
 check "it writes no state that reads as a judgment" "$(is "$([ -e "$work/range-absent/state" ] && echo state)" "")"

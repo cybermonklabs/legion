@@ -195,20 +195,51 @@ run "$out" --tree --scope=missing "$origin" "$second" "$out"
 check "a scope the commit holds nothing below: it exits 1, a listing of nothing being no listing" "$(is "$status" 1)"
 check "it says the commit lists nothing there" "$(contains "$err" "lists no file below missing")"
 
-echo "case: the base's files as git archive lays them out"
+echo "case: the base's files as one archive, and its module files"
 out=$work/archive
-run "$out" --archive=dir --archive=linked --archive=run.sh --archive=missing "$origin" "$first" "$out"
+run "$out" --archive=dir --archive=linked --archive=run.sh --archive=missing --module=dir/inside.txt --module=missing.mod "$origin" "$first" "$out"
 check "it exits 0" "$(is "$status" 0)"
-check "it writes each file below the directories, and nothing for the path the commit lacks" \
-  "$(is "$(cd "$out/archive" && find . \( -type f -o -type l \) | sort | paste -sd ' ')" "./dir/inside.txt ./dir/nested/deep.txt ./linked/beside.txt ./linked/link ./run.sh")"
+unpacked=$work/archive-unpacked
+mkdir -p "$unpacked"
+tar -x -f "$out/archive.tar" -C "$unpacked"
+check "the archive holds each file below the directories, and nothing for the path the commit lacks" \
+  "$(is "$(cd "$unpacked" && find . \( -type f -o -type l \) | sort | paste -sd ' ')" "./dir/inside.txt ./dir/nested/deep.txt ./linked/beside.txt ./linked/link ./run.sh")"
 check "a file's bytes are the commit's" \
-  "$(cmp -s "$out/archive/dir/nested/deep.txt" <(git -C "$origin" cat-file blob "$first:dir/nested/deep.txt") && echo true || echo false)"
-check "a link stays a link to what it names" "$(is "$(readlink "$out/archive/linked/link")" beside.txt)"
-check "an executable file stays executable" "$([ -x "$out/archive/run.sh" ] && echo true || echo false)"
+  "$(cmp -s "$unpacked/dir/nested/deep.txt" <(git -C "$origin" cat-file blob "$first:dir/nested/deep.txt") && echo true || echo false)"
+check "a link stays a link to what it names" "$(is "$(readlink "$unpacked/linked/link")" beside.txt)"
+check "an executable file stays executable" "$([ -x "$unpacked/run.sh" ] && echo true || echo false)"
+check "the archive holds no commit id, as git archive of a commit would" \
+  "$(is "$(grep -c -a -F "$first" "$out/archive.tar" || true)" 0)"
+check "it holds no file below archive/, where a package file would split the repository" "$(is "$([ -e "$out/archive" ] && echo archive)" "")"
+check "a module file's bytes are the commit's" \
+  "$(cmp -s "$out/modules/dir/inside.txt" <(git -C "$origin" cat-file blob "$first:dir/inside.txt") && echo true || echo false)"
+check "a module path the commit lacks writes nothing" "$(is "$([ -e "$out/modules/missing.mod" ] && echo written)" "")"
+again=$work/archive-again
+run "$again" --archive=dir --archive=linked --archive=run.sh --archive=missing "$origin" "$first" "$again"
+check "the same files make the same archive, byte for byte" "$(cmp -s "$out/archive.tar" "$again/archive.tar" && echo true || echo false)"
 out=$work/archive-absent
 run "$out" --archive=dir "$origin" 0123456789abcdef0123456789abcdef01234567 "$out"
 check "a commit neither the checkout nor an origin holds: it exits 1" "$(is "$status" 1)"
-check "it writes no archive" "$(is "$(find "$out" -path "$out/archive/*" | wc -l)" 0)"
+check "it writes no archive" "$(is "$([ -e "$out/archive.tar" ] && echo archive)" "")"
+
+echo "case: a Bazel package's file below files/"
+packaged=$work/packaged
+mkdir -p "$packaged/api"
+printf 'go_library()\n' > "$packaged/api/BUILD.bazel"
+printf 'package api\n' > "$packaged/api/version.go"
+git -C "$packaged" init -q
+git -C "$packaged" add -A
+git -C "$packaged" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m packaged
+packaged_commit=$(git -C "$packaged" rev-parse HEAD)
+out=$work/packaged-out
+run "$out" "$packaged" "$packaged_commit" "$out" api/
+check "a directory's path that holds a BUILD.bazel: it exits 1" "$(is "$status" 1)"
+check "it names the file and says to use archive" "$(contains "$err" "holds api/BUILD.bazel, which below files/ would make its directory a Bazel package")"
+out=$work/packaged-archive
+run "$out" --archive=api "$packaged" "$packaged_commit" "$out"
+check "the same directory as an archive: it exits 0" "$(is "$status" 0)"
+check "the archive holds the package's file and the file below it" \
+  "$(is "$(tar -t -f "$out/archive.tar" | grep -v '/$' | sort | paste -sd ' ')" "./api/BUILD.bazel ./api/version.go")"
 
 echo "case: bad arguments"
 out=$work/bad

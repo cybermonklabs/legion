@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
-# change-base.sh [--tree] [--archive=<path>]... <checkout> <commit> <out> [<path>...]: writes
-# <out>/files/<path>, the bytes the commit holds at each path it holds as a file, for the repository
-# of the change base (bazel/git_facts.bzl). A path that ends in / names a directory: it writes each
-# file the commit holds below it, at any depth, so a test reads a set whose members the base alone
-# decides. A path the commit does not hold writes nothing. A file's path the commit holds as a
-# directory, a symbolic link or a submodule fails, as does a directory's path it holds as no
-# directory or a symbolic link or a submodule below one, and a commit that neither the checkout nor
-# its origin holds: a test must not compare with a base it did not read.
+# change-base.sh [--tree [--scope=<path>]...] [--archive=<path>]... [--module=<path>]... <checkout>
+# <commit> <out> [<path>...]: writes <out>/files/<path>, the bytes the commit holds at each path it
+# holds as a file, for the repository of the change base (bazel/git_facts.bzl). A path that ends in /
+# names a directory: it writes each file the commit holds below it, at any depth, so a test reads a
+# set whose members the base alone decides. A path the commit does not hold writes nothing. A file's
+# path the commit holds as a directory, a symbolic link or a submodule fails, as does a directory's
+# path it holds as no directory or a symbolic link or a submodule below one, and a commit that
+# neither the checkout nor its origin holds: a test must not compare with a base it did not read. So
+# does a file named as Bazel names a package's file (BUILD, BUILD.bazel and the like): written
+# below files/, it would make its directory a package of the repository, whose targets would then
+# not see the files below it; name that directory with --archive instead.
 #
 # --tree also writes <out>/tree.z, the commit's whole listing (`git ls-tree -r -z --full-tree`), or
 # with each --scope=<path> only its entries below those paths, from which a test's copy builds the
-# base's tree. Each --archive=<path> also writes the commit's files at that path below
-# <out>/archive/, as `git archive` lays them out (links and modes kept), for a test that builds the
-# base; a path the commit does not hold writes nothing there either.
+# base's tree. Each --archive=<path> writes the commit's files at that path into <out>/archive.tar,
+# links and modes kept, for a test that builds the base or reads its files: one file, whose bytes
+# are those files' alone (entries sorted, no time, no owner, and no commit id, which git archive of
+# a commit would write), and which no package file inside it can split. A path the commit does not
+# hold writes nothing into it. Each --module=<path> writes <out>/modules/<path>, the bytes the commit
+# holds at that path, for the Go module files go_module_proxy reads (bazel/go/module_proxy.bzl).
 #
 # It reads the checkout's own objects. Where the checkout lacks the commit (a clone one commit
 # deep), it fetches the commit alone from the checkout's origin, one commit deep and without the
@@ -24,14 +30,15 @@
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
-usage="usage: change-base.sh [--tree [--scope=<path>]...] [--archive=<path>]... <checkout> <commit> <out> [<path>...]"
+usage="usage: change-base.sh [--tree [--scope=<path>]...] [--archive=<path>]... [--module=<path>]... <checkout> <commit> <out> [<path>...]"
 tree=false
-archives=() scopes=()
+archives=() modules=() scopes=()
 while [ "$#" -gt 0 ]; do
   case $1 in
     --tree) tree=true ;;
     --scope=*) scopes+=("${1#--scope=}") ;;
     --archive=*) archives+=("${1#--archive=}") ;;
+    --module=*) modules+=("${1#--module=}") ;;
     *) break ;;
   esac
   shift
@@ -53,7 +60,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
 # A fetch that needs a credential fails by name rather than waiting on a prompt no one answers.
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
-for path in "$@" "${archives[@]}" "${scopes[@]}"; do
+for path in "$@" "${archives[@]}" "${modules[@]}" "${scopes[@]}"; do
   name=${path%/}
   if [[ -z $name || $name == /* || $name == */ || /$name/ == */../* || /$name/ == */./* || /$name/ == *//* ]]; then
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
@@ -68,7 +75,8 @@ git -C "$checkout" rev-parse --git-dir > /dev/null ||
 store=(git -C "$checkout")
 scratch=
 listing=
-trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$scratch" ] || rm -rf -- "$scratch"' EXIT
+staged=
+trap '[ -z "$listing" ] || rm -f -- "$listing"; [ -z "$scratch" ] || rm -rf -- "$scratch"; [ -z "$staged" ] || rm -rf -- "$staged"' EXIT
 if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
   origin=$(git -C "$checkout" remote get-url origin) ||
     fail "the checkout lacks $commit and names no origin to fetch it from"
@@ -85,14 +93,23 @@ if ! git -C "$checkout" cat-file -e "$commit^{commit}" 2> /dev/null; then
     fail "the fetch of $commit from $origin did not bring it"
 fi
 
-# write_file <path> <mode> <type> <oid>: writes the blob oid, which the commit holds at path, to
-# <out>/files/<path>, and fails on an entry that is no file.
+# write_file <path> <mode> <type> <oid> [<root>]: writes the blob oid, which the commit holds at
+# path, to <out>/<root>/<path> (root files), and fails on an entry that is no file. Below files/, a
+# Bazel package's file fails too (the header says why).
 write_file() {
+  local root=${5:-files}
   if [ "$3" != blob ] || { [ "$2" != 100644 ] && [ "$2" != 100755 ]; }; then
     fail "$commit holds $1 as a $3 of mode $2, not as a file"
   fi
-  mkdir -p "$(dirname "$out/files/$1")"
-  "${store[@]}" cat-file blob "$4" > "$out/files/$1" ||
+  if [ "$root" = files ]; then
+    case ${1##*/} in
+      BUILD | BUILD.bazel | REPO.bazel | MODULE.bazel | WORKSPACE | WORKSPACE.bazel)
+        fail "$commit holds $1, which below files/ would make its directory a Bazel package and hide the files below it from the repository's targets: name that directory with archive (bazel/git_facts.bzl)"
+        ;;
+    esac
+  fi
+  mkdir -p "$(dirname "$out/$root/$1")"
+  "${store[@]}" cat-file blob "$4" > "$out/$root/$1" ||
     fail "could not read $1 ($4) at $commit"
 }
 
@@ -130,10 +147,25 @@ if [ "${#archives[@]}" -gt 0 ]; then
       fail "could not list ${path%/} at $commit"
     [ -z "$entry" ] || held+=("${path%/}")
   done
-  mkdir -p "$out/archive"
+  mkdir -p "$out"
+  staged=$(mktemp -d)
   if [ "${#held[@]}" -gt 0 ]; then
-    # pipefail fails the read where either side fails.
-    "${store[@]}" --literal-pathspecs archive --format=tar "$commit" -- "${held[@]}" | tar -x -C "$out/archive" ||
-      fail "could not write the files of $commit at ${held[*]}"
+    # The tree, not the commit, so git archive writes no commit id; pipefail fails the read where
+    # either side fails.
+    "${store[@]}" --literal-pathspecs archive --format=tar "$commit^{tree}" -- "${held[@]}" | tar -x -C "$staged" ||
+      fail "could not read the files of $commit at ${held[*]}"
   fi
+  # GNU tar's options make the bytes the files' alone: the same files make the same archive.
+  tar --create --file="$out/archive.tar" --directory="$staged" --sort=name --format=gnu \
+    --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=go-w . ||
+    fail "could not write the archive of $commit at ${held[*]:-no path}"
+  rm -rf -- "$staged" && staged=
 fi
+
+for path in "${modules[@]}"; do
+  entry=$("${store[@]}" --literal-pathspecs ls-tree --full-tree "$commit" -- "$path") ||
+    fail "could not list $path at $commit"
+  [ -n "$entry" ] || continue
+  read -r mode type oid _ <<< "$entry"
+  write_file "$path" "$mode" "$type" "$oid" modules
+done

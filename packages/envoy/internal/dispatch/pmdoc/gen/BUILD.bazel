@@ -77,12 +77,12 @@ harness_test(
 # package: `bash gen/differential.sh --base-facts <state> --out <dir> --rendering-reported`, within
 # a 3-minute deadline, in the sandbox. The base is the envoy module at the commit the change lands
 # onto (LEGION_BASE_SHA), which @envoy_base reads before the build (bazel/git_facts.bzl), with the
-# modules its go.mod names (@envoy_base//:archive_modules); the script builds pmdoc there and at the
-# head, the copy of the declared files (source_tree), with the go tool (GOWORK=off), and reads the
-# corpus with the pinned bun through the install bun_checkout puts in that copy. Its data are what
-# it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the Bun
-# install. The key holds them and the base's module, and no commit id, so a result is reused until
-# one changes.
+# modules the workspace's module files there name (@envoy_base//:archive_modules); the script
+# builds pmdoc there and at the head, the copy of the declared files (source_tree), with the go
+# tool (GOWORK=off), and reads the corpus with the pinned bun through the install bun_checkout puts
+# in that copy. Its data are what it reads: the envoy module (pmdoc, its corpus and gen/), the
+# proof editor's sources and the Bun install. The key holds them and the base's module, and no
+# commit id, so a result is reused until one changes.
 with_tools_test(
     name = "differential",
     args = [

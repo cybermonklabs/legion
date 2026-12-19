@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# git-range.sh <checkout> <base> <out> <mode> <file> -- <archive path>...: writes <out>, what
-# dispatch-readme-guard judges of the change from the commit <base> to the checkout's working
-# tree, for the git_facts repository that asks for a range (bazel/git_facts.bzl), so the guard runs
-# in the sandbox on these facts and reads no checkout.
+# git-range.sh [--archive=<path>]... [--module=<path>]... <checkout> <base> <out> <mode> <file>:
+# writes <out>, what dispatch-readme-guard judges of the change from the commit <base> to the
+# checkout's working tree, for the git_facts repository that asks for a range (bazel/git_facts.bzl),
+# so the guard runs in the sandbox on these facts and reads no checkout.
 #
 # <out>/state is `unchanged` where <file> at <base> is the working tree's (both absent counts as
 # unchanged): the guard then judges nothing, and nothing else is written. Otherwise it is `changed`,
@@ -15,8 +15,10 @@
 # against the one below it, and the last of them holds the working tree's edits too; where there is
 # no entry, or for any other mode, the one change is the working tree against <base>, which edits
 # <file> and is not taken as changing only it. For each revision but `head` that a change which
-# edits <file> and changes more compares, <out>/trees/<label>/ holds its files at the archive
-# paths, as `git archive` lays them out, for the guard to build the server there.
+# edits <file> and changes more compares, <out>/trees/<label>.tar holds its files at the archive
+# paths, links and modes kept, as one tar whose bytes are those files' alone (entries sorted, no
+# time, no owner, no commit id), and <out>/modules/<label>/<path> the bytes of each module path it
+# holds, for the guard to build the server there with those modules (go_module_proxy).
 #
 # The commits are the checkout's: the base and the entries are HEAD's history, which CI's history
 # step leaves in the checkout; one it lacks fails, naming that step. The entry commits and subjects
@@ -26,14 +28,21 @@
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
-usage="usage: git-range.sh <checkout> <base> <out> <mode> <file> -- <archive path>..."
-if [ "$#" -lt 6 ] || [ "$6" != -- ]; then
+usage="usage: git-range.sh [--archive=<path>]... [--module=<path>]... <checkout> <base> <out> <mode> <file>"
+archives=() modules=()
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --archive=*) archives+=("${1#--archive=}") ;;
+    --module=*) modules+=("${1#--module=}") ;;
+    *) break ;;
+  esac
+  shift
+done
+if [ "$#" -ne 5 ]; then
   echo "$usage" >&2
   exit 2
 fi
 checkout=$1 base=$2 out=$3 mode=$4 file=$5
-shift 6
-archives=("$@")
 
 fail() {
   echo "git-range.sh: $*" >&2
@@ -115,6 +124,8 @@ else
   done
 fi
 
+staged=
+trap '[ -z "$staged" ] || rm -rf -- "$staged"' EXIT
 for label in $(printf '%s\n' "${needed[@]}" | sort -u); do
   commit=$(revision "$label")
   held=()
@@ -123,10 +134,28 @@ for label in $(printf '%s\n' "${needed[@]}" | sort -u); do
       fail "could not list ${path%/} at $commit"
     [ -z "$listed" ] || held+=("${path%/}")
   done
-  mkdir -p "$out/trees/$label"
-  [ "${#held[@]}" -gt 0 ] || continue
-  # pipefail fails the write where either side fails.
-  "${git[@]}" --literal-pathspecs archive --format=tar "$commit" -- "${held[@]}" | tar -x -C "$out/trees/$label" ||
-    fail "could not write the files of $commit ($label) at ${held[*]}"
+  staged=$(mktemp -d)
+  if [ "${#held[@]}" -gt 0 ]; then
+    # The tree, not the commit, so git archive writes no commit id; pipefail fails the read where
+    # either side fails.
+    "${git[@]}" --literal-pathspecs archive --format=tar "$commit^{tree}" -- "${held[@]}" | tar -x -C "$staged" ||
+      fail "could not read the files of $commit ($label) at ${held[*]}"
+  fi
+  mkdir -p "$out/trees"
+  tar --create --file="$out/trees/$label.tar" --directory="$staged" --sort=name --format=gnu \
+    --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=go-w . ||
+    fail "could not write the archive of $commit ($label)"
+  rm -rf -- "$staged" && staged=
+  for path in "${modules[@]}"; do
+    listed=$("${git[@]}" --literal-pathspecs ls-tree --full-tree "$commit" -- "$path") ||
+      fail "could not list $path at $commit"
+    [ -n "$listed" ] || continue
+    read -r entry_mode entry_type entry_oid _ <<< "$listed"
+    { [ "$entry_type" = blob ] && [[ $entry_mode == 100644 || $entry_mode == 100755 ]]; } ||
+      fail "$commit ($label) holds $path as a $entry_type of mode $entry_mode, not as a file"
+    mkdir -p "$(dirname "$out/modules/$label/$path")"
+    "${git[@]}" cat-file blob "$entry_oid" > "$out/modules/$label/$path" ||
+      fail "could not read $path at $commit ($label)"
+  done
 done
 printf 'changed\n' > "$out/state"

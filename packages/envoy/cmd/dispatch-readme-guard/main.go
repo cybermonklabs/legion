@@ -24,7 +24,7 @@
 //
 // state is unset or none where the run names no base, unchanged where the
 // README is the base's, or changed; under changed, steps holds each change to
-// judge, and trees/<label> the files of each revision below or at a change
+// judge, and trees/<label>.tar the files of each revision below or at a change
 // that it builds the server at (the base, base, or an entry of the range,
 // entry-<n>), whose modules the directory range_modules_<label> beside range
 // holds as a GOPROXY=file:// tree. The working tree, head, is the copy of the
@@ -199,7 +199,7 @@ func readRange(dir string) (rangeFacts, error) {
 				if label == labelHead {
 					continue
 				}
-				if info, err := os.Stat(filepath.Join(dir, "trees", label)); err != nil || !info.IsDir() {
+				if info, err := os.Stat(filepath.Join(dir, "trees", label+".tar")); err != nil || !info.Mode().IsRegular() {
 					return facts, fmt.Errorf("the range holds no tree of %s, which step %d builds the server at", label, i/6+1)
 				}
 			}
@@ -306,10 +306,10 @@ func check(facts rangeFacts, stdout io.Writer, command commandRunner, build bina
 
 // buildDispatchBinaries builds envoy-dispatch with go: the working tree from
 // root, the copy of the target's declared files, with the go tool's module tree
-// (GOPROXY as the go tool sets it), and another revision from a copy of its
-// tree in the range's facts, links dereferenced (go:embed takes no link), with
-// the module tree beside the facts, range_modules_<label>, as GOPROXY. Each
-// builds in the workspace its tree's go.work makes.
+// (GOPROXY as the go tool sets it), and another revision from its tree in the
+// range's facts, trees/<label>.tar, unpacked, with the module tree beside the
+// facts, range_modules_<label>, as GOPROXY. Each builds in the workspace its
+// tree's go.work makes.
 func buildDispatchBinaries(rangeDir, root string) binaryBuilder {
 	return func(label, out string) error {
 		tree := root
@@ -319,8 +319,8 @@ func buildDispatchBinaries(rangeDir, root string) binaryBuilder {
 			if err := os.MkdirAll(tree, 0o755); err != nil {
 				return fmt.Errorf("make the tree of %s: %w", label, err)
 			}
-			if output, err := exec.Command("cp", "-RL", filepath.Join(rangeDir, "trees", label)+"/.", tree).CombinedOutput(); err != nil {
-				return fmt.Errorf("copy the tree of %s: %w: %s", label, err, strings.TrimSpace(string(output)))
+			if output, err := exec.Command("tar", "-x", "-f", filepath.Join(rangeDir, "trees", label+".tar"), "-C", tree).CombinedOutput(); err != nil {
+				return fmt.Errorf("unpack the tree of %s: %w: %s", label, err, strings.TrimSpace(string(output)))
 			}
 			proxy, err := filepath.Abs(filepath.Join(filepath.Dir(rangeDir), "range_modules_"+label))
 			if err != nil {

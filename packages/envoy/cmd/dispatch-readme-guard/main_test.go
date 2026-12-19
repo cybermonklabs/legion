@@ -89,10 +89,14 @@ func (f *guardFixture) facts() string {
 		}
 		write("steps", steps.String())
 	}
-	for _, label := range f.trees {
-		if err := os.MkdirAll(filepath.Join(dir, "trees", label), 0o755); err != nil {
+	if len(f.trees) > 0 {
+		if err := os.MkdirAll(filepath.Join(dir, "trees"), 0o755); err != nil {
 			f.t.Fatal(err)
 		}
+	}
+	for _, label := range f.trees {
+		// The builds are the fixture's, so a tree's bytes are not read.
+		write(filepath.Join("trees", label+".tar"), "")
 	}
 	return filepath.Join(dir, "state")
 }

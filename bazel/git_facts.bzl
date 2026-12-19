@@ -24,18 +24,23 @@ A git_facts repository holds, for what its attributes ask:
   paths      the paths it reads at the base, one a line: a file's, or a directory's, which ends
              in /;
   files/<p>  under `base`, the bytes the base holds at each path p of paths that it holds as a
-             file, and at each file below a directory's path (bazel/change-base.sh);
+             file, and at each file below a directory's path (bazel/change-base.sh); a Bazel
+             package's file among them (BUILD.bazel and the like) fails, since it would hide the
+             files below it from the repository's targets: a directory that holds one is named
+             with archive;
   tree.z     under `base`, with tree, the base's whole listing, `git ls-tree -r -z --full-tree`:
              each entry's mode, type, object id and path, which a check's copy builds the base's
              tree from (git diff of the base and the head needs no file's bytes);
-  archive/   under `base`, with archive, the base's files at those paths as `git archive` lays
-             them out, links and modes kept, for a check that builds the base, and with modules
-             the target :archive_modules, the Go modules those of its files name (go_module_proxy);
+  archive.tar  under `base`, with archive, the base's files at those paths, links and modes kept,
+             as one tar whose bytes are those files' alone, for a check that builds the base or
+             reads its files; and with modules, modules/<p>, the base's bytes of those Go module
+             files, whose modules the target :archive_modules downloads (go_module_proxy);
   index.z    with index, the paths the checkout's git index holds (bazel/git-index.sh);
   range/     with range_file, what dispatch-readme-guard judges (bazel/git-range.sh): whether
              that file differs between the base and the working tree, and where it does, the
-             changes to judge, with each revision's archive below range/trees/<label>/ and its
-             modules as the target :range_modules_<label>.
+             changes to judge, with each revision a change builds as range/trees/<label>.tar and
+             its module files below range/modules/<label>/, whose modules the target
+             :range_modules_<label> downloads.
 and the targets :base (state, with the base's facts as its runfiles), :index and :range.
 
 A CI_COMPARISON_KIND other than none, that fact beside a LEGION_BASE_SHA, and a base the readers
@@ -50,12 +55,12 @@ def _base_build(rctx, state):
 filegroup(
     name = "base",
     srcs = ["state"],
-    data = {data} + glob(["files/**", "archive/**"], allow_empty = True),
+    data = {data} + glob(["files/**", "archive.tar", "modules/**"], allow_empty = True),
     visibility = ["//visibility:public"],
 )
 """.format(data = json.encode(data))
     if rctx.attr.archive and rctx.attr.modules:
-        text += _modules_build("archive_modules", "archive", rctx.attr.modules) if state == "base" else _no_modules_build("archive_modules")
+        text += _modules_build("archive_modules", "modules", rctx.attr.modules) if state == "base" else _no_modules_build("archive_modules")
     return text
 
 def _modules_build(name, root, modules):
@@ -122,7 +127,7 @@ def _git_facts_impl(rctx):
         if state == "base":
             reader = rctx.path(rctx.attr._base_reader)
             rctx.watch(reader)
-            options = (["--tree"] + ["--scope=" + path for path in rctx.attr.scope] if rctx.attr.tree else []) + ["--archive=" + path for path in rctx.attr.archive]
+            options = (["--tree"] + ["--scope=" + path for path in rctx.attr.scope] if rctx.attr.tree else []) + ["--archive=" + path for path in rctx.attr.archive] + ["--module=" + path for path in rctx.attr.modules]
             _run(rctx, "the change base LEGION_BASE_SHA=%s" % commit, ["bash", reader] + options + [workspace, commit, rctx.path(".")] + rctx.attr.paths)
         rctx.file("paths", "".join([path + "\n" for path in rctx.attr.paths]), executable = False)
         build += _base_build(rctx, state)
@@ -152,10 +157,11 @@ filegroup(
                 rctx.watch(rctx.path(git_path))
             _watch_head(rctx, workspace)
             mode = rctx.getenv("REGISTRY_MODE", "")
-            _run(rctx, "the range of the change base LEGION_BASE_SHA=%s" % commit, ["bash", reader, workspace, commit, rctx.path("range"), mode, path, "--"] + rctx.attr.range_archive)
+            options = ["--archive=" + p for p in rctx.attr.range_archive] + ["--module=" + p for p in rctx.attr.range_modules]
+            _run(rctx, "the range of the change base LEGION_BASE_SHA=%s" % commit, ["bash", reader] + options + [workspace, commit, rctx.path("range"), mode, path])
             listed = rctx.path("range/trees")
             if listed.exists:
-                labels = sorted([entry.basename for entry in listed.readdir()])
+                labels = sorted([entry.basename[:-len(".tar")] for entry in listed.readdir() if entry.basename.endswith(".tar")])
         else:
             rctx.file("range/state", state + "\n", executable = False)
         build += """
@@ -167,7 +173,7 @@ filegroup(
 )
 """.format(modules = json.encode([":range_modules_" + label for label in labels]))
         for label in labels:
-            build += _modules_build("range_modules_" + label, "range/trees/" + label, rctx.attr.range_modules)
+            build += _modules_build("range_modules_" + label, "range/modules/" + label, rctx.attr.range_modules)
     if not build:
         fail("git_facts: name at least one fact: paths, tree, archive, index or range_file")
     rctx.file("state", state + "\n", executable = False)
@@ -176,13 +182,13 @@ filegroup(
 git_facts = repository_rule(
     implementation = _git_facts_impl,
     attrs = {
-        "archive": attr.string_list(doc = "Paths below the repository's root whose files at the base the repository holds below archive/ as `git archive` lays them out, links and modes kept."),
+        "archive": attr.string_list(doc = "Paths below the repository's root whose files at the base the repository holds in archive.tar, links and modes kept."),
         "index": attr.bool(doc = "Hold index.z, the paths the checkout's git index holds."),
-        "modules": attr.string_list(doc = "The Go workspace and module files among the archive, at their paths from the root, which :archive_modules downloads the modules of."),
+        "modules": attr.string_list(doc = "The Go workspace and module files of the base, at their paths from the root, held below modules/, which :archive_modules downloads the modules of."),
         "paths": attr.string_list(doc = "The paths below the repository's root whose bytes at the base a test compares: a file's, or a directory's, which ends in / and takes each file below it."),
-        "range_archive": attr.string_list(doc = "With range_file, the paths of each revision a judged change compares, held below range/trees/<label>/ as `git archive` lays them out."),
+        "range_archive": attr.string_list(doc = "With range_file, the paths of each revision a judged change builds, held as range/trees/<label>.tar."),
         "range_file": attr.label(allow_single_file = True, doc = "The file whose edits dispatch-readme-guard judges: the range of the change base to HEAD and the working tree, split along the first parent where REGISTRY_MODE is merged-range."),
-        "range_modules": attr.string_list(doc = "With range_file, the Go workspace and module files among range_archive, which :range_modules_<label> downloads the modules of."),
+        "range_modules": attr.string_list(doc = "With range_file, the Go workspace and module files of each such revision, held below range/modules/<label>/, which :range_modules_<label> downloads the modules of."),
         "scope": attr.string_list(doc = "Directories below the repository's root that index and tree hold the entries of, in place of the whole tree's, so the facts change only where those directories do."),
         "tree": attr.bool(doc = "Hold tree.z, the base's whole listing, or that of scope's directories."),
         "_base_reader": attr.label(default = "//bazel:change-base.sh", allow_single_file = True),

@@ -8,7 +8,7 @@
 #
 # --base and --head are git revisions of this repository (a jj commit id is one); --head defaults
 # to the working tree. --base-facts names the base by the state file of a git_facts repository that
-# holds the envoy module at the change base and its modules (bazel/git_facts.bzl's archive and
+# holds the envoy module at the change base and its modules (bazel/git_facts.bzl's archive.tar and
 # modules, the repository envoy_base), which //packages/envoy/internal/dispatch/pmdoc/gen:differential
 # passes, so it reads no git: under state base, the base is that archive, built with that module
 # tree as GOPROXY; under none, the run has the no-base fact, as CI_COMPARISON_KIND=none gives it;
@@ -73,8 +73,8 @@ if [ -n "$base_facts" ]; then
   facts=$(cd "$(dirname "$base_facts")" && pwd)
   case $(cat "$base_facts") in
     base)
-      base_tree=$facts/archive base_proxy=$facts/archive_modules
-      [ -d "$base_tree/packages/envoy" ] || { echo "differential.sh: the base facts' state is base, and $base_tree holds no packages/envoy" >&2; exit 2; }
+      base_tree=$facts/archive.tar base_proxy=$facts/archive_modules
+      tar -t -f "$base_tree" ./packages/envoy/go.mod > /dev/null 2>&1 || { echo "differential.sh: the base facts' state is base, and $base_tree holds no packages/envoy/go.mod" >&2; exit 2; }
       [ -d "$base_proxy" ] || { echo "differential.sh: the base facts hold no module tree at $base_proxy" >&2; exit 2; }
       ;;
     none) no_base=1 ;;
@@ -126,8 +126,8 @@ build() { # <name> <rev, facts for the base facts' archive, or empty for the wor
     local root=$out/$1-tree
     rm -rf "$root" && mkdir -p "$root"
     if [ "$2" = facts ]; then
-      # Links dereferenced, since go:embed takes no link, and writable, since the copy is edited.
-      cp -RL "$base_tree/." "$root/"
+      # Unpacked from the facts' archive, writable, since the copy is edited.
+      tar -x -f "$base_tree" -C "$root"
       chmod -R u+w "$root"
       proxy=("GOPROXY=file://$base_proxy")
     else

@@ -72,9 +72,16 @@ refuses - "differential.sh: the base facts name no base: LEGION_BASE_SHA is not 
 odd_facts=$(facts odd maybe)
 refuses - "differential.sh: $odd_facts holds the state 'maybe', and a base's state is base, none or unset" --base-facts "$odd_facts"
 empty_facts=$(facts empty base)
-refuses - "differential.sh: the base facts' state is base, and $work/empty/archive holds no packages/envoy" --base-facts "$empty_facts"
+refuses - "differential.sh: the base facts' state is base, and $work/empty/archive.tar holds no packages/envoy/go.mod" --base-facts "$empty_facts"
+mkdir -p "$work/other-module/packages/other"
+printf 'module other\n' > "$work/other-module/packages/other/go.mod"
+other_facts=$(facts other base)
+tar -c -f "$work/other/archive.tar" -C "$work/other-module" ./packages/other/go.mod
+refuses - "differential.sh: the base facts' state is base, and $work/other/archive.tar holds no packages/envoy/go.mod" --base-facts "$other_facts"
 no_modules=$(facts no-modules base)
-mkdir -p "$work/no-modules/archive/packages/envoy"
+mkdir -p "$work/envoy-module/packages/envoy"
+printf 'module github.com/sjawhar/envoy\n' > "$work/envoy-module/packages/envoy/go.mod"
+tar -c -f "$work/no-modules/archive.tar" -C "$work/envoy-module" ./packages/envoy/go.mod
 refuses - "differential.sh: the base facts hold no module tree at $work/no-modules/archive_modules" --base-facts "$no_modules"
 refuses - "differential.sh: --base-facts names the base, and the head is the working tree: it takes no --base, --head or CI_COMPARISON_KIND" --base-facts "$no_modules" --base "$base"
 refuses none "differential.sh: --base-facts names the base, and the head is the working tree: it takes no --base, --head or CI_COMPARISON_KIND" --base-facts "$no_modules"
