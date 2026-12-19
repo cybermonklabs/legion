@@ -115,6 +115,7 @@ func (startup *startupState) startStoreLoops() {
 	// neither the boot nor readiness (api.RunIndexRetirement). It takes no lease: its own advisory
 	// key keeps a second process from dropping beside it, and it tries again every minute until
 	// nothing retired stands, dropped by this process or another, and then stops.
+	// Boot pass with retries.
 	go api.RunIndexRetirement(ctx, database, api.IndexRetirementRetry, startup.serving)
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
