@@ -282,7 +282,7 @@ func TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow(t *testing.T) {
 }
 
 // A withdrawal is said in the version of close-wait.md the row uploads with it: once that upload
-// succeeds the stored wait holds the withdrawal no more (record.Store.ClearWaitWithdrawals), so the
+// succeeds the stored wait holds the withdrawal no more (record.Store.ClearWaitShown), so the
 // next version does not say it again. A withdrawal made while the row uploads is not in the version
 // it uploads, so the stored wait keeps it for the next one, and a version Dispatch refuses clears
 // nothing.

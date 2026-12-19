@@ -180,7 +180,6 @@ const (
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
 // the reason it binds no predicate (storeReads lists them from the package's source).
 var readsWithoutAViewer = map[string]string{
-	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,
 	"BlockEmbeddingStates": nodeDetail,
 	"BlockIndexing.Cited":  serverWork + " - a version write reads the blocks that cite the blocks its index changes, to count what it moves",
@@ -248,6 +247,8 @@ var readsWithoutAViewer = map[string]string{
 	"PlanReplace":       serverWork + " - a write's read phase plans the reconciliation of a source's references against its edges",
 	"PreventionRetractions": serverWork + " - the index pass, a retirement and the backfill read the prevented_by tuples at the checks " +
 		"they end, under those checks' owner lock, to retract each; its writer signs the retractions and views nothing",
+	"ProjectRepositories": noNode + " - the names of the repositories a project's issues and their pull requests resolve " +
+		"to, which GET /api/v2/access/projects/{key}/repositories answers to the subjects DISPATCH_PROJECT_REPOSITORY_READERS lists alone",
 	"QueueAskPartIDs":     nodeDetail,
 	"QueueHeldTargets":    serverWork + " - HeldTargets' read, queued in a write's read phase with its other reads",
 	"QueueItemIndex":      serverWork + " - ReadItemIndex's first read, queued in a write's read phase with its other reads",
@@ -587,7 +588,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			{"block", Scope{Document: "CORE-1/spec"}}, {"block", Scope{Document: "CORE-1/spec", Version: 1}},
 		} {
 			record("ResolvePrefix", fmt.Sprintf("ResolvePrefix of kind %s in %+v", asked.kind, asked.scope), func() error {
-				_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Human: true})
+				_, err := ResolvePrefix(ctx, recorder, who, asked.kind, asked.scope, "00000000", Viewer{Human: true, Projects: everyProject})
 				if errors.Is(err, pgx.ErrNoRows) {
 					return nil
 				}
@@ -606,7 +607,7 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 			{Kind: "block", Scope: Scope{Document: "CORE-1/spec", Version: 1}, Prefix: "00000000"},
 		} {
 			record("ResolvePrefixes", fmt.Sprintf("ResolvePrefixes of kind %s in %+v", asked.Kind, asked.Scope), func() error {
-				_, _, err := ResolvePrefixes(ctx, recorder, &who, []ShortID{asked}, text.Origins{})
+				_, _, err := ResolvePrefixes(ctx, recorder, &who, Viewer{Projects: everyProject}, []ShortID{asked})
 				return err
 			})
 		}
@@ -680,6 +681,15 @@ func graphReads(ctx context.Context, database *store.Store, linked string) []gra
 	family("IssueDescendants", func(recorder *recordingQueryer, record recordCall) {
 		record("IssueDescendants", "IssueDescendants of CORE-1", func() error {
 			_, err := IssueDescendants(ctx, recorder, who, "CORE-1")
+			return err
+		})
+	})
+	family("DeletedDocumentBlockNames", func(recorder *recordingQueryer, record recordCall) {
+		record("DeletedDocumentBlockNames", "DeletedDocumentBlockNames of current and pinned blocks", func() error {
+			_, err := DeletedDocumentBlockNames(ctx, recorder, who, []DocumentBlockAddress{
+				{Document: "CORE-1/spec", Block: "no-such-block"},
+				{Document: "CORE-1/spec", Block: "no-such-block", Pin: 1},
+			})
 			return err
 		})
 	})

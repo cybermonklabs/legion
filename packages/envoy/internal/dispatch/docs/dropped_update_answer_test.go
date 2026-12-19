@@ -3,6 +3,7 @@ package docs
 import (
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -26,9 +27,12 @@ import (
 // where it starts (beforeFailedEviction, beforeRefusedAppendClose), and a page's socket reads the
 // SyncStatus (Hocuspocus message type 8) of each drop: an update of a room that has failed, a
 // run a closed issue refuses whole, an update past a closed issue's cut, and an update whose
-// append failed. The room answers the page's probe 1 first, so the socket is writable and a 0 is
-// the drop's. Each row then checks that no stored update carries the dropped edit, that the drop
-// started the close the row expects, and lets that close go on, which ends the page's socket.
+// append failed. The page sends its token as the dashboard's provider does as its socket opens,
+// since a socket joins its room read-only and the answer to its token makes it writable
+// (Service.authorizeSchemaVersion). The room answers the page's probe 1 first, so the socket is
+// writable and a 0 is the drop's. Each row then checks that no stored update carries the dropped
+// edit, that the drop started the close the row expects, and lets that close go on, which ends the
+// page's socket.
 func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -113,9 +117,9 @@ func TestADroppedUpdateIsAnsweredZeroWhileItsSocketIsOpen(t *testing.T) {
 // droppedAnswerRoom is one row's room: a document on an open issue with its seeded text stored,
 // served over HTTP by a service of its own on a database of its own whose room appends a test can
 // hold (newHeldAppendsService), and a writable page's socket to its room, which has answered the
-// page's probe. The room's close waits where each drop starts it - the failed room's eviction
-// (beforeFailedEviction), the close for the room's closed issue (beforeRefusedAppendClose) -
-// until the row lets it go.
+// page's token and probe. The room's close waits where each drop starts it - the failed room's
+// eviction (beforeFailedEviction), the close for the room's closed issue
+// (beforeRefusedAppendClose) - until the row lets it go.
 type droppedAnswerRoom struct {
 	service    *Service
 	database   *store.Store
@@ -129,8 +133,9 @@ type droppedAnswerRoom struct {
 	release func()
 }
 
-// newDroppedAnswerRoom builds a row's room, holds its closes, and has its page's probe answered
-// 1 and stored, so every update of the room before the row's own has landed.
+// newDroppedAnswerRoom builds a row's room, holds its closes, has its page's token answered
+// read-write and its probe answered 1 and stored, so every update of the room before the row's
+// own has landed.
 func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
 	t.Helper()
 	database := storetest.Open(t)
@@ -162,6 +167,9 @@ func newDroppedAnswerRoom(t *testing.T) *droppedAnswerRoom {
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	r.page = mustDialPage(t, server.URL, artifactID, page(pmdoc.SchemaVersion(), pmdoc.SchemaCreatable()))
+	if !tokenWritable(t, r.page, artifactID, strconv.Itoa(pmdoc.SchemaVersion())) {
+		t.Fatal("the room answered the page's token read-only")
+	}
 	if !probeWritable(t, r.page, artifactID) {
 		t.Fatal("the room answered the page's probe 0: the page's socket is read-only, so a 0 for its edit would not be the drop's")
 	}

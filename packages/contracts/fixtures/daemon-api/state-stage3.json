@@ -93,7 +93,26 @@
         "since": "2126-09-22T14:00:00Z"
       },
       "treeMovedAt": "2126-09-22T17:24:00Z",
-      "quietHours": 0.10833333333333334
+      "quietHours": 0.10833333333333334,
+      "tasks": [
+        {
+          "id": "default",
+          "state": "running",
+          "needs": [],
+          "kind": "step",
+          "phase": "reviewing",
+          "branch": "legion/LEGION-208",
+          "position": 4,
+          "role": "reviewer",
+          "agent": "reviewer",
+          "claim": "legion-legion-legion-208-reviewer",
+          "phaseEntryRole": "reviewer",
+          "counts": {
+            "pass": 0,
+            "rounds": 0
+          }
+        }
+      ]
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -132,6 +151,7 @@
         "state": "waiting",
         "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, in Dispatch's delivery rank."
       },
+      "phaseEntryRole": "architect",
       "treeMovedAt": "2126-09-22T16:02:00Z",
       "quietHours": 1.475
     }

@@ -580,11 +580,11 @@ var indexPasses = map[string]string{
 	// The one writer of an ask's answer state, queued (asks.Settled.Queue): the answer on the
 	// ask's node, then its row, from the transition its caller names; and each site that appends
 	// what a transition held under the event it appended after it (graphstore.QueueCaused).
-	"asks/settle.go#Queue":                             "the transition its caller names",
-	"api/ask_transitions.go#closeAskTx":                "the transition the answer, resolve or decline request makes and the event it appended",
-	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx": "the asks an issue's close withdraws and the events it appended",
-	"api/issue_ask_lifecycle.go#recordRestoredAsksTx":  "the asks an issue's reopen restores and the events it appended",
-	"docs/approval_carry.go#answerApprovalAsk":         "the approval the carry answers and the event it appended",
+	"asks/settle.go#Queue":                              "the transition its caller names",
+	"api/ask_transitions.go#closeAskTx":                 "the transition the answer, resolve or decline request makes and the event it appended",
+	"api/issue_ask_lifecycle.go#queueRestoredAskEvents": "the asks an issue's reopen restores and the events it appended",
+	"api/issue_ask_lifecycle.go#recordWithdrawnAsksTx":  "the asks an issue's close withdraws and the events it appended",
+	"docs/approval_carry.go#answerApprovalAsk":          "the approval the carry answers and the event it appended",
 	// A settlement states each copy among a document's ask blocks as a claim on its source, once
 	// its version is indexed: the copies its own reconciliation read off the document, and the
 	// rows of the version it indexed, which name each copy's block node. It retracts the
@@ -640,7 +640,7 @@ var indexPasses = map[string]string{
 	// fields and the issue's row it locked, and caused by the issue's own event, so the run's change
 	// of the issue is named (changed_by_run). It reads no row of either side to decide what the
 	// other says.
-	"api/issue_patch.go#writeIssue": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
+	"api/issue_patch.go#writeIssueAttempt": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
 	// A run of the command bar: its interaction node, its author's node and their tuples, written
 	// from the POST alone before the going_requests row that projects them, and each frame's value,
 	// written from the frame its writer hands it before the going_events row that projects it.
@@ -695,6 +695,14 @@ var indexPasses = map[string]string{
 	// blocks of and the person the write was made for, under the version's event: planned into the
 	// version's index pass (removalsOf), and queued on their own for a version no pass plans.
 	"docs/removed_by.go#queueRemovals": "the answered asks a person's own write took the blocks of out and the person it was made for",
+	// The block-cut test hook's write, mounted only under the router's test hooks
+	// (Deps.TestHooksEnabled), which no deployment turns on: it sets the excerpt one block's
+	// document_blocks row holds, and with a text that block's text_sha256 and latest recorded text,
+	// to the body's, or with text_gone deletes every text recorded of the block, so a read can be
+	// held to a cut no writer of the index stores. It reads the body and the row it updates, whose
+	// text_sha256 it keeps where the body gives no text, and no side of a projection to mend the
+	// other.
+	"api/block_cut_hook.go#writeBlockCut": "the hook request's own body (the block's excerpt, and the text the cut was made from or the loss of it) and the block's document_blocks row of the document's latest indexed version, which it updates",
 	// The removal of an untouched document states its node gone before its row goes, caused by
 	// the artifact.removed event it appends, with each changed_by_run the node states now
 	// retracted - the store's own relations, retracted because the document they name has gone. The
@@ -762,9 +770,10 @@ var indexPasses = map[string]string{
 	// gone at an issue's address that no artifacts row stands behind (graphcensus'
 	// OrphanedDocumentNodes), which it locks and reads again to find it still so under that lock.
 	// The artifact.removed event naming the address is only the cause it states the node gone
-	// under, and the sentinel where there is none, as this build's removal does. It states nothing
-	// beneath the node gone: the stale lenses on the document are StateStaleLensesGone's. It reads
-	// no projected table, and the store only to state the store's own next fact, so it is no repair.
+	// under, and the sentinel where there is none, as a release whose removal states the node gone
+	// states it. It states nothing beneath the node gone: the stale lenses on the document are
+	// StateStaleLensesGone's. It reads no projected table, and the store only to state the store's
+	// own next fact, so it is no repair.
 	"graphcensus/orphans.go#StateOrphanedGone": "each document node not gone at an issue's address that no artifacts row stands behind, the store's row of that node, and the artifact.removed event naming the address as its cause",
 	// The block-index tick's sweep that states every stale lens gone, after its orphan sweep: what
 	// decides is the lens's own recorded row (graphstore.AttributeArtifactID) against the artifacts

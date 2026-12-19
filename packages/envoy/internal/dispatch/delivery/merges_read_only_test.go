@@ -40,7 +40,8 @@ func TestMergeReadsOfRequestHeadsMatchStoredMergeMetadata(t *testing.T) {
 		}, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			pool, ctx, attributor, answers := foldSetup(t, row.steps)
+			pool, ctx, answers := foldSetup(t, row.steps)
+			attributor := NewAttributor()
 			if got := len(answers.columns.repo); got != row.answers {
 				t.Fatalf("request holds %d answers, want %d: merge metadata is part of answer identity", got, row.answers)
 			}

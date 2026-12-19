@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
@@ -171,15 +172,17 @@ func smokeImage(t *testing.T) string {
 			"  ENVOY_SMOKE_IMAGE=$img go test -tags smoke -v ./internal/smoke/\n" +
 			"`-q` prints the image id, and go's test cache keys on the value of this variable, " +
 			"so rebuilding re-runs the test. A fixed tag would replay a cached PASS against an " +
-			"image that had since changed. In CI the build is a step of its own; see the " +
-			"envoy-smoke job's steps in .github/workflows/ci-job-envoy-smoke.yaml.")
+			"image that had since changed. In CI the build is a step of its own: in ci.yaml's " +
+			"test-x86_64 job, .github/scripts/ci-leg.sh builds //packages/envoy:smoke_image in " +
+			"the image leg, before it runs //packages/envoy/internal/smoke:smoke_test.")
 	}
 	return image
 }
 
 // startSmokeNATS starts a NATS container on the server the hub runs, on a Docker network of its
-// own, and returns the network and the container. The listener half (startSmokeListener) comes
-// apart from it so that a test can prepare the stream before the listener's start reads it.
+// own, provisions the buckets the listener copies there, and returns the network and the
+// container. The listener half (startSmokeListener) comes apart from it so that a test can prepare
+// the stream before the listener's start reads it.
 func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, *tcnats.NATSContainer) {
 	t.Helper()
 	ctx := context.Background()
@@ -201,12 +204,19 @@ func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, *tcnats.NATSCo
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
 	}
+	// The buckets the listener copies are there before it starts, as `envoy-infra buckets` leaves a
+	// deployment's: no listener creates one, and one started without them waits at its start.
+	natsURL, err := natsC.ConnectionString(ctx)
+	if err != nil {
+		t.Fatalf("NATS connection string: %v", err)
+	}
+	bustest.ProvisionURL(t, natsURL, 1)
 	return net, natsC
 }
 
 // startSmokeListener starts image, the listener image smokeImage returned, on net beside the NATS
-// container startSmokeNATS started there, and returns the listener's base URL once its /healthz
-// says healthy.
+// container startSmokeNATS started and provisioned there, and returns the listener's base URL once
+// its /healthz says healthy.
 func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image string) string {
 	t.Helper()
 	ctx := context.Background()

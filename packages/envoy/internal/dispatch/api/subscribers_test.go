@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -81,6 +82,7 @@ type fakeListener struct {
 	sessions        []map[string]any
 	calls           []unsubscribeCall
 	failUnsubscribe bool
+	filterInterests bool
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	// place of the rows when it returns true.
 	refuseList func(w http.ResponseWriter, path string) bool
@@ -142,6 +144,18 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			}
 			rows := make([]map[string]any, 0, len(state.interests))
 			for id, topics := range state.interests {
+				if state.filterInterests {
+					matched := make([]string, 0, len(topics))
+					for _, topic := range topics {
+						if routing.Match(topic, r.URL.Query().Get("subject")) {
+							matched = append(matched, topic)
+						}
+					}
+					if len(matched) == 0 {
+						continue
+					}
+					topics = matched
+				}
 				row := map[string]any{"session_id": id, "topics": topics, "updated_at": 1700000000000}
 				if lastSeen, ok := state.lastSeen[id]; ok {
 					row["last_seen"] = lastSeen
@@ -255,6 +269,106 @@ func TestListIssueSubscribersFiltersEnrichesAndSortsByLastSeen(t *testing.T) {
 	liveTopics, _ := rows[0]["topics"].([]any)
 	if len(liveTopics) != 1 || liveTopics[0] != "notifications.dispatch.issue."+key+".>" {
 		t.Fatalf("live topics = %#v, want only the wildcard form", liveTopics)
+	}
+}
+
+func TestPublicIssueSubscribersIncludeProjectOnlyInterests(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	bootstrap := newSubscribersHandler(t, database, "")
+	key := createTestIssue(t, bootstrap, "TEST", "Issue")
+	created := dispatchRequest(t, bootstrap, http.MethodPost, "/api/v1/projects", map[string]string{"key": "REAL", "name": "Stored project"}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create stored project: status=%d body=%s", created.Code, created.Body.String())
+	}
+	seedExec(t, database, "an issue whose stored project differs from its key prefix", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('PREFIX-1', 'REAL', 1, 'Stored issue', '{"kind":"user","id":"alice"}', 'U')
+	`)
+	for _, owner := range []struct {
+		name, key, project, wrongProject string
+	}{{"matching", key, "TEST", "OTHER"}, {"differing", "PREFIX-1", "REAL", "PREFIX"}} {
+		t.Run(owner.name, func(t *testing.T) {
+			legacy := "notifications.dispatch.issue." + owner.key + ".>"
+			project := "notifications.dispatch.issue." + owner.project + "." + owner.key + ".>"
+			broad := "notifications.dispatch.issue." + owner.project + ".>"
+			for _, listener := range []struct {
+				name    string
+				filters bool
+			}{{"whole", false}, {"filtered", true}} {
+				t.Run(listener.name, func(t *testing.T) {
+					envoyURL, state := newFakeListener(t, map[string][]string{
+						"project-only":  {broad},
+						"project-exact": {project},
+						"legacy-only":   {legacy},
+						"both":          {legacy, project},
+						"wide":          {"notifications.dispatch.>"},
+						"wrong-project": {"notifications.dispatch.issue." + owner.wrongProject + ".>"},
+					}, nil)
+					state.mu.Lock()
+					state.filterInterests = listener.filters
+					state.mu.Unlock()
+					handler := newSubscribersHandler(t, database, envoyURL)
+					for _, version := range []string{"v1", "v2"} {
+						t.Run(version, func(t *testing.T) {
+							target := "/api/" + version + "/issues/" + owner.key + "/subscribers"
+							response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+							if response.Code != http.StatusOK {
+								t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+							}
+							var rows []subscriber
+							if version == "v2" {
+								rows = decodeBody[page[subscriber]](t, response).Items
+							} else {
+								rows = decodeBody[[]subscriber](t, response)
+							}
+							counts := map[string]int{}
+							for _, row := range rows {
+								counts[row.SessionID]++
+							}
+							if len(rows) != 5 || counts["project-only"] != 1 || counts["project-exact"] != 1 ||
+								counts["legacy-only"] != 1 || counts["both"] != 1 || counts["wide"] != 1 {
+								t.Fatalf("public subscriber audience = %#v", rows)
+							}
+							for _, row := range rows {
+								switch row.SessionID {
+								case "project-only", "wide":
+									via := broad
+									if row.SessionID == "wide" {
+										via = "notifications.dispatch.>"
+									}
+									if row.Removable || row.Via != via {
+										t.Errorf("broad subscriber = %#v, want non-removable via %q", row, via)
+									}
+								case "project-exact", "legacy-only", "both":
+									if !row.Removable || row.Via != "" {
+										t.Errorf("issue-specific subscriber = %#v, want removable", row)
+									}
+								}
+								if row.SessionID == "both" && !slices.Equal(row.Topics, []string{legacy, project}) {
+									t.Errorf("dual-form subscriber topics = %v, want both registered forms", row.Topics)
+								}
+							}
+							refused := dispatchRequest(t, handler, http.MethodDelete, target+"/project-only", nil, "alice")
+							if refused.Code != http.StatusConflict {
+								t.Fatalf("remove project-wide subscription: status=%d body=%s", refused.Code, refused.Body.String())
+							}
+							removed := dispatchRequest(t, handler, http.MethodDelete, target+"/project-exact", nil, "alice")
+							if removed.Code != http.StatusNoContent {
+								t.Fatalf("remove exact project subscription: status=%d body=%s", removed.Code, removed.Body.String())
+							}
+							calls := state.unsubscribeCalls()
+							if len(calls) == 0 || calls[len(calls)-1].sessionID != "project-exact" || !slices.Equal(calls[len(calls)-1].topics, []string{project}) {
+								t.Fatalf("exact project unsubscribe calls = %#v", calls)
+							}
+							state.mu.Lock()
+							state.interests["project-exact"] = []string{project}
+							state.mu.Unlock()
+						})
+					}
+				})
+			}
+		})
 	}
 }
 
