@@ -46,7 +46,7 @@ func newRoleClaimReleaseRig(t *testing.T, sessionID, role, instance string) *rol
 		t.Fatalf("register %s's interests: %v", sessionID, err)
 	}
 	claim := store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", ClientInstanceID: instance, Role: role}
-	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
+	if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
 		t.Fatalf("claim %s for %s as %q: %v", role, sessionID, instance, err)
 	}
 	rig := &roleClaimReleaseRig{

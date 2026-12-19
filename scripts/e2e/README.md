@@ -119,6 +119,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
+## [envoy-role-epoch-two-builds.sh](docs/envoy-role-epoch-two-builds.md)
+
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
 
 ## [dispatch-historical-search-two-builds.sh](docs/dispatch-historical-search-two-builds.md)
