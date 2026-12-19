@@ -13,16 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// untilGiveUp is the time left to t's shared give-up (testwait.GiveUpAt), and a span past any test
-// under -timeout 0: the request wait a row gives its client and its registry, so a call the server
-// answers late is not ended at their 10 s (WithSessionRequestWait).
-func untilGiveUp(t *testing.T) time.Duration {
-	if end, bounded := testwait.GiveUpAt(t); bounded {
-		return time.Until(end)
-	}
-	return time.Duration(1 << 60)
-}
-
 // relayedDeletes dials a client through a relay that drops the sends of subject once armed, opens
 // the registry on that client's connection, and registers sessionID with entry, the record each
 // row's read reads before the cut and again after it. It returns the relay, the client's
