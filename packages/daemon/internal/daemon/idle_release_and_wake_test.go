@@ -102,12 +102,13 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// which can set it then, since TakeTurn is read at each task (idleRigPlan): a session that
 	// acknowledges a task and takes no turn has a turn due, which is a pod the rule keeps.
 	//
-	// The rig's daemon ticks once a second (idleRigOptions.IdleTick): each idle pass decides every
-	// live pod of the rig's twenty-two, and at idleRigTick's four passes a second those decisions
-	// take a fifth of the test's CPU. Each wait below waits for one pass and none counts passes, and
-	// the held-stop subtest that sets the test's length waits on the intake's 30-second retries.
+	// The rig's daemon ticks once a second (newIdlePassRig): each idle pass decides every live pod
+	// of the rig's twenty-three, and at idleRigTick's four passes a second those decisions take a
+	// fifth of the test's CPU. Each wait below waits for one pass and none counts passes, and the
+	// held-stop subtest that sets the test's length waits on the intake's 30-second retries. The
+	// restart subtest boots the daemon again through ticking, so it ticks once a second as well.
 	endsAsReleased := idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
-	rig := newIdleWakeRigWith(t, idleRigOptions{IdleTick: time.Second}, map[string]idleRigPlan{
+	ticking := newIdlePassRig(t, time.Second, map[string]idleRigPlan{
 		idleRigSubscribed:         {TakeTurn: true, Topics: []string{idleRigSubscribedTopic}},
 		idleRigStopped:            {TakeTurn: true, Topics: []string{idleRigStoppedTopic}},
 		idleRigJustReleasedAgent:  endsAsReleased,
@@ -121,6 +122,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigJustReleasedAgent, idleRigJustReleasedRole, idleRigJustReleasedRouted, idleRigJustReleasedOutbox,
 		idleRigHeldStop, idleRigRetroAfterClose, idleRigClosedTree, idleRigExpiredTree, idleRigPastLinger,
 		idleRigPastLingerChild, idleRigStopped, idleRigExitedArchitect)
+	rig := ticking.idleWakeRig
 
 	held := rig.issue(idleRigHeldStop)
 	rig.quiet()
@@ -515,7 +517,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		})
 		idleRigStoredForGone(t, status, body)
 		replaySeq := idleRigReplayWakeReports(t, rig, beforeWake, token, session)
-		rig.restart()
+		ticking.restart()
 		rig.awaitResumed(issue, 2)
 		idleRigAwaitWakeAck(t, rig, replaySeq)
 		// The two wakes the listener reported while the daemon was down reach it on its durable
@@ -1510,7 +1512,7 @@ const idleRigWaitsOnAnother = "waits-on-another"
 // it waited on LINUX-1478.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderADay(t *testing.T) {
 	t.Parallel()
-	rig := newIdleWakeRig(t, nil, idleRigWaitsOnAnother)
+	rig := newIdlePassRig(t, idleRigTick, nil, idleRigWaitsOnAnother)
 	issue := rig.issue(idleRigWaitsOnAnother)
 	token := rig.token(issue)
 	rig.quiet()
