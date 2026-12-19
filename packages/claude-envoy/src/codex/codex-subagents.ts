@@ -151,9 +151,11 @@ export class CodexSubagents {
     const created = codexCreatedTask(item)
     if (created !== undefined) {
       if (this.#children.get(created) !== undefined) return false
-      const task = isCodexCallItem(item)
-        ? codexCallFields(codexItemTool(item), undefined, { at: event.at, item }).title
-        : undefined
+      // A fork carries no task of its own; its call names only the task it forks.
+      const task =
+        (item.type === "mcp" || item.type === "dynamic") && item.tool === "create_thread"
+          ? codexCallFields(codexItemTool(item), undefined, { at: event.at, item }).title
+          : undefined
       return this.#start(created, event.id, task ?? created, at) !== undefined
     }
     if (item.type !== "collab") return false

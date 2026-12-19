@@ -3373,6 +3373,92 @@ test("draws a task a recorded session started with create_thread as a subagent, 
   }
 })
 
+/** The calls of a task tool `fork_thread`, as Codex 0.171.0's terminal serves it, built from its
+ *  source, as no recorded session made one (tui/src/dynamic_tools.rs:78-79, :119-122, :224-228,
+ *  and its answer at :657-741), in the order a recorded `create_thread` call's lines take
+ *  (`rollout-0.171.0-tasks.jsonl`): the model's call, under the namespace the terminal's MCP
+ *  server gives it, the record Codex completed for it, and its output, whose answer names the
+ *  fork it made. */
+function forkThreadLines(callId: string, args: object, fork: string): object[] {
+  const answer = JSON.stringify({
+    environment: { type: "same-directory" },
+    sourceThreadId: TASK_THREAD,
+    threadId: fork,
+    continuation: "The fork contains completed history only.",
+  })
+  return [
+    {
+      type: "response_item",
+      payload: {
+        arguments: JSON.stringify(args),
+        call_id: callId,
+        id: `fc_${callId}`,
+        name: "fork_thread",
+        namespace: "mcp__codex_tui",
+        type: "function_call",
+      },
+    },
+    {
+      type: "event_msg",
+      payload: {
+        item: {
+          arguments: args,
+          id: callId,
+          result: { content: [{ text: answer, type: "text" }], isError: false },
+          server: "codex_tui",
+          status: "completed",
+          tool: "fork_thread",
+          type: "McpToolCall",
+        },
+        type: "item_completed",
+      },
+    },
+    {
+      type: "response_item",
+      payload: {
+        call_id: callId,
+        id: `fco_${callId}`,
+        output: [
+          { text: "Wall time: 0.2931 seconds\nOutput:", type: "input_text" },
+          { text: answer, type: "input_text" },
+        ],
+        type: "function_call_output",
+      },
+    },
+  ]
+}
+
+test("draws a task tool's fork_thread call as a subagent call, titled by the task it forks, else by its tool's name, and linked to the fork its answer names", async () => {
+  const fork = "01a28a83-f0f0-7210-9c04-b4432377099b"
+  const host = await viewer()
+  try {
+    await host.watch()
+    const read = transcriptReader(NO_DELIVERIES)
+    for (const line of forkThreadLines("call_fork", { threadId: TASK_THREAD }, fork))
+      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })))
+        host.stream.event(event)
+    const frames = rowFrames(host.frames())
+    expect(lastCalls(frames).get("fork_thread")).toMatchObject({
+      kind: "subagent",
+      title: TASK_THREAD,
+    })
+    expect(resultsOf(frames).find((result) => result.toolCallId === "call_fork")).toMatchObject({
+      status: "completed",
+      view: { kind: "subagent", children: [fork] },
+    })
+    expect(subagentLists(host.frames()).at(-1)).toEqual([
+      expect.objectContaining({ id: fork, state: "pending", title: fork, toolCallId: "call_fork" }),
+    ])
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
+  // With no `threadId` it forks the task that calls it, which its call does not name.
+  expect(
+    lastCalls(await rowsFor(forkThreadLines("call_fork_self", {}, fork))).get("fork_thread"),
+  ).toMatchObject({ kind: "subagent", title: "codex_tui.fork_thread" })
+})
+
 // `update_plan` with its arguments as Codex 0.171.0 declares them (protocol/src/plan_tool.rs:6-29),
 // built from its source: no recorded session turned the tool on.
 test("draws an update_plan call, where a session turns the tool on, as the session's to-do list and its call as a plan update", async () => {

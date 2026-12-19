@@ -65,9 +65,10 @@ export const CODEX_TASKS_NAMESPACE = "codex_tui"
  *  (codex-mcp/src/tools.rs:268-274). */
 const MCP_NAMESPACE = "mcp__"
 
-/** The task tools that start another Codex task, give it more work, or wait for it. */
+/** The task tools that start another Codex task, fork one, give it more work, or wait for it. */
 const TASK_KINDS: Readonly<Record<string, AgentStreamToolKind>> = {
   create_thread: "subagent",
+  fork_thread: "subagent",
   send_message_to_thread: "subagent",
   wait_threads: "subagent",
 }
@@ -422,8 +423,13 @@ export function codexPlan(args: unknown): AgentStreamPlan | undefined {
 }
 
 /** A task tool's call from its arguments (tui/src/dynamic_tools.rs:110-131 at rust-v0.171.0):
- *  a new task's or a follow-up's prompt as its task, titled by the new task's own title. */
+ *  a new task's or a follow-up's prompt as its task, titled by the new task's own title, and a
+ *  fork titled by the task it forks, where it names one rather than the task that calls it. */
 function taskDescribed(name: string, args: Json): Described {
+  if (name === "fork_thread") {
+    const source = words(args["threadId"])
+    return source === undefined ? {} : { title: firstLine(source) }
+  }
   const prompt = words(args["prompt"])
   if (prompt === undefined || (name !== "create_thread" && name !== "send_message_to_thread")) {
     return {}
@@ -603,12 +609,12 @@ export function codexItemFailed(item: CodexToolItem): boolean {
   return itemStatus(item) === "failed"
 }
 
-/** The task a task tool's record says it created (`{"threadId": …}`,
- *  tui/src/dynamic_tools.rs:515-656 at rust-v0.171.0), where it is one that did. */
+/** The task a task tool's record says it created or forked (`{"threadId": …}`,
+ *  tui/src/dynamic_tools.rs:515-656 and :657-741 at rust-v0.171.0), where it is one that did. */
 export function codexCreatedTask(item: CodexToolItem): string | undefined {
   if (
     (item.type !== "mcp" && item.type !== "dynamic") ||
-    item.tool !== "create_thread" ||
+    (item.tool !== "create_thread" && item.tool !== "fork_thread") ||
     !codexTasksNamespace(item.server) ||
     item.failed
   ) {
