@@ -98,7 +98,7 @@ def rank (id : String) : Nat := if id == "c" then 1 else 0
 def reviewerReport : Report :=
   { (default : Report) with
     key := "rev-1", claim := "v", role := Reviewer, task := "c", generation := 3, serving := 3, entry := 1,
-    commit := "c1", summary := "review", body := "{\"review\":1}", write := WriteWritten, record := "rec-rev",
+    commit := "c1", summary := "review", body := "{\"review\":1}", record := "rec-rev",
     version := 1, session := "s-rev" }
 
 def reported : Event := NewReport 200 reviewerReport
@@ -119,7 +119,7 @@ def started (s : State) : State := { s with openRuns := s.openRuns ++ [aRun] }
 def implReport : Report :=
   { (default : Report) with
     key := "impl-2", claim := "i", role := Implementer, task := "a", generation := 3, serving := 3, entry := 2,
-    commit := "a1", summary := "again", body := "{\"impl\":2}", write := WriteWritten, record := "rec-impl",
+    commit := "a1", summary := "again", body := "{\"impl\":2}", record := "rec-impl",
     version := 1, session := "s-impl" }
 
 /-- Fact 2: the start of `a`'s run, its delivery (effect 1, the `owe_task` of fact 1), `a`'s implementer's report at
