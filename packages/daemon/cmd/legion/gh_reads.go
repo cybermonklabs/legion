@@ -28,12 +28,23 @@ const ghNoRulesVisibility = "no-rules"
 // `legion`, replaces with its stand-in check's (TestMain, testProvenCheckEnv).
 var ghProvenCheckSHA256 = ghroute.ReadsProvenCheckSHA256
 
-// leakguardCurl is the curl the leak guard's curl reads run in this binary, the one every guard
-// it builds is handed (leakguard.Options.Curl): `legion gh`'s, that command's answer to the shared
-// check's own visibility read (answerVisibilityRead), `legion leak-check`'s, and the credential
-// helper's fork read (readForkUpstream). It is empty in the binary, where the guard then runs
-// /usr/bin/curl; only tests set it, as they set ghProvenCheckSHA256 (TestMain).
+// leakguardCurl is the curl of the leak guard's curl reads in the guards that `legion gh`, `legion
+// leak-check` and `legion git-credential` build (leakguard.Options.Curl): `legion gh`'s, that
+// command's answer to the shared check's own visibility read (answerVisibilityRead), `legion
+// leak-check`'s, and the credential helper's fork read (readForkUpstream). It is empty in the
+// binary, where the guard then runs /usr/bin/curl; only tests set it, as they set
+// ghProvenCheckSHA256 (TestMain).
 var leakguardCurl string
+
+// leakguardLsRemoteOrigin is the origin of the reads with no credential in those same guards
+// (leakguard.Options.LsRemoteOrigin), handed at the same call sites as leakguardCurl: the
+// visibility read with ls-remote and the fork parent's reads of a push. The credential helper's
+// fork read makes neither read, only the read through curl, and is handed it all the same. The
+// tmux runtime's guard only resolves the shared check (resolveLeakCheck) and reads nothing over
+// the network, so it is handed neither. It is empty in the binary, where those reads ask
+// github.com. Only tests set it: TestMain, and the -X of leakguardtest.NoNetworkLinked in a
+// `legion` they build. Then a read that no stand-in git answers reaches no network.
+var leakguardLsRemoteOrigin string
 
 // ghRoleStateBase is the role state volume base directory every leakguard of `legion gh` and
 // `legion leak-check` keeps private and internal visibility answers under (leakguard.Options.RoleState),

@@ -234,6 +234,7 @@ go_test(
         "launcher_test.go",
         "leak_check_source_resolution_test.go",
         "leak_check_test.go",
+        "legion_builds_test.go",
         "main_test.go",
         "merge_history_report_candidates_test.go",
         "merge_history_report_test.go",
@@ -288,6 +289,8 @@ go_test(
         # TestThePushStepsStopBoundIsTheStepsOwnBound reads the step's bound from it.
         "//packages/daemon:docker/githooks/prepush-check",  # keep
         "//packages/daemon:docker/jj",  # keep
+        # TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead walks every *_test.go in the module.
+        "//packages/daemon:tree",  # keep
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
@@ -458,15 +461,19 @@ filegroup(
 )
 
 # The tmux runtime's real-tmux tests take this legion as a runfile, linked as their host build was:
-# leakguardCurl is leakguardtest.NoCurl (internal/leakguard/leakguardtest/nocurl.go), which a go
-# build links with leakguardtest.NoCurlLinked. Bazel cannot read a Go constant, so the path is
-# written here too, and NoCurl's doc names this target: change both together.
+# leakguardCurl is leakguardtest.NoCurl and leakguardLsRemoteOrigin is leakguardtest.NoGitHub
+# (internal/leakguard/leakguardtest/nocurl.go), which a go build links with
+# leakguardtest.NoNetworkLinked. Bazel cannot read a Go constant, so both values are written here
+# too, and NoCurl's doc names this target: change both together.
 # keep
 go_binary(
-    name = "legion_test_nocurl",
+    name = "legion_test_nonetwork",
     basename = "legion",
     embed = [":legion_lib"],
     race = "off",
     visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
-    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
+    x_defs = {
+        "main.leakguardCurl": "/nonexistent/legion-test-names-no-curl",
+        "main.leakguardLsRemoteOrigin": "file:///nonexistent/legion-test-names-no-github",
+    },
 )

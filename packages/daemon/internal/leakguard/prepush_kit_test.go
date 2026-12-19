@@ -298,8 +298,7 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	if b.list != "" {
 		list = b.list
 	}
-	ldflags := leakguardtest.LegionLinkFlags(filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, filepath.Join(k.hooks, "prepush-check"), b.deadline)
-	if out, err := buildLegion(testcheckout.Dir(t), ldflags, k.legion); err != nil {
+	if out, err := buildLegion(testcheckout.Dir(t), k.legion, filepath.Join(dir, "role-state"), filepath.Join(dir, "tls-stamps"), list, filepath.Join(k.hooks, "prepush-check"), b.deadline); err != nil {
 		t.Fatalf("go build legion: %v\n%s", err, out)
 	}
 	bound := b.bound
@@ -347,9 +346,14 @@ var legionCompiled struct {
 	done bool
 }
 
-// buildLegion builds legion with ldflags to out in dir, the checkout, and answers what go build
-// printed. A build runs alone until one has succeeded (legionCompiled), and beside the others after.
-func buildLegion(dir, ldflags, out string) ([]byte, error) {
+// buildLegion builds legion to out in dir, the checkout, linking leakguardtest.LegionLinkFlags of
+// roleState, stamps, list, check and deadline, and answers what go build printed. The link is
+// composed here, beside the build, because cmd/legion's
+// TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead reads each build's link in the
+// declaration that makes it. A build runs alone until one has succeeded (legionCompiled), and
+// beside the others after.
+func buildLegion(dir, out, roleState, stamps, list, check, deadline string) ([]byte, error) {
+	ldflags := leakguardtest.LegionLinkFlags(roleState, stamps, list, check, deadline)
 	build := func() ([]byte, error) {
 		command := exec.Command("go", "build", "-ldflags", ldflags, "-o", out, "github.com/sjawhar/legion/daemon/cmd/legion")
 		command.Dir = dir

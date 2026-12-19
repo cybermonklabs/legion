@@ -1,0 +1,759 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
+)
+
+// leakguardtestPath is the import path of leakguardtest, whose NoNetworkLinked a test's build of
+// legion links. testcheckoutPath is the import path of testcheckout, whose Dir and Find resolve
+// the running package's own checkout directory under Bazel.
+const (
+	leakguardtestPath = "github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	testcheckoutPath  = "github.com/sjawhar/envoy/testcheckout"
+)
+
+// These predicates keep the verb and package comparisons in separate declarations, so the walk
+// does not mistake its own matching logic for a build.
+func legionBuildVerb(s string) bool { return s == "build" }
+
+func legionBuildPackage(s string) bool {
+	return s == "./cmd/legion" || strings.HasSuffix(s, "/daemon/cmd/legion")
+}
+
+func legionBuildCandidate(src []byte) bool {
+	// An escape can spell the verb without its bytes appearing in the source.
+	return bytes.Contains(src, []byte("build")) || bytes.ContainsRune(src, '\\')
+}
+
+// legionBuildsLinkingNoNetwork are the places a test of this module builds `legion` from
+// ./cmd/legion and links leakguardtest.NoNetworkLinked, alone or through
+// leakguardtest.LegionLinkFlags, each as its test file's path from the module root, "#", and the
+// function or package variable that makes the build. The guards of such a legion read through no
+// curl and ask no github.com with ls-remote (leakguardtest.NoCurl and NoGitHub), as this package's
+// test binary run as `legion` does (TestMain). Each build here makes a legion whose `legion gh` or
+// `legion leak-check` the tests run, whose guard would otherwise read GitHub wherever the read
+// through a test's stand-in gh fails, so the network would decide the test.
+var legionBuildsLinkingNoNetwork = []string{
+	"internal/leakguard/prepush_kit_test.go#buildLegion",
+	"internal/runtime/tmux/tmux_real_test.go#standins",
+}
+
+// legionBuildsReachingNoGuardRead are the other places a test of this module builds `legion` from
+// ./cmd/legion, each with why the legion it builds needs no such link. Three commands build a leak
+// guard that the link reaches and that reads GitHub: `legion gh` (runGh, answerVisibilityRead),
+// `legion leak-check` (runLeakCheckPrePush) and `legion git-credential` (readForkUpstream). The
+// daemon builds two more. One only resolves the shared check (internal/runtime/tmux's
+// resolveLeakCheck) and reads nothing over the network. The other is the GhCall guard of each call
+// of its answer loop's gh tool (internal/ghtool's Answer.leakGuard), which reads GitHub. This census
+// does not cover that guard: it holds the `legion` binaries that tests build, and that guard runs in
+// the daemon and in tests that run the daemon's code in their own process, where no -X link reaches
+// it. The shim only reads the check's install (internal/shim, leakguard.Installed).
+var legionBuildsReachingNoGuardRead = map[string]string{
+	"internal/runtime/sandbox/boundary_test.go#buildLegion": "it runs an issue pod's one init container alone, `legion " +
+		"workspace-init provision` (initRig.initialize), and the rig's PATH holds no `legion` for the clone's `!legion " +
+		"git-credential` helper to start",
+	"internal/stream/integration_test.go#buildLegion": "it runs `legion worker-shim` alone, over the fake OMP (fakeOMP), " +
+		"which starts no program",
+	"internal/daemon/look_names_its_check_live_test.go#TestLookNamesItsCheckLive": "it runs `legion state --json` alone",
+	"internal/daemon/delivery_rank_live_test.go#TestDeliveryRankLive": "it runs `legion state`, `legion state --json` " +
+		"and `legion rank-readers` alone",
+	"internal/daemon/delivery_rank_base_live_test.go#deliveryRankProof.buildBaseAt": "it builds the legion of an older " +
+		"tree, which `startBase` runs as `legion start` alone, and whose panes run the OMP stand-in " +
+		"(internal/runtime/tmux/testdata/omp-standin.go), which starts no program; a tree from before " +
+		"NoNetworkLinked has no variable for the link to set",
+	"internal/daemon/live_agent_proof_test.go#buildProofLegion": "it builds the legion of the e2e build's live " +
+		"proofs, each of which runs under fixtureenv.Live and reaches the network on purpose: their panes and " +
+		"operator commands run the product's own binary, with no test seam linked into it",
+}
+
+// Every place a test of this module builds `legion` from ./cmd/legion either links
+// leakguardtest.NoNetworkLinked or says why the legion it builds needs no link: a legion a test
+// builds has no other way to learn of an origin a test names (NoGitHub), so a build that runs
+// `legion gh` without the link asks github.com from the test whenever its guard reads with
+// ls-remote, and the network decides the test. The module's test files are walked,
+// the e2e build's included (legionBuildSites), and the check fails for a build in neither list,
+// for one listed as linking NoNetworkLinked that does not, and for a listed build the walk no
+// longer finds. cmd/legion's own builds go through legionBuildCommand, whose directory is its
+// caller's, so the walk reads them as builds of another module, and the built-legion cases of
+// TestNoGuardOfTheseTestsReachesTheNetwork hold legionBuild's link instead.
+func TestEveryLegionATestBuildsLinksNoNetworkOrReachesNoGuardRead(t *testing.T) {
+	t.Parallel()
+	root := testcheckout.In(t, filepath.Join("..", ".."))
+	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
+		t.Fatalf("the module root %s holds no go.mod: %v", root, err)
+	}
+	sites, err := legionBuildSites(root)
+	if err != nil {
+		t.Fatalf("walk the module's test files: %v", err)
+	}
+	found := map[string]bool{}
+	for _, site := range sites {
+		found[site.at] = true
+		_, says := legionBuildsReachingNoGuardRead[site.at]
+		switch links := slices.Contains(legionBuildsLinkingNoNetwork, site.at); {
+		case links && says:
+			t.Errorf("%s is in both legionBuildsLinkingNoNetwork and legionBuildsReachingNoGuardRead; keep it in the one that holds", site.at)
+		case links && !site.links:
+			t.Errorf("%s builds legion and links no leakguardtest.NoNetworkLinked, which legionBuildsLinkingNoNetwork says it links: a guard of that legion whose read through gh fails reads GitHub through curl or with ls-remote of github.com", site.at)
+		case !links && !says:
+			t.Errorf("%s builds legion: link leakguardtest.NoNetworkLinked into it and add it to legionBuildsLinkingNoNetwork, or add to legionBuildsReachingNoGuardRead why the legion it builds reaches no read of the leak guard", site.at)
+		}
+	}
+	for _, at := range slices.Concat(legionBuildsLinkingNoNetwork, slices.Sorted(maps.Keys(legionBuildsReachingNoGuardRead))) {
+		if !found[at] {
+			t.Errorf("%s is listed as a build of legion, and the walk finds no build of legion there: remove it from its list, or name the place the build moved to", at)
+		}
+	}
+}
+
+// The walk finds builds written with interpreted, raw, escaped and constant verbs, including
+// aliases and repeated const expressions in their own scopes. It also covers the package's own
+// directory built as ".", an import path in gathered arguments, a method's call and an e2e file.
+// In cmd/legion, a "." build of another directory is left out only where its command's own
+// receiver takes that directory, so neither an unrelated command's Dir nor a shadowed receiver
+// hides a build of legion, and a "." that the walk cannot tie to one receiver keeps the build in.
+// Noncandidate files need not parse, but a malformed candidate must refuse the walk.
+func TestTheLegionBuildWalkFindsEachShapeOfABuild(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod": "module github.com/sjawhar/legion/daemon\n",
+		"cmd/legion/built_test.go": "package main\n\nimport (\n\t\"" + leakguardtestPath + "\"\n\t\"" + testcheckoutPath + "\"\n)\n\n" +
+			"var built = sync.OnceValues(func() (string, error) {\n" +
+			"\tdir, _ := testcheckout.Find()\n" +
+			"\tbuild := exec.Command(\"go\", \"build\", \"-ldflags\", leakguardtest.NoNetworkLinked, \"-o\", \"legion\", \".\")\n" +
+			"\tbuild.Dir = dir\n" +
+			"\treturn \"\", build.Run()\n})\n\n" +
+			"func versionBuild(t *testing.T) {\n\tbuild := exec.Command(\"go\", \"build\", \"-o\", \"legion\", \".\")\n\tbuild.Dir = testcheckout.Dir(t)\n\tbuild.Run()\n}\n\n" +
+			"func otherModule(src string) {\n\tbuild := exec.Command(\"go\", \"build\", \"-o\", \"git\", \".\")\n\tbuild.Dir = src\n}\n",
+		"cmd/legion/receivers_test.go": "package main\n\nimport (\n\t\"" + leakguardtestPath + "\"\n\t\"" + testcheckoutPath + "\"\n)\n" + `
+func foreignBeside(src string) {
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Run()
+}
+func ownDirBeside(t *testing.T, src string) {
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir = testcheckout.Dir(t)
+}
+func ownFindBeside(src string) {
+	dir, _ := testcheckout.Find()
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir = dir
+}
+func localFirst(src string) {
+	local := exec.Command("go", "build", "-o", "legion", ".")
+	foreign := exec.Command("go", "build", "-o", "git", ".")
+	foreign.Dir = src
+	local.Run()
+}
+func foreignFirst(src string) {
+	foreign := exec.Command("go", "build", "-o", "git", ".")
+	foreign.Dir = src
+	local := exec.Command("go", "build", "-o", "legion", ".")
+	local.Run()
+}
+func shadowed(src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	{
+		build := exec.Command("go", "build", "-o", "git", ".")
+		build.Dir = src
+	}
+	build.Run()
+}
+var mixedInit = func(src string) error {
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	return build.Run()
+}
+func linkedBeside(src string) {
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	build := exec.Command("go", "build", "-ldflags", leakguardtest.NoNetworkLinked, "-o", "legion", ".")
+	build.Run()
+}
+func foreignBesideOwn(t *testing.T, src string) {
+	tool := exec.Command("git", "status")
+	tool.Dir = testcheckout.Dir(t)
+	build := exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+}
+func explicitBeside(src string) {
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	exec.Command("go", "build", "-o", "legion", "./cmd/legion").Run()
+}
+func gathered(src string) {
+	args := []string{"build", "-o", "git", "."}
+	build := exec.Command("go", args...)
+	build.Dir = src
+}
+func aliased(t *testing.T, src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	alias := build
+	build.Dir = src
+	alias.Dir = testcheckout.Dir(t)
+}
+func reassigned(src string) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Run()
+	build = exec.Command("go", "build", "-o", "git", ".")
+	build.Dir = src
+}
+func findTuple(src string) (err error) {
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Dir, err = testcheckout.Find()
+	return err
+}
+func contextBesideCommand(ctx context.Context, src string) {
+	tool := exec.Command("git", "status")
+	tool.Dir = src
+	build := exec.CommandContext(ctx, "go", "build", "-o", "legion", ".")
+	build.Run()
+}
+func commandBesideContext(ctx context.Context, src string) {
+	tool := exec.CommandContext(ctx, "git", "status")
+	tool.Dir = src
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	build.Run()
+}
+func (c *runner) selectorReceiver(src string) {
+	c.cmd = exec.Command("go", "build", "-o", "legion", ".")
+	c.cmd.Dir = src
+}
+func helperBuilt(src string) {
+	build := goCommand("build", "-o", "git", ".")
+	build.Dir = src
+}
+func conditionalDir(src string, foreign bool) {
+	build := exec.Command("go", "build", "-o", "legion", ".")
+	if foreign {
+		build.Dir = src
+	}
+	build.Run()
+}
+`,
+		"internal/rig/rig_test.go": "package rig\n\n" +
+			"func standins() {\n\targs := []string{\"build\", \"-o\", \"legion\"}\n" +
+			"\tfor _, source := range []string{\"github.com/sjawhar/legion/daemon/cmd/legion\"} {\n\t\texec.Command(\"go\", append(args, source)...).Run()\n\t}\n}\n\n" +
+			"func (r *rig) buildBase() { r.run(\"go\", \"build\", \"-o\", \"legion\", \"./cmd/legion\") }\n\n" +
+			"func ownPackage() { exec.Command(\"go\", \"build\", \".\").Run() }\n",
+		"internal/rig/encoded_test.go": `package rig
+const verb = "\x62\x75\x69\x6c\x64"
+func encoded() { exec.Command("go", "\x62\x75\x69\x6c\x64", "./cmd/legion") }
+func constant() { exec.Command("go", verb, "./cmd/legion") }
+`,
+		"internal/rig/verbs_test.go": `package rig
+const (
+	fileVerb = "build"
+	repeatedFileVerb
+	fileAlias = repeatedFileVerb
+	otherVerb = "version"
+)
+const forwardAlias = laterVerb
+const laterVerb = "build"
+const (
+	first, second = "version", "build"
+	third, fourth
+)
+func interpreted() { exec.Command("go", "build", "./cmd/legion") }
+func backquoted() { exec.Command("go", ` + "`build`" + `, "./cmd/legion") }
+func escaped() { exec.Command("go", "\x62\x75\x69\x6c\x64", "./cmd/legion") }
+func fileConst() { exec.Command("go", fileVerb, "./cmd/legion") }
+func fileRepeatedConst() { exec.Command("go", repeatedFileVerb, "./cmd/legion") }
+func fileAliasedConst() { exec.Command("go", fileAlias, "./cmd/legion") }
+func fileForwardConst() { exec.Command("go", forwardAlias, "./cmd/legion") }
+func fileRepeatedPair() { exec.Command("go", fourth, "./cmd/legion") }
+func localConst() { const verb = "build"; exec.Command("go", verb, "./cmd/legion") }
+func localRepeatedConst() { const (verb = "build"; repeated); exec.Command("go", repeated, "./cmd/legion") }
+func localAliasedConst() { const verb = fileAlias; const alias = verb; exec.Command("go", alias, "./cmd/legion") }
+func localShadow() { const otherVerb = fileVerb; exec.Command("go", otherVerb, "./cmd/legion") }
+func nestedShadow() { { const otherVerb = fileAlias; exec.Command("go", otherVerb, "./cmd/legion") } }
+func notBuild() { const fileVerb = "version"; exec.Command("go", fileVerb, "./cmd/legion") }
+func siblingScope() { exec.Command("go", otherVerb, "./cmd/legion") }
+func cyclicConst() { const (a = b; b = a); exec.Command("go", a, "./cmd/legion") }
+`,
+		"internal/rig/live_test.go": "//go:build e2e\n\npackage rig\n\n" +
+			"func buildProofLegion() { exec.Command(\"go\", \"build\", \"./cmd/legion\").Run() }\n",
+		"internal/rig/malformed_test.go":         "package rig\nfunc malformed(\n",
+		"internal/rig/testdata/fixture_test.go":  "package fixture\n\nfunc build() { exec.Command(\"go\", \"build\", \"./cmd/legion\").Run() }\n",
+		"vendor/example.com/other/other_test.go": "package other\n\nfunc build() { exec.Command(\"go\", \"build\", \"./cmd/legion\").Run() }\n",
+	} {
+		file := filepath.Join(root, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sites, err := legionBuildSites(root)
+	if err != nil {
+		t.Fatalf("walk the module: %v", err)
+	}
+	want := []legionBuildSite{
+		{at: "cmd/legion/built_test.go#built", links: true},
+		{at: "cmd/legion/built_test.go#versionBuild"},
+	}
+	for _, name := range []string{
+		"foreignBeside", "ownDirBeside", "ownFindBeside", "localFirst", "foreignFirst", "shadowed", "mixedInit",
+	} {
+		want = append(want, legionBuildSite{at: "cmd/legion/receivers_test.go#" + name})
+	}
+	want = append(want, legionBuildSite{at: "cmd/legion/receivers_test.go#linkedBeside", links: true})
+	for _, name := range []string{
+		"explicitBeside", "gathered", "aliased", "reassigned", "findTuple", "contextBesideCommand", "commandBesideContext",
+		"runner.selectorReceiver", "helperBuilt", "conditionalDir",
+	} {
+		want = append(want, legionBuildSite{at: "cmd/legion/receivers_test.go#" + name})
+	}
+	want = append(want, []legionBuildSite{
+		{at: "internal/rig/encoded_test.go#encoded"},
+		{at: "internal/rig/encoded_test.go#constant"},
+		{at: "internal/rig/live_test.go#buildProofLegion"},
+		{at: "internal/rig/rig_test.go#standins"},
+		{at: "internal/rig/rig_test.go#rig.buildBase"},
+	}...)
+	for _, name := range []string{
+		"interpreted", "backquoted", "escaped", "fileConst", "fileRepeatedConst", "fileAliasedConst", "fileForwardConst", "fileRepeatedPair",
+		"localConst", "localRepeatedConst", "localAliasedConst", "localShadow", "nestedShadow",
+	} {
+		want = append(want, legionBuildSite{at: "internal/rig/verbs_test.go#" + name})
+	}
+	if !slices.Equal(sites, want) {
+		t.Fatalf("the walk found %+v, want %+v", sites, want)
+	}
+	for _, tc := range []struct{ name, src string }{
+		{"a literal verb", "package rig\nfunc malformed() { exec.Command(\"go\", \"build\", "},
+		{"an escaped verb", `package rig
+func malformed() { exec.Command("go", "\x62uild", `},
+		{"an invalid escape", `package rig
+func malformed() { exec.Command("go", "bu\ild", "./cmd/legion") }`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidateRoot := t.TempDir()
+			if err := os.WriteFile(filepath.Join(candidateRoot, "candidate_test.go"), []byte(tc.src), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := legionBuildSites(candidateRoot); err == nil || !strings.Contains(err.Error(), "candidate_test.go does not parse") {
+				t.Fatalf("walk a malformed candidate: %v, want its parse error", err)
+			}
+		})
+	}
+}
+
+// legionBuildSite is a declaration of a test file that builds legion from ./cmd/legion: at is the
+// file's path from the module root, "#", and the declaration's name (a method's as
+// <type>.<method>); links is whether it names leakguardtest.NoNetworkLinked or
+// leakguardtest.LegionLinkFlags, which composes it.
+type legionBuildSite struct {
+	at    string
+	links bool
+}
+
+// legionBuildSites are the declarations that build legion in every test file under root, the
+// module's root, in the order of the walk and of each file. Every directory is read but testdata,
+// whose sources are a test's material and no package, a vendored tree, which holds other modules',
+// and the ones the go command itself leaves out of a build, those whose name begins with "." or
+// "_". A file's build constraint is not read: a build of the e2e build is a build too.
+func legionBuildSites(root string) ([]legionBuildSite, error) {
+	fset := token.NewFileSet()
+	var sites []legionBuildSite
+	err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			if file != root && (name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		rel, err := filepath.Rel(root, file)
+		if err != nil {
+			return err
+		}
+		src, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if !legionBuildCandidate(src) {
+			return nil
+		}
+		parsed, err := parser.ParseFile(fset, file, src, 0)
+		if err != nil {
+			return fmt.Errorf("%s does not parse: %w", rel, err)
+		}
+		sites = append(sites, legionBuildsIn(parsed, filepath.ToSlash(rel))...)
+		return nil
+	})
+	return sites, err
+}
+
+// legionBuildsIn are the declarations of file, at rel from the module root, that hold the string
+// "build" and the package, as ./cmd/legion or an import path ending in /daemon/cmd/legion, or, in
+// cmd/legion itself, as "." unless every "." builds another directory (legionDotBuildsAreForeign).
+// It reads literals and scoped const references wherever they stand, since arguments can be
+// gathered before the call (standins).
+func legionBuildsIn(file *ast.File, rel string) []legionBuildSite {
+	ofLegion := path.Dir(rel) == "cmd/legion"
+	leakguardtest := importName(file, leakguardtestPath)
+	testcheckout := importName(file, testcheckoutPath)
+	isOwnCheckoutCall := func(expr ast.Expr) bool {
+		if testcheckout == "" {
+			return false
+		}
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		return ok && x.Name == testcheckout && (sel.Sel.Name == "Dir" || sel.Sel.Name == "Find")
+	}
+	stringValue := legionConstStrings(file)
+	var sites []legionBuildSite
+	read := func(name string, decl ast.Node) {
+		var build, legion, dot, links bool
+		ast.Inspect(decl, func(node ast.Node) bool {
+			if expr, ok := node.(ast.Expr); ok {
+				if s, ok := stringValue(expr); ok {
+					build = build || legionBuildVerb(s)
+					legion = legion || legionBuildPackage(s)
+					dot = dot || s == "."
+				}
+			}
+			if n, ok := node.(*ast.SelectorExpr); ok {
+				if x, ok := n.X.(*ast.Ident); ok && leakguardtest != "" && x.Name == leakguardtest && (n.Sel.Name == "NoNetworkLinked" || n.Sel.Name == "LegionLinkFlags") {
+					links = true
+				}
+			}
+			return true
+		})
+		if build && (legion || ofLegion && dot && !legionDotBuildsAreForeign(decl, stringValue, isOwnCheckoutCall)) {
+			sites = append(sites, legionBuildSite{at: rel + "#" + name, links: links})
+		}
+	}
+	for _, decl := range file.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			name := d.Name.Name
+			if d.Recv != nil && len(d.Recv.List) == 1 {
+				recv := d.Recv.List[0].Type
+				if star, ok := recv.(*ast.StarExpr); ok {
+					recv = star.X
+				}
+				if ident, ok := recv.(*ast.Ident); ok {
+					name = ident.Name + "." + name
+				}
+			}
+			read(name, d)
+		case *ast.GenDecl:
+			if d.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range d.Specs {
+				if value, ok := spec.(*ast.ValueSpec); ok {
+					read(value.Names[0].Name, value)
+				}
+			}
+		}
+	}
+	return sites
+}
+
+// legionReceiver is what a declaration does with one identifier: how often it is assigned and how
+// often its Dir is, whether that Dir names the package's own checkout, whether its value is bound
+// to another name, and whether an assignment of it or of its Dir sits in a branch.
+type legionReceiver struct {
+	assigned, dirs          int
+	ownDir, aliased, branch bool
+}
+
+// legionDotBuildsAreForeign reports whether every "." of decl builds another directory. Such a "."
+// is a direct argument of an exec.Command, or of an exec.CommandContext after its context, whose
+// other arguments name the build verb; one identifier receives the call's command by a plain
+// assignment or declaration, and is assigned nothing else; and that identifier's Dir, assigned
+// once, names a directory other than the package's own checkout (ownCheckout, or a variable that
+// one of its calls bound). The identifier is the parser's lexical object, so a shadowed receiver is
+// another one. Any other "." keeps the declaration, and so does one with no such call: a gathered
+// argument list, a helper's command, a selector receiver, an alias, a reassigned receiver or a
+// command or Dir that a branch assigns leaves the build's directory unknown. A branch is the body
+// of an if, else, for, range, switch or select; a call of the command in an if's condition is none.
+func legionDotBuildsAreForeign(decl ast.Node, stringValue func(ast.Expr) (string, bool), ownCheckout func(ast.Expr) bool) bool {
+	ownDirVars := map[*ast.Object]bool{}
+	ast.Inspect(decl, func(node ast.Node) bool {
+		if n, ok := node.(*ast.AssignStmt); ok && len(n.Rhs) == 1 && ownCheckout(n.Rhs[0]) {
+			if id, ok := n.Lhs[0].(*ast.Ident); ok && id.Obj != nil {
+				ownDirVars[id.Obj] = true
+			}
+		}
+		return true
+	})
+	candidate := func(expr ast.Expr) (*ast.CallExpr, bool) {
+		for paren, ok := expr.(*ast.ParenExpr); ok; paren, ok = expr.(*ast.ParenExpr) {
+			expr = paren.X
+		}
+		call, ok := expr.(*ast.CallExpr)
+		if !ok {
+			return nil, false
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return nil, false
+		}
+		pkg, ok := sel.X.(*ast.Ident)
+		if !ok || pkg.Name != "exec" {
+			return nil, false
+		}
+		args := call.Args
+		switch sel.Sel.Name {
+		case "CommandContext":
+			args = args[min(1, len(args)):]
+		case "Command":
+		default:
+			return nil, false
+		}
+		var verb, here bool
+		for _, arg := range args[min(1, len(args)):] {
+			if s, ok := stringValue(arg); ok {
+				verb = verb || legionBuildVerb(s)
+				here = here || s == "."
+			}
+		}
+		return call, verb && here
+	}
+	receivers := map[*ast.Object]*legionReceiver{}
+	receiver := func(obj *ast.Object) *legionReceiver {
+		if receivers[obj] == nil {
+			receivers[obj] = &legionReceiver{}
+		}
+		return receivers[obj]
+	}
+	alias := func(expr ast.Expr) {
+		if id, ok := expr.(*ast.Ident); ok && id.Obj != nil {
+			receiver(id.Obj).aliased = true
+		}
+	}
+	builds := map[*ast.CallExpr]*ast.Object{}
+	bind := func(lhs, rhs []ast.Expr, branch bool) {
+		for i, l := range lhs {
+			var r ast.Expr
+			if len(rhs) == len(lhs) {
+				r = rhs[i]
+			} else if len(rhs) == 1 {
+				r = rhs[0]
+			}
+			switch l := l.(type) {
+			case *ast.Ident:
+				if l.Obj == nil {
+					continue
+				}
+				got := receiver(l.Obj)
+				got.assigned++
+				got.branch = got.branch || branch
+				if call, ok := candidate(r); ok && len(rhs) == len(lhs) {
+					builds[call] = l.Obj
+				}
+			case *ast.SelectorExpr:
+				x, ok := l.X.(*ast.Ident)
+				if !ok || x.Obj == nil || l.Sel.Name != "Dir" {
+					continue
+				}
+				got := receiver(x.Obj)
+				got.dirs++
+				got.branch = got.branch || branch
+				id, named := r.(*ast.Ident)
+				got.ownDir = ownCheckout(r) || named && id.Obj != nil && ownDirVars[id.Obj]
+			}
+		}
+		if len(rhs) == len(lhs) {
+			for _, r := range rhs {
+				alias(r)
+			}
+		}
+	}
+	var walk func(branch bool, nodes ...ast.Node)
+	walk = func(branch bool, nodes ...ast.Node) {
+		for _, node := range nodes {
+			if node == nil {
+				continue
+			}
+			ast.Inspect(node, func(node ast.Node) bool {
+				switch n := node.(type) {
+				case *ast.IfStmt:
+					walk(branch, n.Init, n.Cond)
+					walk(true, n.Body, n.Else)
+					return false
+				case *ast.ForStmt:
+					walk(branch, n.Init, n.Cond)
+					walk(true, n.Post, n.Body)
+					return false
+				case *ast.RangeStmt:
+					walk(branch, n.X)
+					walk(true, n.Key, n.Value, n.Body)
+					return false
+				case *ast.SwitchStmt:
+					walk(branch, n.Init, n.Tag)
+					walk(true, n.Body)
+					return false
+				case *ast.TypeSwitchStmt:
+					walk(branch, n.Init, n.Assign)
+					walk(true, n.Body)
+					return false
+				case *ast.SelectStmt:
+					walk(true, n.Body)
+					return false
+				case *ast.CallExpr:
+					if call, ok := candidate(n); ok {
+						if _, bound := builds[call]; !bound {
+							builds[call] = nil
+						}
+					}
+				case *ast.AssignStmt:
+					bind(n.Lhs, n.Rhs, branch)
+				case *ast.ValueSpec:
+					names := make([]ast.Expr, len(n.Names))
+					for i, name := range n.Names {
+						names[i] = name
+					}
+					bind(names, n.Values, branch)
+				case *ast.CompositeLit:
+					for _, elt := range n.Elts {
+						if pair, ok := elt.(*ast.KeyValueExpr); ok {
+							elt = pair.Value
+						}
+						alias(elt)
+					}
+				case *ast.UnaryExpr:
+					if n.Op == token.AND {
+						alias(n.X)
+					}
+				}
+				return true
+			})
+		}
+	}
+	walk(false, decl)
+	if len(builds) == 0 {
+		return false
+	}
+	covered := map[ast.Node]bool{}
+	for call, obj := range builds {
+		if obj == nil {
+			return false
+		}
+		if got := receivers[obj]; got.assigned != 1 || got.dirs != 1 || got.ownDir || got.aliased || got.branch {
+			return false
+		}
+		for _, arg := range call.Args {
+			ast.Inspect(arg, func(node ast.Node) bool {
+				covered[node] = true
+				return true
+			})
+		}
+	}
+	foreign := true
+	ast.Inspect(decl, func(node ast.Node) bool {
+		if expr, ok := node.(ast.Expr); ok && !covered[expr] {
+			if s, ok := stringValue(expr); ok && s == "." {
+				foreign = false
+			}
+		}
+		return foreign
+	})
+	return foreign
+}
+
+// legionConstStrings resolves literals and file/local const references using the parser's lexical
+// bindings. An omitted const initializer repeats the preceding expression list, not just its first
+// value. Cycles in syntactically valid but ill-typed fixture code resolve to no string.
+func legionConstStrings(file *ast.File) func(ast.Expr) (string, bool) {
+	initializers := map[*ast.Object]ast.Expr{}
+	ast.Inspect(file, func(node ast.Node) bool {
+		decl, ok := node.(*ast.GenDecl)
+		if !ok || decl.Tok != token.CONST {
+			return true
+		}
+		var values []ast.Expr
+		for _, spec := range decl.Specs {
+			value := spec.(*ast.ValueSpec)
+			if len(value.Values) != 0 {
+				values = value.Values
+			}
+			for i, name := range value.Names {
+				if name.Obj != nil && i < len(values) {
+					initializers[name.Obj] = values[i]
+				}
+			}
+		}
+		return false
+	})
+	resolving := map[*ast.Object]bool{}
+	var resolve func(ast.Expr) (string, bool)
+	resolve = func(expr ast.Expr) (string, bool) {
+		switch e := expr.(type) {
+		case *ast.BasicLit:
+			if e.Kind == token.STRING {
+				s, err := strconv.Unquote(e.Value)
+				return s, err == nil
+			}
+		case *ast.ParenExpr:
+			return resolve(e.X)
+		case *ast.Ident:
+			if init, ok := initializers[e.Obj]; ok && !resolving[e.Obj] {
+				resolving[e.Obj] = true
+				s, ok := resolve(init)
+				delete(resolving, e.Obj)
+				return s, ok
+			}
+		}
+		return "", false
+	}
+	return resolve
+}
+
+// importName is the name file imports importPath under: its own name where it renames it, the
+// path's last element otherwise, and "" where it does not import it at all.
+func importName(file *ast.File, importPath string) string {
+	for _, spec := range file.Imports {
+		if p, err := strconv.Unquote(spec.Path.Value); err != nil || p != importPath {
+			continue
+		}
+		if spec.Name != nil {
+			return spec.Name.Name
+		}
+		return path.Base(importPath)
+	}
+	return ""
+}
