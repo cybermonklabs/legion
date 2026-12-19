@@ -242,10 +242,16 @@ Use the test result's `test.log` URI to locate its testlogs directory if the con
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 
-Envoy's Go tests start NATS in Docker, and the tests that need a Postgres read its address from the
-environment (`LEGION_TEST_PG_DSN` for the daemon's). That Postgres is CI's: the pgvector-textsearch row of
-`.github/ci-images.yaml` (PostgreSQL 18.6 with pgvector and `pg_textsearch` 1.5.1 preloaded), started as [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
-shows; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
+Envoy's Go tests run NATS inside the test process (`packages/envoy/internal/testnats`, the
+nats-server the binary links in), and only a test whose subject is a NATS release image starts that
+image. Under `bazel test`, a Go test target that needs a Postgres starts its own: it names
+`services = ["postgres"]`, `//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded),
+which gives its tests `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and
+`BROKER_TEST_DATABASE_URL`, and no Go test target receives the URL of a server a CI job runs, as
+[docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
+says. CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6
+with pgvector and `pg_textsearch` 1.5.1 preloaded), serves only the external non-Go tests that
+still read it; a plan test can fail on another major. Under `bazel test`, the daemon's NATS tests take the
 nats-servers their target's `nats_jetstream` service (one server) or `nats_jetstream_pool` service
 (eight, for tests that hold servers at once) runs, and the few that test a published release itself
 run containers of it through the image helper. A `go test`
