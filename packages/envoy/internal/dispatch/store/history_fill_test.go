@@ -254,6 +254,7 @@ func (h *historyRanges) all() []historyRange {
 // a passed fill only once no fill without a pass is owed, and then the one passed longest ago;
 // and a rest, where every owed fill passed over an event too recently to try again.
 func TestPickTakesAnOwedFillWithNoPassBeforeADuePassedOne(t *testing.T) {
+	t.Parallel()
 	const retry = 5 * time.Minute
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
 	at := func(ago time.Duration) *time.Time { passed := now.Add(-ago); return &passed }
