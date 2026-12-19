@@ -148,7 +148,7 @@ representatives=(
   packages/pi-legion/extensions/legion.test.ts
   packages/daemon/internal/daemon/bootgate_test.go
   packages/daemon/internal/daemon/imageprobe_test.go
-  packages/daemon/cmd/legion/controller_test.go
+  packages/daemon/internal/app/admincmd/controller_test.go
   .github/workflows/release.yaml
 )
 for index in "${!representatives[@]}"; do

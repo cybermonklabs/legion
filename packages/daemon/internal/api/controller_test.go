@@ -676,7 +676,7 @@ func (h *harness) serveSteps(steps []record.DesignStep) {
 // it gates them, so `legion controller start` can tell its controller which approvals its trees
 // wait on. A deployment that gates no step answers the empty list on the wire, never a missing
 // field: the CLI reads a missing field as a daemon that does not know the list and refuses to
-// start, so the two must be told apart (cmd/legion's fetchControllerSecret). The one word the
+// start, so the two must be told apart (admincmd's fetchControllerSecret). The one word the
 // route answered before is gone from the body with the field that carried it.
 func TestControllerSecretAnswersTheConfiguredSteps(t *testing.T) {
 	for _, tc := range []struct {

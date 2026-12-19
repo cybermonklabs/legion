@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -48,20 +49,20 @@ func newTreeWaitsCommand(stdout io.Writer) *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root, delivery, ref := args[0], args[1], args[2]
 			if !treeIssueKey.MatchString(root) || !treeIssueKey.MatchString(delivery) {
-				return usageError{errors.New("use full Dispatch issue keys for the tree and delivery")}
+				return clicmd.UsageError{Err: errors.New("use full Dispatch issue keys for the tree and delivery")}
 			}
 			if compare == delivery || cmd.Flags().Changed("compare") && !treeIssueKey.MatchString(compare) {
-				return usageError{errors.New("--compare needs a Dispatch issue key other than the delivery issue")}
+				return clicmd.UsageError{Err: errors.New("--compare needs a Dispatch issue key other than the delivery issue")}
 			}
 			parts := treeComment.FindStringSubmatch(ref)
 			if parts == nil || parts[1] != root && parts[1] != delivery {
-				return usageError{errors.New("use a full dispatch://KEY/comment/UUID reference on the tree or delivery issue")}
+				return clicmd.UsageError{Err: errors.New("use a full dispatch://KEY/comment/UUID reference on the tree or delivery issue")}
 			}
 			var pr *treePull
 			if cmd.Flags().Changed("pr") {
 				pr = parseTreePull(prURL)
 				if pr == nil {
-					return usageError{errors.New("--pr needs a full GitHub pull request URL")}
+					return clicmd.UsageError{Err: errors.New("--pr needs a full GitHub pull request URL")}
 				}
 			}
 			ctx, cancel := context.WithTimeout(cmd.Context(), programbound.Of(&treeRunTime))

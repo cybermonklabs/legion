@@ -12,6 +12,8 @@ go_library(
     deps = [
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
+        "//packages/daemon/internal/app/admincmd",
+        "//packages/daemon/internal/app/clicmd",
         "//packages/daemon/internal/clikit",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",

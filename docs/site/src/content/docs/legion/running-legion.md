@@ -1855,9 +1855,10 @@ The controller runs in your terminal as an interactive Oh My Pi session. It read
 its own, never `legion.yaml`; the repository's `deploy/kubernetes/daemon/controller.yaml.example` is
 the complete shape (rendered in the [configuration reference](/legion/legion/reference/config/)):
 
-1. Install Oh My Pi, then Legion's two plugins from the same image as the daemon
-   (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`, copied out as above). Set
-   `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
+1. Put `legion` and `legiond` from the daemon's release in one directory (`legion controller start`
+   runs in the `legiond` beside `legion`), then install Oh My Pi, then Legion's two plugins from the
+   same image as the daemon (`omp plugin install ./pi-envoy && omp plugin install ./pi-legion`,
+   copied out as above). Set `omp_invocation`, or `LEGION_OMP_PATH` to the absolute path of `omp`.
 2. Copy the example, set `project` to the daemon's project and `daemon_url` to the daemon's API as
    your machine reaches it (through a port-forward or a tunnel if need be), and put the operator
    token, the Envoy token, the agents' NATS seed (optional) and a Dispatch token for the controller
@@ -1882,7 +1883,9 @@ Closing the terminal leaves the project without one, and the daemon logs
 ## Upgrade
 
 1. **Pick the new image** and note its digest ([The worker image](#the-worker-image)), and take the
-   `legion` binary and both plugins from it.
+   `legion` and `legiond` binaries and both plugins from it. Keep `legiond` in the same directory as
+   `legion`: `legion start`, `legion config check` and `legion controller start` run the `legiond`
+   beside `legion`.
 2. **Update `legion.yaml`**: set `runtime.kubernetes.image` to the new digest and run
    `legion config check --config legion.yaml`.
 

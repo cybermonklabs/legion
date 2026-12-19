@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/modeltoken"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
@@ -36,7 +37,7 @@ func newModelTokenCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&cfg.Username, "username", "", "the Cognito machine user")
 	flags.StringVar(&cfg.ServiceAccountTokenFile, "service-account-token-file", "", "the pod's projected service-account token, the custom challenge's answer")
 	flags.StringVar(&cfg.Endpoint, "endpoint", "", "a Cognito endpoint in place of the region's own: a test's fake Cognito, or an override")
-	cmd.RunE = runs(func(ctx context.Context, args []string) int {
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int {
 		if len(args) > 0 {
 			fmt.Fprintf(stderr, "legion model-token: unexpected argument %q\n", args[0])
 			return 2

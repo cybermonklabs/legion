@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/programfile"
+	"github.com/sjawhar/legion/daemon/internal/app/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 )
 
@@ -36,6 +37,18 @@ func legionForForwardTest(t *testing.T) string {
 	return copy
 }
 
+func TestAdminForwardsBeforeSignalHandlers(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{{"controller", "start"}, {"probe-boot"}, {"merge-history-report"}} {
+		if got := forwardAtStartup(args); got != strings.Join(args, " ") {
+			t.Errorf("forwardAtStartup(%q) = %q", args, got)
+		}
+	}
+	if got := forwardAtStartup([]string{"controller", "other"}); got != "" {
+		t.Errorf("unknown controller command forwarded as %q", got)
+	}
+}
+
 func TestEachForwardedCommandExecsLegiondWithItsOwnArguments(t *testing.T) {
 	t.Parallel()
 	binary := legionForForwardTest(t)
@@ -49,6 +62,9 @@ func TestEachForwardedCommandExecsLegiondWithItsOwnArguments(t *testing.T) {
 		{"start", "--config", "/a path/legion.yaml"},
 		{"start", "--", "--check-config"},
 		{"config", "check", "--config", "/another path/legion.yaml"},
+		{"controller", "start", "--config", "/controller path/legion.yaml"},
+		{"probe-boot", "--config", "/probe path/legion.yaml"},
+		{"merge-history-report", "--config", "/report path/legion.yaml", "--project", "TEST"},
 	} {
 		cmd := exec.Command(binary, args...)
 		cmd.Env = append(os.Environ(), "FORWARD_ARGS="+argsFile)
@@ -121,7 +137,7 @@ func TestCancelledForwardDoesNotExecLegiond(t *testing.T) {
 		want := error(context.Canceled)
 		if kind == "term" {
 			cancel(errors.New(syscall.SIGTERM.String() + " signal received"))
-			want = exitCode(128 + int(syscall.SIGTERM))
+			want = clicmd.ExitCode(128 + int(syscall.SIGTERM))
 		} else {
 			cancel(context.Canceled)
 		}

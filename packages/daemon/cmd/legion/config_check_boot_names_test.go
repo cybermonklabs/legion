@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/app/legiontest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -251,14 +252,14 @@ func paneVariableRefusal(name string) string {
 // environment reaches no pane (PaneEnvironment drops it), so a provider key of that name is no
 // collision and is not refused.
 func TestConfigCheckRefusesWhatTheBootRefuses(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (legionState, and each
+	// Not parallel: it sets environment variables of the whole process (legiontest.LegionState, and each
 	// row's own daemon environment).
-	legionState(t)
+	legiontest.LegionState(t)
 	for _, tc := range bootNameRows() {
 		t.Run(tc.name, func(t *testing.T) {
 			var config string
 			if tc.kubernetes {
-				config = kubernetesCheckConfig(t, tc.extra)
+				config = legiontest.KubernetesCheckConfig(t, tc.extra)
 			} else {
 				config, _ = workflowConfig(t, 13370, tc.extra)
 			}
