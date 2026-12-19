@@ -3670,6 +3670,37 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// A first start is a start, not a return, in either state the settle's first rejoin clause reads
+			// (Step.lean guards both states with «at» != 0): x is done at h; q needs x, attests it, implements
+			// nothing, its own pull request merged to main, its join stale (x at h0), passed before its first step.
+			// The settle leaves q. A Go that guards only the running state rejoins it.
+			name:   "first_start_guard_passed_at_0",
+			start:  firstStartGuard(workflow.TaskPassed, 0),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check:  firstStartGuardLeft(workflow.TaskPassed, 0),
+		},
+		{
+			// The same state past its first step: the stale join rejoins q, its join attempt raised and its join asked.
+			name:   "first_start_guard_passed_at_1",
+			start:  firstStartGuard(workflow.TaskPassed, 1),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check:  firstStartGuardRejoined,
+		},
+		{
+			// q running before its first step, waiting for nothing: the settle leaves it for the engine's start.
+			name:   "first_start_guard_running_at_0",
+			start:  firstStartGuard(workflow.TaskRunning, 0),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check:  firstStartGuardLeft(workflow.TaskRunning, 0),
+		},
+		{
+			// q running at its first step, waiting for nothing: the stale join rejoins it.
+			name:   "first_start_guard_running_at_1",
+			start:  firstStartGuard(workflow.TaskRunning, 1),
+			events: []workflow.Event{workflow.NewSettle(100)},
+			check:  firstStartGuardRejoined,
+		},
+		{
 			// LEGION 2026-12-18 17:14Z, the copy's Faults/LateReportTaken.lean controls: the review returned a, then
 			// a's own pull request merged, then c's reviewer reports at c1 with its row uncompleted (late). Main takes
 			// such a report (workflow/attestation.go:43-45 at 689380f4), and so does the narrowed row 7
@@ -4210,6 +4241,61 @@ func firstStartWaits() workflow.State {
 		Rows: []workflow.Row{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "ia", Commit: "ha",
 			Verdict: workflow.VerdictPass, Completed: 50}},
 		LastEffect: 10,
+	}
+}
+
+// firstStartGuard is the state of the first-start guard's cases: x implements and is done at its passed head h; q
+// needs x and attests it (its one step tests), implements nothing, in state at place at, its own pull request merged
+// to main at hq, its join holding x at h0, so stale. Neither holds a run, a wait or evidence.
+func firstStartGuard(state workflow.TaskState, at int64) workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl-x", Implements: true,
+		Type: workflow.TypeImplementation}
+	test := workflow.LineStep{Phase: workflow.Testing, Role: workflow.Tester, Claim: "test-q", Attests: true,
+		Type: workflow.TypeTesting}
+	return workflow.State{
+		Issue: "LEG-7", Tree: "LEG-1", Generation: 1, Owner: "LEG-1/architect", Attests: true, MovedAt: 50,
+		RunningAgentsKnown: true,
+		Tasks: []workflow.Task{
+			{ID: "x", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskDone, PassedHead: "h",
+				PullState: workflow.PullRequestMerged, PullHead: "h"},
+			{ID: "q", Line: []workflow.LineStep{test}, At: at, State: state, Needs: []string{"x"},
+				PassedHead: "hq", JoinedHead: "hq", JoinedInputs: []workflow.Input{{Key: "x", Head: "h0"}},
+				JoinAttempt: 1, PullState: workflow.PullRequestMerged, PullHead: "hq"},
+		},
+	}
+}
+
+// firstStartGuardLeft checks that the settle left q as it was, in state at place at with Pass 0 and join attempt
+// 1, and asked no join of it.
+func firstStartGuardLeft(state workflow.TaskState, at int64) func(*testing.T, []workflow.State, [][]workflow.Effect) {
+	return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+		q := states[0].Tasks[1]
+		if q.State != state || q.At != at || q.Pass != 0 || q.JoinAttempt != 1 || q.Wait != "" {
+			t.Errorf("the settle left q %s at %d waiting %q, Pass %d, attempt %d; want it %s at %d, waiting for "+
+				"nothing, Pass 0, attempt 1", q.State, q.At, q.Wait, q.Pass, q.JoinAttempt, state, at)
+		}
+		for _, e := range effects[0] {
+			if e.Kind == workflow.EffectJoin && e.Join.Task == "q" {
+				t.Errorf("the settle asked a join of q (attempt %d); want none", e.Join.Attempt)
+			}
+		}
+	}
+}
+
+// firstStartGuardRejoined checks that the settle rejoined q: running, waiting for its join at attempt 2, Pass 1,
+// with that join asked.
+func firstStartGuardRejoined(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+	q := states[0].Tasks[1]
+	if q.State != workflow.TaskRunning || q.Wait != workflow.WaitJoin || q.Pass != 1 || q.JoinAttempt != 2 {
+		t.Errorf("the settle left q %s at %d waiting %q, Pass %d, attempt %d; want it running, waiting for its join, "+
+			"Pass 1, attempt 2", q.State, q.At, q.Wait, q.Pass, q.JoinAttempt)
+	}
+	asked := false
+	for _, e := range effects[0] {
+		asked = asked || e.Kind == workflow.EffectJoin && e.Join.Task == "q" && e.Join.Attempt == 2
+	}
+	if !asked {
+		t.Errorf("the settle asked no join of q at attempt 2")
 	}
 }
 
