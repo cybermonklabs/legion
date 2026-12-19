@@ -813,7 +813,7 @@ func TestABindWhoseLeaseIsHeldElsewhereChangesNothing(t *testing.T) {
 	t.Cleanup(releaseLease)
 	testwait.Receive(t, fmt.Sprintf("the other caller to take the %s lease", consumerLease(bus.DispatchDeliveryDurable)), taken)
 
-	intake := newIntake(tuningFor(t), natsClient, pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, dayLongHoldRows{leases}, newFakeGitHub(t).newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	tries := newHoldTries()
 	tries.on(intake)
 	startIntake(t, intake)
@@ -826,7 +826,9 @@ func TestABindWhoseLeaseIsHeldElsewhereChangesNothing(t *testing.T) {
 		}
 		return n
 	}
-	// Three of the take-over's tries, each skipped (duty writes the line as it skips, once a try):
+	// Three of the take-over's tries, each skipped (duty writes the line as it skips, once a try),
+	// on a hold clock whose moves pass the hold's renewals, so the intake's hold rows last a day on the
+	// database's clock (dayLongHoldRows):
 	// the intake's try at its start and two after it, counted, not slept, so the durable is read
 	// after those tries rather than before them. A try that takes the durable over ends the tries
 	// (the intake then delivers and tries no more), and the checks below say what changed.

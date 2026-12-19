@@ -36,9 +36,10 @@ func lossWatchers(durable *heldDurable) int {
 //   - every create refused by the grant (bus.ErrPublishDenied, which the take-over does not try
 //     again): the holder takes the durable over at each of its tries and stops each delivery with
 //     nothing handed back. Its tries run on a fake hold clock the row moves one durableBindInterval
-//     at a time (holdTries), each try ending before the next move. After six creates under one hold,
-//     which still names the holder, at most one watcher is left running: the latest attempt's, until
-//     its stop.
+//     at a time (holdTries), each try ending before the next move, past the hold's renewals, so the
+//     holder's rows last a day on the database's clock (startIntakeProcessWithDayLongRows). After six
+//     creates under one hold, which still names the holder, at most one watcher is left running:
+//     the latest attempt's, until its stop.
 //   - a create that succeeds (the control): the bound delivery's watcher runs, one, which shows the
 //     count sees a watcher.
 //
@@ -70,7 +71,7 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			// The stream the durable is on; the holder creates no stream of its own.
 			publisher := intakeTestClient(t)
 			tries := newHoldTries()
-			holder := startIntakeProcessWith(t, pool, testnats.URL(t), nil, tries.on)
+			holder := startIntakeProcessWithDayLongRows(t, pool, testnats.URL(t), nil, tries.on)
 			watchers := func() int { return lossWatchers(&holder.intake.heldDurable) }
 			delivers := tries.first(t, "the holder's try for the durable as it starts")
 			if !tc.refuse {
@@ -424,7 +425,9 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	}
 	t.Cleanup(client.Close)
 	handed := make(chan *natsgo.Msg, 1)
-	durable := newHeldDurable(tuningFor(t), client, deliveryTestLeases(t, pool), deliveryConsumerConfig, intakeKeyWithoutWindow,
+	// Its hold renews on a fake clock the row moves, so the row lasts a day on the database's clock
+	// (dayLongHoldRows): no span of the wall clock between the moves lapses it.
+	durable := newHeldDurable(tuningFor(t), client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig, intakeKeyWithoutWindow,
 		func(_ *intakeDelivery, message intakeMessage) {
 			select {
 			case handed <- message.msg:
@@ -572,7 +575,9 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	releaseKeying := sync.OnceFunc(func() { close(letKeyingGo) })
 	t.Cleanup(releaseKeying)
 	tuning := tuningFor(t)
-	durable := newHeldDurable(tuning, client, deliveryTestLeases(t, pool), deliveryConsumerConfig,
+	// Its hold renews on a fake clock the row moves, so the row lasts a day on the database's clock
+	// (dayLongHoldRows): no span of the wall clock between the moves lapses it.
+	durable := newHeldDurable(tuning, client, dayLongHoldRows{deliveryTestLeases(t, pool)}, deliveryConsumerConfig,
 		func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
 			entered.Do(func() { close(keying) })
 			<-letKeyingGo
