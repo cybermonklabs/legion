@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,47 +79,195 @@ func TestAKeywordSearchWhoseExactReadRunsOutAnswersItsCappedReadInATransactionOf
 	}
 }
 
-// A query that writes a phrase reads the capped read alone, by keywords and by meaning: the exact
-// read tests the phrase on every match of each of its words, which answers no search of a large
-// corpus within its bound, so no search waits on it first. The record names a capped read and no
-// exact one, and the count, which is the read's own hits, is marked as at least that many. A search
-// by meaning embeds its query beside the read and waits for the embedding after it (embed_wait).
-func TestAQueryThatWritesAPhraseTakesTheCappedReadAlone(t *testing.T) {
+// A query that writes a phrase takes the exact read first, as every query does, by keywords and
+// by meaning: PHRASE's 150 issues hold the phrase's two words twice and apart in a short title, so
+// they score above the three that hold the phrase once in a long one, which lie below the first 100
+// rows of the issue index the capped read's slice reads. The exact read answers those three, its
+// count exact; its record names the exact read and no capped one. A search by meaning embeds its
+// query beside the read and waits for the embedding after it (embed_wait).
+func TestAPhraseWhoseMatchesLieBelowEachKindsFirstSliceIsAnsweredByTheExactRead(t *testing.T) {
 	t.Parallel()
-	const title, spec, phrase = "Quillmotor gearbox maintenance", "Routine upkeep notes.", `"quillmotor gearbox"`
-	embedder := &fakeEmbedder{vectors: map[string][]float32{issueEmbeddingText(title, spec): angledVector(0.9, 2), phrase: queryVector()}}
+	ctx := context.Background()
+	const phrase = `"lantern whistle"`
+	embedder := &fakeEmbedder{vectors: map[string][]float32{phrase: queryVector()}}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
-	issue := createInteractionIssue(t, handler, "PHRASE", title, spec)
+	createInteractionIssue(t, handler, "PHRASE", "Phrase notes", "Nothing of the words.")
+	seedExec(t, database, "PHRASE's issues that hold the words apart", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'PHRASE-' || (100 + n), 'PHRASE', 100 + n, 'Whistle beside lantern beside whistle beside lantern ' || n,
+		       '{"kind":"user","id":"alice"}', 'A' || n
+		from generate_series(1, 150) n`)
+	seedExec(t, database, "PHRASE's issues that hold the phrase", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'PHRASE-' || (300 + n), 'PHRASE', 300 + n,
+		       'A long account of the harbour, the lighthouse, the keeper, the tide tables, the ferry timetable and one lantern whistle ' || n,
+		       '{"kind":"user","id":"alice"}', 'B' || n
+		from generate_series(1, 3) n`)
+	drainSearchItems(t, ctx, database)
 	processAllPending(t, database, embedder)
+	needles := []string{"PHRASE-301", "PHRASE-302", "PHRASE-303"}
 	for _, row := range []struct {
 		name  string
 		query url.Values
 		steps []string
 	}{
 		{"by keywords", url.Values{"q": {phrase}, "keywords_only": {"true"}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepBM25Capped, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
+			[]string{searchStepKeys, searchStepNumnode, searchStepBM25Read, searchStepStatement, searchStepPostMarks, searchStepDisplay}},
 		{"by meaning", url.Values{"q": {phrase}},
-			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepBM25Capped, searchStepEmbedWait, searchStepStatement, searchStepPostMarks,
+			[]string{searchStepKeys, searchStepNumnode, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepPostMarks,
 				searchStepDisplay}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := serveSearch(handler, searchAs("/api/v1/search/results?"+row.query.Encode(), "alice", ""))
 			id := searchIDOf(t, "the phrase's search", response)
 			answer := decodeBody[displaymodel.SearchResponse](t, response)
-			if !slices.ContainsFunc(answer.Results, func(hit displaymodel.SearchResult) bool { return hit.ID == issue.Key }) {
-				t.Fatalf("the phrase's search answered %+v, want the issue %s", answer, issue.Key)
+			var found []string
+			for _, hit := range answer.Results {
+				if hit.Kind == "issue" && strings.HasPrefix(hit.ID, "PHRASE-") {
+					found = append(found, hit.ID)
+				}
+			}
+			slices.Sort(found)
+			if !slices.Equal(found, needles) {
+				t.Fatalf("the phrase's search answered the issues %v, want %v, which lie below the capped read's first slice", found, needles)
 			}
 			served.detached.Wait()
 			record := oneSearchRecord(t, database, "id = $1::uuid", id)
 			if names := searchStepNames(record.Steps); !slices.Equal(names, row.steps) {
 				t.Fatalf("the steps are %v, want %v", names, row.steps)
 			}
-			if row.query.Has("keywords_only") && (answer.Total != 1 || !answer.TotalCapped) {
-				t.Errorf("the phrase's search by keywords counted %d, capped %v, want its one hit marked as a lower bound",
-					answer.Total, answer.TotalCapped)
+			if row.query.Has("keywords_only") && (answer.Total != len(needles) || answer.TotalCapped) {
+				t.Errorf("the phrase's search by keywords counted %d, capped %v, want its %d hits counted exactly",
+					answer.Total, answer.TotalCapped, len(needles))
 			}
 		})
 	}
+}
+
+// wordsBudgetPlanted is the budget a test server plants for the count of a condition's words
+// (server.searchWordsBudget): one the count passes at its first check, after 256 rows, as a cold
+// count would pass searchConditionWordsBudget.
+const wordsBudgetPlanted = time.Nanosecond
+
+// requireTheWordsCountGivesUp probes the planted read: the read's text holds the planted budget in
+// place of searchConditionWordsBudget's, and the words function at that budget, over the words of
+// phrase, gives up after its first 256 rows, marking its count incomplete with a row of no kind.
+func requireTheWordsCountGivesUp(t *testing.T, database *store.Store, phrase string) {
+	t.Helper()
+	planted := searchConditionWordsBudgetOf(wordsBudgetPlanted)
+	read, _ := searchParameters{wordsBudget: wordsBudgetPlanted}.bm25Read(searchBM25Narrow)
+	if !strings.Contains(read, planted) || strings.Contains(read, searchConditionWordsBudgetLiteral) {
+		t.Fatalf("the planted read holds no budget %s in place of %s", planted, searchConditionWordsBudgetLiteral)
+	}
+	var rows, kinds int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*), count(w.kind) from public.`+searchConditionWordsFunction+
+		`(plainto_tsquery('english', $1), 100001, `+planted+`) w`, phrase).Scan(&rows, &kinds); err != nil {
+		t.Fatalf("count the phrase's words at the planted budget: %v", err)
+	}
+	if rows != 257 || kinds != 256 {
+		t.Errorf("the words count at the planted budget answers %d rows, %d with a kind, want 257 and 256: it gave up after its first check", rows, kinds)
+	}
+}
+
+// A search whose count of its condition's words passes its budget gives that count up and answers
+// as the bounds of its exact pass let it: the count stops at the budget inside the read's own
+// statement (requireTheWordsCountGivesUp), and the read takes the ordered scans, whose answer is
+// exact. GIVEUP holds 300 issues that hold the phrase's words apart, more than the count's first
+// check, and five whose short titles hold the phrase.
+//
+//   - With the exact pass free, the answer is the exact one: the five issues, counted exactly, no
+//     lower bound, and the record names the exact read alone.
+//   - With search_items held past the exact pass's 300 ms bound, the phrase's exact read ends at
+//     that bound and the capped read waits in a transaction of its own, begun after it, within the
+//     keyword half's bound; released, the search answers the capped read's hits, the five issues,
+//     their count marked as a lower bound (N+), and the record names the exact read timed out and
+//     the capped read after it.
+func TestAWordsCountPastItsBudgetGivesUpAndTheSearchStaysInsideItsBounds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "GIVEUP", "Give-up notes", "Nothing of the words.")
+	seedExec(t, database, "GIVEUP's issues that hold the words apart", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'GIVEUP-' || (100 + n), 'GIVEUP', 100 + n,
+		       'A long account of the harbour, the lighthouse, whistle, the keeper, the tide tables and the lantern ' || n,
+		       '{"kind":"user","id":"alice"}', 'A' || n
+		from generate_series(1, 300) n`)
+	seedExec(t, database, "GIVEUP's issues that hold the phrase", `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'GIVEUP-' || (500 + n), 'GIVEUP', 500 + n, 'Lantern whistle ' || n, '{"kind":"user","id":"alice"}', 'B' || n
+		from generate_series(1, 5) n`)
+	drainSearchItems(t, ctx, database)
+	served.searchWordsBudget = wordsBudgetPlanted
+	const phrase = `"lantern whistle"`
+	needles := []string{"GIVEUP-501", "GIVEUP-502", "GIVEUP-503", "GIVEUP-504", "GIVEUP-505"}
+	target := "/api/v1/search/results?" + url.Values{"q": {phrase}, "keywords_only": {"true"}}.Encode()
+	hits := func(answer displaymodel.SearchResponse) []string {
+		var found []string
+		for _, hit := range answer.Results {
+			if hit.Kind == "issue" && strings.HasPrefix(hit.ID, "GIVEUP-") {
+				found = append(found, hit.ID)
+			}
+		}
+		slices.Sort(found)
+		return found
+	}
+
+	t.Run("the exact pass free", func(t *testing.T) {
+		requireTheWordsCountGivesUp(t, database, phrase)
+		response := serveSearch(handler, searchAs(target, "alice", ""))
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if found := hits(answer); !slices.Equal(found, needles) || answer.Total != len(needles) || answer.TotalCapped {
+			t.Errorf("the search whose words count gave up answered the issues %v, a total of %d capped %v; want %v counted exactly, no lower bound",
+				found, answer.Total, answer.TotalCapped, needles)
+		}
+		served.detached.Wait()
+		record := oneSearchRecord(t, database, "id = $1::uuid", searchIDOf(t, "the search whose words count gave up", response))
+		want := []string{searchStepKeys, searchStepNumnode, searchStepBM25Read, searchStepStatement, searchStepPostMarks, searchStepDisplay}
+		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
+			t.Errorf("the steps are %v, want %v", names, want)
+		}
+	})
+
+	t.Run("the exact pass held past its bound", func(t *testing.T) {
+		requireTheWordsCountGivesUp(t, database, phrase)
+		served.searchExactRead = 300 * time.Millisecond
+		release := holdLock(t, database, "lock table search_items in access exclusive mode")
+		var began time.Time
+		if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&began); err != nil {
+			t.Fatalf("read the database's clock: %v", err)
+		}
+		started := time.Now()
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		request := searchAs(target, "alice", "")
+		go func() { answered <- serveSearch(handler, request) }()
+		capped := awaitWaitingCappedBM25Read(t, database, answered)
+		waited := time.Since(started)
+		release()
+		response := awaitResponse(t, answered)
+		if waited >= searchKeywordBound {
+			t.Errorf("the capped read began waiting %s after the search began, want within the keyword half's %s", waited, searchKeywordBound)
+		}
+		if exactEnded := began.Add(served.searchExactRead); !capped.After(exactEnded) {
+			t.Errorf("the capped read waited in a transaction begun at %s, before %s, the earliest the exact read's bound could end it", capped, exactEnded)
+		}
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if found := hits(answer); !slices.Equal(found, needles) || answer.Total != len(needles) || !answer.TotalCapped {
+			t.Errorf("the search whose exact pass ran out answered the issues %v, a total of %d capped %v; want %v marked as a lower bound",
+				found, answer.Total, answer.TotalCapped, needles)
+		}
+		served.detached.Wait()
+		record := oneSearchRecord(t, database, "id = $1::uuid", searchIDOf(t, "the search whose exact pass ran out", response))
+		want := []string{searchStepKeys, searchStepNumnode, searchStepBM25Read, searchStepBM25Capped, searchStepStatement, searchStepPostMarks, searchStepDisplay}
+		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
+			t.Fatalf("the steps are %v, want %v", names, want)
+		}
+		for _, step := range record.Steps {
+			if outcome := map[bool]string{true: searchOutcomeTimedOut, false: searchOutcomeOK}[step.Name == searchStepBM25Read]; step.Outcome != outcome {
+				t.Errorf("the step %s ended %s, want %s", step.Name, step.Outcome, outcome)
+			}
+		}
+	})
 }
 
 // A capped read whose slices hold fewer hits than a page reads deeper slices (deepenBM25Read): a
@@ -234,11 +383,10 @@ func TestTheKeywordCountCountsNoItemOfNoProjectItsReaderMayNotSee(t *testing.T) 
 	}
 }
 
-// The count of a search by keywords whose exact read answered is exact, and marks only a phrase's,
-// which reads the capped read alone. MARK holds 120 issues holding quorrel, more than the read's
-// depth, ten of them vantle too. A complete read counts its own hits; one word, two words, a filter
-// or a kind past the read's depth count the matches' rows; a phrase counts its read's hits, a lower
-// bound.
+// The count of a search by keywords whose exact read answered is exact, a phrase's too, which
+// takes the exact read first as every query does. MARK holds 120 issues holding quorrel, more than
+// the read's depth, ten of them vantle too. A complete read counts its own hits; one word, two
+// words, a phrase, a filter or a kind past the read's depth count the matches' rows.
 func TestTheKeywordCountAfterAnAnsweredExactReadIsExact(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
@@ -252,7 +400,7 @@ func TestTheKeywordCountAfterAnAnsweredExactReadIsExact(t *testing.T) {
 		{"one word", url.Values{"q": {"quorrel"}}, 120, false},
 		{"a complete read", url.Values{"q": {"vantle"}}, 10, false},
 		{"two words", url.Values{"q": {"quorrel vantle"}}, 120, false},
-		{"a phrase", url.Values{"q": {`"quorrel crowd"`}}, 0, true},
+		{"a phrase", url.Values{"q": {`"quorrel crowd"`}}, 110, false},
 		{"a filter", url.Values{"q": {"quorrel"}, "author": {"alice"}}, 120, false},
 		{"a kind", url.Values{"q": {"quorrel"}, "kind": {"issue"}}, 120, false},
 	} {

@@ -46,7 +46,8 @@ func TestTheHeadClaimTryRestoresTheExactLockTimeout(t *testing.T) {
 		read <- err
 	}()
 	awaitBlocked(t, pool, pid, "the post-claim head read")
-	time.Sleep(2500 * time.Millisecond)
+	testwait.Quiet(t, "the post-claim head read's answer while the holder keeps the row", read, 2500*time.Millisecond,
+		"the holder keeps the head row past the claim's own short lock_timeout while the read waits; an answer is the one sign the read gave up, and nothing reports a wait that goes on")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -156,14 +157,14 @@ func TestAHeadClaimProbeBoundsSuccessiveOlderWriters(t *testing.T) {
 		}
 		return queued, queued
 	})
-	time.Sleep(each)
+	testwait.Span(t, each, "the first older writer holds its claim for this long, the stimulus the probes are measured against; nothing of the head write shows the hold has lasted it")
 	if err := h.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := testwait.Receive(t, "the second older claim writer", granted); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(each)
+	testwait.Span(t, each, "the second older writer holds its claim for this long, the stimulus the probes are measured against; nothing of the head write shows the hold has lasted it")
 	if err := w1.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}

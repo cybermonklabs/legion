@@ -66,9 +66,8 @@ const (
 	// path the read took (searchStep.Path).
 	searchStepBM25Read = "bm25_read"
 	// searchStepBM25Capped is the capped form of that read, which a search by keywords runs in a
-	// transaction of its own where its exact read or the statement after it ran past its bound, and
-	// every search of the present runs in place of the exact read for a query that writes a phrase
-	// (runKeywordSearch, readBM25, readCappedBM25).
+	// transaction of its own where its exact read or the statement after it ran past its bound
+	// (runKeywordSearch, readCappedBM25).
 	searchStepBM25Capped = "bm25_capped"
 	// searchStepStatement is the keyword or meaning statement over the query as typed.
 	searchStepStatement = "statement"

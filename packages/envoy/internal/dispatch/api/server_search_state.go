@@ -140,6 +140,11 @@ type serverSearchState struct {
 	// test sets it, so a read it holds runs past a bound of its own, on that test's server alone,
 	// and the search reads the capped form after it.
 	searchExactRead time.Duration
+	// searchWordsBudget overrides the budget of a bm25 read's count of its condition's words
+	// (searchConditionWordsBudget); zero, which every server the deployment builds leaves it,
+	// keeps that budget. Only a test sets it, so the count gives up at a budget of its own, on that
+	// test's server alone.
+	searchWordsBudget time.Duration
 	// searchCutKeywordBudget overrides the part of the bound a search at a cut keeps for the
 	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
 	// server the deployment builds leaves it, means searchKeywordBudgetAtACut. Only a test sets

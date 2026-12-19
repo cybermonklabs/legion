@@ -63,7 +63,7 @@ func requireBatchOpensNoLongTransaction(t *testing.T, database *store.Store, hol
 	if returned > 0 && whileHeld != nil {
 		whileHeld()
 	}
-	time.Sleep(6*time.Second - time.Since(started))
+	testwait.Span(t, 6*time.Second-time.Since(started), "the holder keeps the lock 6 s, past a transaction's bound, the stimulus the batch's transactions are sampled against; nothing of the batch shows the hold has lasted it")
 	if _, err := holder.Exec(ctx, release, args...); err != nil {
 		t.Fatal(err)
 	}

@@ -8137,23 +8137,21 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 		return held
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for {
-		waiting := listener.readsDuringTakeOver(resumeSession.SessionID) >= 5
+	testwait.Until(t, "the senders to wait out the take-over", func() (string, bool) {
+		reads := listener.readsDuringTakeOver(resumeSession.SessionID)
+		waiting := reads >= 5
 		for _, delivery := range deliveries {
 			waiting = waiting && claimed(delivery)
 		}
-		if waiting {
-			return
-		}
-		if time.Now().After(deadline) {
+		if !waiting && time.Now().After(deadline) {
 			for _, delivery := range deliveries {
 				t.Errorf("%s reads %v", delivery.what, delivery.attempts(t, database))
 			}
 			t.Fatalf("the senders were not waiting out the take-over within 10s: %d reads of the session during it, "+
-				"want at least 5 with every attempt pending under its claim", listener.readsDuringTakeOver(resumeSession.SessionID))
+				"want at least 5 with every attempt pending under its claim", reads)
 		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return fmt.Sprintf("%d reads of the session during the take-over", reads), waiting
+	})
 }
 
 // quickTakeoverWindow is how long a sender keeps trying a listener being replaced in the subtest
@@ -9706,7 +9704,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	var afterResume []int64
 	for range 6 {
 		afterResume = append(afterResume, writeKeywordFillComments(t, database, 5)...)
-		time.Sleep(2500 * time.Millisecond)
+		testwait.Span(t, 2500*time.Millisecond, "the events are spread across the hold's renewal intervals, so the resumed process's timers and wakes each get their turn; the spacing is the stimulus, and no state reports a turn not taken")
 	}
 	textversionstest.AwaitRowsUntil(t, database, afterResume, nil)
 

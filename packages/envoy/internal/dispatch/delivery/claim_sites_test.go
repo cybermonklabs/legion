@@ -496,14 +496,14 @@ func TestSuccessiveOlderClaimsKeepEveryClaimSiteTransactionShort(t *testing.T) {
 			answered := make(chan error, 1)
 			go func() { answered <- call.run(claimSiteContext(context.Background(), delivery), pool) }()
 			claimSiteAwaitQueued(t, database.Pool, name, firstPID, answered)
-			time.Sleep(each)
+			testwait.Span(t, each, "the first older writer holds its claim for this long, the stimulus the call's probes are measured against; nothing of the call shows the hold has lasted it")
 			if err := first.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if err := testwait.Receive(t, "the second older claim writer", granted); err != nil {
 				t.Fatal(err)
 			}
-			time.Sleep(each)
+			testwait.Span(t, each, "the second older writer holds its claim for this long, the stimulus the call's probes are measured against; nothing of the call shows the hold has lasted it")
 			if err := second.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}

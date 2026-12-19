@@ -3,14 +3,13 @@
 // Store.Migrate from the call to its return, prints that time against --bound, and drops the
 // database.
 //
-// Why it is measured, and where: the store's tests build their templates from one cold migration
-// (storetest's Open, and the store package's own templates), so each run of them pays the
-// migration's time before the tests that need the schema start. The bound, 20 s, holds for this
-// command built with -race and run on a native arm64 machine, as CI's ubuntu-24.04-arm runners
-// are, against a Postgres server started with CI's service command line
-// (.github/scripts/postgres-service-settings.sh --command); under gVisor the same run takes about
-// three times as long. No CI job runs it: the store's README says how to ("A cold migration of
-// the whole set stays under 20 s").
+// Why it is measured, and where: the bound is 20 s on CI's runner.
+// The store's tests build their templates from one cold migration (storetest's Open, and the store
+// package's own templates) under -race, so each of their runs pays the migration's time before the
+// tests that need the schema start. So CI times it where they run: the package's test
+// coldmigration_test calls the command's run in its race-built test binary, in test-arm64 on
+// ubuntu-24.04-arm, alone in its leg, against a PostgreSQL server of its own. Under gVisor the same
+// run takes about three times as long, so a time read there does not judge the bound.
 //
 // It prints two lines on stdout: the count of migrations, the time and the bound, then
 // "cold migration: ok" or "cold migration: OVER THE BOUND: <seconds> s is above <bound>". It exits

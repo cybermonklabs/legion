@@ -341,12 +341,8 @@ func TestAHeadMoveWaitsOutsideForADestinationRowAnEarlierBuildHolds(t *testing.T
 			go func() {
 				written <- UpsertPullRequestHead(ctx, writer, broker, attributedHeadRow(184, &reached, sourceBranch))
 			}()
-			time.Sleep(storetest.HeldWaitSpan)
-			select {
-			case err := <-written:
-				t.Fatalf("the head write answered %v while the destination's row was held", err)
-			default:
-			}
+			testwait.Quiet(t, "the head write's answer while the destination's row is held", written, storetest.HeldWaitSpan,
+				"the destination's row is held this long, past a transaction's bound, while the write waits; an answer is the one sign it stopped waiting, and nothing reports a wait that goes on")
 			requireNoWaitCycle(t, pool, "while the destination's row is held")
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatal(err)
@@ -478,7 +474,7 @@ func TestAHeadWriteBesideAnOldHeadWriterWaitingOnAnOwnerFormsNoCycle(t *testing.
 	deadline := time.Now().Add(storetest.HeldWaitSpan)
 	for time.Now().Before(deadline) {
 		requireNoWaitCycle(t, pool, "with the old writer waiting on the owner")
-		time.Sleep(500 * time.Millisecond)
+		testwait.Span(t, 500*time.Millisecond, "the owner is held for HeldWaitSpan while the writers wait, and the lock graph is read again across it; no state shows a cycle that has not formed")
 	}
 	if err := third.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -553,7 +549,7 @@ func TestAHeadMoveOutlastsAQueueOfOwnerHolders(t *testing.T) {
 	for round := range rounds {
 		storetest.WaitForSessionBehind(t, database, current.tx, name, store.OwnerHoldStatement)
 		if round == 0 {
-			time.Sleep(time.Until(first.Add(storetest.HeldWaitSpan)))
+			testwait.Span(t, time.Until(first.Add(storetest.HeldWaitSpan)), "the first holder keeps the owner past a transaction's bound before the queue moves on, the stimulus the writer's transactions are measured against; nothing of the writer shows the hold has lasted it")
 		}
 		next := queueOwnerHolder(t, pool, owner)
 		requireNoWaitCycle(t, pool, fmt.Sprintf("at round %d", round+1))
@@ -628,13 +624,9 @@ func TestADuplicateHeadDeliveryWaitsInRollbackOnlyProbes(t *testing.T) {
 				}
 				return queued, queued
 			})
-			time.Sleep(storetest.HeldWaitSpan)
+			testwait.Quiet(t, "the duplicate's answer before the older claim ended", written, storetest.HeldWaitSpan,
+				"the older claim is held this long, past a transaction's bound, while the duplicate waits; an answer is the one sign it stopped waiting, and nothing reports a wait that goes on")
 			requireNoWaitCycle(t, pool, "while the older delivery claim is uncommitted")
-			select {
-			case err := <-written:
-				t.Fatalf("the duplicate answered %v before the older claim ended", err)
-			default:
-			}
 			end := old.Rollback
 			wantSHA := "this-writer"
 			if commits {

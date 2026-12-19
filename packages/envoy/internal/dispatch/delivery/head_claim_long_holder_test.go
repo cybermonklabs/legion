@@ -63,12 +63,8 @@ func TestAnOlderHeadClaimHeldPastFiveSecondsKeepsNoEffectTransactionOpen(t *test
 				return queued, queued
 			})
 			held := time.Now()
-			time.Sleep(storetest.HeldWaitSpan)
-			select {
-			case err := <-written:
-				t.Fatalf("the duplicate answered %v before the older claim ended", err)
-			default:
-			}
+			testwait.Quiet(t, "the duplicate's answer before the older claim ended", written, storetest.HeldWaitSpan,
+				"the older claim is held this long, past a transaction's bound, while the duplicate waits; an answer is the one sign it stopped waiting, and nothing reports a wait that goes on")
 			end, wantSHA := old.Rollback, "this-writer"
 			if commits {
 				end, wantSHA = old.Commit, "older-writer"

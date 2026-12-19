@@ -74,7 +74,8 @@ func TestInterleavedJudgementsKeepTheirOrderBehindAMarkerHeldPastSeveralTries(t 
 	waiting(1)
 	go func() { inserted, err := s.RecordGroup(t.Context(), stale); results <- result{2, inserted, err} }()
 	waiting(2)
-	time.Sleep(storetest.HeldWaitSpan)
+	testwait.Quiet(t, "a judgement writer's answer while the row is held", results, storetest.HeldWaitSpan,
+		"the row is held this long, past a transaction's bound, while both writers wait; an answer is the one sign one stopped waiting, and nothing reports a wait that goes on")
 	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}

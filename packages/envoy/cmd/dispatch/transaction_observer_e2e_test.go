@@ -69,6 +69,9 @@ var (
 // next case starts, so no two windows meet.
 const txobsSettle = time.Second
 
+// txobsSettleWhy is the reason each wait for a case's settle gives testwait.Span.
+const txobsSettleWhy = "the observer reads by wall-clock window, and the next case starts only once this case's window has closed, which no state of the run reports"
+
 var txobsEndOfTime = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // txobsWay is one fixture way: the hook's name for it, the function of
@@ -487,7 +490,7 @@ func (rig *txobsRig) runCase(t *testing.T, name string, runs []txobsRun, during 
 		}
 	}
 	c.to = c.to.Add(txobsSettle)
-	time.Sleep(time.Until(c.to.Add(txobsSettle)))
+	testwait.Span(t, time.Until(c.to.Add(txobsSettle)), txobsSettleWhy)
 	return c
 }
 
@@ -1190,7 +1193,7 @@ func TestTransactionObserverLive(t *testing.T) {
 	var activity map[string]int
 	var heartbeatFrom time.Time
 	committed := rig.runCase(t, "5.1 s commit", withHold(5100*time.Millisecond, false, txobsSources...), func(sent time.Time) {
-		time.Sleep(time.Until(sent.Add(3 * time.Second)))
+		testwait.Span(t, time.Until(sent.Add(3*time.Second)), "the connections are counted 3 s into a 5.1 s transaction, a moment of the transaction's own time that no state of the run reports")
 		activity = map[string]int{}
 		rows, err := rig.db.Query(ctx, `select coalesce(application_name, ''), count(*) from pg_stat_activity where datname = current_database() and usename = $1 group by 1`, rig.role)
 		if err != nil {
@@ -1221,7 +1224,7 @@ func TestTransactionObserverLive(t *testing.T) {
 	var beforeEnd string
 	var beforeEndAt time.Time
 	preEnd := rig.runCase(t, "7 s read before its end", withHold(7*time.Second, false), func(sent time.Time) {
-		time.Sleep(time.Until(sent.Add(6200 * time.Millisecond)))
+		testwait.Span(t, time.Until(sent.Add(6200*time.Millisecond)), "the output is read 6.2 s into a 7 s transaction, before its end, a moment of the transaction's own time that no state of the run reports")
 		beforeEnd, beforeEndAt = rig.process.Output.String(), time.Now()
 	})
 
@@ -1255,7 +1258,7 @@ func TestTransactionObserverLive(t *testing.T) {
 		return "no end line of " + closedRun.tx(0), false
 	})
 	contract.to = time.Now().Add(txobsSettle)
-	time.Sleep(2 * txobsSettle)
+	testwait.Span(t, 2*txobsSettle, txobsSettleWhy)
 	shortUnread := rig.runCase(t, "unread response ending at 4.8 s", []txobsRun{txobsAsk(txobsUnread, 4800*time.Millisecond, false, 6500*time.Millisecond)}, nil)
 	// The same unread response, with the observer's one connection held by the observer-held
 	// fixture from just after the observer's first read of it until past its look before 5 s.
