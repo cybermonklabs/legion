@@ -14,14 +14,19 @@ import (
 // reads it, and how long it holds a request's inbox cleanup.
 const timedAnswerReadLate = time.Second
 
-// A timed send's answer carries the moment the stream answered it, not the moment its caller
-// read it: each of the window's three timed sends, read a second after the stream acknowledged
-// it, carries an At after its send and well before the read; a RequestAt whose inbox cleanup after
-// the settling reply is held carries an At from before that hold; and a send refused before
-// anything waits answers at once with that moment.
+// timedAnswerHold is how long a row keeps the stream's answer to its send in the server's relay
+// (testnats.Server.FreezeReplies) before it lets it through to the client.
+const timedAnswerHold = 500 * time.Millisecond
+
+// A timed send's answer carries the moment the stream's answer reached the bus, not the moment the
+// send began nor the moment its caller read it: each of the window's three timed sends, whose
+// answer the server's relay holds half a second and which is read a second after the relay let
+// the answer through, carries an At no earlier than that release and well before the read; a
+// RequestAt whose inbox cleanup after the settling reply is held carries an At from before that
+// hold; and a send refused before anything waits answers at once with that moment.
 func TestATimedAnswerCarriesTheTimeTheStreamAnswered(t *testing.T) {
-	// Not parallel: each row reads its answer a wall-clock second late, and judges At against it.
-	_, url := testnats.Start(t)
+	// Not parallel: each row holds its answer and reads it late on the wall clock, judging At by both.
+	server, url := testnats.Start(t)
 	client, err := ConnectOwningStream([]string{url})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -51,17 +56,24 @@ func TestATimedAnswerCarriesTheTimeTheStreamAnswered(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := client.WindowUntil(nil).(*window)
+			// The relay holds what the server sends from before the send, so the stream's answer,
+			// which the server writes only once the send has reached it, waits there until released.
+			release := server.FreezeReplies(t)
 			sent := time.Now()
 			answer := row.send(w)
+			time.Sleep(timedAnswerHold)
+			released := time.Now()
+			release()
 			time.Sleep(timedAnswerReadLate)
 			read := time.Now()
 			got := testwait.Receive(t, "the send's timed answer", answer)
 			if got.Err != nil {
 				t.Fatalf("the send answered %v, want acknowledged", got.Err)
 			}
-			if got.At.Before(sent) || read.Sub(got.At) < timedAnswerReadLate/2 {
-				t.Fatalf("the answer read at %s carries At %s, sent at %s: want the stream's answer, after the send and well before the read",
-					read.Format(time.RFC3339Nano), got.At.Format(time.RFC3339Nano), sent.Format(time.RFC3339Nano))
+			if got.At.Before(released) || read.Sub(got.At) < timedAnswerReadLate/2 {
+				t.Fatalf("the answer read at %s carries At %s, %s after the send at %s; the relay let the stream's answer through at %s, %s after the send: want the answer's arrival, no earlier than that and well before the read",
+					read.Format(time.RFC3339Nano), got.At.Format(time.RFC3339Nano), got.At.Sub(sent), sent.Format(time.RFC3339Nano),
+					released.Format(time.RFC3339Nano), released.Sub(sent))
 			}
 		})
 	}

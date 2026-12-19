@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -266,6 +267,54 @@ func routeAdding(t *testing.T, intake *Intake, registry *metrics.Registry, setti
 		}
 	}
 	return added, err
+}
+
+// A webhook a running intake takes from the stream is timed from the moment the stream stored it,
+// which the intake reads off the message itself: a pull request's opening, published to the
+// intake's durable, commits its head and is observed once, under pr and head, at the time from the
+// store that the stream's own record of the message names to the commit. The broker's clock
+// stands at a moment a minute on, which the head write reads as its commit time, so the sample is
+// exactly that moment less the store.
+func TestAWebhookFromTheStreamIsTimedFromItsStore(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("page") == "2" {
+			mustEncode(t, w, []any{})
+			return
+		}
+		mustEncode(t, w, []any{
+			map[string]any{"commit": map[string]any{"message": "feat: a widget", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}},
+		})
+	})
+	registry := metrics.New()
+	committedAt := time.Now().Add(time.Minute)
+	broker := events.NewBroker()
+	broker.TimeDelivery(events.NewLiveDelivery(metrics.New(), clocktest.New(committedAt)))
+	natsClient := intakeTestClient(t)
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), broker,
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake.projections = NewProjectionTimer(registry)
+	startIntake(t, intake)
+	awaitBoundDurable(t, natsClient)
+
+	sequence := publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 7, map[string]string{
+		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat", "head_sha": "d7",
+		"base_ref": "main", "head_ref": "feature-7", "head_repo": "acme/widgets", "draft": "false",
+	})
+	awaitAcknowledged(t, natsClient)
+	stored, err := natsClient.JS().GetMsg(bus.Stream, sequence)
+	if err != nil {
+		t.Fatalf("read the stream's record of the webhook at sequence %d: %v", sequence, err)
+	}
+	head := projectionSample{"pr", projectionHead}
+	want := committedAt.Sub(stored.Time).Seconds()
+	if counts, sums := projectionSeries(t, registry); !maps.Equal(counts, map[projectionSample]float64{head: 1}) || sums[head] != want {
+		t.Fatalf("the webhook stored at %s added the samples %v summing %v s, want one %+v sample of %v s, from that store to the head's commit at %s",
+			stored.Time.Format(time.RFC3339Nano), counts, sums, head, want, committedAt.Format(time.RFC3339Nano))
+	}
 }
 
 // Each deployed event of one pass of RecordDeployedEvents is observed at its own commit, from the

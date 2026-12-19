@@ -503,9 +503,50 @@ func TestADelayedReadOfAnAcknowledgementDoesNotEnterTheSendTime(t *testing.T) {
 	}
 }
 
+// timedHeldPublisher is heldPublisher whose windows answer through the timed sends, as the bus's
+// window does (bus.TimedSender): each answer carries the moment on now at which the test let it
+// go (heldPublisher.accept), not the moment the outbox takes it.
+type timedHeldPublisher struct {
+	*heldPublisher
+	now func() time.Time
+}
+
+func (p timedHeldPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+	return timedHeldWindow{Sender: p.heldPublisher.WindowUntil(deadline), now: p.now}
+}
+
+// timedHeldWindow is a window of timedHeldPublisher: each timed send is the plain send of
+// heldPublisher's window, its answer stamped on now as the test gives it.
+type timedHeldWindow struct {
+	bus.Sender
+	now func() time.Time
+}
+
+func (w timedHeldWindow) stamped(plain <-chan error) <-chan bus.Answer {
+	answer := make(chan bus.Answer, 1)
+	go func() {
+		err := <-plain
+		answer <- bus.Answer{Err: err, At: w.now()}
+	}()
+	return answer
+}
+
+func (w timedHeldWindow) PublishAsyncAt(item contracts.Envelope) <-chan bus.Answer {
+	return w.stamped(w.PublishAsync(item))
+}
+
+func (w timedHeldWindow) PublishStoredAsyncAt(subject string, item contracts.Envelope, msgID string) <-chan bus.Answer {
+	return w.stamped(w.PublishStoredAsync(subject, item, msgID))
+}
+
+func (w timedHeldWindow) RequestAt(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan bus.Answer {
+	return w.stamped(w.Request(subject, item, opts))
+}
+
 // The publisher keeps its hold and its oldest-unsent gauge while its sends to NATS are held, so a
 // stalled delivery shows twice: the gauge served on /metrics rises past 10 while the send waits,
-// and once the send goes through it is observed at more than 10 s from its event's commit.
+// and once the send goes through it is observed at more than 10 s from its event's commit, to the
+// moment its timed answer carries, the moment the test let it go on the broker's clock.
 func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -519,7 +560,7 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 	registry := metrics.New()
 	broker := events.NewBroker()
 	broker.TimeDelivery(events.NewLiveDelivery(registry, fake))
-	publisher := &heldPublisher{}
+	publisher := timedHeldPublisher{heldPublisher: &heldPublisher{}, now: fake.Now}
 	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
 		Metrics: registry, SendTimes: NewSendTimes(registry)}))
 	outbox.unsent.clock = fake

@@ -100,12 +100,17 @@ func TestHorizonLagRisesWhileAnOlderWriterHoldsAndClears(t *testing.T) {
 // in all. A live socket of a retired build is counted from its upgrade while it waits for its
 // page's reply to the close Dispatch sent it, and no longer once the socket has closed. The rows of
 // the document sockets alone are docs' TestRoomGaugesCountRoomsSocketsAndEditors.
+//
+// The wait for the page's close reply runs on the sockets' read-deadline clock, a fake no one moves
+// here (liveSocketClock): on the wall clock it ends liveSocketCloseWait after the close, and a scrape
+// that a loaded machine makes later than that finds the socket gone.
 func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	// Rooms the uploads loaded and no socket holds leave once idle, so the rooms the scrape reads
 	// are the sockets' two.
-	rig := newLiveSocketRig(t, testServerOptions{metrics: registry, documentSocket: true, documentRoomIdle: 100 * time.Millisecond}, nil)
+	rig := newLiveSocketRig(t, testServerOptions{metrics: registry, documentSocket: true, documentRoomIdle: 100 * time.Millisecond,
+		liveSocketClock: clocktest.Held()}, nil)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
 	issue := createArtifactIssue(t, rig.handler)
 	for _, name := range []string{"first.md", "second.md"} {
@@ -144,9 +149,9 @@ func TestRoomGaugesCountRoomsSocketsAndEditors(t *testing.T) {
 	if _, _, err := retired.ReadMessage(); !errors.As(err, &closed) {
 		t.Fatalf("the retired build's socket ended with %v, want Dispatch's close", err)
 	}
-	if live := sockets("live"); live != 2 {
-		t.Fatalf("while the retired build's socket waits for its page's close reply sockets{kind=\"live\"} reads %d, want 2", live)
-	}
+	testwait.Eventually(t, "sockets{kind=\"live\"} to read 2 while the retired build's socket waits for its page's close reply", func() bool {
+		return sockets("live") == 2
+	})
 	_ = retired.Close()
 	testwait.Until(t, "the retired build's socket to leave the count once it closed", func() (string, bool) {
 		live := sockets("live")
