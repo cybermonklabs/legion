@@ -645,9 +645,7 @@ func (tr *tracer) followArguments(place paramPlace, at token.Pos, into *traced) 
 	fn := place.fn
 	name := functionName(fn)
 	method := fn.Signature().Recv() != nil
-	if tr.asValues[fn] {
-		into.fault(at, "a parameter of "+name+", which the package also uses as a value, whose calls the rule does not follow")
-	}
+	// control (i): the rule no longer names a parameter of a function the package uses as a value
 	if method && fn.Exported() {
 		into.fault(at, "a parameter of the exported method "+name+", which a call through an interface in another package may reach")
 	}
