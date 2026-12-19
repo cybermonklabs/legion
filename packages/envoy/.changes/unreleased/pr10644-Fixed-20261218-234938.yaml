@@ -11,4 +11,4 @@ body: |-
   and creates the durable there.
 time: 2026-12-18T23:49:38Z
 custom:
-    Issue: hold-take-compare-token
+    Issue: pr10644
