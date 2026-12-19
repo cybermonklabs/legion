@@ -117,14 +117,15 @@ import (
 //     pair with its sides swapped fails and shows the measurement tells the two apart. A longer
 //     list filled from a table, which no read passes, is no pair: on the comments filled that
 //     way main against itself read +14.6% in one round, beyond the bound.
-//   - The two index pairs on subjects.Issue, refs.BacklinkCounts over it and refs.Edges' in read
-//     of it, are bounded pairs whose text is the same on both sides and whose sides differ by
-//     their index of block_refs' targets alone. Each reads block_refs by to_kind and to_id, which
-//     block_refs_to keyed whole and the wider block_refs_to_source keys by its first two columns,
-//     so neither has a gain to show and each is held to no loss. subjects.Issue is linked by
-//     children and blockers rather than built so that documents mention it in their text and in
-//     their blocks, so the probe's gain does not hide that read's cost there, as it does on the
-//     probe fixture's issue.
+//   - The two index pairs on the probe fixture's issue, refs.BacklinkCounts over it and refs.Edges'
+//     in read of it, are bounded pairs whose text is the same on both sides and whose sides differ
+//     by their index of block_refs' targets alone. Each reads block_refs by to_kind and to_id,
+//     which block_refs_to keyed whole and the wider block_refs_to_source keys by its first two
+//     columns, so neither has a gain to show and each is held to no loss. Their subject is the
+//     fixture's issue, which 1,000 documents mention, and not subjects.Issue: subjects.Issue is
+//     linked by children and blockers rather than mentioned by documents, so heldByABlock's probe
+//     never runs for it, no scan that runs reads either index of targets, and a pair over it would
+//     time graph_edges' arm over the rows naming no node instead (requireTargetIndexRead).
 //     Each side's Setup builds its index for the one read, in the transaction benchtime's explain
 //     opens for the run and rolls back, so one database holds both sides: the before side's puts
 //     main's index back (mainsTargetIndex: block_refs_to_source dropped and block_refs_to built),
@@ -135,16 +136,15 @@ import (
 //     Setup, not the index: under such pairs the after median of a bounded pair on the probe
 //     fixture reached 94% to 98% of its bound in several rounds at --scale 1, and with a Setup on
 //     each side it was 0.095 ms above the before median, inside main's own spread.
-//   - heldByABlock's probe of block_refs is a bounded pair on the probe fixture
-//     (writeProbeFixture): the in read of an issue that 1,000 documents mention, each in its own
-//     row and in two of its blocks, the text the same on both sides, the before side under main's
-//     index and the after side under the head's, each built by its side's Setup as the index pairs
-//     build them. Through block_refs_to the probe read every block link into the issue and kept
-//     its document's by a filter; round 12 of the earlier measurement read 105.034 ms against
-//     10.661 ms. This change leaves the index and the read as they are.
+//   - heldByABlock's probe of block_refs is what those two pairs weigh, and the fixture is written
+//     for it (writeProbeFixture): an issue that 1,000 documents mention, each in its own row and
+//     in two of its blocks, so the probe runs for every one of them. Through block_refs_to the
+//     probe read every block link into the issue and kept its document's by a filter; round 12 of
+//     the earlier measurement read 105.034 ms against 10.661 ms. This change leaves the index and
+//     the read as they are.
 //
-// Before the index pairs, and again once the fixture is written, the test reads the plan under
-// each of the two Setups and stops unless it reads the index that Setup builds
+// Once the fixture is written, and before its pairs, the test reads the plan under each of the two
+// Setups and stops unless heldByABlock's probe ran and read the index that Setup builds
 // (requireTargetIndexRead), so the after side is held to the same rule as the before side.
 //
 // The closure's and the loaders' pairs run after the edges pairs and before the index pairs, so
@@ -271,23 +271,22 @@ func TestStatementTimings(t *testing.T) {
 	// passes fewer, which its name then counts.
 	comments.pair(t, runner, "the first of "+comments.read, comments.ids[:min(1000, len(comments.ids))])
 
-	// The index pairs on subjects.Issue, after the plan under each side's Setup is known to read
-	// the index that Setup builds.
-	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", subjects.Issue, false)
-	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", subjects.Issue, false)
-	issueEdges := []any{"issue", subjects.Issue}
-	runner.PairWithin(t, "refs.BacklinkCounts over an issue, under main's index of targets",
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: issueCount, Args: []any{issueIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
-	runner.PairWithin(t, "refs.Edges in, the issue, under main's index of targets",
-		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: mainsTargetIndex}},
-		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: issueEdges, Setup: headsTargetIndex}})
-
-	// The probe fixture's pairs, after every pair that measures the seed as it is.
+	// The index pairs, on the probe fixture's issue, after every pair that measures the seed as
+	// it is: that issue is the subject whose read reads the index the pairs compare. For
+	// subjects.Issue, linked by children and blockers and mentioned by no document,
+	// heldByABlock's probe never runs (loops 0 in the analyzed plan) and the only scan of
+	// block_refs that runs is graph_edges' arm over the rows naming no node, which the planner
+	// reads through block_refs_node_address on `node_kind is null`: under either Setup that read
+	// reads neither index of targets, so a pair over it would time another read, which
+	// requireTargetIndexRead stops the test for.
 	fixture := writeProbeFixture(t)
-	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue, true)
-	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue, true)
+	requireTargetIndexRead(t, runner, mainsTargetIndex, "block_refs_to", fixture.issue)
+	requireTargetIndexRead(t, runner, headsTargetIndex, "block_refs_to_source", fixture.issue)
+	probeIDs := []string{fixture.issue}
 	probeEdges := []any{"issue", fixture.issue}
+	runner.PairWithin(t, "refs.BacklinkCounts over an issue 1,000 documents mention, under main's index of targets",
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: mainsTargetIndex}},
+		[]benchtime.Statement{{SQL: issueCount, Args: []any{probeIDs, nodeKinds, seen}, Setup: headsTargetIndex}})
 	runner.PairWithin(t, "refs.Edges in, an issue 1,000 documents mention, under main's index of targets",
 		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: probeEdges, Setup: mainsTargetIndex}},
 		[]benchtime.Statement{{SQL: mainEdgesInIssue, Args: probeEdges, Setup: headsTargetIndex}})
@@ -706,10 +705,10 @@ var headsTargetIndex = []string{
 // rolls back, and stops the test unless the scans of block_refs that ran read targetIndex, the
 // index of block_refs' targets setup builds: block_refs_to under mainsTargetIndex, the before
 // side's Setup of the pairs under main's index of targets, and block_refs_to_source under
-// headsTargetIndex, their after side's. With probe false, at least one scan of block_refs that
-// ran reads targetIndex and none that ran reads block_refs sequentially; with probe true, at
-// least one of heldByABlock's probes, the scans of block_refs whose conditions name artifact_id,
-// ran, and each probe that ran reads targetIndex.
+// headsTargetIndex, their after side's. It holds the plan to this: at least one of heldByABlock's
+// probes, the scans of block_refs whose conditions name artifact_id, ran, and each probe that ran
+// reads targetIndex. The pairs' subject is the probe fixture's issue, which 1,000 documents
+// mention, so every one of them is a probe the plan runs.
 //
 // Both sides of those pairs change the index, each in its own rolled-back transaction, because a
 // side with no Setup runs just after the other side's rollback and reads slower whatever index it
@@ -730,7 +729,7 @@ var headsTargetIndex = []string{
 // planner may then not use it in that transaction: a side under that Setup would time a
 // sequential read, or another index, in its place, and read as targetIndex when it is not. The
 // failure names targetIndex's indcheckxmin and its value, which says whether that is why.
-func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string, probe bool) {
+func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []string, targetIndex, issue string) {
 	t.Helper()
 	ctx := context.Background()
 	under := "the Setup `" + strings.Join(setup, "; ") + "`"
@@ -758,32 +757,20 @@ func requireTargetIndexRead(t *testing.T, runner *benchtime.Runner, setup []stri
 	scans := blockRefsScans(t, explaintest.OnePlan(t, raw))
 	ran := func(scan blockRefsScan) bool { return scan.node.Loops > 0 }
 	readsIt := func(scan blockRefsScan) bool { return slices.Contains(scan.indexes, targetIndex) }
-	var failure, judged string
-	if probe {
-		judged = "heldByABlock's probe of block_refs ran, and each probe that ran reads " + targetIndex
-		probes := 0
-		for _, scan := range scans {
-			if !ran(scan) || !slices.ContainsFunc(scan.conds, namesSourceDocument.MatchString) {
-				continue
-			}
-			probes++
-			if !readsIt(scan) {
-				failure = "heldByABlock's probe, " + scan.String() + ", ran and does not read " + targetIndex
-			}
+	judged := "heldByABlock's probe of block_refs ran, and each probe that ran reads " + targetIndex
+	var failure string
+	probes := 0
+	for _, scan := range scans {
+		if !ran(scan) || !slices.ContainsFunc(scan.conds, namesSourceDocument.MatchString) {
+			continue
 		}
-		if probes == 0 {
-			failure = "no scan of block_refs that names artifact_id ran, so the plan ran no probe of heldByABlock"
+		probes++
+		if !readsIt(scan) {
+			failure = "heldByABlock's probe, " + scan.String() + ", ran and does not read " + targetIndex
 		}
-	} else {
-		judged = "a scan of block_refs that ran reads " + targetIndex + " and none that ran reads block_refs sequentially"
-		for _, scan := range scans {
-			if ran(scan) && scan.node.Type == "Seq Scan" {
-				failure = scan.String() + " ran and reads block_refs sequentially"
-			}
-		}
-		if failure == "" && !slices.ContainsFunc(scans, func(scan blockRefsScan) bool { return ran(scan) && readsIt(scan) }) {
-			failure = "no scan of block_refs that ran reads " + targetIndex
-		}
+	}
+	if probes == 0 {
+		failure = "no scan of block_refs that names artifact_id ran, so the plan ran no probe of heldByABlock"
 	}
 	described := make([]string, len(scans))
 	for index, scan := range scans {
