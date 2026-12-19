@@ -598,6 +598,42 @@ theorem ledger_endTasks {P : List (String × Int64)} {s : State} {ts : List Task
   exact ledger_intro (fun u hu => passedEnd_of_ne (hnp u hu))
     (fun u hu _ => carried_done (hc u hu).1 (hc u hu).2)
 
+/-- **The next change a version opens** (`EngineWrite.versionChange`, LEGION 2026-12-19 05:54:34Z,
+`VersionRules.opens_one_change`): over an issue in verifying whose every task finished, waiting for nothing, each task
+the change carries is passed at its line's end on a plan that attests, or done; each task the version adds waits at no
+act (`versionChange_task`). Each carries what it must, and the change owes no start. -/
+theorem ledger_versionChange {P : List (String × Int64)} {s : State} {v : VersionRules.Version}
+    (hfin : ∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64)))
+      (VersionRules.openChange s (VersionRules.written s v)) := by
+  have hpassed : ∀ t : Task, t.state = TaskPassed → (carriedOf t).state = TaskPassed := fun t hp => by
+    show (if t.state == TaskVerifying then TaskDone else t.state) = TaskPassed
+    rw [hp]; decide
+  have hback : ∀ t : Task, (carriedOf t).state = TaskPassed → t.state = TaskPassed := fun t hp => by
+    have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
+    rw [e] at hp
+    split at hp
+    · exact absurd hp (by decide)
+    · exact hp
+  refine ledger_intro (fun u hu => ?_) (fun u hu hnot => ?_)
+  · rcases versionChange_task hfin hu with ⟨t, ht, rfl⟩ | ⟨t, -, rfl, -⟩
+    · exact fun hp => Ledger.passed (t := t) hL ht (hback t hp)
+    · exact passedEnd_of_ne (by show TaskRunning ≠ TaskPassed; decide)
+  · rcases versionChange_task hfin hu with ⟨t, ht, rfl⟩ | ⟨t, -, rfl, -⟩
+    · obtain ⟨hs, hw⟩ := hfin t ht
+      rcases hs with hp | hd
+      · have hC := Ledger.carried hL ht ((not_mem_append_filter hnot).1)
+        have hp' := hpassed t hp
+        have hr : (carriedOf t).state ≠ TaskRunning := by rw [hp']; decide
+        have hw' : (carriedOf t).wait = "" := hw
+        refine ⟨Or.inr (Or.inl hp'), Or.inl hw', fun h => absurd h hr, fun _ => hC.2.2.2.1 (Or.inl hp),
+          fun _ => hC.2.2.2.2.1 hp, fun h => ?_, fun h => absurd h.1 hr, fun h => absurd h.1 hr,
+          fun h => absurd h hr⟩
+        rw [hw'] at h
+        exact absurd h (by decide)
+      · exact carried_done (by rw [isDone_carriedOf]; exact hd) hw
+    · exact carried_unstarted (addedOf_unstarted t)
+
 /-- The engine's ancestry read writes each task's `passedHeadOnMain` alone. -/
 theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s tasks) : Keeps [] s { s with tasks } := by
   obtain ⟨hlen, ht⟩ := h
@@ -2351,6 +2387,7 @@ theorem writeKeeps : WriteKeeps := by
       (Writes.ledger_retroOpens hlen (fun k hk => (hrs k hk).1) hL)
   | rowWrite rows => exact hframe (by frame_rfl) rfl
   | replan tasks rows planRoles _ _ h1 h2 h3 => exact Writes.ledger_replan hN h1 h2 h3 hC'.1 hL
+  | versionChange v _ _ _ _ hfin _ _ => exact Writes.ledger_versionChange hfin hL
   | newRun s' st a line rs _ htasks hcase =>
     exact Writes.ledger_newRun htasks (hcase.imp (fun h => ⟨h.1, h.2.1⟩) (fun h => h.1))
   | readmitCarried s' rs _ _ h3 h4 _ _ _ h8 =>

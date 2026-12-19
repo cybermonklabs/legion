@@ -67,10 +67,18 @@ approval (`unstood`, `Step.lean:502`). -/
 def WorkUnstood (s : State) (t : Task) : Prop :=
   (rowHere s t).completed = 0 ∧ ((rowHere s t).decision.state ≠ DecisionApproved ∨ (rowHere s t).decision.person = true)
 
-/-- The inputs a task's own attestation reads (`attesterInputs`) are tasks that passed at a recorded head; the task's own
-id needs only its head (`attesterCovered`, `Attest.lean:635-636`). -/
+/-- The ids an attesting step of `t` attests at some place (`attestedInputs`, `Attest.lean`): `t` itself where it
+implements, else its implementation inputs but a task carried from an ended change whose work did not merge
+(`endedUnmerged`; LEGION 2026-12-19 07:25:55Z, rule (B), `VersionRules.attested_not_carried`). -/
+def attestedIds (s : State) (t : Task) : List String :=
+  if implements t then [t.id] else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
+
+/-- The inputs a task's own attestation reads (`attestedIds`: what `attesterCovered` checks, `Attest.lean`) are tasks
+that passed at a recorded head; the task's own id needs only its head (`attesterCovered`, `Attest.lean:635-636`).
+Restated 2026-12-19 (kind: copy change by a decided rule, LEGION 07:25:55Z, rule (B)): a task carried from an ended
+change whose work did not merge is attested by no attesting step, so it is read here no more. -/
 def InputsHeaded (s : State) (t : Task) : Prop :=
-  ∀ id ∈ attesterInputs s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
+  ∀ id ∈ attestedIds s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
     (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)
 
 /-- The settle's rejoin of a passed attester (`Step.lean`, `settlePass`'s first case; `SettleAttest.RejoinsIdle` for a
@@ -175,15 +183,27 @@ def WorkNotStanding (s : State) : Prop :=
     implements t = true
 
 /-- **Finding (a pass at no head).** An open attesting task reads as passed a task that carries no passed head: a need
-or implementation input that passed, or an input of its own attestation (itself, where it implements). `passAttested`
-records the row's commit, the review's approved head, or the task's pull request head (`Attest.lean:824-834`); a step
-that passes at no commit with no pull request records "". Then `joinInputs` is never ready (`Attest.lean:116`), so the
-task's finish, its join and its gate wait forever, and a finished input with no head gives no `WaitsFor` edge.
-ProgressProof keeps it a finding (2026-12-17): a step may pass at no commit and no pull request. -/
+or implementation input its join reads that passed, or an input of its own attestation (itself, where it implements).
+`passAttested` records the row's commit, the review's approved head, or the task's pull request head
+(`Attest.lean:824-834`); a step that passes at no commit with no pull request records "". Then `joinInputs` is never
+ready, so the task's finish, its join and its gate wait forever, and a finished input with no head gives no `WaitsFor`
+edge. ProgressProof keeps it a finding (2026-12-17): a step may pass at no commit and no pull request. Restated
+2026-12-19 (kind: copy change by a decided rule, LEGION 06:25:46Z and 07:25:55Z, `VersionRules.in_change_join`,
+`VersionRules.attested_agrees_join`): it reads the ids the join reads (`joinIds`) and those an attesting step attests
+(`attestedIds`), so a task carried from an ended change whose work did not merge, which neither reads, is asked no
+head. -/
 def HeadsRecorded (s : State) : Prop :=
   ∀ t, OpenAttesting s t → ∀ u ∈ s.tasks,
-    (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
+    (u.id ∈ joinIds s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attestedIds s t ∧
       (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ ""
+
+/-- `HeadsRecorded` reads only a task of the state (`OpenAttesting` names one), so it is decided over the state's
+tasks. -/
+instance (s : State) : Decidable (HeadsRecorded s) :=
+  decidable_of_iff (∀ t ∈ s.tasks, OpenAttesting s t → ∀ u ∈ s.tasks,
+      (u.id ∈ joinIds s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attestedIds s t ∧
+        (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
+    ⟨fun h t hO => h t hO.1 hO, fun h t _ hO => h t hO⟩
 
 /-- The exclusions this part needs of the close's result: the findings, each a configuration the copy leaves with no
 next move (`ProgressCloseCx.lean`, `ProgressCloseCx2.lean` and `ProgressCloseCx3.lean` build each). The settle's

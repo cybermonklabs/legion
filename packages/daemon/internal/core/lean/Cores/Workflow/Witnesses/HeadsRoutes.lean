@@ -20,8 +20,10 @@ invariant named:
   no finished task (Go's close is `arrive` then `leave`, one transaction).
 - `endChangeNoMerge_route`: the end of a change whose plan has no merging task leaves no task verifying, and the settle
   reruns; `EngineWrite.endTasks`' last premise (the change holds its merging task) refuses it.
-- `versionOverEnded_route_breaks`: the old version over an ended change adds a task that needs one done at `""`; the
-  `¬ VersionOverEnded` premise of `EngineWrite.replan` refuses it (LEGION 2026-12-19 05:54:34Z).
+- `keptRequest_stalls`: the kept request of a version that adds a task over an ended change (the named gap of
+  `EngineWrite.versionChange`, LEGION 2026-12-19 09:17:15Z's rule pending): the engine's start of the added task at
+  the ended generation would leave a join that never answers. The old version over an ended change, which
+  `EngineWrite.versionChange` replaced (LEGION 05:54:34Z), is planted in `Faults/ProgressVersionOverEnded.lean`.
 -/
 
 namespace Workflow
@@ -40,7 +42,6 @@ instance (s : State) : Decidable (NeedsStartedImpl s) := by unfold NeedsStartedI
 instance (s : State) (tasks : List Task) (rows : List Row) : Decidable (RowsOnLines s tasks rows) := by
   unfold RowsOnLines; infer_instance
 instance (s : State) (i : Nat) : Decidable (ReadyAt s i) := by unfold ReadyAt; infer_instance
-instance (s : State) : Decidable (VersionOverEnded s) := by unfold VersionOverEnded; infer_instance
 instance (s : State) (u : Task) : Decidable (NeedDone s u) := by unfold NeedDone; infer_instance
 
 def implStep : LineStep :=
@@ -313,22 +314,22 @@ def joined : State := joinStart afterVersion 4
 
 def rankW (x : String) : Nat := if x = "t" ∨ x = "w" then 1 else 0
 
-/-- **versionOverEnded_route_breaks**: from the ended state `endedRerun_route` reaches, a version that adds `w`, needing
-`b` (done at `""`), meets every premise of `EngineWrite.replan` but `¬ VersionOverEnded`; after it the state is neither
-`HeadsKept` nor ended, and `readyJoin` starts `w`, whose join can never be answered (`joinInputs`: `b`'s head is
-empty). The planted fault LEGION's VersionOverEnded rule closes. -/
-theorem versionOverEnded_route_breaks :
-    EndedState ended ∧ VersionOverEnded ended ∧ ended.lingers = false ∧
-      (∀ t ∈ ended.tasks, ¬ Unstarted t → ∃ t' ∈ versionTasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
-        (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
-        (t'.line ≠ t.line → t.state ≠ TaskPassed)) ∧
-      (∀ t' ∈ versionTasks, (∀ t ∈ ended.tasks, t.id = t'.id → Unstarted t) → Unstarted t') ∧
-      (versionTasks.map (·.id)).Nodup ∧ RowsOnLines ended versionTasks ended.rows ∧
-      Contract afterVersion ∧ ¬ HeadsKept afterVersion ∧ ¬ EndedState afterVersion ∧
-      ReadyAt afterVersion 4 ∧ (joined.tasks.getD 4 default).wait = WaitJoin ∧
+/-- The version that adds `w` over `ended`, as `VersionRules` reads it (the plan in force is version 1). -/
+def v2 : VersionRules.Version := { number := 2, tasks := versionTasks }
+
+/-- **keptRequest_stalls** (the named gap of `EngineWrite.versionChange`'s docstring; LEGION 2026-12-19 09:17:15Z's rule
+pending in VersionInVerifying): where the issue does not start its change in place, the version that adds `w` over
+`ended` is written and its request kept for the judge (`VersionRules.take` answers `.kept`), nothing started. The copy
+admits no such write: `VersionAtWork` refuses a version that adds a task over an issue in verifying. Were it
+admitted, the engine's start of `w` (`readyJoin`, `startReady` reads no phase) at the ended generation would leave a
+join that never answers (`joinInputs`: `b`, done at `""`, is no carried need marked unmerged). FactNext,
+`scratch/FactNext/KeptRequest.md` on `infra-6532/progress-b`. -/
+theorem keptRequest_stalls :
+    VersionRules.take { s := ended, inForce := 1, inPlace := false } v2 = .kept afterVersion ∧
+      ¬ VersionAtWork ended versionTasks ∧ Contract afterVersion ∧ ¬ HeadsKept afterVersion ∧
+      ¬ EndedState afterVersion ∧ ReadyAt afterVersion 4 ∧ (joined.tasks.getD 4 default).wait = WaitJoin ∧
       (joinInputs joined.tasks (joined.tasks.getD 4 default)).2 = false := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
-    by decide +kernel, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
+  refine ⟨by decide +kernel, by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
     by decide +kernel, by decide +kernel⟩
   unfold Contract
   refine ⟨?_, ?_, ?_, ⟨rankW, ?_⟩, ?_⟩ <;> decide +kernel
@@ -354,8 +355,6 @@ info: 'Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route' depends on axioms:
 -/
 #guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.endChangeNoMerge_route
 /--
-info: 'Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
+info: 'Workflow.Witnesses.HeadsRoutes.keptRequest_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks
+#guard_msgs in #print axioms Workflow.Witnesses.HeadsRoutes.keptRequest_stalls

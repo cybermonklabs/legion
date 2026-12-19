@@ -130,14 +130,6 @@ instance (s : State) : Decidable (Close.NoMergeAtClosedPull s) := by unfold Clos
 instance (s : State) (t : Task) : Decidable (Close.WorkUnstood s t) := by unfold Close.WorkUnstood; infer_instance
 instance (s : State) : Decidable (Close.WorkNotStanding s) := by unfold Close.WorkNotStanding; infer_instance
 
-/-- The finding that quantifies over any task reads only a task of the state (`OpenAttesting` names one), so it is
-decided over the state's tasks. -/
-instance (s : State) : Decidable (Close.HeadsRecorded s) :=
-  decidable_of_iff (∀ t ∈ s.tasks, Close.OpenAttesting s t → ∀ u ∈ s.tasks,
-      (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ stepsPassed u = true ∨ u.id ∈ attesterInputs s t ∧
-        (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
-    ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
-
 /-- `FinishedAttesterUncovered` reads a reach (`AttestReach`) that is not decided; it fails where no finished attester
 other than an open attesting task leaves its inputs uncovered, whatever it reaches. -/
 theorem not_finishedAttesterUncovered {s : State}

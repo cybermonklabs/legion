@@ -703,6 +703,22 @@ theorem write_selfFrame {s s' : State} {Q R : List (String × Int64)} (hw : Engi
       subst this
       exact clause_prefix (hF.ind t ht) (hC.1.2.2 _ hu) hfields hpre
         (fun step hs => htail step hs) hchg (hL.1 _ hu)
+  | versionChange v hli hout hver hadd hfin hkeep hnd =>
+    refine frame_of_loader hC hL ?_
+    intro u hu
+    rcases versionChange_task hfin hu with ⟨t, ht, rfl⟩ | ⟨t, -, rfl, -⟩
+    · have hc := hF.ind t ht
+      have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
+      by_cases hv : t.state = TaskVerifying
+      · refine clause_congr (clause_endTask true hc) rfl rfl ?_ rfl (hfin t ht).2 rfl
+        rw [e]
+        simp [hv]
+      · refine clause_congr hc rfl rfl ?_ rfl rfl rfl
+        rw [e]
+        have h' : (t.state == TaskVerifying) = false := by simpa using hv
+        rw [h']
+        rfl
+    · exact clause_unstarted (hC.1.2.2 _ hu) (addedOf_unstarted t)
   | engineMove i t merger ra hi hfields hpass hhead hahead hrec hown _hstart _hready _hfin hcase hmerger hsnap =>
     obtain ⟨ht1, ht2, ht3⟩ := moveWrite_fields s i t merger
     refine frame_of_loader hC hL (ind_congr (ind_set hF.ind ?_) ht1 ht2 ht3)

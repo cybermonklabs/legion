@@ -318,6 +318,29 @@ theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h :
         · simp at h
         · exact h
       · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
+        exact (List.mem_filter.1 h).1
+    · exfalso
+      have : ((stepAt t p).2 = false ∨ (stepAt t p).1.attests = false) := by
+        by_cases h1 : (stepAt t p).2 = true
+        · exact Or.inr (by simpa using fun h2 => hok ⟨h1, h2⟩)
+        · exact Or.inl (by simpa using h1)
+      rcases this with h1 | h1 <;> simp [ha, h1] at h
+  · simp [ha] at h
+
+/-- An input of an attesting place is an id an attestation of the task attests (`Close.attestedIds`: a task carried
+from an ended change whose work did not merge is no input, LEGION 2026-12-19 07:25:55Z). -/
+theorem attestedInputs_ids {s : State} {t : Task} {p : Int64} {id : String} (h : id ∈ attestedInputs s t p) :
+    id ∈ Close.attestedIds s t := by
+  unfold attestedInputs at h
+  unfold Close.attestedIds
+  by_cases ha : s.attests = true
+  · by_cases hok : (stepAt t p).2 = true ∧ (stepAt t p).1.attests = true
+    · by_cases hi : implements t = true
+      · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
+        split at h
+        · simp at h
+        · exact h
+      · simp only [ha, hok.1, hok.2, hi, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte] at h ⊢
         exact h
     · exfalso
       have : ((stepAt t p).2 = false ∨ (stepAt t p).1.attests = false) := by
@@ -326,6 +349,16 @@ theorem attestedInputs_sub {s : State} {t : Task} {p : Int64} {id : String} (h :
         · exact Or.inl (by simpa using h1)
       rcases this with h1 | h1 <;> simp [ha, h1] at h
   · simp [ha] at h
+
+/-- An id an attestation of the task attests is an input of its attestation. -/
+theorem attestedIds_sub {s : State} {t : Task} {id : String} (h : id ∈ Close.attestedIds s t) :
+    id ∈ attesterInputs s t := by
+  unfold Close.attestedIds at h
+  unfold attesterInputs
+  cases hi : implements t
+  · simp only [hi, Bool.false_eq_true, ↓reduceIte] at h ⊢
+    exact (List.mem_filter.1 h).1
+  · simpa [hi] using h
 
 /-- A failed check whose input passed at a recorded head is stale evidence, or a verdict other than a pass at the
 input's current head: where every pass records a read head (`PassReadHead`), a current pass fails no check
@@ -773,20 +806,21 @@ theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHe
   refine Classical.byContradiction fun hno => ?_
   have hH : InputsHeaded S v := by
     intro id hid
-    obtain ⟨w, hw, rfl⟩ := attesterInput_task hI hv.1 hid
+    have hid' := attestedIds_sub hid
+    obtain ⟨w, hw, rfl⟩ := attesterInput_task hI hv.1 hid'
     rw [taskOf_mem hN hw]
     refine ⟨fun h0 => ?_, fun hne => ?_⟩
     · by_cases hsp : stepsPassed w = true
       · exact hX.headsRecorded v hv w hw (Or.inr ⟨hid, Or.inl hsp⟩) h0
       · by_cases hidv : w.id = v.id
         · exact hX.headsRecorded v hv w hw (Or.inr ⟨hid, Or.inr hidv⟩) h0
-        · exact hno ⟨w, hw, hid, hidv, by simpa using hsp⟩
+        · exact hno ⟨w, hw, hid', hidv, by simpa using hsp⟩
     · show stepsPassed w = true
       cases hsp : stepsPassed w
-      · exact absurd ⟨w, hw, hid, hne, hsp⟩ hno
+      · exact absurd ⟨w, hw, hid', hne, hsp⟩ hno
       · rfl
   obtain ⟨k, hk, hp, id, hid, hc⟩ := attesterCovered_false hcov
-  obtain ⟨hph, hsp⟩ := hH id (attestedInputs_sub hid)
+  obtain ⟨hph, hsp⟩ := hH id (attestedInputs_ids hid)
   have hcases := stale_or_failAtHead hP hc hph hsp
   cases himp : implements v
   · obtain ⟨j, hjZ, -, hZj⟩ := hF.attesting hv.1 hv.2.2

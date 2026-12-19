@@ -573,5 +573,78 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady hu _ => exact hI hu.idle
 
+/-! ## The next change a version opens (`EngineWrite.versionChange`) -/
+
+/-- A task of the ended change as the next change carries it (`VersionRules.openChange`): marked where its steps passed
+and its work did not merge (`endedUnmerged`), the verifying merging task done. -/
+def carriedOf (t : Task) : Task :=
+  { t with endedUnmerged := stepsPassed t && (t.passedHead == "" || !onMain t),
+           state := if t.state == TaskVerifying then TaskDone else t.state }
+
+/-- A task the version adds, as the next change holds it: waiting at no act (`VersionRules.written`). -/
+def addedOf (t : Task) : Task :=
+  { (default : Task) with id := t.id, line := t.line, needs := t.needs, state := TaskRunning }
+
+theorem addedOf_unstarted (t : Task) : Unstarted (addedOf t) := ⟨rfl, rfl, rfl⟩
+
+theorem stepsPassed_carriedOf (t : Task) : stepsPassed (carriedOf t) = stepsPassed t :=
+  VersionRules.stepsPassed_carry t _
+
+theorem isDone_carriedOf (t : Task) : isDone (carriedOf t) = isDone t := by
+  unfold carriedOf isDone
+  by_cases h : t.state = TaskVerifying
+  · simp only [h, beq_self_eq_true, ↓reduceIte]
+    decide
+  · have h' : (t.state == TaskVerifying) = false := by simpa using h
+    simp only [h', Bool.false_eq_true, ↓reduceIte]
+
+/-- A task the version writes over a plan whose every task finished is a task of that plan, or one the version adds,
+waiting at no act, whose id the plan does not hold (`VersionRules.written`: a started task keeps where it stands). -/
+theorem written_mem {s : State} {v : VersionRules.Version}
+    (hfin : ∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") {w : Task}
+    (hw : w ∈ VersionRules.written s v) :
+    w ∈ s.tasks ∨ ∃ t ∈ v.tasks, w = addedOf t ∧ ∀ x ∈ s.tasks, x.id ≠ t.id := by
+  unfold VersionRules.written at hw
+  obtain ⟨t, ht, he⟩ := List.mem_map.mp hw
+  revert he
+  cases hf : s.tasks.find? (fun u => u.id == t.id) with
+  | some x =>
+    intro he
+    have hx := List.mem_of_find?_eq_some hf
+    have hun : VersionRules.unstarted x = false := by
+      obtain ⟨hs, -⟩ := hfin x hx
+      unfold VersionRules.unstarted
+      rcases hs with hp | hd
+      · rw [hp]; simp [TaskPassed, TaskRunning]
+      · unfold isDone at hd
+        simp only [Bool.or_eq_true, beq_iff_eq] at hd
+        rcases hd with hd | hd <;> (rw [hd]; simp [TaskVerifying, TaskDone, TaskRunning])
+    dsimp only at he
+    simp only [hun, Bool.false_eq_true, ↓reduceIte] at he
+    exact Or.inl (he ▸ hx)
+  | none =>
+    intro he
+    refine Or.inr ⟨t, ht, he.symm, fun x hx hxe => ?_⟩
+    have := List.find?_eq_none.mp hf x hx
+    simp [hxe] at this
+
+/-- **Each task of the next change a version opens over an issue in verifying whose every task finished** is a task of
+the ended change as the change carries it, or a task the version adds, waiting at no act, whose id the plan in force
+does not hold. -/
+theorem versionChange_task {s : State} {v : VersionRules.Version}
+    (hfin : ∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") {u : Task}
+    (hu : u ∈ (VersionRules.openChange s (VersionRules.written s v)).tasks) :
+    (∃ t ∈ s.tasks, u = carriedOf t) ∨ (∃ t ∈ v.tasks, u = addedOf t ∧ ∀ x ∈ s.tasks, x.id ≠ t.id) := by
+  obtain ⟨w, hw, rfl⟩ := List.mem_map.mp hu
+  rcases written_mem hfin hw with hx | ⟨t, ht, rfl, hn⟩
+  · exact Or.inl ⟨w, hx, rfl⟩
+  · refine Or.inr ⟨t, ht, ?_, hn⟩
+    have hs : stepsPassed (addedOf t) = false := by
+      unfold stepsPassed addedOf; simp [TaskRunning, TaskPassed, TaskVerifying, TaskDone]
+    have hv : ((addedOf t).state == TaskVerifying) = false := by
+      unfold addedOf; simp [TaskRunning, TaskVerifying]
+    simp only [hs, hv, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    rfl
+
 end Progress
 end Workflow

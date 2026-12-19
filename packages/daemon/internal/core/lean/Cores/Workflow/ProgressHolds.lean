@@ -463,6 +463,15 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
     refine unheld_pointwise h hlen fun k hk => ?_
     have he := congrArg Task.state (ht k (hlen ▸ hk)).1
     exact he
+  | versionChange v _ _ _ _ hfin _ _ =>
+    intro t ht
+    rcases versionChange_task hfin ht with ⟨u, hu, rfl⟩ | ⟨u, -, rfl, -⟩
+    · rcases (hfin u hu).1 with hp | hd
+      · refine passed_unheld ?_
+        show (if u.state == TaskVerifying then TaskDone else u.state) = TaskPassed
+        rw [hp]; decide
+      · exact isDone_unheld (by rw [isDone_carriedOf]; exact hd)
+    · exact running_unheld rfl
   | replan tasks rows planRoles _ _ hstart hnew hnd =>
     intro t' ht'
     by_cases hex : ∃ t ∈ s.tasks, t.id = t'.id ∧ ¬ Unstarted t

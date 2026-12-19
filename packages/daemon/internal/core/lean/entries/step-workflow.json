@@ -90,6 +90,7 @@
       "Cores.Workflow.Faults.ProgressTreeClearStall",
       "Cores.Workflow.ProgressSelfCoveredStep10",
       "Cores.Workflow.Faults.ProgressWaitingOnMain",
+      "Cores.Workflow.Faults.ProgressVersionOverEnded",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.HeadsRoutes",
@@ -6659,9 +6660,9 @@
       "test": "TestLean_Witnesses_HeadsRoutes_endChangeNoMerge_route"
     },
     {
-      "name": "Workflow.Witnesses.HeadsRoutes.versionOverEnded_route_breaks",
+      "name": "Workflow.Witnesses.HeadsRoutes.keptRequest_stalls",
       "module": "Cores.Workflow.Witnesses.HeadsRoutes",
-      "test": "TestLean_Witnesses_HeadsRoutes_versionOverEnded_route_breaks"
+      "test": "TestLean_Witnesses_HeadsRoutes_keptRequest_stalls"
     },
     {
       "name": "Workflow.Progress.Heads.factOf_headsKept",
@@ -9273,6 +9274,16 @@
       "test": "TestLean_Faults_ProgressWaitingOnMain_refutes",
       "valid": "Workflow.Faults.ProgressWaitingOnMain.control",
       "valid_test": "TestLean_Faults_ProgressWaitingOnMain_control"
+    },
+    {
+      "id": "progress-version-over-ended",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressVersionOverEnded",
+      "refutes": "Workflow.Progress.Heads.factOf_headsKept",
+      "witness": "Workflow.Faults.ProgressVersionOverEnded.refutes",
+      "test": "TestLean_Faults_ProgressVersionOverEnded_refutes",
+      "valid": "Workflow.Faults.ProgressVersionOverEnded.control",
+      "valid_test": "TestLean_Faults_ProgressVersionOverEnded_control"
     },
     {
       "id": "finished-attester-uncovered-settle-keeps-done",

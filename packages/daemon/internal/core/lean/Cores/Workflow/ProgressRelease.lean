@@ -1044,14 +1044,11 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     (hl : s.lingers = false) (hwf : s.outOfWorkflow = false) (hT : s.tasks = [noPlanTask TaskRunning 0 line])
     (hU : ∀ t' ∈ tasks, Unstarted t') (hN : (tasks.map (·.id)).Nodup) (hid : ∀ t' ∈ tasks, t'.id ≠ "") :
     EngineWrite s { s with tasks, rows := [], planRoles } [] [] ∧ noPlanTask TaskRunning 0 line ∉ tasks := by
-  have hV : ¬ VersionOverEnded s := by
-    rintro (h | ⟨t, ht, hv⟩ | ⟨-, hall⟩)
-    · rw [hwf] at h; exact absurd h (by decide)
-    · rw [hT, List.mem_singleton] at ht
-      subst ht
-      exact absurd hv (show TaskRunning ≠ TaskVerifying by decide)
-    · have h := hall (noPlanTask TaskRunning 0 line) (by rw [hT]; exact List.mem_singleton_self _)
-      exact absurd h (show TaskRunning ≠ TaskDone by decide)
+  have hV : VersionAtWork s tasks := by
+    refine ⟨hwf, fun hv => ?_⟩
+    unfold VersionRules.verifying at hv
+    rw [hT] at hv
+    exact absurd hv (by simp [noPlanTask, TaskRunning, TaskVerifying])
   have hRows : RowsOnLines s tasks [] := by
     refine ⟨fun w hw => absurd hw List.not_mem_nil, fun w _ h => ?_⟩
     obtain ⟨t, ht, _, u, hu, huid, _⟩ := h

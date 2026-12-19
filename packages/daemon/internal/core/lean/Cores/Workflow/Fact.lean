@@ -1,6 +1,7 @@
 import Cores.Workflow.Step
 import Cores.Workflow.PullHeadRules
 import Cores.Workflow.ReviewHandler
+import Cores.Workflow.VersionRules
 
 /-!
 # The engine's fact over one issue, as the runner applies it
@@ -535,18 +536,19 @@ def RoundFresh (s : State) (task : String) : Prop :=
       (evidenceOf s.evidence T.id T.id T.«at»).1.attempt = T.joinAttempt ∧
         (evidenceOf s.evidence T.id T.id T.«at»).1.entry ≤ (entryRun s.runs T.id (rolePlace T Reviewer) Reviewer).1.entry
 
-/-- **Named gap** (kind G, the #10082 finding of 2026-12-19, FactNext; LEGION to rule): the issue's tasks have ended:
-it is out of the workflow, a task verifying stands (the issue in verifying: Go's loader reads the done merging task as
-verifying, `corerun/workflowcore/line.go:213-216`, `record_holds.go:116-117`), or every task is done. Go accepts a
-version of the plan there and starts its new task (`plan_given.go:226-231, 330-332, 378-380, 411-413, 508, 653-695`,
-`tasks.go:185-207`; nothing reads the issue's phase, `api/plan.go:165-232, 314-342`, `request.go:27-72`), though that
-task may need a task an end left done at an empty passed head (`endChange`, `next_change.go:593-605`). The proposed
-Go fix refuses such a version under the fact lock beside the linger refusal (red test
-`TestAVersionOverAnIssueInVerifyingIsRefused`); until it lands `replan` carries `¬ VersionOverEnded`. -/
-def VersionOverEnded (s : State) : Prop :=
-  s.outOfWorkflow = true ∨ (∃ t ∈ s.tasks, t.state = TaskVerifying) ∨ (s.tasks ≠ [] ∧ ∀ t ∈ s.tasks, t.state = TaskDone)
+/-- **A version over the issue's running change** (LEGION 2026-12-19 05:54:34Z and 06:25:46Z, #10082;
+`VersionRules.lean`): in the workflow, and over an issue in verifying (`VersionRules.verifying`: the loader reads the
+done merging task as verifying, `corerun/workflowcore/line.go:213-216`) only a version that adds no task, which is taken
+as today (`VersionRules.at_work_as_today`); one that adds a task opens one next change instead
+(`EngineWrite.versionChange`, `VersionRules.starts_one_change`). An identical version writes nothing
+(`VersionRules.identical_writes_nothing`). Every other version is taken and started as today. **Named gap** (kind G,
+until the heads invariant reads an issue out of the workflow): a version over an issue out of the workflow is written
+and starts nothing (`VersionRules.out_of_workflow_starts_nothing`); this write is not admitted there. -/
+def VersionAtWork (s : State) (tasks : List Task) : Prop :=
+  s.outOfWorkflow = false ∧ (VersionRules.verifying s = true → ∀ t' ∈ tasks, ∃ t ∈ s.tasks, t.id = t'.id)
 
-instance (s : State) : Decidable (VersionOverEnded s) := by unfold VersionOverEnded; infer_instance
+instance (s : State) (tasks : List Task) : Decidable (VersionAtWork s tasks) := by
+  unfold VersionAtWork; infer_instance
 
 /-- One write of the engine between two core events of an issue. Go loads the State from the record for every event
 (`corerun/apply.go:215`, `corerun/workflowcore/load.go:42-160`) and saves only some of the core's changes
@@ -872,16 +874,39 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   changed waits at no act (`record/plan.go:1554-1556`, `PutPlan`); removed tasks and their rows and pull requests go
   (`:519-531`, `closeRemovedPullRequests` `:564-597`); the plan's roles are the version's (`:535`). A passed task's line
   does not change: `mergeMovedToPassed` (`plan_given.go:394-415`, refused at `:354-355`) refuses a version whose sink
-  is a task that does not merge now and whose steps passed. Not over an issue whose tasks ended: the named gap
-  `VersionOverEnded` (Go accepts it today). -/
+  is a task that does not merge now and whose steps passed. A version over an issue in verifying that adds a task is
+  the next change it opens (`versionChange`), not this write (`VersionAtWork`, LEGION 2026-12-19 05:54:34Z). -/
   | replan (s : State) (tasks : List Task) (rows : List Row) (planRoles : List String) : s.lingers = false →
-      ¬ VersionOverEnded s →
+      VersionAtWork s tasks →
       (∀ t ∈ s.tasks, ¬ Unstarted t → ∃ t' ∈ tasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
         (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) →
       (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → Unstarted t') →
       (tasks.map (·.id)).Nodup → RowsOnLines s tasks rows →
       EngineWrite s { s with tasks, rows, planRoles } [] []
+  /-- **A version over an issue in verifying that adds a task opens one next change** (LEGION 2026-12-19 05:54:34Z and
+  06:25:46Z, #10082; `VersionRules.opens_one_change`, `VersionRules.starts_one_change`): the version written
+  (`VersionRules.written`, `writeVersion`, `plan_given.go:496-541`), then one change started through the door of a
+  request for new work (`StartRequestedChange`, `merge_read.go:334-356`, into `StartNextChange`,
+  `next_change.go:90-204`): the issue's generation raised, the merger owed nothing, the rows and runs cleared
+  (`ClearChangeGeneration`, `record/store_generation.go:296-311`), the plan carried with its run state
+  (`CarryPlan(g, g+1, carried)`, `record/plan.go:1523-1587`), the verifying merging task done, and each task whose steps
+  passed in the ended change marked where its work did not merge there (`endedUnmerged`, `VersionRules.openChange`):
+  such a need joins as nothing (`joinIds`, LEGION 06:25:46Z). Each added task waits at no act until the change's gate
+  (`VersionRules.gate`: the engine's starts, `engineMove`). The version keeps every task of the plan in force, each
+  started (`compareVersion` takes a started task's text alone, `plan_given.go:322-357`, as `replan`), and its ids are
+  distinct (the plan's key). The issue stands in verifying with every task finished, waiting for nothing: the merge's
+  take leaves its merging task verifying and every other task passed at its line's end, the end of a change every
+  task done and its merging one verifying (`endTasks`). **Named gap** (kind G, LEGION 2026-12-19 09:17:15Z's rule
+  pending in VersionInVerifying): the request the judge of a close keeps (`VersionRules.kept_starts_as_change`) and a
+  later version that adds no task, which starts the kept task at the ended generation (FactNext,
+  `scratch/FactNext/KeptRequest.md` on `infra-6532/progress-b`; witness `Witnesses.HeadsRoutes.keptRequest_stalls`),
+  are not admitted. -/
+  | versionChange (s : State) (v : VersionRules.Version) : s.lingers = false → s.outOfWorkflow = false →
+      VersionRules.verifying s = true → VersionRules.added s v ≠ [] →
+      (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") →
+      (∀ t ∈ s.tasks, ∃ t' ∈ v.tasks, t'.id = t.id) → (v.tasks.map (·.id)).Nodup →
+      EngineWrite s (VersionRules.openChange s (VersionRules.written s v)) [] []
   /-- G23, W5 (replacing `readmitFresh`). A new generation with no plan rows: a re-admission that carries nothing
   (`readmit`, `admit/admit.go:2242-2345, 2486-2500`), a next change (`StartNextChange`,
   `workflow/next_change.go:94-205`), a child's re-entry (`ReenterChild`, `engine_children.go:121-205`) and an

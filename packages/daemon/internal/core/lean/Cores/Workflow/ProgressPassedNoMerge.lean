@@ -1691,6 +1691,17 @@ theorem write_passedNoMerge {s s' : State} {Q R : List (String × Int64)} (hw : 
       · exact absurd (hst ▸ hp) (hline hc)
     rw [merges_of_line hl]
     exact h t ht (hst ▸ hp)
+  | versionChange v _ _ _ _ hfin _ _ =>
+    intro T hT hp
+    rcases versionChange_task hfin hT with ⟨t, ht, rfl⟩ | ⟨t, -, rfl, -⟩
+    · have e : (carriedOf t).state = (if t.state == TaskVerifying then TaskDone else t.state) := rfl
+      have hp' : t.state = TaskPassed := by
+        rw [e] at hp
+        split at hp
+        · exact absurd hp (by decide)
+        · exact hp
+      exact h t ht hp'
+    · exact absurd hp (show TaskRunning ≠ TaskPassed by decide)
   | newRun s' st «at» line rs _ htasks hst =>
     intro T hT hp
     rw [htasks, List.mem_singleton] at hT

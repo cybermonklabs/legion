@@ -176,8 +176,8 @@ theorem passRecorded_ok {a x : Stepping} {ti : Nat} (hF : SelfFrame a.s) (h : KS
     TaskOK a.s ti (SettleFrame.passRecorded x ti).1 := by
   obtain ⟨hid, hl, hn, hst, hat, hw, hj, hp, -⟩ := passRecorded_spec x ti
   have hT := h.task ti
-  have hsh : shape (SettleFrame.passRecorded x ti).1 = shape (x.s.tasks.getD ti default) := by
-    simp only [shape, hid, hn, hl]
+  have hsh : shape (SettleFrame.passRecorded x ti).1 = shape (x.s.tasks.getD ti default) :=
+    Workflow.passRecorded_shape x ti
   refine ⟨hsh.trans hT.1, hj ▸ hT.2.1, ?_⟩
   rcases hp with hp | ⟨hw', hc⟩
   · exact clause_congr hT.2.2 hl hid hst hat hw hp
