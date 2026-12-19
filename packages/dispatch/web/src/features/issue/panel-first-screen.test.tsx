@@ -453,6 +453,57 @@ test("a tab change with no address change, after a replace on the same tab, star
   }
 });
 
+// A move of the query alone keeps the path, though it can change how the router got there (here a
+// push): it takes no start, so a later change of tab at the same address starts from that change.
+test("a query-only move leaves no start for a later tab change at the same address", async () => {
+  const started = spyOn(firstLoad, "startFirstLoad");
+  // The clock is moved on by hand, as in the test above.
+  const realNow = performance.now.bind(performance);
+  let skipped = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => realNow() + skipped);
+  const navigator: { current?: NavigateFunction } = {};
+  const { queryClient, sync, view } = renderTab(`artifacts/${SPEC.slug}`, true, navigator);
+  const startsOf = (tab: string) =>
+    started.mock.calls.filter(([load]) => load.kind === "issue" && load.tab === tab);
+  try {
+    await waitFor(() => expect(startsOf("spec")).toHaveLength(1));
+    skipped = 1_000;
+    act(() => navigator.current?.(`/issues/CORE-1/artifacts/${SPEC.slug}?review=1`));
+    expect(startsOf("spec")).toHaveLength(1);
+    skipped = 2_000;
+    // The document at the address is no longer the spec: the same address draws Artifacts.
+    const changed = performance.now();
+    act(() =>
+      queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], (issue) =>
+        issue === undefined
+          ? issue
+          : {
+              ...issue,
+              artifacts: (issue.artifacts ?? []).map((artifact) =>
+                artifact.id === SPEC.id ? { ...artifact, primary: false } : artifact
+              ),
+            }
+      )
+    );
+    await waitFor(
+      () => {
+        sync();
+        expect(startsOf("artifacts")).toHaveLength(1);
+      },
+      { timeout: 10_000 }
+    );
+    const trigger = startsOf("artifacts")[0]?.[1];
+    expect(trigger?.kind).toBe("push");
+    expect(trigger?.kind === "push" ? trigger.timeStamp : Number.NaN).toBeGreaterThanOrEqual(
+      changed
+    );
+  } finally {
+    view.unmount();
+    started.mockRestore();
+    clock.mockRestore();
+  }
+});
+
 // Where a load starts is read when the address changes, not when the issue's read answers: a load
 // an address moved to with no press measures from that change, and counts the reads made between
 // the change and the record's start, the issue's own read among them.

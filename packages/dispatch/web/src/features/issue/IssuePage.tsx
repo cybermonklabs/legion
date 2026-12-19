@@ -333,9 +333,10 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const { pathname } = usePageAddress();
   const pushed = useNavigationType() === NavigationType.Push;
   const loadTrigger = useRef<FirstLoadTrigger | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the address is the trigger; how the router reached it is read as it stands, since a move of the query alone starts no load
   useEffect(() => {
     loadTrigger.current = firstLoadTrigger(pathname, { pushed });
-  }, [pathname, pushed]);
+  }, [pathname]);
   const answered = issue.data !== undefined || issue.isError;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the answer, the issue and the tab are the triggers; the address is read as it stands, since a replaced one keeps the record
   useEffect(() => {
