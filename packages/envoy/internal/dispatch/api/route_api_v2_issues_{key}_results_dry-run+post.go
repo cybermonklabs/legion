@@ -15,6 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"a screenshot and a check reworded while the record writes are refused by the record alone. " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  s.dryRunIssueResultV2,
+		Writing:  writingRoute{DryRun: resultDryRunWritesNothing},
 		Resource: "dry-run", Kind: kindComputation,
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: checkResultDryRun{}},

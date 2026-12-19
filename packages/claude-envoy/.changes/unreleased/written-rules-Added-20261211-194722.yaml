@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  Mark plugin-generated delivery replies, but not an agent's own answer.
+  Count only completed SessionStart compact events for the CLI's opt-in written-rules
+  refusal, for the session the dispatch command uses: ENVOY_SESSION_ID, else
+  CLAUDE_CODE_SESSION_ID, else the hook's own session id.
+  Startup, resume, fork, clear and subagent starts advance no compaction count.
+time: 2026-12-11T19:47:22Z
+custom:
+  Issue: written-rules

@@ -93,3 +93,43 @@ func TestAPersonReadsTheirOwnWordsAloneAndAnAgentReadsAnyones(t *testing.T) {
 		}
 	}
 }
+
+// TestAWordFromAProjectTheCallerCannotReadReachesNoCaller: a word a person asked about in a text of
+// a project a caller cannot read is neither listed nor counted for that caller's token, at /api/v1
+// and at /api/v2, while the word from a project it reads is; a caller who reads both projects gets
+// both words.
+func TestAWordFromAProjectTheCallerCannotReadReachesNoCaller(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{})
+	createInteractionIssue(t, handler, "TEST", "A readable project", "A public paragraph.\n")
+	createInteractionIssue(t, handler, "OTH", "An unreadable project", "Another paragraph.\n")
+	const reader = "words-reader@example.test"
+	seedMember(t, database, deps, reader, "restricted", "TEST")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into word_questions (source, text_key, event_id, person, project, written_at, day, state, verdict, words)
+		values ('event', 'event:9001', 9001, 'alice', 'TEST', '2026-11-02T10:00:00Z', '2026-11-02', 'done', 'asks_word_meaning', '{shard}'),
+			('event', 'event:9002', 9002, 'alice', 'OTH', '2026-11-02T11:00:00Z', '2026-11-02', 'done', 'asks_word_meaning', '{codename}')`); err != nil {
+		t.Fatal(err)
+	}
+	restricted := mintPersonalToken(t, handler, reader, "the restricted reader's token", nil).Token
+	everyone := mintPersonalToken(t, handler, "alice", "alice's token", nil).Token
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		target := version + "/words?reader=alice"
+		for _, read := range []struct {
+			who, token string
+			want       []string
+		}{
+			{"a token that cannot read OTH", restricted, []string{"shard"}},
+			{"a token that reads both projects", everyone, []string{"codename", "shard"}},
+		} {
+			response := agentRequest(t, handler, http.MethodGet, target, nil, read.token)
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s at %s: %d %s", read.who, version, response.Code, response.Body.String())
+			}
+			got := decodeBody[page[store.ReaderWord]](t, response)
+			if words := wordsOf(got); !slices.Equal(words, read.want) || got.Total != len(read.want) {
+				t.Errorf("%s reads alice's words at %s as %q (total %d), want %q", read.who, version, words, got.Total, read.want)
+			}
+		}
+	}
+}

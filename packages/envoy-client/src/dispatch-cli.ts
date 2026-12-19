@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DISPATCH_PERSON_TYPED_VARIABLE } from "@legion/contracts";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import {
   commandHelp,
@@ -12,7 +13,12 @@ import {
 } from "./dispatch-command";
 import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
-import { askOnceWithinDryRun, DRY_RUN_DEADLINE_MS, defined } from "./dispatch-commands/context";
+import {
+  askOnceWithinDryRun,
+  DRY_RUN_DEADLINE_MS,
+  defined,
+  lazyWhoami,
+} from "./dispatch-commands/context";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -73,6 +79,7 @@ import { printable } from "./runner-log";
 import { sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
+import { writingRulesRefusal } from "./writing-rules";
 
 export interface DispatchCliIo {
   /** Where the text the model reads goes: results, refusals and notices alike. */
@@ -383,10 +390,12 @@ async function runProxyCommand(
     );
     return OK;
   }
-  // The command's environment is the one the proxy was given, an empty variable kept as it is.
+  // The command's environment is the one the proxy was given, an empty variable kept as it is,
+  // less a person's typed mark (`personTypedCall`), which this call took for itself and which its
+  // command, a program of its own, did not type.
   const commandEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (value !== undefined) commandEnv[name] = value;
+    if (name !== DISPATCH_PERSON_TYPED_VARIABLE && value !== undefined) commandEnv[name] = value;
   }
   return await runDispatchProxy({
     socket,
@@ -399,6 +408,21 @@ async function runProxyCommand(
     userAgent: io.userAgent,
     stderr: (text) => io.stderr(text),
   });
+}
+
+/**
+ * Whether this call runs a person's own typed line: `DISPATCH_PERSON_TYPED=1`, which pi-envoy's
+ * typed shell puts before a `!dispatch …` line a person typed. The call reads it once, as it
+ * starts, and its clients send `Dispatch-Person-Typed: 1` on each request but a GET or HEAD.
+ * It deletes the variable from `process.env` before the call logs in, presents a credential or
+ * starts any child process or proxy command, and every copy of the environment the call makes
+ * leaves it out, so nothing the call starts inherits it. A caller in this process that passes a
+ * detached `rawEnv` is read the same way.
+ */
+function personTypedCall(rawEnv: Readonly<Record<string, string | undefined>>): boolean {
+  const typed = rawEnv[DISPATCH_PERSON_TYPED_VARIABLE] === "1";
+  delete process.env[DISPATCH_PERSON_TYPED_VARIABLE];
+  return typed;
 }
 
 export async function runDispatchCli(
@@ -421,9 +445,11 @@ export async function runDispatchCli(
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
     else io.stdoutBytes(bytes);
   };
+  const personTyped = personTypedCall(rawEnv);
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (value !== undefined && value !== "") env[name] = value;
+    if (name !== DISPATCH_PERSON_TYPED_VARIABLE && value !== undefined && value !== "")
+      env[name] = value;
   }
   // `dispatch login` logs the machine in, before any session of it exists: a person runs it in a
   // terminal, so it reads no host, no session and no envoy.json (`dispatch-commands/login.ts`).
@@ -610,6 +636,7 @@ export async function runDispatchCli(
     try {
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
         userAgent: io.userAgent,
+        personTyped,
       });
       const result = await sendApiCall(args, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
@@ -735,6 +762,12 @@ export async function runDispatchCli(
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
+  // The rules check, its held run and the real run resolve a call's origin as one caller.
+  const whoami = lazyWhoami(() =>
+    new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+      userAgent: io.userAgent,
+    }).whoami()
+  );
   // The fields the executeDispatchTool calls below share,
   // named once so that a field added here reaches them. A function rather than a value, so the
   // session's title file is read as a call is built: inside that call's try, which makes a
@@ -742,7 +775,16 @@ export async function runDispatchCli(
   // record only after its session prune, which can remove the session's directory.
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "whoami"
+    | "userAgent"
+    | "personTyped"
   > => ({
     cwd: io.cwd,
     host,
@@ -750,7 +792,9 @@ export async function runDispatchCli(
     sessionTitle:
       env.DISPATCH_SESSION_TITLE ?? (dir === undefined ? undefined : readSessionTitle(dir)),
     config,
+    whoami,
     env,
+    personTyped,
     ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
   });
@@ -780,6 +824,51 @@ export async function runDispatchCli(
     }
   }
 
+  // A person's typed call reads no settings: the rules are shown before an agent's write alone.
+  // A hostless command has no session directory, so no rules state; of the commands the rules
+  // cover, only `dispatch api` is hostless, and its hostless path returned above.
+  if (!personTyped && dir !== undefined) {
+    try {
+      const refusal = await writingRulesRefusal({
+        tool: parsed.tool,
+        args: parsed.args,
+        dir,
+        now: Date.now(),
+        warn: (line) => io.stderr(`${line}\n`),
+        client: new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+          userAgent: io.userAgent,
+        }),
+        settingsClient: new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+          userAgent: io.userAgent,
+          retryNoRoute: false,
+        }),
+        passesCheck: async () =>
+          (
+            await checkDispatchCall({
+              tool: parsed.tool,
+              args: parsed.args,
+              cwd: io.cwd,
+              env,
+              serverUrls: dispatchServerUrls(config),
+              whoami,
+            })
+          ).problems.length === 0,
+        heldRun: async () => {
+          const args = { ...parsed.args };
+          delete args.images;
+          return executeDispatchTool({
+            ...callFields(),
+            tool: parsed.tool,
+            args,
+            holdWrites: true,
+          });
+        },
+      });
+      if (refusal !== undefined) return refuse(refusal, REFUSED, parsed.tool);
+    } catch (error) {
+      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+    }
+  }
   // A result names an owner the session is not subscribed to, or the line that subscribes it,
   // only from the listener's record of the session's topics, read (Envoy's settings with it) once,
   // when a result first asks; with Envoy off, or no answer from it, a result says nothing about

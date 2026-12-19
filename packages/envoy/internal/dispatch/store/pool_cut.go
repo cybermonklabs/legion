@@ -137,7 +137,7 @@ func (p *Pool) sendBatchAtCut(ctx context.Context, cut asof.Cut, batch *pgx.Batc
 // answered it in a second is closed instead.
 const readRollbackTimeout = time.Second
 
-// endRead ends tx, a read-only transaction that the pool opened of its own under a cut, and gives
+// endRead ends tx, a read-only transaction that the pool opened of its own, and gives
 // its connection back to the pool. The transaction has nothing to commit, so it rolls back. The
 // rollback runs on a context that the end of ctx does not end, bounded by readRollbackTimeout:
 // pgx closes the connection of a rollback whose context is cancelled, so a request that ended

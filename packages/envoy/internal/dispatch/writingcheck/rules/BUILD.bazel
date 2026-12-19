@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rules",
+    srcs = [
+        "keypointer.go",
+        "rules.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/writingcheck/prose",
+        "@com_github_jdkato_prose_v3//tag",
+        "@com_github_jdkato_prose_v3//tokenize",
+    ],
+)
+
+go_test(
+    name = "rules_test",
+    srcs = [
+        "keypointer_test.go",
+        "rules_test.go",
+    ],
+    embed = [":rules"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/writingcheck/prose",
+    ],
+)

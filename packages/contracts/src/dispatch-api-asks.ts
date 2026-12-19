@@ -21,7 +21,7 @@ import {
   artifactReviewEventPayloadFields,
 } from "./dispatch-api-documents";
 import { type IssueRouteReach, issueFields } from "./dispatch-api-issues";
-import { referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
+import { personTypedFields, referenceChangesFields, threadLoginsFields } from "./dispatch-api-refs";
 import { ASK_URGENCIES } from "./dispatch-tools";
 
 /**
@@ -347,6 +347,7 @@ export const askEventPayloadFields = {
   restored: z.boolean().optional(),
   quiet: z.boolean().optional(),
   ...askScopeFields,
+  ...personTypedFields,
 };
 
 export const WrittenAskEventPayloadSchema = z.strictObject(askEventPayloadFields).readonly();

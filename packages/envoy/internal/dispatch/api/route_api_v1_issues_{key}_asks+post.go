@@ -21,6 +21,7 @@ var _ = declareRoute(routeDecl{
 		"later reassigned. The create response names the recipient in waiting_on_person, and the " +
 		"ask.opened event records asked_of.",
 	Handler:    (*server).createAsk,
+	Writing:    writingRoute{Reader: readerNewAsk},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/asks"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

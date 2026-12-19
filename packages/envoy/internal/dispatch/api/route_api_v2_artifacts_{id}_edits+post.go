@@ -22,6 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.editArtifactV2,
+		Writing:  writingRoute{Reader: readerDocument, Access: rulesTargetCheck{kind: rulesDocumentWrite}},
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
 		Shape: routeShape{

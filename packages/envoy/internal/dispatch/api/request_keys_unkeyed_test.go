@@ -168,8 +168,10 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// runs no handler, whichever layer of the row looks first, and its resend under the key, once
 	// the lookup works, runs it once. Each row's control is the fallback the layer took before: the
 	// write handed on with no key, which a row that names OAuth scopes holds back at its scope gate
-	// (gateRouteScopes), a row whose path names a document holds back at the document check, which
-	// resolves the caller before it reads anything of the path (readsDocumentProjectOf), and every
+	// (gateRouteScopes), a row that authenticates before it decodes holds back at that check
+	// (AuthBeforeDecode: the written rules), a row whose path names a document holds back at the
+	// document check, which resolves the caller before it reads anything of the path
+	// (readsDocumentProjectOf), and every
 	// other row runs. The walk's chain is one it builds, so each row is
 	// also sent through the server's own mux with a malformed key, which only the keyed layer
 	// answers (400 KEY_INVALID, before any handler runs): a row register mounted without that layer
@@ -239,7 +241,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					want := int32(1)
 					switch {
-					case len(route.OAuthScopes) > 0:
+					case len(route.OAuthScopes) > 0, route.AuthBeforeDecode:
 						want = 0
 					case documentPathOf(route) != projectPathNone:
 						want = 0
@@ -286,7 +288,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 		if walked == 0 || walked != mounted || handedOn == 0 {
 			t.Fatalf("walked %d write rows (%d handed on with no key), want every one of the %d the server mounts and some handed on", walked, handedOn, mounted)
 		}
-		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their document check, %d by their scope gate",
+		t.Logf("walked %d keyed write rows of the table (test hooks in): %d ran a write handed on with no key, %d were held by their document check, %d by their scope or authentication gate",
 			walked, handedOn, heldByDocumentCheck, walked-handedOn-heldByDocumentCheck)
 	})
 }

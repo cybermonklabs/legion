@@ -1,0 +1,29 @@
+{
+  "attempts": [
+    {
+      "request": "attempt-1.request.json",
+      "response": "attempt-1.response.sse",
+      "status": 200,
+      "content_type": "text/event-stream; charset=utf-8"
+    }
+  ],
+  "case": "quoted-clause-question",
+  "error": null,
+  "expected_verdict": "asks_word_meaning|cannot_understand|jargon_complaint with nonempty words/phrases taken verbatim from quoted_part",
+  "fault": "",
+  "finished_at": "2026-12-12T00:35:10.161183273Z",
+  "parse_error": null,
+  "requested_model": "claude-sonnet-5-5",
+  "served_model": "claude-sonnet-5-5",
+  "started_at": "2026-12-12T00:35:09.031771645Z",
+  "value": {
+    "verdict": "asks_word_meaning",
+    "words": [
+      "holds rows that a delete already removed"
+    ]
+  },
+  "verdict": "asks_word_meaning",
+  "words": [
+    "holds rows that a delete already removed"
+  ]
+}

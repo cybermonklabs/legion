@@ -91,6 +91,10 @@ type roomRendering struct {
 	// asks is the union of blocks' ask ids, nil while rendering is nil. A note shares it, so no one
 	// writes it once a note holds it: a commit that changes the set makes another.
 	asks map[string]struct{}
+	// askWordings is the union of blocks' ask wordings (roomBlock.wordings), nil while rendering
+	// is nil: the baseline the next commit's note compares the ask blocks it leaves with, from the
+	// load's rendering on. It is made again, never written in place, when a commit changes it.
+	askWordings map[string]askBlockWording
 	// seq is the room instance's commit position: how many commits the note has noted since the
 	// load armed it. ygo logs a replay with no note, so a replay takes none.
 	seq uint64
@@ -214,6 +218,9 @@ type renderPathCounts struct {
 	// residentReadJoins counts resident reads that found a build of their generation in
 	// flight and waited for it instead of starting one.
 	residentReadJoins atomic.Uint64
+	// noteAskWordingsCompared counts commit notes that compared ask wordings
+	// (changedAskWordings), which a commit does only once it read an ask's wording again.
+	noteAskWordingsCompared atomic.Uint64
 }
 
 // maxTouchedBlocks is the most top-level blocks one commit may change, insert or delete and still
@@ -288,14 +295,17 @@ type drainClassifier func(update crdt.LoggedUpdate, seq uint64, changed bool, as
 // commitNote is the class the room's commit note gave one commit, which ygo logs beside it
 // (crdt.LoggedUpdate.Note): its position, whether it changed the rendered markdown, the ask block
 // ids of the state it left (nil where none is known: its state does not render, or the note
-// panicked), its schema verdict, and the top-level blocks it touched. Nothing writes it once the
-// note has returned it; asks is shared with the room and with the notes before and after it.
+// panicked), the ask blocks whose question or options it changed against the room's previous
+// rendering (changedAskBlockIDs, nil where no rendering came before it), its schema verdict, and
+// the top-level blocks it touched. Nothing writes it once the note has returned it; asks is
+// shared with the room and with the notes before and after it.
 type commitNote struct {
-	seq            uint64
-	contentChanged bool
-	asks           map[string]struct{}
-	verdict        schemaVerdict
-	touched        []touchedBlock
+	seq                uint64
+	contentChanged     bool
+	asks               map[string]struct{}
+	changedAskBlockIDs map[string]struct{}
+	verdict            schemaVerdict
+	touched            []touchedBlock
 }
 
 // touchedBlock is one top-level block a commit touched: its block id, as the rendering state
@@ -362,12 +372,14 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 
 // roomBlock is one top-level child of the room's fragment as the rendering state records it: the
 // child (an element, or a text, which no document inside the schema holds at its top level), its
-// block id ("" for none), and the non-empty credited block ids its tree holds (each ask, decision
-// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them).
+// block id ("" for none), the non-empty credited block ids its tree holds (each ask, decision
+// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them), and the
+// question and options of each readable ask block it holds (askWordings).
 type roomBlock struct {
-	node crdt.SharedType
-	id   string
-	asks []string
+	node     crdt.SharedType
+	id       string
+	asks     []string
+	wordings map[string]askBlockWording
 }
 
 // takenRendering is a write's fork read (forkReadMark) and the commit position of the last commit
@@ -391,6 +403,9 @@ type noteScratch struct {
 	nodes       []*pmdoc.Node
 	runs        []pmdoc.BlockRun
 	spare       []roomBlock
+	// askWordingsRead is whether this commit read an ask block's wordings again; a commit that
+	// did not cannot have changed one, so its note skips the comparison.
+	askWordingsRead bool
 }
 
 // clear drops every reference the scratch holds, keeping its storage unless tops grew past
@@ -406,7 +421,7 @@ func (s *noteScratch) clear() {
 	clear(s.index)
 	clear(s.nodes)
 	clear(s.spare)
-	s.droppedAsks = false
+	s.droppedAsks, s.askWordingsRead = false, false
 	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
 }
 
@@ -449,22 +464,28 @@ type commitHooks struct {
 // A panic in it is its own to answer (ygo would raise it to the committing caller once the lock is
 // released): the commit counts as a content change with no ask blocks known and an unknown
 // verdict, and the room drops its rendering, so the commits after it render whole until one
-// renders.
+// renders. A commit that renders after a rendering the room held records the ask blocks whose
+// wording it changed (commitNote.changedAskBlockIDs); one after a state that did not render has
+// no baseline to compare with, so it records none.
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
 	note := &commitNote{seq: r.seq}
 	moved := false
+	previousWordings, hadRendering := r.askWordings, r.rendering != nil
 	fragment := r.fragment
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if !moved {
 				r.moveGeneration()
 			}
-			r.rendering, r.asks = nil, nil
+			r.rendering, r.asks, r.askWordings = nil, nil, nil
 			r.verdict.Store(int32(verdictUnknown))
 			r.blocks = appendChildBlocks(nil, view, fragment)
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
+		} else if hadRendering && note.contentChanged && r.rendering != nil && r.scratch.askWordingsRead {
+			r.paths.noteAskWordingsCompared.Add(1)
+			note.changedAskBlockIDs = changedAskWordings(previousWordings, r.askWordings)
 		}
 		r.scratch.clear()
 		r.noted(note)
@@ -701,6 +722,14 @@ func askUnion(blocks []roomBlock) map[string]struct{} {
 	return union
 }
 
+func askWordingUnion(blocks []roomBlock) map[string]askBlockWording {
+	var wordings map[string]askBlockWording
+	for _, block := range blocks {
+		mergeInto(&wordings, block.wordings)
+	}
+	return wordings
+}
+
 // rereadAsks reads again, through view, the ask ids of each changed and inserted block the commit
 // left (touch's reread) - whatever the markdown did, since an id can change while the markdown
 // does not (the renderer writes U+0000 in a block id as U+FFFD) - and makes the room's set: its
@@ -720,6 +749,11 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 			again = true
 		}
 		blocks[index].asks = asks
+		wordings := askWordings(tree)
+		if len(wordings) > 0 || len(blocks[index].wordings) > 0 {
+			r.scratch.askWordingsRead = true
+		}
+		blocks[index].wordings = wordings
 		return true
 	}
 	if r.asks == nil {
@@ -740,6 +774,7 @@ func (r *roomRendering) rereadAsks(view *crdt.ApplyView, blocks []roomBlock) boo
 		return true
 	}
 	r.asks = askUnion(blocks)
+	r.askWordings = askWordingUnion(blocks)
 	return true
 }
 
@@ -863,12 +898,14 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 			logTo(r.logger).Error("dispatch: read updated document", "room", r.room, "error", LoggedError(err))
 		}
 		verdict := verdictOf(err)
-		r.rendering, r.asks = nil, nil
+		r.rendering, r.asks, r.askWordings = nil, nil, nil
 		r.verdict.Store(int32(verdict))
 		note.contentChanged, note.asks, note.verdict = true, nil, verdict
 		return
 	}
 	r.asks = asksOfTree(view, blocks, tree)
+	r.askWordings = askWordingUnion(blocks)
+	r.scratch.askWordingsRead = len(r.askWordings) > 0
 	r.take(note, before, rendering)
 }
 
@@ -884,15 +921,16 @@ func asksOfTree(view *crdt.ApplyView, blocks []roomBlock, tree *pmdoc.Node) map[
 		}
 	}
 	for index := range blocks {
-		var asks []string
+		var blockTree *pmdoc.Node
 		if byChild {
-			asks = askIDsOf(tree.Children[index])
+			blockTree = tree.Children[index]
 		} else if element, ok := blocks[index].node.(*crdt.YXmlElement); ok {
 			if block, err := pmdoc.ReadBlockForRenderingInView(view, element); err == nil {
-				asks = askIDsOf(block)
+				blockTree = block
 			}
 		}
-		blocks[index].asks = asks
+		blocks[index].asks = askIDsOf(blockTree)
+		blocks[index].wordings = askWordings(blockTree)
 	}
 	return askUnion(blocks)
 }
@@ -1088,6 +1126,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 		rendering.blocks = blocks
 		if loaded != nil {
 			rendering.asks = asksOfTree(view, blocks, tree)
+			rendering.askWordings = askWordingUnion(blocks)
 		}
 	})
 	listResident(&s.renderings, live, weak.Make(rendering))

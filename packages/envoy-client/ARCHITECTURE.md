@@ -13,6 +13,9 @@ pi-envoy, pi-legion, pi-shared and claude-envoy (the Claude Code and Codex hosts
 
 - Dispatch access: the HTTP client, the `dispatch` command, and what a host adds to a session's context.
 
+- The written rules: the `dispatch` command's optional refusal (`src/writing-rules.ts`), which shows the reader's rules before a qualifying agent write, and its session state (`src/dispatch-session-state.ts`), the settings cache and the append-only compaction log, whose atomic claims keep two CLI processes from showing the rules twice for one compaction count.
+  `docs/site/src/content/docs/dispatch/for-agents.md` at the repository root, "The written rules", describes its settings and behavior.
+
 - Credentials: a machine trades the identities it holds through `@legion/cipher-client`'s token exchange; this package does not speak the exchange itself.
 
 - The Envoy tools' descriptions, one wording for every host; the Envoy skill (`skills/envoy/` at the repository root) supplies the working guidance they leave out.

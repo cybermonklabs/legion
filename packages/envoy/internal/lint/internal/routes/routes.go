@@ -5,10 +5,11 @@
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
 // net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the scopes, the versions, the test-hook and INFRA-979 marks, and the query and
-// body types. The routes the server mounts with its test hooks in, which of them register keys,
-// and which the rules of /api/v2 bind, are derived from them as routes(), keyedMethod
-// (request_keys.go) and apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
+// the package), the scopes, the versions, the test-hook and INFRA-979 marks, the query and body
+// types, and the reader rule and dry-run reason of its prose policy (Writing). The routes the
+// server mounts with its test hooks in, which of them register keys, and which the rules of
+// /api/v2 bind, are derived from them as routes(), keyedMethod (request_keys.go) and
+// apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
 //
 // A declaration, or a field of one, in a form the reader does not know is never a row it passes
 // over: the table lists it (Table.Unread), and each rule that reads the table reports it.
@@ -56,12 +57,13 @@ const (
 	FieldBody         = "Body"
 	FieldShape        = "Shape"
 	FieldNoRequestKey = "NoRequestKey"
+	FieldWriting      = "Writing"
 )
 
 // readFields is each field of routeDecl and routeRow the reader reads into a declaration.
 var readFields = map[string][]string{
-	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldTestHook, FieldWriting},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldOAuthScopes, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey, FieldWriting},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
@@ -87,6 +89,7 @@ var Unmodelled = map[string]map[string]string{
 	},
 	"routeRow": {
 		"Auth":                    "who may call the route, which its handler checks",
+		"AuthBeforeDecode":        "that the server authenticates the caller before the decoder reads the query and the body, which orders the two and does not decide whether the decoder reads it",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -198,6 +201,12 @@ type Declaration struct {
 	// Arms are a union body's arms (bodyStateUnion, bodyKindUnion), sorted by the value of the
 	// member that picks one; nil for every other body.
 	Arms []Arm
+	// Reader and DryRun are what the declaration's prose policy (Writing, a writingRoute literal)
+	// names: the value of its Reader, the readerRule constant that decides who reads the prose the
+	// route writes, and its DryRun, why the route takes prose the writing check does not read; ""
+	// for a declaration that names no Writing, or whose Writing names neither.
+	Reader string
+	DryRun string
 	// Unread is each field of the declaration the reader could not read, whose value above is
 	// left at its zero.
 	Unread []Unread
@@ -251,12 +260,12 @@ func (d *Declaration) String() string {
 	for _, mark := range []struct {
 		on   bool
 		name string
-	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}} {
+	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}, {d.DryRun != "", "dryrun"}} {
 		if mark.on {
 			text.WriteString(" " + mark.name)
 		}
 	}
-	for _, named := range []struct{ name, value string }{{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}} {
+	for _, named := range []struct{ name, value string }{{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}, {"reader", d.Reader}} {
 		if named.value != "" {
 			fmt.Fprintf(&text, " %s=%s", named.name, short(named.value))
 		}
@@ -671,6 +680,11 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 			unread(FieldShape, value, "a Shape that is no routeShape literal naming each field, whose Params and Request hold values of a type that is no interface and whose Multipart is a constant")
 		}
 	}
+	if value, ok := fields[FieldWriting]; ok {
+		if declaration.Reader, declaration.DryRun, ok = r.writing(value); !ok {
+			unread(FieldWriting, value, "a Writing that is no writingRoute literal naming each field, whose Reader and DryRun are string constants")
+		}
+	}
 
 	if !row {
 		if hook, ok := fields[FieldTestHook]; ok {
@@ -765,6 +779,33 @@ func (r *reader) shape(expression ast.Expr) (shape routeShape, ok bool) {
 		}
 	}
 	return shape, true
+}
+
+// writing reads a writingRoute literal, a route's prose policy: the values of its Reader and its
+// DryRun, each a string constant where it is named, and "" where it is not. The literal's other
+// fields (Access, Generated) decide who may compute the route's written rules and how a plugin's
+// reply is recorded, and no rule about routes reads them. It is false where it cannot read one.
+func (r *reader) writing(expression ast.Expr) (reader, dryRun string, ok bool) {
+	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
+	if !ok {
+		return "", "", false
+	}
+	fields, ok := keyed(literal)
+	if !ok {
+		return "", "", false
+	}
+	for name, value := range map[string]*string{"Reader": &reader, "DryRun": &dryRun} {
+		named, ok := fields[name]
+		if !ok {
+			continue
+		}
+		read := r.pass.TypesInfo.Types[named].Value
+		if read == nil || read.Kind() != constant.String {
+			return "", "", false
+		}
+		*value = constant.StringVal(read)
+	}
+	return reader, dryRun, true
 }
 
 // keyed is each field of literal by its name, and false where an element names no field.

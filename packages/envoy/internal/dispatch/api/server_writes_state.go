@@ -10,8 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// serverWriteState holds keyed-write configuration, write-only test seams and the log of callers
-// warned of a lone carriage return.
+// serverWriteState holds keyed-write configuration, write-only test seams, the writing-check
+// counts' statement bound and the log of callers warned of a lone carriage return.
 type serverWriteState struct {
 	// afterIssueLoad runs in writeIssue once the write has read the issue it writes (loadIssue),
 	// holding that issue's owner lock and every lock it took before it, with the issue's key; nil,
@@ -20,6 +20,15 @@ type serverWriteState struct {
 	// held, while it sends a second write, to read whether the second waits for the first
 	// (TestTwoPriorityWritesOnOneTreeEndWithRightEvents).
 	afterIssueLoad func(ctx context.Context, key string)
+	// checker is the checker the writing check runs over a write it reads; nil, which every server
+	// the deployment builds leaves it, is the bundle's (writingChecker). Only a test sets it, to give
+	// its own server a checker that panics.
+	checker wordsChecker
+	// writingCheckCountsBound overrides the statement_timeout of the writing-check counts
+	// (store.WritingCheckCountsStatementTimeout); zero, which every server the deployment builds
+	// leaves it, keeps that bound. Only a test sets it, so a count held behind a lock ends at its
+	// bound within the test's run.
+	writingCheckCountsBound time.Duration
 	// unguardedReplacements counts the document replacements stored naming no token
 	// (noteUnguardedReplacement), and unguardedFileReplacements the file and picture ones
 	// (noteUnguardedFileReplacement); nil, which counts nothing, where Deps.Metrics is nil.

@@ -50,6 +50,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"role_not_taken is the named role where it is not the role stored. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  s.recordIssueResultV2,
+		Writing:  writingRoute{Reader: readerIssue},
 		Resource: "results", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: checkResultInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: checkResultRecorded{}},

@@ -95,7 +95,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 			return bootConfig{}, err
 		}
 	}
-	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE"); err != nil {
+	if boot.ParentStatusRule, err = strictOnOffSetting(env, "DISPATCH_PARENT_STATUS_RULE", false); err != nil {
 		return bootConfig{}, err
 	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
@@ -188,7 +188,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	}
 	// The value is strict, as DISPATCH_DEV_SIGNIN's is: a misspelt `on` must refuse the boot, not
 	// leave a deployment that meant to refuse issue creation taking it.
-	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE"); err != nil {
+	if boot.IssueCreateScope, err = strictOnOffSetting(env, "DISPATCH_ISSUE_CREATE_SCOPE", false); err != nil {
 		return bootConfig{}, err
 	}
 	boot.ProofOrigins, err = proofOriginEntries(env.get("DISPATCH_PROOF_ORIGINS"))
@@ -237,9 +237,13 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	return boot, nil
 }
 
-func strictOnOffSetting(env settingValues, name string) (bool, error) {
+// strictOnOffSetting reads name: on is true, off is false, and unset or empty is unset; any other
+// value refuses the boot, naming it.
+func strictOnOffSetting(env settingValues, name string, unset bool) (bool, error) {
 	switch value := env.get(name); value {
-	case "", "off":
+	case "":
+		return unset, nil
+	case "off":
 		return false, nil
 	case "on":
 		return true, nil

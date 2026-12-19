@@ -8,6 +8,7 @@ import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
+import { saveWritingRulesSettings } from "../dispatch-session-state";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
@@ -84,6 +85,10 @@ let route: string;
 beforeEach(() => {
   requireHostTools("bun");
   home = makeDirectory();
+  saveWritingRulesSettings(join(home, "sessions", SESSION), {
+    readAt: new Date().toISOString(),
+    refusal: false,
+  });
   requests = [];
   status = 200;
   route = ROUTE;

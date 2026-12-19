@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  Mark plugin-generated delivery replies with their header, and send a person's directly
+  typed call's header on every request but a GET or HEAD. Do not pass the person-typed
+  flag to child processes.
+  When Dispatch enables the written-rules refusal, show the reader's rules before an
+  agent's first write that is an ask, a new issue, a comment or a message in each
+  main-context compaction interval, from any command that can make one, `dispatch api`
+  among them. Cache settings for ten minutes.
+  Append compaction records separately from state.json and claim each interval with
+  exclusive file creation, including simultaneous CLI processes. Failed settings or rules
+  requests let the write proceed. A person's typed call bypasses the refusal without
+  consuming the agent's interval.
+time: 2026-12-11T19:47:22Z
+custom:
+  Issue: written-rules

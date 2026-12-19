@@ -14,6 +14,7 @@ var _ = declareRoute(routeDecl{
 		" The document must not belong to an issue or to an agent conversation. An asked_of email nobody has signed in with is " +
 		"400 ASSIGNEE_NOT_ALLOWED and creates nothing.",
 	Handler:    (*server).createArtifactAsk,
+	Writing:    writingRoute{Reader: readerNewAsk},
 	Successor:  successorIs(http.MethodPost, "/artifacts/{id}/asks"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

@@ -966,7 +966,7 @@ export function createChannelDelivery(input: {
     reason: string,
   ): Promise<"refused"> => {
     try {
-      await input.reply(delivery, { error: reason }, recipient)
+      await input.reply(delivery, { error: reason, generated: true }, recipient)
     } catch (error) {
       if (!(error instanceof DispatchWriteLandedError)) {
         throw new Error(
@@ -1061,7 +1061,7 @@ export function createChannelDelivery(input: {
     recipient: string,
   ): Promise<boolean> => {
     try {
-      await input.reply(target, result, recipient)
+      await input.reply(target, { ...result, generated: true }, recipient)
       return true
     } catch (error) {
       input.stderr(`envoy-channel: ${replyWarning(target.id, error)}\n`)
@@ -1107,7 +1107,11 @@ export function createChannelDelivery(input: {
         )
         lifetime.started()
         return input
-          .reply(rejected, { error: "Invalid Dispatch targeted delivery frame" }, recipient)
+          .reply(
+            rejected,
+            { error: "Invalid Dispatch targeted delivery frame", generated: true },
+            recipient,
+          )
           .then(
             () => false,
             (error: unknown) => {

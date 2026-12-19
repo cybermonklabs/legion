@@ -1,8 +1,10 @@
 package main
 
 import (
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/wordrecords"
 )
 
 func (state *startupState) startLateBackgroundLoops() {
@@ -16,6 +18,18 @@ func (state *startupState) startLateBackgroundLoops() {
 		// Woken loop.
 		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
 	}
+	if records := state.wordRecords; records != nil {
+		records.Horizon = background.EventHorizon()
+		// The records job, started only when DISPATCH_WORD_RECORDS is on and its model group is set
+		// (newWordRecords): it holds the word-records lease for each pass and runs one every 10 s
+		// (wordrecords.DefaultInterval).
+		// Timer that stays.
+		go wordrecords.New(*records).Run(ctx, leases.wordRecords)
+	}
+	// The writing-check event sweep runs once a day in every process and takes no lease: its
+	// deletes are idempotent, so two processes that sweep at once delete each expired row once.
+	// Timer that stays.
+	go api.RunWritingCheckEventSweep(ctx, database, clock.Real())
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
 	// only up to the safe horizon of the API server's one events.Horizon, as the live event feed

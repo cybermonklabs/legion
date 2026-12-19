@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "writingcheckroute",
+    srcs = ["writingcheckroute.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/writingcheckroute",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/decisionblock",
+        "//packages/envoy/internal/lint/internal/program",
+        "//packages/envoy/internal/lint/internal/routes",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "writingcheckroute_test",
+    srcs = ["writingcheckroute_test.go"],
+    data = glob(["testdata/**"]),
+    embed = [":writingcheckroute"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/linttest",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

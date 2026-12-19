@@ -1,0 +1,35 @@
+{
+  "id": 6,
+  "type": "message.created",
+  "actor": {
+    "id": "fixture@example.test",
+    "kind": "user",
+    "proven": true
+  },
+  "payload": {
+    "id": "7421cd67-2d15-486b-8fbf-2b825738196a",
+    "body": "Which term should this fixture define?",
+    "author": {
+      "id": "fixture@example.test",
+      "kind": "user",
+      "proven": true
+    },
+    "target": null,
+    "edited_at": null,
+    "issue_key": "FREC-1",
+    "created_at": "2026-12-12T00:06:37.869012Z",
+    "deleted_at": null,
+    "deleted_by": null,
+    "deliveries": [],
+    "in_reply_to": null,
+    "reply_block": null,
+    "broadcast_id": null,
+    "thread_logins": [
+      "fixture@example.test"
+    ]
+  },
+  "issue_key": "FREC-1",
+  "created_at": "2026-12-12T00:06:37.869012+00:00",
+  "artifact_id": null,
+  "project_key": null
+}

@@ -16,6 +16,7 @@ var _ = declareRoute(routeDecl{
 		"PATCH /api/v2/messages/{id} succeeds this route and uses the same edit. The v2 route gives 404 " +
 		"MESSAGE_NOT_FOUND for a missing message.",
 	Handler:    (*server).editMessage,
+	Writing:    writingRoute{Reader: readerMessageEdit},
 	Successor:  successorIs(http.MethodPatch, "/messages/{id}"),
 	WriteClass: scopeProject,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.NotFound},

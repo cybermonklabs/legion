@@ -318,6 +318,44 @@ func (p *Program) Package(path string) *Package {
 	return p.Packages[index]
 }
 
+// Reaching is each function of the package at path that runs a function of it whose own body
+// holds what a rule looks for (holds, read off the function's summary): that function itself,
+// and each one that calls or hands a call a function of the package that does
+// (CallSite.Targets), through interfaces and variables as the program resolves a call. The walk
+// stops at the edge of the package, as a rule about an unexported check needs.
+func (p *Program) Reaching(path string, holds func(*Function) bool) map[*Func]bool {
+	reaches := map[*Func]bool{}
+	callers := map[*Func][]*Func{}
+	var queue []*Func
+	for _, fn := range p.Functions {
+		if fn.Package.Path != path {
+			continue
+		}
+		if holds(fn.Function) {
+			reaches[fn] = true
+			queue = append(queue, fn)
+		}
+		for _, call := range fn.Calls {
+			for callee := range call.Targets() {
+				if callee.Package.Path == path {
+					callers[callee] = append(callers[callee], fn)
+				}
+			}
+		}
+	}
+	for len(queue) > 0 {
+		fn := queue[len(queue)-1]
+		queue = queue[:len(queue)-1]
+		for _, caller := range callers[fn] {
+			if !reaches[caller] {
+				reaches[caller] = true
+				queue = append(queue, caller)
+			}
+		}
+	}
+	return reaches
+}
+
 // callee is what value names, by path and name, and its name as CallSite.Name gives it.
 func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
 	switch {
@@ -569,6 +607,9 @@ func (p *Program) render(fn *Func) string {
 	}
 	for range f.DecisionChecks {
 		items = append(items, "decisioncheck")
+	}
+	for range f.WritingChecks {
+		items = append(items, "writingcheck")
 	}
 	for index, site := range fn.Calls {
 		name := site.Name

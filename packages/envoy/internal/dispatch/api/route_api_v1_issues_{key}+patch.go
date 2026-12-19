@@ -69,6 +69,7 @@ var _ = declareRoute(routeDecl{
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
 	Handler:    (*server).patchIssue,
+	Writing:    writingRoute{Reader: readerIssue},
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

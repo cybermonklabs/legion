@@ -6,7 +6,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/jackc/pgx/v5"
 
@@ -34,43 +33,17 @@ var projectKinds = []string{
 // authorParty is, for an actor stored as jsonb at column, the party graphstore.AuthorOf names it
 // as: a person by their canonical login, a session by its id, a personal token's owner by theirs,
 // or null for an actor that names nobody. The login is canonical by model.CanonicalLogin's rule,
-// spelled in SQL (canonicalLoginSQL).
+// spelled in SQL (store.CanonicalLoginSQL).
 func authorParty(column string) string {
 	return `case
 		when ` + column + `->>'kind' = 'user' and coalesce(` + column + `->>'id', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + canonicalLoginSQL(column+`->>'id'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + store.CanonicalLoginSQL(column+`->>'id'`) + `
 		when ` + column + `->>'kind' = 'session' and coalesce(` + column + `->>'id', '') <> ''
 			then '` + graphstore.KindSession + `:' || (` + column + `->>'id')
 		when coalesce(` + column + `->>'owner', '') <> ''
-			then '` + graphstore.KindPerson + `:' || ` + canonicalLoginSQL(column+`->>'owner'`) + `
+			then '` + graphstore.KindPerson + `:' || ` + store.CanonicalLoginSQL(column+`->>'owner'`) + `
 	end`
 }
-
-// canonicalLoginSQL is model.CanonicalLogin spelled in SQL over the text expression login: every
-// Unicode white space trimmed from both ends, as strings.TrimSpace trims it, and the ASCII letters
-// lowered and nothing else, as fold.ASCII lowers them. Postgres's lower() would fold a non-ASCII
-// letter too (U+212A KELVIN SIGN to "k"), and a btrim() with no set trims the space alone, so
-// either would name a person other than the one the writer names.
-func canonicalLoginSQL(login string) string {
-	return `translate(btrim(` + login + `, '` + whiteSpaceSQL + `'), 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')`
-}
-
-// whiteSpaceSQL is every character unicode.IsSpace reports, the set strings.TrimSpace trims, as
-// the body of a SQL string literal. None of them is a quote.
-var whiteSpaceSQL = func() string {
-	var set strings.Builder
-	for _, span := range unicode.White_Space.R16 {
-		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			set.WriteRune(r)
-		}
-	}
-	for _, span := range unicode.White_Space.R32 {
-		for r := rune(span.Lo); r <= rune(span.Hi); r += rune(span.Stride) {
-			set.WriteRune(r)
-		}
-	}
-	return set.String()
-}()
 
 // partiesOf is the parties array the given party expressions make, as graphstore.PartiesValue
 // orders them - each once, in byte order (collate "C") - or null for none.
@@ -305,12 +278,12 @@ var classedRows = `,
 	)`
 
 // refusedPartySQL is graphstore.PartiesValue's refusal spelled in SQL over the text[] expression
-// parties: whether one party is empty or holds a character unicode.IsSpace reports (whiteSpaceSQL).
+// parties: whether one party is empty or holds a character unicode.IsSpace reports.
 // No writer writes a node between such parties, and every pass of the backfill skips its row
 // (partiesRefused), so the census names no command that writes it.
 func refusedPartySQL(parties string) string {
 	return `exists (select 1 from unnest(` + parties + `) as listed(party)
-		where party = '' or translate(party, '` + whiteSpaceSQL + `', '') <> party)`
+		where party = '' or translate(party, '` + store.LoginWhitespaceSQL + `', '') <> party)`
 }
 
 // ProjectKindReport is what the project census read of one kind: how many rows it holds, and how

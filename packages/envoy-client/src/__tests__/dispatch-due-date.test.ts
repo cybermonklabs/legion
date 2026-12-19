@@ -351,7 +351,10 @@ describe("against a Dispatch that predates due dates", () => {
       expect(stdout, what).toBe(
         "Dispatch read ACME-1 without its due date: this Dispatch server predates due dates, so nothing was sent; upgrade the server\n"
       );
-      expect(older.calls(), what).toEqual(["GET /api/v1/issues/ACME-1"]);
+      expect(
+        older.calls().filter((call) => !call.startsWith("GET ")),
+        what
+      ).toEqual([]);
     }
   });
 

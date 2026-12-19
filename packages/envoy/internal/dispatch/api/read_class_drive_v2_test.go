@@ -128,11 +128,22 @@ func init() {
 		{"/definitions/{id}", "/definitions/$definition", `\bfrom\s+definitions\s+where\s+id\b`},
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
+		{"/writing-check/counts", "/writing-check/counts?first=$countsDay&last=$countsDay", `\bfrom\s+word_questions\b`},
 		{"/ci-verification", "/ci-verification?issue=$issue&owner=acme&repo=widgets&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
 		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
 	} {
 		read(both.pattern, both.target, both.sql)
 		readRowDrives["GET /api/v1"+both.pattern] = rowDrive{target: "/api/v1" + both.target, statement: statementOf(both.sql)}
+	}
+	// The writing check's state is served at both versions by one declaration, and answers the
+	// check from the constants the process was built with.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		readRowDrives["GET "+version+"/writing-check"] = rowDrive{
+			target: version + "/writing-check", fromMemory: "the writing check's state is built from the rule bundle's constants",
+		}
+		readRowDrives["GET "+version+"/settings/writing-rules"] = rowDrive{
+			target: version + "/settings/writing-rules", fromMemory: "the written-rules settings are the deployment's configuration",
+		}
 	}
 	// A deployment reads the map from dashboard_assets through the router's asset store; the
 	// drive's store is a fake that holds its map in memory.

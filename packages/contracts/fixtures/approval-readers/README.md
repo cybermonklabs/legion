@@ -5,7 +5,7 @@ approval and its `artifact.approved` payload, and what the daemon's client sent 
 read of a document and decoded from its answer. A test writes each file; none is written by hand.
 
 `TestTheApprovalReaderFixturesAreThisBuildsAnswers`
-(`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go`) writes the eight route
+(`packages/envoy/internal/dispatch/api/approval_reader_fixtures_test.go`) writes the nine route
 files. It drives the real routes over a real Postgres, and without `-update` it requires each file
 to be this build's answer byte for byte. Run it from `packages/envoy`, with the test database in
 `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
@@ -35,6 +35,10 @@ One issue, `READER-1`, holds a document in each approval state a reader is given
   `POST /api/v2/artifacts/{id}/reviews`.
 - `awaiting`: `awaiting.md`, whose approval the agent requests.
 - `draft`: `draft.md`, which nobody reviewed.
+- `person_typed_approved`: an additional `person-typed.md` document, approved through
+  `POST /api/v1/artifacts/{id}/reviews` with `Dispatch-Person-Typed: 1` after all the existing
+  reads and event selections. Only its stored `artifact.approved` event is captured, in a
+  separate file so the existing scenarios and normalized values stay unchanged.
 
 ## The files
 
@@ -50,6 +54,7 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 | `v2-reviews.json` | `GET /api/v2/artifacts/{id}/reviews`, a page | as above |
 | `write-answers.json` | each review route's 201, and both answers of `POST /api/v1/artifacts/{id}/approval-requests` | `v1_reviews`, `v1_approval_requests_standing` (200 on the approved spec), `v1_version_reviews`, `v1_plan_reviews`, `v2_plan_reviews`, `v2_reviews`, `v1_approval_requests_open` (201 on `awaiting.md`) |
 | `events.json` | events of `GET /api/v1/issues/{key}/events`, the shape the daemon's catch-up decodes | `own_approved`, `carried_approved`, `plan_review_approved`, `changes_requested`, `carried_version` (`artifact.version` of notes version 3), `draft_created` (`artifact.created`) |
+| `events-person-typed.json` | the stored `artifact.approved` event of `GET /api/v1/issues/{key}/events` for the review sent with `Dispatch-Person-Typed: 1` | `person_typed_approved`, whose payload carries `person_typed: true` |
 
 ## What the capture normalizes
 
@@ -73,7 +78,9 @@ The readers with a replay test below replay these files, each test over the file
 approval reader inventory's other entries replay none of them.
 
 - `packages/contracts/src/approval-readers.test.ts`: the contract parsers over `v1-artifact.json`,
-  `v1-artifact-trees.json`, `v2-artifact.json` and `events.json`.
+  `v1-artifact-trees.json`, `v2-artifact.json`, `events.json` and `events-person-typed.json`.
+  The typed event is replayed by the strict producer and tolerant bus review-payload parsers;
+  the listener and daemon replays still read only the untyped `events.json` scenarios.
 - `packages/envoy/internal/contracts/approval_frame_test.go`: the edge listener's frame check, over
   `events.json`.
 - `packages/daemon/internal/dispatch/approval_readers_test.go`: the daemon's approval read over

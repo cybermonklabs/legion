@@ -123,6 +123,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -181,6 +182,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-api:
           list-mode: lax
           files:
@@ -195,6 +201,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -211,6 +218,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
+            - '**/packages/envoy/internal/dispatch/wordrecords/**.go'
             - '**/packages/envoy/internal/dispatch/issuerecords/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
@@ -241,6 +249,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -311,6 +320,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-asks:
           list-mode: lax
           files:
@@ -329,6 +343,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -389,6 +404,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-checks:
           list-mode: lax
           files:
@@ -410,6 +430,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -467,6 +488,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-deploys:
           list-mode: lax
           files:
@@ -491,6 +517,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -533,6 +560,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-documents:
           list-mode: lax
           files:
@@ -554,6 +586,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -616,6 +649,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-github:
           list-mode: lax
           files:
@@ -636,6 +674,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -725,6 +764,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-going:
           list-mode: lax
           files:
@@ -743,6 +787,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -790,6 +835,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-graph:
           list-mode: lax
           files:
@@ -813,6 +863,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -896,6 +947,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-identity:
           list-mode: lax
           files:
@@ -915,6 +971,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1006,6 +1063,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-issues:
           list-mode: lax
           files:
@@ -1025,6 +1087,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1096,6 +1159,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-legion:
           list-mode: lax
           files:
@@ -1115,6 +1183,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1176,6 +1245,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-lib:
           list-mode: lax
           files:
@@ -1225,6 +1299,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1367,6 +1442,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - pkg: github.com/jackc/pgx/
             - pkg: net/http$
             - pkg: net/http/
@@ -1421,6 +1501,7 @@ linters:
             - github.com/sjawhar/envoy/cmd/dispatch$
             - github.com/sjawhar/envoy/cmd/dispatch-seed$
             - github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1581,6 +1662,11 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - github.com/sjawhar/envoy/internal/dispatch/textversions$
             - github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
             - github.com/sjawhar/envoy/internal/contracts$
             - github.com/sjawhar/envoy/internal/clock$
             - github.com/sjawhar/envoy/internal/weborigin$
@@ -1599,6 +1685,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1758,6 +1845,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-loadtest:
           list-mode: lax
           files:
@@ -1773,6 +1865,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1828,6 +1921,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-model:
           list-mode: lax
           files:
@@ -1846,6 +1944,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -1984,6 +2083,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-platform:
           list-mode: lax
           files:
@@ -2038,6 +2142,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -2133,6 +2238,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-posts:
           list-mode: lax
           files:
@@ -2151,6 +2261,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -2209,6 +2320,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-projects:
           list-mode: lax
           files:
@@ -2226,6 +2342,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -2320,6 +2437,11 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
         dispatch-module-order-search:
           list-mode: lax
           files:
@@ -2341,6 +2463,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/cmd/dispatch$
             - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
             - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
@@ -2392,6 +2515,89 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/prose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/reader$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/writingcheck/rules$
+        dispatch-module-order-writing:
+          list-mode: lax
+          files:
+            - '**/packages/envoy/internal/dispatch/writingcheck/**.go'
+            - '!**/packages/envoy/internal/dispatch/writingcheck/plainwords/**.go'
+            - '!$test'
+          deny:
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/agentstream/agentstreamtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/openapifiles$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/reviewer$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-seed$
+            - pkg: github.com/sjawhar/envoy/cmd/merge-bot-check$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/wordrecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/issuerecords$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/api/apitest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest$
+            - pkg: github.com/sjawhar/envoy/cmd/dispatch-freeze-test$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/architecture$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/asks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/answerswindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/cireconcile$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/evals/independent/cmd$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specresults$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/deliveryaudit$
+            - pkg: github.com/sjawhar/envoy/cmd/merge-window$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/citebody$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliveryseed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/distinct$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/linearhistory$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/delivery/measures$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/prclose$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttrees$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/texttreefill$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specform/ste$
+            - pkg: github.com/sjawhar/envoy/dispatchblocks$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docspeer$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
+            - pkg: github.com/sjawhar/envoy/going$
+            - pkg: github.com/sjawhar/envoy/going/chips$
+            - pkg: github.com/sjawhar/envoy/going/goingtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/toolspec$
+            - pkg: github.com/sjawhar/envoy/dispatchwire/live$
+            - pkg: github.com/sjawhar/envoy/loadtest$
+            - pkg: github.com/sjawhar/envoy/loadtest/browsertype$
+            - pkg: github.com/sjawhar/envoy/loadtest/cmd/webhook-corpus$
+            - pkg: github.com/sjawhar/envoy/loadtest/listenerclient$
+            - pkg: github.com/sjawhar/envoy/loadtest/natsmem$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/model$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/modeltest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/displaymodel$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/specsource$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule$
+            - pkg: github.com/sjawhar/envoy/dispatchbody$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/searchtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/searchorigin$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embedqueue$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embed$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/embed/embedtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
         dispatch-wire-families:
           list-mode: strict
           files:
@@ -2451,6 +2657,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
+            - '**/packages/envoy/internal/dispatch/wordrecords/**.go'
             - '**/packages/envoy/internal/dispatch/issuerecords/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
@@ -2599,6 +2806,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/embed/**.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
             - '**/packages/envoy/internal/dispatch/usecases/**.go'
+            - '**/packages/envoy/internal/dispatch/writingcheck/**.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/cipher$
@@ -2620,6 +2828,7 @@ linters:
             - '**/packages/envoy/cmd/dispatch-seed/**.go'
             - '**/packages/envoy/cmd/merge-bot-check/**.go'
             - '**/packages/envoy/internal/dispatch/app/**.go'
+            - '**/packages/envoy/internal/dispatch/wordrecords/**.go'
             - '**/packages/envoy/internal/dispatch/issuerecords/**.go'
             - '**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '**/packages/envoy/internal/dispatch/cmd/seed-issue-shape/**.go'
@@ -2768,6 +2977,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/embed/**.go'
             - '**/packages/envoy/internal/dispatch/textversions/**.go'
             - '**/packages/envoy/internal/dispatch/usecases/**.go'
+            - '**/packages/envoy/internal/dispatch/writingcheck/**.go'
             - '!**/packages/envoy/internal/dispatch/agentstream/agentstreamtest/**.go'
             - '!**/packages/envoy/internal/dispatch/api/apitest/**.go'
             - '!**/packages/envoy/internal/dispatch/hnswfreeze/freezetest/**.go'

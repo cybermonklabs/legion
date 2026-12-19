@@ -1,0 +1,29 @@
+{
+  "attempts": [
+    {
+      "request": "attempt-1.request.json",
+      "response": "attempt-1.response.sse",
+      "status": 200,
+      "content_type": "text/event-stream; charset=utf-8"
+    }
+  ],
+  "case": "cannot-understand",
+  "error": null,
+  "expected_verdict": "cannot_understand",
+  "fault": "",
+  "finished_at": "2026-12-12T00:35:14.963225863Z",
+  "parse_error": null,
+  "requested_model": "claude-sonnet-4-6",
+  "served_model": "claude-sonnet-4-6",
+  "started_at": "2026-12-12T00:35:13.571377532Z",
+  "value": {
+    "verdict": "cannot_understand",
+    "words": [
+      "The operation joins the dependency-order condition to the result projection."
+    ]
+  },
+  "verdict": "cannot_understand",
+  "words": [
+    "The operation joins the dependency-order condition to the result projection."
+  ]
+}

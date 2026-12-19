@@ -1,10 +1,10 @@
 // Package program summarises the programs of the module for the code rules that are about the
 // Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
-// route reaches, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
-// the projected tables a store write covers, and the fixture writers the server
-// imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
-// method and function literal of the module's packages in the root's closure, read from their
-// non-test files. The closure of a main package is every package its non-test files import,
+// route reaches, the raw query a /api/v2 handler reads, the decision-block check and the writing
+// check a route reaches, the projected tables a store write covers, and the fixture writers the
+// server imports. Those rules read one call graph of each root (IsRoot) from its source: every
+// function, method and function literal of the module's packages in the root's closure, read from
+// their non-test files. The closure of a main package is every package its non-test files import,
 // directly or through another; the closure of a package's test variant or external test package
 // holds besides every package its test files import, test helpers among them, so a rule judged
 // there reads those helpers' functions too. Each call is resolved to what the type checker says
@@ -18,11 +18,11 @@
 // each package carries its whole closure forward. A summary keeps a function only where it holds
 // an effect a rule reads, calls a function a summary keeps, calls an interface method or a
 // function value, or serves a route, so it grows with what the rules read rather than with the
-// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check), so
-// a rule can tell one gone, and the declared function whose body holds a literal it keeps, which
-// names the literal. A file whose name ends _test.go adds nothing to a
-// summary, since the rules about the program judge non-test files alone, and a package of another
-// module has none.
+// package; it keeps besides the checks a rule names (api's blockBoundError, itemblocks.Check and
+// api's server.writingCheck), so a rule can tell one gone, and the declared function whose body
+// holds a literal it keeps, which names the literal. A file whose name ends _test.go adds nothing
+// to a summary, since the rules about the program judge non-test files alone, and a package of
+// another module has none.
 //
 // The rules are judged in each root pass (IsRoot): the pass of a main package, and each pass
 // whose files hold a _test.go file, which is how go vet runs a test package's diagnostics. A
@@ -274,6 +274,9 @@ type Function struct {
 	// DecisionChecks is each call of api's blockBoundError over a call of itemblocks.Check, the
 	// shared check of a body's decision block.
 	DecisionChecks []Pos
+	// WritingChecks is each call of api's server.writingCheck, the check that reads a write's
+	// prose for the person who reads it.
+	WritingChecks []Pos
 }
 
 // Value is what a call names or a value is: a function (Func), or an interface method

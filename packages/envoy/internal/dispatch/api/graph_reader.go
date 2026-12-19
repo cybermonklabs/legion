@@ -107,7 +107,9 @@ func (s *server) readsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 // file of an agent's conversation, which no project owns, or a document, an issue or a project that
 // no row holds - is the handler's to answer, as it always was, and reads no projects here. resolve
 // reads the rows as they stand now (asof.WithoutCut), since nothing moves a document between
-// projects, and the viewer is today's (viewerOf). A failed read of the project is a 500. The
+// projects, and the viewer is today's (viewerOf). With no database, a path {id} that is no id is
+// the handler's to refuse, as it refuses it before any read; any other request gets the 503 a
+// handler's transaction gives (readyPool). A failed read of the project is a 500. The
 // request it answers carries the caller it resolved (withResolvedCaller); once the path resolves to
 // a project, that request and the one it hands hidden carry that caller's projects too
 // (withRequestViewer), so the handler resolves neither again.
@@ -119,7 +121,17 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 		s.writeAuthenticationError(w, r, err)
 		return r, false
 	}
-	project, _, err := resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, r)
+	pool, err := s.readyPool()
+	if err != nil {
+		if id := r.PathValue("id"); id != "" {
+			if _, isID := postgresUUID(id); !isID {
+				return r, true
+			}
+		}
+		s.writeHandlerError(w, r, err)
+		return r, false
+	}
+	project, _, err := resolve(asof.WithoutCut(r.Context()), pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return r, false

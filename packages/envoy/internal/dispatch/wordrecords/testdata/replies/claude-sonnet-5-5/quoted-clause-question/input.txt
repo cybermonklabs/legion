@@ -1,0 +1,11 @@
+<agent_text kind="ask">
+The mirror holds rows that a delete already removed. What is a store, and which one holds the cache?
+</agent_text>
+
+<quoted_part>
+holds rows that a delete already removed
+</quoted_part>
+
+<person_text kind="comment">
+What does that mean?
+</person_text>

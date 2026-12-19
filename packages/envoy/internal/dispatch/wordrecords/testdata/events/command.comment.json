@@ -1,0 +1,105 @@
+{
+  "command": "WORD_RECORDS_CAPTURE_DIR=\u003cevents-directory\u003e WORD_RECORDS_CAPTURE_BINARY=\u003cenvoy-dispatch\u003e go -C packages/envoy test ./cmd/dispatch -run '^TestWordRecordsCaptureWriterPayloads$' -count=1",
+  "producer": "A booted Dispatch server's HTTP writers, driven by cmd/dispatch/word_records_test.go:TestWordRecordsCaptureWriterPayloads; envelopes read unchanged from PostgreSQL.",
+  "events": [
+    {
+      "event": {
+        "id": 37,
+        "type": "message.created",
+        "actor": {
+          "id": "alice",
+          "kind": "user",
+          "proven": true
+        },
+        "payload": {
+          "id": "ef1f645d-f5ac-4ca0-aac9-33f141042308",
+          "body": "!dispatch comment --issue WREC-1 --body 'What does a committed row mean?'",
+          "author": {
+            "id": "alice",
+            "kind": "user",
+            "proven": true
+          },
+          "target": null,
+          "edited_at": null,
+          "issue_key": "WREC-1",
+          "created_at": "2026-12-12T20:15:26.238535Z",
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "in_reply_to": null,
+          "reply_block": null,
+          "broadcast_id": null,
+          "thread_logins": [
+            "alice"
+          ],
+          "references_changed": [
+            {
+              "id": "WREC-1",
+              "kind": "issue"
+            }
+          ]
+        },
+        "issue_key": "WREC-1",
+        "created_at": "2026-12-12T20:15:26.238535+00:00",
+        "artifact_id": null,
+        "project_key": null
+      },
+      "texts": null
+    },
+    {
+      "event": {
+        "id": 38,
+        "type": "comment.created",
+        "actor": {
+          "id": "typed-command",
+          "kind": "session",
+          "owner": "alice"
+        },
+        "payload": {
+          "id": "ffb9dc27-2b1f-4772-83e8-d8ae10fe4237",
+          "body": "What does a committed row mean?",
+          "turn": null,
+          "anchor": null,
+          "ask_id": null,
+          "author": {
+            "id": "typed-command",
+            "kind": "session",
+            "owner": "alice"
+          },
+          "answers": null,
+          "mentions": [],
+          "reply_to": null,
+          "resolved": false,
+          "edited_at": null,
+          "issue_key": "WREC-1",
+          "created_at": "2026-12-12T20:15:26.264985Z",
+          "deleted_at": null,
+          "deleted_by": null,
+          "deliveries": [],
+          "suggestion": null,
+          "artifact_id": null,
+          "reply_block": null,
+          "resolved_at": null,
+          "resolved_by": null,
+          "person_typed": true,
+          "artifact_name": "",
+          "thread_logins": [],
+          "suppress_route": false
+        },
+        "issue_key": "WREC-1",
+        "created_at": "2026-12-12T20:15:26.261201+00:00",
+        "artifact_id": null,
+        "project_key": null
+      },
+      "texts": [
+        {
+          "Key": "event:38",
+          "Person": "alice",
+          "Kind": "comment",
+          "DecodeError": "",
+          "PersonTyped": true
+        }
+      ]
+    }
+  ]
+}

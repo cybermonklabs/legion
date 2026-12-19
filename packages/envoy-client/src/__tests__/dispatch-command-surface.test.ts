@@ -1,12 +1,20 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
-import { dispatchToolSpecs } from "@legion/contracts";
+import {
+  type DispatchToolSpec,
+  dispatchToolSchema,
+  dispatchToolSpecs,
+  zodSchemaApi,
+} from "@legion/contracts";
+import { z } from "zod";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
+import { dispatchCommands } from "../dispatch-commands/table";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DISPATCH_WRITE_RETRY, type DispatchWriteRetry } from "../dispatch-http";
+import { WRITING_RULES_COMMANDS, writingRulesWrite } from "../writing-rules";
 import {
   ARTIFACT_ID,
   AT,
@@ -193,6 +201,8 @@ function answerFor(
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
     case "GET /api/v1/agents":
       return response([]);
+    case "POST /api/v1/broadcasts":
+      return response({ id: UUID }, 201);
     case "POST /api/v1/deploys":
       return response({ deploy: deployBody() }, 201);
     case "GET /api/v1/deploys":
@@ -768,6 +778,89 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
   return recorded;
 }
 
+/** Classify the prose a call sends, without consulting command names. */
+function writesInventoriedProse(request: RecordedRequest): boolean {
+  const { method, body } = request;
+  if (method !== "POST" && method !== "PATCH" && method !== "PUT") return false;
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return false;
+  const fields = body as Record<string, unknown>;
+  const pathname = request.path.replace(/\?.*$/, "");
+  if (method === "POST" && /^\/api\/v\d+\/broadcasts$/.test(pathname)) return true;
+  if (method === "POST" && /^\/api\/v\d+\/issues$/.test(pathname)) {
+    return typeof fields.title === "string";
+  }
+  // Approval requests compose an ask from the document version and the writer's summary.
+  if (method === "POST" && /\/approval-requests$/.test(pathname)) {
+    return typeof fields.summary === "string";
+  }
+  // A suggestion is a comment even when it supplies only replacement text, with no body.
+  return (
+    /\/(?:asks|comments|messages|suggestions)(?:\/[^/]+(?:\/(?:reply|replies))?)?$/.test(
+      pathname
+    ) &&
+    ["question", "options", "body", "suggestion", "replace_with"].some((field) =>
+      Object.hasOwn(fields, field)
+    )
+  );
+}
+
+/** The text each optional prose field carries in the inventory's own calls. */
+const OPTIONAL_PROSE: Readonly<Record<string, unknown>> = {
+  title: "The deployment window",
+  spec: "The deployment finishes before noon.\n",
+  question: "Which deployment window should we use?",
+  options: [
+    { label: "Morning", description: "The deploy finishes before noon." },
+    { label: "Evening", description: "The deploy finishes after the backup." },
+  ],
+  body: "The deployment finishes before noon.",
+  summary: "The deployment finishes before noon.",
+  reason: "The deployment finished.",
+  text: "The deployment finishes before noon.",
+};
+
+/**
+ * One call for each optional prose field a command's example leaves out, each the example with
+ * that field added, so a write only that field makes is driven too. A field whose schema needs
+ * another field beside it gets that field: an issue update's reason goes with status done, a
+ * result's reason with a retraction, and an `api` body with a method, here to each route a
+ * message or a comment is posted to. An ask edit takes its question and its options each alone.
+ */
+function optionalProseCalls(spec: DispatchToolSpec): Record<string, unknown>[] {
+  const schema = z.toJSONSchema(dispatchToolSchema(spec, zodSchemaApi(z))) as {
+    readonly properties?: Readonly<Record<string, unknown>>;
+    readonly required?: readonly string[];
+  };
+  const required = new Set(schema.required ?? []);
+  const calls: Record<string, unknown>[] = [];
+  for (const field of Object.keys(schema.properties ?? {})) {
+    const value = OPTIONAL_PROSE[field];
+    if (value === undefined || required.has(field)) continue;
+    if (spec.name === "dispatch_edit_ask") {
+      calls.push({ ask: spec.example.ask, [field]: value });
+    } else if (spec.name === "dispatch_issue_update" && field === "reason") {
+      calls.push({ issue: ISSUE, status: "done", reason: value });
+    } else if (spec.name === "dispatch_result" && field === "reason") {
+      calls.push({ retract: UUID, reason: value });
+    } else if (spec.name === "dispatch_api" && field === "body") {
+      for (const target of [
+        `/api/v1/issues/${ISSUE}/comments`,
+        `/api/v1/issues/${ISSUE}/messages`,
+        "/api/v1/broadcasts",
+      ]) {
+        calls.push({
+          path: target,
+          method: "POST",
+          body: JSON.stringify({ body: value, delivery: "aside", session_ids: [SESSION] }),
+        });
+      }
+    } else if (!Object.hasOwn(spec.example, field)) {
+      calls.push({ ...spec.example, [field]: value });
+    }
+  }
+  return calls;
+}
+
 interface RefusalCase {
   readonly tool: string;
   readonly call: string;
@@ -1055,6 +1148,38 @@ describe("the Dispatch command surface", () => {
       .map((run) => run.tool)
       .sort();
     expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
+  });
+
+  test("the commands the written rules refuse are every command that writes an ask, a new issue, a comment or a message", async () => {
+    const commands: string[] = dispatchToolSpecs.map((spec) => spec.name).sort();
+    expect(commands).toEqual(Object.keys(dispatchCommands).sort());
+    const proseCommands = new Map<string, readonly RecordedRequest[]>();
+    for (const spec of dispatchToolSpecs) {
+      const writes: RecordedRequest[] = [];
+      for (const args of [{ ...spec.example }, ...optionalProseCalls(spec)]) {
+        const run = await runCommand(spec.name, "prose inventory", args);
+        expect(run.outcome, `${spec.name}: ${run.text.join("\n")}`).toBe("result");
+        writes.push(...run.requests.filter(writesInventoriedProse));
+      }
+      if (writes.length > 0) proseCommands.set(spec.name, writes);
+    }
+
+    const unguarded = [...proseCommands]
+      .filter(([tool]) => WRITING_RULES_COMMANDS[tool] !== true)
+      .map(
+        ([tool, requests]) =>
+          `${tool}: ${requests.map((request) => `${request.method} ${request.path}`).join(", ")}`
+      )
+      .sort();
+    expect(unguarded).toEqual([]);
+    for (const [tool, requests] of proseCommands) {
+      for (const request of requests) {
+        expect(
+          writingRulesWrite(request.method, request.path.replace(/\?.*$/, ""), request.body),
+          `${tool}: ${request.method} ${request.path}`
+        ).toBe(true);
+      }
+    }
   });
 
   test("refuses each refusal run before any request, naming one problem", () => {

@@ -38,6 +38,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listIssueArtifacts: (client) => client.listIssueArtifacts("DSP-1", AT),
   markdownRoundTrip: (client) => client.markdownRoundTrip("# Notes\n", false),
   fileRoundTrip: (client) => client.fileRoundTrip(new TextEncoder().encode("# Notes\n"), false),
+  writingRulesSettings: (client) => client.writingRulesSettings(),
+  writingRules: (client) => client.writingRules({ route: "POST /api/v1/issues", body: {} }),
   recordSpecCheckResult: (client) =>
     client.recordSpecCheckResult("DSP", {
       commit: "1".repeat(40),

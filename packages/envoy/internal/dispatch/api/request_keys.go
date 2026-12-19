@@ -1820,6 +1820,15 @@ func (s *server) releaseRequestKey(ctx context.Context, claim requestKeyClaim) {
 // running ends when the handler returns: a delivery the handler detached commits after its
 // answer, and is no write of the request's.
 //
+// The first transaction that wrote also commits the writing check's rows of the write
+// (writingCheckRowsFrom), in the same statement: the record of the write commits with it, with no
+// statement or round trip of its own. A transaction that wrote nothing, or that fails, leaves
+// them kept for the next one, and the route's layer drops whatever the handler's answer leaves
+// (recordTakenWrites). A transaction with no rows kept sends the statement without them
+// (markCommittedStatement): the insert takes writing_check_events' lock as the statement starts,
+// whatever it inserts, and a keyed write with no prose then takes no lock on that table, so a
+// later ALTER, VACUUM FULL or REINDEX of it queues no keyed write behind it.
+//
 // Only a transaction the pool opens takes the step: a write a handler makes as a bare pool
 // statement commits on its own and marks nothing, so a keyed route writes inside s.begin, which
 // the code-rule analyzer keyedwrite (internal/lint/keyedwrite) holds every keyed route to.
@@ -1828,34 +1837,71 @@ func markRequestKeyCommitted(claim requestKeyClaim, running *atomic.Bool) store.
 		if !running.Load() {
 			return nil
 		}
-		// One statement: an update whose condition holds only for a transaction that wrote, and
-		// the same question asked beside it, so a read-only transaction writes and asks nothing
-		// more, and a written one learns whether its key is still its own. A transaction with no
-		// transaction id wrote nothing, and is not asked further. The locks are this backend's,
-		// which are this transaction's: a backend runs one transaction, and its locks end with it.
+		kept := writingCheckRowsFrom(ctx)
+		checked := kept.take()
+		statement, args := markCommittedStatement, []any{claim.login, claim.key, claim.attempt}
+		if len(checked) > 0 {
+			rows, err := store.WritingCheckEventsJSON(checked)
+			if err != nil {
+				kept.giveBack(checked)
+				return fmt.Errorf("mark an idempotency key committed: %w", err)
+			}
+			statement, args = markCommittedWithRowsStatement, append(args, rows)
+		}
 		var wrote, marked bool
-		if err := tx.QueryRow(ctx, `
-			with wrote as (
-				select txid_current_if_assigned() is not null and exists (
-					select 1 from pg_locks l join pg_class c on c.oid = l.relation
-					where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
-					  and c.relkind in ('r', 'p') and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass)
-				) as yes
-			), marked as (
-				update request_keys set committed_at = coalesce(committed_at, now())
-				where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
-				returning 1
-			)
-			select (select yes from wrote), exists (select 1 from marked)
-		`, claim.login, claim.key, claim.attempt).Scan(&wrote, &marked); err != nil {
+		if err := tx.QueryRow(ctx, statement, args...).Scan(&wrote, &marked); err != nil {
+			kept.giveBack(checked)
 			return fmt.Errorf("mark an idempotency key committed: %w", err)
 		}
 		if wrote && !marked {
+			kept.giveBack(checked)
 			return errRequestKeyTakenOver
+		}
+		if !wrote {
+			kept.giveBack(checked)
 		}
 		return nil
 	}
 }
+
+// markCommittedStatement is one statement: an update whose condition holds only for a transaction
+// that wrote, and the same question asked beside it, so a read-only transaction writes and asks
+// nothing more, and a written one learns whether its key is still its own. A transaction with no
+// transaction id wrote nothing, and is not asked further. The locks are this backend's, which are
+// this transaction's: a backend runs one transaction, and its locks end with it.
+const markCommittedStatement = `
+	with wrote as (
+		select txid_current_if_assigned() is not null and exists (
+			select 1 from pg_locks l join pg_class c on c.oid = l.relation
+			where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
+			  and c.relkind in ('r', 'p') and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass)
+		) as yes
+	), marked as (
+		update request_keys set committed_at = coalesce(committed_at, now())
+		where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
+		returning 1
+	)
+	select (select yes from wrote), exists (select 1 from marked)`
+
+// markCommittedWithRowsStatement is markCommittedStatement that also inserts the writing check's
+// rows ($4) when the transaction wrote. The rows' insert takes its table's lock as the statement
+// starts, whatever it inserts, so that table is no sign of a write.
+var markCommittedWithRowsStatement = `
+	with wrote as (
+		select txid_current_if_assigned() is not null and exists (
+			select 1 from pg_locks l join pg_class c on c.oid = l.relation
+			where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'RowExclusiveLock'
+			  and c.relkind in ('r', 'p')
+			  and c.oid not in ('request_keys'::regclass, 'request_key_steps'::regclass, 'writing_check_events'::regclass)
+		) as yes
+	), marked as (
+		update request_keys set committed_at = coalesce(committed_at, now())
+		where login = $1 and idempotency_key = $2 and attempt = $3 and (select yes from wrote)
+		returning 1
+	), checked as (
+		` + store.WritingCheckEventsInsert("$4", "(select yes from wrote)") + `
+	)
+	select (select yes from wrote), exists (select 1 from marked)`
 
 // outlivingTheClient is the context for work a handler does before it answers that must finish
 // even if its client goes away. A keyed request already runs on such a context, with the keyed

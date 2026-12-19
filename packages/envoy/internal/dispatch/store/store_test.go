@@ -414,6 +414,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"embeddings_window_owner",
 		"asks_issue_key",
 		"messages_issue_roots",
+		"messages_direct_session_author",
 		"document_search_vector",
 		"post_body_history_comment",
 		"post_body_history_message",
