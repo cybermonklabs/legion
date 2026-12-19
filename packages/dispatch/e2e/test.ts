@@ -1,4 +1,4 @@
-/** The `test` every row of the real-stack browser suite takes: Playwright's own, with the two
+/** The `test` every row of the real-stack browser suite takes: Playwright's own, with the three
  *  things every one of those rows needs put on it once rather than written out in every file.
  *
  *  **The reset runs as an automatic fixture, not as a hook each file copies.** By default a row
@@ -51,6 +51,10 @@
  *  and it governs the default context alone. A row that opens its own context signs that one in
  *  itself, as it always has.
  *
+ *  **A Firefox launch makes its profile in memory.** The worker's `playwright` fixture makes
+ *  each Firefox launch put its profile on `/dev/shm`, for the reason e2e/browser-profiles.ts
+ *  gives.
+ *
  *  The stubbed layer takes no part in any of this: it reaches no server, no database and no
  *  sign-in, and declares a `test` of its own (e2e/stub/stub-test.ts). So does the containerised
  *  visual review (e2e/visual.e2e.ts), whose rows seed outside Playwright.
@@ -58,6 +62,7 @@
 
 import { test as base } from "@playwright/test";
 
+import { launchFirefoxInMemory } from "./browser-profiles";
 import { resetDatabase } from "./reset";
 import { signIn } from "./users";
 
@@ -97,6 +102,17 @@ export const test = base.extend<DispatchOptions & DispatchFixtures>({
     }
     await use(context);
   },
+  playwright: [
+    async ({ playwright }, use) => {
+      const undo = launchFirefoxInMemory(playwright.firefox);
+      try {
+        await use(playwright);
+      } finally {
+        undo();
+      }
+    },
+    { scope: "worker" },
+  ],
 });
 
 /** What a spec takes from Playwright beside this `test`, re-exported so a converted file has one
