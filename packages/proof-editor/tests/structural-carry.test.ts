@@ -4547,6 +4547,75 @@ describe("an inline node of the page's that the copy cannot hold, below the boun
     targetTokensReading(wholeSubtreeGuard, control.deliver);
     expect(control.texts().map((read) => read.split("<hardbreak>").length - 1)).toEqual([1, 1]);
   });
+
+  /**
+   * `breaksAroundStaleCopy` in a header-row promotion. In a body cell that reads bcd, Bob types a
+   * break after c, which Alice sees. Unseen, he deletes d and then the break, which his Undo keeps,
+   * puts a break at the start and another after c, and Alice deletes the header row, which
+   * promotes his row. Her promotion keeps the header's paragraph for the promoted cell, an element
+   * that stood before her transaction, and writes its block id before its children, so
+   * `copyRunProof` proves none of her letters and each stands free. `absentNodes` holds only
+   * proven tokens to the members, so it reads no break of his absent, and the alignment pairs his
+   * second break with hers, which puts the boundary of what she saw of his past the first. Answers
+   * whether each token of her copy is proven.
+   */
+  function breaksAroundStalePromotion() {
+    const table = seed("Peer\n\n| H1 | H2 |\n| --- | --- |\n| bcd | A2 |\n| C1 | C2 |");
+    const [header, cell] = ["H1", "bcd"].map((text) => textblockId(table.doc, text));
+    const { page, watch } = bookedPage(table);
+    const alice = new Writer(ALICE, table);
+    page.write(
+      (state) =>
+        state.tr.insert(positionIn(state.doc, cell, 2), schema.nodes.hardbreak.create()).doc
+    );
+    alice.receive(page.flush());
+    const undo = new Y.UndoManager(page.doc.getXmlFragment("prosemirror"), {
+      trackedOrigins: new Set([ySyncPluginKey]),
+    });
+    writeRaw(page, (doc) => {
+      const last = elementById(doc, cell).get(2);
+      if (!(last instanceof Y.XmlText)) throw new Error("d is not in the third child");
+      last.delete(0, 1);
+    });
+    writeRaw(page, (doc) => elementById(doc, cell).delete(1, 1));
+    writeRaw(page, (doc) => elementById(doc, cell).insert(0, [rawBreak()]));
+    writeRaw(page, (doc) => elementById(doc, cell).insert(2, [rawBreak()]));
+    expect(undo.undoStack.length).toBeGreaterThan(0);
+    page.flush();
+    const headerParagraph = elementItemId(alice.doc, header);
+    alice.write(promote(header));
+    expect(elementItemId(alice.doc, cell)).toEqual(headerParagraph);
+    const frames = alice.flush();
+    const proven: boolean[] = [];
+    const deliver = () =>
+      targetTokensReading(
+        asItIs,
+        () => page.receiveMerged(frames),
+        (tokens) => {
+          for (const token of tokens) {
+            if (alignment.inCopy(token, ALICE)) proven.push(token.copyRun === true);
+          }
+        }
+      );
+    const texts = () => textsOf(resultDocs(page, watch, [alice]), cell);
+    return { deliver, proven, texts, watch };
+  }
+
+  test("in a reused element, a header-row promotion, every letter of the promoter stands free, so Bob's first break, typed unseen into the promoted cell, is lost, as at main; with her letters held to his members, it is carried at its one place, the start, once", () => {
+    const row = breaksAroundStalePromotion();
+    row.deliver();
+    expect(row.proven.length).toBeGreaterThan(0);
+    expect(row.proven.some(Boolean)).toBe(false);
+    expect(onlyPlan(row.watch).plan.units).toEqual([]);
+    expect(row.texts()).toEqual(["bc<hardbreak>", "bc<hardbreak>"]);
+    const control = breaksAroundStalePromotion();
+    absentNodesReading(
+      (token) => (alignment.inCopy(token, ALICE) ? { ...token, copyRun: true } : token),
+      control.deliver
+    );
+    expect(onlyPlan(control.watch).plan.units.flatMap(({ runs }) => runs)).toEqual(firstBreak);
+    expect(control.texts()).toEqual(["<hardbreak>bc<hardbreak>", "<hardbreak>bc<hardbreak>"]);
+  });
 });
 
 describe("a delete of the page's break or letter that reaches it in one frame with the copy", () => {
