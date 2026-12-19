@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -84,9 +85,97 @@ func TestMeasureBlocksWritesEachBlockOnce(t *testing.T) {
 	}
 	escapes, flips := map[int32]int{}, map[int32]int{}
 	for _, held := range units {
-		escapes[held.block], flips[held.block] = len(held.unit.Escapes), len(held.unit.Flip)
+		escapes[held.block], flips[held.block] = len(held.unit.escapes), len(held.unit.flip)
 	}
 	if escapes[0] != 1 || flips[1] != 2 || flips[2] != 2 {
 		t.Fatalf("the carry units hold escapes %v and item markers %v, want the paragraph's one escape and each list's two markers", escapes, flips)
+	}
+}
+
+// TestACarryTakesTheWholePathOfARenderItCannotComposeFrom holds CarryStream to the whole
+// rendering's path where the render itself leaves no carry exact block by block
+// (Layout.carryWholeCause), on a measured layout holding an ask: a table whose spans ran past the
+// budget answers causeSpansPastTheBudget, and a render that wrote a blank empty code block answers
+// causeBlankEmptyCode, for options that take nothing too.
+func TestACarryTakesTheWholePathOfARenderItCannotComposeFrom(t *testing.T) {
+	t.Parallel()
+	ask := func() *Node { return parsedTree(t, ":::ask{#q1 urgency=\"low\"}\nWhich?\n:::\n").Children[0] }
+	// The second item is spread and its callout's empty code block is written with a line between
+	// its fences, which the browser editor reads as spacing the item.
+	emptyCode := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
+	callout := &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c-code"), Block: BlockValues{"kind": "note", "title": ""}}, Children: []*Node{emptyCode}}
+	item := func(spread bool, children ...*Node) *Node {
+		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(spread)}}, Children: children}
+	}
+	list := &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
+		item(false, paragraphOf(textOf("First."))), item(true, paragraphOf(textOf("Second.")), callout),
+	}}
+	for _, row := range []struct {
+		name  string
+		tree  *Node
+		opts  CarryOptions
+		cause string
+	}{
+		// colspan 1000 and rowspan 120 charge 999 + 119 x 1000 cells, past maxSpanCells.
+		{"spans past the budget beside an ask", document(spannedTable(1000, 120, 120, "spans"), ask()),
+			CarryOptions{Mask: CarryAnswer, ApproverAnswered: map[string]bool{"q1": true}}, causeSpansPastTheBudget},
+		{"a blank empty code block, for options that take nothing", document(ask(), list), CarryOptions{}, causeBlankEmptyCode},
+	} {
+		markdown, offsets, layout, err := RenderWithLayout(row.tree)
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		measureLayout(t, markdown, layout, row.tree)
+		_, streamErr := layout.CarryStream(markdown, offsets, row.opts)
+		var whole *CarryWholeError
+		if !errors.As(streamErr, &whole) || whole.Cause != row.cause {
+			t.Errorf("%s: the carry answers %v, want CarryWholeError(%q)", row.name, streamErr, row.cause)
+		}
+	}
+}
+
+// TestCarryStreamAnswersAPanicAsErrPanic holds CarryStream to the rule of pmdoc's entry points
+// (recoverPanic): a record its composer cannot place answers ErrPanic, and lets no panic out of
+// pmdoc. An empty text on a layout of two blocks answers that the layout does not describe it.
+func TestCarryStreamAnswersAPanicAsErrPanic(t *testing.T) {
+	t.Parallel()
+	tree := parsedTree(t, "> Intro.\n>\n> :::ask{#q1 urgency=\"low\"}\n> Which?\n> :::\n\nTail.\n")
+	markdown, offsets, layout, err := RenderWithLayout(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	measureLayout(t, markdown, layout, tree)
+	opts := CarryOptions{Mask: CarryAnswer, ApproverAnswered: map[string]bool{"q1": true}}
+	stream := func(text string) (panicked any, streamErr error) {
+		defer func() { panicked = recover() }()
+		_, streamErr = layout.CarryStream(text, offsets, opts)
+		return nil, streamErr
+	}
+	if panicked, streamErr := stream(""); panicked != nil || streamErr == nil || !strings.Contains(streamErr.Error(), "does not describe") {
+		t.Fatalf("an empty text on a layout of two blocks answers %v (panic %v), want that the layout does not describe it", streamErr, panicked)
+	}
+	units, _ := layout.carryUnits()
+	if len(units) == 0 || units[0].unit.record == nil {
+		t.Fatalf("the fixture's quote holds no carry record: %d units", len(units))
+	}
+	if panicked, streamErr := stream(markdown); streamErr != nil || panicked != nil {
+		t.Fatalf("the intact record's carry answers %v (panic %v)", streamErr, panicked)
+	}
+	var breakLeaves func(*carryRecord)
+	breakLeaves = func(r *carryRecord) {
+		for i := range r.leaves {
+			r.leaves[i].head = carryHead{line: "no such head"}
+		}
+		for _, child := range r.children {
+			breakLeaves(child)
+		}
+	}
+	breakLeaves(units[0].unit.record)
+	panicked, streamErr := stream(markdown)
+	if panicked != nil {
+		t.Fatalf("CarryStream let a panic out of pmdoc: %v", panicked)
+	}
+	if !errors.Is(streamErr, ErrPanic) {
+		t.Fatalf("CarryStream with a record it cannot place answers %v, want ErrPanic", streamErr)
 	}
 }

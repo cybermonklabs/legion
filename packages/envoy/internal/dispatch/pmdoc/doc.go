@@ -35,6 +35,10 @@
 //     kept blocks' recorded padding, including tables emitted by literal HTML. A possible budget
 //     overflow takes the whole verdict so its refusal text and schema classification stay exact;
 //     a write within the bound reads and renders no additional untouched block.
+//   - Layout.CarryStream composes NeutralCarry's rendering of a version - its carried answers,
+//     readings, ask attributes and check marks taken off - from the block records MeasureBlocks
+//     measured, with no render and no parse. It answers CarryWholeError where only the whole
+//     rendering is exact, and where the layout's records are not measured.
 //   - Whole-text readers drop one leading U+FEFF before reading Markdown; block-local readers
 //     do so only for the document's first block. Offsets still count that mark's bytes.
 //     Carry streams select render-time spellings when a content U+FEFF becomes the first byte,

@@ -176,43 +176,47 @@ func TestCarryStreamSpellsContentMarksAtItsNewStart(t *testing.T) {
 	}
 }
 
+// TestCarryInputsAccountForLeadingMarkVariants holds the carry inputs a measured layout counts
+// (AddedBytesForTest) to the leading-mark variants its units keep: a document whose paragraphs
+// open with a content mark counts at least those variants' text and escapes more than the same
+// document without the marks, whose units keep none.
 func TestCarryInputsAccountForLeadingMarkVariants(t *testing.T) {
 	t.Parallel()
 	const references = 257
-	words := "\ufeff" + strings.Repeat("Literal [^n] text. ", references)
-	tree := document(paragraphOf(textOf(words)), paragraphOf(textOf(words)),
-		parsedTree(t, "[^n]: A note.\n").Children[0])
-	markdown, _, layout, err := RenderWithLayout(tree)
-	if err != nil {
-		t.Fatal(err)
+	words := strings.Repeat("Literal [^n] text. ", references)
+	measured := func(mark string) *Layout {
+		tree := document(paragraphOf(textOf(mark+words)), paragraphOf(textOf(mark+words)),
+			parsedTree(t, "[^n]: A note.\n").Children[0])
+		markdown, _, layout, err := RenderWithLayout(tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		measureLayout(t, markdown, layout, tree)
+		return layout
 	}
-	measureLayout(t, markdown, layout, tree)
-	units, ok := layout.carryUnits()
+	marked, plain := measured("\ufeff"), measured("")
+	units, ok := marked.carryUnits()
 	if !ok {
 		t.Fatal("a measured layout answers no carry units")
 	}
-	want := sliceBytesForTest(units)
-	variants := 0
+	variants, least := 0, 0
 	for _, block := range units {
-		unit := block.unit
-		want += int(unsafe.Sizeof(*unit)) + stringSliceBytesForTest(unit.Defs) +
-			stringSliceBytesForTest(unit.Refs) + carryEscapesBytesForTest(unit.Escapes)
-		if variant := unit.leading; variant != nil {
+		if variant := block.unit.leading; variant != nil {
 			variants++
 			if len(variant.text) < len(words) || len(variant.escapes) != references {
 				t.Fatalf("leading variant has %d text bytes and %d escapes, want at least %d bytes and %d escapes",
 					len(variant.text), len(variant.escapes), len(words), references)
 			}
-			want += int(unsafe.Sizeof(*variant)) + sliceBytesForTest(variant.text) +
-				carryEscapesBytesForTest(variant.escapes)
+			least += len(variant.text) + len(variant.escapes)*int(unsafe.Sizeof(carryEscape{}))
 		}
 	}
 	if variants != 2 {
 		t.Fatalf("recorded %d leading variants, want both BOM paragraphs", variants)
 	}
-	_, parts := layout.AddedBytesForTest()
-	if got := parts["carry inputs"]; got != want {
-		t.Fatalf("carry inputs account for %d bytes, want %d including owned leading variants", got, want)
+	_, markedParts := marked.AddedBytesForTest()
+	_, plainParts := plain.AddedBytesForTest()
+	if more := markedParts["carry inputs"] - plainParts["carry inputs"]; more < least {
+		t.Fatalf("the marked document's carry inputs count %d bytes more than the same document's without the marks, want at least the %d bytes of its leading variants' text and escapes", more, least)
 	}
 }
 

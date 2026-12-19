@@ -19,7 +19,7 @@ func (r *renderer) blanksAfterList(list, next renderNode) (blanks int, exact boo
 	// next can open on the list's next line: a list opens there whatever its first item, and so
 	// does a block that opens after a paragraph as well (opensAfterParagraphAlone), or anything where
 	// the list ends in no paragraph it would continue (endsInParagraph).
-	opensOnNextLine := renderIsList(next) || opensAfterParagraphAlone(next) || !endsInParagraph(list)
+	opensOnNextLine := isList(next) || opensAfterParagraphAlone(next) || !endsInParagraph(list)
 	// One blank line would spread something: what it spaces, where one does (spacingAfterList); in
 	// a typed block in a footnote definition outside quotes, the list's last item, which the
 	// browser editor reads any blank line after the list as spreading (spacedAfter), unless it is
@@ -73,7 +73,7 @@ func definitionSpreadBlanks(next renderNode) int {
 // quoteListOrDefinition reports whether block is a quote, a list or a footnote definition, which
 // the browser editor's parser keeps open across lines by their prefix.
 func quoteListOrDefinition(block renderNode) bool {
-	return block.renderType() == "blockquote" || block.renderType() == "footnote_definition" || renderIsList(block)
+	return block.renderType() == "blockquote" || block.renderType() == "footnote_definition" || isList(block)
 }
 
 // endsInClosedList reports whether block's last block is a list, directly or at the end of a quote
@@ -82,7 +82,7 @@ func quoteListOrDefinition(block renderNode) bool {
 // (readSpreads), and the block after it opens on the next line without one.
 func endsInClosedList(block renderNode) bool {
 	switch last := renderLast(block); {
-	case renderIsList(last):
+	case isList(last):
 		return !endsInParagraph(last)
 	case last.renderType() == "blockquote":
 		return endsInClosedList(last)
@@ -139,11 +139,11 @@ func spreadByItsOwnLines(spaced renderNode, quoted, nested bool) bool {
 	}
 	if spaced.renderType() == "list_item" {
 		from := 0
-		if renderSkipsEmpty(spaced) {
+		if opensWithUnwrittenParagraph(spaced) {
 			from = 1
 		}
 		if spaced.renderLen()-from == 1 && spaced.renderChild(from).renderType() == "footnote_definition" {
-			return renderSpreadElsewhere(spaced.renderChild(from), 0)
+			return spreadElsewhere(spaced.renderChild(from), 0)
 		}
 		return spaced.renderLen()-from > 1
 	}
@@ -152,7 +152,7 @@ func spreadByItsOwnLines(spaced renderNode, quoted, nested bool) bool {
 	}
 	for i := range spaced.renderLen() - 1 {
 		item := spaced.renderChild(i)
-		if !renderIsList(renderLast(item)) && !(nested && renderOnlyEmpty(item)) {
+		if !isList(renderLast(item)) && !(nested && holdsOnlyAnEmptyParagraph(item)) {
 			return true
 		}
 	}
@@ -165,7 +165,7 @@ func spreadByItsOwnLines(spaced renderNode, quoted, nested bool) bool {
 func spacedAfter(list renderNode, quoted bool) renderNode {
 	last := renderLast(list)
 	switch inner := renderLast(last); {
-	case renderIsList(inner):
+	case isList(inner):
 		return spacedAfter(inner, quoted)
 	case quoted && inner.renderType() == "footnote_definition":
 		// The blank lines after an item ending in a footnote definition are the definition's,
@@ -181,7 +181,7 @@ func spacedAfter(list renderNode, quoted bool) renderNode {
 // quotedListBlanks counts the blank lines blanksEndingQuotedList writes at the end of a quote or
 // of a typed block inside one, shared with carryComposer.
 func (r *renderer) quotedListBlanks(last renderNode, atFence bool) int {
-	if !renderIsList(last) || r.inFootnote() || r.scope().quotes == 0 {
+	if !isList(last) || r.inFootnote() || r.scope().quotes == 0 {
 		return 0
 	}
 	if spaced := spacedAfter(last, true); spaced.renderSpread() && !spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
@@ -230,7 +230,7 @@ func endsInParagraph(list renderNode) bool { return blockEndsInParagraph(renderL
 
 func blockEndsInParagraph(block renderNode) bool {
 	switch {
-	case renderIsList(block):
+	case isList(block):
 		return endsInParagraph(block)
 	case block.renderType() == "blockquote":
 		return blockEndsInParagraph(renderLast(block))
@@ -239,9 +239,7 @@ func blockEndsInParagraph(block renderNode) bool {
 	}
 }
 
-func endsInEmptyItem(list renderNode) bool { return renderOnlyEmpty(renderLast(list)) }
-
-func isList(n *Node) bool { return renderIsList(n) }
+func endsInEmptyItem(list renderNode) bool { return holdsOnlyAnEmptyParagraph(renderLast(list)) }
 
 // opensAfterParagraphAlone reports whether block opens on the line after a paragraph without a blank
 // line: a quote, a code block (written fenced), a heading written on one line, a rule, a typed
@@ -262,7 +260,7 @@ func opensAfterParagraphAlone(block renderNode) bool {
 		if block.renderType() == "ordered_list" && block.renderOrder() != 1 {
 			return false
 		}
-		return !renderOnlyEmpty(block.renderChild(0))
+		return !holdsOnlyAnEmptyParagraph(block.renderChild(0))
 	}
 	return false
 }
@@ -279,7 +277,7 @@ func opensAfterBlock(previous, child renderNode) bool {
 	if child.renderType() == "table" {
 		return previous.renderType() == "paragraph"
 	}
-	if renderIsList(child) && previous.renderType() != "paragraph" {
+	if isList(child) && previous.renderType() != "paragraph" {
 		return true
 	}
 	return opensAfterParagraphAlone(child)
@@ -313,7 +311,7 @@ func continuesTable(block renderNode) bool {
 func opensWithListThatCannotInterrupt(block renderNode) bool {
 	for block.renderType() == "blockquote" && block.renderLen() > 0 {
 		block = block.renderChild(0)
-		if renderIsList(block) {
+		if isList(block) {
 			return !opensAfterParagraphAlone(block)
 		}
 	}
@@ -328,7 +326,7 @@ func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere 
 		!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 		blanks = 1
 	}
-	if renderIsList(previous) {
+	if isList(previous) {
 		if after, exact := r.blanksAfterList(previous, child); exact {
 			blanks = after
 		}
@@ -340,7 +338,7 @@ func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere 
 		// line after a paragraph off the definition's, and none after a definition ending
 		// in a list no line continues (endsInClosedList) or an empty one.
 		own := 0
-		if renderOnlyEmpty(previous) {
+		if holdsOnlyAnEmptyParagraph(previous) {
 			own = 1
 		}
 		switch {
@@ -365,7 +363,7 @@ func (r *renderer) itemSeparation(previous, child renderNode, spread, elsewhere 
 func (r *renderer) blanksAfterItem(list, item renderNode) int {
 	quoted := r.scope().quotes > 0
 	switch last := renderLast(item); {
-	case r.inFootnote() && quoted && renderIsList(last):
+	case r.inFootnote() && quoted && isList(last):
 		// The blank lines are the list's, spacing what they would after its last item there.
 		if spacedAfter(last, r.scope().quotes == r.scope().footnote.quotes).renderSpread() {
 			return 2
@@ -376,17 +374,17 @@ func (r *renderer) blanksAfterItem(list, item renderNode) int {
 			return 1
 		}
 		return 0
-	case quoted && renderIsList(last):
+	case quoted && isList(last):
 		if spaced := spacedAfter(last, true); spaced.renderSpread() && !spreadByItsOwnLines(spaced, true, true) {
 			return 2
 		}
 		return 0
-	case quoted && r.scope().items > 0 && renderOnlyEmpty(item):
+	case quoted && r.scope().items > 0 && holdsOnlyAnEmptyParagraph(item):
 		// Goldmark ends the list item around this list at a blank line after an empty item
 		// (emptyItemEndsOuterItem); in a quote, blank lines after another item or after the list
 		// spread it instead (spreadByItsOwnLines).
 		return 0
-	case r.scope().items > 0 && renderOnlyEmpty(item) && spreadAtAnotherItem(list):
+	case r.scope().items > 0 && holdsOnlyAnEmptyParagraph(item) && spreadAtAnotherItem(list):
 		// Goldmark ends the list item around this list at a blank line after an empty item
 		// (emptyItemEndsOuterItem), and one after another item spreads the list as well.
 		return 0
@@ -405,7 +403,7 @@ func spreadAtAnotherItem(list renderNode) bool {
 	}
 	for i := range list.renderLen() - 1 {
 		item := list.renderChild(i)
-		if !renderOnlyEmpty(item) && !renderIsList(renderLast(item)) {
+		if !holdsOnlyAnEmptyParagraph(item) && !isList(renderLast(item)) {
 			return true
 		}
 	}

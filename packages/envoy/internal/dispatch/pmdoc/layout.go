@@ -96,8 +96,7 @@ type Layout struct {
 	measuredBlocks bool
 	// bareEmptyCode says the render wrote empty code blocks with their fences alone
 	// (emptyCodeWrittenBare), as a block written alone at its place writes them too
-	// (readsItsBytes), and as the carry writes its changed blocks (Layout.CarryStream). A splice
-	// keeps it.
+	// (readsItsBytes). A splice keeps it.
 	bareEmptyCode bool
 	// carryWholeCause names why no carry is composed from this layout's records (Layout.CarryStream):
 	// the render wrote an empty code block with a line between its fences, or its spans ran past

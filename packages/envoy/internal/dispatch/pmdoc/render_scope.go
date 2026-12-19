@@ -22,7 +22,8 @@ type scope struct {
 	footnote *footnoteScope
 	typed    *typedScope
 	// listReadsLoose reports, in a list item's frame, whether goldmark's looseness reads the item's
-	// list's spread as it is (loosenessReadsSpread).
+	// list's spread as it is (loosenessReadsSpread), as renderer.list reads it of a list node and
+	// the carry composer of a list's record (carryComposer.compose).
 	listReadsLoose bool
 }
 
@@ -110,9 +111,9 @@ func (r *renderer) inTightItemBelowQuotes() bool {
 // a list item, where it is a blank line the browser editor reads as spacing the nearest item. That
 // line is written there, as the writer before sjawhar/legion#1464 wrote it, where the nearest
 // item is spread and goldmark's looseness, which this parser leaves that item's list to, reads
-// the list's spread as it is (loosenessReadsSpread), unless the document holds a shape this
-// parser cannot decide the spacing of (browserOnlyShape), where it is refused: render writes
-// such a document again with the fences alone (bareEmptyCode).
+// the list's spread as it is (loosenessReadsSpread, the listReadsLoose of the item's frame), unless
+// the document holds a shape this parser cannot decide the spacing of (browserOnlyShape), where it
+// is refused: render writes such a document again with the fences alone (bareEmptyCode).
 func (r *renderer) emptyCodeWrittenBare() bool {
 	typed := false
 	for index := len(r.scopes) - 1; index >= 0; index-- {

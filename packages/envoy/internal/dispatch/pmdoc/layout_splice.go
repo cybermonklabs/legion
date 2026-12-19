@@ -400,42 +400,31 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	// keystrokes pay nothing for them.
 	oldRecords := l.measuredRecords()
 	var records *blockRecords
-	keptStored, keptCarryUnits := false, false
 	if oldRecords != nil {
 		records = &blockRecords{blocks: make([]blockRecord, 0, blocks)}
-		keptStored = keepIndexes && len(oldRecords.stored) > 0 && !runsTouchSorted(runs, oldRecords.stored, func(r blockStored) int32 { return r.block })
-		switch {
-		case keptStored:
-			records.stored = oldRecords.stored
-		case len(oldRecords.stored) > 0:
-			records.stored = make([]blockStored, 0, len(oldRecords.stored))
-		}
-		keptCarryUnits = keepIndexes && len(oldRecords.carryUnits) > 0 && !runsTouchSorted(runs, oldRecords.carryUnits, func(r blockCarryUnit) int32 { return r.block })
-		switch {
-		case keptCarryUnits:
-			records.carryUnits = oldRecords.carryUnits
-		case len(oldRecords.carryUnits) > 0:
-			records.carryUnits = make([]blockCarryUnit, 0, len(oldRecords.carryUnits))
-		}
 	}
 	s := &splicer{
-		l:              l,
-		markdown:       markdown,
-		offsets:        offsets,
-		read:           read,
-		r:              &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
-		next:           next,
-		old:            oldRecords,
-		records:        records,
-		touched:        change.touched,
-		moved:          change.moved,
-		agent:          agent,
-		footnotes:      footnotes,
-		keptLabels:     keptLabels,
-		keptSources:    keepIndexes,
-		keptStored:     keptStored,
-		keptCarryUnits: keptCarryUnits,
-		pending:        -1,
+		l:           l,
+		markdown:    markdown,
+		offsets:     offsets,
+		read:        read,
+		r:           &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		next:        next,
+		old:         oldRecords,
+		records:     records,
+		touched:     change.touched,
+		moved:       change.moved,
+		agent:       agent,
+		footnotes:   footnotes,
+		keptLabels:  keptLabels,
+		keptSources: keepIndexes,
+		pending:     -1,
+	}
+	if records != nil {
+		s.stored = sharedBlockRecords[blockStored]{old: oldRecords.stored, next: &records.stored, block: func(r blockStored) int32 { return r.block }}
+		s.stored.keep(runs, keepIndexes)
+		s.carryUnits = sharedBlockRecords[blockCarryUnit]{old: oldRecords.carryUnits, next: &records.carryUnits, block: func(r blockCarryUnit) int32 { return r.block }}
+		s.carryUnits.keep(runs, keepIndexes)
 	}
 	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
 	s.r.b.Grow(len(markdown) + slack)
@@ -517,12 +506,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	next.labels = exactLabelRecords(next.labels)
 	if records != nil {
-		if len(records.stored) == 0 {
-			records.stored = nil
-		}
-		if len(records.carryUnits) == 0 {
-			records.carryUnits = nil
-		}
+		s.stored.finish()
+		s.carryUnits.finish()
 		next.records = heldRecords(records)
 	} else {
 		next.records = &layoutRecords{}

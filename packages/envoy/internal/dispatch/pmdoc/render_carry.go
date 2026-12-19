@@ -1,85 +1,10 @@
 package pmdoc
 
 import (
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
 )
-
-// renderNode is the structural interface of the container writer. A carry selection exposes
-// these facts without retaining or reconstructing a ProseMirror rendering tree.
-type renderNode interface {
-	renderType() string
-	renderLen() int
-	renderChild(int) renderNode
-	renderSpread() bool
-	renderOrder() int
-	renderHardBreak() bool
-	renderLevel() int
-}
-
-func (n *Node) renderType() string           { return n.Type }
-func (n *Node) renderLen() int               { return len(n.Children) }
-func (n *Node) renderChild(i int) renderNode { return n.Children[i] }
-func (n *Node) renderSpread() bool           { return listSpread(n).Value() }
-func (n *Node) renderOrder() int             { return IntOr(attrsOf[OrderedListAttrs](n.Attrs.Core).Order, 1) }
-func (n *Node) renderHardBreak() bool        { return holdsHardBreak(n.Children) }
-func (n *Node) renderLevel() int             { return HeadingLevel(n) }
-
-func renderLast(n renderNode) renderNode { return n.renderChild(n.renderLen() - 1) }
-func renderEmpty(n renderNode) bool      { return n.renderType() == "paragraph" && n.renderLen() == 0 }
-func renderOnlyEmpty(n renderNode) bool  { return n.renderLen() == 1 && renderEmpty(n.renderChild(0)) }
-func renderOpensEmpty(n renderNode) bool { return n.renderLen() > 0 && renderEmpty(n.renderChild(0)) }
-func renderSkipsEmpty(n renderNode) bool { return n.renderLen() > 1 && renderOpensEmpty(n) }
-func renderIsList(n renderNode) bool {
-	return n.renderType() == "bullet_list" || n.renderType() == "ordered_list"
-}
-
-func renderSpreadElsewhere(n renderNode, from int) bool {
-	for i := from + 1; i < n.renderLen(); i++ {
-		previous := n.renderChild(i - 1)
-		if previous.renderType() != "footnote_definition" && !renderIsList(previous) {
-			return true
-		}
-	}
-	return false
-}
-
-// renderItemWritesOnly reports whether block is the one block item writes, an empty paragraph it
-// opens with writing nothing (opensWithUnwrittenParagraph): no blank line between two of item's
-// blocks is written there, so a spread item is spread by a line inside block alone.
-func renderItemWritesOnly(item, block renderNode) bool {
-	if item == nil || !item.renderSpread() {
-		return false
-	}
-	from := 0
-	if renderSkipsEmpty(item) {
-		from = 1
-	}
-	return item.renderLen()-from == 1 && item.renderChild(from) == block
-}
-
-// renderReadsLoose reports whether goldmark's looseness reads list's and its items' spread as
-// list holds them (parseList): an item is spread exactly where it writes more than one block, an
-// empty paragraph beside other blocks writing nothing, and the list only where no item is.
-func renderReadsLoose(list renderNode) bool {
-	anySpread := false
-	for i := range list.renderLen() {
-		item, written := list.renderChild(i), 0
-		for j := range item.renderLen() {
-			if !renderEmpty(item.renderChild(j)) {
-				written++
-			}
-		}
-		spread := item.renderSpread()
-		if spread != (written > 1) {
-			return false
-		}
-		anySpread = anySpread || spread
-	}
-	return !anySpread || !list.renderSpread()
-}
 
 // carryHead describes syntax before a leaf's first byte, not document content. Each container
 // adds its opening syntax or starts a line at its prefix.
@@ -108,16 +33,12 @@ type carryEscape struct {
 	label string
 }
 
-type carryLiteral struct {
-	text    string
-	escapes []carryEscape
-	err     error
-	blank   bool
-}
-
+// carryLeaf is a record's leaf written after one of the line starts it can follow (head), once
+// for each slot of its context: a typed block around it fenced with three colons (1) and an empty
+// code block written with its fences alone (2).
 type carryLeaf struct {
 	head     carryHead
-	literals [4]carryLiteral
+	writings [4]carryWriting
 }
 
 func (r *renderer) carryEscapeFrom(from int) int {
@@ -133,6 +54,62 @@ func (r *renderer) carryEscapeFrom(from int) int {
 func (r *renderer) cutCarryEscapes(from int) {
 	if r.carryEscapes != nil {
 		*r.carryEscapes = (*r.carryEscapes)[:r.carryEscapeFrom(from)]
+	}
+}
+
+// recordCarryEscape records, while a carry unit is read off a writing (carryEscapes), the backslash
+// writeInlineText writes before the `[` at byteOffset of value, the text whose segment starts at
+// segmentStart, where it escapes that bracket only because the document defines the footnote
+// label the reference after it names: a carry that drops the label's definition drops the
+// backslash.
+func (r *renderer) recordCarryEscape(value string, byteOffset, segmentStart int, context *escapeContext) {
+	if r.carryEscapes == nil || value[byteOffset] != '[' || len(context.footnoteLabels.keys) == 0 {
+		return
+	}
+	without := *context
+	without.footnoteLabels = footnoteLabelSet{}
+	if needsInlineEscape(value, byteOffset, '[', without) {
+		return
+	}
+	end := strings.IndexByte(value[byteOffset+2:], ']') + byteOffset + 2
+	*r.carryEscapes = append(*r.carryEscapes, carryEscape{
+		at: r.b.Len() + byteOffset - segmentStart, label: strings.Clone(value[byteOffset+2 : end]),
+	})
+}
+
+// shiftCarryEscapes moves by bytes each recorded escape past after, as shiftOffsets moves the
+// inline run's other offsets.
+func (r *renderer) shiftCarryEscapes(after, by int) {
+	if r.carryEscapes == nil {
+		return
+	}
+	for i := range *r.carryEscapes {
+		if (*r.carryEscapes)[i].at > after {
+			(*r.carryEscapes)[i].at += by
+		}
+	}
+}
+
+// noteCarryListLine marks the top-level list whose item is being recorded (carryRecording) as one
+// whose markers cannot flip (carryUnit.flipOpaque) where the item's text holds a `-` or `*` as a
+// line start on its marker's line (holdLineStart), which reads otherwise beside the other marker.
+func (r *renderer) noteCarryListLine(char rune, position *inlinePosition) {
+	if r.carryRecording && len(r.scopes) == 1 && r.scopes[0].node.renderType() == "list_item" && !position.afterLine && (char == '-' || char == '*') {
+		r.carryOpaque = true
+	}
+}
+
+// recordCarryMarker records, while a top-level list is recorded (carryRecording), the offset of
+// the character of item's marker that the other marker changes (carryUnit.flip), and marks the
+// list as one whose markers cannot flip where item writes a rule on its marker's line, which the
+// marker spells (renderer.list).
+func (r *renderer) recordCarryMarker(item *Node, marker string) {
+	if !r.carryRecording || len(r.scopes) != 0 {
+		return
+	}
+	r.carryFlips = append(r.carryFlips, uint32(r.b.Len()-r.carryStart+len(marker)-2))
+	if opensWithUnwrittenParagraph(item) && item.Children[1].Type == "hr" {
+		r.carryOpaque = true
 	}
 }
 
@@ -242,18 +219,13 @@ func (n *carrySelection) closingColons(column, at int) int {
 	return longest
 }
 
-func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHead, three, bare bool) (literal carryLiteral) {
-	defer recoverPanic(&literal, &literal.err, "recording an approval carry leaf")
-	var escapes []carryEscape
+func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHead, three, bare bool) carryWriting {
 	r := &renderer{
 		footnoteLabels: context.footnoteLabels,
 		spanBudget:     maxSpanCells,
 		bareEmptyCode:  bare,
 		breakLineHTML:  context.breakLineHTML,
 		scopes:         slices.Clone(context.scopes),
-	}
-	if context.footnoteLabels.longestRuneCount > 0 {
-		r.carryEscapes = &escapes
 	}
 	for i := range r.scopes {
 		if typed := r.scopes[i].typed; typed != nil {
@@ -275,19 +247,7 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 	if head.checkbox > 0 {
 		r.checkboxEnd = 2 + head.checkbox
 	}
-	from := r.b.Len()
-	r.block(node, prefix)
-	literal.text, literal.err, literal.blank = strings.Clone(string(r.b.Bytes()[from:])), r.err, r.wroteBlankEmptyCode
-	if r.spansCutShort {
-		literal.err = &CarryWholeError{Cause: causeSpansPastTheBudget}
-	}
-	for _, escape := range escapes {
-		if escape.at >= from {
-			escape.at -= from
-			literal.escapes = append(literal.escapes, escape)
-		}
-	}
-	return literal
+	return writeCarryBlock(r, node, prefix)
 }
 
 // neutralTypedAttrs renders node's typed attributes as a carry case leaves them: an ask's without
@@ -295,33 +255,12 @@ func recordCarryLeaf(node *Node, context *renderer, prefix string, head carryHea
 func neutralTypedAttrs(node *Node, typ BlockTypeSchema, marks CheckMarks) (string, error) {
 	switch {
 	case TypeWaitsOnPerson(node.Type):
-		var attrs BlockValues
-		for _, name := range ServerAttributes(node.Type) {
-			if _, held := node.Attrs.Block[name]; held {
-				if attrs == nil {
-					attrs = maps.Clone(node.Attrs.Block)
-				}
-				delete(attrs, name)
-			}
-		}
-		if attrs == nil {
-			out, _, err := renderTypedAttributes(node, typ)
-			return out, err
-		}
-		copied := *node
-		copied.Attrs.Block = attrs
-		out, _, err := renderTypedAttributes(&copied, typ)
-		return out, err
+		node, _ = withoutServerAttributes(node)
 	case node.Type == "check" && marks != 0:
-		copied := *node
-		copied.Attrs.Block = maps.Clone(node.Attrs.Block)
-		withoutCheckMarks(CheckOf(&copied), marks)
-		out, _, err := renderTypedAttributes(&copied, typ)
-		return out, err
-	default:
-		out, _, err := renderTypedAttributes(node, typ)
-		return out, err
+		node = withoutGainedMarks(node, marks)
 	}
+	out, _, err := renderTypedAttributes(node, typ)
+	return out, err
 }
 
 func leafNeedsThreeSlot(node *Node, context *renderer, prefix string) bool {
@@ -415,28 +354,28 @@ func buildCarryRecord(node *Node, context *renderer, prefix string, heads []carr
 		needBare := leafNeedsBareSlot(node, context)
 		for _, head := range heads {
 			leaf := carryLeaf{head: head}
-			leaf.literals[0] = recordCarryLeaf(node, context, prefix, head, false, false)
+			leaf.writings[0] = recordCarryLeaf(node, context, prefix, head, false, false)
 			if needThree {
-				leaf.literals[1] = recordCarryLeaf(node, context, prefix, head, true, false)
+				leaf.writings[1] = recordCarryLeaf(node, context, prefix, head, true, false)
 			} else {
-				leaf.literals[1] = leaf.literals[0]
+				leaf.writings[1] = leaf.writings[0]
 			}
 			if needBare {
-				leaf.literals[2] = recordCarryLeaf(node, context, prefix, head, false, true)
+				leaf.writings[2] = recordCarryLeaf(node, context, prefix, head, false, true)
 				if needThree {
-					leaf.literals[3] = recordCarryLeaf(node, context, prefix, head, true, true)
+					leaf.writings[3] = recordCarryLeaf(node, context, prefix, head, true, true)
 				} else {
-					leaf.literals[3] = leaf.literals[2]
+					leaf.writings[3] = leaf.writings[2]
 				}
 			} else {
-				leaf.literals[2] = leaf.literals[0]
-				leaf.literals[3] = leaf.literals[1]
+				leaf.writings[2] = leaf.writings[0]
+				leaf.writings[3] = leaf.writings[1]
 			}
-			for _, escape := range leaf.literals[0].escapes {
+			for _, escape := range leaf.writings[0].escapes {
 				*refs = appendUniqueRef(*refs, escape.label)
 			}
 			if needThree {
-				for _, escape := range leaf.literals[1].escapes {
+				for _, escape := range leaf.writings[1].escapes {
 					*refs = appendUniqueRef(*refs, escape.label)
 				}
 			}
@@ -613,28 +552,18 @@ func (c *carryComposer) syntax(text string) {
 	c.head = c.head.syntax(text)
 }
 
-func (c *carryComposer) literal(literal carryLiteral) {
-	if literal.err != nil {
-		c.err = literal.err
+// writing appends a leaf's recorded writing (carryLeaf), whose line start the stream has just
+// written, without the escapes the carried labels no longer call for (appendUnescaped).
+func (c *carryComposer) writing(writing carryWriting) {
+	if writing.err != nil {
+		c.err = writing.err
 		return
 	}
-	if literal.blank {
+	if writing.blank {
 		c.err = &CarryWholeError{Cause: causeBlankEmptyCode}
 		return
 	}
-	from := 0
-	for _, escape := range literal.escapes {
-		if carryReferenceEscaped(c.labels, escape.label) {
-			continue
-		}
-		if escape.at > from {
-			c.stream.pieces = append(c.stream.pieces, carryPiece{text: literal.text[from:escape.at]})
-		}
-		from = escape.at + 1
-	}
-	if from < len(literal.text) {
-		c.stream.pieces = append(c.stream.pieces, carryPiece{text: literal.text[from:]})
-	}
+	c.stream.appendUnescaped(writing.text, nil, writing.escapes, c.labels)
 	c.head = carryHead{}
 }
 
@@ -645,7 +574,7 @@ func (c *carryComposer) blocks(n *carrySelection, from int, prefix string) {
 		if index > from {
 			previous := n.children[index-1]
 			blanks := 1
-			if renderIsList(previous) {
+			if isList(previous) {
 				blanks, _ = c.context.blanksAfterList(previous, child)
 			}
 			c.syntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
@@ -685,7 +614,7 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 		c.syntax(strings.Repeat("\n"+strings.TrimRight(prefix+"> ", " "), context.quotedListBlanks(renderLast(n), context.quoteEndsAtFence())))
 		context.leave()
 	case "bullet_list", "ordered_list":
-		loose := renderReadsLoose(n)
+		loose := loosenessReadsSpread(n)
 		for index, item := range n.children {
 			if index > 0 {
 				previous := n.children[index-1]
@@ -699,7 +628,7 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			}
 			marker := listItemMarker(r.typ == "ordered_list", orderedListNumber(r.order, index), other)
 			c.syntax(marker)
-			if item.record.checkbox != "" && !renderOpensEmpty(item) {
+			if item.record.checkbox != "" && !opensWithEmptyParagraph(item) {
 				c.syntax(item.record.checkbox)
 				c.head.checkbox = len(c.head.line)
 			}
@@ -707,7 +636,7 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			// Renderer 10 writes no marker alone on its line: an empty first paragraph is written
 			// as nothing, with the next block on the marker's line (renderer.list).
 			from := 0
-			if renderSkipsEmpty(item) {
+			if opensWithUnwrittenParagraph(item) {
 				from = 1
 			}
 			context.enterItem(item, indent, loose)
@@ -743,7 +672,7 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			}
 			for _, leaf := range r.leaves {
 				if leaf.head == c.head {
-					c.literal(leaf.literals[slot])
+					c.writing(leaf.writings[slot])
 					return
 				}
 			}
@@ -755,14 +684,14 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			return
 		}
 		fence := strings.Repeat(":", n.fence)
-		if renderOnlyEmpty(n) && context.itemBelowQuotes() != nil && !renderItemWritesOnly(context.itemBelowQuotes(), n) {
+		if holdsOnlyAnEmptyParagraph(n) && context.itemBelowQuotes() != nil && !itemWritesOnly(context.itemBelowQuotes(), n) {
 			c.syntax(fence + r.typ + "{" + r.attrs[slot] + "}\n" + prefix + fence)
 			return
 		}
 		c.syntax(fence + r.typ + "{" + r.attrs[slot] + "}\n" + prefix)
 		tight := context.inTightItemBelowQuotes()
 		from := 0
-		if r.paragraphFirst && renderSkipsEmpty(n) {
+		if r.paragraphFirst && opensWithUnwrittenParagraph(n) {
 			from = 1
 		}
 		context.enterTyped(n, prefix, n.fence)
@@ -772,7 +701,7 @@ func (c *carryComposer) compose(n *carrySelection, prefix string, other, asteris
 			c.blocks(n, from, prefix)
 		}
 		c.syntax(strings.Repeat("\n"+strings.TrimRight(prefix, " "), context.quotedListBlanks(renderLast(n), true)))
-		if !context.inFootnote() && !renderOnlyEmpty(n) && renderItemWritesOnly(context.itemBelowQuotes(), n) {
+		if !context.inFootnote() && !holdsOnlyAnEmptyParagraph(n) && itemWritesOnly(context.itemBelowQuotes(), n) {
 			c.syntax("\n" + strings.TrimRight(prefix, " "))
 		}
 		context.leave()
@@ -787,7 +716,7 @@ func (c *carryComposer) itemBlocks(n *carrySelection, from int, spread bool, pre
 		afterParagraph := index > from && n.children[index-1].record.typ == "paragraph"
 		if index > from {
 			previous := n.children[index-1]
-			blanks := c.context.itemSeparation(previous, child, spread, renderSpreadElsewhere(n, from))
+			blanks := c.context.itemSeparation(previous, child, spread, spreadElsewhere(n, from))
 			c.syntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
 			// The quote line renderer.itemBlocks writes before a quote opening with a list that
 			// cannot interrupt the paragraph before it.

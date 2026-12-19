@@ -12,22 +12,22 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 	parts["carry inputs"] = sliceBytesForTest(units)
 	for _, block := range units {
 		unit := block.unit
-		parts["carry inputs"] += int(unsafe.Sizeof(*unit)) + sliceBytesForTest(unit.Nodes) +
-			stringSliceBytesForTest(unit.Defs) + stringSliceBytesForTest(unit.Refs) +
-			sliceBytesForTest(unit.Flip) + carryEscapesBytesForTest(unit.Escapes) +
-			carryRecordBytesForTest(unit.Record)
+		parts["carry inputs"] += int(unsafe.Sizeof(*unit)) + sliceBytesForTest(unit.nodes) +
+			stringSliceBytesForTest(unit.defs) + stringSliceBytesForTest(unit.refs) +
+			sliceBytesForTest(unit.flip) + carryEscapesBytesForTest(unit.escapes) +
+			carryRecordBytesForTest(unit.record)
 		if variant := unit.leading; variant != nil {
-			parts["carry inputs"] += int(unsafe.Sizeof(*variant)) + sliceBytesForTest(variant.text) +
+			parts["carry inputs"] += int(unsafe.Sizeof(*variant)) + len(variant.text) +
 				carryEscapesBytesForTest(variant.escapes)
 		}
-		for _, node := range unit.Nodes {
-			parts["carry inputs"] += len(node.ID) + len(node.Type) +
-				stringSliceBytesForTest(node.DropIDs) + stringSliceBytesForTest(node.ReadingIDs) +
-				stringSliceBytesForTest(node.AdmittedReadings) + stringSliceBytesForTest(node.Defs)
-			if node.Ask != nil {
-				parts["ask wording digests"] += int(unsafe.Sizeof(node.Wording))
-				parts["carry inputs"] -= int(unsafe.Sizeof(node.Wording))
-				if wording := node.Wording; wording != nil {
+		for _, node := range unit.nodes {
+			parts["carry inputs"] += len(node.id) + len(node.typ) +
+				stringSliceBytesForTest(node.dropIDs) + stringSliceBytesForTest(node.readingIDs) +
+				stringSliceBytesForTest(node.admittedReadings) + stringSliceBytesForTest(node.defs)
+			if node.ask != nil {
+				parts["ask wording digests"] += int(unsafe.Sizeof(node.wording))
+				parts["carry inputs"] -= int(unsafe.Sizeof(node.wording))
+				if wording := node.wording; wording != nil {
 					parts["ask wording digests"] += int(unsafe.Sizeof(*wording)) +
 						len(wording.Question) + len(wording.Urgency) + sliceBytesForTest(wording.Options)
 					for _, option := range wording.Options {
@@ -35,16 +35,13 @@ func (l *Layout) AddedBytesForTest() (int, map[string]int) {
 					}
 				}
 				// The ask's wording facts share the fact's cloned attributes (carryAskFacts).
-				parts["carry inputs"] += nodeBytesForTest(node.Ask, seen)
+				parts["carry inputs"] += nodeBytesForTest(node.ask, seen)
 			} else {
-				parts["carry inputs"] += blockValuesBytesForTest(node.Attrs.Block)
+				parts["carry inputs"] += blockValuesBytesForTest(node.attrs.Block)
 			}
 		}
-		for slot, variant := range unit.V {
-			parts["carry inputs"] += cap(variant)
-			if slot > 0 {
-				parts["carry inputs"] += carryEscapesBytesForTest(unit.VEscapes[slot])
-			}
+		for _, variant := range unit.variants {
+			parts["carry inputs"] += len(variant.text) + carryEscapesBytesForTest(variant.escapes)
 		}
 	}
 	return len(l.ends), parts
@@ -128,7 +125,7 @@ func carryRecordBytesForTest(r *carryRecord) int {
 		total += len(leaf.head.line) + len(leaf.head.footnote)
 		var seenPtr [4]*byte
 		seenCount := 0
-		for _, lit := range leaf.literals {
+		for _, lit := range leaf.writings {
 			ptr := unsafe.StringData(lit.text)
 			dup := false
 			for i := range seenCount {

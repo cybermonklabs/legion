@@ -1,8 +1,6 @@
 package pmdoc
 
 import (
-	"bytes"
-	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -34,58 +32,59 @@ type CarryOptions struct {
 	Version bool
 }
 
-// CarryNode records agreement inputs and the identities removed by each action. Ask is a compact
+// carryNode records agreement inputs and the identities removed by each action. ask is a compact
 // wording tree: paragraph text and each option's first child, with shallow-cloned attributes.
 // It is not a retained subtree, and is never used for rendering.
-type CarryNode struct {
-	ID, Type                        string
-	Parent                          int
-	Attrs                           Attrs
-	Ask                             *Node
-	Wording                         *AskWording
-	ClosesWithReadings, ServerAttrs bool
-	Marks                           CheckMarks
-	DropIDs, ReadingIDs, Defs       []string
-	// AdmittedReadings keeps only the direct trailing reading ids, as written. The typed-node
-	// index normalises those ids itself; ReadingIDs also includes typed descendants for carry.
-	AdmittedReadings []string
+type carryNode struct {
+	id, typ                         string
+	parent                          int
+	attrs                           Attrs
+	ask                             *Node
+	wording                         *AskWording
+	closesWithReadings, serverAttrs bool
+	marks                           CheckMarks
+	dropIDs, readingIDs, defs       []string
+	// admittedReadings keeps only the direct trailing reading ids, as written. The typed-node
+	// index normalises those ids itself; readingIDs also includes typed descendants for carry.
+	admittedReadings []string
 }
 
-type carryVariant struct {
-	text    []byte
+// carryWriting is one writing of a block, or of a record's leaf, read when a layout's records
+// are measured (writeCarryBlock): its bytes, the offsets of the escapes it wrote against the
+// document's footnote labels, the error the renderer answered, and whether it wrote a blank empty
+// code block, which a carry that selects it answers with the whole rendering's path.
+type carryWriting struct {
+	text    string
 	escapes []carryEscape
 	err     error
 	blank   bool
 }
 
-// CarryUnit is the sparse render-time record of one top-level block, shared across layouts for
-// kept blocks. Simple typed blocks have all their static variants (V, VEscapes, one for each
-// carrySlot) ready before a verdict; plain blocks with footnote-label escapes keep Escapes;
-// complex units and marker-opaque lists keep a finite structural Record. No live node is
-// retained and no key-indexed cache grows.
-type CarryUnit struct {
-	Nodes      []CarryNode
-	Simple     bool
-	Root       bool
-	Defs       []string
-	V          [4][]byte
-	VEscapes   [4][]carryEscape
-	Err        [4]error
-	Refs       []string
-	Escapes    []carryEscape
-	Record     *carryRecord
-	Flip       []uint32
-	FlipOpaque bool
-	Rule       bool
+// carryUnit is the sparse render-time record of one top-level block, shared across layouts for
+// kept blocks. Simple typed blocks have all their static variants (variants, one for each
+// carrySlot, whose text is empty where the slot writes the block's own bytes) ready before a
+// verdict; plain blocks with footnote-label escapes keep escapes; complex units and marker-opaque
+// lists keep a finite structural record. No live node is retained and no key-indexed cache grows.
+type carryUnit struct {
+	nodes      []carryNode
+	simple     bool
+	root       bool
+	defs       []string
+	variants   [4]carryWriting
+	refs       []string
+	escapes    []carryEscape
+	record     *carryRecord
+	flip       []uint32
+	flipOpaque bool
+	rule       bool
 	// leading is the alternate spelling when a content U+FEFF moves to or from byte zero.
 	// It is recorded with the block, including any changed inline escapes, never on a carry key.
-	leading *carryVariant
-	blank   [4]bool
+	leading *carryWriting
 }
 
 type blockCarryUnit struct {
 	block int32
-	unit  *CarryUnit
+	unit  *carryUnit
 }
 
 // CarryWholeError requests one of the renderer's existing whole-document paths. A caller must
@@ -211,35 +210,30 @@ func askWordingOf(node, facts *Node) *AskWording {
 	return NewAskWording(question, options, multiple, string(urgency))
 }
 
-func carryNodes(node, source *Node, parent int, into []CarryNode) []CarryNode {
+func carryNodes(node, source *Node, parent int, into []carryNode) []carryNode {
 	if TypeWaitsOnPerson(node.Type) || node.Type == "decision" || node.Type == "check" {
 		_, readings := TypedContent(node)
-		fact := CarryNode{ID: node.ID(), Type: node.Type, Parent: parent, Attrs: node.Attrs,
-			ClosesWithReadings: len(readings) > 0}
+		fact := carryNode{id: node.ID(), typ: node.Type, parent: parent, attrs: node.Attrs,
+			closesWithReadings: len(readings) > 0}
 		if node.Type == "check" {
-			fact.Marks = CheckMarksOf(node)
+			fact.marks = CheckMarksOf(node)
 		}
-		fact.Attrs.Block = maps.Clone(node.Attrs.Block)
+		fact.attrs.Block = maps.Clone(node.Attrs.Block)
 		if TypeWaitsOnPerson(node.Type) {
-			fact.Ask = carryAskFacts(node)
-			fact.Ask.Attrs = fact.Attrs
+			fact.ask = carryAskFacts(node)
+			fact.ask.Attrs = fact.attrs
 			var extracted *Node
 			if node == source {
-				extracted = fact.Ask
+				extracted = fact.ask
 			}
-			fact.Wording = askWordingOf(source, extracted)
-			fact.DropIDs, fact.Defs = carryTypedIDs(node), carryDefinitions(node)
-			for _, name := range ServerAttributes(node.Type) {
-				if _, held := node.Attrs.Block[name]; held {
-					fact.ServerAttrs = true
-					break
-				}
-			}
+			fact.wording = askWordingOf(source, extracted)
+			fact.dropIDs, fact.defs = carryTypedIDs(node), carryDefinitions(node)
+			fact.serverAttrs = holdsServerAttributes(node)
 		}
 		for _, reading := range readings {
-			fact.ReadingIDs = append(fact.ReadingIDs, carryTypedIDs(reading)...)
+			fact.readingIDs = append(fact.readingIDs, carryTypedIDs(reading)...)
 			if reading.Type == "reading" {
-				fact.AdmittedReadings = append(fact.AdmittedReadings, reading.ID())
+				fact.admittedReadings = append(fact.admittedReadings, reading.ID())
 			}
 		}
 		parent = len(into)
@@ -255,7 +249,7 @@ func carryNodes(node, source *Node, parent int, into []CarryNode) []CarryNode {
 }
 
 // carryUnits is the carry unit of each top-level block the carry reads something of, in document
-// order (CarryUnit), and whether l's records are measured (MeasureBlocks), which the units are
+// order (carryUnit), and whether l's records are measured (MeasureBlocks), which the units are
 // measured with: a layout whose records are not answers false, and no unit.
 func (l *Layout) carryUnits() ([]blockCarryUnit, bool) {
 	records := l.measuredRecords()
@@ -273,9 +267,9 @@ func (l *Layout) carryUnits() ([]blockCarryUnit, bool) {
 func (l *Layout) WalkAskWordings(visit func(id string, wording *AskWording)) bool {
 	units, ok := l.carryUnits()
 	for _, block := range units {
-		for _, fact := range block.unit.Nodes {
-			if fact.Ask != nil {
-				visit(fact.ID, fact.Wording)
+		for _, fact := range block.unit.nodes {
+			if fact.ask != nil {
+				visit(fact.id, fact.wording)
 			}
 		}
 	}
@@ -294,10 +288,10 @@ func (l *Layout) TypedFactsTree() (*Node, bool) {
 	}
 	holders, readings := 0, 0
 	for _, block := range units {
-		for _, fact := range block.unit.Nodes {
-			if fact.Type == "decision" || TypeWaitsOnPerson(fact.Type) {
+		for _, fact := range block.unit.nodes {
+			if fact.typ == "decision" || TypeWaitsOnPerson(fact.typ) {
 				holders++
-				readings += len(fact.AdmittedReadings)
+				readings += len(fact.admittedReadings)
 			}
 		}
 	}
@@ -305,22 +299,22 @@ func (l *Layout) TypedFactsTree() (*Node, bool) {
 	nodes := make([]Node, holders+readings)
 	at := 0
 	for _, block := range units {
-		for _, fact := range block.unit.Nodes {
-			if fact.Type != "decision" && !TypeWaitsOnPerson(fact.Type) {
+		for _, fact := range block.unit.nodes {
+			if fact.typ != "decision" && !TypeWaitsOnPerson(fact.typ) {
 				continue
 			}
 			node := &nodes[at]
 			at++
-			node.Type, node.Attrs = fact.Type, fact.Attrs
+			node.Type, node.Attrs = fact.typ, fact.attrs
 			var content []*Node
-			if fact.Ask != nil {
-				content, _ = TypedContent(fact.Ask)
+			if fact.ask != nil {
+				content, _ = TypedContent(fact.ask)
 			}
-			if len(content)+len(fact.AdmittedReadings) > 0 {
-				node.Children = make([]*Node, len(content)+len(fact.AdmittedReadings))
+			if len(content)+len(fact.admittedReadings) > 0 {
+				node.Children = make([]*Node, len(content)+len(fact.admittedReadings))
 				copy(node.Children, content)
 			}
-			for index, id := range fact.AdmittedReadings {
+			for index, id := range fact.admittedReadings {
 				reading := &nodes[at]
 				at++
 				reading.Type, reading.Attrs.BlockID = "reading", Some(id)
@@ -348,13 +342,13 @@ func carryDefinitions(node *Node) []string {
 	return labels
 }
 
-// carryUnitOf is the carry unit of top-level block index (CarryUnit), block being the block as
+// carryUnitOf is the carry unit of top-level block index (carryUnit), block being the block as
 // written and source as the tree held it, read off r, a renderer holding the context the block
 // was written in that has just written it with its carry recording on (beginCarryBlock: the one
 // writing MeasureBlocks checks the block's bytes with, readsItsBytes, or the one a splice makes,
 // splicer.measure), own being the bytes that writing wrote for the block: nil for a block the
 // carry reads nothing of.
-func carryUnitOf(index int, block, source *Node, r *renderer, own string) *CarryUnit {
+func carryUnitOf(index int, block, source *Node, r *renderer, own string) *carryUnit {
 	defer func() {
 		r.carryEscapes = nil
 		r.carryRecording = false
@@ -385,29 +379,28 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *Carry
 	if len(nodes) == 0 && len(defs) == 0 && len(ownEscapes) == 0 && len(r.carryFlips) == 0 && block.Type != "hr" && !leading {
 		return nil
 	}
-	root := len(nodes) > 0 && nodes[0].ID == block.ID() && nodes[0].Type == block.Type
-	unit := &CarryUnit{
-		Nodes:      nodes,
-		Defs:       defs,
-		Refs:       refs,
-		Escapes:    ownEscapes,
-		Rule:       block.Type == "hr",
-		Root:       root,
-		Simple:     root && len(nodes) == 1,
-		Flip:       slices.Clone(r.carryFlips),
-		FlipOpaque: r.carryOpaque,
+	root := len(nodes) > 0 && nodes[0].id == block.ID() && nodes[0].typ == block.Type
+	unit := &carryUnit{
+		nodes:      nodes,
+		defs:       defs,
+		refs:       refs,
+		escapes:    ownEscapes,
+		rule:       block.Type == "hr",
+		root:       root,
+		simple:     root && len(nodes) == 1,
+		flip:       slices.Clone(r.carryFlips),
+		flipOpaque: r.carryOpaque,
 	}
 	if leading {
 		variant := renderCarryVariant(block, r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode, index != 0)
 		unit.leading = &variant
 		for _, escape := range variant.escapes {
-			unit.Refs = appendUniqueRef(unit.Refs, escape.label)
+			unit.refs = appendUniqueRef(unit.refs, escape.label)
 		}
 	}
 	switch {
-	case unit.Simple:
-		unit.VEscapes[0] = ownEscapes
-		for slot := 1; slot < len(unit.V); slot++ {
+	case unit.simple:
+		for slot := 1; slot < len(unit.variants); slot++ {
 			opts := CarryOptions{}
 			switch {
 			case TypeWaitsOnPerson(block.Type):
@@ -420,11 +413,11 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *Carry
 				}
 			case block.Type == "decision" && slot == 1:
 				opts.Mask = CarryReading
-			case block.Type == "check" && CheckMarks(slot)&^unit.Nodes[0].Marks == 0:
+			case block.Type == "check" && CheckMarks(slot)&^unit.nodes[0].marks == 0:
 				// A check's slot is the marks it gained (carrySlot): its approved block held
 				// every mark it holds but those.
 				opts.Mask, opts.Version = CarryCheckMarks, true
-				opts.ApprovedMarks = map[string]CheckMarks{block.ID(): unit.Nodes[0].Marks &^ CheckMarks(slot)}
+				opts.ApprovedMarks = map[string]CheckMarks{block.ID(): unit.nodes[0].marks &^ CheckMarks(slot)}
 			default:
 				continue
 			}
@@ -433,16 +426,16 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *Carry
 				continue
 			}
 			variant := renderCarryVariant(next.Children[0], r.footnoteLabels, r.breakLineHTML, r.otherListMarker, r.bareEmptyCode, false)
-			unit.Err[slot], unit.blank[slot] = variant.err, variant.blank
-			if string(variant.text) != own {
-				unit.V[slot] = variant.text
-				unit.VEscapes[slot] = variant.escapes
-				for _, escape := range variant.escapes {
-					unit.Refs = appendUniqueRef(unit.Refs, escape.label)
-				}
+			if variant.text == own {
+				// The slot writes the block's own bytes, which the carry borrows from the rendering.
+				variant.text, variant.escapes = "", nil
 			}
+			for _, escape := range variant.escapes {
+				unit.refs = appendUniqueRef(unit.refs, escape.label)
+			}
+			unit.variants[slot] = variant
 		}
-	case len(unit.Nodes) > 0 || unit.FlipOpaque:
+	case len(unit.nodes) > 0 || unit.flipOpaque:
 		ctx := &renderer{
 			footnoteLabels: r.footnoteLabels,
 			breakLineHTML:  r.breakLineHTML,
@@ -450,17 +443,15 @@ func carryUnitOf(index int, block, source *Node, r *renderer, own string) *Carry
 			spanBudget:     maxSpanCells,
 		}
 		fact := 0
-		unit.Record = buildCarryRecord(block, ctx, "", []carryHead{{line: ""}}, isList(block), r.otherListMarker, &fact, &unit.Refs)
+		unit.record = buildCarryRecord(block, ctx, "", []carryHead{{line: ""}}, isList(block), r.otherListMarker, &fact, &unit.refs)
 	}
 	return unit
 }
 
-// renderCarryVariant renders a static carry variant at layout recording time: a changed
-// simple typed block, or a paragraph whose leading content U+FEFF changes spelling at byte zero.
+// renderCarryVariant writes a static carry variant at layout recording time: a changed simple
+// typed block, or a paragraph whose leading content U+FEFF changes spelling at byte zero.
 // CarryStream never calls it. first selects the document's start rather than a later block.
-func renderCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, other, bare, first bool) (variant carryVariant) {
-	defer recoverPanic(&variant, &variant.err, "rendering an approval carry block")
-	var escapes []carryEscape
+func renderCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, other, bare, first bool) carryWriting {
 	r := &renderer{
 		footnoteLabels:  labels,
 		breakLineHTML:   breakLineHTML,
@@ -468,29 +459,40 @@ func renderCarryVariant(node *Node, labels footnoteLabelSet, breakLineHTML map[*
 		spanBudget:      maxSpanCells,
 		bareEmptyCode:   bare,
 	}
-	if labels.longestRuneCount > 0 {
-		r.carryEscapes = &escapes
-	}
 	// A later block's separator gives every backward-looking inline writer the context of a
 	// whole document. At byte zero the writer spells a content U+FEFF as a reference, which can
 	// also change the inline escapes chosen by read-back, so both spellings are recorded.
 	if !first {
 		r.b.WriteString("\n\n")
 	}
-	from := r.b.Len()
-	r.block(node, "")
-	variant.err, variant.blank = r.err, r.wroteBlankEmptyCode
-	if r.spansCutShort {
-		variant.err = &CarryWholeError{Cause: causeSpansPastTheBudget}
+	return writeCarryBlock(r, node, "")
+}
+
+// writeCarryBlock writes node at prefix with r, a renderer its caller set up with the context the
+// writing stands in and the bytes before it, and answers that writing: the bytes after those, the
+// escapes it wrote against r's footnote labels, offset from its start, and what went wrong. A
+// table whose spans ran past the budget answers the whole rendering's path, as a panic answers
+// ErrPanic (recoverPanic).
+func writeCarryBlock(r *renderer, node *Node, prefix string) (writing carryWriting) {
+	defer recoverPanic(&writing, &writing.err, "writing an approval carry block")
+	var escapes []carryEscape
+	if r.footnoteLabels.longestRuneCount > 0 {
+		r.carryEscapes = &escapes
 	}
-	variant.text = slices.Clone(r.b.Bytes()[from:])
+	from := r.b.Len()
+	r.block(node, prefix)
+	writing.err, writing.blank = r.err, r.wroteBlankEmptyCode
+	if r.spansCutShort {
+		writing.err = &CarryWholeError{Cause: causeSpansPastTheBudget}
+	}
+	writing.text = string(r.b.Bytes()[from:])
 	for _, escape := range escapes {
 		if escape.at >= from {
 			escape.at -= from
-			variant.escapes = append(variant.escapes, escape)
+			writing.escapes = append(writing.escapes, escape)
 		}
 	}
-	return
+	return writing
 }
 
 // CarryAskNodes returns immutable agreement facts without reading a live block. A repeated id is
@@ -503,696 +505,18 @@ func (l *Layout) CarryAskNodes() (map[string]*Node, bool) {
 	}
 	var nodes map[string]*Node
 	for _, held := range units {
-		for _, node := range held.unit.Nodes {
-			if node.Ask == nil {
+		for _, node := range held.unit.nodes {
+			if node.ask == nil {
 				continue
 			}
-			if _, repeated := nodes[node.ID]; repeated {
+			if _, repeated := nodes[node.id]; repeated {
 				return nil, false
 			}
 			if nodes == nil {
 				nodes = make(map[string]*Node)
 			}
-			nodes[node.ID] = node.Ask
+			nodes[node.id] = node.ask
 		}
 	}
 	return nodes, true
-}
-
-// carryPiece borrows either a substring of the original rendering or an immutable variant.
-// Base ranges let neighbouring kept blocks coalesce, including their separators.
-type carryPiece struct {
-	text     string
-	data     []byte
-	from, to int
-	base     bool
-	flips    []uint32
-}
-
-func (p carryPiece) len() int { return len(p.text) + len(p.data) }
-
-// CarryStream is a rendering as borrowed pieces. Its surviving typed ids are read only where a
-// caller asks for them (TypedIDs), once its pieces compare equal: a comparison that tells two
-// renderings apart builds no set of ids at all.
-type CarryStream struct {
-	pieces []carryPiece
-	Took   bool
-	// typed borrows the caller's ids (CarryOptions.Typed), and offsets the rendering's offsets,
-	// which name them where the caller supplies none; removed is each id a case took out.
-	typed   map[string]struct{}
-	offsets []BlockOffset
-	removed map[string]struct{}
-}
-
-// TypedIDs is the exact set of the stream's surviving typed ids: the caller's ids, or the
-// typed blocks the offsets name, less each id a case took out. It answers the caller's own map
-// where no case took an id out of it, which the caller must then not modify, and a set of its own
-// otherwise.
-func (s CarryStream) TypedIDs() map[string]struct{} {
-	if s.typed != nil {
-		if len(s.removed) == 0 {
-			return s.typed
-		}
-		ids := maps.Clone(s.typed)
-		for id := range s.removed {
-			delete(ids, id)
-		}
-		return ids
-	}
-	ids := make(map[string]struct{})
-	for _, offset := range s.offsets {
-		if !IsTypedBlock(offset.Type) {
-			continue
-		}
-		if _, gone := s.removed[offset.ID]; !gone {
-			ids[offset.ID] = struct{}{}
-		}
-	}
-	return ids
-}
-
-// Equal compares windows across both piece lists. It assumes nothing about block or piece
-// boundaries, and uses no digest or document-sized temporary allocation.
-func (s CarryStream) Equal(other CarryStream) bool {
-	a, b := carryCursor{pieces: s.pieces}, carryCursor{pieces: other.pieces}
-	for {
-		x, y := a.window(), b.window()
-		if x.len() == 0 || y.len() == 0 {
-			return x.len() == y.len()
-		}
-		n := min(x.len(), y.len())
-		same := false
-		switch {
-		case x.data == nil && y.data == nil:
-			same = x.text[:n] == y.text[:n]
-		case x.data == nil:
-			same = x.text[:n] == string(y.data[:n])
-		case y.data == nil:
-			same = string(x.data[:n]) == y.text[:n]
-		default:
-			same = bytes.Equal(x.data[:n], y.data[:n])
-		}
-		if !same {
-			return false
-		}
-		a.advance(n)
-		b.advance(n)
-	}
-}
-
-type carryCursor struct {
-	pieces              []carryPiece
-	index, offset, flip int
-}
-
-func (c *carryCursor) window() carryPiece {
-	for c.index < len(c.pieces) && c.offset == c.pieces[c.index].len() {
-		c.index++
-		c.offset = 0
-		c.flip = 0
-	}
-	if c.index == len(c.pieces) {
-		return carryPiece{}
-	}
-	p := c.pieces[c.index]
-	end := p.len()
-	if c.flip < len(p.flips) {
-		at := int(p.flips[c.flip])
-		if at == c.offset {
-			return carryPiece{text: flippedCarryMarker(p.text[at])}
-		}
-		end = at
-	}
-	if p.data != nil {
-		return carryPiece{data: p.data[c.offset:end]}
-	}
-	return carryPiece{text: p.text[c.offset:end]}
-}
-
-func (c *carryCursor) advance(n int) {
-	c.offset += n
-	if flips := c.pieces[c.index].flips; c.flip < len(flips) && int(flips[c.flip]) < c.offset {
-		c.flip++
-	}
-}
-
-func flippedCarryMarker(marker byte) string {
-	switch marker {
-	case '-':
-		return "*"
-	case '*':
-		return "-"
-	case '.':
-		return ")"
-	case ')':
-		return "."
-	}
-	panic("a recorded carry marker is not a list marker")
-}
-
-// String materialises a stream for diagnostics and tests.
-func (s CarryStream) String() string {
-	var b strings.Builder
-	cursor := carryCursor{pieces: s.pieces}
-	for part := cursor.window(); part.len() > 0; part = cursor.window() {
-		b.WriteString(part.text)
-		b.Write(part.data)
-		cursor.advance(part.len())
-	}
-	return b.String()
-}
-
-// closesFrontmatter scans the borrowed pieces with parseFrontmatterBlock's exact line rule:
-// a later line of three hyphens followed only by spaces or tabs closes the opener.
-func (s CarryStream) closesFrontmatter() bool {
-	first, valid, hyphens := true, true, 0
-	cursor := carryCursor{pieces: s.pieces}
-	for part := cursor.window(); part.len() > 0; part = cursor.window() {
-		for index := range part.len() {
-			var value byte
-			if part.data != nil {
-				value = part.data[index]
-			} else {
-				value = part.text[index]
-			}
-			if value == '\n' {
-				if !first && valid && hyphens == 3 {
-					return true
-				}
-				first, valid, hyphens = false, true, 0
-			} else if valid && hyphens < 3 && value == '-' {
-				hyphens++
-			} else if hyphens != 3 || value != ' ' && value != '\t' {
-				valid = false
-			}
-		}
-		cursor.advance(part.len())
-	}
-	return !first && valid && hyphens == 3
-}
-
-func carryReferenceEscaped(labels footnoteLabelSet, label string) bool {
-	return label != "" && len(label) <= 4*labels.longestRuneCount &&
-		(!strings.Contains(label, "[") || labels.hasBracket) && labels.refersTo(label)
-}
-
-func (unit *CarryUnit) labelDirty(before, after footnoteLabelSet) bool {
-	for _, label := range unit.Refs {
-		if carryReferenceEscaped(before, label) != carryReferenceEscaped(after, label) {
-			return true
-		}
-	}
-	return false
-}
-
-func (s *CarryStream) base(text string, from, to int) {
-	if len(s.pieces) > 0 {
-		last := &s.pieces[len(s.pieces)-1]
-		if last.base && last.to+2 == from {
-			last.to = to
-			last.text = text[last.from:to]
-			return
-		}
-		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
-	}
-	s.pieces = append(s.pieces, carryPiece{text: text[from:to], from: from, to: to, base: true})
-}
-func (s *CarryStream) variant(data []byte) {
-	if len(s.pieces) > 0 {
-		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
-	}
-	s.pieces = append(s.pieces, carryPiece{data: data})
-}
-
-func (s *CarryStream) flipped(text string, from, to int, flips []uint32) {
-	if len(s.pieces) > 0 {
-		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
-	}
-	s.pieces = append(s.pieces, carryPiece{text: text[from:to], flips: flips})
-}
-
-func (s *CarryStream) patchedText(text string, from, to int, flips []uint32, escapes []carryEscape, labels footnoteLabelSet) {
-	if len(s.pieces) > 0 {
-		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
-	}
-	block := text[from:to]
-	cursor, fi, ei := 0, 0, 0
-	for {
-		for ei < len(escapes) && carryReferenceEscaped(labels, escapes[ei].label) {
-			ei++
-		}
-		hasFlip, hasSkip := fi < len(flips), ei < len(escapes)
-		if !hasFlip && !hasSkip {
-			break
-		}
-		if hasFlip && (!hasSkip || int(flips[fi]) < escapes[ei].at) {
-			at := int(flips[fi])
-			if at > cursor {
-				s.pieces = append(s.pieces, carryPiece{text: block[cursor:at]})
-			}
-			s.pieces = append(s.pieces, carryPiece{text: flippedCarryMarker(block[at])})
-			cursor = at + 1
-			fi++
-		} else {
-			at := escapes[ei].at
-			if at > cursor {
-				s.pieces = append(s.pieces, carryPiece{text: block[cursor:at]})
-			}
-			cursor = at + 1
-			ei++
-		}
-	}
-	if cursor < len(block) {
-		s.pieces = append(s.pieces, carryPiece{text: block[cursor:]})
-	}
-}
-
-func (s *CarryStream) patchedBytes(data []byte, escapes []carryEscape, labels footnoteLabelSet) {
-	if len(s.pieces) > 0 {
-		s.pieces = append(s.pieces, carryPiece{text: "\n\n"})
-	}
-	cursor := 0
-	for _, escape := range escapes {
-		if carryReferenceEscaped(labels, escape.label) {
-			continue
-		}
-		if escape.at > cursor {
-			s.pieces = append(s.pieces, carryPiece{data: data[cursor:escape.at]})
-		}
-		cursor = escape.at + 1
-	}
-	if cursor < len(data) {
-		s.pieces = append(s.pieces, carryPiece{data: data[cursor:]})
-	}
-}
-
-// The actions carryActions takes on one recorded typed node, a bit each: its trailing readings
-// go, its server-owned ask attributes go, the check marks it gained go (actionMarkShift places
-// CheckMarks there), or the whole node goes.
-const (
-	actionReadings   uint8 = 1
-	actionAttributes uint8 = 2
-	actionMarkShift        = 2
-	actionDrop       uint8 = 16
-)
-
-// carrySlot is which of the four variants of a typed node an action selects, for a simple unit's
-// static variants (CarryUnit.V) and a record's attributes (carryRecord.attrs): an ask's readings
-// and attributes bits, a decision's readings bit, or a check's gained marks. No node takes a mark
-// bit beside one of the other two, so the two never share a slot.
-func carrySlot(action uint8) int {
-	return int(action&(actionReadings|actionAttributes) | action>>actionMarkShift&uint8(CheckSubjectMark|CheckProgramMark))
-}
-
-func carryActions(node CarryNode, opts CarryOptions) uint8 {
-	if node.Ask != nil && opts.Mask&CarryAnswer != 0 && opts.ApproverAnswered[node.ID] {
-		return actionDrop
-	}
-	var action uint8
-	if opts.Mask&CarryReading != 0 && node.ClosesWithReadings && (node.Type == "decision" || opts.Answered[node.ID]) {
-		action |= actionReadings
-	}
-	if opts.Mask&CarryAttributes != 0 && node.ServerAttrs {
-		action |= actionAttributes
-	}
-	if opts.Mask&CarryCheckMarks != 0 && opts.Version && node.Marks != 0 {
-		// An id the map does not hold gained nothing: its approved check held both marks, or
-		// no approved check holds the id, which is not one that held no mark.
-		if approved, held := opts.ApprovedMarks[node.ID]; held {
-			action |= uint8(node.Marks&^approved) << actionMarkShift
-		}
-	}
-	return action
-}
-
-func (unit *CarryUnit) vector(opts CarryOptions, removed map[string]struct{}) (string, bool, bool) {
-	vector := make([]byte, len(unit.Nodes))
-	took, drop := false, false
-	for index, node := range unit.Nodes {
-		if node.Parent >= 0 && vector[node.Parent]&actionDrop != 0 {
-			vector[index] = actionDrop
-			continue
-		}
-		action := carryActions(node, opts)
-		vector[index] = action
-		took = took || action != 0
-		if action&actionDrop != 0 {
-			for _, id := range node.DropIDs {
-				removed[id] = struct{}{}
-			}
-			if index == 0 && unit.Root {
-				drop = true
-			}
-		} else if action&actionReadings != 0 {
-			for _, id := range node.ReadingIDs {
-				removed[id] = struct{}{}
-			}
-		}
-	}
-	return string(vector), took, drop
-}
-
-// CarryStream selects static variants and composes recorded structures from the records
-// MeasureBlocks measured, with no lazy render. It never reads a Yjs block, walks no ProseMirror
-// node, calls no renderer or parser, and grows no cache across answer keys. The only
-// document-wide work is scanning records and comparing the output bytes. The offsets supply
-// typed ids even when the live tree is sparse. A layout whose records are not measured, or
-// whose render or one of whose blocks the carry cannot compose from, answers a CarryWholeError.
-func (l *Layout) CarryStream(text string, offsets []BlockOffset, opts CarryOptions) (CarryStream, error) {
-	stream := CarryStream{typed: opts.Typed, offsets: offsets}
-	if l == nil || len(l.ends) == 0 {
-		return stream, fmt.Errorf("carry has no layout")
-	}
-	if text != "" && len(text) != int(l.ends[len(l.ends)-1])+1 {
-		return stream, fmt.Errorf("carry layout does not describe its rendering")
-	}
-	if l.carryWholeCause != "" {
-		return stream, &CarryWholeError{Cause: l.carryWholeCause}
-	}
-	records := l.measuredRecords()
-	if records == nil {
-		return stream, &CarryWholeError{Cause: causeBlocksNotMeasured}
-	}
-	units := records.carryUnits
-	removed := make(map[string]struct{})
-	var labels []string
-	labelsChanged := false
-	if opts.Mask&CarryAnswer != 0 {
-		var drops []string
-		for _, held := range units {
-			for _, node := range held.unit.Nodes {
-				if node.Ask == nil || !opts.ApproverAnswered[node.ID] {
-					continue
-				}
-				ancestorDropped := false
-				for parent := node.Parent; parent >= 0; parent = held.unit.Nodes[parent].Parent {
-					if held.unit.Nodes[parent].Ask != nil && opts.ApproverAnswered[held.unit.Nodes[parent].ID] {
-						ancestorDropped = true
-						break
-					}
-				}
-				if !ancestorDropped {
-					drops = append(drops, node.Defs...)
-				}
-			}
-		}
-		if len(drops) > 0 {
-			for _, held := range units {
-				labels = append(labels, held.unit.Defs...)
-			}
-			for _, drop := range drops {
-				if at := slices.Index(labels, drop); at >= 0 {
-					labels = slices.Delete(labels, at, at+1)
-				}
-			}
-			labelsChanged = true
-		}
-	}
-	escaped := l.footnotes.set
-	if labelsChanged {
-		escaped = footnoteLabelsOf(labels)
-	}
-	var markers listMarkers
-	at, survivors, firstIndex := 0, 0, -1
-	browserDrops := false
-	for index, flags := range l.flags {
-		var unit *CarryUnit
-		if at < len(units) && int(units[at].block) == index {
-			unit = units[at].unit
-			at++
-		}
-		key, took, drop := "", false, false
-		if unit != nil {
-			key, took, drop = unit.vector(opts, removed)
-		}
-		stream.Took = stream.Took || took
-		if drop {
-			continue
-		}
-		if firstIndex < 0 {
-			firstIndex = index
-		}
-		survivors++
-		browserDrops = browserDrops || flags&blockBrowserDrops != 0
-		other := markers.next(flags & blockMarkerClass)
-		flip := other != (flags&blockOtherListMarker != 0)
-		dirty := unit != nil && labelsChanged && unit.labelDirty(l.footnotes.set, escaped)
-		if unit != nil && unit.leading != nil && (index == 0) != (survivors == 1) {
-			variant := unit.leading
-			if variant.err != nil {
-				return CarryStream{}, variant.err
-			}
-			if !dirty {
-				stream.variant(variant.text)
-			} else {
-				stream.patchedBytes(variant.text, variant.escapes, escaped)
-			}
-			continue
-		}
-		if !took && !flip && !dirty {
-			stream.base(text, l.start(index), int(l.ends[index]))
-			continue
-		}
-		if unit == nil {
-			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")
-		}
-		switch {
-		case unit.Record != nil:
-			selected := selectCarryRecord(unit.Record, key)
-			if len(stream.pieces) > 0 {
-				stream.pieces = append(stream.pieces, carryPiece{text: "\n\n"})
-			}
-			composer := carryComposer{
-				context: renderer{bareEmptyCode: l.bareEmptyCode},
-				stream:  &stream,
-				labels:  escaped,
-			}
-			composer.compose(selected, "", other, false)
-			if composer.err != nil {
-				return CarryStream{}, composer.err
-			}
-		case unit.Simple && !flip:
-			slot := 0
-			if len(key) > 0 {
-				slot = carrySlot(key[0])
-			}
-			if unit.Err[slot] != nil {
-				return CarryStream{}, unit.Err[slot]
-			}
-			if unit.blank[slot] {
-				return CarryStream{}, &CarryWholeError{Cause: causeBlankEmptyCode}
-			}
-			if unit.V[slot] == nil {
-				if !dirty {
-					stream.base(text, l.start(index), int(l.ends[index]))
-				} else {
-					stream.patchedText(text, l.start(index), int(l.ends[index]), nil, unit.Escapes, escaped)
-				}
-				continue
-			}
-			if !dirty {
-				stream.variant(unit.V[slot])
-			} else {
-				stream.patchedBytes(unit.V[slot], unit.VEscapes[slot], escaped)
-			}
-		case !took && !unit.FlipOpaque:
-			if flip && !dirty {
-				stream.flipped(text, l.start(index), int(l.ends[index]), unit.Flip)
-			} else {
-				var flips []uint32
-				if flip {
-					flips = unit.Flip
-				}
-				stream.patchedText(text, l.start(index), int(l.ends[index]), flips, unit.Escapes, escaped)
-			}
-		default:
-			return CarryStream{}, fmt.Errorf("carry lacks a changed block's record")
-		}
-	}
-	stream.removed = removed
-	if survivors == 0 || survivors == 1 && l.flags[firstIndex]&blockEmptyParagraph != 0 {
-		stream.pieces = nil
-		return stream, nil
-	}
-	stream.pieces = append(stream.pieces, carryPiece{text: "\n"})
-	if firstIndex >= 0 {
-		for _, held := range units {
-			if int(held.block) != firstIndex {
-				continue
-			}
-			if held.unit.Rule {
-				// The first-rule rewrite is three bytes; its front-matter test scans the
-				// borrowed pieces without assembling another document string.
-				first := stream.pieces[0]
-				stream.pieces[0] = carryPiece{text: "---"}
-				if first.len() > 3 {
-					if first.data != nil {
-						first.data = first.data[3:]
-					} else {
-						first.text = first.text[3:]
-					}
-					first.base = false
-					stream.pieces = slices.Insert(stream.pieces, 1, first)
-				}
-				if browserDrops {
-					stream.pieces[0].text = "***"
-				} else if stream.closesFrontmatter() {
-					stream.pieces[0].text = "***"
-				}
-			}
-			break
-		}
-	}
-	return stream, nil
-}
-
-// NeutralCarry applies the same four pure transforms used by the whole-tree carry oracle.
-func NeutralCarry(tree *Node, opts CarryOptions) (*Node, bool) {
-	took := false
-	apply := func(next *Node, changed bool) { tree = next; took = took || changed }
-	if opts.Mask&CarryAnswer != 0 {
-		apply(CutCarryBlocks(tree, func(n *Node) bool { return TypeWaitsOnPerson(n.Type) && opts.ApproverAnswered[n.ID()] }, true))
-	}
-	if opts.Mask&CarryReading != 0 {
-		apply(WithoutCarryReadings(tree, opts.Answered))
-	}
-	if opts.Mask&CarryAttributes != 0 {
-		apply(WithoutCarryAskAttributes(tree))
-	}
-	if opts.Mask&CarryCheckMarks != 0 && opts.Version {
-		apply(WithoutCarryCheckMarks(tree, opts.ApprovedMarks))
-	}
-	return tree, took
-}
-
-func changeCarryBlocks(tree *Node, change func(*Node) (*Node, bool)) (*Node, bool) {
-	node, changed := change(tree)
-	var children []*Node
-	if tree.Type != "text" {
-		for index, child := range node.Children {
-			next, took := changeCarryBlocks(child, change)
-			if !took {
-				continue
-			}
-			if children == nil {
-				children = slices.Clone(node.Children)
-			}
-			children[index] = next
-		}
-	}
-	if children == nil {
-		return node, changed
-	}
-	if !changed {
-		copied := *node
-		node = &copied
-	}
-	node.Children = children
-	return node, true
-}
-
-// WithoutCarryAskAttributes removes the server-owned attributes declared by each ask's schema.
-func WithoutCarryAskAttributes(tree *Node) (*Node, bool) {
-	return changeCarryBlocks(tree, func(node *Node) (*Node, bool) {
-		if !TypeWaitsOnPerson(node.Type) {
-			return node, false
-		}
-		var attrs BlockValues
-		for _, name := range ServerAttributes(node.Type) {
-			if _, held := node.Attrs.Block[name]; held {
-				if attrs == nil {
-					attrs = maps.Clone(node.Attrs.Block)
-				}
-				delete(attrs, name)
-			}
-		}
-		if attrs == nil {
-			return node, false
-		}
-		copied := *node
-		copied.Attrs.Block = attrs
-		return &copied, true
-	})
-}
-
-// WithoutCarryCheckMarks takes off each mark of a check block that the approved check block of
-// the same id lacked (CarryOptions.ApprovedMarks), and whether it took any off. A block whose id
-// approved does not hold keeps every mark, as does each mark its approved block held.
-func WithoutCarryCheckMarks(tree *Node, approved map[string]CheckMarks) (*Node, bool) {
-	if len(approved) == 0 {
-		return tree, false
-	}
-	return changeCarryBlocks(tree, func(node *Node) (*Node, bool) {
-		if node.Type != "check" {
-			return node, false
-		}
-		earlier, held := approved[node.ID()]
-		if !held {
-			return node, false
-		}
-		gained := CheckMarksOf(node) &^ earlier
-		if gained == 0 {
-			return node, false
-		}
-		copied := *node
-		copied.Attrs.Block = maps.Clone(node.Attrs.Block)
-		withoutCheckMarks(CheckOf(&copied), gained)
-		return &copied, true
-	})
-}
-
-// WithoutCarryReadings strips trailing admitted readings of decisions and answered asks.
-func WithoutCarryReadings(tree *Node, answered map[string]bool) (*Node, bool) {
-	return changeCarryBlocks(tree, func(node *Node) (*Node, bool) {
-		if node.Type != "decision" && (!TypeWaitsOnPerson(node.Type) || !answered[node.ID()]) {
-			return node, false
-		}
-		content, readings := TypedContent(node)
-		if len(readings) == 0 {
-			return node, false
-		}
-		copied := *node
-		copied.Children = slices.Clip(content)
-		return &copied, true
-	})
-}
-
-// CutCarryBlocks drops selected descendants, copying only changed paths. fill gives an emptied
-// container the paragraph both readers supply, so the resulting tree remains renderable.
-func CutCarryBlocks(tree *Node, drop func(*Node) bool, fill bool) (*Node, bool) {
-	if tree.Type == "text" || len(tree.Children) == 0 {
-		return tree, false
-	}
-	var children []*Node
-	took := false
-	for index, child := range tree.Children {
-		if drop(child) {
-			if children == nil {
-				children = slices.Clone(tree.Children[:index])
-				if children == nil {
-					children = make([]*Node, 0, len(tree.Children))
-				}
-			}
-			took = true
-			continue
-		}
-		next, below := CutCarryBlocks(child, drop, fill)
-		if below && children == nil {
-			children = make([]*Node, index, len(tree.Children))
-			copy(children, tree.Children[:index])
-		}
-		if children != nil {
-			children = append(children, next)
-		}
-		took = took || below
-	}
-	if !took {
-		return tree, false
-	}
-	if fill && len(children) == 0 {
-		children = []*Node{{Type: "paragraph"}}
-	}
-	copied := *tree
-	copied.Children = children
-	return &copied, true
 }

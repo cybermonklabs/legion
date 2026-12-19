@@ -58,7 +58,7 @@ type blockRecords struct {
 	// in document order. Almost every document holds none.
 	checkMarks []checkBlockMarks
 	// carryUnits is the carry unit of each top-level block the approval carry reads something of
-	// (CarryUnit), in document order, which Layout.CarryStream composes from. Most blocks of a
+	// (carryUnit), in document order, which Layout.CarryStream composes from. Most blocks of a
 	// document hold none.
 	carryUnits []blockCarryUnit
 }
@@ -189,7 +189,7 @@ func (l *Layout) MeasureBlocks(markdown string, read func(index int) (*Node, err
 // choice it makes from the whole document after writing every block (renderBlocks), and no
 // other first block is written `***` alone: a first rule the layout holds as `***` is written so
 // here.
-func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) (*CarryUnit, bool) {
+func (l *Layout) readsItsBytes(index int, written, source *Node, own string, charge int) (*carryUnit, bool) {
 	r := &renderer{
 		footnoteLabels:  l.footnotes.set,
 		breakLineHTML:   htmlOnBreakLines(source, written),

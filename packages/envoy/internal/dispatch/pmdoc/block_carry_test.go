@@ -248,7 +248,7 @@ func TestCarryStreamEqualsTheWholeRender(t *testing.T) {
 	}
 	t.Logf("%d corpus and counterexample shapes, %d exact streams, %d existing whole-path guards", len(rows), checked, guarded)
 	// Deliberately unrelated piece boundaries exercise the two-cursor comparison itself.
-	for index, pieces := range [][]carryPiece{{{text: "ab"}, {data: []byte("c")}}, {{data: []byte("a")}, {text: "bc"}}, {{text: ""}, {text: "abc"}, {data: []byte{}}}} {
+	for index, pieces := range [][]carryPiece{{{text: "ab"}, {text: "c"}}, {{text: "a"}, {text: "bc"}}, {{text: ""}, {text: "abc"}, {text: ""}}} {
 		stream := CarryStream{pieces: pieces}
 		if !stream.Equal(CarryStream{pieces: []carryPiece{{text: "abc"}}}) || stream.Equal(CarryStream{pieces: []carryPiece{{text: fmt.Sprint(index)}}}) {
 			t.Fatal("piece-boundary comparison")
