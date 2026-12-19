@@ -11,9 +11,9 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-import { whereTheReaderIs } from "../features/doc/readers-offset";
 import { whatScrolls } from "../features/doc/readers-place";
 import { FOOT_TOP_EVENT } from "../hooks/useFootInset";
+import { whereTheReaderIs } from "../lib/readers-offset";
 import { readLayout, type StoredColumns, writeLayout } from "./table-storage";
 
 /** The columns a table pins at its left edge while it scrolls sideways, and how they fit the

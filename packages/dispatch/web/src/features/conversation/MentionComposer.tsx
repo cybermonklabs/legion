@@ -39,8 +39,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
-import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
-import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
@@ -2414,13 +2413,9 @@ function ComposerControls({
     identifier === undefined ? (
       title
     ) : (
-      <span
-        className="block"
-        key={`${identifier}\0${title}`}
-        {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
-      >
+      <InboxOpenTextBox className="block" identifier={identifier} shows={[title]}>
         {title}
-      </span>
+      </InboxOpenTextBox>
     );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>

@@ -25,6 +25,7 @@ import {
   type SendTiming,
 } from "./browser-timing-live";
 import { DISPATCH_TURN_PREFIX, dispatchId } from "./dispatch-turn-id";
+import { waitForInboxOpen } from "./inbox-open-watch";
 import { rumMark, rumTracking, setRumUser, startRumView } from "./rum";
 import {
   type AnsweredRequest,
@@ -362,11 +363,8 @@ interface PressState {
   requestOut?: PressRoute;
   /** The request that answered the press (`finishNamedRequest`). */
   request?: PressAnswer;
-  answeredRequestStart?: number;
   /** Cancels the press's bound (`armBound`). */
   cancelBound?: () => void;
-  /** Sends an Inbox open's over-bound mark now, as its bound does (`armInboxOpenBound`). */
-  markOverBound?: () => void;
 }
 
 /** The request that answered a press, as its mark names it, and how many timed attempts of it
@@ -376,7 +374,12 @@ interface PressAnswer {
   readonly fields: AnsweredRequest;
 }
 
-export type NamedInboxPress = PressState & { readonly name: typeof TIMING_MARK.inboxOpen };
+export type NamedInboxPress = PressState & {
+  readonly name: typeof TIMING_MARK.inboxOpen;
+  answeredRequestStart?: number;
+  /** Sends an Inbox open's over-bound mark now, as its bound does (`armInboxOpenBound`). */
+  markOverBound?: () => void;
+};
 
 type NamedWritePress = PressState &
   (
@@ -670,7 +673,8 @@ export function drawInboxOpenResult(
     !press.marked && stillHere(press.visit) && isCurrent() && (estimated || pressInTime(press));
   const committedAt = performance.now();
   makeRoomForNamedDraw();
-  const cancel = draws.waitForDraw(
+  const cancel = waitForInboxOpen(
+    draws,
     current,
     committedAt,
     root,
@@ -1140,7 +1144,7 @@ function timeRequest(
           press.requestStartedAt ??= startedAt;
           timedAttempt = ++press.attempts;
           delete press.request;
-          delete press.answeredRequestStart;
+          if (press.name === TIMING_MARK.inboxOpen) delete press.answeredRequestStart;
           press.requestOut = route;
           named = true;
         }

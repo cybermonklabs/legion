@@ -2,8 +2,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "
 import { flushSync } from "react-dom";
 
 import type { AskOptionWithTrees } from "../../api/types";
-import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
-import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
+import { InboxOpenTextBox, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   cardHoverBorder,
@@ -99,13 +98,9 @@ function OptionTextBox({
     return () => watch.disconnect();
   }, [onComplete]);
   return (
-    <span
-      className="min-w-0"
-      ref={box}
-      {...{ [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: identifier }}
-    >
+    <InboxOpenTextBox className="min-w-0" identifier={identifier} ref={box}>
       {children}
-    </span>
+    </InboxOpenTextBox>
   );
 }
 

@@ -54,9 +54,9 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/packages/dispatch/web/src/features/doc" \
-    "$root/packages/proof-editor/src"
+    "$root/packages/dispatch/web/src/lib" "$root/packages/proof-editor/src"
   : > "$root/packages/dispatch/web/src/features/doc/readers-place.ts"
-  : > "$root/packages/dispatch/web/src/features/doc/readers-offset.ts"
+  : > "$root/packages/dispatch/web/src/lib/readers-offset.ts"
   : > "$root/packages/dispatch/web/src/main.tsx"
   ln -s "$check_script" "$root/.github/scripts/check-readers-place.sh"
   echo "$root"
@@ -172,7 +172,7 @@ check "counts no site at all" "$(contains "$out" 'every one of the 0 scroll site
 
 echo "case: the module the rule exists for is outside the reach, in both its files"
 root=$(fixture the_module)
-cat > "$root/packages/dispatch/web/src/features/doc/readers-offset.ts" <<'EOF'
+cat > "$root/packages/dispatch/web/src/lib/readers-offset.ts" <<'EOF'
 export function whereTheReaderIs(scroller: HTMLElement | null): number {
   return scroller === null ? window.scrollY : scroller.scrollTop;
 }
@@ -561,12 +561,12 @@ check "says why" "$(contains "$out" 'reads as one with no site in it')"
 check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
 
 echo "case: each file of the module the rule exists for is required too, and refused by name where it is not there"
-for file in readers-place readers-offset; do
-  root=$(fixture "missing_$file")
-  rm "$root/packages/dispatch/web/src/features/doc/$file.ts"
+for file in features/doc/readers-place lib/readers-offset; do
+  root=$(fixture "missing_${file##*/}")
+  rm "$root/packages/dispatch/web/src/$file.ts"
   run_check "$root"
   check "fails without $file.ts" "$(is "$status" 1)"
-  check "annotates the missing $file.ts" "$(contains "$out" "::error::packages/dispatch/web/src/features/doc/$file.ts: no such file")"
+  check "annotates the missing $file.ts" "$(contains "$out" "::error::packages/dispatch/web/src/$file.ts: no such file")"
   check "reports no clean scan without $file.ts" "$(is "$(contains "$out" 'carries a reason')" false)"
 done
 

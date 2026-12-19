@@ -2,12 +2,8 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
-  isCancelledError,
   keepPreviousData,
-  type Query,
-  type QueryClient,
   type QueryFunctionContext,
-  type QueryKey,
   queryOptions,
   replaceEqualDeep,
   skipToken,
@@ -365,65 +361,6 @@ export const myRepliesOwnerQuery = (
     queryKey: [...myRepliesKey, owner],
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
-
-interface AgentMessageReadOrder {
-  started: number;
-  answered: number;
-  refused: number;
-}
-
-interface AgentMessageReadOrders {
-  next: number;
-  readonly queries: WeakMap<Query, AgentMessageReadOrder>;
-}
-
-const agentMessageReadOrders = new WeakMap<QueryClient, AgentMessageReadOrders>();
-
-/**
- * Request order belongs to the query, not its data: structural sharing can keep an answer's
- * identity, and a correction can replace it without answering any request. The cache owns one
- * subscription for its lifetime; weak query keys retain no removed sessions or roots.
- */
-export function agentMessageReadOrder(
-  client: QueryClient,
-  queryKey: QueryKey
-): AgentMessageReadOrder {
-  let orders = agentMessageReadOrders.get(client);
-  const cache = client.getQueryCache();
-  if (orders === undefined) {
-    const made: AgentMessageReadOrders = { next: 0, queries: new WeakMap() };
-    orders = made;
-    agentMessageReadOrders.set(client, made);
-    cache.subscribe((event) => {
-      if (event.type !== "updated") return;
-      const { action, query } = event;
-      if (query.queryKey[0] !== "agents" || query.queryKey[2] !== "messages") return;
-      let order = made.queries.get(query);
-      if (order === undefined) {
-        order = { started: 0, answered: 0, refused: 0 };
-        made.queries.set(query, order);
-      }
-      if (action.type === "fetch") order.started = ++made.next;
-      if (action.type === "success" && action.manual !== true) order.answered = order.started;
-      if (action.type === "error" && !isCancelledError(action.error)) {
-        order.refused = order.started;
-      }
-    });
-  }
-  const query = cache.find({ exact: true, queryKey });
-  if (query === undefined) return { started: 0, answered: 0, refused: 0 };
-  let order = orders.queries.get(query);
-  if (order === undefined) {
-    // The first thread can mount while another observer's list request is already out.
-    order = {
-      started: query.state.fetchStatus === "idle" ? 0 : ++orders.next,
-      answered: 0,
-      refused: 0,
-    };
-    orders.queries.set(query, order);
-  }
-  return order;
-}
 
 /** One session's stored conversations: the direct messages and issue messages sent to it, with
  *  their replies. The Agents page row and the live view read this one key. */

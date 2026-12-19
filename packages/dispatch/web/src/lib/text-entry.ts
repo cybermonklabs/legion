@@ -1,6 +1,7 @@
-/** What a control does with the reader's keys, apart from the keyboard registry (`keymap.ts`):
- *  a module that reads the reader's acts, such as the Inbox open's timing, reaches this from
- *  programs that have no Vite types, where `keymap.ts`'s `import.meta.env` does not check. */
+/** What a control does with the reader's keys, apart from the keyboard registry
+ *  (`features/shell/keymap.ts`): a module that reads the reader's acts, such as the Inbox open's
+ *  timing in `lib/`, which imports nothing from `features/`, reaches this from programs that have
+ *  no Vite types, where `keymap.ts`'s `import.meta.env` does not check. */
 
 /** The `<input>` types whose value is typed text alone, so that their `change` is the commit on
  *  blur of what the reader typed, which Chromium fires as an update takes the focused field away.

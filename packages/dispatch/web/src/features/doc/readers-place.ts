@@ -25,7 +25,7 @@
 
 import { foldAnchor, OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 
-import { thePageLeftIt, thePageLeftItThere, whereTheReaderIs } from "./readers-offset";
+import { thePageLeftIt, thePageLeftItThere, whereTheReaderIs } from "../../lib/readers-offset";
 import {
   knowThePagesOwnScroll,
   theReaderIsScrolling,

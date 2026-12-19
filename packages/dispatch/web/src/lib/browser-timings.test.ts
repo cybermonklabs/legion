@@ -29,6 +29,7 @@ import {
   inboxOpenIdentifier,
   inboxOpenPrefix,
 } from "./inbox-open-end";
+import { waitForInboxOpen } from "./inbox-open-watch";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
 import {
@@ -2331,7 +2332,8 @@ test("a delayed registration replays a current element's post-commit paint by th
     to(250);
     screen.emit([elementPaint(content, 240)]);
     to(300);
-    const stop = draws.waitForDraw(
+    const stop = waitForInboxOpen(
+      draws,
       () => true,
       220,
       root,
@@ -2365,16 +2367,24 @@ test("a watcher that throws on a batch of entries leaves the other watchers' pas
     screen.observe("/", () => draws.observe());
     const completed: Draw[] = [];
     const watch = (done: (draw: Draw) => void) =>
-      draws.waitForDraw(() => true, 220, result.parentNode as HTMLElement, OPEN_RESULT, done, {
-        inboxOpen: {
-          estimated: () => {},
-          identifierPrefix: PREFIX,
-          overBound: () => {},
-          support: "supported",
-        },
-        started: 100,
-        stopped: () => {},
-      });
+      waitForInboxOpen(
+        draws,
+        () => true,
+        220,
+        result.parentNode as HTMLElement,
+        OPEN_RESULT,
+        done,
+        {
+          inboxOpen: {
+            estimated: () => {},
+            identifierPrefix: PREFIX,
+            overBound: () => {},
+            support: "supported",
+          },
+          started: 100,
+          stopped: () => {},
+        }
+      );
     const stops = [
       watch(() => {
         throw new Error("the first watcher's mark failed");

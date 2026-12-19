@@ -1,4 +1,5 @@
 import {
+  CELL_LINE,
   type DOMSerializer,
   drawCellLineWidths,
   type ProseMirrorNode,
@@ -507,10 +508,6 @@ function holdSidewaysOffsets(block: Node): () => void {
     for (const { offset, scroller } of held) scroller.scrollLeft = offset;
   };
 }
-
-/** The property a body's table cell keeps its one-line width in, which `drawCellLineWidths`
- *  writes and the page's table rules read (`styles.css`). */
-const CELL_LINE = "--proof-cell-line";
 
 /** The table cells of `block`, itself included, in the order they are drawn. */
 function tableCells(block: Element): HTMLElement[] {

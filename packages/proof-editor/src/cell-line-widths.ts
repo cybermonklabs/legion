@@ -31,7 +31,7 @@
  */
 
 /** The custom property a body's cell holds its one-line width in, in pixels. */
-const CELL_LINE = "--proof-cell-line";
+export const CELL_LINE = "--proof-cell-line";
 
 /** The class of the hidden box a cell's copies are read in, which the editor draws at the end of
  *  each of its cells. */

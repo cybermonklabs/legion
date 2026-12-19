@@ -2,6 +2,7 @@
  *  the reading pane draws the anchored comment thread inside its document's live room, which the
  *  stub layer does not serve */
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { PLACED_TEST_HOOK } from "../web/src/features/inbox/placed-test-hook";
 import { openAgents } from "./agents";
 import { listMyReplies } from "./api";
 import { drawer } from "./inbox-drawer";
@@ -159,7 +160,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     const placed = () =>
       expect(
         inboxPane(page).locator(
-          `[data-dispatch-thread-anchor] [data-inbox-placed="${scene.comment}"]`
+          `[data-dispatch-thread-anchor] [${PLACED_TEST_HOOK}="${scene.comment}"]`
         )
       ).toBeVisible();
 

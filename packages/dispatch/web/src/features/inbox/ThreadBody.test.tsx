@@ -70,13 +70,13 @@ import {
 } from "../../lib/browser-timings";
 import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "../../lib/inbox-open-end";
 import { InboxOpenGenerationContext, InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { thePageLeftItThere } from "../../lib/readers-offset";
 import {
   INBOX_OPEN_HELD_ATTRIBUTE,
   INBOX_OPEN_NAMING_ATTRIBUTE,
   PRESS_LIMIT_MS,
 } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { thePageLeftItThere } from "../doc/readers-offset";
 import { moveTheBox } from "../doc/readers-place";
 import { agentStatesQuery } from "../refs/agent-registry";
 import {

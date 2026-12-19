@@ -1,7 +1,8 @@
 /** How far down the reader is, and where the page's own place-keeping left each box, apart from
- *  `readers-place.ts`: that module reaches the keyboard registry through `readers-scroll.ts`, and
- *  a module that reads the reader's acts, such as the Inbox open's timing, reaches this from
- *  programs that have no Vite types, where `keymap.ts`'s `import.meta.env` does not check. */
+ *  `features/doc/readers-place.ts`: that module reaches the keyboard registry through
+ *  `readers-scroll.ts`, and a module that reads the reader's acts, such as the Inbox open's
+ *  timing in `lib/`, which imports nothing from `features/`, reaches this from programs that have
+ *  no Vite types, where `keymap.ts`'s `import.meta.env` does not check. */
 
 /**
  * How far down the document the reader is: the one reading of a reader's place, taken against

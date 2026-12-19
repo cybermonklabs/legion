@@ -2,7 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
-import { whereTheReaderIs } from "../doc/readers-offset";
+import { whereTheReaderIs } from "../../lib/readers-offset";
 import { moveTheBox, scrollportHeight } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";

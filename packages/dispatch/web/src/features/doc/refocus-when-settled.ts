@@ -1,5 +1,5 @@
+import { thePageLeftIt, thePageLeftItThere, whereTheReaderIs } from "../../lib/readers-offset";
 import { mermaidDrawsSettled, mermaidDrawsWaiting } from "../refs/mermaid-diagrams";
-import { thePageLeftIt, thePageLeftItThere, whereTheReaderIs } from "./readers-offset";
 import { scrollportTop, whatScrolls } from "./readers-place";
 import { followThePress, movesTheReader, THE_READERS_EVENTS } from "./readers-scroll";
 

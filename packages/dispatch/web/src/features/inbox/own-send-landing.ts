@@ -19,8 +19,8 @@ import {
   landFirstInSight,
   type WritePress,
 } from "../../components/focus-place";
+import { takesText } from "../../lib/text-entry";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
-import { takesText } from "../shell/text-entry";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,

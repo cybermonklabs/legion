@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { CELL_LINE } from "@legion/proof-editor/display";
 import { act, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -11,9 +12,6 @@ import { type PageTasks, pageTasks } from "./painted-holders-fixture";
 import { WHOLE_TEXT } from "./task-comments";
 
 beforeAll(warmMarkdownRenderer);
-
-/** The custom property a body's cell carries its one-line width in (`drawCellLineWidths`). */
-const CELL_LINE = "--proof-cell-line";
 
 /** The class of the copy of a cell's block the drawer reads a one-line width from. */
 const COPY_CLASS = "proof-cell-line-copy";

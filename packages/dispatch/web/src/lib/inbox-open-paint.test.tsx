@@ -11,13 +11,14 @@ import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE, inboxOpenPrefix } from "./inbox-open-end
 import {
   InboxOpenGenerationContext,
   InboxOpenPaintScope,
+  InboxOpenTextBox,
   useInboxOpenElementTiming,
 } from "./inbox-open-paint";
 import { INBOX_OPEN_BODY_ATTRIBUTE, INBOX_OPEN_NAMING_ATTRIBUTE } from "./timing-contract";
 
 /** A frame of one of the timing modules, wherever it sits in a stack. */
 const TIMING_FRAME =
-  /\/(?:lib\/(?:inbox-open-paint|browser-timing-draws|browser-timings|inbox-open-end)|features\/inbox\/inbox-open-timing)\.tsx?(?:\?[^:\s)]*)?:\d+/;
+  /\/(?:lib\/(?:inbox-open-paint|browser-timing-draws|browser-timings|inbox-open-end|inbox-open-watch)|features\/inbox\/inbox-open-timing)\.tsx?(?:\?[^:\s)]*)?:\d+/;
 
 /** Every page write happy-dom routes a change through: the node-changing calls, the attribute
  *  calls (a style, class or data write sets its attribute), the properties that replace a node's
@@ -629,4 +630,49 @@ test("an owner selected again under a new generation takes a new identifier", as
     expect(identifier()).not.toBe(first);
   });
   expect(writes).toEqual([]);
+});
+
+const BOX_ID = `${inboxOpenPrefix("1", "thread-1")}:part`;
+
+test("a text box draws its words tagged with its identifier, after its owner's own attributes", () => {
+  const view = render(
+    <>
+      <InboxOpenTextBox className="block" identifier={BOX_ID}>
+        Send
+      </InboxOpenTextBox>
+      <InboxOpenTextBox
+        attributes={{ className: "italic", "data-post-deleted": "" }}
+        element="div"
+        identifier={BOX_ID}
+      >
+        Deleted
+      </InboxOpenTextBox>
+    </>
+  );
+  expect(view.container.innerHTML).toBe(
+    `<span class="block" ${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}="" elementtiming="${BOX_ID}">Send</span>` +
+      `<div class="italic" data-post-deleted="" ${INBOX_OPEN_TEXT_BOX_ATTRIBUTE}="" elementtiming="${BOX_ID}">Deleted</div>`
+  );
+});
+
+test("a text box is built again for a new identifier and for each change of what it shows", () => {
+  const box = (identifier: string, shows?: readonly string[]) => (
+    <InboxOpenTextBox className="block" identifier={identifier} shows={shows}>
+      Planner
+    </InboxOpenTextBox>
+  );
+  const view = render(box(BOX_ID, ["Planner", "idle"]));
+  const drawn = () => view.container.firstElementChild;
+  const first = drawn();
+  view.rerender(box(BOX_ID, ["Planner", "idle"]));
+  expect(drawn() === first, "the same identifier and words").toBe(true);
+  view.rerender(box(BOX_ID, ["Planner", "working"]));
+  const second = drawn();
+  expect(second === first, "a change of what it shows").toBe(false);
+  view.rerender(box(`${inboxOpenPrefix("2", "thread-1")}:part`, ["Planner", "working"]));
+  expect(drawn() === second, "a new identifier").toBe(false);
+  const owned = render(box(BOX_ID));
+  const kept = owned.container.firstElementChild;
+  owned.rerender(box(`${inboxOpenPrefix("2", "thread-1")}:part`));
+  expect(owned.container.firstElementChild === kept, "a box its owner builds again").toBe(true);
 });

@@ -47,7 +47,7 @@ import type {
   UserIssueState,
   Version,
 } from "../../api/types";
-import { thePageLeftItThere } from "../doc/readers-offset";
+import { thePageLeftItThere } from "../../lib/readers-offset";
 import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

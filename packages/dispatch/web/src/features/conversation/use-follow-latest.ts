@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
-import { whereTheReaderIs } from "../doc/readers-offset";
+import { whereTheReaderIs } from "../../lib/readers-offset";
 import { putTheBoxAt, scrollportTop, whatScrolls } from "../doc/readers-place";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 

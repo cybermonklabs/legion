@@ -12,8 +12,8 @@ import {
   restoreTheBrowser,
   thePagePort,
 } from "../../__tests__/readers-place-harness";
+import { thePageLeftItThere, whereTheReaderIs } from "../../lib/readers-offset";
 import { appKeymap } from "../shell/keymap";
-import { thePageLeftItThere, whereTheReaderIs } from "./readers-offset";
 import {
   keepTheReadersPlace,
   moveTheBox,

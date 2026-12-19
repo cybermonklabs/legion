@@ -24,7 +24,8 @@ import { postDeletion } from "../refs/post-marks";
 import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { isDecisionAsk } from "./ask-decision";
-import { type InboxOpenTiming, useInboxAskRead } from "./inbox-open-timing";
+import type { InboxOpenTiming } from "./inbox-open-timing";
+import { useInboxAskRead } from "./inbox-row-reads";
 import { threadDocument } from "./list-row";
 import { DocumentPane, type DocumentPaneProps, PaneFrame, type PaneThread } from "./PaneDocument";
 import { type QuestionDocument, ThreadPaneHead } from "./ReadingPaneHead";
@@ -233,21 +234,22 @@ function ThreadDocumentBody({
           },
     [anchorBlockId, anchorMarkId, body, thread]
   );
+  const decisionAsk = decision?.ask;
+  const decisionOpen = decision?.open;
+  const decisionOwner = decision === undefined ? undefined : threadDocument(thread);
+  const paneDecision = useMemo(
+    () =>
+      decisionAsk === undefined
+        ? undefined
+        : { ask: decisionAsk, initialThread: undefined, open: decisionOpen, owner: decisionOwner },
+    [decisionAsk, decisionOpen, decisionOwner]
+  );
   return (
     <DocumentPane
       after={frame?.after}
       artifactId={artifactId}
       blockId={blockId}
-      decision={
-        decision === undefined
-          ? undefined
-          : {
-              ask: decision.ask,
-              initialThread: undefined,
-              open: decision.open,
-              owner: threadDocument(thread),
-            }
-      }
+      decision={paneDecision}
       fallback={fallback}
       head={head}
       issueKey={issueKey}

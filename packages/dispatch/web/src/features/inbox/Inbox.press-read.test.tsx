@@ -17,8 +17,8 @@ import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/f
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient } from "../../api/client";
-import { agentMessageReadOrder } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
+import { fetchOrder } from "../../api/query-refresh";
 import type {
   Artifact,
   AskRead,
@@ -290,7 +290,7 @@ for (const width of [1440, 1024, 390]) {
         expect(client.getQueryData<object>(row.key)).toEqual(row.answer);
         expect(read.sent).toHaveLength(1);
         if (row.method === "listAgentMessages") {
-          expect(agentMessageReadOrder(client, row.key).answered).toBeGreaterThan(0);
+          expect(fetchOrder(client, row.key).answered).toBeGreaterThan(0);
         }
         expect(drawing).toHaveBeenCalledWith(
           timing,
@@ -873,6 +873,7 @@ for (const gathered of gatheredCases) {
       expect(read.sent).toEqual([]);
       press(shortRow(id));
       const timing = visit.lastPress();
+      if (timing?.name !== "dispatch.inbox.open") throw new Error("The open was not timed");
       expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
       expect(read.reads[gathered.method]).toHaveBeenCalledWith(...gathered.args, timing);
       expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");

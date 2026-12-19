@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Every reading of where a reader is, and every write that moves them, goes through
-# packages/dispatch/web/src/features/doc/readers-place.ts, or through readers-offset.ts beside it,
-# which holds the one reading and the record of the page's own moves apart from the keyboard
-# registry `readers-place.ts` reaches, so that programs with no Vite types can import them.
+# packages/dispatch/web/src/features/doc/readers-place.ts, or through
+# packages/dispatch/web/src/lib/readers-offset.ts, which holds the one reading and the record of
+# the page's own moves apart from the keyboard registry `readers-place.ts` reaches, so that
+# programs with no Vite types, and `lib/`, which imports nothing from `features/`, can import them.
 #
 # That module takes the box that scrolls the document - `whatScrolls`, the page itself being its
 # `null` case - and it records where the page's own place-keeping left that box (`moveTheScroll`,
@@ -130,7 +131,7 @@ from pathlib import Path
 ROOTS = (Path("packages/dispatch/web/src"), Path("packages/proof-editor/src"))
 # The one module a reader's place is read and written through, in its two files.
 PLACE = Path("packages/dispatch/web/src/features/doc/readers-place.ts")
-OFFSET = Path("packages/dispatch/web/src/features/doc/readers-offset.ts")
+OFFSET = Path("packages/dispatch/web/src/lib/readers-offset.ts")
 MODULE = (PLACE, OFFSET)
 
 READ = re.compile(

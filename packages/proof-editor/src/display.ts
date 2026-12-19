@@ -22,7 +22,7 @@ export type {
   BlockTypeSchema,
   HostBlockRenderer,
 } from "./block-schema";
-export { drawCellLineWidths } from "./cell-line-widths";
+export { CELL_LINE, drawCellLineWidths } from "./cell-line-widths";
 export {
   type BlockMark,
   type BlockWidget,

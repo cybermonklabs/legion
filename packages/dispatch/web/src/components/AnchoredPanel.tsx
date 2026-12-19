@@ -10,13 +10,12 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
-import { whereTheReaderIs } from "../features/doc/readers-offset";
 import { moveTheBox } from "../features/doc/readers-place";
 import { hearPresses } from "../features/issue-page/focus-keeper";
 import { PANEL_ATTRIBUTE } from "../features/shell/keymap";
 import { dialogOpenWithin } from "../features/shell/useDialog";
 import { inputMethodKey } from "../hooks/inputMethodKey";
+import { whereTheReaderIs } from "../lib/readers-offset";
 import { CLIPPING_OVERFLOW, firstFocusableIn, focusableIn, landWhole } from "./focus-place";
 import { closeUnderDialogs, EnclosingPanel, type HoldPanel } from "./panel-nesting";
 

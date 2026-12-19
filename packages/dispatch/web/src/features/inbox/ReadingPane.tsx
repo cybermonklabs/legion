@@ -630,16 +630,20 @@ function DecisionBody({
     ),
     [ask, onAskAnswered, viewer]
   );
+  const decision = useMemo(
+    () => ({
+      ask,
+      initialThread,
+      open,
+      owner: ask.issue_key === null ? ask.document : undefined,
+    }),
+    [ask, initialThread, open]
+  );
   return (
     <DocumentPane
       artifactId={artifactId}
       blockId={blockId}
-      decision={{
-        ask,
-        initialThread,
-        open,
-        owner: ask.issue_key === null ? ask.document : undefined,
-      }}
+      decision={decision}
       fallback={fallback}
       head={head}
       issueKey={ask.issue_key}

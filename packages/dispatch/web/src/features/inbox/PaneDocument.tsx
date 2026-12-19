@@ -10,21 +10,8 @@
  * answered ask draws its pane under an owner of its own (`DonePane.tsx`).
  */
 
-import type { BlockReadiness } from "@legion/contracts/dispatch-api-v2";
-import {
-  type DocumentJSON,
-  drawDisplayTree,
-  findBlockHost,
-  type ProseMirrorNode,
-} from "@legion/proof-editor/display";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-import {
-  hashKey,
-  type QueryKey,
-  queryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   memo,
@@ -37,18 +24,16 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { createPortal } from "react-dom";
 
 import { api } from "../../api/client";
 import { askThreadQuery, issueQuery, whoAmIQuery } from "../../api/queries";
-import { owesRefresh, subscribeHeardRefreshes } from "../../api/query-refresh";
 import type { Artifact, Ask, AskRead, AskWithTrees, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { InboxOpenPaintScope, useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
-import { INBOX_OPEN_BODY_ATTRIBUTE, PRESS_LIMIT_MS } from "../../lib/timing-contract";
+import { InboxOpenPaintScope } from "../../lib/inbox-open-paint";
+import { INBOX_OPEN_BODY_ATTRIBUTE } from "../../lib/timing-contract";
 import { quoteAccentBorder } from "../../theme/classes";
 import {
   borderDefault,
@@ -61,14 +46,12 @@ import { markdownText } from "../ask-body/ask-text";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { AskBlockFooter, AskBlockHeaderContent } from "../doc/AskBlockFooter";
 import {
-  type AskBlockFooterHost,
   askBlockFooterChoice,
   askBlockHeaderChoice,
   askRowAsNew,
   type PlacedAskBlock,
   samePlacedBlock,
 } from "../doc/ask-block-footer";
-import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
   DOCUMENT_DRAWN_ATTRIBUTE,
   liveTextQueryOptions,
@@ -76,15 +59,7 @@ import {
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
 import { moveTheBox, placeInView, putTheBoxAt } from "../doc/readers-place";
-import {
-  cancelBlockScroll,
-  scrollBlockToTop,
-  scrollElementToTop,
-  visibleTop,
-} from "../doc/scroll-block";
-import { askBlockFacts, servedAskOfBlock } from "../doc/typed-block-drawing";
-import { tagHolders } from "../refs/MarkdownBody";
-import { loadedEngine } from "../refs/markdown-engine";
+import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import type { DocumentOwner as ProjectDocument } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import { AskFactsUnknown } from "./AskCard";
@@ -95,8 +70,36 @@ import {
   type DocumentThreadPlacement,
   DocumentThreadPlacementContext,
 } from "./document-thread-placement";
+import {
+  BlockContent,
+  createDecisionFooter,
+  type DecisionFooter,
+  DecisionFooterPortal,
+  earlyDecisionOf,
+  RetiredContext,
+  useSupersededAnswer,
+} from "./early-decision";
+import {
+  type EarlyThread,
+  keepTheirTurn,
+  moveThreadHost,
+  outsideAt,
+  questionTurn,
+  type TheirTurn,
+  ThreadHost,
+  turnAt,
+  turnInView,
+} from "./early-thread";
 import { InboxOpenContext, type InboxOpenTiming, useInboxOpenResult } from "./inbox-open-timing";
+import {
+  blockElement,
+  boxOf,
+  sectionHeadingId,
+  type VisibleBox,
+  visibleBox,
+} from "./pane-geometry";
 import { holdSection, type SectionHold } from "./pane-placement";
+import { PLACED_TEST_HOOK } from "./placed-test-hook";
 
 /**
  * How long the reads an item's early stage draws from - a thread's own read, or a decision's
@@ -107,6 +110,11 @@ import { holdSection, type SectionHold } from "./pane-placement";
  * base's time.
  */
 export const EARLY_READ_GRACE_MS = 200;
+
+/** The longest an item's document build waits for its early stage's first content to draw: past
+ *  it the document is built whatever that content does, so a body that never settles cannot keep
+ *  its document out of the column. */
+const FIRST_DRAW_WAIT_MS = 15_000;
 
 /** The document the column shows, under the document page's own key. */
 export const artifactQueryOptions = (artifactId: string) =>
@@ -119,28 +127,6 @@ export const artifactQueryOptions = (artifactId: string) =>
 interface SectionBar {
   height: number;
   top: number;
-}
-
-function blockElement(root: ParentNode, blockId: string): HTMLElement | null {
-  return root.querySelector<HTMLElement>(`[${BLOCK_ID_ATTRIBUTE}="${CSS.escape(blockId)}"]`);
-}
-
-/**
- * The heading the question's section starts at: the nearest heading of any level before the
- * question's block. The plan reads it off the loaded ProseMirror document; a pane holds no
- * editor handle, so it reads the blocks the editor drew, which stand in the same order. A block
- * before any heading has no section, and the column then scrolls to the top and draws no bar.
- */
-function sectionHeadingId(content: HTMLElement, blockId: string): string | undefined {
-  const blocks = [...content.querySelectorAll<HTMLElement>(BLOCK_ID_SELECTOR)];
-  const at = blocks.findIndex((block) => block.dataset.blockId === blockId);
-  for (let index = at - 1; index >= 0; index -= 1) {
-    const block = blocks[index];
-    if (/^H[1-6]$/.test(block.tagName)) {
-      return block.dataset.blockId;
-    }
-  }
-  return undefined;
 }
 
 /** The bar that marks the section down to the decision block: where the section's heading
@@ -166,29 +152,6 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
   return left?.height === right?.height && left?.top === right?.top;
 }
 
-/** Where what the column was opened for - a comment's own mark, or a decision's card - stands on
- *  the screen, or nothing where the document draws none of it. The editor draws a mark as one
- *  span for each run of its text, so a range across a link or an emphasis is several spans, and
- *  the box measured is the box of all of them. */
-function boxOf(
-  content: HTMLElement,
-  selector: string
-): { readonly bottom: number; readonly top: number } | undefined {
-  const spans = content.querySelectorAll(selector);
-  if (spans.length === 0) {
-    return undefined;
-  }
-  let top = Number.POSITIVE_INFINITY;
-  let bottom = Number.NEGATIVE_INFINITY;
-  for (const span of spans) {
-    // A mark a fold hides is brought into view at its fold.
-    const rect = foldAnchor(span).getBoundingClientRect();
-    top = Math.min(top, rect.top);
-    bottom = Math.max(bottom, rect.bottom);
-  }
-  return { bottom, top };
-}
-
 /** How far the column moves to bring what stands from `top` to `bottom` on the screen into its
  *  visible box, as little as it can: what is above the box comes to its top, what is below it
  *  comes to its foot, and what is taller than the box comes to its top. What is already in view
@@ -200,20 +163,6 @@ function leastMove(top: number, bottom: number, box: VisibleBox): number {
     return Math.min(Math.ceil(bottom - box.bottom), Math.floor(top - box.top));
   }
   return 0;
-}
-
-/** The part of the column that counts as in view: from its visible top (`visibleTop`), under the
- *  band its scroll padding keeps clear for the phone's strip, to its foot. */
-interface VisibleBox {
-  readonly bottom: number;
-  readonly height: number;
-  readonly top: number;
-}
-
-function visibleBox(column: HTMLElement): VisibleBox {
-  const { bottom } = column.getBoundingClientRect();
-  const top = visibleTop(column);
-  return { bottom, height: bottom - top, top };
 }
 
 /**
@@ -364,71 +313,6 @@ interface DocumentAtBlock {
    *  of the reader's in it yet, no scroll of it by anybody else, and its drawing not yet settled
    *  (`pane-placement.ts`, which names the scrolls that leave it held). */
   readonly writes: () => boolean;
-}
-
-/** The turn of an early thread the column holds in place, and where it stands under the column's
- *  visible top (`visibleTop`): the one the early stage opened at, from that scroll, while the
- *  column may be written, and the one the reader left in view once they have taken the column
- *  over. */
-interface TheirTurn {
-  readonly element: HTMLElement;
-  readonly top: number;
-}
-
-/** A thread drawn alone before its document places it (`DocumentPane`). */
-interface EarlyThread {
-  /** The thread stands alone above the document with its turns drawn, so the reader reads it
-   *  there: no section or mark is placed over it. */
-  readonly holds: () => boolean;
-  /** The thread stands alone still to open: not under its block, neither opened there nor its
-   *  read given up. The placement's clocks wait for it (`holdSection`). Online every attempt of
-   *  the read ends within its deadline and retries, so it opens or gives up; while the browser is
-   *  offline the read is paused, and the column stays held until the reader acts or selects
-   *  another item. */
-  readonly opening: () => boolean;
-  /** The thread stands under its block, has told where it opens and opens in this layout phase
-   *  (`DocumentThreadPlacement.opened`): selected in a document already drawn, its block takes it
-   *  before it tells. No section or mark is placed over it first. */
-  readonly opensUnderBlock: () => boolean;
-  /** The turn the early stage and then the placement hold in place. */
-  readonly theirTurn: RefObject<TheirTurn | undefined>;
-}
-
-/** `element` as the reader's turn: where it stands under the column's visible top now. */
-function turnAt(element: HTMLElement, column: HTMLElement): TheirTurn {
-  return { element, top: element.getBoundingClientRect().top - visibleTop(column) };
-}
-
-/** Puts the reader's turn back where it stood under the column's visible top. Given the
- *  comment's mark, the same write also brings the whole mark into view by the least scroll that
- *  keeps the turn's start inside the column, so the reader sees the words the comment is about
- *  beside the turn the early stage showed them. Where no scroll shows the whole mark with the
- *  turn's start inside the column, the turn keeps its place and nothing else moves: a scroll part
- *  of the way would show no more of the mark and hide most of the turn. One write for both, so no
- *  frame shows the turn kept and the mark not yet brought. */
-function keepTheirTurn(
-  turn: TheirTurn,
-  column: HTMLElement,
-  mark?: { readonly content: HTMLElement; readonly selector: string }
-): void {
-  if (!turn.element.isConnected) return;
-  const box = visibleBox(column);
-  const kept = turn.element.getBoundingClientRect().top - box.top - turn.top;
-  const at = mark === undefined ? undefined : boxOf(mark.content, mark.selector);
-  if (at === undefined) {
-    moveTheBox(column, kept);
-    return;
-  }
-  // Once kept, a further move of `m` whole pixels leaves the turn's start `turn.top - m` under the
-  // column's visible top, and the mark from `at.top - kept - m` to `at.bottom - kept - m` on the
-  // screen: the moves from `least` to `most` show the whole mark with the turn's start inside the
-  // column.
-  const least = Math.max(
-    Math.ceil(at.bottom - kept - box.bottom),
-    Math.floor(turn.top - box.height) + 1
-  );
-  const most = Math.min(Math.floor(at.top - kept - box.top), Math.floor(turn.top));
-  moveTheBox(column, kept + (least > most ? 0 : Math.min(Math.max(least, 0), most)));
 }
 
 /**
@@ -924,28 +808,12 @@ export function DocumentOwner({ children }: { children: ReactNode }): ReactNode 
   );
 }
 
-/** The props a host hands whose objects it builds afresh at each render, compared one level in. */
-const HANDED_OBJECTS: readonly string[] = ["decision", "thread"];
-
-/** Whether `left` and `right` hold the same values at the same keys, the objects at `deeper` keys
- *  compared the same way one level down. */
-function sameFields(left: object, right: object, deeper: readonly string[] = []): boolean {
+/** Whether `left` and `right` hold the same values at the same keys. */
+function sameFields(left: object, right: object): boolean {
   const ours: readonly (readonly [string, unknown])[] = Object.entries(left);
   const theirs = new Map<string, unknown>(Object.entries(right));
   if (ours.length !== theirs.size) return false;
-  return ours.every(([key, was]) => {
-    if (!theirs.has(key)) return false;
-    const is = theirs.get(key);
-    if (Object.is(was, is)) return true;
-    return (
-      deeper.includes(key) &&
-      typeof was === "object" &&
-      was !== null &&
-      typeof is === "object" &&
-      is !== null &&
-      sameFields(was, is)
-    );
-  });
+  return ours.every(([key, was]) => theirs.has(key) && Object.is(was, theirs.get(key)));
 }
 
 /**
@@ -956,12 +824,10 @@ function sameFields(left: object, right: object, deeper: readonly string[] = [])
  *
  * A host is drawn again whenever the Inbox is, and hands a pane only where it differs from the
  * one it last handed, so the document under the owner is drawn again only for a change of what
- * it draws, never in a second commit of its own after every render of the host. Its `decision`
- * and `thread` are built at each render, so they are compared field by field; every field of
- * theirs is replaced, never written in place, whenever what it says changes: the ask, its thread
- * and the row's document are cache data, the open is one object per press, and the functions
- * and elements a host hands are kept while what they draw is (`ReadingPane`, `ThreadPane`,
- * `DonePane`).
+ * it draws, never in a second commit of its own after every render of the host. The pane's fields
+ * are compared by identity, so a host keeps each object, function and element it hands while what
+ * it says is unchanged (`ReadingPane`, `ThreadPane`, `DonePane`): the ask, its thread and the
+ * row's document are cache data, and the open is one object per press.
  */
 export function DocumentPane(pane: DocumentPaneProps): ReactNode {
   const hand = useContext(DocumentOwnerContext);
@@ -975,97 +841,12 @@ export function DocumentPane(pane: DocumentPaneProps): ReactNode {
     onAskAnswered: pane.onAskAnswered === undefined ? undefined : onAskAnswered,
   };
   const handed = useRef(next);
-  if (!sameFields(handed.current, next, HANDED_OBJECTS)) {
+  if (!sameFields(handed.current, next)) {
     handed.current = next;
   }
   const kept = handed.current;
   useLayoutEffect(() => hand?.(kept), [hand, kept]);
   return hand === undefined ? <DocumentPaneBody {...kept} /> : null;
-}
-
-/** What the early form of a decision draws from, once every fact it needs has answered; `ended`
- *  where one never will, which leaves the question to the column's path with no early form, and
- *  `unreadable` where its document is authoritatively retired but the facts its actions need could
- *  not be read. */
-type EarlyDecision =
-  | { readonly kind: "ended" }
-  | { readonly kind: "unreadable" }
-  | { readonly kind: "waiting" }
-  | ({ readonly kind: "ready"; readonly retired: boolean } & PlacedAskBlock);
-
-function earlyDecisionOf(
-  readiness: BlockReadiness | undefined,
-  failed: boolean,
-  /** Whether the document's present read says it is retired, read only once the readiness read
-   *  failed; undefined until it answers. */
-  retiredOnFailure: boolean | undefined,
-  ownerRead: boolean,
-  isClosed: boolean,
-  { ask, artifactId, blockId }: { ask: Ask; artifactId: string; blockId: string }
-): EarlyDecision {
-  if (readiness === undefined) {
-    if (!failed || retiredOnFailure === undefined) return { kind: "waiting" };
-    return { kind: retiredOnFailure ? "unreadable" : "ended" };
-  }
-  // A retired document's room is refused, and the projection gives the disposition apart from
-  // retirement. Any other refusal takes the column's path, as the base does; a retired one whose
-  // block or disposition could not be read grants nothing and completes nothing.
-  const retirement = retirementOf(readiness);
-  if (readiness.admission.state === "refused" && retirement === undefined) return { kind: "ended" };
-  const node = readinessNode(readiness);
-  if (node === undefined) return { kind: retirement === undefined ? "ended" : "unreadable" };
-  if (retirement === "unknown") return { kind: "unreadable" };
-  if (!ownerRead) return { kind: "waiting" };
-  const served = servedAskOfBlock(
-    [ask],
-    { asks: readiness.ask === null ? [] : [readiness.ask], markdown: "" },
-    artifactId,
-    blockId
-  );
-  return {
-    facts: askBlockFacts(node, served),
-    kind: "ready",
-    readOnly: isClosed || (retirement ?? readiness.admission.state) === "read_only",
-    retired: retirement !== undefined,
-    rowResolution: isClosed,
-  };
-}
-
-/**
- * Whether the answer the query `queryKey` names holds was composed before a change an event
- * reported. An event's refresh marks the reads it can change stale and records the read it owes
- * them (`refreshQueries`, `owesRefresh`), and the debt holds from the event's arrival, before the
- * feed's batch hands the refresh over (`hearRefresh`, read with `heard`). An answer is superseded
- * while it is marked or owed, whenever it was read: a read already out when the event came lands
- * composed before it, and its success clears the mark but not the debt. It stays superseded until
- * a read begun after the event lands - the one owed, or the column's own -, whose answer settles
- * the event's debt; a read that fails leaves the query marked (TanStack marks a failed fetch
- * invalidated).
- */
-function useSupersededAnswer(queryKey: QueryKey): boolean {
-  const client = useQueryClient();
-  const hash = hashKey(queryKey);
-  const store = useMemo(() => {
-    const cache = client.getQueryCache();
-    return {
-      read: () => {
-        const query = cache.get(hash);
-        if (query?.state.data === undefined) return false;
-        return query.state.isInvalidated || owesRefresh(client, query, true);
-      },
-      subscribe: (changed: () => void) => {
-        const stopHearing = subscribeHeardRefreshes(client, changed);
-        const stopWatching = cache.subscribe((event) => {
-          if (event.type === "updated" && event.query.queryHash === hash) changed();
-        });
-        return () => {
-          stopHearing();
-          stopWatching();
-        };
-      },
-    };
-  }, [client, hash]);
-  return useSyncExternalStore(store.subscribe, store.read);
 }
 
 /**
@@ -1082,7 +863,7 @@ function useSupersededAnswer(queryKey: QueryKey): boolean {
  * all at once; until then it draws the skeleton, and a readiness read that fails leaves it to
  * the path with no early form. Its document is built once the selection has settled on it and
  * that first content has drawn - or the reads it draws from gave up, or stayed out past the open's
- * target (`EARLY_READ_GRACE_MS`), or the open's bound passed - so the build never delays that
+ * target (`EARLY_READ_GRACE_MS`), or `FIRST_DRAW_WAIT_MS` passed - so the build never delays that
  * draw; reads still out past the target have missed it already, and the document is built as the
  * base builds it. A document already built for another item of it stays. Once the editor draws the
  * block, the thread, or the decision's footer, moves into it with no further press: it is drawn
@@ -1116,7 +897,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   // Whether the element stands in the document's slot under its block.
   const [placed, setPlaced] = useState(false);
   const placedRef = useRef(false);
-  // The item whose first content has drawn, given up its read, or outlived the open's bound.
+  // The item whose first content has drawn, given up its read, or outlived `FIRST_DRAW_WAIT_MS`.
   const [drawnItem, setDrawnItem] = useState<string | undefined>(undefined);
   // The item whose early stage's reads have stayed out past `EARLY_READ_GRACE_MS` with nothing yet
   // drawn: a thread's own read (`placement.reading`), or a decision's early-form reads.
@@ -1433,7 +1214,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
   if (kept.artifactId !== keptFor) setKept({ artifactId: keptFor, footers: new Map() });
 
   // The item's first content has drawn once it stands in the element with no Markdown still
-  // parsing, and two frames have passed; the open's bound is the most the build waits.
+  // parsing, and two frames have passed; `FIRST_DRAW_WAIT_MS` is the most the build waits.
   useLayoutEffect(() => {
     if (!hasEarly) return;
     let frame: number | undefined;
@@ -1455,7 +1236,7 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     const watch = new MutationObserver(check);
     watch.observe(host, { attributes: true, childList: true, subtree: true });
     check();
-    const bound = window.setTimeout(() => setDrawnItem(item), PRESS_LIMIT_MS);
+    const bound = window.setTimeout(() => setDrawnItem(item), FIRST_DRAW_WAIT_MS);
     return () => {
       watch.disconnect();
       window.clearTimeout(bound);
@@ -1620,13 +1401,11 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     if (opensAt === undefined) fallenOutside.current = true;
     else if (opensAt !== null) placeInView(opensAt, { block: "start" });
   }, [fallsBack, fellBack, hasThread, host, item, scroller, writes]);
-  // The placed result is named for the open's profile timeline (`io-recorder`), on the selected
-  // item's element alone.
   useLayoutEffect(() => {
     if (!placed || fallsBack) return;
-    host.dataset.inboxPlaced = item;
+    host.setAttribute(PLACED_TEST_HOOK, item);
     return () => {
-      delete host.dataset.inboxPlaced;
+      host.removeAttribute(PLACED_TEST_HOOK);
     };
   }, [fallsBack, host, item, placed]);
   // The selected decision's block tells what it reads, and hands over the footer it would draw
@@ -1898,435 +1677,3 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
     </PaneFrame>
   );
 });
-
-/** A decision block's own content - its paragraphs and lists - drawn read-only by proof-editor's
- *  display entry as the editor draws the block's content, with none of the block's chrome. Inside
- *  an Inbox result each text holder is built tagged with the body's identifier, as the Markdown
- *  painter builds its own (`tagHolders`), and built again for a new one. */
-export function BlockContent({ node }: { node: ProseMirrorNode }): ReactNode {
-  const identifier = useInboxOpenElementTiming();
-  const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    const element = root.current;
-    const engine = loadedEngine();
-    if (element === null || engine === undefined) return;
-    const drawn = drawDisplayTree(engine.schema.topNodeType.create(null, node), {
-      schema: engine.schema,
-      serializer: engine.serializer,
-    });
-    const blocks = [...(drawn.querySelector("[data-proof-block-content]")?.childNodes ?? [])];
-    for (const block of blocks) tagHolders(block, identifier);
-    element.replaceChildren(...blocks);
-  }, [identifier, node]);
-  return (
-    <div
-      className="dispatch-markdown mt-2"
-      ref={root}
-      {...{ [INBOX_OPEN_BODY_ATTRIBUTE]: identifier === undefined ? undefined : "" }}
-    />
-  );
-}
-
-/** How a block of the retired text waits for the view: `waitForView`. */
-const WAITING_STYLE = {
-  "contain-intrinsic-block-size": "auto 1lh",
-  "content-visibility": "auto",
-  "overflow-clip-margin": "8px",
-} as const;
-
-function stopWaiting(block: HTMLElement): void {
-  for (const property of Object.keys(WAITING_STYLE)) block.style.removeProperty(property);
-  block.removeEventListener("contentvisibilityautostatechange", stopWaitingOnceDrawn);
-}
-
-/** A waiting block's listener, which takes it out of waiting the first time the browser draws it
- *  (`waitForView`). */
-function stopWaitingOnceDrawn(event: Event): void {
-  const drawn = (event as Event & { readonly skipped?: boolean }).skipped === false;
-  if (drawn && event.currentTarget instanceof HTMLElement) stopWaiting(event.currentTarget);
-}
-
-/**
- * Leaves the blocks of `root`, the retired text, that the open does not show out of layout until
- * they near the view (`content-visibility: auto`), so a long text's open lays out the decision's
- * section and four screens either side of it: every block more than four screens past the one
- * holding `block`, and every block more than four screens above the section's heading, waits.
- *
- * The browser lays a waiting block out once it stands within a margin of the view, a screen and a
- * half in Chromium, at its own height. The column opens at most a screen from the section (a kept
- * turn, or a card brought into view), so four screens laid out either side keep every waiting block
- * outside that margin in the open's first frame, which lays out nothing more. Nothing of the
- * section waits: the column's placement measures its heading and the block, and the section bar
- * stands at the heading's place in the column's content and follows a move of it a frame later, so
- * a waiting block above the heading that the reader's scroll brings into layout moves the heading
- * only while it stands more than a screen below the view. Without a heading the column opens at
- * the text's start, so nothing above the block waits.
- *
- * A waiting block stands at one line's height, no taller than any block that holds a line of text,
- * so one that comes into layout as the reader scrolls down grows and pulls no block the browser
- * judged far from view into it unpainted; only a block shorter than a line, such as a rule,
- * shrinks then, by less than a line. The containment that waiting brings stays on a block while it
- * is drawn, and would clip what it paints to its box, a long unbroken word past the column's edge
- * among it, and keep its overflow out of the column's scroll. So a block stops waiting the first
- * time the browser draws it, which is while it nears the view, and from then draws as it would
- * have. That containment kept its children's margins from collapsing through its edges, so a block
- * whose first or last child carries one, a list or a quote, can lose up to that margin as it stops,
- * and what stands under it moves up by as much. Its clip edge stands clear of its box for a frame
- * drawn before that, so a focus ring round a link that starts a line is not cut. A block holding
- * preformatted text, whose lines do not wrap, never waits, so its lines widen the column's scroll
- * from the first frame.
- */
-function waitForView(root: HTMLElement, block: HTMLElement, blockId: string): void {
-  const topLevel = (element: HTMLElement): HTMLElement => {
-    let top = element;
-    while (top.parentElement !== null && top.parentElement !== root) top = top.parentElement;
-    return top;
-  };
-  /** Every block from `from` on, nearest first, set waiting, but one holding preformatted text. */
-  const waiting = (from: Element | null, step: (each: Element) => Element | null) => {
-    const blocks: HTMLElement[] = [];
-    for (let each = from; each !== null; each = step(each)) {
-      if (
-        each instanceof HTMLElement &&
-        !each.matches("pre") &&
-        each.querySelector("pre") === null
-      ) {
-        for (const [property, value] of Object.entries(WAITING_STYLE)) {
-          each.style.setProperty(property, value);
-        }
-        each.addEventListener("contentvisibilityautostatechange", stopWaitingOnceDrawn);
-        blocks.push(each);
-      }
-    }
-    return blocks;
-  };
-  const placed = topLevel(block);
-  const headingId = sectionHeadingId(root, blockId);
-  const heading = headingId === undefined ? null : blockElement(root, headingId);
-  const sides = [
-    {
-      blocks: waiting(placed.nextElementSibling, (each) => each.nextElementSibling),
-      near: 0,
-      span: (last: HTMLElement) =>
-        last.getBoundingClientRect().bottom - placed.getBoundingClientRect().bottom,
-    },
-  ];
-  if (heading !== null) {
-    sides.push({
-      blocks: waiting(
-        topLevel(heading).previousElementSibling,
-        (each) => each.previousElementSibling
-      ),
-      near: 0,
-      span: (last: HTMLElement) =>
-        heading.getBoundingClientRect().top - last.getBoundingClientRect().top,
-    });
-  }
-  // Each round lets twice as many blocks out as the last on each side still short of its four
-  // screens, and reads every side after writing every side, so a round lays the text out once.
-  const room = 4 * window.innerHeight;
-  for (let batch = 4, open = sides; open.length > 0; batch *= 2) {
-    for (const side of open) {
-      const end = Math.min(side.blocks.length, side.near + batch);
-      for (const each of side.blocks.slice(side.near, end)) stopWaiting(each);
-      side.near = end;
-    }
-    open = open.filter(
-      (side) => side.near < side.blocks.length && side.span(side.blocks[side.near - 1]) < room
-    );
-  }
-}
-
-/**
- * A retired document's current text, which no live room opens: drawn read-only by proof-editor's
- * display entry, with no editor or collaboration, from the text read's display tree and its block
- * reading. The selected decision's header is drawn into its block's header slot and its footer's
- * element moved into the footer slot, so what the reader holds in it stays. Its row of the
- * reading list is `inbox-retired-document` (`DISPATCH_READING_SURFACES`): the display draws the
- * tree as the editor does, so the renderer has no mount here.
- */
-function RetiredContext({
-  artifactId,
-  blockId,
-  holdQuestion,
-  hold,
-  item,
-}: {
-  artifactId: string;
-  blockId: string;
-  /** Takes the decision's header and question, drawn once by the pane, into the block. */
-  holdQuestion: (target: HTMLElement) => (() => void) | undefined;
-  hold: (target: HTMLElement) => (() => void) | undefined;
-  item: string;
-}): ReactNode {
-  const text = useQuery({
-    queryFn: () => api.getArtifactTextWithBlocks(artifactId),
-    queryKey: ["artifact", artifactId, "text", "blocks"],
-  });
-  const root = useRef<HTMLDivElement>(null);
-  const [slots, setSlots] = useState<
-    | { readonly footer: HTMLElement; readonly header: HTMLElement }
-    | "missing"
-    | "undrawable"
-    | undefined
-  >(undefined);
-  useLayoutEffect(() => {
-    const element = root.current;
-    const engine = loadedEngine();
-    const answer = text.data;
-    if (element === null || engine === undefined || answer === undefined) return;
-    const tree = answer.markdown_tree as DocumentJSON | undefined;
-    let drawn: DocumentFragment | undefined;
-    try {
-      drawn =
-        tree === undefined
-          ? undefined
-          : drawDisplayTree(tree, {
-              blockIds: answer.blocks?.map((block) => block.id),
-              schema: engine.schema,
-              serializer: engine.serializer,
-            });
-    } catch {
-      // A tree holding what this build's schema lacks draws nothing, and the question stays.
-      element.replaceChildren();
-      setSlots("undrawable");
-      return;
-    }
-    element.replaceChildren(...(drawn === undefined ? [] : [drawn]));
-    const block = findBlockHost(element, blockId);
-    const headerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-header]") ?? null;
-    const footerSlot = block?.querySelector<HTMLElement>("[data-dispatch-ask-footer]") ?? null;
-    if (block === null || headerSlot === null || footerSlot === null) {
-      setSlots("missing");
-      return;
-    }
-    block.setAttribute("data-inbox-decision", item);
-    // The pane's own question stands in the header slot, so the block's source copy of it hides.
-    block.querySelector<HTMLElement>("[data-proof-block-content]")?.setAttribute("hidden", "");
-    waitForView(element, block, blockId);
-    setSlots({ footer: footerSlot, header: headerSlot });
-  }, [blockId, item, text.data]);
-  return (
-    <div data-inbox-retired-context="">
-      {text.isError || slots === "undrawable" ? (
-        <p className={`mt-2 text-sm ${dangerText}`}>
-          The document's current text could not be read.
-        </p>
-      ) : null}
-      {slots === "missing" ? (
-        <p className={`mt-2 text-sm ${dangerText}`}>
-          The document's current text holds no such question.
-        </p>
-      ) : null}
-      <div className="dispatch-markdown mt-3" ref={root} />
-      {typeof slots === "object"
-        ? createPortal(<ThreadHost hold={holdQuestion} />, slots.header)
-        : null}
-      {typeof slots === "object" ? createPortal(<ThreadHost hold={hold} />, slots.footer) : null}
-    </div>
-  );
-}
-
-/** Where a thread's element is held: an empty element of its own, which takes the thread's
- *  element into it as it mounts. */
-function ThreadHost({
-  hold,
-}: {
-  hold: (target: HTMLElement) => (() => void) | undefined;
-}): ReactNode {
-  const target = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (target.current !== null) return hold(target.current);
-  }, [hold]);
-  return <div ref={target} />;
-}
-
-/** A decision's footer element, which the pane draws the decision's footer into through a portal
- *  of its own (`DecisionFooterPortal`): alone in the early form, then in its block's footer slot,
- *  where it stays once the block has received it. */
-interface DecisionFooter {
-  readonly blockId: string;
-  readonly element: HTMLElement;
-  /** What the block draws in place of its own footer while its decision is not the selected one:
-   *  it holds the element in its slot and hands over the footer it would draw itself. */
-  readonly host: AskBlockFooterHost;
-  /** The footer the block last handed over. */
-  readonly own: () => ReactNode;
-  readonly report: (own: ReactNode) => void;
-  readonly subscribe: (listener: () => void) => () => void;
-}
-
-/** The release of each decision footer's element, which a holder that takes another element in
- *  its place calls (`moveThreadHost`). */
-const footerReleases = new WeakMap<Element, () => void>();
-
-/** A decision's footer element, released once it leaves its block: once the block goes from the
- *  document while another decision is selected, or once another ask's footer takes its place in
- *  the block, so the footers kept are those the document's blocks hold. */
-function createDecisionFooter(
-  askId: string,
-  blockId: string,
-  release: (askId: string, footer: DecisionFooter) => void
-): DecisionFooter {
-  const element = window.document.createElement("div");
-  const listeners = new Set<() => void>();
-  let own: ReactNode;
-  const report = (next: ReactNode) => {
-    own = next;
-    for (const listener of listeners) listener();
-  };
-  // A block the editor draws again takes the element into its new slot in the same commit, so
-  // only an element left out of the page has lost its block.
-  const hold = (target: HTMLElement) => {
-    moveThreadHost(element, target);
-    return () =>
-      queueMicrotask(() => {
-        if (!element.isConnected) release(askId, footer);
-      });
-  };
-  const footer: DecisionFooter = {
-    blockId,
-    element,
-    host: { host: <ThreadHost hold={hold} />, onPlaced: (_block, next) => report(next) },
-    own: () => own,
-    report,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-  footerReleases.set(element, () => release(askId, footer));
-  return footer;
-}
-
-/** One decision's footer in its element: the selected decision's as the pane draws it, and any
- *  other's as its block would draw it itself. Both are one tree, so a change of selection mounts
- *  none of it again, and only the selected one carries the open's scope and mark. */
-function DecisionFooterPortal({
-  footer,
-  selected,
-}: {
-  footer: DecisionFooter;
-  /** The selected decision, and its footer as the pane draws it where the pane can yet. */
-  selected: { readonly drawn: ReactNode; readonly item: string } | undefined;
-}): ReactNode {
-  const own = useSyncExternalStore(footer.subscribe, footer.own);
-  return createPortal(
-    <InboxOpenPaintScope threadId={selected?.item}>
-      <div data-inbox-decision-footer={selected?.item}>{selected?.drawn ?? own}</div>
-    </InboxOpenPaintScope>,
-    footer.element
-  );
-}
-
-/** The first turn of the thread in `host` that reaches below the column's visible top, which is
- *  the turn the reader is reading, or the thread itself, or the decision's footer, where none
- *  does. */
-function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefined {
-  const top = visibleTop(column);
-  const turns = host.querySelectorAll<HTMLElement>("[data-inbox-thread-turn]");
-  const element =
-    [...turns].find((turn) => turn.getBoundingClientRect().bottom > top) ??
-    host.querySelector<HTMLElement>("[data-inbox-thread], [data-inbox-decision-footer]");
-  return element === null ? undefined : turnAt(element, column);
-}
-
-/** A decision's question as the reader's turn once its footer moves into `footerSlot`: the
- *  question the block draws in the live editor, held where the early form's question stands under
- *  the column's visible top now. Undefined where the early question is out of the column's view,
- *  which leaves the reader on what they scrolled to, and where the block shows no question of its
- *  own - a retired document's context hides its block's text and takes the early form's question
- *  itself.
- */
-function questionTurn(
-  questionHost: HTMLElement,
-  footerSlot: HTMLElement,
-  column: HTMLElement
-): TheirTurn | undefined {
-  const early = questionHost.querySelector<HTMLElement>("[data-ask-question]");
-  const content = footerSlot
-    .closest("[data-dispatch-ask-block]")
-    ?.querySelector<HTMLElement>(":scope > [data-proof-block-content]");
-  const question = content?.firstElementChild;
-  if (early === null || content == null || content.hidden || !(question instanceof HTMLElement)) {
-    return undefined;
-  }
-  const box = visibleBox(column);
-  const { bottom, top } = early.getBoundingClientRect();
-  if (bottom <= box.top || top >= box.bottom) return undefined;
-  return { element: question, top: top - box.top };
-}
-
-/** Whether `element`, drawn in `column`'s content, would stand wholly outside the column's visible
- *  box (`visibleBox`) with the column scrolled to `top`: a card whose foot stands within the band
- *  the column keeps clear for the phone's strip counts as out of view. */
-function outsideAt(element: Element, column: HTMLElement, top: number): boolean {
-  const box = visibleBox(column);
-  const rect = element.getBoundingClientRect();
-  const start = rect.top - box.top + column.scrollTop;
-  return start + rect.height <= top || start >= top + box.height;
-}
-
-/** Moves the thread's element into `target`, keeping the focus, the caret and the selection in it.
- *  A removal drops all three, and the browser's own move (`moveBefore`) keeps the focus but is not
- *  held to keep a selection, so whatever the move changed is put back. A holder holds one
- *  element: moving one in takes out the one held before, such as the footer of the decision
- *  selected before, and a decision footer taken out so is released (`footerReleases`). */
-function moveThreadHost(host: HTMLElement, target: HTMLElement): void {
-  for (const held of [...target.children]) {
-    if (held === host) continue;
-    held.remove();
-    footerReleases.get(held)?.();
-  }
-  if (host.parentElement === target) return;
-  const page = host.ownerDocument;
-  const active = page.activeElement;
-  const focused = active instanceof HTMLElement && host.contains(active) ? active : undefined;
-  const field =
-    focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement
-      ? {
-          direction: focused.selectionDirection ?? undefined,
-          element: focused,
-          end: focused.selectionEnd,
-          start: focused.selectionStart,
-        }
-      : undefined;
-  const selection = page.getSelection();
-  const range =
-    selection?.anchorNode && selection.focusNode && host.contains(selection.anchorNode)
-      ? {
-          anchor: selection.anchorNode,
-          anchorOffset: selection.anchorOffset,
-          focus: selection.focusNode,
-          focusOffset: selection.focusOffset,
-        }
-      : undefined;
-  const into = target as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
-  if (typeof into.moveBefore === "function" && host.isConnected && target.isConnected) {
-    into.moveBefore(host, null);
-  } else {
-    target.append(host);
-  }
-  if (focused !== undefined && page.activeElement !== focused) {
-    focused.focus({ preventScroll: true });
-  }
-  if (field !== undefined && field.start !== null && field.end !== null) {
-    if (
-      field.element.selectionStart !== field.start ||
-      field.element.selectionEnd !== field.end ||
-      (field.element.selectionDirection ?? undefined) !== field.direction
-    ) {
-      field.element.setSelectionRange(field.start, field.end, field.direction);
-    }
-  } else if (
-    range !== undefined &&
-    (selection?.anchorNode !== range.anchor ||
-      selection.anchorOffset !== range.anchorOffset ||
-      selection.focusNode !== range.focus ||
-      selection.focusOffset !== range.focusOffset)
-  ) {
-    selection?.setBaseAndExtent(range.anchor, range.anchorOffset, range.focus, range.focusOffset);
-  }
-}

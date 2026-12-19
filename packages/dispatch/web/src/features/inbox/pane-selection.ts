@@ -11,9 +11,9 @@ import {
 import { focusLost, scrollToNearest } from "../../components/focus-place";
 import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
+import { takesText } from "../../lib/text-entry";
 import { placeInView } from "../doc/readers-place";
 import { focusOnDocument } from "../shell/roving";
-import { takesText } from "../shell/text-entry";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";

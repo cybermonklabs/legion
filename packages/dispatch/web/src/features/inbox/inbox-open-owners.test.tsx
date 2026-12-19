@@ -40,7 +40,7 @@ import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { plannerAgentRow } from "../threads/replies-fixture";
 import { ApprovalRequestReview } from "./ApprovalRequestReview";
-import { BlockContent } from "./PaneDocument";
+import { BlockContent } from "./early-decision";
 import { ThreadBody } from "./ThreadBody";
 
 // Each React part an Inbox open waits on draws its words in an inner box it builds tagged with the

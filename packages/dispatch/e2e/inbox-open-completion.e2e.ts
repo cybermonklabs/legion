@@ -13,6 +13,7 @@
 import { writeFile } from "node:fs/promises";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
 
+import { PLACED_TEST_HOOK } from "../web/src/features/inbox/placed-test-hook";
 import { markdownWorkerThreshold } from "../web/src/features/refs/markdown-worker-threshold";
 import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
 import {
@@ -393,7 +394,7 @@ test("a document thread whose placement moves its host before a body completes e
   );
   await paintedAfterInsertion(page, `${turnOf(placed.root)} p`);
   documentRead.release();
-  const host = `[data-inbox-placed="${placed.root}"] ${target.scope}`;
+  const host = `[${PLACED_TEST_HOOK}="${placed.root}"] ${target.scope}`;
   await expect(pane.locator(host)).toBeVisible();
   const moved = await insertedAt(page, host);
   pictureRead.release();
@@ -2021,7 +2022,7 @@ test("table cells outside their table's sideways scroller at scroll 0, and their
   expectCellsNotCounted(opened, "cells right of the scroller at scroll 0");
   // The code block wraps inside the document's editor, which a placed thread stands in; in the
   // early stage, before placement, it scrolls sideways, so it is read once placed.
-  const placed = `[data-inbox-placed="${a.root}"] ${turnOf(a.root)}`;
+  const placed = `[${PLACED_TEST_HOOK}="${a.root}"] ${turnOf(a.root)}`;
   await expect(inboxPane(page).locator(placed)).toBeVisible();
   expect(
     await codeOverflows(page, placed),
