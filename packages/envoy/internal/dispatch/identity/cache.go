@@ -219,7 +219,9 @@ func (c *Cache) Token(hash [sha256.Size]byte) (KeptToken, bool) {
 	if kept == nil {
 		return KeptToken{}, false
 	}
-	return kept.token, true
+	t := kept.token
+	t.Projects = nil
+	return t, true
 }
 
 // KeepToken keeps token as the answer for the personal token whose SHA-256 is hash, for stands from
