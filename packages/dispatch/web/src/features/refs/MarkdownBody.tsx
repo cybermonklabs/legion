@@ -50,9 +50,12 @@ function markFirstTextBlock(root: HTMLElement, marker: string | null): void {
 }
 
 /** The body whole. A task form's comment draws as nothing: the tree serialized is the one
- *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. */
-const paintBlock: PaintMarkdown = (element, parsed, { serializer }, taskComments, beforeAttach) => {
-  const fragment = serializer.serializeFragment(drawnTree(parsed, taskComments).content);
+ *  `drawnTree` answers, which is `parsed` itself where nothing of it is hidden. The engine is a
+ *  plain parameter, not destructured: the browser suite's probe
+ *  (`e2e/task-drawing/paint-probes.ts`) reads this function's parameters as plain names in the
+ *  built code. */
+const paintBlock: PaintMarkdown = (element, parsed, engine, taskComments, beforeAttach) => {
+  const fragment = engine.serializer.serializeFragment(drawnTree(parsed, taskComments).content);
   beforeAttach?.(fragment);
   element.replaceChildren(fragment);
   finishBlock(element);
