@@ -837,8 +837,10 @@ With nothing exported it starts `dev-stack.sh --callout` itself, passing on its 
 arguments (`--database-url`, `--binaries`), and stops it on exit, which drops its
 databases; against an exported stack it kills that stack's second broker, which the stack
 outlives. Each probe is `natsprobe` (`cmd/natsprobe`), which tries any one subject by
-hand too: as a session it trades the stack's pod token for a broker token, as a service
-it presents `--service-token-file`, and `--no-credential` presents nothing.
+hand too: as a session it trades the stack's pod token for a broker token. A Kubernetes
+role with `AGENT_SECRETS_KEY_DIR` set proves the key in that directory; otherwise the
+probe proves a fresh key. As a service it presents `--service-token-file`, and
+`--no-credential` presents nothing.
 `callout-check.test.sh` holds the verdicts to fakes, including the negative control:
 `CALLOUT_CHECK_GRANT_ALL=1`, a service granting every session's channel, fails line 2, and
 a hub that never drops the killed broker's connection fails line 6.

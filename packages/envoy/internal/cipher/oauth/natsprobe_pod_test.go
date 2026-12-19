@@ -63,9 +63,9 @@ func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 		for k, v := range result.Header {
 			w.Header()[k] = v
 		}
+		answered <- response{status: result.StatusCode, body: string(body)}
 		w.WriteHeader(result.StatusCode)
 		_, _ = w.Write(body)
-		answered <- response{status: result.StatusCode, body: string(body)}
 	}))
 	t.Cleanup(server.Close)
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "natsprobe", Target: "../../../cmd/natsprobe"})

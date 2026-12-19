@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `natsprobe` uses the registered role key when it trades a Kubernetes pod's identity and
+  `AGENT_SECRETS_KEY_DIR` is set. The broker can admit that trade for the role's session instead
+  of refusing the fresh key the probe previously generated.
+time: 2026-12-19T23:19:17Z
+custom:
+    Issue: INFRA-3663
