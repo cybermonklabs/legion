@@ -56,6 +56,11 @@ jobs:
       - uses: ./.github/actions/setup-bazel
         with:
           test-docker: "true"
+      # Scratch only: the first runs stopped at 1.95 GB used of bazel/rc/common.bazelrc's 2 GB
+      # heap, so the server gets room (the home rc is read after it) and the heap steps measure
+      # what the relock needs.
+      - name: Give the Bazel server a 6 GB heap
+        run: echo "startup --host_jvm_args=-Xmx6g" >> "$HOME/.bazelrc"
       # Scratch only: the fixture's lock at the snapshot its marked lines hold, which relock-verify
       # writes and checks, committed in this runner's clone alone, so that the committed leg has a
       # committed lock to give back. The pod's Bazel heap cannot evaluate rules_distroless, so no
