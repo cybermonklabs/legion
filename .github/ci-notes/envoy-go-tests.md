@@ -1,6 +1,6 @@
 # Notes for Envoy's Go test targets
 
-Derivations for the checks and tagged targets of Envoy's Go tests, which the test legs of `.github/workflows/ci.yaml` run as ordinary Bazel targets wherever a change reaches them.
+Derivations for Envoy's Go test targets, which the test legs of `.github/workflows/ci.yaml` run as ordinary Bazel targets wherever a change reaches them.
 
 ## What the backend count counts
 
@@ -32,3 +32,24 @@ internal/cipher/natscallout has one too: that testnats.HubImage (2.15.4) lets a 
 natsgrant and cmd/listener have the edge listener's: the server refuses the edge's user a Dispatch event, and the edge listener starts, relays a send and is reached by a role message through a shared listener under its rendered grant, with no violation, and ends its start, naming its inbox prefix, under a grant without it; natsgrant's rows of the `$JS.API.` reaches run on the clustered hub's nats-server 2.15.4 (testnats.HubImage), which refuses them; a role message of the edge reaches no holder of another project's role; and the relay socket's rows, most of the time, run two edge listeners and the real broker with 30 s tokens, and carry frames and receipts, refuse other sessions' subjects, and close the socket at a token's expiry, a revoke, a Reset, a person's removal, a changed answer and an unreachable broker.
 Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-run the package's untagged tests, which its ordinary targets already run, so each package's natslive target is a `go_tagged_test` (bazel/go/defs.bzl), whose wrapper runs `//tools/bazelci/cmd/tagged-tests` over the package's test files when the test runs and hands the inner test the names it reads off the source (`tools/bazelci/cmd/tagged-tests/tagged.go#TaggedFilter`), and no test name is spelled here.
 A package with no test of the bare tag, or a file whose constraint names the tag in any other shape, fails the target, so it never runs a filter that matches every test.
+
+## The CPUs each race group of the Dispatch API holds
+
+`api_test`, `api_group1_test` and `api_group2_test` (`packages/envoy/internal/dispatch/api/BUILD.bazel`) each carry `cpu:4`.
+Each runs eight of its tests at once (`apiTestParallelism`, server_test.go) on a Postgres of its own, so one group keeps several CPUs busy where Bazel counted one.
+In builds Jobs of `bazel test --config=ci --jobs=6 --local_resources=cpu=6 --local_resources=memory=22000` over the store, api and embedqueue packages, in a test container limited to 8 CPUs, the user and system time of each group and its Postgres over its wall time was 2.9 to 3.9 CPUs beside other tests and 4.3 to 5.6 alone.
+Counted as one CPU each, two groups ran at once (the memory budget admits two of their 7,500 MB reservations), and each took longer.
+Four is what one group keeps busy beside other tests, rounded up; Bazel admits a CPU request once 60 % of it fits, so with six local CPUs a second group (another 2.4) never starts beside a first.
+On 2026-12-17, with each Job's node to itself, main `f70e6663` and the first commit of cybermonklabs/legion#10125 ("test(dispatch): the API's race groups hold the four CPUs their tests use"), which added `cpu:4`, took these times for their slowest race group:
+
+| Node | Without `cpu:4` | With `cpu:4` |
+| --- | --- | --- |
+| n4d-highcpu-32 | 563 s (`20261217T132901Z-f70e66631bc1-3c60`) | 410 s (`20261217T132858Z-3846765c01c3-2a13`) |
+| n4d-highmem-8 | 643 s (`20261217T132859Z-f70e66631bc1-196e`) | 453 s (`20261217T132858Z-3846765c01c3-aaec`) |
+| n4-standard-8 | 860 s, 40 s under the 900 s deadline (`20261217T132857Z-f70e66631bc1-8115`) | 631 s (`20261217T132900Z-3846765c01c3-b7c1`) |
+
+The whole Bazel run took about as long on the two n4d nodes (1,764 and 1,766 s; 2,197 and 2,192 s) and 218 s longer on n4-standard-8 (3,299 and 3,517 s): with `cpu:4` the groups run one after another.
+The 900 s overruns seen in builds Jobs came from sharing a node, not from Bazel's CPU count: two identical Jobs of main held to one n4d-highmem-8 node, each requesting 3.25 CPUs, reached 5.8 and 5.9 cores at their busiest minute and all three race groups of each ran past 900 s (`20261217T142045Z-f70e66631bc1-9a39`, `20261217T142046Z-f70e66631bc1-c3a3`), while the same Job requesting 7.25 CPUs had its node to itself and its slowest group took 598 s (`20261217T142045Z-f70e66631bc1-97a7`).
+In CI, build:ci's `--local_resources=memory=8000` admits one 7,500 MB reservation at a time, so no two race groups run at once in a leg; in merge group run 50040953223 each ran in its own test-arm64 leg (646, 626 and 678 s).
+On a four-CPU leg `cpu:4` takes the whole runner, so the leg's other tests wait for the group: in a leg-shaped run on a four-CPU arm64 container (`api_group1_test` with the store and embedqueue tests, build:ci's memory), `api_group1_test` took 763 s beside the other tests and 653 s after them, and the whole test step 777 and 824 s.
+The 47 s on that step buy the group 110 s of its own deadline.

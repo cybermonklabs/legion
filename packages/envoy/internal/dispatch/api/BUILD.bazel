@@ -2132,7 +2132,9 @@ go_test(
     # is reused until an input changes. Its race binary's resident memory reached 7.1 GB in a
     # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
     services = ["postgres"],  # keep
+    # why: .github/ci-notes/envoy-go-tests.md#the-cpus-each-race-group-of-the-dispatch-api-holds
     tags = [
+        "cpu:4",
         "resources:memory:7500",
         "slow",
     ],  # keep
@@ -2315,8 +2317,9 @@ go_test(
 
 # The tags of api_pg_stat_test, api_norace_test, api_access_plan_test and api_dispatch_cli_test,
 # which start their own Postgres or take api_test's and run at or under 600 s uncached in
-# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s. A part
-# gives these in place of the tags it would inherit.
+# .github/ci/test-times.json: api_test's without slow, which is only for a test above 600 s, and
+# without cpu:4, which is for a race group's eight tests at once. A part gives these in place of the
+# tags it would inherit.
 _API_PART_TAGS = ["resources:memory:7500"]
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
@@ -2324,8 +2327,8 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # test out of its -test.run list wherever its group puts it, and names no -test.skip: go test keeps
 # one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
 # -test.run makes it compile the group's whole pattern again for every test and subtest it
-# matches. Tools belong to each target. Both are slow: .github/ci/test-times.json measures them
-# above 600 s uncached.
+# matches. Tools belong to each target. Each takes api_test's tags, slow among them:
+# .github/ci/test-times.json measures both above 600 s uncached.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2337,10 +2340,6 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     race = "on",
-    tags = [
-        "resources:memory:7500",
-        "slow",
-    ],
     tools = [
         "bun",
         "bun_checkout",
@@ -2359,10 +2358,6 @@ go_test_part(
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 900,
     race = "on",
-    tags = [
-        "resources:memory:7500",
-        "slow",
-    ],
     tools = [
         "bun",
         "bun_checkout",
@@ -2390,8 +2385,7 @@ go_test_part(
 # The dispatch command's test (DISPATCH_CLI) in the race build, on api_test's Postgres: the
 # declared bun runs packages/envoy-client/bin/dispatch.ts from the tree of the files declared here
 # (source_tree), with the node_modules bun_checkout publishes into that tree. Its data is that
-# command's, so an edit to envoy-client reaches this part and no other part of api_test. It gives
-# its own tags, api_test's without slow (_API_PART_TAGS): no test-times row measures it above 600 s.
+# command's, so an edit to envoy-client reaches this part and no other part of api_test.
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
