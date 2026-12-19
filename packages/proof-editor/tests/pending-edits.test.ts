@@ -527,7 +527,7 @@ test("a read of the kept rows whose stored read fails still lists this tab's kep
 
 // A new-form key deletes only its row, and an old-form key that holds a row deletes only that row:
 // two rows of one client and seq under the two forms are two entries.
-test("discarding deletes exactly the keys it is given, in either form", async () => {
+test("discarding by a key that holds a row deletes that row alone, in either form", async () => {
   const artifact = artifactId();
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 1, update: edit(91, "a") });
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 2, update: edit(91, "b") });

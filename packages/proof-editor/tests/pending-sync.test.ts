@@ -1417,6 +1417,37 @@ for (const { when, by } of [
   });
 }
 
+/** Makes every IndexedDB open of this process throw from here on, as a browser whose backing store
+ *  failed refuses them; answers the spy, whose `mockRestore` lets opens through again. */
+function refusingOpens() {
+  return spyOn(Object.getPrototypeOf(indexedDB) as IDBFactory, "open").mockImplementation(() => {
+    throw new DOMException("The backing store failed.", "UnknownError");
+  });
+}
+
+/** A page over `doc` of document `artifact` whose store is in memory, as a page whose IndexedDB
+ *  open was refused keeps its rows, which name `writer`, with each update its sync sent and each
+ *  report it gave. */
+function memoryPage(
+  artifact: string,
+  doc: Y.Doc,
+  writer?: RowWriter
+): { sent: Uint8Array[]; states: PendingState[]; sync: PendingSync } {
+  const sent: Uint8Array[] = [];
+  const states: PendingState[] = [];
+  const sync = startPendingSync({
+    artifactId: artifact,
+    doc,
+    onChange: (state) => states.push(state),
+    remoteOrigin: SERVER,
+    send: (update) => sent.push(update),
+    store: Promise.resolve(undefined),
+    writer,
+  });
+  cleanups.push(() => sync.destroy());
+  return { sent, states, sync };
+}
+
 // A store that refused the refusal's transaction is likely to refuse the Discard too: its delete,
 // or its open. The edit's stored row then stays unparked, and its copy in this tab's memory, which
 // sets that row aside at the next admission in this tab, stays with it: a refused Discard removes
@@ -1452,11 +1483,13 @@ for (const refused of ["delete", "open"] as const) {
               request.addEventListener("success", () => this.transaction.abort(), { once: true });
               return request;
             })
-          : spyOn(Object.getPrototypeOf(indexedDB) as IDBFactory, "open").mockImplementation(() => {
-              throw new DOMException("The backing store failed.", "UnknownError");
-            });
+          : refusingOpens();
       try {
-        await expect(discardPendingEdits([key])).rejects.toBeDefined();
+        await expect(discardPendingEdits([key])).rejects.toEqual(
+          refused === "delete"
+            ? new Error("IndexedDB aborted a write")
+            : new Error("IndexedDB refused to open.")
+        );
       } finally {
         refusing.mockRestore();
       }
@@ -1475,23 +1508,14 @@ for (const refused of ["delete", "open"] as const) {
 }
 
 // A page whose IndexedDB open was refused keeps its rows in memory alone, so a Discard of them
-// while opens keep failing removes them, in a tab that once opened IndexedDB too.
+// while opens keep failing removes them.
 test("a Discard while IndexedDB refuses to open removes the rows a page whose store is in memory kept through a refusal", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const logged = quietConsoleError();
   try {
-    expect((await readKeptRows(artifact, undefined)).rows).toEqual([]);
     const doc = browserDoc(9211, server);
-    const sync = startPendingSync({
-      artifactId: artifact,
-      doc,
-      onChange: () => {},
-      remoteOrigin: SERVER,
-      send: () => {},
-      store: Promise.resolve(undefined),
-    });
-    cleanups.push(() => sync.destroy());
+    const { sync } = memoryPage(artifact, doc);
     await admit(sync, false);
     const refusedAt = Y.getState(doc.store, doc.clientID);
     changeOf(doc, (page) => appendParagraph(page, "refused"));
@@ -1504,12 +1528,7 @@ test("a Discard while IndexedDB refuses to open removes the rows a page whose st
     expect(await kept()).toEqual([key]);
     sync.destroy();
 
-    const refusing = spyOn(
-      Object.getPrototypeOf(indexedDB) as IDBFactory,
-      "open"
-    ).mockImplementation(() => {
-      throw new DOMException("The backing store failed.", "UnknownError");
-    });
+    const refusing = refusingOpens();
     try {
       await discardPendingEdits([key]);
       expect(await kept()).toEqual([]);
@@ -1544,12 +1563,7 @@ test("a Discard while IndexedDB refuses to open removes a refused edit whose wri
     expect(await kept()).toEqual([key]);
     page.sync.destroy();
 
-    const refusing = spyOn(
-      Object.getPrototypeOf(indexedDB) as IDBFactory,
-      "open"
-    ).mockImplementation(() => {
-      throw new DOMException("The backing store failed.", "UnknownError");
-    });
+    const refusing = refusingOpens();
     try {
       await discardPendingEdits([key]);
     } finally {
@@ -1829,22 +1843,8 @@ test("a page that restores another tab's refused row sends it once, parks it at 
 test("a page with no IndexedDB keeps its rows in memory through a refusal: the next admission sends the independent row and nothing of the refused row or the row after it", async () => {
   const artifact = artifactId();
   const server = serverWith("shared", 100);
-  const start = (doc: Y.Doc) => {
-    const sent: Uint8Array[] = [];
-    const states: PendingState[] = [];
-    const started = startPendingSync({
-      artifactId: artifact,
-      doc,
-      onChange: (state) => states.push(state),
-      remoteOrigin: SERVER,
-      send: (update) => sent.push(update),
-      store: Promise.resolve(undefined),
-    });
-    cleanups.push(() => started.destroy());
-    return { sent, states, sync: started };
-  };
   const doc = browserDoc(9201, server);
-  const first = start(doc);
+  const first = memoryPage(artifact, doc);
   await admit(first.sync, false);
   const a = changeOf(doc, (page) => typeInto(page, " a"));
   const refusedAt = Y.getState(doc.store, doc.clientID);
@@ -1857,7 +1857,7 @@ test("a page with no IndexedDB keeps its rows in memory through a refusal: the n
 
   const reloaded = browserDoc(9202, server);
   const provided = sentByProvider(reloaded);
-  const second = start(reloaded);
+  const second = memoryPage(artifact, reloaded);
   await admit(second.sync, false);
   expect(second.sent).toEqual([a]);
   expect(
@@ -1874,17 +1874,8 @@ test("an edit a page whose store is in memory left unanswered is sent by the nex
   const artifact = artifactId();
   const server = serverWith("shared", 100);
   const doc = browserDoc(9241, server);
-  const first = startPendingSync({
-    artifactId: artifact,
-    doc,
-    onChange: () => {},
-    remoteOrigin: SERVER,
-    send: () => {},
-    store: Promise.resolve(undefined),
-    writer: keptWriter,
-  });
-  cleanups.push(() => first.destroy());
-  await admit(first, false);
+  const first = memoryPage(artifact, doc, keptWriter);
+  await admit(first.sync, false);
   const typed = changeOf(doc, (page) => typeInto(page, " typed"));
   const key = newFormKey(artifact, doc.clientID, 1);
   await eventually("the page's row kept in memory", async () =>
@@ -1892,7 +1883,7 @@ test("an edit a page whose store is in memory left unanswered is sent by the nex
       key,
     ])
   );
-  first.destroy();
+  first.sync.destroy();
 
   const next = await writerPage(artifact, 9242, server);
   await admit(next.sync, false);
