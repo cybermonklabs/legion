@@ -136,7 +136,8 @@ type Deps struct {
 	// Clock is the clock a room query's wait, its flush answer's timeout and an answer's send
 	// bound run on (roomQueries), the awareness relay's send bound (roomSyncSendTimeout,
 	// relayClock), a conditional edit's release bound (conditionalEditReleaseTimeout), a published
-	// write's loss check (publishedLossTimeout, recordPublishedLoss), VerifyMark's wait for a mark
+	// write's loss check (publishedLossTimeout, recordPublishedLoss), the page apply check's store of
+	// a document's read floor (readFloorWriteTimeout, raiseReadFloor), VerifyMark's wait for a mark
 	// (MarkWait, markTimerOn), a cold read's fold (coldReadTimeout), the compaction queue's waits
 	// (compactionQueue), an issue's settlement budget at its close (SettleIssueDocuments),
 	// Shutdown's drain budget (ShutdownDrainBudget) and each room's settlement timer

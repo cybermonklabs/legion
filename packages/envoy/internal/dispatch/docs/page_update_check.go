@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -35,13 +36,54 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
+// pageApply is what pageApplies holds for a page's origin while its apply runs: the schema version
+// its page was admitted at (schemaPage.version), which the page apply check holds against the
+// room's required version.
+type pageApply struct {
+	admitted int
+}
+
+// admittedOf is the version origin's page was admitted at, and whether origin is a page's apply
+// now inside onPeerUpdate.
+func (s *Service) admittedOf(origin any) (int, bool) {
+	value, page := s.pageApplies.Load(origin)
+	if !page {
+		return 0, false
+	}
+	return value.(pageApply).admitted, true
+}
+
+// readFloorWriteTimeout bounds the page apply check's store of a document's read floor
+// (raiseReadFloor): the wait for a rooms-pool connection and the statement together, since the
+// check runs on whatever goroutine applies the frame, under the room's write lock, and has no
+// request context. It runs on the service's clock (Deps.Clock), so a test that holds the write
+// ends it by moving a fake past it.
+const readFloorWriteTimeout = 5 * time.Second
+
+// raiseReadFloor stores room's read floor at version, on the rooms pool (PgVersioned.RaiseReadFloor)
+// under a context of its own bounded by readFloorWriteTimeout: the page apply check's write before
+// a frame that introduces a content shape commits.
+func (s *Service) raiseReadFloor(room string, version int) error {
+	ctx, cancel := s.clock.WithTimeout(context.Background(), readFloorWriteTimeout)
+	defer cancel()
+	return s.persistence.RaiseReadFloor(ctx, room, version)
+}
+
 // installPageUpdateCheck runs after the room's trusted load. The judged-origin predicate, guarded
-// queue and membership check therefore never see that load.
-func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) {
+// queue and page apply check therefore never see that load. The check reads rendering's facts
+// (roomFacts), which the room's commit note keeps under the same lock, and stores the room's read
+// floor through raiseReadFloor.
+func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc, rendering *roomRendering) {
 	fragment := doc.GetXmlFragment(fragmentName)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, s.pageCheckJudged))
+	doc.SetApplyCheck(pageCheck{
+		fragment:   fragment,
+		room:       rendering,
+		admittedOf: s.admittedOf,
+		raiseFloor: func(version int) error { return s.raiseReadFloor(room, version) },
+		judged:     s.pageCheckJudged,
+	}.check)
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 }
 
@@ -178,106 +220,189 @@ func (r *pageUpdateRefusal) Error() string {
 	return out.String()
 }
 
-// insertedMembershipCheck is shared by live page applies and scratch reads of guarded history.
-// It reads only inserted items and their parent chains, never a block's children or the whole
-// document. judged is nil in production; a test records exactly the items the check visits.
-func insertedMembershipCheck(fragment *crdt.YXmlFragment, judged func(crdt.InsertedItem)) func(any, *crdt.ApplyView) error {
-	return func(_ any, view *crdt.ApplyView) error {
-		if view.Drained() {
-			// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
-			// content lands in a separate transaction, whose view is not a drain.
-			return nil
+// roomFacts is what the page apply check reads of the room under the document's write lock, which
+// the room's commit note keeps (roomRendering): the room's required version, whether it holds a
+// content shape, and the highest since among the content shapes it holds.
+type roomFacts interface {
+	requiredVersion() int
+	holdsShape(pmdoc.Element) bool
+	contentSince() int
+}
+
+// staleFrameRefusal is the page apply check's refusal of a frame from a page admitted at admitted,
+// below required, the room's required version: the page cannot represent everything the room
+// holds, so nothing it sends may apply. onPeerUpdate revokes its admission and closes it.
+type staleFrameRefusal struct {
+	admitted, required int
+}
+
+func (r staleFrameRefusal) Error() string {
+	return fmt.Sprintf("a page admitted at schema version %d sent a document update, and the document's read version is %d", r.admitted, r.required)
+}
+
+// floorWriteFailure is the page apply check's refusal of a page's frame that introduces a content
+// shape of read version since, whose read floor the store did not take (err). onPeerUpdate closes
+// the page with the transient DOC_BUSY, and its next try writes the floor again.
+type floorWriteFailure struct {
+	since int
+	err   error
+}
+
+func (f floorWriteFailure) Error() string {
+	return fmt.Sprintf("store the document's read floor at %d before the update that introduces its content: %v", f.since, f.err)
+}
+
+func (f floorWriteFailure) Unwrap() error { return f.err }
+
+// pageUpdateCheck is the page apply check (pageCheck) over fragment, reading room's facts, the
+// version each page was admitted at (admittedOf) and storing the document's read floor through
+// raiseFloor, nil where nothing stores one.
+func pageUpdateCheck(fragment *crdt.YXmlFragment, room roomFacts, admittedOf func(origin any) (int, bool), raiseFloor func(version int) error) func(any, *crdt.ApplyView) error {
+	return pageCheck{fragment: fragment, room: room, admittedOf: admittedOf, raiseFloor: raiseFloor}.check
+}
+
+// pageCheck is the page apply check, which ygo runs for each judged apply under the document's
+// write lock, after the update's delete set applies and before the commit; its refusal rolls the
+// whole apply back. It is shared by live page applies and scratch reads of guarded history. Its
+// membership step reads only inserted items and their parent chains, never a block's children or
+// the whole document. judged is nil in production; a test records exactly the items the check
+// visits.
+type pageCheck struct {
+	fragment   *crdt.YXmlFragment
+	room       roomFacts
+	admittedOf func(origin any) (int, bool)
+	raiseFloor func(version int) error
+	judged     func(crdt.InsertedItem)
+}
+
+// check judges one apply, in this order: a drain of the ordinary pending queue passes; a page
+// admitted below the room's required version is refused whatever it sends (staleFrameRefusal),
+// which a guarded landing, having no page, skips; every inserted item the schema never admits is
+// refused, and so is a content shape this build does not create into a room that holds none
+// (pmdoc.AdmitsChildHolding); and an apply that inserts a content shape the room does not hold
+// stores the document's read floor at that shape's read version before it commits, or is refused:
+// a page's with floorWriteFailure, a guarded landing's with a plain error, on which ygo keeps its
+// structs guarded for a later try rather than dropping them as it drops a refusal's items.
+func (c pageCheck) check(origin any, view *crdt.ApplyView) error {
+	if view.Drained() {
+		// An ordinary drain contains only legacy or already durable, unjudged bytes. Guarded
+		// content lands in a separate transaction, whose view is not a drain.
+		return nil
+	}
+	admitted, page := c.admittedOf(origin)
+	if page {
+		if required := c.room.requiredVersion(); admitted < required {
+			return staleFrameRefusal{admitted: admitted, required: required}
 		}
-		locations := membershipLocations{view: view, root: fragment, memo: make(map[crdt.SharedType]membershipLocation)}
-		var refusal pageUpdateRefusal
-		seen := make(map[crdt.SharedType]bool)
-		parents := view.ChangedTypes()
-		for at := 0; at < len(parents); at++ {
-			parent := parents[at]
-			if seen[parent] {
+	}
+	introduced, err := c.membership(view)
+	if err != nil || introduced == 0 || c.raiseFloor == nil {
+		return err
+	}
+	if err := c.raiseFloor(introduced); err != nil {
+		if page {
+			return floorWriteFailure{since: introduced, err: err}
+		}
+		return fmt.Errorf("store the document's read floor at %d before a guarded landing that introduces its content: %w", introduced, err)
+	}
+	return nil
+}
+
+// membership judges every item the apply inserts against the schema's alphabets, and answers the
+// highest read version among the content shapes it inserts that the room does not hold, 0 where it
+// inserts none, or the refusal of the items it does not admit.
+func (c pageCheck) membership(view *crdt.ApplyView) (introduced int, err error) {
+	locations := membershipLocations{view: view, root: c.fragment, memo: make(map[crdt.SharedType]membershipLocation)}
+	var refusal pageUpdateRefusal
+	seen := make(map[crdt.SharedType]bool)
+	parents := view.ChangedTypes()
+	for at := 0; at < len(parents); at++ {
+		parent := parents[at]
+		if seen[parent] {
+			continue
+		}
+		seen[parent] = true
+		place := locations.of(parent)
+		if !place.live {
+			continue
+		}
+		for _, item := range view.Inserted(parent) {
+			if arrivesDeleted(view, parent, item) {
 				continue
 			}
-			seen[parent] = true
-			place := locations.of(parent)
-			if !place.live {
-				continue
+			if c.judged != nil {
+				c.judged(item)
 			}
-			for _, item := range view.Inserted(parent) {
-				if arrivesDeleted(view, parent, item) {
+			// inserted, the description a refusal names, is built only for a refused item.
+			var rule error
+			var inserted string
+			var since int
+			switch node := parent.(type) {
+			case *crdt.YXmlElement:
+				if item.Key != "" {
+					if rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content); rule != nil {
+						inserted = fmt.Sprintf("attribute %q", item.Key)
+					}
+					break
+				}
+				inserted, rule, since = checkInsertedChild(node.NodeName, place.depth, item, c.room.holdsShape)
+			case *crdt.YXmlFragment:
+				inserted, rule, since = checkInsertedChild("", place.depth, item, c.room.holdsShape)
+			case *crdt.YXmlText:
+				if item.Key != "" {
+					// The reader ignores keyed entries on a text.
 					continue
 				}
-				if judged != nil {
-					judged(item)
-				}
-				// inserted, the description a refusal names, is built only for a refused item.
-				var rule error
-				var inserted string
-				switch node := parent.(type) {
-				case *crdt.YXmlElement:
-					if item.Key != "" {
-						if rule = pmdoc.CheckAttribute(node.NodeName, item.Key, item.Content); rule != nil {
-							inserted = fmt.Sprintf("attribute %q", item.Key)
-						}
-						break
+				switch content := item.Content.(type) {
+				case *crdt.ContentFormat:
+					if content.Val == nil {
+						continue // A null format ends a mark; it inserts no mark.
 					}
-					inserted, rule = checkInsertedChild(node.NodeName, place.depth, item)
-				case *crdt.YXmlFragment:
-					inserted, rule = checkInsertedChild("", place.depth, item)
-				case *crdt.YXmlText:
-					if item.Key != "" {
-						// The reader ignores keyed entries on a text.
+					if rule = pmdoc.CheckMark(place.typ, content.Key, content.Val); rule != nil {
+						inserted = fmt.Sprintf("mark %q", content.Key)
+					}
+				case *crdt.ContentString:
+					if content.Str == "" {
 						continue
 					}
-					switch content := item.Content.(type) {
-					case *crdt.ContentFormat:
-						if content.Val == nil {
-							continue // A null format ends a mark; it inserts no mark.
-						}
-						if rule = pmdoc.CheckMark(place.typ, content.Key, content.Val); rule != nil {
-							inserted = fmt.Sprintf("mark %q", content.Key)
-						}
-					case *crdt.ContentString:
-						if content.Str == "" {
-							continue
-						}
-						inserted, rule = "text", checkInsertedText(place.typ, place.depth)
-					case *crdt.ContentEmbed:
-						if _, text := content.Val.(string); text {
-							rule = checkInsertedText(place.typ, place.depth)
-						} else {
-							rule = fmt.Errorf("%w: unsupported yjs text embed %T", pmdoc.ErrSchema, content.Val)
-						}
-						if rule != nil {
-							inserted = fmt.Sprintf("text embed %T", content.Val)
-						}
-					default:
-						// As readUnsharedText does, ignore non-text content wrappers.
-						continue
+					inserted, rule = "text", checkInsertedText(place.typ, place.depth)
+				case *crdt.ContentEmbed:
+					if _, text := content.Val.(string); text {
+						rule = checkInsertedText(place.typ, place.depth)
+					} else {
+						rule = fmt.Errorf("%w: unsupported yjs text embed %T", pmdoc.ErrSchema, content.Val)
+					}
+					if rule != nil {
+						inserted = fmt.Sprintf("text embed %T", content.Val)
 					}
 				default:
-					continue // The fragment's reader does not descend into other shared types.
+					// As readUnsharedText does, ignore non-text content wrappers.
+					continue
 				}
-				if rule != nil {
-					refusal.failures = append(refusal.failures, pageItemRefusal{
-						id: item.ID, block: place.block, typ: place.typ, inserted: inserted, rule: rule,
-					})
-				}
-				if item.Type != nil && item.Key == "" {
-					// Newly inserted types need not be in ChangedTypes. Their own inserted items
-					// belong to this apply too, including a child of a newly inserted typed block.
-					parents = append(parents, item.Type)
-				}
+			default:
+				continue // The fragment's reader does not descend into other shared types.
+			}
+			if rule != nil {
+				refusal.failures = append(refusal.failures, pageItemRefusal{
+					id: item.ID, block: place.block, typ: place.typ, inserted: inserted, rule: rule,
+				})
+			}
+			introduced = max(introduced, since)
+			if item.Type != nil && item.Key == "" {
+				// Newly inserted types need not be in ChangedTypes. Their own inserted items
+				// belong to this apply too, including a child of a newly inserted typed block.
+				parents = append(parents, item.Type)
 			}
 		}
-		if len(refusal.failures) == 0 {
-			return nil
-		}
-		ids := make([]crdt.ID, len(refusal.failures))
-		for index, failure := range refusal.failures {
-			ids[index] = failure.id
-		}
-		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 	}
+	if len(refusal.failures) == 0 {
+		return introduced, nil
+	}
+	ids := make([]crdt.ID, len(refusal.failures))
+	for index, failure := range refusal.failures {
+		ids[index] = failure.id
+	}
+	return 0, &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
 }
 
 // arrivesDeleted reports whether item is deleted as the apply leaves it: such an item inserts
@@ -330,8 +455,12 @@ func sameAttributeValue(a, b any) bool {
 }
 
 // checkInsertedChild judges item, a child inserted under a node of type parent at depth, and
-// describes it for a refusal; the description is empty when the child is admitted.
-func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (string, error) {
+// describes it for a refusal; the description is empty when the child is admitted. A child that
+// only a wider content rule parent's type declares admits is admitted where holds says the room
+// holds that shape, or where this build creates it (pmdoc.AdmitsChildHolding), and since is then
+// that shape's read version, which the apply introduces into a room that holds none of it; since
+// is 0 for every other child.
+func checkInsertedChild(parent string, depth int, item crdt.InsertedItem, holds func(pmdoc.Element) bool) (inserted string, rule error, since int) {
 	var child string
 	switch node := item.Type.(type) {
 	case *crdt.YXmlElement:
@@ -339,15 +468,34 @@ func checkInsertedChild(parent string, depth int, item crdt.InsertedItem) (strin
 	case *crdt.YXmlText:
 		child = "text"
 	default:
-		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type)
+		return fmt.Sprintf("child %T", item.Content), fmt.Errorf("%w: unexpected yjs child %T", pmdoc.ErrSchema, item.Type), 0
 	}
-	if !pmdoc.AdmitsChild(parent, child) {
-		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child)
+	held := false
+	var unheld []pmdoc.Element
+	admitted := pmdoc.AdmitsChildHolding(parent, child, func(e pmdoc.Element) bool {
+		if holds(e) {
+			held = true
+			return true
+		}
+		unheld = append(unheld, e)
+		return false
+	})
+	if !admitted {
+		if len(unheld) > 0 {
+			return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q holds child %q only as %s, which this Dispatch build reads but cannot create yet",
+				pmdoc.ErrSchema, parent, child, unheld[0]), 0
+		}
+		return fmt.Sprintf("child %q", child), fmt.Errorf("%w: node %q never admits child %q", pmdoc.ErrSchema, parent, child), 0
 	}
 	if err := pmdoc.DepthError(depth + 1); err != nil {
-		return fmt.Sprintf("child %q", child), err
+		return fmt.Sprintf("child %q", child), err, 0
 	}
-	return "", nil
+	if !held && len(unheld) > 0 {
+		// The last shape asked about is the one this build creates, which admitted the child.
+		versions, _ := unheld[len(unheld)-1].ContentVersions()
+		since = versions.Since
+	}
+	return "", nil, since
 }
 
 func checkInsertedText(parent string, depth int) error {
@@ -406,14 +554,43 @@ func (m *membershipLocations) of(node crdt.SharedType) membershipLocation {
 	return place
 }
 
-// restoreGuardedScratch judges only guarded landings. Durable bytes applied before or after it
-// stay unjudged, and an incomplete group stays out of the scratch document's encodes.
+// restoreGuardedScratch judges only guarded landings, by the page apply check's membership step,
+// against the content shapes doc's own tree holds before they land (scratchFacts): a cold read of
+// the stored history then admits what the live room admits. Durable bytes applied before or after
+// it stay unjudged, and an incomplete group stays out of the scratch document's encodes. A scratch
+// stores no read floor: the live room's landing of the same bytes does.
 func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 	if len(guarded) == 0 {
 		return nil
 	}
 	fragment := doc.GetXmlFragment(fragmentName)
+	facts := scratchFacts{since: pmdoc.SchemaVersion()}
+	if tree, err := pmdoc.Read(fragment); err == nil {
+		facts.since, facts.shapes = pmdoc.BlockFacts(tree)
+	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, nil))
+	doc.SetApplyCheck(pageUpdateCheck(fragment, facts, func(any) (int, bool) { return 0, false }, nil))
 	return doc.ApplyGuardedUpdateV1(guarded)
+}
+
+// scratchFacts is the roomFacts of a document no room holds, read once from its tree before the
+// guarded bytes land: its since and the content shapes it holds; for a tree that does not read,
+// this build's version and none, as a room counts a block that does not read.
+type scratchFacts struct {
+	since  int
+	shapes []pmdoc.Element
+}
+
+func (f scratchFacts) requiredVersion() int { return f.since }
+
+func (f scratchFacts) holdsShape(e pmdoc.Element) bool { return slices.Contains(f.shapes, e) }
+
+func (f scratchFacts) contentSince() int {
+	highest := 0
+	for _, e := range f.shapes {
+		if versions, declared := e.ContentVersions(); declared {
+			highest = max(highest, versions.Since)
+		}
+	}
+	return highest
 }

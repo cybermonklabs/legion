@@ -81,6 +81,15 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 	}
 	types = append(types, "", "unknown_node")
 	slices.Sort(types)
+	// A node type whose manifest declares a wider content rule admits that rule's children too,
+	// once the room holds the shape (AdmitsChildHolding): its held alphabet.
+	held := map[string][]string{
+		"requirement": blocks,
+		"plan_task":   blocks,
+		"check":       blocks,
+		"reading":     blocks,
+	}
+	always := func(Element) bool { return true }
 	for _, parent := range types {
 		name := parent
 		if name == "" {
@@ -93,9 +102,81 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 				if got := AdmitsChild(parent, child); got != want {
 					t.Errorf("AdmitsChild(%q, %q) = %t, want %t", parent, child, got, want)
 				}
+				want = want || slices.Contains(held[parent], child)
+				if got := AdmitsChildHolding(parent, child, always); got != want {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding every shape = %t, want %t", parent, child, got, want)
+				}
 			}
 		})
 	}
+}
+
+// The shipped manifest's wider rule admits, under each node type that declares it, a child the
+// type's own rule does not, where this build creates that shape or the document already holds it,
+// and never otherwise; holds is asked about that shape first, so a caller learns each shape a child
+// would add even where this build creates it. A child the type's own rule admits is admitted as
+// AdmitsChild admits it, without asking.
+func TestAdmitsChildHolding(t *testing.T) {
+	// Not parallel: a subtest makes this process create what its manifest stages
+	// (CreateStagedForTest), which is the whole process's.
+	blocks := []string{
+		"paragraph", "heading", "blockquote", "bullet_list", "ordered_list",
+		"code_block", "hr", "table", "footnote_definition", "frontmatter",
+		"callout", "ask", "requirement", "plan_task", "check", "decision", "plan_role",
+	}
+	for _, typ := range widenedTypes {
+		t.Run(typ, func(t *testing.T) {
+			shape := widenedElement(typ)
+			for _, child := range append(slices.Clone(blocks), "list_item", "reading", "text") {
+				var asked []Element
+				holds := func(held bool) func(Element) bool {
+					return func(e Element) bool {
+						asked = append(asked, e)
+						return held
+					}
+				}
+				base := child == "paragraph"
+				wider := slices.Contains(blocks, child)
+				if got := AdmitsChildHolding(typ, child, holds(false)); got != base {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding no shape = %t, want %t", typ, child, got, base)
+				}
+				asked = nil
+				if got := AdmitsChildHolding(typ, child, holds(true)); got != wider {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding its shape = %t, want %t", typ, child, got, wider)
+				}
+				if want := wider && !base; (len(asked) > 0) != want || (want && !slices.Equal(asked, []Element{shape})) {
+					t.Errorf("AdmitsChildHolding(%q, %q) asked about %v, want %v alone where only the wider rule admits the child", typ, child, asked, shape)
+				}
+				other := Element{Kind: ContentElement, Block: "callout", Name: string(BlockContentBlocks)}
+				if got := AdmitsChildHolding(typ, child, func(e Element) bool { return e == other }); got != base {
+					t.Errorf("AdmitsChildHolding(%q, %q) holding another type's shape = %t, want %t", typ, child, got, base)
+				}
+			}
+			t.Run("created", func(t *testing.T) {
+				restore := CreateStagedForTest()
+				defer restore()
+				var asked []Element
+				if !AdmitsChildHolding(typ, "bullet_list", func(e Element) bool { asked = append(asked, e); return false }) {
+					t.Errorf("AdmitsChildHolding(%q, \"bullet_list\") where this process creates the shape = false, want true", typ)
+				}
+				if !slices.Equal(asked, []Element{shape}) {
+					t.Errorf("AdmitsChildHolding(%q, \"bullet_list\") asked about %v where this process creates the shape, want %v", typ, asked, shape)
+				}
+				if AdmitsChildHolding(typ, "list_item", func(Element) bool { return false }) {
+					t.Errorf("AdmitsChildHolding(%q, \"list_item\") where this process creates the shape = true; a bare list item stands in no block+", typ)
+				}
+			})
+		})
+	}
+	t.Run("a type with no wider rule", func(t *testing.T) {
+		for _, parent := range []string{"", "callout", "ask", "decision", "list_item", "paragraph"} {
+			for _, child := range append(slices.Clone(blocks), "list_item", "reading", "text") {
+				if got, want := AdmitsChildHolding(parent, child, func(Element) bool { return true }), AdmitsChild(parent, child); got != want {
+					t.Errorf("AdmitsChildHolding(%q, %q) = %t, want AdmitsChild's %t", parent, child, got, want)
+				}
+			}
+		}
+	})
 }
 
 func TestTheBoundaryRowsOfTheSpec(t *testing.T) {

@@ -111,12 +111,153 @@ type roomRendering struct {
 	// rendering is not nil.
 	verdict atomic.Int32
 
+	// sinceCounts counts the room's blocks by their since and shapeCounts by each content shape
+	// they hold (roomBlock.since, shapes): a count that reaches zero is deleted, so each is a fold
+	// over blocks. required is the highest since with a count, floored at the empty document's
+	// since: the version a page must read at to represent all of the room, which a socket's
+	// admission reads without the lock. The note keeps them under the document's write lock
+	// (countTouched, rebuildFacts), and the load first (keepRendering). factsUnknown is set by a
+	// note that panicked, which leaves required at least this build's version; while it is set the
+	// room holds no shape (holdsShape), its content since is this build's version (contentSince),
+	// and each commit renders whole, which counts them again. revoke closes the room's sockets
+	// admitted below a version the note raised (Service.revokeBelow), set by the load before it
+	// arms the note; nil for a rendering state no load made.
+	sinceCounts  map[int]int32
+	shapeCounts  map[pmdoc.Element]int32
+	factsUnknown bool
+	required     atomic.Int64
+	revoke       func(required, contentSince int)
+
 	// paths is the service's count of the way each rendering was had (renderPathCounts), hooks
 	// its test hooks (commitHooks), and logger its logger (Service.logger), which keepRendering
 	// hands over and each line of the rendering state resolves (logTo).
 	paths  *renderPathCounts
 	hooks  *commitHooks
 	logger *slog.Logger
+}
+
+// emptyDocument is a document with no block, whose since floors a room's required version.
+var emptyDocument = &pmdoc.Node{Type: "doc"}
+
+// requiredVersion is the room's required version (roomRendering.required), read without the lock.
+func (r *roomRendering) requiredVersion() int {
+	return int(r.required.Load())
+}
+
+// holdsShape reports whether a block of the room holds the content shape e; false while the
+// room's facts are unknown. The caller holds the document's lock.
+func (r *roomRendering) holdsShape(e pmdoc.Element) bool {
+	return !r.factsUnknown && r.shapeCounts[e] > 0
+}
+
+// contentSince is the highest since among the content shapes the room holds, 0 for none, and this
+// build's version while the room's facts are unknown. The caller holds the document's lock.
+func (r *roomRendering) contentSince() int {
+	if r.factsUnknown {
+		return pmdoc.SchemaVersion()
+	}
+	highest := 0
+	for e := range r.shapeCounts {
+		if versions, declared := e.ContentVersions(); declared {
+			highest = max(highest, versions.Since)
+		}
+	}
+	return highest
+}
+
+// count adds block's facts to the room's counts by by, 1 or -1. A block with since 0 is one the
+// room has not counted.
+func (r *roomRendering) count(block roomBlock, by int32) {
+	if block.since == 0 {
+		return
+	}
+	if r.sinceCounts == nil {
+		r.sinceCounts = make(map[int]int32)
+	}
+	if n := r.sinceCounts[block.since] + by; n == 0 {
+		delete(r.sinceCounts, block.since)
+	} else {
+		r.sinceCounts[block.since] = n
+	}
+	if len(block.shapes) > 0 && r.shapeCounts == nil {
+		r.shapeCounts = make(map[pmdoc.Element]int32)
+	}
+	for _, e := range block.shapes {
+		if n := r.shapeCounts[e] + by; n == 0 {
+			delete(r.shapeCounts, e)
+		} else {
+			r.shapeCounts[e] = n
+		}
+	}
+}
+
+// settleRequired makes required the highest since with a count, floored at the empty document's.
+func (r *roomRendering) settleRequired() {
+	highest := pmdoc.DocumentSince(emptyDocument)
+	for since := range r.sinceCounts {
+		highest = max(highest, since)
+	}
+	r.required.Store(int64(highest))
+}
+
+// countTouched moves the room's counts by a commit spliced into its rendering or taken from a
+// published write: each block touch deleted leaves them, and each block it changed or inserted
+// (touch's reread) leaves with the facts it had and comes back with those of its tree as this
+// commit read it (readBlock), which the splice validated, or which is the published write's
+// validated tree.
+func (r *roomRendering) countTouched(blocks []roomBlock) {
+	for _, block := range r.scratch.dropped {
+		r.count(block, -1)
+	}
+	for _, index := range r.scratch.reread {
+		r.count(blocks[index], -1)
+		blocks[index].since, blocks[index].shapes = pmdoc.BlockFacts(r.scratch.nodes[index])
+		r.count(blocks[index], 1)
+	}
+	r.settleRequired()
+}
+
+// rebuildFacts counts blocks again from nothing: each block's facts from whole, the whole tree read
+// of the state, where it holds one top-level node for each block, each an element, and otherwise
+// from the block read through view and validated alone. A block that does not read - newer
+// content, outside the schema, a child that is no element - holds no shape the room knows and
+// counts its old since or this build's version, whichever is higher, so the room holds back every
+// page below this build. The facts are known from here.
+func (r *roomRendering) rebuildFacts(view *crdt.ApplyView, blocks []roomBlock, whole *pmdoc.Node) {
+	clear(r.sinceCounts)
+	clear(r.shapeCounts)
+	byChild := whole != nil && len(whole.Children) == len(blocks)
+	for _, block := range blocks {
+		if _, element := block.node.(*crdt.YXmlElement); !element {
+			byChild = false
+			break
+		}
+	}
+	for index := range blocks {
+		block := &blocks[index]
+		if byChild {
+			block.since, block.shapes = pmdoc.BlockFacts(whole.Children[index])
+		} else {
+			block.since, block.shapes = readBlockFacts(view, block.node, block.since)
+		}
+		r.count(*block, 1)
+	}
+	r.factsUnknown = false
+	r.settleRequired()
+}
+
+// readBlockFacts is the facts of node, a top-level child of the room's fragment, read through view
+// and validated as a block of a document; for one that does not read, no shape and old or this
+// build's version, whichever is higher.
+func readBlockFacts(view *crdt.ApplyView, node crdt.SharedType, old int) (int, []pmdoc.Element) {
+	if element, ok := node.(*crdt.YXmlElement); ok {
+		if tree, err := pmdoc.ReadBlockForRenderingInView(view, element); err == nil {
+			if _, err := pmdoc.ValidateReadDocument(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{tree}}); err == nil {
+				return pmdoc.BlockFacts(tree)
+			}
+		}
+	}
+	return max(old, pmdoc.SchemaVersion()), nil
 }
 
 type schemaVerdict int32
@@ -159,14 +300,15 @@ func (s *Service) residentRendering(ctx context.Context, room string) (*crdt.Doc
 	return live, s.renderingOf(live), nil
 }
 
-// residentVerdict is the schemaVerdict the room's last commit, or its load, recorded. A room
-// without a resident rendering state, including a stale room, has verdictUnknown.
-func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, error) {
+// residentVerdict is the schemaVerdict the room's last commit, or its load, recorded, with the
+// rendering state it read it from. A room without a resident rendering state, including a stale
+// room, has verdictUnknown and none.
+func (s *Service) residentVerdict(ctx context.Context, room string) (schemaVerdict, *roomRendering, error) {
 	_, rendering, err := s.residentRendering(ctx, room)
 	if err != nil || rendering == nil {
-		return verdictUnknown, err
+		return verdictUnknown, nil, err
 	}
-	return schemaVerdict(rendering.verdict.Load()), nil
+	return schemaVerdict(rendering.verdict.Load()), rendering, nil
 }
 
 // layoutRendering is the markdown, layout and block offsets of one immutable rendering of a
@@ -362,12 +504,16 @@ func (n *commitNote) MarshalJSON() ([]byte, error) {
 
 // roomBlock is one top-level child of the room's fragment as the rendering state records it: the
 // child (an element, or a text, which no document inside the schema holds at its top level), its
-// block id ("" for none), and the non-empty credited block ids its tree holds (each ask, decision
-// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them).
+// block id ("" for none), the non-empty credited block ids its tree holds (each ask, decision
+// and reading, as pmdoc.WalkCreditedBlocks reads them and askBlockIDs collects them), and its facts:
+// its since and the content shapes it holds (pmdoc.BlockFacts), since 0 for a block the room has
+// not counted yet.
 type roomBlock struct {
-	node crdt.SharedType
-	id   string
-	asks []string
+	node   crdt.SharedType
+	id     string
+	asks   []string
+	since  int
+	shapes []pmdoc.Element
 }
 
 // takenRendering is a write's fork read (forkReadMark) and the commit position of the last commit
@@ -379,8 +525,8 @@ type takenRendering struct {
 
 // noteScratch is what the note reuses from one commit to the next, under the document's write
 // lock: the touched blocks, the old blocks' indices, the new blocks and the trees read of them by
-// index, the runs a splice reads, and a spare list of blocks. Each is cleared when the note
-// returns, so it holds no reference to a block between commits.
+// index, the blocks the commit deleted, the runs a splice reads, and a spare list of blocks. Each
+// is cleared when the note returns, so it holds no reference to a block between commits.
 type noteScratch struct {
 	changed     map[crdt.SharedType]struct{}
 	tops        map[crdt.SharedType]topBlockResult
@@ -389,6 +535,7 @@ type noteScratch struct {
 	reread      []int
 	droppedAsks bool
 	nodes       []*pmdoc.Node
+	dropped     []roomBlock
 	runs        []pmdoc.BlockRun
 	spare       []roomBlock
 }
@@ -405,9 +552,10 @@ func (s *noteScratch) clear() {
 	clear(s.path)
 	clear(s.index)
 	clear(s.nodes)
+	clear(s.dropped)
 	clear(s.spare)
 	s.droppedAsks = false
-	s.path, s.reread, s.nodes, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.runs[:0], s.spare[:0]
+	s.path, s.reread, s.nodes, s.dropped, s.runs, s.spare = s.path[:0], s.reread[:0], s.nodes[:0], s.dropped[:0], s.runs[:0], s.spare[:0]
 }
 
 // commitHooks are the service's test hooks of the rooms' commit notes, deliveries and queued
@@ -436,6 +584,10 @@ type commitHooks struct {
 	beforeResidentBuildPublish atomic.Pointer[func(room string)]
 	// beforeStoredTextCounts runs in storedText after allClassified and before the unstored counts.
 	beforeStoredTextCounts atomic.Pointer[func(room string)]
+	// beforeCommitClass runs inside the note, under the document's write lock, once the note has
+	// moved the fragment generation and before it classifies the commit, so a test can make the
+	// note panic there.
+	beforeCommitClass atomic.Pointer[func(room string)]
 }
 
 // note is the room's commit note (crdt.WithCommitNote), which ygo runs under the document's write
@@ -443,18 +595,23 @@ type commitHooks struct {
 // view, a read of the state the commit left. It moves the commit position and, where the commit
 // changed anything under the fragment, the fragment generation of the resident read, clearing its
 // entry, rendering and flight; classifies the commit (roomRendering) through view's reads
-// alone; brings the rendering state to the state the commit left; offers the resident read this
-// commit's rendering at the generation it moved to; and answers the commit's commitNote.
+// alone; brings the rendering state, the room's facts among it, to the state the commit left;
+// offers the resident read this commit's rendering at the generation it moved to; closes every
+// socket of the room admitted below a required version or content since the commit raised
+// (revoke), before ygo logs the commit, so the commit's fan-out reaches no such socket; and
+// answers the commit's commitNote.
 //
 // A panic in it is its own to answer (ygo would raise it to the committing caller once the lock is
 // released): the commit counts as a content change with no ask blocks known and an unknown
 // verdict, and the room drops its rendering, so the commits after it render whole until one
-// renders.
+// renders; and the room's facts are unknown until a whole render counts them again, its required
+// version at least this build's, which holds back only pages below this build.
 func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value any) {
 	r.seq++
 	note := &commitNote{seq: r.seq}
 	moved := false
 	fragment := r.fragment
+	required, content := r.requiredVersion(), r.contentSince()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if !moved {
@@ -463,10 +620,15 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 			r.rendering, r.asks = nil, nil
 			r.verdict.Store(int32(verdictUnknown))
 			r.blocks = appendChildBlocks(nil, view, fragment)
+			r.factsUnknown = true
+			r.required.Store(int64(max(r.requiredVersion(), pmdoc.SchemaVersion())))
 			note.contentChanged, note.asks, note.verdict = true, nil, verdictUnknown
 			logTo(r.logger).Error("dispatch: the room's commit note failed; the commit counts as a content change", "room", r.room, "panic", recovered)
 		}
 		r.scratch.clear()
+		if raised, held := r.requiredVersion(), r.contentSince(); r.revoke != nil && (raised > required || held > content) {
+			r.revoke(raised, held)
+		}
 		r.noted(note)
 		value = note
 	}()
@@ -490,17 +652,25 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		r.moveGeneration()
 	}
 	moved = true
+	if r.hooks != nil {
+		if hook := r.hooks.beforeCommitClass.Load(); hook != nil {
+			(*hook)(r.room)
+		}
+	}
 
 	before := r.rendering
 	blocks, stale := r.touch(view, fragment, fragmentChanged, note)
 	published, taken := r.publishedOn(txn, view)
 	switch {
 	case stale:
+	case r.factsUnknown:
+		// Only a whole render counts the room's facts again.
 	case taken:
 		if r.rereadAsks(view, blocks) {
 			r.paths.noteReused.Add(1)
 			r.take(note, before, published.rendering)
 			r.lastTaken = takenRendering{mark: published.mark, seq: note.seq}
+			r.countTouched(blocks)
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
@@ -512,6 +682,7 @@ func (r *roomRendering) note(txn *crdt.Transaction, view *crdt.ApplyView) (value
 		if spliced := r.splice(view, blocks, before); spliced != nil && r.rereadAsks(view, blocks) {
 			r.paths.noteIncremental.Add(1)
 			r.take(note, before, spliced)
+			r.countTouched(blocks)
 			r.finish(blocks, fragmentChanged, inFragment)
 			return note
 		}
@@ -585,6 +756,8 @@ func (r *roomRendering) touch(view *crdt.ApplyView, fragment *crdt.YXmlFragment,
 		for ; taken < end; taken++ {
 			note.touched = append(note.touched, touchedBlock{id: old[taken].id, kind: blockTouchDeleted})
 			scratch.runs = pmdoc.AppendBlockRun(scratch.runs, pmdoc.BlockDeleted, 1)
+			// Its facts leave the room's counts (countTouched).
+			scratch.dropped = append(scratch.dropped, old[taken])
 			if len(old[taken].asks) > 0 {
 				// Its ask ids leave the room's set, which is made again (rereadAsks).
 				scratch.droppedAsks = true
@@ -839,8 +1012,9 @@ func (r *roomRendering) splice(view *crdt.ApplyView, blocks []roomBlock, before 
 }
 
 // renderWhole renders the room whole through view (pmdoc.ReadInView), counted as every whole
-// render of a document is (renderPathCounts, countDocumentRender), and records the class on note:
-// a rendering that changed the markdown or not, with the ask ids of its tree, from which every
+// render of a document is (renderPathCounts, countDocumentRender), counts the room's facts again
+// (rebuildFacts), from the tree it read where that read held, and records the class on note: a
+// rendering that changed the markdown or not, with the ask ids of its tree, from which every
 // block's are made again; or, for a state that does not render, a content change with no ask
 // blocks known and the verdict its error gives (verdictOf), which drops the room's rendering, so
 // the commits after it render whole until one renders.
@@ -850,7 +1024,9 @@ func (r *roomRendering) renderWhole(view *crdt.ApplyView, fragment *crdt.YXmlFra
 	var rendering *layoutRendering
 	if err != nil {
 		err = documentSchemaError(err)
+		r.rebuildFacts(view, blocks, nil)
 	} else {
+		r.rebuildFacts(view, blocks, tree)
 		rendering, err = layoutRenderingOf(tree)
 	}
 	if err != nil {
@@ -1068,9 +1244,10 @@ type pointRead struct {
 // in place of reading the room itself, which is of that same state because the load takes it only
 // while the durable head still stands at the version the admission read (takePreload). The room
 // holds loaded as its rendering, at generation 0 of its resident read too, and reads its blocks,
-// with the ask ids each holds, from live's fragment and tree. The caller arms the note last
-// (arm). The weak listing lets reads reach only the rendering state of the document they hold, and
-// live holds the note and the observers, so the state is collected with the room.
+// with the ask ids and the facts each holds, from live's fragment and tree (rebuildFacts). The
+// caller arms the note last (arm). The weak listing lets reads reach only the rendering state of
+// the document they hold, and live holds the note and the observers, so the state is collected
+// with the room.
 func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog, loaded *layoutRendering, tree *pmdoc.Node, renderErr error) *roomRendering {
 	fragment := live.GetXmlFragment(fragmentName)
 	rendering := &roomRendering{room: room, log: log, fragment: fragment, paths: &s.renderPaths, hooks: &s.commitHooks, logger: s.logger}
@@ -1089,6 +1266,7 @@ func (s *Service) keepRendering(room string, live *crdt.Doc, log *crdt.UpdateLog
 		if loaded != nil {
 			rendering.asks = asksOfTree(view, blocks, tree)
 		}
+		rendering.rebuildFacts(view, blocks, tree)
 	})
 	listResident(&s.renderings, live, weak.Make(rendering))
 	return rendering

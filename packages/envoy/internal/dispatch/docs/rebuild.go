@@ -255,6 +255,14 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, err
 	}
+	// A rebuilt tree that holds a content shape raises the document's read floor in the same
+	// transaction, so the rebuild and its floor commit together: supplied markdown creates every
+	// shape it holds, and a rebuild from the stored version only repeats a floor already stored.
+	if since := pmdoc.ContentSince(tree); since > 0 {
+		if err := s.persistence.RaiseReadFloorTx(ctx, tx, artifactID, since); err != nil {
+			return RebuildReport{}, VersionResult{}, err
+		}
+	}
 	report.SourceVersion = latest.Number
 	report.ValidationError = validationErr.Error()
 	if closedStates != nil {

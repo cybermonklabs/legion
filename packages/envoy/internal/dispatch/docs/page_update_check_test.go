@@ -1013,7 +1013,7 @@ func TestEveryOutsideSchemaTreeIsJudgedAsAPageUpdate(t *testing.T) {
 			}
 			live := copyPageDocument(t, before[0].update, 814)
 			fragment := live.GetXmlFragment(fragmentName)
-			live.SetApplyCheck(insertedMembershipCheck(fragment, nil))
+			live.SetApplyCheck(pageUpdateCheck(fragment, stubRoom{}, func(any) (int, bool) { return 0, false }, nil))
 			e := crdt.ApplyUpdateV1(live, after[len(after)-1].update, "page")
 			if errors.Is(e, crdt.ErrApplyCheck) != verdict.refuse {
 				t.Fatalf("%s: apply=%v, want refusal=%t", verdict.why, e, verdict.refuse)
@@ -1297,12 +1297,117 @@ func TestTheCheckJudgesOnlyWhatTheUpdateInserts(t *testing.T) {
 			})
 			live := copyPageDocument(t, state, 822)
 			count := 0
-			live.SetApplyCheck(insertedMembershipCheck(live.GetXmlFragment(fragmentName), func(crdt.InsertedItem) { count++ }))
+			live.SetApplyCheck(pageCheck{fragment: live.GetXmlFragment(fragmentName), room: stubRoom{}, admittedOf: func(any) (int, bool) { return 0, false },
+				judged: func(crdt.InsertedItem) { count++ }}.check)
 			if e := crdt.ApplyUpdateV1(live, u, "page"); e != nil {
 				t.Fatal(e)
 			}
 			if count != row.want {
 				t.Fatalf("judged %d items, want %d", count, row.want)
+			}
+		})
+	}
+}
+
+// The page apply check on a bare document: a frame of a page admitted below the room's required
+// version is refused whatever it does (staleFrameRefusal), and a page at that version applies; a
+// list into a requirement, which only the wider rule the shipped manifest declares admits, is
+// refused while the room holds no such shape and this build creates none (step 3), and applies
+// where the room holds one; a heading under a check, the same. A shape this process creates
+// (pmdoc.CreateStagedForTest) into a room that holds none applies once its read floor is stored,
+// before the check returns (step 4), and a floor that cannot be stored refuses the page's frame
+// (floorWriteFailure) and, for a guarded landing, answers a plain error, so ygo keeps its structs
+// guarded.
+func TestTheCheckRefusesAStalePageAndAnUncreatableShape(t *testing.T) {
+	// Not parallel: some rows make this process create what its manifest stages
+	// (pmdoc.CreateStagedForTest), which is the whole process's.
+	seed, err := pmdoc.Parse(pageCheckSeed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base, err := encodeDocumentTree(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	typing := func(t *testing.T, doc *crdt.Doc) []byte {
+		text := firstPageText(t, elementOfType(t, doc.GetXmlFragment(fragmentName), "requirement"))
+		return docspeer.Transact(doc, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Typed ", nil) })
+	}
+	held := func(typ string) map[pmdoc.Element]bool { return map[pmdoc.Element]bool{widenedShape(typ): true} }
+	errFloor := errors.New("the read floor's store is down")
+	for _, row := range []struct {
+		name       string
+		change     func(*testing.T, *crdt.Doc) []byte
+		admitted   int
+		landing    bool
+		room       stubRoom
+		create     bool
+		floorErr   error
+		stale      bool
+		refused    bool
+		floorWrite bool
+		floor      int
+	}{
+		{name: "a page admitted below the required version", change: typing, admitted: belowList, room: stubRoom{required: listVersion}, stale: true},
+		{name: "a page admitted at the required version", change: typing, admitted: listVersion, room: stubRoom{required: listVersion}},
+		{name: "a list into a requirement while the room holds none", change: pageChild("requirement", "bullet_list"), admitted: listVersion, refused: true},
+		{name: "a list into a requirement while the room holds one", change: pageChild("requirement", "bullet_list"), admitted: listVersion, room: stubRoom{held: held("requirement")}},
+		{name: "a heading under a check while the room holds none", change: pageChild("check", "heading"), admitted: listVersion, refused: true},
+		{name: "a heading under a check while the room holds a requirement's", change: pageChild("check", "heading"), admitted: listVersion, room: stubRoom{held: held("requirement")}, refused: true},
+		{name: "a list this process creates into a room that holds none", change: pageChild("requirement", "bullet_list"), admitted: listVersion, create: true, floor: listVersion},
+		{name: "a list this process creates whose floor cannot be stored", change: pageChild("requirement", "bullet_list"), admitted: listVersion, create: true, floorErr: errFloor, floorWrite: true, floor: listVersion},
+		{name: "a guarded landing of a list this process creates whose floor cannot be stored", change: pageChild("requirement", "bullet_list"), landing: true, create: true, floorErr: errFloor, floor: listVersion},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.create {
+				restore := pmdoc.CreateStagedForTest()
+				defer restore()
+			}
+			update := row.change(t, copyPageDocument(t, base, 826))
+			live := copyPageDocument(t, base, 827)
+			var raised []int
+			raiseFloor := func(version int) error {
+				raised = append(raised, version)
+				return row.floorErr
+			}
+			admittedOf := func(origin any) (int, bool) {
+				if row.landing {
+					return 0, false
+				}
+				return row.admitted, origin == "page"
+			}
+			live.SetApplyCheck(pageUpdateCheck(live.GetXmlFragment(fragmentName), row.room, admittedOf, raiseFloor))
+			var err error
+			if row.landing {
+				live.SetJudgedOrigins(isGuardedLanding)
+				err = live.ApplyGuardedUpdateV1(update)
+			} else {
+				err = crdt.ApplyUpdateV1(live, update, "page")
+			}
+			var stale staleFrameRefusal
+			if errors.As(err, &stale) != row.stale || (row.stale && stale != (staleFrameRefusal{admitted: row.admitted, required: row.room.required})) {
+				t.Errorf("apply = %v, want a stale frame's refusal %t of a page admitted at %d below %d", err, row.stale, row.admitted, row.room.required)
+			}
+			var refused *crdt.RefusedItemsError
+			if errors.As(err, &refused) != row.refused {
+				t.Errorf("apply = %v, want the membership check's refusal %t", err, row.refused)
+			}
+			var floor floorWriteFailure
+			if errors.As(err, &floor) != row.floorWrite || (row.floorWrite && (floor.since != row.floor || !errors.Is(err, errFloor))) {
+				t.Errorf("apply = %v, want the floor write's failure %t at %d, wrapping the store's error", err, row.floorWrite, row.floor)
+			}
+			if want := row.floor != 0; (len(raised) == 1 && raised[0] == row.floor) != want || len(raised) > 1 {
+				t.Errorf("the check raised the read floor to %v, want %d", raised, row.floor)
+			}
+			applies := !row.stale && !row.refused && row.floorErr == nil
+			if (err == nil) != (applies || row.landing) {
+				t.Errorf("apply = %v, want it applied %t", err, applies)
+			}
+			if row.landing && live.PendingStats().Guarded == 0 {
+				t.Error("the guarded landing whose floor could not be stored left no struct guarded, want them kept for a later try")
+			}
+			if holds := pageHolds(t, live, update); holds != applies {
+				t.Errorf("the document holds the update %t after the apply, want %t", holds, applies)
 			}
 		})
 	}
@@ -1320,9 +1425,9 @@ func TestThePageUpdateCheckMakesNoQuery(t *testing.T) {
 	service := &Service{store: traced}
 	calls := 0
 	service.pageCheckJudged = func(crdt.InsertedItem) { calls++ }
-	service.installPageUpdateCheck("no-query", scratch)
+	service.installPageUpdateCheck("no-query", scratch, &roomRendering{})
 	origin := &struct{ page bool }{true}
-	service.pageApplies.Store(origin, struct{}{})
+	service.pageApplies.Store(origin, pageApply{admitted: pmdoc.SchemaVersion()})
 	before := counter.Count()
 	if err := crdt.ApplyUpdateV1(scratch, update, origin); err != nil {
 		t.Fatal(err)
@@ -1347,7 +1452,7 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	page.readToTheEnd("refusal log")
 	lines := logs.Lines("dispatch: refuse a page's")
 	// The rule of a refusal that quotes no value keeps its words.
-	for _, field := range []string{room, "connection=", "actor=", "client=825", "block=requirement", "type=requirement", "bullet_list", `never admits child \"bullet_list\"`, "error="} {
+	for _, field := range []string{room, "connection=", "actor=", "client=825", "block=requirement", "type=requirement", "bullet_list", `holds child \"bullet_list\" only as content \"block+\" of typed block \"requirement\", which this Dispatch build reads but cannot create yet`, "error="} {
 		if !strings.Contains(lines, field) {
 			t.Fatalf("log misses %s: %s", field, lines)
 		}

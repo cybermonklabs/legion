@@ -266,6 +266,13 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
+// releasePersistence ends the process's hold of the document's appends at once, so every append
+// the hold kept waiting is stored now: the hold route takes a duration of 0s as the release.
+func (p *dispatchProcess) releasePersistence(t *testing.T, artifactID string) {
+	t.Helper()
+	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/_test/hold-persistence", `{"duration":"0s"}`, http.StatusNoContent)
+}
+
 // liveWritePausePath is the test hook route of the pause of the document's live writes at point.
 func liveWritePausePath(artifactID string, point docs.LiveWritePausePoint) string {
 	return "/api/v1/artifacts/" + artifactID + "/_test/live-write-pauses/" + string(point)

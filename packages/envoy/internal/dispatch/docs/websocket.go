@@ -11,7 +11,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -29,10 +31,12 @@ type connectionState struct {
 	actor model.Actor
 	issue issueRead
 	added bool
-	// admission is this socket's schema admission: ServeHTTP makes it with the document's
-	// documentSince and the cancel of the socket's own request context, authorize decides and
-	// records it, the answer to the socket's token reads it (authorizeSchemaVersion), a re-check
-	// revokes it (RunSchemaAdmission), and ServeHTTP forgets it once the socket has ended.
+	// admission is this socket's schema admission: ServeHTTP makes it with the cancel of the
+	// socket's own request context and registers it with what the page presents before it reads
+	// the document, then records the document's documentSince, authorize decides it, the answer to
+	// the socket's token reads it (authorizeSchemaVersion), a re-check or a raise of the room's
+	// read version revokes it (RunSchemaAdmission, revokeBelow), and ServeHTTP forgets it once the
+	// socket has ended.
 	admission *schemaAdmission
 }
 
@@ -986,7 +990,12 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	})
 	// Judging starts after the trusted load and with every observer above in place. A guarded part
 	// the load cut out is restored in OnRoomReady, after ygo's persistence observer exists.
-	s.installPageUpdateCheck(room, doc)
+	s.installPageUpdateCheck(room, doc, rendering)
+	// Every socket of the room admitted below what the room holds is closed before ygo hands the
+	// room to any peer: one registered before its admission read an older state of the document,
+	// which this load moved past. The note closes those of every later commit that raises it.
+	rendering.revoke = func(required, contentSince int) { s.revokeBelow(room, required, contentSince) }
+	s.revokeBelow(room, rendering.requiredVersion(), rendering.contentSince())
 	// The note, last and outside any transaction (crdt.Doc.SetCommitNote takes the document's
 	// lock): every commit from here on - and nothing ygo hands out commits before this hook
 	// returns - is classified under the document's lock, against the state above.
@@ -1013,6 +1022,11 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 // the last byte of a message completed after the socket ends (awarenessLimitConn.Read). A message
 // whose last byte reached ygo before the end can still reach this hook after it; the refusal
 // covers that window.
+// The page apply check refuses a frame of a page admitted below the room's required version,
+// which revokes that page's admission and closes it (refuseStaleFrame), and a frame introducing a
+// content shape whose read floor the store did not take, which closes the page with the transient
+// DOC_BUSY (closeFloorWriteFailure). Each must close with a *websocket.PeerClose: any other error
+// only answers SyncStatus(0) and leaves the socket open.
 func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error) error {
 	if refusal := refuseClosedSocket(info.Context); refusal != nil {
 		return refusal
@@ -1020,16 +1034,70 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRetiredClients(info); refusal != nil {
 		return refusal
 	}
-	// The origin is visible to the document's judged-origin predicate for this apply alone: ygo
-	// applies the update once, and reads the peer's next frame only after the hook returns. The
-	// delete is deferred so that an apply check's panic, which ygo raises again once the commit is
-	// done, does not leave the origin, a peer with its connection, in pageApplies for the life of
-	// the process.
-	s.pageApplies.Store(info.Origin, struct{}{})
+	// The origin is visible to the document's judged-origin predicate for this apply alone, with
+	// the version its page was admitted at: ygo applies the update once, and reads the peer's next
+	// frame only after the hook returns. A direct call, which passes no context, counts as a page
+	// of this build. The delete is deferred so that an apply check's panic, which ygo raises again
+	// once the commit is done, does not leave the origin, a peer with its connection, in
+	// pageApplies for the life of the process.
+	connection := peerConnection(info)
+	admitted := pmdoc.SchemaVersion()
+	if connection != nil && connection.admission != nil {
+		admitted = connection.admission.page.version
+	}
+	s.pageApplies.Store(info.Origin, pageApply{admitted: admitted})
 	defer s.pageApplies.Delete(info.Origin)
 	err := apply()
 	s.storeParked(info.Room)
+	var stale staleFrameRefusal
+	if errors.As(err, &stale) {
+		return s.refuseStaleFrame(info, connection, stale)
+	}
+	var floor floorWriteFailure
+	if errors.As(err, &floor) {
+		return s.closeFloorWriteFailure(info, connection, floor)
+	}
 	return s.refusePageUpdate(info, err)
+}
+
+// peerConnection is the connection state a peer's update carries on its socket's context, nil for
+// a direct call, which passes none.
+func peerConnection(info websocket.PeerUpdateInfo) *connectionState {
+	if info.Context == nil {
+		return nil
+	}
+	connection, _ := info.Context.Value(connectionContextKey{}).(*connectionState)
+	return connection
+}
+
+// refuseStaleFrame answers a frame the page apply check refused because its page was admitted
+// below the room's required version: it revokes the page's admission (revokeBelow), logs the
+// refusal once, and closes the page with DOC_ADMISSION_REVOKED, on which every page release
+// reconnects, and its reconnect is admitted against the document as it now stands.
+func (s *Service) refuseStaleFrame(info websocket.PeerUpdateInfo, connection *connectionState, stale staleFrameRefusal) error {
+	var id uint64
+	var actor any
+	if connection != nil {
+		id, actor = connection.id, connection.actor
+		s.revokeBelow(info.Room, stale.required, 0)
+	}
+	s.log().Warn("dispatch: refuse a document update from a page admitted below the document's read version",
+		"room", info.Room, "connection", id, "actor", actor, "admitted", stale.admitted, "required", stale.required)
+	return &websocket.PeerClose{Code: contracts.DocumentAdmissionRevokedCloseCode, Reason: contracts.DocumentAdmissionRevokedCloseReason}
+}
+
+// closeFloorWriteFailure answers a frame the page apply check refused because the read floor of
+// the content shape it introduces could not be stored: nothing of it was stored or relayed, and the
+// page is closed with the transient DOC_BUSY, which keeps its edit and reconnects on its backoff,
+// so it sends the frame again and that try stores the floor.
+func (s *Service) closeFloorWriteFailure(info websocket.PeerUpdateInfo, connection *connectionState, floor floorWriteFailure) error {
+	var id uint64
+	if connection != nil {
+		id = connection.id
+	}
+	s.log().Warn("dispatch: close a page whose update introduces content before its document's read floor could be stored",
+		"room", info.Room, "connection", id, "since", floor.since, "error", LoggedError(floor.err))
+	return &websocket.PeerClose{Code: contracts.DocumentBusyCloseCode, Reason: contracts.DocumentBusyCloseReason}
 }
 
 // refuseClosedSocket is the refusal of an update that arrives on a socket whose request context

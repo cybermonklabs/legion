@@ -46,7 +46,41 @@ func AdmitsChild(parent, child string) bool {
 	if keepsAnyOrder(parent) {
 		return isBlockNodeType(child) || AdmitsAfterContent(parent, child)
 	}
-	switch typ.Content {
+	return ruleAdmits(typ.Content, child)
+}
+
+// AdmitsChildHolding is AdmitsChild, and also admits a child that only a wider content rule its
+// manifest declares for parent admits (content_versions), where that rule's content element e
+// is one this build creates (ContentCreatable) or one the document already holds (holds). holds is
+// asked first, about each declared wider rule that admits child, narrowest first, so a caller
+// learns of each shape a child would add even where this build creates it; it is not asked about
+// a child the type's own rule admits. Like AdmitsChild it judges membership alone: which shape
+// the block's children make in the end is the block's own rule, which only the whole block can be
+// held to.
+func AdmitsChildHolding(parent, child string, holds func(Element) bool) bool {
+	if AdmitsChild(parent, child) {
+		return true
+	}
+	manifest := active.Load()
+	if _, typed := manifest.types[child]; !typed && !manifest.nodes[child] {
+		return false
+	}
+	for _, rule := range manifest.contentRules[parent] {
+		if !ruleAdmits(rule, child) {
+			continue
+		}
+		e := Element{Kind: ContentElement, Block: parent, Name: string(rule)}
+		if holds(e) || ContentCreatable(e) {
+			return true
+		}
+	}
+	return false
+}
+
+// ruleAdmits reports whether a block whose children keep rule can hold child in any position or
+// count.
+func ruleAdmits(rule BlockContentRule, child string) bool {
+	switch rule {
 	case BlockContentParagraphs:
 		return child == "paragraph"
 	case BlockContentBlocks:

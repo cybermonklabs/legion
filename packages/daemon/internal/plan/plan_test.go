@@ -356,6 +356,10 @@ func TestATaskWithNoStepsRunsTheDefaultSteps(t *testing.T) {
 	}
 }
 
+// listTaskText is a plan task's text whose body holds a nested list and a task item, as Dispatch
+// stores a plan task that holds a list.
+const listTaskText = "What this part must reach:\n\n- The first item names the part.\n  1. The first step under it.\n  2. The last step holds late-plan_task-3.\n- [ ] The open task item."
+
 // FromBlocks reads each `plan_task` block as a task, in the document's order, with what each
 // attribute says: each `needs` word as the id of the task it names, and a word that names no task
 // of the plan kept whole in Unresolved. A block whose parent is a task with a sub-owner is a part
@@ -373,7 +377,7 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 			"steps":  "implementer:cd reviewer:r",
 			"parent": "dispatch://ACME-1/spec#b-r1",
 		}, Text: "What task D does."},
-		{ID: "f", Type: "plan_task", Attributes: map[string]string{"owner": "architect"}, Text: "What this part must reach."},
+		{ID: "f", Type: "plan_task", Attributes: map[string]string{"owner": "architect"}, Text: listTaskText},
 		{ID: "f1", Type: "plan_task", Attributes: map[string]string{
 			"parent": "dispatch://ACME-1/artifact/plan-md#b-f", "steps": "implementer reviewer", "merges": "true",
 		}, Text: "What task F1 does."},
@@ -387,7 +391,7 @@ func TestFromBlocksReadsTaskAndRoleBlocks(t *testing.T) {
 	}, Tasks: []Task{
 		{ID: "d", Needs: []string{"f1"}, Unresolved: []string{"dispatch://ACME-1/artifact/plan-md#b-c@v2"}, ParentRef: "dispatch://ACME-1/spec#b-r1",
 			Steps: []Step{{Role: "implementer", Key: "cd"}, {Role: "reviewer", Key: "r"}}, Text: "What task D does."},
-		{ID: "f", Owner: "architect", Text: "What this part must reach."},
+		{ID: "f", Owner: "architect", Text: "What this part must reach:\n\n- The first item names the part.\n  1. The first step under it.\n  2. The last step holds late-plan_task-3.\n- [ ] The open task item."},
 		{ID: "f1", PartOf: "f", ParentRef: "dispatch://ACME-1/artifact/plan-md#b-f", Merges: true,
 			Steps: []Step{{Role: "implementer"}, {Role: "reviewer"}}, Text: "What task F1 does."},
 	}}

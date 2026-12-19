@@ -23,7 +23,10 @@
 // runs another earlier build instead, the first-rollout build named by
 // DISPATCH_FIRST_ROLLOUT_BUILD, on the same terms, and fails when that build is of another commit
 // than firstRolloutRelease; the rows of twobuild_ranks_across_projects_test.go run the rank-first
-// build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease. The current
+// build named by DISPATCH_RANK_FIRST_BUILD the same way, held to rankFirstRelease. The
+// content-versions migration row (twobuild_content_versions_test.go) has its fresh database
+// migrated first by the build DISPATCH_RELEASE_BEFORE_BUILD names, held to the same parts, or by
+// the previous build where that variable is unset. The current
 // side is this tree: its server from cmdtest.BuildStamped, or from cmdtest.Build where the earlier
 // build is this checkout's commit (newTwoBuildsOf), its CLI bundled by build-dispatch-cli.sh, its
 // corpus read from the working tree.
@@ -102,6 +105,13 @@ const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
 // the build from, holds the same commit.
 const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
 
+// releaseBeforeBuildVariable names the directory build-dispatch-build.sh --previous-release wrote
+// for the release this tree follows, where DISPATCH_PREVIOUS_BUILD is a build of main: the
+// content-versions migration row boots it once on its fresh database, to migrate it, and stops it
+// before this tree boots (openReleaseBeforeBuild). Unset, the previous build migrates that
+// database first.
+const releaseBeforeBuildVariable = "DISPATCH_RELEASE_BEFORE_BUILD"
+
 // previousBuildParts is every part of a previous build's directory a row reads, as
 // build-dispatch-build.sh lays it out.
 var previousBuildParts = []struct {
@@ -145,6 +155,13 @@ func openRankFirstBuild(t *testing.T) previousBuild {
 	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
 }
 
+// openReleaseBeforeBuild reads DISPATCH_RELEASE_BEFORE_BUILD (lookupBuild), and answers false when
+// it is unset.
+func openReleaseBeforeBuild(t *testing.T) (previousBuild, bool) {
+	t.Helper()
+	return lookupBuild(t, releaseBeforeBuildVariable, "--previous-release")
+}
+
 // openPinnedBuild reads the build variable names (openBuild), and fails the test when its COMMIT
 // is another commit than release: the commit of the build what, which the constant pin holds.
 func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
@@ -158,15 +175,26 @@ func openPinnedBuild(t *testing.T, variable, release, what, pin string) previous
 	return build
 }
 
-// openBuild reads the build the variable names. It skips the test when the variable is unset,
-// naming the build-dispatch-build.sh arguments that build it, and fails it when the directory the
-// variable names lacks any part a row reads.
+// openBuild reads the build the variable names (lookupBuild), and skips the test when the variable
+// is unset, naming the build-dispatch-build.sh arguments that build it.
 func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	t.Helper()
-	dir, set := os.LookupEnv(variable)
+	build, set := lookupBuild(t, variable, buildArguments)
 	if !set {
 		t.Skipf("%s is unset. Build it with packages/envoy/scripts/build-dispatch-build.sh %s --out <dir>, then set %s=<dir>.",
 			variable, buildArguments, variable)
+	}
+	return build
+}
+
+// lookupBuild reads the build the variable names, and answers false when the variable is unset.
+// It fails the test when the variable is set but empty, or when the directory it names lacks any
+// part a row reads, naming each part it lacks.
+func lookupBuild(t *testing.T, variable, buildArguments string) (previousBuild, bool) {
+	t.Helper()
+	dir, set := os.LookupEnv(variable)
+	if !set {
+		return previousBuild{}, false
 	}
 	if dir == "" {
 		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
@@ -193,7 +221,7 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 	if err != nil {
 		t.Fatalf("read the previous build's COMMIT: %v", err)
 	}
-	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
+	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}, true
 }
 
 func (b previousBuild) path(parts ...string) string {
