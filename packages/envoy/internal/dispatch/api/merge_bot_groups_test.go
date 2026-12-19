@@ -19,12 +19,14 @@ import (
 // GET /api/v2/merge-bot/groups answers the groups the merge bot recorded for a repository on one
 // UTC day, oldest first: not the next day's, nor another repository's, and the repository is read
 // in lower case. To a caller who does not see the project of a member's issue, the member's rank
-// names nothing of that issue, and a left-out pull request of that project names no check. A day
-// with no group answers an empty list, a caller with no identity is refused 401 NO_IDENTITY before
-// its query is read, a day that is no date 400 INVALID_QUERY and a repo that is no owner/name 400
-// INVALID_REPOSITORY. A handler that reads the query before the identity, reads no day or another
-// day, changes this fixture's group order, keeps the repository's case, or exposes the whole rank
-// fails its step. Judgement and pass-time order agree here; the store test
+// names nothing of that issue, and a left-out pull request of that project names no check. A
+// land-mode group that waits for the ruleset's cutover answers waits ruleset_not_cut_over, and a
+// group that waits for nothing answers null. A day with no group answers an empty list, a caller
+// with no identity is refused 401 NO_IDENTITY before its query is read, a day that is no date 400
+// INVALID_QUERY and a repo that is no owner/name 400 INVALID_REPOSITORY. A handler that reads the
+// query before the identity, reads no day or another day, changes this fixture's group order,
+// keeps the repository's case, exposes the whole rank, or drops or invents a group's wait fails
+// its step. Judgement and pass-time order agree here; the store test
 // TestTemporalGroupReadsOrderByJudgementDespiteReversedClocks covers reversed clocks.
 func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMaySee(t *testing.T) {
 	t.Parallel()
@@ -45,6 +47,7 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 		}
 	}
 	earlier, later := group("cybermonklabs/legion", day.Add(9*time.Hour)), group("cybermonklabs/legion", day.Add(15*time.Hour))
+	later.Mode, later.Waits = mergebot.ModeLand, mergebot.WaitsRulesetNotCutOver
 	bot := mergebotstore.New(database.Pool)
 	for _, g := range []mergebot.Group{earlier, later, group("cybermonklabs/legion", day.Add(24*time.Hour)), group("cybermonklabs/other", day.Add(10*time.Hour))} {
 		if recorded, err := bot.RecordGroup(t.Context(), g); err != nil || !recorded {
@@ -78,6 +81,9 @@ func TestTheMergeBotGroupsReadAnswersTheDaysGroupsInPassOrderToEachCallerAsItMay
 	}
 	if rank := seen[0].Members[0].Rank; rank.IssueKey != "PRIV-7" || seen[0].LeftOut[0].Check != "e2e PRIV-10" || !seen[0].PassAt.Equal(earlier.PassAt) {
 		t.Fatalf("alice, who sees PRIV, read %+v; want #7's issue PRIV-7 and #10's check", seen[0])
+	}
+	if seen[0].Waits != nil || seen[1].Waits == nil || *seen[1].Waits != "ruleset_not_cut_over" {
+		t.Fatalf("the groups wait for %v and %v; want nothing and ruleset_not_cut_over", seen[0].Waits, seen[1].Waits)
 	}
 	hidden, _ := read("bob", query)
 	if !reflect.DeepEqual(ids(hidden), want) || hidden[0].Members[0].Rank != (mergeBotRankV2{Known: true, HasIssue: true}) ||
