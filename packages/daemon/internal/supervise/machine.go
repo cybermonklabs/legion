@@ -7916,12 +7916,16 @@ func HoldsCapability(state ClaimState) bool {
 // it (state is not ""), and it has not failed. A claim the outbox has not
 // created yet has no state and holds none: a new child's architect is such a claim until the outbox
 // runs the start its child's first phase start queued, and holds its role from that run on, queued
-// or launching. A claim launched again over the session it kept holds its role through the launch.
+// or launching. A claim launched again over the session it kept holds its role through the launch,
+// and so does a claim a stop left queued with the session it kept: a message for the role starts
+// that same session again.
 //
 // It is the one rule for whether a claim holds its role, which HoldsCapability (a running process)
 // is not: the owner walk reads it (record.ArchitectRuns, and the daemon's holdsRole over the
 // machine's live view), and so does the role-holder publication, both the claim write that queues
-// it (internal/store's roleHolder) and the set it sends (record.Postgres.RoleHolders).
+// it (internal/store's roleHolder) and the set it sends (record.Postgres.RoleHolders). That set
+// also leaves out each claim the store marks over, queued on an issue that has left the workflow
+// (claims.over), whose state still holds the role here.
 func HoldsRole(state ClaimState) bool {
 	switch state {
 	case "", StateFailed:

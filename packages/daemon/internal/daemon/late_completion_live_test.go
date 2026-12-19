@@ -71,6 +71,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,6 +89,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -100,6 +102,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The panes, by the provider name each one's stand-in is given in the run's models.yml. The spare
@@ -166,9 +169,11 @@ type lateCompletionLive struct {
 	home, profile string
 	overlays      map[claim.Token][]string
 	spareOverlays []string
-	// workspace is the panes' shared working directory, a jj repository (initWorkspace), and
-	// testerCommit the tester's commit step 2 makes its `@-`.
-	workspace, testerCommit string
+	// workspace is the issue's workspace, where every pane starts, and copies each driven role's own
+	// working copy of the issue's branch (initWorkspace); unpushedCommit is the commit step 2 makes
+	// the implementer's copy stand on.
+	workspace, unpushedCommit string
+	copies                    map[claim.Role]string
 	// run is the runner of every git and jj command the driver makes (initWorkspace).
 	run fixturegit.Runner
 	// implementerCall, testerCall and reviewerCall are the calls armed before the boot, on the
@@ -363,12 +368,12 @@ func newLateCompletionLive(t *testing.T, backend runtime.Backend, inputs *twoTre
 		claude.PluginDir = buildClaudeEnvoy(t, root, work, claude.Bun)
 		r.note("built the claude-envoy plugin this checkout ships into %s", claude.PluginDir)
 	}
-	r.panes[r.token(claim.RoleImplementer)] = newCompletionStandin(t, lateImplementerProvider, backend)
-	r.panes[r.token(claim.RoleTester)] = newCompletionStandin(t, lateTesterProvider, backend)
-	r.panes[r.token(claim.RoleReviewer)] = newCompletionStandin(t, lateReviewerProvider, backend)
+	r.panes[r.token(claim.RoleImplementer)] = newCopyingStandin(t, lateImplementerProvider, backend)
+	r.panes[r.token(claim.RoleTester)] = newCopyingStandin(t, lateTesterProvider, backend)
+	r.panes[r.token(claim.RoleReviewer)] = newCopyingStandin(t, lateReviewerProvider, backend)
 	r.spare = newPaneStandin(t, lateSpareProvider)
-	r.panes[r.token(claim.RoleMerger)] = newCompletionStandin(t, lateMergerProvider, backend)
-	r.panes[r.token(claim.RoleArchitect)] = newCompletionStandin(t, lateArchitectProvider, runtime.BackendOmp)
+	r.panes[r.token(claim.RoleMerger)] = newCopyingStandin(t, lateMergerProvider, backend)
+	r.panes[r.token(claim.RoleArchitect)] = newCopyingStandin(t, lateArchitectProvider, runtime.BackendOmp)
 	r.writeOmpProfile()
 	r.writeOverlays(work)
 
@@ -464,41 +469,74 @@ func (r *lateCompletionLive) token(role claim.Role) claim.Token {
 	return token
 }
 
-// initWorkspace makes the panes' working directory the issue's jj workspace as its implementer
-// leaves a pushed round: a repository made with jj's own `git init`, colocated as jj makes one by
-// default, whose `@-` is the implementer's commit, on `legion/<issue>` of an origin of the run's
-// own (a bare git repository under work), with `legion/<issue>@origin` at that commit, so the jj a
-// pane's tool runs there finds `@-` on the branch at origin. That commit is the pull request's
-// head, which every record names. The origin takes the branch with a fetch of its own from the
-// workspace, and the workspace then fetches the origin: the two fetches leave both where a push
-// leaves them, and run no pre-push hook. Every command runs under fixturegit.Isolated of the
-// panes' HOME: the panes are told that HOME and no XDG_CONFIG_HOME (localRuntime's
-// paneEnvironment), so their jj reads the repository configuration under the same home as the
-// driver's, and opens the same repository in the same working directory.
+// initWorkspace lays the issue's repository out as Provision leaves it, and each driven pane's own
+// working copy as its `legion working-copy --branch legion/<issue>` finds it once an earlier turn
+// made it, as the merger proof does (merger_queued_conflict_live_test.go): the repository's shared
+// clone (workspace.Location), made with jj's own `git init`, colocated as jj makes one by default,
+// whose `@-` is the implementer's commit, on `legion/<issue>` of an origin of the run's own (a bare
+// git repository under work), with `legion/<issue>@origin` at that commit; the issue's workspace,
+// where the local runtime starts every pane (localRuntime.workDir), a jj workspace of the clone at
+// that branch; and each driven role's own working copy of the branch (workspace.CopyDir), a jj
+// workspace of the clone at the branch too. The command finds each copy there and brings it up to
+// date, which needs no fetch: a pane's runner reaches an origin over https alone (workspace's
+// GIT_ALLOW_PROTOCOL), and this origin is a path. So the jj a pane's tool runs in its own copy
+// finds `@-` on the branch at origin. That commit is the pull request's head, which every record
+// names. The origin takes the branch with a fetch of its own from the clone, and the clone then
+// fetches the origin: the two fetches leave both where a push leaves them, and run no pre-push
+// hook. Every command runs under fixturegit.Isolated of the panes' HOME: the panes are told that
+// HOME and no XDG_CONFIG_HOME (localRuntime's paneEnvironment), so their jj reads the repository
+// configuration under the same home as the driver's, and opens the same repository.
 func (r *lateCompletionLive) initWorkspace(work string) {
 	t := r.t
 	t.Helper()
 	r.run = fixturegit.Isolated(t, r.home)
-	r.workspace = r.rt.workDir(liveRepo, r.key)
-	if err := os.MkdirAll(r.workspace, 0o700); err != nil {
-		t.Fatalf("make the panes' working directory %s: %v", r.workspace, err)
+	located, err := workspace.Location(r.rt.stateDir, ghrepo.MustParse(liveRepo), r.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir := r.rt.workDir(liveRepo, r.key); located.Dir != dir {
+		t.Fatalf("the issue's workspace %s is not where the local runtime starts its panes, %s", located.Dir, dir)
+	}
+	r.workspace = located.Dir
+	clone := located.Clone
+	if err := os.MkdirAll(clone, 0o700); err != nil {
+		t.Fatalf("make the shared clone's directory %s: %v", clone, err)
+	}
+	jj := func(args ...string) string {
+		t.Helper()
+		return strings.TrimSpace(r.run.Out(clone, append([]string{"jj"}, args...)...))
 	}
 	origin := filepath.Join(work, "origin.git")
-	branch := "legion/" + r.key
-	r.run.Run(r.workspace, fixturegit.JJInit("", true)...)
-	writeProofFile(t, filepath.Join(r.workspace, "implementation.txt"), "The change "+r.key+" asks for.\n")
-	r.workspaceJJ("commit", "-m", "implement "+r.key, "implementation.txt")
-	r.workspaceJJ("bookmark", "set", branch, "-r", "@-")
-	r.head = r.workspaceJJ("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	branch := claim.IssueBranch(r.key)
+	r.run.Run(clone, fixturegit.JJInit("", true)...)
+	writeProofFile(t, filepath.Join(clone, "implementation.txt"), "The change "+r.key+" asks for.\n")
+	jj("commit", "-m", "implement "+r.key, "implementation.txt")
+	jj("bookmark", "set", branch, "-r", "@-")
+	r.head = jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
 	ref := "refs/heads/" + branch
 	r.run.Run(work, fixturegit.InitBare(origin, "")...)
-	r.run.Run(work, "git", "--git-dir", origin, "fetch", "--quiet", r.workspaceJJ("git", "root"), ref+":"+ref)
-	r.workspaceJJ("git", "remote", "add", "origin", origin)
-	r.workspaceJJ("git", "fetch", "--remote", "origin")
+	r.run.Run(work, "git", "--git-dir", origin, "fetch", "--quiet", jj("git", "root"), ref+":"+ref)
+	jj("git", "remote", "add", "origin", origin)
+	jj("git", "fetch", "--remote", "origin")
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	jj("workspace", "add", "-R", clone, "--name", filepath.Base(located.Dir), "--revision", branch, located.Dir)
+	r.copies = map[claim.Role]string{}
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger, claim.RoleArchitect} {
+		agent, _ := r.token(role).Slot()
+		dir, err := workspace.CopyDir(located.Dir, branch, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		jj("workspace", "add", "-R", clone, "--name", filepath.Base(dir), "--revision", branch, dir)
+		r.copies[role] = dir
+	}
 	if pushed := r.pushedHead(); pushed != r.head {
 		t.Fatalf("%s@origin is %q, want the implementer's commit %s", branch, pushed, r.head)
 	}
-	r.note("the panes' workspace %s stands on the implementer's commit %s, which %s@origin is (%s)", r.workspace, r.head, branch, origin)
+	r.note("the shared clone %s stands on the implementer's commit %s, which %s@origin is (%s); the issue's workspace %s and each driven role's own working copy %v are jj workspaces of it at that branch",
+		clone, r.head, branch, origin, r.workspace, r.copies)
 }
 
 // workspaceJJ runs jj in the panes' workspace under the driver's runner and answers its trimmed
@@ -591,7 +629,8 @@ func (r *lateCompletionLive) implementerCompletes() {
 	mark := time.Now()
 	r.implementerCall.release()
 	result := r.implementerCall.awaitResult(t, 2*time.Minute)
-	r.note("the stand-in's turn called legion %s; the tool answered (error %t): %s", inputOf(r.implementerCall), result.isError, result.text)
+	r.note("the stand-in's turn ran %s first, then called legion %s; the tool answered (error %t): %s",
+		r.implementerCall.ranCopy(), inputOf(r.implementerCall), result.isError, result.text)
 	line := r.settledAnswer("the implementer's completion", mark, implementer)
 	r.note("daemon: %s", answeredLine(line))
 	if result.isError || line.Attrs["status"] != float64(http.StatusOK) || line.Attrs["handoffId"] != r.implementRecord.ID || line.Attrs["commit"] != r.head {
@@ -603,17 +642,18 @@ func (r *lateCompletionLive) implementerCompletes() {
 }
 
 // Step 2. The finished implementer, whose implementing phase already holds the completion of
-// step 1, while the issue is in testing. The driver first makes the tester's commit in the shared
-// workspace (commitAsTester), so the commit the workspace stands on is one `legion/<issue>@origin`
-// does not carry; then the operator's own task (`legion claims deliver`) gives the implementer a
-// second turn, and the stand-in's turn calls handoff_complete again. The step records the tool's
-// answer and every line the daemon wrote for the implementer's claim from the delivery until a
-// settle after the tool answered, and holds that the issue is still in testing. Step 6 judges
-// both, the number of requests among them: the negative control's tool refuses this call itself,
-// naming the push of the tester's commit, so its run reaches step 6 with no line for the call.
+// step 1, while the issue is in testing. The driver first makes a commit, pushed nowhere, in the
+// working copy the implementer's tool reads (commitUnpushed), so the commit that copy stands on is
+// one `legion/<issue>@origin` does not carry; then the operator's own task (`legion claims
+// deliver`) gives the implementer a second turn, and the stand-in's turn calls handoff_complete
+// again. The step records the tool's answer and every line the daemon wrote for the implementer's
+// claim from the delivery until a settle after the tool answered, and holds that the issue is
+// still in testing. Step 6 judges both, the number of requests among them: the negative control's
+// tool refuses this call itself, naming the push of that commit, so its run reaches step 6 with no
+// line for the call.
 func (r *lateCompletionLive) finishedImplementerRepeats() {
 	t := r.t
-	r.testerCommit = r.commitAsTester()
+	r.unpushedCommit = r.commitUnpushed()
 	result, mark := r.repeatCompletion(claim.RoleImplementer, lateImplementerRepeat,
 		map[string]any{"op": "handoff_complete", "summary": "Implementing is done; reporting it again."})
 	implementer := r.token(claim.RoleImplementer)
@@ -739,8 +779,8 @@ func (r *lateCompletionLive) eachAnswerIsTheBranchs() {
 	if len(wrong) > 0 {
 		t.Fatal(strings.Join(wrong, "; "))
 	}
-	r.note("the finished implementer's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, naming its own implement record %s (version %d) at its head %s, not the tester's commit %s its workspace stands on, in one request",
-		r.implementRecord.ID, r.implementRecord.Version, r.head, r.testerCommit)
+	r.note("the finished implementer's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, naming its own implement record %s (version %d) at its head %s, not the unpushed commit %s its working copy stands on, in one request",
+		r.implementRecord.ID, r.implementRecord.Version, r.head, r.unpushedCommit)
 	r.note("the finished tester's repeat: 409 HANDOFF_NOT_CURRENT_PHASE, naming its own test record %s (version %d), in one request", r.testRecord.ID, r.testRecord.Version)
 	r.note("the reviewer's late completion: 200, naming its own review record %s (version %d), in one request", r.reviewRecord.ID, r.reviewRecord.Version)
 	r.note("read back: GET /legion/v1/state shows the reviewer's handoffRecord %s version %d", held.ID, held.Version)
@@ -890,27 +930,42 @@ func (r *lateCompletionLive) repeatCompletion(role claim.Role, marker string, in
 	return result, mark
 }
 
-// commitAsTester makes the tester's commit in the panes' shared workspace, as a tester that
-// commits its notes in the issue's one checkout does: on top of the implementer's head, and
-// pushed nowhere, so the workspace's `@-` is a commit `legion/<issue>@origin` does not carry. It
-// reads that back and answers the commit.
-func (r *lateCompletionLive) commitAsTester() string {
+// toolTree is the working copy role's tool reads `@-` in: the role's own copy where the rig made
+// one (initWorkspace), and the panes' shared workspace of the two-tree rig (initTwoTreeWorkspace),
+// the issue's one checkout every role works in.
+func (r *lateCompletionLive) toolTree(role claim.Role) string {
+	if copied, ok := r.copies[role]; ok {
+		return copied
+	}
+	return r.workspace
+}
+
+// commitUnpushed makes a commit on top of the implementer's head, pushed nowhere, in the working copy
+// the implementer's tool reads `@-` in (toolTree), where on the two-tree rig the tester commits its
+// notes. So that copy's `@-` is a commit `legion/<issue>@origin` does not carry. It reads that back
+// and answers the commit.
+func (r *lateCompletionLive) commitUnpushed() string {
 	t := r.t
 	t.Helper()
-	// The tester commits once its pane is ready, within the turn its testing task began, as an
-	// agent commits.
+	// The commit is made once the tester's pane is ready, within the turn its testing task began,
+	// as an agent commits.
 	r.testerCall.awaitReached(t, paneReady)
-	writeProofFile(t, filepath.Join(r.workspace, "test-notes.txt"), "The tester's notes on "+r.head+".\n")
-	r.workspaceJJ("commit", "-m", "test "+r.key+": notes on the head under test", "test-notes.txt")
-	commit := r.workspaceJJ("log", "-r", "@-", "--no-graph", "-T", "commit_id")
-	parent := r.workspaceJJ("log", "-r", "@--", "--no-graph", "-T", "commit_id")
+	dir := r.toolTree(claim.RoleImplementer)
+	jj := func(args ...string) string {
+		t.Helper()
+		return strings.TrimSpace(r.run.Out(dir, append([]string{"jj"}, args...)...))
+	}
+	writeProofFile(t, filepath.Join(dir, "test-notes.txt"), "Notes on "+r.head+".\n")
+	jj("commit", "-m", "notes on "+r.key+"'s head under test", "test-notes.txt")
+	commit := jj("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	parent := jj("log", "-r", "@--", "--no-graph", "-T", "commit_id")
 	pushed := r.pushedHead()
 	if commit == r.head || parent != r.head || pushed != r.head {
-		t.Fatalf("the shared workspace stands on %s, whose parent is %s, with legion/%s@origin at %s; want the tester's commit on top of the implementer's head %s, which the branch at origin still is",
-			commit, parent, r.key, pushed, r.head)
+		t.Fatalf("the working copy %s stands on %s, whose parent is %s, with legion/%s@origin at %s; want a commit on top of the implementer's head %s, which the branch at origin still is",
+			dir, commit, parent, r.key, pushed, r.head)
 	}
-	r.note("read back: the shared workspace stands on the tester's commit %s, on top of the implementer's head %s; legion/%s@origin is still %s, so it does not carry the tester's commit",
-		commit, parent, r.key, pushed)
+	r.note("read back: the working copy %s stands on the unpushed commit %s, on top of the implementer's head %s; legion/%s@origin is still %s, so it does not carry that commit",
+		dir, commit, parent, r.key, pushed)
 	return commit
 }
 
@@ -1061,15 +1116,24 @@ func (r *lateCompletionLive) writeOverlays(work string) {
 // calling `legion` with that call's input, held first while the call is held; it answers the
 // next request, which carries the tool's result, with lateWaitingReply, handing that result to the
 // call; and it answers every other turn, and the plugin's own side question, with text alone, as
-// paneStandin does. Where Claude Code offers the tool only as deferred, the armed turn's answer is
-// a ToolSearch call selecting it, and the `legion` call is the answer to the search's result once
-// that request offers the tool. A turn is matched on what starts it rather than on its count,
-// because Oh My Pi's own requests and the reminders a settle earns are turns too. What starts it
-// is what the request carries after its last assistant message (turnOf), since the host and the
-// plugins may put messages of their own beside the task or the tool's result.
+// paneStandin does. Where the stand-in copies (newCopyingStandin) and the armed turn's task carries
+// the command that makes the task's working copy (`legion working-copy --branch <branch>`,
+// workingCopyCommand), the turn first runs that command through the host's shell tool, as the task
+// asks before any file is changed, and the `legion` call answers that command's result. Where
+// Claude Code offers the tool only as deferred, the `legion` call is preceded by a ToolSearch call
+// selecting it, and is the answer to the search's result once that request offers the tool. A
+// turn is matched on what starts it rather than on its count, because Oh My Pi's own requests and
+// the reminders a settle earns are turns too. What starts it is what the request carries after its
+// last assistant message (turnOf), since the host and the plugins may put messages of their own
+// beside the task or the tool's result.
 type completionStandin struct {
 	*modelStandin
 	harness runtime.Backend
+	// copies is whether an armed turn whose task carries the working-copy command runs it first
+	// (workingCopyCommand): this proof's panes do, since the implementer's tool reads its round in
+	// the working copy the command makes; a stand-in of a proof whose rig makes no shared clone
+	// (newCompletionStandin) makes the `legion` call at once.
+	copies bool
 
 	mu sync.Mutex
 	// armed is the calls no turn has made yet, in the order they were armed; made the ones a turn
@@ -1079,8 +1143,9 @@ type completionStandin struct {
 
 // paneCall is one call of the `legion` tool a stand-in makes: the marker of the task whose turn
 // makes it, the input it carries, its tool_use id, the name the turn's request offered the tool
-// under, the ToolSearch call a Claude Code turn makes first where the tool is deferred, the hold
-// it waits on, and what the turn and the tool's result tell the step.
+// under, the shell call that runs the task's working-copy command first, the ToolSearch call a
+// Claude Code turn makes first where the tool is deferred, the hold it waits on, and what the turn
+// and the tool's result tell the step.
 type paneCall struct {
 	pane   *completionStandin
 	marker string
@@ -1089,9 +1154,16 @@ type paneCall struct {
 	tool   string
 	// search is the id of the ToolSearch tool_use a Claude Code turn made to load the deferred
 	// tool before the call, "" where the request offered the tool at once; tool stays "" until a
-	// request offers it. refused receives once why the search left no tool to call.
+	// request offers it. refused receives once why the search left no tool to call, or why the
+	// turn could not run its working-copy command.
 	search  string
 	refused chan string
+	// copy is the id of the shell tool_use the turn made first to run the working-copy command its
+	// task carries (workingCopyCommand), "" where the task carries none; command is that command,
+	// and copied its answer once the shell sent it; deferred is the name the ToolSearch that
+	// follows that command selects, "" for a direct call.
+	copy, command, deferred string
+	copied                  toolResult
 	// held, when not nil, holds the turn's answer until release closes it.
 	held    chan struct{}
 	release func()
@@ -1113,6 +1185,15 @@ type toolResult struct {
 func newCompletionStandin(t *testing.T, name string, harness runtime.Backend) *completionStandin {
 	t.Helper()
 	s := &completionStandin{modelStandin: &modelStandin{name: name}, harness: harness}
+	s.serve(t, s)
+	return s
+}
+
+// newCopyingStandin is a completionStandin whose armed turns run their task's working-copy command
+// before the `legion` call (copies).
+func newCopyingStandin(t *testing.T, name string, harness runtime.Backend) *completionStandin {
+	t.Helper()
+	s := &completionStandin{modelStandin: &modelStandin{name: name}, harness: harness, copies: true}
 	s.serve(t, s)
 	return s
 }
@@ -1193,6 +1274,17 @@ func (c *paneCall) awaitResult(t *testing.T, within time.Duration) toolResult {
 	}
 }
 
+// ranCopy names the working-copy command the call's turn ran before its `legion` call, or says the
+// task carried none, and the shell's answer to it.
+func (c *paneCall) ranCopy() string {
+	c.pane.mu.Lock()
+	defer c.pane.mu.Unlock()
+	if c.command == "" {
+		return fmt.Sprintf("no working-copy command (its task carries none; its turn's text opens %.400q)", c.task)
+	}
+	return fmt.Sprintf("%q (error %t: %.300s)", c.command, c.copied.isError, c.copied.text)
+}
+
 func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	body, ok := s.take(w, req)
 	if !ok {
@@ -1223,6 +1315,22 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		streamAnthropicText(w, s.name, lateWaitingReply)
 		return
 	}
+	if call, copied, ran := s.copiedIn(turn); ran {
+		if copied.isError {
+			select {
+			case call.refused <- fmt.Sprintf("its working-copy command %q answered with an error: %s", call.command, copied.text):
+			default:
+			}
+			streamAnthropicText(w, s.name, lateWaitingReply)
+			return
+		}
+		if call.deferred != "" {
+			streamAnthropicToolUse(w, s.name, call.search, claudeToolSearch, map[string]any{"query": "select:" + call.deferred})
+			return
+		}
+		s.makeCall(w, req, call)
+		return
+	}
 	if call, search, searched := s.searchedIn(request, turn); searched {
 		if call.tool == "" {
 			select {
@@ -1238,6 +1346,22 @@ func (s *completionStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 	}
 	if call, deferred := s.callFor(request, turn); call != nil {
 		close(call.reached)
+		if command := workingCopyCommand(call.task); s.copies && command != "" {
+			shell := s.shellAt(request)
+			if shell == "" {
+				select {
+				case call.refused <- fmt.Sprintf("its task asks it to run %q, and the request offers no shell tool, only %v", command, offeredNames(request.Tools)):
+				default:
+				}
+				streamAnthropicText(w, s.name, lateWaitingReply)
+				return
+			}
+			s.mu.Lock()
+			call.copy, call.command, call.deferred = call.id+"_copy", command, deferred
+			s.mu.Unlock()
+			streamAnthropicToolUse(w, s.name, call.copy, shell, s.shellInput(command))
+			return
+		}
 		if deferred != "" {
 			// Claude Code's turn text says a deferred tool called before ToolSearch loads its
 			// schema fails with InputValidationError.
@@ -1278,6 +1402,61 @@ func (s *completionStandin) resultIn(turn []requestBlock) (*paneCall, toolResult
 		}
 	}
 	return nil, toolResult{}, false
+}
+
+// copiedIn is the call whose working-copy command's result the turn's blocks carry, and that
+// result, which it records on the call (copied): the turn that ran the command goes on to the
+// call's `legion` call.
+func (s *completionStandin) copiedIn(turn []requestBlock) (*paneCall, toolResult, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, block := range turn {
+		if block.Type != "tool_result" {
+			continue
+		}
+		for _, call := range s.made {
+			if call.copy != "" && call.copy == block.ToolUseID {
+				call.copied = toolResult{text: blocksText(contentBlocks(block.Content)), isError: block.IsError}
+				return call, call.copied, true
+			}
+		}
+	}
+	return nil, toolResult{}, false
+}
+
+// workingCopyPattern is the command a phase task carries to make its working copy, in the
+// backticks the task writes it in (supervise's workingCopyLine).
+var workingCopyPattern = regexp.MustCompile("`(legion working-copy [^`]+)`")
+
+// workingCopyCommand is the working-copy command task carries, "" where it carries none.
+func workingCopyCommand(task string) string {
+	if match := workingCopyPattern.FindStringSubmatch(task); match != nil {
+		return match[1]
+	}
+	return ""
+}
+
+// shellAt is the name the request offers the harness's shell tool under (bash on Oh My Pi, Bash on
+// Claude Code), "" for none.
+func (s *completionStandin) shellAt(request messagesRequest) string {
+	names := ompTools[0]
+	if s.harness == runtime.BackendClaude {
+		names = claudeTools[0]
+	}
+	if at := slices.IndexFunc(request.Tools, func(tool offeredTool) bool {
+		return slices.Contains(names, strings.TrimLeft(tool.Name, "_"))
+	}); at >= 0 {
+		return request.Tools[at].Name
+	}
+	return ""
+}
+
+// shellInput is the input of a shell call that runs command on the harness.
+func (s *completionStandin) shellInput(command string) map[string]any {
+	if s.harness == runtime.BackendClaude {
+		return map[string]any{"command": command, "description": "Make this task's working copy"}
+	}
+	return map[string]any{"command": command}
 }
 
 // searchedIn is the call whose ToolSearch result the turn's blocks carry, and that result. It
