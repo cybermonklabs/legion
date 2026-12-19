@@ -23,7 +23,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   `scripts/e2e/docs/overview.md` lists each proof's container limits.
 
 - A Postgres container gets a 1 GiB `/dev/shm`, as CI's Postgres services have (`.github/scripts/postgres-service-settings.sh`): `--shm-size 1g` on `docker run`, `hostConfig.ShmSize = 1 << 30` in Go, `shm_size: 1g` in compose, or an `emptyDir` with `medium: Memory` mounted at `/dev/shm` in a pod.
-  The server keeps its dynamic shared memory there (`dynamic_shared_memory_type = posix`, the default), and docker's default 64 MiB fills in a test run: a statement then fails with "could not resize shared memory segment ... No space left on device", a backend can then crash, and the whole server restarts and answers 57P03 while it recovers.
+  The server keeps its dynamic shared memory there (`dynamic_shared_memory_type = posix`, the default), and docker's default 64 MiB fills in a test run: a statement then fails with "could not resize shared memory segment … No space left on device", a backend can then crash, and the whole server restarts and answers 57P03 while it recovers.
   Docker sets `/dev/shm` only when it creates a container, so a script that reuses one refuses one with less.
   A server started with `dynamic_shared_memory_type = mmap`, as `legion-testpg` and `//bazel/postgres:server` start theirs, keeps that memory in its data directory and needs none.
 

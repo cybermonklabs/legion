@@ -223,5 +223,7 @@ if [ -z "${CORPUS_COPY_SCRIPT:-}" ]; then
     'FAIL: a running server with compression on must be refused before reuse or download'
   mutant_must_fail starting-server 'wait_for_server || true' ':' \
     'FAIL: a running server that is still starting must be waited for, then reused'
-  printf 'PASS: removing any of the three guards makes its behavioral assertion fail\n'
+  mutant_must_fail small-shm 'if [ "$shm_size" -lt 1073741824 ]; then' 'if false; then' \
+    'FAIL: a container with a 64 MiB /dev/shm must be refused before download, start or run'
+  printf 'PASS: removing any of the four guards makes its behavioral assertion fail\n'
 fi
