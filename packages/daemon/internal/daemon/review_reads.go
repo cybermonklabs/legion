@@ -43,8 +43,9 @@ type githubReview struct {
 // decides the webhook's. One read costs one request per hundred of the pull request's reviews, on
 // the installation the rest of the read uses, each asked on condition of the last answer for that
 // page this process holds (etags), so a page GitHub has not changed since is GitHub's 304, which
-// costs that installation's rate limit nothing; a last page holding a hundred reviews is asked
-// whole each time, since GitHub can add a page after it without changing it (githubrest's getPage).
+// costs that installation's rate limit nothing while that answer is in the shared 16 MiB cache
+// (etagBytes); a last page holding a hundred reviews is asked whole each time, since GitHub can add
+// a page after it without changing it (githubrest's getPage).
 //
 // It reads in every phase, not only while a review round is open, because the workflow records a
 // deciding review as the pull request's newest (record.PullRequest.ReviewSeen) whatever phase the

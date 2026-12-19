@@ -106,15 +106,36 @@ var tlsTimeouts = &tlstimeout.Recorder{Client: "legion", Stderr: os.Stderr, Star
 // counter's transport (githubrest.SetTransport), the manager calls GitHub with that same client
 // (githubrest.HTTPClient), and it tells the counter each installation token it is given. So every
 // call the daemon makes with an installation token, the manager's own and every workflow read's,
-// counts on that installation. The counter's transport sends over http.DefaultTransport with a
-// record of each TLS handshake timeout it meets (tlsTimeouts). The caller owns the transport from
+// counts on that installation. The counter's transport sends over githubTransport, which waits at
+// most githubAnswerWait for each answer's headers, with a record of each TLS handshake timeout it
+// meets (tlsTimeouts). The caller owns the transport from
 // then on, and gives it back with githubrest.SetTransport(nil) when the manager's workflow ends.
 func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) (*appauth.Manager, *githubrate.Counter) {
 	counter := githubrate.NewCounter()
-	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(http.DefaultTransport, tlsTimeouts)))
+	githubrest.SetTransport(counter.Transport(tlstimeout.Transport(githubTransport(githubAnswerWait), tlsTimeouts)))
 	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
 	return tokens, counter
 }
+
+// githubAnswerWait is how long the daemon's GitHub transport waits for the headers of an answer
+// after it sends a request (githubTransport). GitHub ends a REST request it cannot answer in ten
+// seconds itself, so a request whose headers have not come in a minute is stalled, and failing it
+// frees every launch and read waiting on it. A body that streams, as a tarball's does, is not
+// bounded by it.
+const githubAnswerWait = time.Minute
+
+// githubTransport is the process's own transport's settings (processTransport), waiting at most
+// wait for the headers of each answer after a request is sent (http.Transport.ResponseHeaderTimeout).
+func githubTransport(wait time.Duration) *http.Transport {
+	transport := processTransport.Clone()
+	transport.ResponseHeaderTimeout = wait
+	return transport
+}
+
+// processTransport is http.DefaultTransport as the process started with it, read in a package
+// variable's initializer, which Go runs before a test binary's TestMain puts the default transport
+// under a guard of its own type (testtransport.Install), so githubTransport can copy it there too.
+var processTransport = http.DefaultTransport.(*http.Transport)
 
 // rateApps is the installation list and read lease the rate reader needs. The daemon's Manager
 // answers both calls, and a test can stand in for it to check the reader's deadlines and stop.

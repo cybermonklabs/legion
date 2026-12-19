@@ -656,6 +656,34 @@ func TestASlowReadOfAnOlderCommitNeverReplacesANewerCopy(t *testing.T) {
 	}
 }
 
+// A read of a role file that GitHub stalls ends at its bound: the launch that asked and the launch
+// waiting on its read both get the read's failure, that it ran past its bound, well before GitHub
+// would answer, and GitHub is asked for the file once.
+func TestAStalledSharedReadEndsAtItsBoundForEveryLaunchOnIt(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/contents/.legion/roles/tester.md"
+	github := newRoleFileGitHub(t, map[string]string{path: "# Tester rules\n"})
+	files := newTestRoleFiles(github, nil, &bytes.Buffer{})
+	files.readBound = 2 * time.Second
+	release := github.holdFile(path)
+	t.Cleanup(release)
+
+	first := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
+	testwait.Eventually(t, "the first launch to ask GitHub for tester.md", func() bool { return len(github.contentsReads()) >= 1 })
+	beside := launchRead(context.Background(), files, widgetsRepo, "release/v7.1", claim.RoleTester)
+	waitsWithin(t, "the second launch to wait for the first's read", beside.waiting)
+	for _, launch := range []roleLaunch{first, beside} {
+		text := testwait.ReceiveWithin(t, 10*time.Second, "a launch on the stalled read",
+			"a read GitHub stalls ends at its bound for every launch on it", launch.text)
+		if !strings.Contains(text, errRoleReadBound.Error()) {
+			t.Fatalf("a launch on a read GitHub stalled gave %q, want the read's failure: %v", text, errRoleReadBound)
+		}
+	}
+	if reads := len(github.contentsReads()); reads != 1 {
+		t.Fatalf("GitHub was asked for tester.md %d times, want once", reads)
+	}
+}
+
 // A launch of a fork waits for no read of another repository's role file: while GitHub holds its
 // answer to a read of acme/widgets' tester.md at a commit, a launch of octo/widgets, whose branch
 // stands at the same commit, asks GitHub for its own tester.md and gets its own text.

@@ -44,13 +44,14 @@ func repositoryRolePath(role claim.Role) string {
 // is GitHub's answer for the branch's head (/git/ref/heads/<branch>), read first, unless the daemon
 // holds it from the branch's pushes, and asked on condition of GitHub's last answer for that head
 // (etags), so a head that has not moved is GitHub's 304, which spends none of the installation's
-// rate limit. A file at a commit never changes, so where the copy kept below was read at the commit
-// the daemon holds or the head names, the launch asks GitHub for no file, and launches that overlap
-// at one commit share one read of the file (atCommit). It is never read at an issue's branch, so a
-// change cannot set the rules it is reviewed by. Each read GitHub answers logs one INFO line naming
-// the repository, the role, the path and the commit, and so does each launch the copy answers and
-// each launch that waited for another launch's read, each in words of its own (roleFileSource), so
-// what a launch was given, and how, can be told from the log.
+// rate limit, while that answer is in the shared 16 MiB cache (etagBytes). A file at a commit never
+// changes, so where the copy kept below was read at the commit the daemon holds or the head names,
+// the launch asks GitHub for no file, and launches that overlap at one commit share one read of the
+// file (atCommit), which fails for all of them past its bound (roleReadBound). It is never read at
+// an issue's branch, so a change cannot set the rules it is reviewed by. Each read GitHub answers
+// logs one INFO line naming the repository, the role, the path and the commit, and so does each
+// launch the copy answers and each launch that waited for another launch's read, each in words of
+// its own (roleFileSource), so what a launch was given, and how, can be told from the log.
 //
 // The daemon learns the commit a branch a launch read stands at from the pushes of that branch,
 // which reach it as facts (pushed). A push names that commit only where it moved the branch on
@@ -97,6 +98,9 @@ type repositoryRoles struct {
 	now         func() time.Time
 	// wait is time.After, the wait before a read asks GitHub again (roleFileRecheckWait).
 	wait func(time.Duration) <-chan time.Time
+	// readBound is how long a read of a role file at a commit may take, launches waiting on it
+	// included (atCommit): roleReadBound, which a test shortens.
+	readBound time.Duration
 
 	mu sync.Mutex
 	// kept is the last file GitHub answered for each repository's role file, by its lowercased
@@ -117,6 +121,15 @@ type repositoryRoles struct {
 	// workflow's own (workflowRuntime.etags).
 	etags *githubrest.ETags
 }
+
+// roleReadBound is how long a read of a role file at a commit may take, its wait and second ask
+// where GitHub knows no such commit (roleFileRecheckWait) and the controller's skills included,
+// before it fails with errRoleReadBound: past it a read GitHub stalls would hold every launch that
+// overlaps it at that commit (atCommit).
+const roleReadBound = time.Minute
+
+// errRoleReadBound is the failure of a read of a role file that ran past roleReadBound.
+var errRoleReadBound = errors.New("the read of the repository role file ran past its bound")
 
 // roleFileHeadTrust is how long a launch takes the commit the daemon learned a branch stands at
 // without reading the branch's head again. A push the daemon never hears would otherwise leave
@@ -211,8 +224,8 @@ const controllerRoleKey = "the controller"
 func newRepositoryRoles(tokens appauth.Tokens, repos *repositories, githubAPI string, branches *defaultBranches, project string,
 	defaultRepo func(ctx context.Context, project string) (string, error), etags *githubrest.ETags, now func() time.Time, log *slog.Logger) *repositoryRoles {
 	return &repositoryRoles{tokens: tokens, repos: repos, githubAPI: githubAPI, branches: branches, project: project, defaultRepo: defaultRepo,
-		log: log, now: now, wait: time.After, kept: map[string]roleFile{}, heads: map[string]roleBranchHead{}, reading: map[roleReadKey]*roleRead{},
-		keptRead: map[string]uint64{}, etags: etags}
+		log: log, now: now, wait: time.After, readBound: roleReadBound, kept: map[string]roleFile{}, heads: map[string]roleBranchHead{},
+		reading: map[roleReadKey]*roleRead{}, keptRead: map[string]uint64{}, etags: etags}
 }
 
 // roleBranchKey is the key heads holds repo's branch under.
@@ -477,7 +490,9 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 // unless a read of that file started after it has kept its answer already, so no launch after it
 // asks again and a slow read of an older commit never replaces a newer one's. A read that asks once
 // is never the answer of one that would ask again, so a launch never takes GitHub's first answer
-// that it knows no such commit where its own rule waits and asks once more.
+// that it knows no such commit where its own rule waits and asks once more. A read that runs past
+// readBound fails with errRoleReadBound, for its own launch and every launch waiting on it, so a
+// read GitHub stalls holds none of them past it.
 func (r *repositoryRoles) atCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, role claim.Role, commit string,
 	askAgain bool) (roleFile, roleFileSource, error) {
 	key := roleFileKey(repo, role)
@@ -496,7 +511,12 @@ func (r *repositoryRoles) atCommit(ctx context.Context, github githubrest.Client
 			r.started++
 			order := r.started
 			r.mu.Unlock()
-			file, err := r.readAt(ctx, github, repo, role, commit, kept.blobs, askAgain)
+			bounded, stop := context.WithTimeoutCause(ctx, r.readBound, errRoleReadBound)
+			file, err := r.readAt(bounded, github, repo, role, commit, kept.blobs, askAgain)
+			if err != nil && ctx.Err() == nil && errors.Is(context.Cause(bounded), errRoleReadBound) {
+				err = fmt.Errorf("%w: %w", errRoleReadBound, err)
+			}
+			stop()
 			r.mu.Lock()
 			if err == nil && order > r.keptRead[key] && r.keepLocked(key, file) {
 				r.keptRead[key] = order

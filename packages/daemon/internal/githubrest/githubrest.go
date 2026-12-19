@@ -307,11 +307,11 @@ func parseBase(api string) (*url.URL, error) {
 // under the REST base, asking pageSize items to a page. A path, a next page or a redirect on
 // another scheme or host than the REST base's is refused (onOrigin), the path before any request.
 //
-// A client with ETags keeps no answer of a last page of an array that holds pageSize items
-// (pageItems): such a page gains a next page when GitHub lists one more item, with no change to its
-// own body, so GitHub can answer it 304, whose kept answer names no next page, and the item would go
-// unread. The next read of it asks whole, and reads GitHub's Link header as it stands then. No
-// conditional read reads a field's list (GetListPages) today, so the rule covers arrays alone.
+// A client with ETags keeps no answer of a last page that holds pageSize items, of an array
+// (pageItems) or of a field's list (fieldItems): such a page gains a next page when GitHub lists one
+// more item, with no change to its own body, so GitHub can answer it 304, whose kept answer names no
+// next page, and the item would go unread. The next read of it asks whole, and reads GitHub's Link
+// header as it stands then.
 func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field string) (Page[T], error) {
 	target := path
 	if continuation, err := url.Parse(path); err == nil && continuation.IsAbs() {
@@ -326,10 +326,10 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 		target = c.API + path + separator + "per_page=" + strconv.Itoa(pageSize)
 	}
 	var page pageItems[T]
-	var object map[string]json.RawMessage
+	listed := fieldItems{field: field}
 	var into any = &page
 	if field != "" {
-		into = &object
+		into = &listed
 	}
 	_, next, redirect, _, err := c.exchange(ctx, pagedClient(), http.MethodGet, target, nil, into, restAccept)
 	if err != nil {
@@ -342,7 +342,7 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 		return Page[T]{Redirect: redirect}, nil
 	}
 	if field != "" {
-		list, ok := object[field]
+		list, ok := listed.object[field]
 		if !ok {
 			return Page[T]{}, fmt.Errorf("GitHub answered GET %s with no %q list", path, field)
 		}
@@ -364,6 +364,21 @@ const pageSize = 100
 type pageItems[T any] []T
 
 func (p *pageItems[T]) fullPage() bool { return len(*p) == pageSize }
+
+// fieldItems is a page of a list GitHub answers as field of a JSON object (GetListPages), as getPage
+// reads it: object is that object, and fullPage says whether its list holds pageSize items, so a
+// conditional read keeps no answer of such a page that names no next page (exchange).
+type fieldItems struct {
+	field  string
+	object map[string]json.RawMessage
+}
+
+func (p *fieldItems) UnmarshalJSON(body []byte) error { return json.Unmarshal(body, &p.object) }
+
+func (p *fieldItems) fullPage() bool {
+	var items []json.RawMessage
+	return json.Unmarshal(p.object[p.field], &items) == nil && len(items) == pageSize
+}
 
 // offOrigin is the refusal of what, a continuation, redirect or next page, that is not on base's
 // origin.

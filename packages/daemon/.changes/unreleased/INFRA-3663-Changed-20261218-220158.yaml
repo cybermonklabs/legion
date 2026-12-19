@@ -1,12 +1,14 @@
 kind: Changed
 body: >-
   A launch that reads its default branch's head now asks on condition of the last answer the daemon
-  holds for it, so a head that has not moved is GitHub's 304, which spends no rate limit, and asks
-  GitHub for a role file only where the daemon holds no copy of it read at the commit the head
-  names; launches that overlap at one commit share one read of each role's file. The read of a pull
+  holds for it, so a head that has not moved is GitHub's 304, which spends no rate limit while that
+  answer is in the daemon's shared 16 MiB cache, and asks GitHub for a role file only where the
+  daemon holds no copy of it read at the commit the head names; launches that overlap at one commit
+  share one read of each role's file, which fails for all of them past a minute. The read of a pull
   request's reviews asks each page on condition of the last answer the daemon holds for it too, and
   asks a last page that holds a whole page of reviews whole, so a review GitHub lists on a new page
-  is not hidden behind a 304.
+  is not hidden behind a 304. The daemon's GitHub transport now fails a request whose answer's
+  headers have not come in a minute.
 time: 2026-12-18T22:01:58Z
 custom:
     Issue: INFRA-3663

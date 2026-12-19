@@ -324,6 +324,20 @@ func TestTwoScopesKeepTheirConditionalAnswersApart(t *testing.T) {
 // A last page that is not full is kept, as is a full page that names a next one: a read of the
 // list GitHub has not changed since is answered 304 on both.
 func TestAFullLastPageIsReadWholeSoAPageGitHubAddsIsRead(t *testing.T) {
+	assertAFullLastPageIsReadWhole(t, "")
+}
+
+// So does a conditional read of a list GitHub answers as the field of an object (GetListPages),
+// where the object around the full page's list is unchanged when GitHub adds a page.
+func TestAFullLastPageOfAFieldsListIsReadWhole(t *testing.T) {
+	assertAFullLastPageIsReadWhole(t, "check_runs")
+}
+
+// assertAFullLastPageIsReadWhole reads a list of one full page, conditionally, as an array where
+// field is "", else as field of an object, then once GitHub lists an item on a page of its own,
+// then once more, and fails unless the full page was asked whole while it was the last page.
+func assertAFullLastPageIsReadWhole(t *testing.T, field string) {
+	t.Helper()
 	const first, added = "/repos/acme/widgets/pulls/86/reviews", "/repositories/42/pulls/86/reviews"
 	var full []string
 	for n := range pageSize {
@@ -353,16 +367,27 @@ func TestAFullLastPageIsReadWholeSoAPageGitHubAddsIsRead(t *testing.T) {
 		if r.URL.Path == first && grown {
 			w.Header().Set("Link", "<"+server.URL+added+`?per_page=100&page=2>; rel="next"`)
 		}
-		body, _ := json.Marshal(items)
+		var body []byte
+		if field == "" {
+			body, _ = json.Marshal(items)
+		} else {
+			body, _ = json.Marshal(map[string][]string{field: items})
+		}
 		w.Write(body)
 	}))
 	defer server.Close()
 	client := Client{Token: "token", API: server.URL + "/repos/acme/widgets", Scope: "implement write acme"}.WithETags(NewETags(1 << 20))
 	read := func(step string, want int) {
 		t.Helper()
-		got, err := GetPages[string](context.Background(), client, "/pulls/86/reviews")
+		var got []string
+		var err error
+		if field == "" {
+			got, err = GetPages[string](context.Background(), client, "/pulls/86/reviews")
+		} else {
+			got, err = GetListPages[string](context.Background(), client, "/pulls/86/reviews", field)
+		}
 		if err != nil || len(got) != want {
-			t.Fatalf("%s, GetPages answered %d reviews, %v; want %d", step, len(got), err, want)
+			t.Fatalf("%s, the read answered %d items, %v; want %d", step, len(got), err, want)
 		}
 	}
 
@@ -370,7 +395,7 @@ func TestAFullLastPageIsReadWholeSoAPageGitHubAddsIsRead(t *testing.T) {
 	mu.Lock()
 	grown = true
 	mu.Unlock()
-	read("once GitHub lists a review on a page of its own", pageSize+1)
+	read("once GitHub lists an item on a page of its own", pageSize+1)
 	read("once GitHub has not changed the list since", pageSize+1)
 
 	mu.Lock()

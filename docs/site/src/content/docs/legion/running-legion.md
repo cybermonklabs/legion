@@ -199,8 +199,8 @@ A cancelled run of a [watched workflow](#legionyaml) also triggers one read of t
 Each launch gets its role file, `.legion/roles/<role>.md`, at its repository's default-branch commit, and asks GitHub nothing for it when the daemon knows that commit and holds a copy read at it.
 The daemon learns that commit from the branch's pushes: a push that moves the branch on from the commit the daemon knows names the new commit, so the first launch of each role after it reads only the file at it, once, and the launches between pushes read nothing.
 A launch reads the branch's head first until the daemon has heard a push to the branch since a launch first read it, after a push that does not follow the commit the daemon knows or that deleted the branch, and an hour after the daemon last learned the commit.
-That read asks on condition of GitHub's last answer for the head, so a head that has not moved is GitHub's 304, which spends no rate limit, and the launch reads the file at the head's commit only where the daemon holds no copy of that role's file read there.
-Launches that overlap at one commit share one read of each role's file.
+That read asks on condition of GitHub's last answer for the head, so a head that has not moved is GitHub's 304, which spends no rate limit, while that answer is in the daemon's shared 16 MiB cache of GitHub's answers (after a restart, or once newer answers push it out, the head is read whole), and the launch reads the file at the head's commit only where the daemon holds no copy of that role's file read there.
+Launches that overlap at one commit share one read of each role's file, which fails for all of them if GitHub has not answered it in a minute.
 The daemon learns the commit from that read only where it names the commit the newest push it heard left the branch at, or comes an hour or more after that push; a read that names another commit sooner, as GitHub can answer just after a push, is read once more a few seconds later, and the launch takes the file at the commit the second read names.
 A 404 for a role file whose message is GitHub's `Not Found` means the repository holds none for that role; a 404 saying GitHub knows no such commit, as it can answer just after a push, is read once more a few seconds later, and a second such answer gives the launch the copy the daemon last read, or, with no copy, reads the head and the file at a commit a push named and fails the launch at a commit the head named, which the daemon retries.
 A 404 with any other message gives the launch no file and logs a warning, and the daemon keeps no copy of it, so the next launch reads the file again.
@@ -284,9 +284,9 @@ webhook or a separate read:
   a head conflicting with its base is read from, and what an approval waits on in `reviewing`.
 - **A review.** A deciding review whose webhook never arrived is applied, whatever phase the issue
   is in. Each page of the reviews is asked on condition of GitHub's last answer for it, so a list
-  GitHub has not changed since the daemon last read it is a 304, which spends no rate limit; a last
-  page that holds a whole page of reviews is always asked whole, since GitHub can add a page after it
-  without changing it.
+  GitHub has not changed since the daemon last read it is a 304, which spends no rate limit, while
+  that answer is in the shared 16 MiB cache; a last page that holds a whole page of reviews is
+  always asked whole, since GitHub can add a page after it without changing it.
 - **A missing pull request.** An issue in `implementing` whose implementer completed, with no open
   or merged pull request recorded and none GitHub lists on its branch, is told to its architect as
   `pull-request-missing`, once per handoff commit
