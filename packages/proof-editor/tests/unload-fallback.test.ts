@@ -105,6 +105,56 @@ test("each kept edit is a key of its own under the tab's id, and no write rewrit
   for (const key of firstKeys) expect(storage.getItem(key)).toBe(before[key] ?? null);
 });
 
+/** `storage` as a browser at its quota answers it: the writes `refuses` names by their place in
+ *  turn, from 1, throw `QuotaExceededError`, and every other read and write goes to `storage`. */
+function storageRefusing(storage: Storage, refuses: (write: number) => boolean): Storage {
+  let writes = 0;
+  return {
+    clear: () => storage.clear(),
+    getItem: (key) => storage.getItem(key),
+    key: (index) => storage.key(index),
+    get length() {
+      return storage.length;
+    },
+    removeItem: (key) => storage.removeItem(key),
+    setItem(key, value) {
+      writes += 1;
+      if (refuses(writes)) {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      }
+      storage.setItem(key, value);
+    },
+  };
+}
+
+// A storage that refuses one edit's write - a full quota, say - keeps nothing more of that edit's
+// run, since each later row of it builds on the one refused, and still keeps every row of every
+// other run: another document's, written after the refusal, among them. The write never throws,
+// and the next load moves what it kept.
+test("a write the storage refuses keeps no later row of its run and every row of the others", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const [first, refused, after] = rowsTyped(artifact, 31, " first", " refused", " after");
+  const [elsewhere] = rowsTyped(artifactId(), 32, " elsewhere");
+  if (first === undefined || refused === undefined || after === undefined) throw new Error("rows");
+  if (elsewhere === undefined) throw new Error("rows");
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+
+  const full = storageRefusing(storage, (write) => write === 2);
+  expect(() =>
+    writeUnloadFallback([first, refused, after, elsewhere], full, "tab-a")
+  ).not.toThrow();
+
+  expect(await moveUnloadFallback(storage)).toEqual({ recorded: 2, unrecorded: [] });
+  expect({
+    after: await recorded(after),
+    elsewhere: await recorded(elsewhere),
+    first: await recorded(first),
+    refused: await recorded(refused),
+  }).toEqual({ after: false, elsewhere: true, first: true, refused: false });
+});
+
 // The next load moves every kept edit into the store as a saved row of its document, with what
 // the going page would have stored - its client, count of deletes, login, document and time - in
 // the order the page made them, and removes those keys alone: a key of anything else stays.

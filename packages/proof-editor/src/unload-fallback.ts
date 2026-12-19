@@ -59,22 +59,40 @@ function base64Of(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** The run a kept edit is part of: the edits one connection of one tab kept of one document, at
+ *  one count of its deletes and for one login, each of which builds on the one before it. */
+function runOf(row: Omit<UnloadRow, "update">): string {
+  return JSON.stringify([row.artifactId, row.clientId, row.deletes, row.login, row.document]);
+}
+
 /**
- * Writes each of `rows` to `storage` under a key of its own, in this task, in their order. A
- * storage that refuses a write - a full quota - ends the run there: each later edit builds on the
- * one refused.
+ * Writes each of `rows` to `storage` under a key of its own, in this task, in their order. A write
+ * the storage refuses - a full quota - is logged, and keeps nothing more of that edit's run, since
+ * each later edit of it builds on the one refused; the edits of every other run are still written.
  */
 export function writeUnloadFallback(
   rows: readonly UnloadRow[],
   storage: Storage,
   tabId: string = TAB_ID
 ): void {
+  const refused = new Set<string>();
   for (const { update, ...row } of rows) {
+    const run = runOf(row);
+    if (refused.has(run)) continue;
     lastKeyTime = Math.max(Date.now(), lastKeyTime + 1);
-    storage.setItem(
-      `${UNLOAD_FALLBACK_PREFIX}${tabId}:${row.artifactId}:${lastKeyTime}`,
-      JSON.stringify({ ...row, update: base64Of(update) })
-    );
+    try {
+      storage.setItem(
+        `${UNLOAD_FALLBACK_PREFIX}${tabId}:${row.artifactId}:${lastKeyTime}`,
+        JSON.stringify({ ...row, update: base64Of(update) })
+      );
+    } catch (error) {
+      refused.add(run);
+      console.error(
+        "Could not keep a document edit in localStorage as the page went, nor its later edits",
+        row.artifactId,
+        error
+      );
+    }
   }
 }
 
@@ -150,13 +168,7 @@ export async function moveUnloadFallback(
       console.error("A kept document edit could not be read, and stays where it is", key);
       continue;
     }
-    const run = JSON.stringify([
-      row.artifactId,
-      row.clientId,
-      row.deletes,
-      row.login,
-      row.document,
-    ]);
+    const run = runOf(row);
     const kept = { key, row, time: Number(key.slice(key.lastIndexOf(":") + 1)) };
     const listed = runs.get(run);
     if (listed === undefined) runs.set(run, [kept]);
