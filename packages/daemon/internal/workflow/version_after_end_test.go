@@ -412,6 +412,63 @@ func TestALaterVersionAtWorkStartsAsToday(t *testing.T) {
 	}
 }
 
+// A version that changes only the text of a task waiting at no act in an issue in verifying, where
+// no version request is kept, is taken and starts nothing (LEGION's ruling of 2026-12-19 09:17:15Z;
+// INFRA-6532's ProgressProof, EngineWrite.engineMove's premise that no task starts while the change
+// verifies). The child stands in verifying after its merge, its tree running; its plan holds a, done
+// at its review, and x, which needs a and waits at no act, so its needs are done; no request is
+// kept. The owner's version 2 changes only x's text: it is taken, the child stays in verifying, and
+// x still waits at no act with its new text, no start and no join of it queued.
+//
+// The fault it catches is afterVersion's start of x (startReady) in verifying where no request is
+// kept: x starts at its first step at the generation that ended, and its join is asked. The control
+// is TestALaterVersionAtWorkStartsAsToday: at work the same kind of version starts its ready task.
+func TestATextOnlyVersionInVerifyingStartsNoWaitingTask(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	approvedGate(t, rig, waitChild)
+	rig.mergeChild()
+	if child := rig.issue(waitChild); child.Phase != phase.Verifying {
+		t.Fatalf("setup: %s after its merge stands in %s, want verifying", waitChild, child.Phase)
+	}
+	v := record.PlanVersion{Issue: waitChild, Generation: waitGeneration, Version: 1, ArtifactID: planArtifact, Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, waitRoot, claim.RoleArchitect)), GivenAt: rig.now}
+	tasks := []record.PlanTask{
+		{Issue: waitChild, Generation: waitGeneration, Task: "a", PlanVersion: 1, BlockText: "Fix the widget.", State: record.TaskDone,
+			Place: stepPlace(2)},
+		{Issue: waitChild, Generation: waitGeneration, Task: "x", PlanVersion: 1, BlockText: "Do x.", Needs: []string{"a"}, State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: waitChild, Generation: waitGeneration, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
+		{Issue: waitChild, Generation: waitGeneration, Task: "x", Position: 1, Role: "implementer", Type: "implementation"},
+	}
+	// The child ran the owner's version 1 (the rig seeds its run with the default plan, which this
+	// replaces): a done, x waiting at no act.
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		if err := record.NewStore().DeletePlan(t.Context(), tx, waitChild, waitGeneration); err != nil {
+			return err
+		}
+		return record.NewStore().PutPlan(t.Context(), tx, v, tasks, steps)
+	})
+	x := givenTask(t, "Do x well.", "implementer")
+	x.ID, x.Needs = "x", []string{"a"}
+	result := rig.fact(ownersPlan(t, waitChild, waitGeneration, 2, givenTask(t, "Fix the widget.", "implementer", "reviewer"), x))
+	after := rig.issue(waitChild)
+	got, _ := planOf(t, rig, waitChild, waitGeneration).TaskOf("x")
+	joins, starts := joinsAndStartsOn(t, rig, waitChild, "x")
+	requests := rig.requests(waitChild)
+	t.Logf("after version 2: refusal %+v; %s in %s at generation %d, change %d; requests %+v; x %s at %+v with text %q; joins %d, starts %d",
+		result.Refusal, waitChild, after.Phase, after.Generation, after.NextChange, requests, got.State, got.Place, got.BlockText, len(joins), starts)
+	if result.Refusal != nil || after.Phase != phase.Verifying || after.Generation != waitGeneration || len(requests) != 0 ||
+		got.State != record.TaskWaiting || got.Place.Started() || got.BlockText != "Do x well." || len(joins) > 0 || starts > 0 {
+		t.Fatalf("version 2 in verifying = %+v, %s at generation %d, requests %+v, x %s at %+v with text %q, %d joins, %d starts; want it taken, no request kept, x waiting at no act with its new text and nothing started",
+			result.Refusal, after.Phase, after.Generation, requests, got.State, got.Place, got.BlockText, len(joins), starts)
+	}
+}
+
 // A tester the version adds attests what it joined (LEGION's ruling (B) of 2026-12-19, INFRA-3570):
 // t, a review step needing a, where a was carried from the ended change done at an empty head and
 // marked carried unmerged, attests nothing of a, and its coverage passes with no evidence. The
