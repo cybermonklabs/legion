@@ -166,6 +166,17 @@ func TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects(t *testing.T) {
 		bus.Stream:           "notifications.envoy.writer.role-service.0",
 		native.MailboxStream: "notifications.envoy.mailbox.writer.role-service.0",
 	}
+	// The role service's writer cells are a family of ENVOY_NOTIFICATIONS that fan-out's rig does
+	// not declare, so the stream captures it here; ENVOY_MAILBOXES' mailbox family captures its cell.
+	notifications, err := w.operator.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	withCells := notifications.CachedInfo().Config
+	withCells.Subjects = append(withCells.Subjects, "notifications.envoy.writer.role-service.>")
+	if _, err := w.operator.UpdateStream(testnats.Context(t), withCells); err != nil {
+		t.Fatalf("capture the role service's writer cells in %s: %v", bus.Stream, err)
+	}
 	cellSentinels := map[string][]uint64{}
 	for _, fence := range fenceKinds {
 		body := w.messageAt(t, fence.stream, fence.of(a).Seq).Data
