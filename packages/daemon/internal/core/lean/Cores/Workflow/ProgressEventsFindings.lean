@@ -3,25 +3,21 @@ import Cores.Workflow.Progress
 /-!
 # A fact of the copy that leaves an open task with no next move
 
-A whole fact (a re-admission write, the hand-off the write leaves owed, and the close) from a state that keeps the
+A whole fact (a re-admission write, a hand-off of the task's start, and the close) from a state that keeps the
 invariant, meeting every contract `FactActs` states but one, which the statement names in the loader's contract:
 
-- **The owe beside an old run** (`OwesApart`): a task carried by a re-admission stands owed, its owe beside the open run
-  of the old generation that carries its entry (`admit/admit.go:2234-2420` keeps both). The hand-off of its start finds
-  the owe and changes nothing (`Step.lean:800-804`: the task already waits for nothing); the close's `Settle` ends the
-  old run and withdraws the owe with it (`endOverRuns`). The task stands idle with nothing owed and no run: no next move
-  (`apart_fact_iff`, `apart_no_progress`).
+- **The owe beside an old run** (`OwesApart`; the classification's SHARED row "Re-admission carrying open runs"): a
+  task carried by a re-admission stands owed, its owe beside the open run of the old generation that carries its entry
+  (`admit/admit.go:2234-2420` keeps both). The hand-off of its start finds the owe and changes nothing (`awaitAgent`'s
+  free branch, `Step.lean`: the task already waits for nothing); the close's `Settle` ends the old run and withdraws the
+  owe with it (`endOverRuns`). The task stands idle with nothing owed and no run: no next move (`apart_fact_iff`,
+  `apart_no_progress`).
 
-This file also held, until LEGION's rule of 2026-12-18 08:34Z, the finding **the stale hand-off** (the exclusion
-`HandOffNotStale`): a task carried by a re-admission waited for its agent on a wait of the old generation, the engine
-handed its start (`adoptWaits`, `corerun/workflowcore/events.go:120-160`), and the copy's `awaitAgent` took its free
-branch, owing the start but leaving the task waiting for its agent; the close withdrew the old wait and the task had no
-next move. That finding is fixed: the free branch of `awaitAgent` now ends the task's wait (`HandOffEndsWait.lean`:
-`handOff_ends_wait`, `handOff_backed`, and the same trace now ending in M1, `stale_moves`, `owed_moves`), and the copy
-before the fix is planted as `Faults/HandOffKeepsWait.lean` and `Faults/OwedKeepsWait.lean` (branch
-`infra-6532/handoff-free-ends-wait`), each refuted by `handOff_backed`. `HandOffNotStale` left `EventOK`, and the
-theorems of that finding (`stale_eventOK_iff`, `stale_not_held`, `stale_fact_iff`, `stale_event_breaks`,
-`stale_no_progress`, with their fixtures) are false of the fixed copy and were deleted.
+On b66fed97's copy this file also held the finding **the stale hand-off**, which LEGION's rule of 2026-12-18 08:34Z
+fixed there by ending the task's wait in `awaitAgent`'s free branch. #10082's free branch leaves the wait, and the
+classification's row "Hand-off ends the wait" says #10082 reaches no hand-off of a task waiting for its agent with no
+held start of the generation: `Ledger` keeps that held start for every task, exempt or not (`Progress.lean`), so the
+hand-off of such a task meets its held start and changes nothing (`ProgressEvents.awaitAgent_keeps_of`).
 -/
 
 namespace Workflow.ProgressEventsFindings
@@ -73,7 +69,7 @@ theorem apart0_ledger : Ledger [] apart0 := by
   intro t ht
   simp only [apart0, base, List.mem_cons, List.not_mem_nil, or_false] at ht
   subst ht
-  refine ⟨by kdecide, fun _ => ?_⟩
+  refine ⟨by kdecide, fun _ hw => absurd hw (by kdecide), fun _ => ?_⟩
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ hw => absurd hw (by kdecide)⟩ <;> kdecide
 
 theorem apart0_inv : Inv apart0 :=
@@ -94,7 +90,7 @@ theorem apart_fact_iff : FactActs step 101 [] apart0 [] apartActs ↔ OwesApart 
       refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
       all_goals intro hk
       all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
-    refine ⟨handOffs apart1, [], EngineWrite.readmit _ _ apart_readmitted,
+    refine ⟨[], [], EngineWrite.readmit _ _ apart_readmitted,
       ⟨by kdecide, rfl, by kdecide, ⟨fun _ => 0, by kdecide⟩, by kdecide,
         by kdecide, h, by kdecide, by kdecide, by kdecide⟩,
       by kdecide, by kdecide, hok, by kdecide, by kdecide, by kdecide, by kdecide⟩
