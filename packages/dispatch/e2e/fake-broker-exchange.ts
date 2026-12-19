@@ -246,8 +246,16 @@ function registrarOf(config: ExchangeConfig, request: Request): AccountClaims | 
   if (claims.expired) {
     return brokerError(401, "ACCOUNT_TOKEN_EXPIRED", "the ServiceAccount token has expired");
   }
-  if (claims.issuedAt === undefined || claims.expiresAt === undefined || claims.expiresAt - claims.issuedAt > 3600 + 60) {
-    return brokerError(401, "ACCOUNT_TOKEN_TOO_LONG_LIVED", "the ServiceAccount token lives longer than an hour from its issue");
+  if (
+    claims.issuedAt === undefined ||
+    claims.expiresAt === undefined ||
+    claims.expiresAt - claims.issuedAt > 3600 + 60
+  ) {
+    return brokerError(
+      401,
+      "ACCOUNT_TOKEN_TOO_LONG_LIVED",
+      "the ServiceAccount token lives longer than an hour from its issue"
+    );
   }
   return claims;
 }
@@ -293,7 +301,11 @@ export async function registerPodSession(
     (body.thumbprint !== undefined && typeof body.thumbprint !== "string") ||
     (body.generation !== undefined && !Number.isInteger(body.generation))
   ) {
-    return brokerError(400, "INVALID_REQUEST", "the body is not POST /v1/oauth/exchange/pod-sessions's shape");
+    return brokerError(
+      400,
+      "INVALID_REQUEST",
+      "the body is not POST /v1/oauth/exchange/pod-sessions's shape"
+    );
   }
   const session = body.session;
   const thumbprint = (body.thumbprint as string | undefined) ?? "";
@@ -312,7 +324,11 @@ export async function registerPodSession(
       `${registrar.subject} is not listed to register pods of ${pod.subject} (BROKER_POD_REGISTRARS)`
     );
   }
-  if (pod.subject === registrar.subject && registrar.podUID !== "" && pod.podUID === registrar.podUID) {
+  if (
+    pod.subject === registrar.subject &&
+    registrar.podUID !== "" &&
+    pod.podUID === registrar.podUID
+  ) {
     return brokerError(
       403,
       "POD_CALLER_IS_THE_POD",
@@ -327,7 +343,11 @@ export async function registerPodSession(
     );
   }
   if (generation < 0) {
-    return brokerError(400, "GENERATION_INVALID", `the generation must be 0 or more, not ${generation}`);
+    return brokerError(
+      400,
+      "GENERATION_INVALID",
+      `the generation must be 0 or more, not ${generation}`
+    );
   }
   if (pod.podUID === "") {
     return brokerError(400, "POD_NOT_BOUND", `the token of ${pod.subject} is bound to no pod`);
@@ -348,7 +368,11 @@ export async function registerPodSession(
     );
   }
   if (!validSession(session)) {
-    return brokerError(400, "SESSION_INVALID", `the session name ${JSON.stringify(session)} is not one a request could name`);
+    return brokerError(
+      400,
+      "SESSION_INVALID",
+      `the session name ${JSON.stringify(session)} is not one a request could name`
+    );
   }
   const holder = exchange.holders.get(session);
   if (holder !== undefined && holder !== registrar.subject) {
@@ -409,13 +433,24 @@ export async function releasePodSessions(
   const registrar = registrarOf(config, request);
   if (registrar instanceof Response) return registrar;
   const body = await strictBody(request, ["sessions"]);
-  if (body === undefined || (body.sessions !== undefined && body.sessions !== null && !Array.isArray(body.sessions))) {
-    return brokerError(400, "INVALID_REQUEST", "the body is not POST /v1/oauth/exchange/pod-sessions/release's shape");
+  if (
+    body === undefined ||
+    (body.sessions !== undefined && body.sessions !== null && !Array.isArray(body.sessions))
+  ) {
+    return brokerError(
+      400,
+      "INVALID_REQUEST",
+      "the body is not POST /v1/oauth/exchange/pod-sessions/release's shape"
+    );
   }
   const sent: unknown[] = Array.isArray(body.sessions) ? body.sessions : [];
   const nulled = sent.findIndex((entry) => entry === null);
   if (nulled >= 0) {
-    return brokerError(400, "INVALID_REQUEST", `sessions[${nulled}] is null, and each session name is a string`);
+    return brokerError(
+      400,
+      "INVALID_REQUEST",
+      `sessions[${nulled}] is null, and each session name is a string`
+    );
   }
   if (sent.some((entry) => typeof entry !== "string")) {
     return brokerError(400, "INVALID_REQUEST", "each session name is a string");
@@ -488,7 +523,10 @@ export async function podTrade(
   const owned = [...config.accounts].find(
     ([other, entry]) => other !== claims.subject && entry.session === session
   );
-  if ((account.session !== undefined && asked !== "" && asked !== account.session) || owned !== undefined) {
+  if (
+    (account.session !== undefined && asked !== "" && asked !== account.session) ||
+    owned !== undefined
+  ) {
     return invalidGrant(
       `The session name '${asked}' belongs to another identity: one the broker's configuration fixes it for. Ask under a name of your own.`
     );
@@ -500,14 +538,18 @@ export async function podTrade(
     }
     const row = exchange.rows.get(rowKey(claims.podUID, session));
     if (row === undefined || row.expiresAt <= Date.now()) {
-      console.log(`fake broker: refused pod ${claims.podUID}'s trade under ${session}: no registration`);
+      console.log(
+        `fake broker: refused pod ${claims.podUID}'s trade under ${session}: no registration`
+      );
       return oauthError(
         "invalid_grant",
         `${podSessionNotRegistered}: No registration says this pod may write under the session name '${session}'. A pod writes under a session name its deployment registered for it.`
       );
     }
     if (row.released) {
-      console.log(`fake broker: refused pod ${claims.podUID}'s trade under ${session}: released by ${row.registrar}`);
+      console.log(
+        `fake broker: refused pod ${claims.podUID}'s trade under ${session}: released by ${row.registrar}`
+      );
       return invalidGrant(
         `Refused: this pod's registration for session '${session}' was released; a pod trades only under a registration its registrar has not released.`
       );
@@ -521,7 +563,8 @@ export async function podTrade(
       );
     }
   }
-  const daemon = account.session !== undefined && session === legionDaemonSessionPrefix + account.project;
+  const daemon =
+    account.session !== undefined && session === legionDaemonSessionPrefix + account.project;
   console.log(
     `fake broker: traded pod ${claims.podUID || "(none)"} of ${claims.subject} for a token of session ${session}, project ${account.project}${daemon ? ", legion-status" : ""}`
   );

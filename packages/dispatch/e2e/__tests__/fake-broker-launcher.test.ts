@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import type { Subprocess } from "bun";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Subprocess } from "bun";
 
 import { readLauncherConfig } from "../fake-broker-launcher";
 import { jwkThumbprint } from "../fake-broker-token";
@@ -35,7 +35,9 @@ function serviceToken(subject: string, podUID = "", lifetime = 3600): string {
     aud: [podAudience],
     iat: now,
     exp: now + lifetime,
-    ...(podUID === "" ? {} : { "kubernetes.io": { namespace: "legion", pod: { name: `pod-${podUID}`, uid: podUID } } }),
+    ...(podUID === ""
+      ? {}
+      : { "kubernetes.io": { namespace: "legion", pod: { name: `pod-${podUID}`, uid: podUID } } }),
   };
   return `${encode({ alg: "RS256", kid: "test" })}.${encode(claims)}.c2lnbmF0dXJl`;
 }
@@ -47,7 +49,11 @@ interface Key {
 }
 
 async function newKey(): Promise<Key> {
-  const { privateKey, publicKey } = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+  const { privateKey, publicKey } = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"]
+  );
   const { kty, crv, x, y } = await crypto.subtle.exportKey("jwk", publicKey);
   const jwk = { kty, crv, x, y };
   return { privateKey, jwk, jkt: await jwkThumbprint(jwk) };
@@ -58,11 +64,19 @@ async function newKey(): Promise<Key> {
 async function jws(typ: string, claims: object, signer: Key, key: Key = signer): Promise<string> {
   const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const signed = `${encode({ alg: "ES256", typ, jwk: signer.jwk })}.${encode(claims)}`;
-  const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(signed));
+  const signature = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    key.privateKey,
+    new TextEncoder().encode(signed)
+  );
   return `${signed}.${Buffer.from(new Uint8Array(signature)).toString("base64url")}`;
 }
 
-function requestObject(key: Key, overrides: Record<string, unknown> = {}, forger?: Key): Promise<string> {
+function requestObject(
+  key: Key,
+  overrides: Record<string, unknown> = {},
+  forger?: Key
+): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return jws(
     "agent-secrets-request+jwt",
@@ -72,7 +86,9 @@ function requestObject(key: Key, overrides: Record<string, unknown> = {}, forger
       jti: crypto.randomUUID(),
       iat: now,
       exp: now + 600,
-      authorization_details: [{ type: "launcher_credential", identifier: "legion-daemon", service: "legion-daemon" }],
+      authorization_details: [
+        { type: "launcher_credential", identifier: "legion-daemon", service: "legion-daemon" },
+      ],
       ...overrides,
     },
     key,
@@ -80,10 +96,22 @@ function requestObject(key: Key, overrides: Record<string, unknown> = {}, forger
   );
 }
 
-function proof(key: Key, method: string, path: string, subject: { lid: string } | { eid: string }, forger?: Key): Promise<string> {
+function proof(
+  key: Key,
+  method: string,
+  path: string,
+  subject: { lid: string } | { eid: string },
+  forger?: Key
+): Promise<string> {
   return jws(
     "agent-secrets-proof+jwt",
-    { jti: crypto.randomUUID(), iat: Math.floor(Date.now() / 1000), htm: method, htu: `${base}${path}`, ...subject },
+    {
+      jti: crypto.randomUUID(),
+      iat: Math.floor(Date.now() / 1000),
+      htm: method,
+      htu: `${base}${path}`,
+      ...subject,
+    },
     key,
     forger
   );
@@ -96,13 +124,55 @@ function openssl(...args: string[]) {
 
 beforeAll(async () => {
   work = mkdtempSync(join(tmpdir(), "fake-broker-launcher-"));
-  openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
-    "-subj", "/CN=fake broker test CA", "-keyout", "ca.key", "-out", "ca.pem");
-  openssl("req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
-    "-subj", "/CN=127.0.0.1", "-keyout", "tls.key", "-out", "tls.csr");
+  openssl(
+    "req",
+    "-x509",
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:P-256",
+    "-nodes",
+    "-days",
+    "1",
+    "-subj",
+    "/CN=fake broker test CA",
+    "-keyout",
+    "ca.key",
+    "-out",
+    "ca.pem"
+  );
+  openssl(
+    "req",
+    "-newkey",
+    "ec",
+    "-pkeyopt",
+    "ec_paramgen_curve:P-256",
+    "-nodes",
+    "-subj",
+    "/CN=127.0.0.1",
+    "-keyout",
+    "tls.key",
+    "-out",
+    "tls.csr"
+  );
   Bun.write(join(work, "san.ext"), "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n");
-  openssl("x509", "-req", "-in", "tls.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
-    "-days", "1", "-extfile", "san.ext", "-out", "tls.crt");
+  openssl(
+    "x509",
+    "-req",
+    "-in",
+    "tls.csr",
+    "-CA",
+    "ca.pem",
+    "-CAkey",
+    "ca.key",
+    "-CAcreateserial",
+    "-days",
+    "1",
+    "-extfile",
+    "san.ext",
+    "-out",
+    "tls.crt"
+  );
   ca = readFileSync(join(work, "ca.pem"), "utf8");
   server = Bun.spawn(["bun", join(import.meta.dir, "..", "fake-broker.ts")], {
     env: {
@@ -141,7 +211,12 @@ afterAll(() => {
   rmSync(work, { recursive: true, force: true });
 });
 
-async function call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: Record<string, unknown> }> {
+async function call(
+  method: string,
+  path: string,
+  body?: unknown,
+  headers: Record<string, string> = {}
+): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetch(`${base}${path}`, {
     method,
     headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...headers },
@@ -149,19 +224,40 @@ async function call(method: string, path: string, body?: unknown, headers: Recor
     tls: { ca },
   } as RequestInit);
   const text = await response.text();
-  return { status: response.status, body: text === "" ? {} : (JSON.parse(text) as Record<string, unknown>) };
+  return {
+    status: response.status,
+    body: text === "" ? {} : (JSON.parse(text) as Record<string, unknown>),
+  };
 }
 
 async function login(key: Key, token = serviceToken(daemonAccount), request?: string) {
-  return call("POST", "/v1/launcher-credentials/token", { token, request: request ?? (await requestObject(key)) });
+  return call("POST", "/v1/launcher-credentials/token", {
+    token,
+    request: request ?? (await requestObject(key)),
+  });
 }
 
 async function enrol(key: Key, lid: string, body: Record<string, unknown>, forger?: Key) {
-  return call("POST", "/v1/enrollments", body, { Proof: await proof(key, "POST", "/v1/enrollments", { lid }, forger) });
+  return call("POST", "/v1/enrollments", body, {
+    Proof: await proof(key, "POST", "/v1/enrollments", { lid }, forger),
+  });
 }
 
-function podBody(podUID: string, thumbprint: string, account = workerAccount, session = "legion-acme-1-implementer") {
-  return { kind: "pod", runtime_id: podUID, operator: null, thumbprint, session_id: session, pod_token: serviceToken(account, podUID), claim: "legion-acme-1-implementer" };
+function podBody(
+  podUID: string,
+  thumbprint: string,
+  account = workerAccount,
+  session = "legion-acme-1-implementer"
+) {
+  return {
+    kind: "pod",
+    runtime_id: podUID,
+    operator: null,
+    thumbprint,
+    session_id: session,
+    pod_token: serviceToken(account, podUID),
+    claim: "legion-acme-1-implementer",
+  };
 }
 
 describe("the token login", () => {
@@ -180,25 +276,47 @@ describe("the token login", () => {
 
   test("refuses a token that lives longer than an hour, as a kubelet never issues one", async () => {
     const refused = await login(await newKey(), serviceToken(daemonAccount, "", 12 * 3600));
-    expect(refused).toEqual({ status: 401, body: expect.objectContaining({ code: "TOKEN_TOO_LONG_LIVED" }) });
+    expect(refused).toEqual({
+      status: 401,
+      body: expect.objectContaining({ code: "TOKEN_TOO_LONG_LIVED" }),
+    });
   });
 
   test("refuses an account that does not log in as the service it names", async () => {
     const refused = await login(await newKey(), serviceToken(workerAccount));
-    expect(refused).toEqual({ status: 403, body: expect.objectContaining({ code: "ACCOUNT_NOT_LISTED" }) });
+    expect(refused).toEqual({
+      status: 403,
+      body: expect.objectContaining({ code: "ACCOUNT_NOT_LISTED" }),
+    });
     const otherService = await login(await newKey(), serviceToken(unlistedAccount));
-    expect(otherService).toEqual({ status: 403, body: expect.objectContaining({ code: "ACCOUNT_NOT_LISTED" }) });
+    expect(otherService).toEqual({
+      status: 403,
+      body: expect.objectContaining({ code: "ACCOUNT_NOT_LISTED" }),
+    });
   });
 
   test("refuses a request object another key signed, one for another audience and a repeated jti", async () => {
     const key = await newKey();
     const forged = await login(key, undefined, await requestObject(key, {}, await newKey()));
-    expect(forged).toEqual({ status: 400, body: expect.objectContaining({ code: "REQUEST_INVALID" }) });
-    const elsewhere = await login(key, undefined, await requestObject(key, { aud: "https://other.example" }));
-    expect(elsewhere).toEqual({ status: 400, body: expect.objectContaining({ code: "REQUEST_INVALID" }) });
+    expect(forged).toEqual({
+      status: 400,
+      body: expect.objectContaining({ code: "REQUEST_INVALID" }),
+    });
+    const elsewhere = await login(
+      key,
+      undefined,
+      await requestObject(key, { aud: "https://other.example" })
+    );
+    expect(elsewhere).toEqual({
+      status: 400,
+      body: expect.objectContaining({ code: "REQUEST_INVALID" }),
+    });
     const once = await requestObject(key);
     expect((await login(key, undefined, once)).status).toBe(200);
-    expect(await login(key, undefined, once)).toEqual({ status: 400, body: expect.objectContaining({ code: "REQUEST_INVALID" }) });
+    expect(await login(key, undefined, once)).toEqual({
+      status: 400,
+      body: expect.objectContaining({ code: "REQUEST_INVALID" }),
+    });
   });
 });
 
@@ -211,9 +329,15 @@ describe("the enrolments", () => {
     expect(created.status).toBe(201);
     expect(typeof created.body.enrollment_id).toBe("string");
     const again = await enrol(daemon, lid, podBody("pod-uid-1", pod.jkt));
-    expect(again).toEqual({ status: 200, body: expect.objectContaining({ enrollment_id: created.body.enrollment_id }) });
+    expect(again).toEqual({
+      status: 200,
+      body: expect.objectContaining({ enrollment_id: created.body.enrollment_id }),
+    });
     const other = await enrol(daemon, lid, podBody("pod-uid-1", (await newKey()).jkt));
-    expect(other).toEqual({ status: 409, body: expect.objectContaining({ code: "ALREADY_ENROLLED" }) });
+    expect(other).toEqual({
+      status: 409,
+      body: expect.objectContaining({ code: "ALREADY_ENROLLED" }),
+    });
   });
 
   test("refuse a proof another key signed, one for another route, and a pod its login does not launch", async () => {
@@ -221,21 +345,42 @@ describe("the enrolments", () => {
     const lid = (await login(daemon)).body.credential_id as string;
     const pod = await newKey();
     const forged = await enrol(daemon, lid, podBody("pod-uid-2", pod.jkt), await newKey());
-    expect(forged).toEqual({ status: 401, body: expect.objectContaining({ code: "LAUNCHER_INVALID" }) });
+    expect(forged).toEqual({
+      status: 401,
+      body: expect.objectContaining({ code: "LAUNCHER_INVALID" }),
+    });
     // A key of its own that signs a proof naming the daemon's credential: the signature verifies,
     // and only the credential's bound key refuses it.
     const thief = await enrol(await newKey(), lid, podBody("pod-uid-2", pod.jkt));
-    expect(thief).toEqual({ status: 401, body: expect.objectContaining({ code: "LAUNCHER_INVALID" }) });
+    expect(thief).toEqual({
+      status: 401,
+      body: expect.objectContaining({ code: "LAUNCHER_INVALID" }),
+    });
     const elsewhere = await call("POST", "/v1/enrollments", podBody("pod-uid-2", pod.jkt), {
       Proof: await proof(daemon, "POST", "/v1/enrollments/carried", { lid }),
     });
-    expect(elsewhere).toEqual({ status: 401, body: expect.objectContaining({ code: "LAUNCHER_INVALID" }) });
+    expect(elsewhere).toEqual({
+      status: 401,
+      body: expect.objectContaining({ code: "LAUNCHER_INVALID" }),
+    });
     const cache = await enrol(daemon, lid, podBody("pod-uid-3", pod.jkt, cacheAccount));
-    expect(cache).toEqual({ status: 403, body: expect.objectContaining({ code: "POD_NOT_LAUNCHED" }) });
-    const mismatch = await enrol(daemon, lid, { ...podBody("pod-uid-4", pod.jkt), pod_token: serviceToken(workerAccount, "pod-uid-5") });
-    expect(mismatch).toEqual({ status: 403, body: expect.objectContaining({ code: "POD_IDENTITY_MISMATCH" }) });
+    expect(cache).toEqual({
+      status: 403,
+      body: expect.objectContaining({ code: "POD_NOT_LAUNCHED" }),
+    });
+    const mismatch = await enrol(daemon, lid, {
+      ...podBody("pod-uid-4", pod.jkt),
+      pod_token: serviceToken(workerAccount, "pod-uid-5"),
+    });
+    expect(mismatch).toEqual({
+      status: 403,
+      body: expect.objectContaining({ code: "POD_IDENTITY_MISMATCH" }),
+    });
     const extra = await enrol(daemon, lid, { ...podBody("pod-uid-6", pod.jkt), unknown: true });
-    expect(extra).toEqual({ status: 400, body: expect.objectContaining({ code: "INVALID_ENROLLMENT" }) });
+    expect(extra).toEqual({
+      status: 400,
+      body: expect.objectContaining({ code: "INVALID_ENROLLMENT" }),
+    });
   });
 
   test("name the live enrolment of a session until it is revoked", async () => {
@@ -246,49 +391,84 @@ describe("the enrolments", () => {
     const created = await enrol(daemon, lid, podBody("pod-uid-7", pod.jkt, workerAccount, session));
     const id = created.body.enrollment_id as string;
     const ask = async () =>
-      call("POST", "/v1/enrollments/carried", { session_ids: [session] }, {
-        Proof: await proof(daemon, "POST", "/v1/enrollments/carried", { lid }),
-      });
+      call(
+        "POST",
+        "/v1/enrollments/carried",
+        { session_ids: [session] },
+        {
+          Proof: await proof(daemon, "POST", "/v1/enrollments/carried", { lid }),
+        }
+      );
     const carried = await ask();
     expect(carried.status).toBe(200);
-    expect(carried.body.carried).toEqual([expect.objectContaining({ session_id: session, enrollment_id: id, state: "live" })]);
+    expect(carried.body.carried).toEqual([
+      expect.objectContaining({ session_id: session, enrollment_id: id, state: "live" }),
+    ]);
     const revoked = await call("DELETE", `/v1/enrollments/${id}`, undefined, {
       Proof: await proof(daemon, "DELETE", `/v1/enrollments/${id}`, { lid }),
     });
     expect(revoked.status).toBe(204);
     expect((await ask()).body.carried).toEqual([]);
-    const none = await call("POST", "/v1/enrollments/carried", { session_ids: [] }, {
-      Proof: await proof(daemon, "POST", "/v1/enrollments/carried", { lid }),
+    const none = await call(
+      "POST",
+      "/v1/enrollments/carried",
+      { session_ids: [] },
+      {
+        Proof: await proof(daemon, "POST", "/v1/enrollments/carried", { lid }),
+      }
+    );
+    expect(none).toEqual({
+      status: 400,
+      body: expect.objectContaining({ code: "INVALID_SESSION_IDS" }),
     });
-    expect(none).toEqual({ status: 400, body: expect.objectContaining({ code: "INVALID_SESSION_IDS" }) });
   });
 
   test("let the pod renew and read itself with its own key, and no other", async () => {
     const daemon = await newKey();
     const lid = (await login(daemon)).body.credential_id as string;
     const pod = await newKey();
-    const id = (await enrol(daemon, lid, podBody("pod-uid-8", pod.jkt))).body.enrollment_id as string;
+    const id = (await enrol(daemon, lid, podBody("pod-uid-8", pod.jkt))).body
+      .enrollment_id as string;
     const self = await call("GET", "/v1/enrollments/self", undefined, {
       Proof: await proof(pod, "GET", "/v1/enrollments/self", { eid: id }),
     });
-    expect(self).toEqual({ status: 200, body: expect.objectContaining({ enrollment_id: id, kind: "pod", grants: [] }) });
-    const renewed = await call("POST", `/v1/enrollments/${id}/renew`, { pod_token: serviceToken(workerAccount, "pod-uid-8") }, {
-      Proof: await proof(pod, "POST", `/v1/enrollments/${id}/renew`, { eid: id }),
+    expect(self).toEqual({
+      status: 200,
+      body: expect.objectContaining({ enrollment_id: id, kind: "pod", grants: [] }),
     });
+    const renewed = await call(
+      "POST",
+      `/v1/enrollments/${id}/renew`,
+      { pod_token: serviceToken(workerAccount, "pod-uid-8") },
+      {
+        Proof: await proof(pod, "POST", `/v1/enrollments/${id}/renew`, { eid: id }),
+      }
+    );
     expect(renewed.status).toBe(200);
     const byDaemon = await call("GET", "/v1/enrollments/self", undefined, {
       Proof: await proof(daemon, "GET", "/v1/enrollments/self", { eid: id }),
     });
-    expect(byDaemon).toEqual({ status: 401, body: expect.objectContaining({ code: "PROOF_INVALID" }) });
+    expect(byDaemon).toEqual({
+      status: 401,
+      body: expect.objectContaining({ code: "PROOF_INVALID" }),
+    });
   });
 });
 
 describe("the pod-session routes", () => {
   test("refuse a registrar's token that lives longer than an hour", async () => {
     const register = (token: string) =>
-      call("POST", "/v1/oauth/exchange/pod-sessions", { pod_token: serviceToken(workerAccount, "pod-uid-9"), session: "legion-acme-9-implementer" }, {
-        Authorization: `Bearer ${token}`,
-      });
+      call(
+        "POST",
+        "/v1/oauth/exchange/pod-sessions",
+        {
+          pod_token: serviceToken(workerAccount, "pod-uid-9"),
+          session: "legion-acme-9-implementer",
+        },
+        {
+          Authorization: `Bearer ${token}`,
+        }
+      );
     expect((await register(serviceToken(daemonAccount))).status).toBe(200);
     expect(await register(serviceToken(daemonAccount, "", 12 * 3600))).toEqual({
       status: 401,
@@ -299,14 +479,29 @@ describe("the pod-session routes", () => {
 
 describe("the configuration", () => {
   test("refuses a namespace's default account, as the real broker does", () => {
-    expect(() => readLauncherConfig({ FAKE_BROKER_SERVICES: "legion-worker=system:serviceaccount:legion:default" })).toThrow(/default account/);
-    expect(() => readLauncherConfig({ FAKE_BROKER_SERVICE_LOGINS: "legion-daemon=system:serviceaccount:legion:default" })).toThrow(/default account/);
-    expect(readLauncherConfig({ FAKE_BROKER_SERVICES: `legion-worker=${workerAccount}` }).services.get(workerAccount)).toBe("legion-worker");
+    expect(() =>
+      readLauncherConfig({
+        FAKE_BROKER_SERVICES: "legion-worker=system:serviceaccount:legion:default",
+      })
+    ).toThrow(/default account/);
+    expect(() =>
+      readLauncherConfig({
+        FAKE_BROKER_SERVICE_LOGINS: "legion-daemon=system:serviceaccount:legion:default",
+      })
+    ).toThrow(/default account/);
+    expect(
+      readLauncherConfig({ FAKE_BROKER_SERVICES: `legion-worker=${workerAccount}` }).services.get(
+        workerAccount
+      )
+    ).toBe("legion-worker");
   });
 
   test("refuses an enroller no login logs in as", () => {
     expect(() =>
-      readLauncherConfig({ FAKE_BROKER_SERVICES: `legion-worker=${workerAccount}`, FAKE_BROKER_SERVICE_ENROLLERS: "legion-daemon=legion-worker" })
+      readLauncherConfig({
+        FAKE_BROKER_SERVICES: `legion-worker=${workerAccount}`,
+        FAKE_BROKER_SERVICE_ENROLLERS: "legion-daemon=legion-worker",
+      })
     ).toThrow(/no FAKE_BROKER_SERVICE_LOGINS entry/);
   });
 });

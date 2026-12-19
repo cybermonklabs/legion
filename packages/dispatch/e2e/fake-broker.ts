@@ -13,8 +13,8 @@ import type {
   StateResponse,
 } from "../web/src/api/types";
 import {
-  emptyExchangeState,
   type ExchangeState,
+  emptyExchangeState,
   podTrade,
   readExchangeConfig,
   registerPodSession,
@@ -496,10 +496,18 @@ const server = Bun.serve({
     if (request.method === "POST" && url.pathname === "/v1/oauth/token") {
       return tradeAnswer(request);
     }
-    if (exchangeConfig !== undefined && request.method === "POST" && url.pathname === "/v1/oauth/exchange/pod-sessions") {
+    if (
+      exchangeConfig !== undefined &&
+      request.method === "POST" &&
+      url.pathname === "/v1/oauth/exchange/pod-sessions"
+    ) {
       return registerPodSession(exchangeConfig, state.exchange, request);
     }
-    if (exchangeConfig !== undefined && request.method === "POST" && url.pathname === "/v1/oauth/exchange/pod-sessions/release") {
+    if (
+      exchangeConfig !== undefined &&
+      request.method === "POST" &&
+      url.pathname === "/v1/oauth/exchange/pod-sessions/release"
+    ) {
       return releasePodSessions(exchangeConfig, state.exchange, request);
     }
     if (request.method === "POST" && url.pathname === "/v1/launcher-credentials/token") {
@@ -515,11 +523,20 @@ const server = Bun.serve({
       return readSelf(state.launcher, request);
     }
     const enrollment = /^\/v1\/enrollments\/([^/]+)(\/renew)?$/.exec(url.pathname);
-    if (enrollment?.[1] !== undefined && request.method === "DELETE" && enrollment[2] === undefined) {
+    if (
+      enrollment?.[1] !== undefined &&
+      request.method === "DELETE" &&
+      enrollment[2] === undefined
+    ) {
       return deleteEnrollment(state.launcher, request, decodeURIComponent(enrollment[1]));
     }
     if (enrollment?.[1] !== undefined && request.method === "POST" && enrollment[2] !== undefined) {
-      return renewEnrollment(launcherConfig, state.launcher, request, decodeURIComponent(enrollment[1]));
+      return renewEnrollment(
+        launcherConfig,
+        state.launcher,
+        request,
+        decodeURIComponent(enrollment[1])
+      );
     }
     // One person's sign-ins, as internal/cipher/api/handlers_ui_personsignin.go lists them: the
     // person the caller names and nobody else, since that is what keeps one person off another's.
@@ -629,4 +646,6 @@ const server = Bun.serve({
   },
 });
 
-console.log(`fake broker listener on ${hostname}:${server.port}${tlsCert === "" ? "" : " (https)"}`);
+console.log(
+  `fake broker listener on ${hostname}:${server.port}${tlsCert === "" ? "" : " (https)"}`
+);
