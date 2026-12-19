@@ -271,7 +271,8 @@ type Jscpd = typeof runJscpd;
  *  of interfaces changes during it, so on a host whose containers keep adding and removing
  *  interfaces one report can take minutes. `runJscpd` reads the report too, in this process:
  *  Bun 1.4.4's report leaves the list of interfaces empty on Linux (a stub there), so a Bun that
- *  fills it brings the wait back. */
+ *  fills it brings the wait back; the row "this Bun's diagnostic report lists no network
+ *  interface" of clone-gate.test.ts fails on such a Bun. */
 function findJscpd(top: string): Jscpd | string {
   const bins = [join(PACKAGE_DIR, "node_modules", ".bin"), join(top, "node_modules", ".bin")];
   const link = Bun.which("jscpd", { PATH: bins.join(":") });

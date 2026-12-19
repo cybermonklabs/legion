@@ -208,6 +208,21 @@ test("the gate runs jscpd without starting Node", () => {
   expect(code).toBe(1);
 });
 
+// The gate calls jscpd's runJscpd in its own Bun process, and runJscpd reads the diagnostic report
+// to tell glibc from musl. A report that lists the host's network interfaces can take minutes
+// (findJscpd in clone-gate.ts says why). Bun 1.4.4's report lists none, so this row fails on the
+// Bun that starts to list them, before every gate run waits again.
+test("this Bun's diagnostic report lists no network interface", () => {
+  const report = process.report.getReport() as {
+    header?: { networkInterfaces?: unknown };
+    networkInterfaces?: unknown;
+  };
+  expect([report.header?.networkInterfaces ?? [], report.networkInterfaces ?? []]).toEqual([
+    [],
+    [],
+  ]);
+});
+
 test("a copy between a start mark that says why and an end mark passes", () => {
   const repo = repository();
   plant(repo, "web/src/planted.ts", [
