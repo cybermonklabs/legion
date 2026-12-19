@@ -5124,6 +5124,21 @@
       "test": "TestLean_SnapshotFault_snapshot_without_y_breaks"
     },
     {
+      "name": "Workflow.MergerHandOff.two_starts_owed",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_MergerHandOff_two_starts_owed"
+    },
+    {
+      "name": "Workflow.MergerHandOff.two_starts_by_theorem",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_MergerHandOff_two_starts_by_theorem"
+    },
+    {
+      "name": "Workflow.MergerHandOff.owed_beside_live_start",
+      "module": "Cores.Workflow.StartAgentExclusive",
+      "test": "TestLean_MergerHandOff_owed_beside_live_start"
+    },
+    {
       "name": "Workflow.StartAgentStep.entered_quiet",
       "module": "Cores.Workflow.StartAgentStep",
       "test": "TestLean_StartAgentStep_entered_quiet"
