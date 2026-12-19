@@ -1597,12 +1597,13 @@ type Store interface {
 	// OldestRoleMessage is the oldest role_message row of issue for role, other than a conflict
 	// notice and row except, the outbox still holds, and whether it holds one.
 	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
-	// OutboxWaiting is the row of kind for issue that no live lease holds, and whether it found
-	// one: a row still to run, which reads the record when it runs. A kind of which one row waits
-	// for an issue at a time, as close_read and close_wait_publish do, is queued only where this
-	// finds none. A row a lane runs now is not waiting, so a fact its run applies can queue the
-	// next. The earliest waiting row is the one answered, and it is held until tx ends, so no lane
-	// claims it before the change that relies on it commits.
+	// OutboxWaiting is the row of kind for issue that no runner has claimed since its last attempt
+	// settled, and whether it found one: a row still to run, which reads the record when it runs.
+	// A kind of which one row waits for an issue at a time, as close_read and close_wait_publish
+	// do, is queued only where this finds none. A row a run holds is not waiting, its lease live or
+	// lapsed, so a fact its run applies can queue the next. The earliest waiting row is the one
+	// answered, and it is held until tx ends, so no lane claims it before the change that relies on
+	// it commits.
 	OutboxWaiting(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (OutboxRow, bool, error)
 	// UnfinishedLanes is each (issue, lane) with a row of project still in the outbox, by issue
 	// then lane.

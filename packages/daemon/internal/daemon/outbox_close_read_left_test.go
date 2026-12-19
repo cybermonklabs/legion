@@ -198,10 +198,10 @@ func (r *closeReadLeftRig) logged(msg, key string) []map[string]any {
 }
 
 // A read of an issue's checks whose issue leaves the workflow while a runner holds the row makes
-// no read after the one in flight. The leave drops no row under a live lease, so the executor asks
-// again, once its failed read's fact has committed, whether anything reads the issue's checks.
-// Nothing reads them at done, so the row finishes with one line rather than retrying. The rig runs
-// on the wall clock because the leave reads the runner's lease on the database's clock.
+// no read after the one in flight. The leave drops no row a runner has claimed, so the executor
+// asks again, once its failed read's fact has committed, whether anything reads the issue's
+// checks. Nothing reads them at done, so the row finishes with one line rather than retrying. The
+// rig runs on the wall clock because the runner writes its lease on the database's clock.
 func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testing.T) {
 	t.Parallel()
 	r := newCloseReadLeftRig(t, time.Now)

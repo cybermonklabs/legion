@@ -762,6 +762,11 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // owner step still ends its notice beside the delete (finishOwnerStep), as every end of such a row
 // does.
 //
+// A row whose payload this daemon cannot decode (undecodedRow) is read next, before its payload
+// is decoded here, and finishes with one line at Error and no follow-up: its kind's own follow-up
+// would need the payload. Without this the decode would fail again, the finish would not commit,
+// and the row would run again at every lapse of its lease.
+//
 // A status row Dispatch refused finishes so it no longer holds its issue's later writes back. Its
 // reason and its status are two writes, and the one the issue's lifecycle stands on is the
 // status, so a reason Dispatch refuses for good no longer costs the issue its status: the
@@ -813,6 +818,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		}
 		return r.endRefused(ctx, row, follow, func() {
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
+		}, false)
+	}
+	if errors.As(cause, new(undecodedRow)) {
+		return r.endRefused(ctx, row, nil, func() {
+			r.log.Error("outbox row's payload does not decode, so the row is finished: this daemon can run no row like it",
+				"row", row.ID, "kind", row.Kind, "issue", row.Issue, "error", kept)
 		}, false)
 	}
 	payload, err := record.DecodeOutboxPayload(row)
@@ -1166,6 +1177,9 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 	return follow, told, false
 }
 
+// retry returns row to the outbox after a failed attempt, due when retryDue answers. A failed read
+// of an issue's checks first folds the other reads of its issue that wait (retryCloseRead), but not
+// after a wait.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.now().UTC()
 	if row.Kind == record.OutboxKindCloseRead && !errors.Is(cause, wait.ErrWaiting) {
@@ -1310,12 +1324,15 @@ func standingLimit(limits map[githubrest.Budget]rateLimit, kind record.OutboxKin
 // which a hook prompt's end still answers beside it (keptRoleMessageUndelivered): retried, such a
 // row would meet the same refusal on every attempt for ever, and its finish runs none of its
 // kind's follow-ups but a notice of a pod no path can read's end on the record of that read
-// (finishRefused, refusedNoReaderEnd).
+// (finishRefused, refusedNoReaderEnd). A read of an issue's checks ends on a payload this daemon
+// cannot decode (undecodedRow), which no retry makes readable.
 func permanentRefusal(row record.OutboxRow, err error) bool {
 	if messageRefused(row.Kind, err) {
 		return true
 	}
 	switch row.Kind {
+	case record.OutboxKindCloseRead:
+		return errors.As(err, new(undecodedRow))
 	case record.OutboxKindDispatchStatus, record.OutboxKindDispatchMessage, record.OutboxKindClaimRelease:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
@@ -1446,11 +1463,20 @@ func waitsForTheRoute(kind record.OutboxKind) bool {
 		kind == record.OutboxKindRoleHoldersPublish || kind == record.OutboxKindProjectControllerPublish
 }
 
+// undecodedRow is the error of a row whose payload this daemon cannot decode, as a row a later
+// release queued with a field this one does not know. A read of an issue's checks that ends in it
+// is finished as refused (permanentRefusal, finishRefused): its row can make no read, and left
+// to retry it would stay the issue's waiting read, which every ask would make due in place of
+// queuing a read this daemon can run.
+type undecodedRow struct{ error }
+
+func (e undecodedRow) Unwrap() error { return e.error }
+
 // run is the executor of row's kind.
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		return undecodedRow{fmt.Errorf("decode outbox row %d: %w", row.ID, err)}
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:

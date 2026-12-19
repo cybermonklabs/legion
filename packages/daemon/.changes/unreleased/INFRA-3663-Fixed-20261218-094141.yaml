@@ -6,6 +6,8 @@ body: >-
   A read that answers folds nothing.
   A read of an issue's checks found gone while it runs now logs at WARN that another read of its issue may have folded it, its issue's leave may have dropped it, or another lane finished it: `outbox row gone while its run goes on: after this lease lapsed, another read of its issue may have folded it (FoldCloseReads), its issue's leave may have dropped it, or another lane finished it; the run's finish or retry fences on the token`.
   The outbox's sweep forgets each failing read it remembers that is gone from the outbox, and logs at WARN where it cannot read which ones are gone: `outbox sweep could not read which of the close reads it remembers are gone; the next sweep reads again`.
+  A read of an issue's checks whose row this daemon cannot decode, such as a row a later release queued, is now finished with one ERROR line, `outbox row's payload does not decode, so the row is finished: this daemon can run no row like it`, so the next ask queues a read this daemon can run; before, the row retried for ever, folded the issue's other reads, and every ask made it due.
+  An ask for a read while the issue's read runs past its lease now queues a second read; before, the ask kept the running row, and if that read answered, the event's read was lost until the hourly tick.
 time: 2026-12-18T09:41:41Z
 custom:
     Issue: INFRA-3663

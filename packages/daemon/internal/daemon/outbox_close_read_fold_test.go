@@ -20,12 +20,12 @@ import (
 // that waited and that its retry folded into its own row.
 const closeReadFoldedLine = "outbox close read failed with another read of its issue waiting; the waiting read is folded into this row"
 
-// closeReadFoldRig is the rig of these tests on the wall clock, since an ask finds a row leased by
-// reading its lease on the database's clock (record.Store.OutboxWaiting), with one read of the
-// issue's checks at 12 failed attempts, due now, whose results read applies a result recorded on
-// the issue: the result asks for a read while that row runs, which queues a second row (queued),
-// due at queuedAt. Where lapse is set, the running row's lease lapses on the database's clock
-// before the result is recorded, as a read that outlasts its lease leaves it.
+// closeReadFoldRig is the rig of these tests on the wall clock, since the fold reads leases on the
+// database's clock (record.Store.FoldCloseReads), with one read of the issue's checks at 12 failed
+// attempts, due now, whose results read applies a result recorded on the issue: the result asks
+// for a read while that row runs, which queues a second row (queued), due at queuedAt. Where lapse
+// is set, the running row's lease lapses on the database's clock before the result is recorded, as
+// a read that outlasts its lease leaves it.
 type closeReadFoldRig struct {
 	*closeReadLeftRig
 	running  int64
@@ -195,7 +195,7 @@ func TestTheBootsAskWhileARowRunsLeavesOneReadAfterAFailure(t *testing.T) {
 	}
 }
 
-// A row a crashed process left leased waits again once its lease lapses, beside the row an ask
+// A row a crashed process left leased is folded once its lease lapses, beside the row an ask
 // queued while that lease held it. The row that runs and fails folds it and keeps the greater
 // climb, its 12 failed attempts and this failure; the leftover's due time, a minute past, pulls
 // the retry to now, since that row may carry an event's read. One line names the row folded.

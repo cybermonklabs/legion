@@ -250,8 +250,9 @@ type FoldedRead struct {
 // and locks row so first: where the lease no longer holds it, another runner took the row or it is
 // gone, and it folds nothing and answers ErrOutboxLeaseLost. It deletes the rows it folds in one
 // statement that leaves row's own id out, so a row whose own lease lapsed on the database's clock
-// is never folded into itself, and a row a live lease holds runs on: a lane of another daemon, as
-// during an upgrade. It answers each row it folded, and row's failed attempts raised to the
+// is never folded into itself, and a row a live lease holds runs on. Under the project hold
+// (store.ProjectLock), such a row is another daemon's only in the seconds before a daemon that lost
+// its hold stops. It answers each row it folded, and row's failed attempts raised to the
 // greatest of its own and theirs, which it writes to row, so the retry the caller makes next in tx
 // (RetryOutbox) counts this failure on the longest climb among them, and the caller backs off from
 // the same count.
