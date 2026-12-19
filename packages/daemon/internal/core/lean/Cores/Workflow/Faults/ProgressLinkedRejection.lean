@@ -14,19 +14,20 @@ The plant puts s2's rule back as a whole step. It copies, word for word from 324
 changed on the report's path: `onMainFailure` (with `failedOnceKept`) and `attestationOf` (s2's, also without the fix's
 refusals of a failure of the task's own merged work and of an implementation with no pull request, which `b1` does not
 reach), `tellLateReview`, `rejectedAttestation`, and `settleRound`'s silence after a rejection that returns nothing.
-`report` is their only caller (`Step.lean:689`, `:746`, `:771`; `settleRound` is the only caller of
+`report` is their only caller (`Step.lean:749`, `:811`, `:836`; `settleRound` is the only caller of
 `rejectedAttestation` and `tellRejection`), so this module copies `report` and `settleRound` over those functions as
 parameters (`reportWith`, `settleRoundWith`) and `step` over its `report` (`stepRep`); over the copy's functions they
 are the copy's (`reportWith_copy`, `settleRoundWith_copy`, `stepRep_copy`), and the plant `stepWith` is `stepRep` over
 s2's. The fix's other changes (`settlePass`'s and `pullRequestEvent`'s guards on a task whose own pull request merged
 to main) are left as the copy has them: they read only such a task, which `c` is not. So are the copy's later rules on
-the same path (rule 16b's refusal of a completion that passes at no head, `passesHeadless`; a completion written as at
-least 1; the settle's rerun of the done attesters, `rerunDone`; its rejoin of an attester whose work does not stand).
+the same path (rule 16b's refusal of a completion that passes at no head, `passesHeadless`; the refusal of a merger's
+completion with no pull request, `MERGE_NO_PULL_REQUEST`; a completion written as at least 1; the settle's rerun of the
+done attesters, `rerunDone`; its rejoin of an attester whose work does not stand).
 
 On the copy before the stale-evidence rerun (LEGION 2026-12-18 07:39Z) the plant stalled: once the read of `c`'s head
 answered, `c`'s gate needed a pass of `a` that nothing could bring (`refutes` and `run_refutes`, up to c777f042). The
 rerun's settle rejoins an attester whose own evidence for an input it reads is no pass at that input's current passed
-head (`ownEvidenceStale`, `Step.lean:491-495, 509-512`), so the plant's run from (b1) no longer stalls: it loops. In
+head (`ownEvidenceStale`, `Step.lean:505-509, 525-528`), so the plant's run from (b1) no longer stalls: it loops. In
 each round the reviewer's report makes the planted rule write a fresh fail of `a` at `a1` (the linked pull request
 still requests changes), and the report's settle rejoins `c`; the join's answer and the start of `c`'s review bring `c`
 back to its review, and the next report does the same at the next join attempt. `a` never passes again. That is no
@@ -149,7 +150,7 @@ def rejectedAttestationS2 (st : Stepping) (t : Task) (row : Row) : Bool × Stepp
                                   verdict := VerdictFail, report := row.record }
   return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
-/-- `settleRound` (`Step.lean:438-459`) over the rejection's judge `rejected` and what a rejection that returns nothing
+/-- `settleRound` (`Step.lean:447-468`) over the rejection's judge `rejected` and what a rejection that returns nothing
 tells, `tell`: the copy's are `rejectedAttestation` and `tellRejection` (`settleRoundWith_copy`); s2's (324e7d84) are
 `rejectedAttestationS2` and nothing (its `return st`). Every exit that moves no task opens the round (`openRound`,
 LEGION 2026-12-17 23:07Z, case (ii)), a later rule than row 8's, which the plant keeps. -/
@@ -186,7 +187,7 @@ theorem settleRoundWith_copy : settleRoundWith rejectedAttestation tellRejection
   funext st ti row before at_ carried ended worked
   rfl
 
-/-- `report` (`Step.lean:611-784`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
+/-- `report` (`Step.lean:671-849`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
 `settleRound` (`reportWith_copy`). -/
 def reportWith (attOf : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
     (tellLate : Stepping → Nat → Int64 → Handoff → Row → Stepping)
@@ -286,6 +287,8 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
   if current && passesHeadless s t stands { row with commit := r.commit } r then
     return refuse st 400 "HANDOFF_HEAD_REQUIRED" (headRequiredWords t.id (completionOfWords reported s.issue))
+  if current && stands == Merging && r.role == Merger && s.pullRequest.state == "" then
+    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -336,7 +339,7 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
@@ -368,7 +371,7 @@ theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = 
   unfold reportWith report
   rw [reportWith_settleStep_copy]
 
-/-- `step` (`Step.lean:1041-1052`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
+/-- `step` (`Step.lean:1120-1131`) over `rep` in place of `report`, the only caller of `attestationOf`, `tellLateReview`
 and `settleRound`. -/
 def stepRep (rep : State → Core.Time → Report → State × List Effect) (s : State) (e : Event) :
     State × List Effect :=
@@ -540,15 +543,20 @@ def Started (k : Int64) (s : State) : Prop :=
 instance (k : Int64) (s : State) : Decidable (Rejoined k s) := by unfold Rejoined; infer_instance
 instance (k : Int64) (s : State) : Decidable (Started k s) := by unfold Started; infer_instance
 
-/-- The engine's answer to `c`'s join (`EngineWrite.joinAnswer`): its joined head `c1` and its input `a@a1`, its wait
-for the join ended. -/
+/-- The engine's answer to `c`'s join (`EngineWrite.joinAnswer`): its joined head `c1` and its input `a@a1`, the join
+not blocked, its wait for the join ended. -/
 def joinedOf (s : State) : State :=
   withTask s 1
-    { (s.tasks.getD 1 default) with wait := "", joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }] }
+    { taskAt s 1 with wait := "", joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }], joinBlocked := false }
+
+/-- `c`'s reviewer's run of entry 1 at place 1, as the record holds it. -/
+def reviewerRunRec : Run :=
+  { (default : Run) with task := "c", place := 1, role := Reviewer, claim := "v", entry := 1, given := true }
 
 /-- The engine's start of `c`'s review, which the join's answer leaves owed (`EngineWrite.startRun`): `c`'s reviewer's
-run at place 1 opens again in the generation. -/
-def startedOf (s : State) : State := { s with openRuns := s.openRuns ++ [reviewerRun] }
+run at place 1 opens again in the generation, the run as the record holds it, the reviewer's entry raised to 1, and the
+rows as they were (no sign-off at the place, `StartRows`). -/
+def startedOf (s : State) : State := startWrite s reviewerRun reviewerRunRec (withoutSignOffAt s "c" 1)
 
 /-- A round's first fact: the join's answer and the start of `c`'s review; then its close. -/
 def joinActs (s : State) : List Act := [.write (joinedOf s), .write (startedOf (joinedOf s))]
@@ -568,18 +576,21 @@ def rejoined2 : State := factOf stepWith started1 (reportActs "rev-2" 400) 410 [
 /-- **Round 1** (row8-check.md's case (b1)): s2's rule on the reviewer's report writes a fail of `a`, whose own pull
 request merged to main, from the linked pull request's rejection; `a` is not returned (`revocable`), and the report's
 settle rejoins `c`, since its own evidence for `a` is no pass at `a`'s current passed head (`ownEvidenceStale`): the
-report ends `c`'s step and asks its join. The state keeps `Inv`, and `c` waits for its join (M5). -/
+report ends `c`'s step, asks the read of `a`'s head (`a` passed, no read of its head standing: the read digest,
+`readStands`, is not known) and asks `c`'s join. The state keeps `Inv`, and `c` waits for its join (M5). -/
 theorem round1 :
-    (stepWith b1 reported).2.map (·.kind) = [EffectEndStep, EffectJoin] ∧ Rejoined 1 planted1 ∧ Inv planted1 := by
+    (stepWith b1 reported).2.map (·.kind) = [EffectEndStep, EffectReadInputs, EffectJoin] ∧ Rejoined 1 planted1 ∧
+      Inv planted1 := by
   refine ⟨by decide +kernel, by decide +kernel, ?_⟩
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
 /-- Round 2's first fact, the join's answer with the start of `c`'s review, meets the contract: the join's answer leaves
 `c`'s start owed (`EngineWrite.joinAnswer`), and the engine's start gives it (`EngineWrite.startRun`). -/
 theorem joinActs_plant : FactActs stepWith 300 [] planted1 [] (joinActs planted1) := by
-  refine ⟨trivial, _, [], .joinAnswer _ 1 "c1" [{ key := "a", head := "a1" }] (by decide +kernel),
+  refine ⟨trivial, _, [], .joinAnswer _ 1 "c1" [{ key := "a", head := "a1" }] false (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, trivial, [], _,
-    .startRun _ reviewerRun (by decide +kernel) (by decide +kernel),
+    .startRun _ reviewerRun reviewerRunRec _ (by decide +kernel) (by decide +kernel) rfl rfl rfl rfl rfl
+      (by decide +kernel) (Or.inl rfl),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> inv_decide
 
 theorem started1_started : Started 1 started1 := by decide +kernel
@@ -646,12 +657,13 @@ theorem acts2_copy : FactActs step 300 [] copied1 [] [] := by
 
 /-- The control: the copy's step (row 8 fixed, `infra-6532/row7-row8-fix`) meets the first fact's contract; on the
 reviewer's report it writes no fail of `a`, tells the reviewer that the failure is main's (`tellRejection`, a role
-message) and opens the round (`openRound`); `c` stays at its reviewing step, its run open and its report taken, so
-after the first fact and after the next one (the close alone: no read is asked) the round's notice is its next move
-(M7), wherever the notices owed reach. -/
+message), opens the round (`openRound`) and asks the read of `a`'s head; `c` stays at its reviewing step, its run open
+and its report taken, so after the first fact and after the next one (the close alone: no read of `c`'s head is asked)
+the round's notice is its next move (M7), wherever the notices owed reach. -/
 theorem control (reaches : Notice → Prop) (h1 : ∀ t n, NoticeOwed copied1 t n → reaches n)
     (h2 : ∀ t n, NoticeOwed copied2 t n → reaches n) :
-    FactActs step 210 [] b1 [] acts1 ∧ (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectRound] ∧
+    FactActs step 210 [] b1 [] acts1 ∧
+      (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectRound, EffectReadInputs] ∧
       copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
       NextMove reaches copied1 (copied1.tasks.getD 1 default) ∧
       FactActs step 300 [] copied1 [] [] ∧ NextMove reaches copied2 (copied2.tasks.getD 1 default) := by

@@ -9,8 +9,8 @@ own head's read lacks an input, waited at the gate forever: the gate needed its 
 input never gives, and the settle's last pass does not return a task whose own pull request merged
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
-The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:855-865`) is called only by
-`passAttested` (`Attest.lean:904`), which is called only by `moveOn` (`Step.lean:283`), which `settleRound`, the
+The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:948-958`) is called only by
+`passAttested` (`Attest.lean:999`), which is called only by `moveOn` (`Step.lean:290`), which `settleRound`, the
 settle's pass `settlePass`, `pullRequestEvent` and `report` call (and the engine's review handler and round settle,
 `ReviewHandler.lean`, `Fact.lean`, engine writes the plant leaves as the copy has them); `settleRounds` repeats
 `settlePassDone`, the rerun of the done attesters (`rerunDone`) then `settlePass`, and `settleAttestations` runs it;
@@ -44,8 +44,9 @@ open Workflow Workflow.Progress
 
 /-! ## The plant -/
 
-/-- The merge's gate before LEGION's decision of 2026-12-17 04:13Z (`Faults/MergedGateWaits.lean:27-35`): no task stands
-as merged at it; it opens on the task's own coverage alone. -/
+/-- The merge's gate before LEGION's decision of 2026-12-17 04:13Z (`Faults/MergedGateWaits.lean:27-35`): the copy's
+`mergeAttested` (`Attest.lean`) with no opening for a task whose work is on main: it opens on the task's own coverage
+alone. -/
 def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   let mut st := finishAttested st
   let t := st.s.tasks.getD ti default
@@ -53,10 +54,10 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return (passedHeadCurrent t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
-    attesterCovered st.s t && containsAttestationHeads st.s t, st)
+  return ((passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+    taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t), st)
 
-/-- `passAttested` (`Attest.lean:884-913`) over the gate `gate`. -/
+/-- `passAttested` (`Attest.lean:977-1008`) over the gate `gate`. -/
 def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) : Bool × Stepping :=
     Id.run do
   let mut st := st
@@ -73,7 +74,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     if head == "" && t.pullState != "" then
       head := t.pullHead
     if implemented || !implements t then
-      t := { t with passedHead := head }
+      t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
     t := { t with joinedHead := head }
     changed := true
   if st.s.attests && merges t && lastStep && t.«at» < Int64.ofNat t.line.length then
@@ -89,7 +90,7 @@ def passAttestedGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppi
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
-/-- `moveOn` (`Step.lean:280-300`) over the gate `gate`. -/
+/-- `moveOn` (`Step.lean:287-307`) over the gate `gate`. -/
 def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (carried : Handoff)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
@@ -113,7 +114,7 @@ def moveOnGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (t
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
-/-- `settleRound` (`Step.lean:438-459`) over the gate `gate`. -/
+/-- `settleRound` (`Step.lean:447-468`) over the gate `gate`. -/
 def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) (ti : Nat) (row : Row) (before : Round)
     («at» : Core.Time) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let mut st := st
@@ -137,7 +138,7 @@ def settleRoundGate (gate : Stepping → Nat → Bool × Stepping) (st : Steppin
     return openRound (stuckRound st t row before r) ti worked
   return openRound st ti worked
 
-/-- `settlePass` (`Step.lean:479-527`) over the gate `gate`. -/
+/-- `settlePass` (`Step.lean:488-543`) over the gate `gate`. -/
 def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
@@ -146,9 +147,9 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    if !implements t && !onMain t && ready &&
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) then
+        (!joinedCurrent settled.tasks t || t.state == TaskPassed && ownEvidenceStale settled t) && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -157,7 +158,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
     let row := rowAt st.s.rows t.id t.«at» step.role
     let unstood := row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person)
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t &&
+    if !implements t &&
         (unstood || rejected || !joinedCurrent settled.tasks t || ownEvidenceStale settled t) then
       st := rejoinAttester st ti
       continue
@@ -176,7 +177,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
         verdict := row.verdict, summary := row.summary, body := row.report } ended worked
   return st
 
-/-- `settleRounds` (`Step.lean:559-564`) over the gate `gate`: the rerun of the done attesters (`rerunDone`, which reads
+/-- `settleRounds` (`Step.lean:579-584`) over the gate `gate`: the rerun of the done attesters (`rerunDone`, which reads
 no gate) and the pass again, until a pass changes nothing. -/
 def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → Stepping → Stepping
   | 0, st => st
@@ -185,11 +186,12 @@ def settleRoundsGate (gate : Stepping → Nat → Bool × Stepping) : Nat → St
     if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
     else settleRoundsGate gate fuel next
 
-/-- `settleAttestations` (`Step.lean:571-572`) over the gate `gate`. -/
+/-- `settleAttestations` (`Step.lean:591-592`) over the gate `gate`. -/
 def settleAttestationsGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping) : Stepping :=
   settleRoundsGate gate (st.s.tasks.length + 1) st
 
-/-- `pullRequestEvent` (`Step.lean:574-601`) over the gate `gate`. -/
+/-- `pullRequestEvent` (`Step.lean:631-661`) over the gate `gate`: its rule 2 at a task's merge (`atMergePull`) reads no
+gate. -/
 def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time)
     (p : PullRequestEvent) : State × List Effect := Id.run do
   if !p.own then
@@ -197,6 +199,9 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
+  if found && standing (s.tasks.getD ti default) == Merging then
+    let merged := atMergePull st (s.tasks.getD ti default) p.pullRequest
+    return (merged.s, merged.effects)
   if !found || standing (s.tasks.getD ti default) != Implementing then
     return (st.s, [])
   let t := s.tasks.getD ti default
@@ -207,7 +212,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     return (st.s, [])
   let pr := p.pullRequest
   if row.commit == pr.head then
-    if !s.lingers && letsImplementationMove pr then
+    if !s.lingers && appliesImplementation pr then
       let (word, _) := handoffOf Implementing
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id row.place Implementer
@@ -219,7 +224,7 @@ def pullRequestEventGate (gate : Stepping → Nat → Bool × Stepping) (s : Sta
     st := tellPullRequestAtAnotherHead st t row.commit pr
   return (st.s, st.effects)
 
-/-- `report` (`Step.lean:611-784`) over the gate `gate`. -/
+/-- `report` (`Step.lean:671-849`) over the gate `gate`. -/
 def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at» : Core.Time) (r : Report) :
     State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
@@ -316,6 +321,8 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
   if current && passesHeadless s t stands { row with commit := r.commit } r then
     return refuse st 400 "HANDOFF_HEAD_REQUIRED" (headRequiredWords t.id (completionOfWords reported s.issue))
+  if current && stands == Merging && r.role == Merger && s.pullRequest.state == "" then
+    return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -366,7 +373,7 @@ def reportGate (gate : Stepping → Nat → Bool × Stepping) (s : State) («at�
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if letsImplementationMove pr then
+    else if appliesImplementation pr then
       st := moveOnGate gate st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
@@ -391,13 +398,13 @@ where
     let st := settleAttestationsGate gate st
     (st.s, st.effects)
 
-/-- `settle` (`Step.lean:1030-1033`) over the gate `gate`. -/
+/-- `settle` (`Step.lean:1109-1112`) over the gate `gate`. -/
 def settleGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsGate gate st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1041-1052`) over the gate `gate`. -/
+/-- `step` (`Step.lean:1120-1131`) over the gate `gate`. -/
 def stepGate (gate : Stepping → Nat → Bool × Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then reportGate gate s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -570,12 +577,14 @@ def before : State :=
 /-- The answer of the read of `h`: `m`'s own head, and not `a`. -/
 def lackingRead : List Input := [{ key := "head:m", head := "h" }]
 
-/-- The engine's write of the read's answer, put over `m`'s joined inputs (`PullHeadRules.answered`), which hold none:
-the read lacks `a` (`Witnesses/MergedGate.lean`'s `mergedLacking`). -/
+/-- The engine's write of the read's answer, put over `m`'s joined inputs (`PullHeadRules.answered`), which hold none,
+with the inputs the read compared (`readInputs`): the read, which stands, lacks `a` (`Witnesses/MergedGate.lean`'s
+`mergedLacking`). -/
 def answered : State :=
   withTask before 1
-    { (before.tasks.getD 1 default) with
-      joinedInputs := PullHeadRules.answered (before.tasks.getD 1 default) lackingRead }
+    { taskAt before 1 with
+      joinedInputs := PullHeadRules.answered (taskAt before 1) lackingRead,
+      readCompared := (readInputs before (taskAt before 1)).1, readComparedKnown := true }
 
 def acts : List Act := [.write answered]
 
@@ -591,24 +600,26 @@ def rank (id : String) : Nat := if id == "m" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` has no evidence, so it keeps `Kept`. -/
-theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+/-- `before` has no evidence and no passed task, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before :=
+  Progress.kept_empty rfl (by unfold Progress.PassedNoMerge; decide +kernel)
 
 /-- Before the fact `m` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
   .read (by decide +kernel) (by decide +kernel)
 
 /-- The fact meets its contract for a step whose effects on these states carry ids above 0: the read's answer is a
-write of the engine that its guard takes (`PullHeadRules.ReadAnswerOK`: of `m`'s joined head, the join ready, the
-answer `m`'s own head, the pull request at the joined head), which leaves the loader's contract, no hold and the
-running steps as they were. -/
+write of the engine that its guard takes (the plan attests, `m` waits for its attestation, its run the latest at its
+place, and `PullHeadRules.ReadAnswerOK`: of `m`'s joined head, the join ready, the answer `m`'s own head, the pull
+request at the joined head), which leaves the loader's contract, no hold and the running steps as they were. -/
 theorem acts_ok (stepFn : State → Event → State × List Effect)
     (h1 : IdsPositive (stepFn answered (NewSettle 100)).2)
     (h2 : IdsPositive (stepFn (stepFn answered (NewSettle 100)).1
       (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] before [] acts := by
   refine ⟨trivial, [], [],
-    .readAnswer before 1 lackingRead (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    .readAnswer before 1 lackingRead (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
 /-- With the plant, `m` is open and has no next move, whatever notices reach: the planted gate keeps it waiting for

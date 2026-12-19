@@ -73,23 +73,33 @@ def InputsHeaded (s : State) (t : Task) : Prop :=
   ∀ id ∈ attesterInputs s t, (taskOf s.tasks id).1.passedHead ≠ "" ∧
     (id ≠ t.id → stepsPassed (taskOf s.tasks id).1 = true)
 
-/-- **Finding (a finished attester whose inputs passed, uncovered, that the done-attester rerun does not take).** An
-open attesting task's attestation reaches (`AttestReach`) an attester that is finished (done, verifying, or standing as
-on main), does not cover its inputs at their passed heads, whose every input other than itself passed its steps, and
-that the settle's rerun of the done attesters does not take (`rerunsDone` false: it is not done, implements, is on
-main, its join is not ready, its own evidence is not stale, or its issue is out of the workflow or a task of it
-verifies; LEGION 2026-12-18 08:34Z and 15:08Z): `taskAttested` stays false, so the task is never made done. The settle
-rejoins a passed or waiting attester, and every pass first reruns each done attester `rerunsDone` takes (`rerunDone`),
-so the settle's fixpoint holds none (`SettleFixpoint.settle_fixpoint_parts`); no step moves any other finished
-attester. Where an input of the attester has not passed its steps, the task waits for that input
-(`WaitsFor.throughFinished`, LEGION 2026-12-18), so this finding names only the rest. The merge's gate on main (LEGION
-15:49Z) reads no done attester. The case left today is a done attester on main whose evidence went stale
-(`ProgressCloseCx.cx_finishedAttesterOnMain`); the same state off main is rejoined
-(`Faults/FinishedAttesterUncovered.lean` plants it against the settle without the rerun). -/
+/-- The settle's rejoin of a passed attester (`Step.lean`, `settlePass`'s first case; `SettleAttest.RejoinsIdle` for a
+passed task): it implements nothing, its join is ready, its join is stale or its own evidence for an input it reads is
+stale, and it stands past place 0, on main or not (LEGION 2026-12-18 07:39Z and 20:16Z). -/
+def RejoinsPassed (s : State) (u : Task) : Prop :=
+  u.state = TaskPassed ∧ implements u = false ∧ (joinInputs s.tasks u).2 = true ∧
+    (joinedCurrent s.tasks u = false ∨ ownEvidenceStale s u = true) ∧ u.«at» ≠ 0
+
+/-- **Finding (a finished attester whose inputs passed, uncovered, that neither the done-attester rerun nor the passed
+attester's rejoin takes).** An open attesting task's attestation reaches (`AttestReach`) an attester that is finished
+(done, verifying, or standing as on main), does not cover its inputs at their passed heads, whose every input other
+than itself passed its steps, that the settle's rerun of the done attesters does not take (`rerunsDone` false) and that
+its rejoin of a passed attester does not take (`RejoinsPassed`): `taskAttested` stays false, so the task is never made
+done. Every pass first reruns each done attester that implements nothing, its join ready and its own evidence stale,
+on main or not (`rerunDone`, LEGION 2026-12-18 08:34Z, 15:08Z and 20:55Z; `OnMainRerun.rerun_on_main`), and rejoins
+each passed attester whose join or own evidence is stale, on main or not (20:16Z), so the settle's fixpoint holds none
+(`SettleFixpoint.settle_fixpoint_parts`, `ProgressCloseSettle.rerun_back`, `ProgressCloseSettle.rejoin_back`). Where
+an input of the attester has not passed its steps, the task waits for that input (`WaitsFor.throughFinished`), so this
+finding names only the rest. The case left: a done attester while a task of the issue verifies, which is guard (a) of
+the rerun (LEGION 15:08Z: once a task is verifying, R22 hands defects to the next change;
+`ProgressCloseCx.cx_finishedAttesterVerifying`). A done attester on main is rerun now
+(`ProgressCloseCx.testerOnMain_control`; planted in `Faults/FinishedOnMainRerun.lean`), and a passed attester on main
+is rejoined (`ProgressCloseCx.passedOnMain_control`, the end of `Witnesses/ReachFinishedOnMain.lean`'s route). -/
 def FinishedAttesterUncovered (s : State) : Prop :=
   ∃ t u x, OpenAttesting s t ∧ u ∈ s.tasks ∧ u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧
     AttestReach s t.id x ∧ x ∈ attesterInputs s u ∧ attesterCovered s u = false ∧ Finished u = true ∧
-    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true) ∧ rerunsDone s u = false
+    (∀ w ∈ s.tasks, w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = true) ∧ rerunsDone s u = false ∧
+    ¬ RejoinsPassed s u
 
 /-- The check `attesterCovered` makes of `t`'s own evidence for the input `id` at the place `p` (`Attest.lean:637-641`):
 true where it fails. -/
@@ -123,11 +133,10 @@ def AtAttestedInput (s : State) (t : Task) (R : Int64 → String → Prop) : Pro
 each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of them is
 stale (`EvidenceStale`: missing, or of another source head than the input's current passed head). Its coverage needs a
 current pass, which only its attesting step run again writes, and nothing runs it again: the settle's stale-evidence
-rerun (LEGION 2026-12-18 07:39Z) takes an attester that implements nothing and is not on main, and `rejoinAttester`
-returns at once for a task that implements. An attester on main that implements nothing waits at a step, where its
-work stands, the merge's gate on main (15:49Z) moves it on, so the settle's fixpoint holds none, and where it does not
-stand it is `WorkNotStanding`; a current pass with read head `""` is excluded by `Kept` (`PassReadHead`,
-`ProgressPassHead.not_noReadHead`). The case left: `ProgressCloseCx.cx_ownAttestationStale`, which the invariant
+rejoin (LEGION 2026-12-18 07:39Z, 20:16Z and 2026-12-19 02:28:59Z) takes an attester that implements nothing, on main
+or not, and `rejoinAttester` returns at once for a task that implements. A current pass with read head `""` is excluded
+by `Kept` (`PassReadHead`, `ProgressPassHead.not_noReadHead`). The case left: `ProgressCloseCx.cx_ownAttestationStale`,
+which the invariant
 `SelfCovered` excludes once it is proved (`ProgressSelfCovered.lean`). -/
 def OwnAttestationStale (s : State) : Prop :=
   ∃ t ∈ s.tasks, OpenAttesting s t ∧ InputsHeaded s t ∧ implements t = true ∧ AtAttestedInput s t (EvidenceStale s t)
@@ -135,8 +144,8 @@ def OwnAttestationStale (s : State) : Prop :=
 /-- **Finding (an attester that implements failed the input's current work).** An open attesting task that implements,
 each input its attestation reads passed at a recorded head (`InputsHeaded`), whose own evidence for one of them is a
 verdict other than a pass at that input's current passed head (`FailAtHead`). Its coverage needs a pass there, which
-only its attesting step run again writes, and nothing runs it again (as `OwnAttestationStale`: the rerun takes no task
-that implements, and the on-main case falls to the merge's gate or `WorkNotStanding`). The case left:
+only its attesting step run again writes, and nothing runs it again (as `OwnAttestationStale`: the stale-evidence
+rejoin takes no task that implements, and takes one that implements nothing on main or not). The case left:
 `ProgressCloseCx3.cx_selfFail`, which the invariant `SelfCovered` excludes once it is proved
 (`ProgressSelfCovered.lean`). -/
 def FailedAtHead (s : State) : Prop :=
@@ -154,32 +163,16 @@ instance (s : State) (t : Task) (R : Int64 → String → Prop) [∀ p id, Decid
 instance (s : State) : Decidable (OwnAttestationStale s) := by unfold OwnAttestationStale; infer_instance
 instance (s : State) : Decidable (FailedAtHead s) := by unfold FailedAtHead; infer_instance
 
-/-- **Finding (a merge task that implements nothing, whose read lacks an attestation's head).** The open attesting task
-that merges and implements nothing, whose joined head does not hold the head an input was attested at by an attester
-that does not read it (`containsAttestationHeads` false): the finish and the gate wait for it, and only a task that
-implements is returned for it (`readLacksInput`). LEGION's decision of 2026-12-18 08:34Z (#10082) applies the fence
-only to a task that implements or merges (`AttestHeadScope.fence_scope`): a task that does neither, as the two sibling
-testers of `Witnesses/SiblingTesters.lean`, now finishes (`AttestHeadScope.tester_finishes`), and this finding no
-longer names it (it was `MissingAttestationHead`). The merge task keeps the fence, on the decision's reading that its
-joins hold each tester's head. The copy's read answer (`EngineWrite.readAnswer`) writes any inputs, so nothing the copy
-states holds that reading (`ProgressCloseCx2.cx_mergeMissingAttestationHead`, a plan with one sink). Go writes only the
-heads that are ancestors of the task's head (`daemon/outbox_task_attestations.go:85-103`); a guard on the read's
-answer (`ReadAnswerOK`) or a rule for the merge task's fence may close this case. -/
-def MergeMissingAttestationHead (s : State) : Prop :=
-  ∃ t ∈ s.tasks, OpenAttesting s t ∧ implements t = false ∧ merges t = true ∧ containsAttestationHeads s t = false
-
-instance (s : State) : Decidable (MergeMissingAttestationHead s) := by
-  unfold MergeMissingAttestationHead; infer_instance
-
-/-- **Finding (a wait for attestation, at a step whose work does not stand, of a task that implements or is on
-main).** An open task waits for its attestation at a step whose row is not completed and holds no reviewer's own
-approval (`WorkUnstood`), while it implements or its own work is on main: the settle rejoins such a wait only of an
-attester that implements nothing and is not on main (`Step.lean:509-512`, LEGION 2026-12-18 08:34Z, item (9);
-`ReviewHandler.sheet_state_moves`), skips the rest (`Step.lean:513-514`), and no case of `NextMove` reads it but
-through its inputs. The cases left: `ProgressCloseCx.cx_workNotStandingImpl` and `cx_workNotStandingMain`. -/
+/-- **Finding (a wait for attestation, at a step whose work does not stand, of a task that implements).** An open task
+waits for its attestation at a step whose row is not completed and holds no reviewer's own approval (`WorkUnstood`),
+while it implements: the settle rejoins such a wait only of an attester that implements nothing, on main or not
+(`settlePass`'s waiting clause, LEGION 2026-12-18 08:34Z, item (9), and 2026-12-19 02:28:59Z;
+`ReviewHandler.sheet_state_moves`), skips the rest, and no case of `NextMove` reads it but through its inputs. The
+case left: `ProgressCloseCx.cx_workNotStandingImpl`. The same wait of a task on main that implements nothing is rejoined
+now (`ProgressCloseCx.mainUnstood_control`). -/
 def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ WorkUnstood s t ∧
-    (implements t = true ∨ onMain t = true)
+    implements t = true
 
 /-- **Finding (a pass at no head).** An open attesting task reads as passed a task that carries no passed head: a need
 or implementation input that passed, or an input of its own attestation (itself, where it implements). `passAttested`
@@ -198,17 +191,19 @@ fixpoint (`settle_fixpoint`, LEGION 2026-12-18 01:41Z) with the done-attester re
 stale-evidence rerun (07:39Z) leave no finish, no rejoin, no review to enter again and no release owed:
 `ProgressCloseSettle.lean` reads them from the copy, so no exclusion names them. The pass's returns and rejoins of a
 pull request that moved after the pass and of an unreadable merge (08:34Z), its re-entry of a review whose approval is
-not at the head (08:34Z), its rejoin of a wait whose work does not stand (08:34Z, item (9)) and the merge's gate on main
-(15:49Z) removed `PullMovedAfterPass`, `GateUnreadable` and `ApprovalNotAtHead`, and narrowed `WorkNotStanding`,
-`OwnAttestationStale`, `FailedAtHead` and `FinishedAttesterUncovered`. The attestation-head fence's scope (08:34Z,
-`AttestHeadScope.lean`) narrowed the missing attestation head to the merge task that implements nothing
-(`MergeMissingAttestationHead`). -/
+not at the head (08:34Z), its rejoin of a wait whose work does not stand (08:34Z, item (9); on main too, 2026-12-19
+02:28:59Z) and the merge's gate on main (15:49Z) removed `PullMovedAfterPass`, `GateUnreadable` and `ApprovalNotAtHead`,
+and narrowed `WorkNotStanding`, `OwnAttestationStale`, `FailedAtHead` and `FinishedAttesterUncovered`. The
+attestation-head fence's scope (08:34Z, `AttestHeadScope.lean`) narrowed the missing attestation head to the merge task
+that implements nothing, and the rejoin of a merge task whose read lacks a head its gate needs (19:40Z,
+`gateReadLacksHead`) to a passed merge task, which `Kept` excludes (`PassedNoMerge`, `no_passed_merge`,
+`ProgressPassedNoMerge.lean`), so no exclusion names it; the rerun of a done attester on main (20:55Z) narrowed
+`FinishedAttesterUncovered`. -/
 structure Excluded (s : State) : Prop where
   mergeAtClosedPull : NoMergeAtClosedPull s
   ownAttestationStale : ¬ OwnAttestationStale s
   failedAtHead : ¬ FailedAtHead s
   finishedAttesterUncovered : ¬ FinishedAttesterUncovered s
-  mergeMissingAttestationHead : ¬ MergeMissingAttestationHead s
   workNotStanding : ¬ WorkNotStanding s
   headsRecorded : HeadsRecorded s
 

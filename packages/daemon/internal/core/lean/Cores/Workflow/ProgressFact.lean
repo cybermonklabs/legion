@@ -25,13 +25,14 @@ namespace Progress
 
 open Close (Excluded CloseProgressExcluded closeProgressExcluded_step)
 
-/-- Every fact whose acts meet the contract, from a state that keeps `Kept`, leaves a state that keeps it. -/
+/-- Every fact whose acts meet the contract, from a state that keeps `Inv` and `Kept`, leaves a state that keeps
+`Kept`. -/
 def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act), Kept s → FactActs stepFn «at» mid s [] acts →
-    Kept (factOf stepFn s acts «at» mid)
+  ∀ (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act), Inv s → Kept s →
+    FactActs stepFn «at» mid s [] acts → Kept (factOf stepFn s acts «at» mid)
 
-/-- The copy's `step` keeps `Kept` over every fact (`factOf_kept`). -/
-theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ h hF => factOf_kept h hF
+/-- The copy's `step` keeps `Kept` over every fact (`factOf_kept`), its task ids distinct by `Inv`. -/
+theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ hI h hF => factOf_kept h (Close.nodup_of_inv hI) hF
 
 /-- Progress over a fact, the close's exclusions carried, from its three parts and `Kept` kept over a fact, for any step
 function. -/
@@ -41,7 +42,7 @@ theorem fact_keeps_progress_excluded_of {stepFn : State → Event → State × L
   intro reaches s acts «at» mid h hk hF
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
   have hI := close_inv hE hW (runActs stepFn s acts) «at» mid h' hc
-  exact ⟨hI, fun hX hR => hC reaches (runActs stepFn s acts) «at» mid h' hI hc (hK s acts «at» mid hk hF) hX hR⟩
+  exact ⟨hI, fun hX hR => hC reaches (runActs stepFn s acts) «at» mid h' hI hc (hK s acts «at» mid h hk hF) hX hR⟩
 
 /-- Progress over a run, the close's exclusions carried, from progress over a fact and `Kept` kept over a fact. -/
 theorem run_keeps_progress_excluded_of {stepFn : State → Event → State × List Effect} (hK : FactKeepsKept stepFn)
@@ -68,7 +69,7 @@ theorem run_keeps_progress_excluded_of {stepFn : State → Event → State × Li
       | succ k =>
         have hk' : k ≤ facts.length := by simpa using hkl
         have hfact := hF reaches s acts «at» mid h hk hF1
-        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid) hfact.1 (hK s acts «at» mid hk hF1) hrest k hk'
+        obtain ⟨hI, hP⟩ := ih (factOf stepFn s acts «at» mid) hfact.1 (hK s acts «at» mid h hk hF1) hrest k hk'
         refine ⟨by simpa [runFacts] using hI, fun _ hX hR => ?_⟩
         cases k with
         | zero =>

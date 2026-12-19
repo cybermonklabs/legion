@@ -395,7 +395,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         exact ⟨hr, h0⟩
       have hstepEq : lackingStep st.s (st.s.tasks.getD n default) x =
           returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-            (lackingWhy (st.s.tasks.getD n default) (X n)) default := by
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default := by
         unfold lackingStep
         simp only [hguard, ↓reduceIte]
         rw [← returnInput_moved, hlt]
@@ -403,10 +403,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         rw [hkk, hxn]
       rw [hstepEq]
       obtain ⟨hlen', hothers, -, hB, hNB⟩ := Rows.returnInput_exact x (st.s.tasks.getD n default).id
-        (lastImplementation (X n)) (lackingWhy (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
+        (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
         (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
       have hret : ReturnedBy (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-          (lackingWhy (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := by
+          (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := by
         by_cases hb : Rows.Busy x.s { x.s.tasks.getD n default with
             «at» := lastImplementation (X n), state := TaskRunning, wait := "",
             pass := (x.s.tasks.getD n default).pass + 1 }
@@ -418,10 +418,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
         taskIndex_found_of (by omega) hidn
       have hrows : ∀ j < st.s.tasks.length, j ≠ n → SettleAttest.RowsOf (X j).id x
           (returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-            (lackingWhy (st.s.tasks.getD n default) (X n)) default) := fun j hj hjn =>
+            (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default) := fun j hj hjn =>
         rowsOf_returnInput x _ _ _ _ hfx (hne j n hj hn hjn)
       generalize returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
-        (lackingWhy (st.s.tasks.getD n default) (X n)) default = y at hlen' hothers hret hrows ⊢
+        (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default = y at hlen' hothers hret hrows ⊢
       have hyx : ∀ j, j ≠ n → y.s.tasks.getD j default = x.s.tasks.getD j default := hothers
       have hcy := contract_congr hcx hlen' fun j hj => by
         by_cases hjn : j = n

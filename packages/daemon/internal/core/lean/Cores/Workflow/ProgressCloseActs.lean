@@ -25,6 +25,8 @@ namespace ActsControl
 
 open Workflow.C5Witness (freed)
 
+instance (s : State) (i : Nat) : Decidable (ReadyAt s i) := by unfold ReadyAt; infer_instance
+
 /-- Task `u`: not started, no needs, one implementer's step under claim `j`, as planned agent `x`. -/
 def uTask : Task :=
   { (default : Task) with
@@ -43,14 +45,18 @@ def s1 : State := (step s0 (NewSettle 300)).1
 def runU : OpenRun :=
   { (default : OpenRun) with generation := 3, task := "u", place := 1, role := Implementer, claim := "j", entry := 1 }
 
+/-- The run the loader reads of `u`'s start. -/
+def runURow : Run :=
+  { (default : Run) with task := "u", place := 1, role := Implementer, claim := "j", entry := 1, given := true }
+
 /-- The record's running step of `u`, under agent `x`. -/
 def occU : AgentOccupant := { task := "u", place := 1, agent := "x", claimAgent := "j", childrenHeld := false }
 
-/-- The move of `u` to its first step. -/
-def x1 : State := withTask s1 1 { s1.tasks.getD 1 default with «at» := 1 }
+/-- The move of `u` to its first step (`readyWrite`). -/
+def x1 : State := readyWrite s1 1
 
-/-- The start of `u`'s run there. -/
-def x2 : State := { x1 with openRuns := x1.openRuns ++ [runU] }
+/-- The start of `u`'s run there (`startWrite`: the open run, the run, the role's entry, no sign-off to clear). -/
+def x2 : State := startWrite x1 runU runURow (withoutSignOffAt x1 runU.task runU.place)
 
 /-- The snapshot of the running steps that lists `u`. -/
 def x3 : State := { x2 with runningAgents := [occU] }
@@ -60,8 +66,10 @@ def midU : List Act := [.write x1, .write x2, .write x3]
 
 /-- Each act of `midU` is one the close admits (`CloseAct`). -/
 theorem midU_acts : CloseActs step s1 midU := by
-  refine ⟨CloseAct.readyMove s1 1 (by decide +kernel) (by decide +kernel) (by decide +kernel), ?_⟩
-  refine ⟨CloseAct.startRun x1 runU, ?_⟩
+  refine ⟨CloseAct.readyMove s1 1 (by decide +kernel), ?_⟩
+  refine ⟨CloseAct.startRun x1 runU runURow _ (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (Or.inl rfl), ?_⟩
   exact ⟨CloseAct.snapshot x2 [occU], trivial⟩
 
 /-- **With no acts the release starts `a`**: its wait ends and its start is owed. -/

@@ -4,12 +4,16 @@ import Cores.Workflow.ProgressStated
 # ProgressLackingWaits: row 3 as a plant of the whole step, refuted by one fact
 
 INFRA-6532 R12, row 3 of the model-coverage report (the draft's section 5): before LEGION's decision of 2026-12-16
-22:36Z the settle had no return pass, so a passed task whose own head's read lacks an input was neither done nor
-returned, and the read of the same head cannot change: it waited forever (`Faults/LackingWaits.lean:20`, `waitsPass`).
+22:36Z the settle did not return a passed task whose own head's read lacks an input, so it was neither done nor
+returned, and the read of the same head cannot change: it waited forever (`Faults/LackingWaits.lean:20`, `waitsPass`,
+where the settle then had no last pass at all).
 
-The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
-parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1032`), and the plant `stepWith` is `stepPass waitsPass`.
+The plant undoes that decision alone, in the whole step. `returnLackingWith returns rejoins` is the settle's last pass
+`returnLacking` (`Step.lean:1095-1106`) over its return case and its rejoin case, and `stepPass pass` is the copy's
+`step` with the settle's last pass a parameter; over the copy's cases (`returnsLacking`, `rejoinsUnread`) they are the
+copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is called only in `settle`, `Step.lean:1111`). The plant
+`stepWith` is the copy's step whose return case drops the read that lacks an input (`returnsWaits`); every other case
+of the pass, each a later decision, is kept.
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known, which the loader's
 contract asks): `c` implements, needs `a`, passed at `head-c`, its pull request open at `head-c`, its run at place 1
@@ -33,16 +37,37 @@ open Workflow Workflow.Progress
 
 /-! ## The plant -/
 
-/-- The settle's last pass before LEGION's decision of 2026-12-16 22:36Z: none (`Faults/LackingWaits.lean:20`). -/
-def waitsPass (st : Stepping) : Stepping := st
+/-- `returnLacking` (`Step.lean:1095-1106`) over its return case `returns` and its rejoin case `rejoins`. -/
+def returnLackingWith (returns rejoins : State → Task → Bool) (st : Stepping) : Stepping := Id.run do
+  if !st.s.attests || st.s.lingers then
+    return st
+  let s0 := st.s
+  let mut st := st
+  for t in s0.tasks do
+    let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
+    if returns s0 t && lastImplementation u != 0 then
+      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+    else if rejoins s0 t then
+      st := rejoinAttester st (taskIndex st.s.tasks t.id).1
+  return st
 
-/-- `settle` (`Step.lean:1030-1033`) with its last pass `pass`. -/
+/-- Over the copy's cases, `returnLackingWith` is the copy's last pass. -/
+theorem returnLackingWith_copy : returnLackingWith returnsLacking rejoinsUnread = returnLacking := rfl
+
+/-- The return case before LEGION's decision of 2026-12-16 22:36Z: the copy's `returnsLacking` (`Step.lean:1050-1053`)
+without the read that lacks an input (`readLacksInput`), the case that decision added. -/
+def returnsWaits (s : State) (t : Task) : Bool :=
+  s.attests && !s.lingers && !onMain t &&
+    (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+    (implements t && unreadable s t || implements t && pullMovedAfterPass t)
+
+/-- `settle` (`Step.lean:1109-1112`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
   let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1041-1052`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1120-1131`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -56,13 +81,13 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 
-/-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
-theorem stepPass_copy : stepPass returnLacking = step := by
+/-- Over the copy's cases, `stepPass` is the copy's step: it differs from it in the last pass's cases alone. -/
+theorem stepPass_copy : stepPass (returnLackingWith returnsLacking rejoinsUnread) = step := by
   funext s e
   rfl
 
-/-- The planted step: the copy's step with the settle's last pass `returnLacking` replaced by `waitsPass`. -/
-def stepWith : State → Event → State × List Effect := stepPass waitsPass
+/-- The planted step: the copy's step whose last pass does not return a task whose read lacks an input. -/
+def stepWith : State → Event → State × List Effect := stepPass (returnLackingWith returnsWaits rejoinsUnread)
 
 /-! ## Reading `Inv` -/
 
@@ -164,12 +189,14 @@ def before : State :=
   { (default : State) with
     attests := true, runningAgentsKnown := true, tasks := [aTask, cTask carried], runs := [cRun] }
 
-/-- The engine's write of the read's answer, put over `c`'s joined inputs (`PullHeadRules.answered`): they hold `c`'s
-own head and `a` at `head-a` only, so the read lacks `a` at `head-a2`. -/
+/-- The engine's write of the read's answer, put over `c`'s joined inputs (`PullHeadRules.answered`), with the inputs
+the read compared (`readInputs`): `c`'s joined inputs hold its own head and `a` at `head-a` only, so the read, which
+stands, lacks `a` at `head-a2`. -/
 def answered : State :=
   withTask before 1
-    { (before.tasks.getD 1 default) with
-      joinedInputs := PullHeadRules.answered (before.tasks.getD 1 default) lacking }
+    { taskAt before 1 with
+      joinedInputs := PullHeadRules.answered (taskAt before 1) lacking,
+      readCompared := (readInputs before (taskAt before 1)).1, readComparedKnown := true }
 
 def acts : List Act := [.write answered]
 
@@ -185,24 +212,26 @@ def rank (id : String) : Nat := if id == "c" then 1 else 0
 theorem before_inv : Inv before := by
   refine ⟨⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_⟩ <;> inv_decide
 
-/-- `before` has no evidence, so it keeps `Kept`. -/
-theorem before_kept : Progress.Kept before := Progress.kept_empty rfl
+/-- `before` has no evidence, and its one passed task, `c`, does not merge, so it keeps `Kept`. -/
+theorem before_kept : Progress.Kept before :=
+  Progress.kept_empty rfl (by unfold Progress.PassedNoMerge; decide +kernel)
 
 /-- Before the fact `c` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
   .read (by decide +kernel) (by decide +kernel)
 
 /-- The fact meets its contract for a step whose effects on these states carry ids above 0: the read's answer is a
-write of the engine that its guard takes (`PullHeadRules.ReadAnswerOK`: of `c`'s joined head, the join ready, the
-answer `c`'s own head, the pull request at the joined head), which leaves the loader's contract, no hold and the
-running steps as they were. -/
+write of the engine that its guard takes (the plan attests, `c` passed, its run the latest at its place, and
+`PullHeadRules.ReadAnswerOK`: of `c`'s joined head, the join ready, the answer `c`'s own head, the pull request at the
+joined head), which leaves the loader's contract, no hold and the running steps as they were. -/
 theorem acts_ok (stepFn : State → Event → State × List Effect)
     (h1 : IdsPositive (stepFn answered (NewSettle 100)).2)
     (h2 : IdsPositive (stepFn (stepFn answered (NewSettle 100)).1
       (NewAgentAvailable 100 (stepFn answered (NewSettle 100)).1.generation)).2) :
     FactActs stepFn 100 [] before [] acts := by
   refine ⟨trivial, [], [],
-    .readAnswer before 1 lacking (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel),
+    .readAnswer before 1 lacking (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+      (by decide +kernel),
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
 /-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
