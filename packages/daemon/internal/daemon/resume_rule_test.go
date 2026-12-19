@@ -119,10 +119,11 @@ func resumeTaskOf(t testing.TB, pool *store.Pool, engine *workflow.Engine, key s
 	return task
 }
 
-// The boot's start of a daemon-suspended phase owner resumes it by rule. If that owner can never
-// launch, the resume spends its launch budget and the claim fails; the start row then finishes
-// rather than retrying the failed claim with fresh budgets (RequestRetry), so the owner is launched
-// exactly the budget's times however many ticks follow, and stays failed for the boot report.
+// The boot's start of a phase owner whose session the daemon ended resumes it by rule. If that
+// owner can never launch, the resume spends its launch budget and the claim fails; the start row
+// then finishes rather than retrying the failed claim with fresh budgets (RequestRetry), so the
+// owner is launched exactly the budget's times however many ticks follow, and stays failed for the
+// boot report. The start provisions the session's working copy, as every start does.
 func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -133,7 +134,7 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
 	machine, _ := sup.Machine(tester)
 	if err := machine.Handle(context.Background(), supervise.RequestEnd{Claim: tester, Reason: "LEGION-208 is backlog"}); err != nil {
-		t.Fatalf("the daemon's suspend: %v", err)
+		t.Fatalf("the daemon's end of the session: %v", err)
 	}
 	unschedulable := errors.New("the pod was never scheduled")
 	for range 20 {
@@ -141,7 +142,10 @@ func TestABootRuleResumeThatSpendsTheLaunchBudgetFinishes(t *testing.T) {
 	}
 	clock := time.Now()
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
+		now: func() time.Time { return clock }, tokens: outboxTokens{}, stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + request.Issue}, nil
+		}}}
 	// The row the boot's resume by rule writes, carrying the task the engine composes for it.
 	engine := workflow.New(records, workflow.Config{Project: issue.Project}, quietLogger())
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
