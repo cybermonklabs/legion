@@ -57,11 +57,12 @@ func (s *server) writerReaches(ctx context.Context, writer model.Actor, issueKey
 // session with no read of the roster, and a session reaches its own copies.
 //
 // While the roster is unanswered - the listener does not answer, answers late, or is refilling its
-// list - a session the roster cannot clear is not judged reached: the judgment is the roster's
-// error, so the event backs off with that copy still owed. A session the Legion agent registry can
-// hold no entry of (legionAgentSessionID) is no agent, and so holds no Legion role, and its copy
-// goes even then: a listener outage holds back no copy to a session that is not an agent, the rule
-// #10613 holds the agent registry's outage to.
+// list - no session is judged reached: the judgment is the roster's error, so the event backs off
+// with each of its session copies still owed. A session's id tells nothing here, since the
+// listener's registry takes an id of any key of its bucket and lets it claim a Legion role, so an
+// id of no Legion agent's shape may be one. An outage therefore holds every event that has a
+// session copy, for every writer that does not see every project, until it ends. Each copy is
+// judged on its own, so an event's role copies and its owner topics go meanwhile.
 func (s *server) writerJudge(ctx context.Context, writer model.Actor, issueKey, artifactID *string) func(model.Route) (bool, error) {
 	post := postWriter{author: writer, issueKey: issueKey, artifactID: artifactID}
 	var read sync.Once
@@ -99,32 +100,11 @@ func (s *server) writerJudge(ctx context.Context, writer model.Actor, issueKey, 
 				return true, nil
 			}
 			return s.sessionReached(ctx, post, roster.sessions[at].Roles)
-		case !legionAgentSessionID(route.ID):
-			return true, nil
 		case roster.err != nil:
 			return false, roster.err
 		}
 		return false, fmt.Errorf("%w: the listener's list of sessions is unanswered (%s)", envoy.ErrUnavailable, roster.reason)
 	}
-}
-
-// legionAgentSessionID is whether id is a session id the listener's Legion agent registry can hold
-// an entry of: one key token of its bucket - letters, digits, '-' and '_' - of at most 128 bytes.
-// The registry refuses every other id, so a session of another id is no Legion agent. #10613 adds
-// this rule as listenerwire.IsLegionAgentSessionID; whichever of #10785 and #10613 merges second
-// calls that one and deletes this.
-func legionAgentSessionID(id string) bool {
-	if id == "" || len(id) > 128 {
-		return false
-	}
-	for index := range len(id) {
-		switch c := id[index]; {
-		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z', '0' <= c && c <= '9', c == '-', c == '_':
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // followReach reports whether actor may reach sessionID by a post on own, the ask or the thread a

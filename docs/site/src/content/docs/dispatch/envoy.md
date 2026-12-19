@@ -568,12 +568,13 @@ private agent that claims, asks or writes on a public issue does not get the com
 reply of such a writer, as it does not get that writer's direct message. For one event, the
 outbox reads the listener's list of its sessions once, as Dispatch keeps it, for all the event's
 copies, and judges each session by the roles that list records it holding; a session the list does
-not hold is no live agent, and its copy goes. While the listener does not answer, a copy to a
-session that may be a Legion agent waits, and the event is tried again with that copy still owed;
-the event's other copies go. A copy to a session whose id no Legion agent can have (letters,
-digits, `-` and `_` alone make an agent's id), such as a person's own session, goes even then. A
-database read that fails in the judgment holds the event back, as a failed read does, and the
-event is tried again.
+not hold is no live agent, and its copy goes. The list is the one every issue read and agents list
+uses, and it is at most five seconds old, so a role a session took in the last five seconds is not
+in it yet. While the listener does not answer that read, no session copy of a writer who does not
+see every project goes: each waits, and the event is tried again with those copies still owed,
+while its role copies and its issue and project topics go. So an outage of the listener's session
+list holds every such event until it ends. A database read that fails in the judgment holds the
+event back in the same way, and the event is tried again.
 
 The reads of the listener's sessions answer each caller with no session that holds a Legion role
 of a project the caller does not see: `GET /api/v1/agents`, `GET /api/v2/agents`,

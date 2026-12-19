@@ -1240,9 +1240,11 @@ func (d *destinations) reaches(dest destination) bool {
 
 // reachRoute is the route a copy to dest reaches - a role for a role's topic, a session for a
 // session's own subject (contracts.LegacyAgentSubject) - and whether dest is either. A subject of
-// the agent prefix whose rest is no one session id - it holds a '.', as a project's agent subject
-// does (contracts.AgentSubject) - is refused: no route of the outbox names one, so it is no copy
-// the judgment can read, and a copy it cannot read does not go.
+// the agent prefix whose rest is no one session's subject is refused rather than read as a session
+// id: a rest that is empty, holds a '.', as a project's agent subject does (contracts.AgentSubject),
+// or holds a '*', a '>' or a space, which name many subjects of the bus rather than one session's
+// (bus.natsKeyValid). No session the listener registers has such an id and no route of the outbox
+// names one, so it is no copy the judgment can read, and a copy it cannot read does not go.
 func (dest destination) reachRoute() (route model.Route, judged, refused bool) {
 	if dest.role != "" {
 		return model.Route{Kind: "role", ID: dest.role}, true, false
@@ -1251,7 +1253,7 @@ func (dest destination) reachRoute() (route model.Route, judged, refused bool) {
 	switch {
 	case !ok:
 		return model.Route{}, false, false
-	case sessionID == "" || strings.Contains(sessionID, "."):
+	case sessionID == "" || strings.ContainsAny(sessionID, ".*> \t\r\n"):
 		return model.Route{}, false, true
 	}
 	return model.Route{Kind: "session", ID: sessionID}, true, false

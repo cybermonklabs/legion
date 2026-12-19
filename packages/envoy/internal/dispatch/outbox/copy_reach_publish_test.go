@@ -515,24 +515,27 @@ func TestOnlyAddDestinationAppendsADestination(t *testing.T) {
 	}
 }
 
-// The two sessions of the outage case: an agent's, agent-shaped, and a person's own session, whose
-// id holds an '@', which no Legion agent's id does (legionAgentSessionID).
+// The three sessions of the outage case: an agent whose id reads as an agent's, one whose id holds
+// an '=' - a key the listener's registry takes and a session id Legion's own fixed consumer names
+// carry - and a person's own session, whose id holds an '@'. The first two hold the reviewer of
+// PRIV-1; the person's session holds no role.
 const (
-	agentSession  = "agent-session"
-	personSession = "carol@desk"
+	agentSession    = "agent-session"
+	oddAgentSession = "priv=held"
+	personSession   = "carol@desk"
 )
 
-// While the listener does not answer, a copy to a session that may be an agent waits and the
-// event backs off with it still owed, but a copy to a session that can be no Legion agent - a
-// person's own session, whose id the agent registry can hold no entry of - goes, so an outage
-// holds back no copy to a session that is not an agent. agent-session, the live holder of PRIV-1's
-// reviewer, and person.session wrote in a thread of T-1. Carol, a restricted member listed on T-1's
-// project alone, replies there. In the outage, the listener answers 503 until her reply has backed
-// off: it went to person.session and not to agent-session, and is unpublished; once the listener
-// answers, the reply is published, still with no copy to agent-session, which carol may not reach.
-// The control, with the listener answering throughout: the reply is published at its first
-// attempt, to person.session and not to agent-session, as before.
-func TestAListenerOutageHoldsBackOnlyTheCopiesToSessionsThatMayBeAgents(t *testing.T) {
+// While the listener does not answer, no copy of a writer who does not see every project goes to a
+// session: the roster cannot clear one, and the id alone says nothing - the listener's registry
+// takes a session id of any key of its bucket, '=' among them, and a Legion agent's id may hold
+// one - so each session copy waits and the event backs off with it still owed. agent-session and
+// priv=held, both live holders of PRIV-1's reviewer, and carol@desk wrote in a thread of T-1.
+// Carol, a restricted member listed on T-1's project alone, replies there. In the outage, the
+// listener answers 503 until her reply has backed off: it reached none of the three and is
+// unpublished; once the listener answers, the reply is published to carol@desk, and to neither
+// holder of the private role, which carol may not reach. The control, with the listener answering
+// throughout: the reply is published at its first attempt, to carol@desk alone.
+func TestAListenerOutageHoldsBackEverySessionCopyOfAWriterWhoSeesNotEveryProject(t *testing.T) {
 	t.Parallel()
 	for _, outage := range []bool{true, false} {
 		t.Run(map[bool]string{true: "a listener outage", false: "the listener answering"}[outage], func(t *testing.T) {
@@ -541,10 +544,15 @@ func TestAListenerOutageHoldsBackOnlyTheCopiesToSessionsThatMayBeAgents(t *testi
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
 			seedPrivateProject(t, database, broker)
-			listener := newAgentListener(t, map[string][]string{agentSession: {privateReviewer}})
+			listener := newAgentListener(t, map[string][]string{
+				agentSession:    {privateReviewer},
+				oddAgentSession: {privateReviewer},
+			})
 			listener.down.Store(outage)
 			root := seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: personSession}, "Root.", nil)
-			seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: agentSession}, "The agent's reply.", &root)
+			for _, writer := range []string{agentSession, oddAgentSession} {
+				seedComment(t, database, "T-1", model.Actor{Kind: "session", ID: writer}, writer+"'s reply.", &root)
+			}
 			carol := model.Actor{Kind: "user", ID: restrictedWriter}
 			reply := seedComment(t, database, "T-1", carol, "Carol's reply.", &root)
 			comment := appendEvent(t, database, broker, model.Event{
@@ -568,14 +576,22 @@ func TestAListenerOutageHoldsBackOnlyTheCopiesToSessionsThatMayBeAgents(t *testi
 					return attempts > 0 || published
 				})
 				topics := topicsOfEvent(publisher, comment)
-				if published := publishedAt(t, database, comment); published != nil || !toSession(topics, personSession) || toSession(topics, agentSession) {
-					t.Fatalf("in the outage the reply was published at %v to %v, want it backed off, sent to %s and not to %s", published, topics, personSession, agentSession)
+				reached := slices.DeleteFunc([]string{agentSession, oddAgentSession, personSession},
+					func(session string) bool { return !toSession(topics, session) })
+				if published := publishedAt(t, database, comment); published != nil || len(reached) != 0 {
+					t.Fatalf("in the outage the reply was published at %v to %v, reaching %v; want it backed off with no session copy", published, topics, reached)
 				}
 				listener.down.Store(false)
 			}
 			waitFor(t, "the reply's publication", func() bool { return publishedAt(t, database, comment) != nil })
-			if topics := topicsOfEvent(publisher, comment); !toSession(topics, personSession) || toSession(topics, agentSession) {
-				t.Fatalf("the reply went to %v, want %s and not %s", topics, personSession, agentSession)
+			topics := topicsOfEvent(publisher, comment)
+			if !toSession(topics, personSession) {
+				t.Errorf("the reply went to %v, want %s's subject among them", topics, personSession)
+			}
+			for _, held := range []string{agentSession, oddAgentSession} {
+				if toSession(topics, held) {
+					t.Errorf("the reply went to %v, want no copy to %s, which holds a role carol may not reach", topics, held)
+				}
 			}
 		})
 	}
