@@ -21,14 +21,16 @@ import (
 // it: past 30 s, so a helper that gives up at a fixed 30 s fails these rows.
 const lateBy = 31 * time.Second
 
-// releaseWhileWaiting lets holds go once the test's goroutine has waited for after inside the
+// releaseWhileWaiting lets holds go after once the test's goroutine has been seen waiting inside the
 // forcedorder helper whose frame is in, and not inside the one whose frame is out, through the
-// shared wait (testwait's poll). With parked, the goroutine must be asleep in testwait's asked
+// shared wait (testwait's poll). With parked, the goroutine must be seen asleep in testwait's asked
 // between two reads of the helper's fact (parkedInPoll), which it reaches only after a read that
 // did not find it. Without it, poll need only be on the stack, for a row that holds its fact for
-// after once the helper waits, past a fixed give-up. A helper that waits any other way is never let
-// go, so it fails on its own. A cleanup stops the release and waits for it to end, and a release
-// that ends lets every hold go.
+// after once the helper waits, past a fixed give-up. One sighting is enough: it proves what the row
+// needs, and the release then waits out after on the clock alone. The sampler looks every 500 ms
+// until the give-up, and a correct helper spends all but its reads asleep in asked, so it is seen.
+// A helper that waits any other way is never seen, so it is never let go and fails on its own. A
+// cleanup stops the release and waits for it to end, and a release that ends lets every hold go.
 func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.Duration, holds ...*testnats.Hold) {
 	t.Helper()
 	header := fmt.Sprintf("goroutine %d [", goroutinetest.ID())
@@ -59,13 +61,11 @@ func releaseWhileWaiting(t *testing.T, in, out string, parked bool, after time.D
 		}()
 		var since time.Time
 		for {
-			if waiting() {
-				if since.IsZero() {
-					since = time.Now()
-				}
-				if time.Since(since) >= after {
-					return
-				}
+			if since.IsZero() && waiting() {
+				since = time.Now()
+			}
+			if !since.IsZero() && time.Since(since) >= after {
+				return
 			}
 			select {
 			case <-ctx.Done():
