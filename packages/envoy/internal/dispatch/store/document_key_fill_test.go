@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // keyDocument is one document the key tests write, of one kind of owner: its insert, as
@@ -762,4 +764,99 @@ func TestTheFillsKeyAGoneDocumentsRowsDeployment(t *testing.T) {
 		}
 	}
 	checkCensusOf(t, ctx, database, "after FillKeys", orphanTables...)
+}
+
+// TestAFileWrittenBesideItsSessionsPlacementTakesTheNewKey: a conversation file and a version of an
+// earlier file of session ses_race, written in one transaction beside the session's placement into
+// PRIV on another connection, both hold PRIV once both commit, in either order: when the writes come
+// first, the placement waits on them (the session's key lock, dispatch_lock_session_key against
+// dispatch_share_session_key) and re-keys them; when the placement comes first, the writes wait on
+// it and read the new key. A row that committed session:ses_race instead would stay readable by
+// every full member after the session went into a private project.
+//
+// Control: dispatch_share_session_key made to take no lock fails both orders at the keys: the
+// placement runs past the open writes, or the writes read the key the open placement replaces.
+func TestAFileWrittenBesideItsSessionsPlacementTakesTheNewKey(t *testing.T) {
+	t.Parallel()
+	writes := []string{
+		`insert into artifacts (session_id, slug, name, kind, created_by)
+			values ('ses_race', 'new', 'new', 'doc', '{"kind":"user","id":"alice"}')`,
+		`insert into artifact_versions (artifact_id, number, markdown, authors)
+			select id, 1, 'one', '[]' from artifacts where ref_key = 'agent/ses_race/old'`,
+	}
+	const place = `update agent_sessions set project_key = 'PRIV' where id = 'ses_race'`
+	for _, order := range []string{"the writes first", "the placement first"} {
+		t.Run(order, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := openMigratedTestStore(t, latestVersion)
+			keyExec(t, ctx, database.Pool, "seed the project, the session and its earlier file",
+				`insert into projects (key, name, default_assignee) values ('PRIV', 'Private', 'alice')`,
+				`insert into agent_sessions (id) values ('ses_race')`,
+				`insert into artifacts (session_id, slug, name, kind, created_by)
+					values ('ses_race', 'old', 'old', 'doc', '{"kind":"user","id":"alice"}')`)
+			first, second := writes, []string{place}
+			if order == "the placement first" {
+				first, second = second, first
+			}
+			open, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", order, err)
+			}
+			defer func() { _ = open.Rollback(context.Background()) }()
+			var openPID int
+			if err := open.QueryRow(ctx, `select pg_backend_pid()`).Scan(&openPID); err != nil {
+				t.Fatalf("read the open transaction's backend: %v", err)
+			}
+			keyExec(t, ctx, open, "the open transaction's statements", first...)
+
+			done := make(chan error, 1)
+			go func() {
+				tx, err := database.Pool.Begin(ctx)
+				if err != nil {
+					done <- err
+					return
+				}
+				defer func() { _ = tx.Rollback(context.Background()) }()
+				for _, statement := range second {
+					if _, err := tx.Exec(ctx, statement); err != nil {
+						done <- fmt.Errorf("%w\n%s", err, statement)
+						return
+					}
+				}
+				done <- tx.Commit(ctx)
+			}()
+			received := false
+			waitErr := testwait.Until(t, "the second transaction to finish or to wait on the open one", func() (error, bool) {
+				select {
+				case err := <-done:
+					received = true
+					return err, true
+				default:
+				}
+				var waiting bool
+				err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity a where $1 = any(pg_blocking_pids(a.pid)))`, openPID).Scan(&waiting)
+				return err, err != nil || waiting
+			})
+			if waitErr != nil {
+				t.Fatalf("the second transaction, or the read of what it waits on: %v", waitErr)
+			}
+			if err := open.Commit(ctx); err != nil {
+				t.Fatalf("commit the open transaction: %v", err)
+			}
+			if !received {
+				if err := testwait.Receive(t, "the second transaction to finish once the open one commits", done); err != nil {
+					t.Fatalf("the second transaction: %v", err)
+				}
+			}
+			want := []string{"PRIV", keyNull, keyNull}
+			if got := readKeys(t, ctx, database.Pool, "artifacts", "ref_key = 'agent/ses_race/new'", []string{"subject_project", "owner", "parties"}); !slices.Equal(got, want) {
+				t.Errorf("%s: the file written beside the placement holds the keys %v, want %v", order, got, want)
+			}
+			if got := readKeys(t, ctx, database.Pool, "artifact_versions", "artifact_id = (select id from artifacts where ref_key = 'agent/ses_race/old')", []string{"project_key", "owner", "parties"}); !slices.Equal(got, want) {
+				t.Errorf("%s: the version written beside the placement holds the keys %v, want %v", order, got, want)
+			}
+			checkCensusOf(t, ctx, database, order, "artifacts", "artifact_versions")
+		})
+	}
 }

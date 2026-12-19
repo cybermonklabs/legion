@@ -25,14 +25,41 @@
 -- file's key columns alone, which neither artifacts_keys nor artifacts_rekey_children (each `update
 -- of project_key, session_id, issue_key`) acts on.
 --
--- The function runs as its owner (security definer, search_path pinned), so it re-keys rows the
+-- dispatch_lock_session_key takes the advisory lock on the session exclusive
+-- (pg_advisory_xact_lock on hashtext('dispatch-session-key') and the session's hashtext), before a
+-- placement's row is written, by agent_sessions_lock_session_key_placed and _moved here, and before
+-- a tie's, by session_owners_lock_session_key (20261219002212). Every key trigger that reads a
+-- session's key takes the same lock shared first (dispatch_share_session_key, 20261218184331), so a
+-- file or row inserted beside a placement or tie either commits before it, and the re-key above
+-- sees it, or waits for it and reads the new key. Without it, such a row could commit the session's
+-- old key, session:<id>, which every full member reads, after the session was placed into a
+-- private project.
+--
+-- The functions run as their owner (security definer, search_path pinned), so they re-key rows the
 -- writer's policy would not show, and EXECUTE is revoked from PUBLIC and granted to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin).
 --
--- This makes a function and two triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for the
--- catalog write alone; it reads no row, and rewrites and refuses none. The release before places
--- sessions as this one does, and each placement now re-keys the files. Rollback is an image
--- rollback; the triggers stay.
+-- This makes two functions and four triggers on agent_sessions, under SHARE ROW EXCLUSIVE on it for
+-- the catalog write alone; it reads no row, and rewrites and refuses none. The release before
+-- places sessions as this one does, and each placement now takes the lock and re-keys the files.
+-- Rollback is an image rollback; the triggers stay.
+create function public.dispatch_lock_session_key() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('dispatch-session-key'), hashtext(to_jsonb(new) ->> tg_argv[0]));
+  return new;
+end $$;
+revoke execute on function public.dispatch_lock_session_key() from public;
+grant execute on function public.dispatch_lock_session_key() to dispatch_app;
+
+create trigger agent_sessions_lock_session_key_placed before insert on public.agent_sessions
+	for each row when (new.project_key is not null)
+	execute function public.dispatch_lock_session_key('id');
+create trigger agent_sessions_lock_session_key_moved before update of project_key on public.agent_sessions
+	for each row when (old.project_key is distinct from new.project_key)
+	execute function public.dispatch_lock_session_key('id');
+
 create function public.dispatch_rekey_session_documents() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public
 as $$
