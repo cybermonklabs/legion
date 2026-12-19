@@ -355,7 +355,7 @@ func TestTheSweepGivesUpAFailingStoredNoticeItsDurableWasMadeAgainPast(t *testin
 	}
 	waitAckFloor(t, stream, name, failing.Sequence)
 
-	sweep := &failureSweep{consumers: consumers}
+	sweep := consumers.failureSweep()
 	clock.step()
 	sweep.pass(context.Background())
 	if f, _ := intakeRecordOf(t, pool, name, failing.Sequence); f.GivenUp() {

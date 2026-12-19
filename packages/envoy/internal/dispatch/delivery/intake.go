@@ -55,10 +55,10 @@ import (
 // LEGION-294's own collector reads).
 var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 
-// issueKeyCandidate matches a bare Dispatch issue key mention (e.g. ACME-1072), the same shape
-// this codebase's own issueKeyPattern uses elsewhere (packages/envoy/internal/dispatch/api/server.go,
-// packages/envoy/internal/dispatch/text/refs.go) -- duplicated here rather than imported because
-// both are unexported in their own packages and this package does not depend on either.
+// issueKeyCandidate matches a bare Dispatch issue key mention (e.g. ACME-1072), the shape of the
+// shared rule text.IssueKeyShape (packages/envoy/internal/dispatch/text/refs.go) between word
+// bounds: a number from 1 up with no leading zero. It is written out here because this package
+// does not depend on text.
 var issueKeyCandidate = regexp.MustCompile(`\b[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*\b`)
 
 // intakeCaller is the caller kind of every call to GitHub the two intakes make for a webhook
@@ -76,6 +76,10 @@ type Intake struct {
 	// windowRepos is the merge window's repositories, whose envelopes route also records for the
 	// window (recordWindowFields); StartIntakes sets it, and empty records none.
 	windowRepos []string
+	// windowCI is the process's reader of the listener's CI record bucket, from which the merge
+	// window's journal takes a check run's completed_at (RecordWindowEvents); StartIntakes sets it
+	// beside windowRepos.
+	windowCI CIRecords
 	// cancels is the merge-group cancel's entries (DISPATCH_MERGE_GROUP_CANCELS), whose
 	// repositories' merge group events route records for the cancel (recordMergeGroupCancel);
 	// StartIntakes sets it, and empty records none.
@@ -89,6 +93,10 @@ type Intake struct {
 	settings *SettingsCache
 	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
+	// headCommits is the commit messages the head writes read, by pull request, which an `edited`
+	// envelope at the same head and base takes in place of a read of GitHub
+	// (recordPullRequestHead).
+	headCommits headCommitMessages
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
 	// handed to (readCIResultsRun): newIntake builds it on the intake's pool and its App client,
 	// and its page reads wait between their tries on the intake's clock (the tuning's), as every
@@ -238,12 +246,20 @@ func (in *Intake) Run(ctx context.Context) {
 // is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
 // group are answered not handled. A window write that fails is logged and changes neither answer,
 // so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
-// facts within five minutes.
+// facts within five minutes. After the facts, so a pass the journal's row wakes reads them, the
+// envelope's GitHub events are journalled (RecordWindowEvents), with the base branch the facts
+// held before the envelope's (windowFormerBase) and, for a queue move, GitHub's time of it read
+// through the intake's App client; a journal write or read that fails is logged the same way, and
+// nothing writes its rows again.
 //
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
 // route takes the envelope and not its payload alone. That record is no delivery fact either, and
-// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back.
+// a record that fails is route's error, errMergeGroupNotRecorded, which deliver hands back. A
+// workflow run of a workflow the cancel's entries name, on a merge queue branch, is recorded for
+// the cancel too (recordMergeGroupCancelRun), after the run's own handler: a record that fails is
+// logged and changes neither answer, since a run with no row costs the cancel at most its cancel of
+// that run, and that run is then left to CI.
 //
 // A GitHub authority event (contracts.IsGitHubAuthorityKind: a repository's lifecycle or
 // visibility, an installation's removal or suspension, an authorization's revocation) is handed to
@@ -306,13 +322,20 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
+		formerBase, baseErr := windowFormerBase(ctx, in.pool, in.windowRepos, payload)
 		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
+		if journalErr := errors.Join(baseErr, RecordWindowEvents(ctx, in.pool, in.github, in.windowCI, in.windowRepos, payload, fields, formerBase)); journalErr != nil {
+			in.tuning.log.Error("dispatch delivery: journal the merge window's GitHub events", "kind", kind, "error", journalErr)
+		}
 	}
-	if kind == "merge_group" && len(in.cancels) != 0 {
+	switch {
+	case kind == "merge_group" && len(in.cancels) != 0:
 		err = in.recordMergeGroupCancel(ctx, envelope, payload)
+	case kind == "workflow" && len(in.cancels) != 0:
+		in.recordMergeGroupCancelRun(ctx, payload)
 	}
 	return handled, err
 }
@@ -1170,7 +1193,7 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 		return true, fmt.Errorf("fetch jobs of run %d: %w", runID, err)
 	}
 	jobs := RunJobs(repoFull, runID, fetchedJobs, settings.Production())
-	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, jobs, JobsComplete(jobs))
+	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
 }
 
 // maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull

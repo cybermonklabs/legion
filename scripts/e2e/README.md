@@ -133,6 +133,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-witness-classes.sh](docs/dispatch-witness-classes.md)
 
+## [hnsw-freeze-scenarios.sh](docs/hnsw-freeze-scenarios.md)
+
+## [hnsw-freeze-seed.sh](docs/hnsw-freeze-seed.md)
+
 ## [whole-text-input-production.sh](docs/whole-text-input-production.md)
 
 ## [version-line-feeds-reads.sh](docs/version-line-feeds-reads.md)
@@ -258,8 +262,6 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ### [The base and the negative control](docs/approved-version-news.md#the-base-and-the-negative-control)
 
 ### [Part two](docs/approved-version-news.md#part-two)
-
-## [merger-queued-conflict.sh](docs/merger-queued-conflict.md)
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
@@ -400,6 +402,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/process-tree.sh](docs/lib/process-tree.md)
 
 ## [lib/two-builds.sh](docs/lib/two-builds.md)
+
+## [lib/hnsw-freeze.sh](docs/lib/hnsw-freeze.md)
 
 ## [lib/nats-image.sh](docs/lib/nats-image.md)
 

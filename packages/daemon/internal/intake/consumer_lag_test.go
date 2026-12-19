@@ -135,7 +135,7 @@ func TestConsumerLagNamesWhatNATSDidNotAnswer(t *testing.T) {
 		standIn.info, standIn.getMsg = refused, nil
 		defer func() { standIn.info = nil }()
 		lags := consumers.Lag(ctx)
-		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), github, wakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
+		if names := lagNames(lags); !slices.Equal(names, []string{dispatchConsumerName(spec.Project), github, WakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
 			t.Fatalf("Lag = %+v, want all four consumers", lags)
 		}
 		for _, lag := range lags {

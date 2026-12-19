@@ -16,6 +16,7 @@ go_library(
         "ci_lane.go",
         "ci_verify.go",
         "claim_wiring.go",
+        "clickhouse_durable.go",
         "confirmed.go",
         "connection_probe.go",
         "consumer_hold.go",
@@ -291,6 +292,7 @@ go_test(
         "brokerauth_rig_test.go",
         "brokerauth_test.go",
         "bucket_age_warn_test.go",
+        "caller_loss_test.go",
         "caller_record_test.go",
         "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
@@ -299,6 +301,7 @@ go_test(
         "ci_verify_test.go",
         "claim_wiring_test.go",
         "clean_stop_conditions_test.go",
+        "clickhouse_durable_test.go",
         "conditional_role_claim_test.go",
         "confirmed_keep_unconfirmed_test.go",
         "confirmed_test.go",
@@ -307,6 +310,7 @@ go_test(
         "current_registration_test.go",
         "cut_rewatch_test.go",
         "daemon_caller_test.go",
+        "daemon_keep_for_test.go",
         "daemon_notice_handoff_test.go",
         "delivery_role_forward_test.go",
         "delivery_role_stale_holder_test.go",
@@ -868,4 +872,15 @@ go_test(
 go_srcs(
     name = "guards_go_srcs",
     deps = [":listener"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/legion-daemon-writes.json",
+    ],
+    visibility = [
+        "//packages/daemon/internal/agenthistory:__pkg__",
+    ],
 )
