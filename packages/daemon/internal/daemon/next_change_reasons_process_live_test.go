@@ -249,10 +249,17 @@ func (r *reasonRun) startWrapper() {
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			t.Fatalf("unreadable or non-executable daemon binary %s: %v", binary, err)
 		}
+		// The wrapper and the daemon it starts run tmux by name under the case's own HOME, where a
+		// mise shim of tmux exits before tmux starts.
+		tmux, err := hosttool.Path("tmux")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hostTmux := tmuxOnlyDir(t, tmux)
 		wrapper := filepath.Join(r.root, "scripts/e2e/lib/next-change-reasons-image.py")
 		cmd := exec.Command(r.python, wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
 		cmd.Dir = r.shared
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		cmd.Env = []string{"PATH=" + hostTmux + string(os.PathListSeparator) + os.Getenv("PATH")}
 		stop, ended := reasonProcess(t, cmd, evidenceFile(t, filepath.Join(r.evidence, "wrapper.log")))
 		r.localEnded = ended
 		// Request normal wrapper exit before its forced-stop fallback runs. A wrapper that has

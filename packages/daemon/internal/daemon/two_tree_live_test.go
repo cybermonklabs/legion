@@ -268,8 +268,9 @@ type twoTreeHarness struct {
 	store                          *store.Store
 	viaSupport                     bool
 	issue                          string
-	// tmuxPath is the tmux the harness itself runs, as hosttool.Path names it.
-	tmuxPath string
+	// tmuxPath is the tmux the harness itself runs, as hosttool.Path names it, and tmuxDir holds
+	// only a link to it for the daemon's PATH (tmuxOnlyDir).
+	tmuxPath, tmuxDir string
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
@@ -280,9 +281,22 @@ func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca
 	}
 	h := &twoTreeHarness{t: t, cfg: cfg, home: home, profile: profile + "-active", proxy: proxy, ca: ca, work: t.TempDir(),
 		socket:   takeHeldSocket(t, "127.0.0.1:"+strconv.Itoa(cfg.Port)),
-		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath}
+		profiles: map[string]twoTreeProfile{}, seenPanes: map[claim.Token]twoTreeSeenPane{}, tmuxPath: tmuxPath, tmuxDir: tmuxOnlyDir(t, tmuxPath)}
 	t.Cleanup(h.close)
 	return h
+}
+
+// tmuxOnlyDir is a directory of the test's own whose one entry is tmux, a link to program (the
+// host's tmux, hosttool.Path's), for the PATH of what a test starts under a HOME of its own, and
+// of a daemon right after its launcher directory: a mise shim of tmux exits under any HOME but the
+// caller's, and an older daemon build reads no LEGION_TMUX_PATH and looks tmux up on PATH.
+func tmuxOnlyDir(t *testing.T, program string) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Symlink(program, filepath.Join(dir, "tmux")); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
 
 func twoTreeDigest(t *testing.T, path string) string {
@@ -379,7 +393,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 		key, _, _ := strings.Cut(entry, "=")
 		return key == "LATE_COMPLETION_PROMISE_RESOLUTIONS"
 	})
-	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), h.tmuxDir, bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+h.home, "OMP_PROFILE="+h.profile, "TMUX_TMPDIR="+h.cfg.StateDir, "TMUX=",
 		"HTTPS_PROXY="+h.proxy, "HTTP_PROXY="+h.proxy, "NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+h.ca,
 		"GIT_SSL_CAINFO="+h.ca, "LEGION_OMP_PATH="+h.ompLauncher)
