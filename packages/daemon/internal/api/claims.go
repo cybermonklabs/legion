@@ -92,6 +92,18 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "register failed: the daemon could not resolve the boot token")
 		return
 	}
+	key := launch.Claim
+	if !known {
+		key = claim.ControllerToken(s.project)
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	unlock := s.registrationLocks.Lock(string(key))
+	defer unlock()
+	if r.Context().Err() != nil {
+		return
+	}
 	if !known {
 		if s.controllerLaunched {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
@@ -105,6 +117,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
+	observeBootContact(m, launch, req.SessionID)
 	if m.Claim().Role == claim.RoleController {
 		if !s.controllerLaunched {
 			s.log.Warn("api: refused a launched controller's registration: this daemon leaves the controller to its operator",
@@ -321,11 +334,12 @@ func (s *server) ready(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, authenticated, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
+	observeHTTPContact(m, authenticated, req.SessionID, req.Generation, false)
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
@@ -395,11 +409,12 @@ func (s *server) exit(w http.ResponseWriter, r *http.Request) {
 	) || !s.requireGeneration(w, r, req.Generation) {
 		return
 	}
-	m, _, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, authenticated, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
+	observeHTTPContact(m, authenticated, req.SessionID, req.Generation, false)
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
@@ -496,7 +511,7 @@ func (s *server) turnOutcomeCaller(w http.ResponseWriter, r *http.Request, req c
 		case claim.BootCaller:
 			return s.claimByBootToken(w, r, caller, req.Generation, bootTurnOutcome)
 		case claim.AgentCaller:
-			return s.turnOutcomeBySecret(w, r, caller)
+			return s.turnOutcomeBySecret(w, r, caller, req.Generation)
 		}
 	}
 	// The body named neither caller, or both — and, were a third ever added to claim without
@@ -552,22 +567,24 @@ func (s *server) claimByBootToken(w http.ResponseWriter, r *http.Request, caller
 		s.writeAnswer(w, r, AnswerRefusal, claim.StaleGeneration.Status, claim.StaleGeneration)
 		return "", nil, false
 	}
+	observeBootContact(m, launch, launch.session)
 	return launch.Claim, m, true
 }
 
 // turnOutcomeBySecret is the claim the body names, authenticated by the secret its registration
 // was issued, as the ready and the exit are.
-func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller) (claim.Token, *supervise.Machine, bool) {
+func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, caller claim.AgentCaller, generation uint64) (claim.Token, *supervise.Machine, bool) {
 	if !s.requireFields(w, r,
 		field{"claimToken", string(caller.ClaimToken)}, field{"sessionId", caller.SessionID}, field{"secret", caller.Secret},
 	) {
 		return "", nil, false
 	}
-	m, _, ok := s.authenticated(caller.ClaimToken, caller.Secret)
+	m, authenticated, ok := s.authenticated(caller.ClaimToken, caller.Secret)
 	if !ok {
 		s.refuseReportClaim(w, r, caller.ClaimToken)
 		return "", nil, false
 	}
+	observeHTTPContact(m, authenticated, caller.SessionID, generation, false)
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return "", nil, false
 	}
@@ -613,6 +630,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 		s.refuseReportClaim(w, r, req.ClaimToken)
 		return
 	}
+	observeHTTPContact(m, held, req.SessionID, held.Generation, false)
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}
@@ -733,11 +751,12 @@ func (s *server) releaseRecords(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusBadRequest, "since must be an RFC 3339 time: "+err.Error())
 		return
 	}
-	m, _, ok := s.authenticated(token, req.Secret)
+	m, authenticated, ok := s.authenticated(token, req.Secret)
 	if !ok {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
+	observeHTTPContact(m, authenticated, authenticated.Session, authenticated.Generation, false)
 	if s.refuseIfStaleClaim(w, r, m.Claim()) {
 		return
 	}

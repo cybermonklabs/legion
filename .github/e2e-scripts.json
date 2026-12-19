@@ -24,6 +24,232 @@
   ],
   "hosted": [
     {
+      "script": "daemon-wait-capture.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["iproute2", "util-linux"],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "DAEMON_WAIT_CAPTURE_EVIDENCE_DIR",
+      "timeout_minutes": 30,
+      "why_hosted": "Captures the pinned Bun's refused, reset, closed, DNS, routing and timeout fetch errors using Python standard-library peers in private network, mount and PID namespaces. A hosted Linux runner supplies passwordless sudo; the row builds nothing and needs no database, model route or credentials.",
+      "jj": false
+    },
+    {
+      "script": "daemon-wait-closed.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_CLOSED_EVIDENCE_DIR",
+      "timeout_minutes": 350,
+      "why_hosted": "Real shims and pinned Oh My Pi run head plugins on a scripted model, loopback PostgreSQL and pinned listener/NATS grants. Separate 55-minute closed-port register and ready cases use a 300m driver guard. No secret, model gateway, tmux or container is required.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-control.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_CONTROL_EVIDENCE_DIR",
+      "timeout_minutes": 230,
+      "why_hosted": "Fetches the public frozen base into private scratch, installs its locked dependencies, overlays six test-only helpers and runs closed-port and response-matrix controls against unchanged base production code. The physical driver guard is 180m. All services and the scripted model are local.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-fast.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_FAST_EVIDENCE_DIR",
+      "timeout_minutes": 90,
+      "why_hosted": "Runs focused TypeScript and Go retry/contact/contract cases, a privately installed pinned Claude Code on a scripted model, the offline log reader and one 45m-guarded real rig proxy/late-boot smoke. Pinned Oh My Pi, loopback PostgreSQL and local listener/NATS grants need no secret or model gateway.",
+      "jj": true
+    },
+    {
+      "script": "daemon-wait-health-quiet.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_HEALTH_QUIET_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "Three sequential ordinary startup bounds cover healthy quiet, lone never-registering and no-progress claims on the local scripted-model rig. The driver guard is 240m. Real pinned Oh My Pi and head plugins require no model gateway or secret.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-health-witness.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_HEALTH_WITNESS_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "A local real-API proxy exercises a qualified probe without reporters, an unqualified probe and isolated one-pod path loss. The driver guard is 240m. PostgreSQL, pinned listener/NATS grants and scripted-model Oh My Pi sessions require no outside credential.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-held.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_HELD_EVIDENCE_DIR",
+      "timeout_minutes": 350,
+      "why_hosted": "Separate 55-minute register and ready interruptions retain a real listening socket with no answering daemon. The driver guard is 300m. Real shims, head plugins and pinned Oh My Pi use local services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-http.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_HTTP_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "Two separate 55-minute HTTP-only shared failures surround a lost registration answer and pending ready while the daemon keeps running. A 240m driver uses real head plugins, simulated independent pods, loopback services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lease-plugin-1.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LEASE_PLUGIN_1_EVIDENCE_DIR",
+      "timeout_minutes": 230,
+      "why_hosted": "Real Oh My Pi task turns and five-minute unmarked reminder reads run with unanswered ready, then a separately staged every-owed-renews control runs serially. Each driver uses a 180m guard and the local scripted-model rig without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lease-plugin-2.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LEASE_PLUGIN_2_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "A real two-hour tool and compaction retain the ordinary watchdog, followed serially by a turn-end-only scheduler mutant with unmutated same-head reporter plugins. Each driver guard is 240m. The real Oh My Pi hosts use local services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-1.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_1_EVIDENCE_DIR",
+      "timeout_minutes": 230,
+      "why_hosted": "The local scripted-model rig drops the first ready answer and observes the contact lease, then runs an exact no-lease source control serially. Each driver guard is 180m. Real pinned Oh My Pi, head plugins and loopback services need no secret.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-2.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_2_EVIDENCE_DIR",
+      "timeout_minutes": 230,
+      "why_hosted": "Every ready answer is dropped on the local real-API rig, followed serially by a reready-resets-lease source control. Each driver guard is 180m. Pinned Oh My Pi and head plugins run on a scripted model with loopback services and no secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-4.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_4_EVIDENCE_DIR",
+      "timeout_minutes": 230,
+      "why_hosted": "A real daemon restart after a lost ready answer starts a fresh boot lease, then a separately staged no-boot-lease control runs serially. Each driver guard is 180m. The local scripted-model rig requires no secret or model gateway.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-5-control.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_5_CONTROL_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "Only the capped-credit mutant runs, retaining the complete three-hour shared outage before ready and its specific in-outage charge assertion. The driver guard is 240m. Real head plugins and pinned Oh My Pi use local services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-5.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_5_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "Only the complete three-hour shared outage before ready and recovery runs here; its mutation has a separate mandatory row. The driver guard is 240m. The real pinned Oh My Pi/head-plugin rig uses loopback services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-6-control.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_6_CONTROL_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "Only the capped-credit mutant runs, retaining the complete three-hour shared outage after ready and its specific in-outage lease-stop charge assertion. The driver guard is 240m. Real pinned Oh My Pi/head plugins use local services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-6.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_6_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "Only the complete three-hour shared outage after returned ready and recovery runs here; its mutation has a separate mandatory row. The driver guard is 240m. The real Oh My Pi/head-plugin rig uses loopback services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-lost-ready-7.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_LOST_READY_7_EVIDENCE_DIR",
+      "timeout_minutes": 300,
+      "why_hosted": "A healthy idle claim retains marked contact for two hours, followed serially by a nonrenewing-read source control. Each driver guard is 240m. Real pinned Oh My Pi/head plugins and local listener/NATS/PostgreSQL services use a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
+      "script": "daemon-wait-span.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "DAEMON_WAIT_SPAN_EVIDENCE_DIR",
+      "timeout_minutes": 350,
+      "why_hosted": "The uninterrupted 55m/2m/15m pending-ready case and isolated bound run before a separately staged client-one-hour control, serially. Each driver guard is 300m. The real head-plugin rig uses pinned Oh My Pi, local services and a scripted model without secrets.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "consumer-lag-judge-fixtures.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
@@ -944,6 +1170,10 @@
     }
   ],
   "elsewhere": [
+    {
+      "script": "daemon-wait-lost-ready-3.sh",
+      "needs": "the real-time issue-pod route, alone with GOGC=20 and GOMAXPROCS=2, pinned Oh My Pi, loopback test PostgreSQL, the pinned listener/grants and head plugins on a scripted model; its eight 50-minute outages and two-minute reporter recoveries preserve one claim for at least 416 minutes, beyond GitHub Actions' 6-hour job ceiling. The positive uses a 9h driver guard and --control uses a separately staged count-inside-episodes mutant with a 2h guard"
+    },
     {
       "script": "admission-pass-load.sh",
       "needs": "what its Job (scripts/e2e/admission-pass-load.yaml) gives it, one pod of 8 CPUs and 32 GiB in the build farm's builds namespace: PostgreSQL 18's server programs with pg_stat_statements, psql, tmux, jj, git, Go, tar and jq, and gcloud where LOAD_OUT_URL is set"

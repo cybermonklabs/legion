@@ -1,5 +1,10 @@
+import { DAEMON_RESTART_BUDGET_MS } from "@legion/contracts/daemon-wait";
 import { messageFor } from "@legion/envoy-client/errors";
-import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-shared/daemon-client";
+import {
+  type DaemonRestartRetry,
+  type LegionDaemonClient,
+  retryWhileDaemonRestarts,
+} from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import { assistantRanTool, assistantRefusal } from "@legion/pi-shared/phase-stall";
 import type { AgentEndEvent, AgentEndMessage, InputEvent } from "@legion/pi-shared/pi-types";
@@ -122,6 +127,7 @@ export interface TurnOutcomeReporterDeps {
    * instance of its own and registers nothing. */
   readonly claim: (sessionID: string) => ClaimCapability | undefined;
   readonly log: TurnOutcomeLog;
+  readonly restart?: DaemonRestartRetry;
   /** The host's own cyber-policy classifier (`isCyberPolicyRefusal` of `@oh-my-pi/pi-ai/error`),
    * asked about the assistant message that ended a refused turn. The entry reads the host's module
    * lazily, so the answer is a promise, and a failure to read it is this reporter's to absorb. */
@@ -306,8 +312,19 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         // comes up short. A refusal the daemon itself gives is not retried: it is warned about
         // once and the turn goes uncounted. A retired-claim refusal is the exception: the client
         // answers undefined because the claim ended before this report arrived.
-        const outcome = await retryWhileDaemonRestarts("claims/turn-outcome", () =>
-          deps.daemon().turnOutcome(request)
+        const outcome = await retryWhileDaemonRestarts(
+          "claims/turn-outcome",
+          (signal) => deps.daemon().turnOutcome(request, { signal }),
+          {
+            ...deps.restart,
+            identity: {
+              claimToken: claim.claimToken,
+              sessionId: claim.sessionID,
+              generation: claim.generation,
+            },
+            policy: { kind: "bounded", budgetMs: DAEMON_RESTART_BUDGET_MS },
+            toolCallId: undefined,
+          }
         );
         if (outcome === undefined) return;
         deps.log.debug("legion: reported a turn's outcome", {

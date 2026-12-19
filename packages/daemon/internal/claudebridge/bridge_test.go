@@ -74,6 +74,12 @@ func (c *stopClock) After(d time.Duration) <-chan time.Time {
 	return timer.fires
 }
 
+func (c *stopClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return time.Unix(0, 0).Add(c.now)
+}
+
 // raise lets the bridge's bounds run up to ceiling on the clock, counted from now; a timer asked
 // for before counts from now too. The caller holds no lock.
 func (c *stopClock) raise(ceiling time.Duration) {
@@ -1936,7 +1942,7 @@ func TestTheShimClosingInputEndsClaudeCode(t *testing.T) {
 }
 
 func TestConfigure(t *testing.T) {
-	base := []string{"LEGION_ROLE=tester", "LEGION_ISSUE=ACME-2"}
+	base := []string{"LEGION_ROLE=tester", "LEGION_ISSUE=ACME-2", fmt.Sprintf("LEGION_CLAIM_TOKEN=%s", "legion-acme-acme-2-implementer-2")}
 	cfg, err := Configure([]string{"claude", "-p", "--session-id=" + sessionID}, base)
 	if err != nil {
 		t.Fatal(err)
@@ -1944,8 +1950,11 @@ func TestConfigure(t *testing.T) {
 	if !cfg.Seed || cfg.SessionID != sessionID || cfg.Title != "Legion tester · ACME-2" {
 		t.Errorf("Configure = %+v", cfg)
 	}
+	if got := string(cfg.ClaimToken); got != "legion-acme-acme-2-implementer-2" {
+		t.Errorf("claim identity = %q, want the canonical agent token rather than the current role", got)
+	}
 	cfg, err = Configure([]string{"claude", "--resume", sessionID, "-p"}, nil)
-	if err != nil || cfg.Seed || cfg.SessionID != sessionID {
+	if err != nil || cfg.Seed || cfg.SessionID != sessionID || cfg.ClaimToken != "" {
 		t.Errorf("resume: %+v, %v", cfg, err)
 	}
 	for _, tc := range []struct {

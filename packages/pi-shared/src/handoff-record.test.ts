@@ -24,6 +24,7 @@ import {
   versionControlNames,
 } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, jjBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { until } from "@legion/test-fixtures/wait";
 import {
   findHandoffReport,
   findPushedBranchHead,
@@ -104,6 +105,58 @@ const IMPLEMENTING = {
   completionPhase: "implementing",
   role: "implementer",
 } as const;
+
+test("R1 local report work propagates stop into jj and prevents the next child read", async () => {
+  const stop = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const child = Promise.withResolvers<string>();
+  const reason = new Error("host stopped");
+  let reads = 0;
+  const pending = findHandoffReport({
+    ...IMPLEMENTING,
+    env,
+    signal: stop.signal,
+    latestHandoff: async () => PUSHED_RECORD,
+    jj: async (_args, _cwd, options) => {
+      reads++;
+      options?.signal?.addEventListener("abort", () => child.reject(options.signal?.reason), {
+        once: true,
+      });
+      entered.resolve();
+      return child.promise;
+    },
+  }).catch((error: unknown) => error);
+  await entered.promise;
+  stop.abort(reason);
+  expect(await pending).toBe(reason);
+  expect(reads).toBe(1);
+});
+
+test("R1 local report work fences an abort-insensitive Dispatch answer before jj", async () => {
+  const stop = new AbortController();
+  const record = Promise.withResolvers<typeof PUSHED_RECORD>();
+  let readSignal: AbortSignal | undefined;
+  let children = 0;
+  const pending = findHandoffReport({
+    ...IMPLEMENTING,
+    env,
+    signal: stop.signal,
+    latestHandoff: async (_issue, _word, options) => {
+      readSignal = options?.signal;
+      return record.promise;
+    },
+    jj: async () => {
+      children++;
+      return STANDING;
+    },
+  }).catch((error: unknown) => error);
+  const reason = new Error("host stopped");
+  stop.abort(reason);
+  record.resolve(PUSHED_RECORD);
+  expect(await pending).toBe(reason);
+  expect(readSignal).toBe(stop.signal);
+  expect(children).toBe(0);
+});
 
 test("the implementer's round reports the newest implement record and the pushed @- it names", async () => {
   const { jj, calls } = fakeJj();
@@ -1195,6 +1248,80 @@ test("the branch head is the issue bookmark at origin, and empty when the remote
 const scratchDir = temporaryDirectories("legion-handoff");
 afterEach(forgetBrokerClients);
 afterEach(forgetHeldSecrets);
+
+test("R1 local report work aborts the pane Dispatch request without losing its user agent", async () => {
+  const root = scratchDir("dispatch-stop");
+  const stop = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  const response = Promise.withResolvers<Response>();
+  let requestSignal: AbortSignal | undefined;
+  const captured: { userAgent: string | null } = { userAgent: null };
+  const fetchImpl = (async (_input, init) => {
+    requestSignal = init?.signal ?? undefined;
+    captured.userAgent = new Headers(init?.headers).get("user-agent");
+    requestSignal?.addEventListener("abort", () => response.reject(requestSignal?.reason), {
+      once: true,
+    });
+    entered.resolve();
+    return response.promise;
+  }) as typeof fetch;
+  const latest = paneLatestOwnHandoff(
+    { path: path.join(root, "envoy.json"), error: null },
+    { ...env, DISPATCH_URL: "http://dispatch.test", DISPATCH_TOKEN: fixtureSecret("dsp") },
+    root,
+    "pane-session",
+    "example-plugin/1.2.3",
+    fetchImpl
+  );
+  const pending = latest(ISSUE, "implement", { signal: stop.signal }).catch(
+    (error: unknown) => error
+  );
+  try {
+    await entered.promise;
+    stop.abort(new Error("host stopped"));
+    expect(await pending).toBeInstanceOf(Error);
+    expect(requestSignal?.aborted).toBe(true);
+    expect(captured.userAgent).toBe("example-plugin/1.2.3");
+  } finally {
+    stop.abort();
+    response.reject(new Error("test finished"));
+    await pending;
+  }
+});
+
+test("R1 local report work stops the actual jj child", async () => {
+  const root = scratchDir("jj-stop");
+  const program = path.join(root, "jj");
+  await writeFile(
+    program,
+    `#!${process.execPath}
+import { writeFileSync } from "node:fs";
+const root = process.argv[3];
+process.on("SIGTERM", () => {
+  writeFileSync(root + "/child-stopped", "stopped");
+  process.exit(0);
+});
+writeFileSync(root + "/child-started", "started");
+setInterval(() => {}, 1000);
+`,
+    { mode: 0o755 }
+  );
+  Object.assign(process.env, versionControlEnvironment(path.join(root, "home")), {
+    PATH: `${root}:${process.env.PATH ?? ""}`,
+  });
+  const stop = new AbortController();
+  const pending = pathJj(["log"], root, { signal: stop.signal }).catch((error: unknown) => error);
+  try {
+    await until("the jj child started", () => Bun.file(path.join(root, "child-started")).exists());
+    const reason = new Error("host stopped");
+    stop.abort(reason);
+    expect(await pending).toBe(reason);
+    await until("the jj child stopped", () => Bun.file(path.join(root, "child-stopped")).exists());
+  } finally {
+    stop.abort();
+    await pending;
+  }
+});
 
 /** A handoff of the test's issue as Dispatch lists it, without its body. */
 interface ListedHandoff {

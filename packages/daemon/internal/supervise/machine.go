@@ -10,6 +10,8 @@
 // on its own goroutine and posts its outcome back as PromptAcked or PromptRefused, so a slow agent
 // cannot hold the claim. (The only agent round trip a decision does wait on is the get_state a
 // restored claim asks once, bounded by the RPC timeout.)
+// Authenticated HTTP contact uses that lock without Handle or unlock: either would settle
+// durable work unrelated to a contact read.
 //
 // The package reads no configuration and knows neither the worker stream nor any runtime's
 // implementation: its limits and timeouts are constructor parameters, the connection directory is
@@ -31,6 +33,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/apihealth"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1482,9 +1485,8 @@ type Timeouts struct {
 	// Boot is the boot observation interval (worker_boot_timeout_seconds): each interval an
 	// unregistered process is probed, and a live one is left alone.
 	Boot time.Duration
-	// RegistrationIntervals is how many boot intervals a live process gets to register, and again
-	// from its registration to say it is ready, before it is retired
-	// (worker_boot_registration_deadline_intervals).
+	// RegistrationIntervals sets the boot margin; post-hello registration adds the daemon wait
+	// without changing provisioning or the runtime's plugin-install lock.
 	RegistrationIntervals int
 	// RPC bounds a prompt's acknowledgement and, after it, the wait for the turn it should start
 	// (worker_rpc_timeout_seconds).
@@ -1519,14 +1521,17 @@ const PendingTaskHold = "the claim's pending task"
 
 // Deps is what a machine is built from.
 type Deps struct {
-	Runtime  runtime.Runtime
-	Conns    runtime.Conns
-	Store    Store
-	Specs    Specs
-	Clock    Clock
-	Log      *slog.Logger
-	Limits   Limits
-	Timeouts Timeouts
+	Runtime                  runtime.Runtime
+	Conns                    runtime.Conns
+	Store                    Store
+	Specs                    Specs
+	Clock                    Clock
+	Log                      *slog.Logger
+	Limits                   Limits
+	Timeouts                 Timeouts
+	ContactHealth            *apihealth.Health
+	ContactReportingContract int
+	ContactBoot              time.Time
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -2233,8 +2238,11 @@ type Machine struct {
 	// none for a zero or spent position. It is mu's, held in memory across refused claim writes.
 	keptPlace wakepace.KeptPlace
 
-	timers map[TimerKind]armed
-	seq    uint64
+	timers  map[TimerKind]armed
+	seq     uint64
+	contact contactState
+	// The probe loop must not wait for a launch or stop holding mu.
+	contactPending atomic.Bool
 	// send is the prompt in flight, from the moment its goroutine starts to the moment its
 	// outcome is handled; helloDuringSend is a shim hello that arrived meanwhile — the trigger for
 	// a re-send, should that send fail.
@@ -3016,10 +3024,12 @@ const (
 // cancel, and the start it waits for leaves the gate at the end of the decision that drops its
 // wake, for what that decision left of the claim (askPod, endPodPark).
 type armed struct {
-	seq        uint64
-	deliveryID string
-	cancel     Cancel
-	due        time.Time
+	seq         uint64
+	deliveryID  string
+	cancel      Cancel
+	due         time.Time
+	incarnation string
+	window      uint64
 }
 
 // NewMachine builds the machine for one claim: a new one the spawn route just stored, or one the
@@ -3035,7 +3045,14 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
+	m.mu.Lock()
 	m.build(c, doubtEventRestart)
+	m.mu.Unlock()
+	context.AfterFunc(ctx, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.stopContactTimers()
+	})
 	return m, nil
 }
 
@@ -3047,8 +3064,9 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // keep (rebuild names each, with its reason), and a field added to Machine is one or the other
 // (TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt).
 //
-// A claim that was booting, or registered and not yet ready, is watched again from now, and a
-// delivery that may already have been sent is sent again only after asking the agent — except the
+// A real boot starts fresh registration and eligible contact-lease windows; a same-process
+// rebuild retains their accounting. A delivery already sent is sent again only after asking
+// the agent — except the
 // one the claim's open update round holds, which no daemon has sent. The pods an agent of the claim
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
@@ -3103,6 +3121,7 @@ func (m *Machine) build(c Claim, event string) {
 			m.doubtConfirmation(p.ID, event)
 		}
 	}
+	m.buildContact(event)
 	// Only delivery acknowledges adoption of this task's working copy.
 	m.agentCopy = ""
 	if p := c.Pending; p != nil && !p.DeliveredAt.IsZero() {
@@ -3317,6 +3336,17 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		}
 	}
 	m.mu.Lock()
+	if timer, ok := ev.(Timer); ok {
+		if m.ctx.Err() != nil && timer.Kind != TimerPodStart {
+			m.stopContactTimers()
+			m.mu.Unlock()
+			return nil
+		}
+		if (timer.Kind == TimerRegistration || timer.Kind == TimerContactLease) && !m.currentTimer(timer) {
+			m.mu.Unlock()
+			return nil
+		}
+	}
 	defer m.unlock()
 	if read != nil {
 		defer read()
@@ -4378,6 +4408,10 @@ func (m *Machine) unlock() {
 	}
 	m.armWindowEnd()
 	m.armRestoredResult()
+	m.syncContact()
+	if m.ctx.Err() != nil {
+		m.stopContactTimers()
+	}
 	m.endRefreshLane()
 	m.endPodPark()
 	m.endPodLoad()
@@ -4525,6 +4559,7 @@ func (m *Machine) Wait() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.ctx.Err() != nil {
+		m.stopContactTimers()
 		m.stopRegistration()
 	}
 	for m.goroutines > 0 || m.registrationEvents.Load() > 0 {
@@ -6402,6 +6437,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", m.previous.Incarnation, err)
 	}
 	m.stopUnconfirmed = false
+	m.noteContactStop(m.previous)
 	return nil
 }
 
@@ -6489,6 +6525,7 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 // stopSent), so the one death is one stop. The other places a stop is sent are listed on
 // sessionGone.
 func (m *Machine) died(ctx context.Context, observation runtime.Observation) error {
+	m.pauseContact()
 	m.log.Warn("supervise: process died", "incarnation", m.claim.Locator.Incarnation, "observed", string(observation.Kind),
 		"detail", observation.Detail, "podEnd", observation.PodEnd, "chargedBefore", m.claim.DeathCharged)
 	m.claim.LastDeathCause, m.claim.LastDeathAt = deathCause(observation), m.deps.Clock.Now()
@@ -7055,6 +7092,7 @@ func (m *Machine) release(ctx context.Context) error {
 	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
 		return fmt.Errorf("release %s: %w", m.claim.Token, err)
 	}
+	m.noteContactStop(m.claim.Locator)
 	return nil
 }
 
@@ -7083,6 +7121,7 @@ func (m *Machine) suspendProcess(ctx context.Context, cause string) error {
 	if err := m.deps.Runtime.Suspend(ctx, *m.claim.Locator); err != nil {
 		return err
 	}
+	m.noteContactStop(m.claim.Locator)
 	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
 }
@@ -7259,6 +7298,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	if m.claim.Locator != nil && mayHaveLostBackground {
 		m.invalidateWork(fmt.Sprintf("loss:%d:%d:%s", m.claim.TreeEpoch, m.claim.Generation, m.claim.Locator.Incarnation))
 	}
+	m.contactPending.Store(false)
 	m.disarmAll()
 	m.relaunch, m.podRoundWaiting, m.awaitsPod = nil, false, nil
 	m.wake = nil
@@ -7819,24 +7859,14 @@ func (m *Machine) armBoot() {
 	m.armRegistration()
 }
 
-// armRegistration arms the registration deadline at its base Boot×RegistrationIntervals bound,
-// plus the runtime's own ProvisionBound while the claim is still StateLaunching: a pod that has
-// not said hello yet may still be provisioning. A claim already StateShimConnected — reached by
-// a fresh hello (helloed) or restored there (NewMachine) — gets the base bound alone, the same
-// one a tmux launch (ProvisionBound always zero) gets throughout, and so does a claim registered
-// (register, or restored there), whose agent has that long to say it is ready.
-func (m *Machine) armRegistration() {
-	grace := time.Duration(0)
-	if m.claim.State == StateLaunching {
-		grace = m.deps.Runtime.ProvisionBound()
-	}
-	m.arm(TimerRegistration, runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace), "")
-}
-
 // arm schedules one timer of a kind for a wait, replacing any of that kind already armed. Its
 // event carries the arming's sequence number and generation, so a timer that fires after it was
 // replaced, or after a relaunch, is fenced out even if stopping it came too late.
 func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
+	if m.ctx.Err() != nil {
+		m.disarm(kind)
+		return
+	}
 	ev := m.nextTimer(kind, deliveryID)
 	f := func() { m.fire(ev) }
 	var cancel Cancel
@@ -7845,11 +7875,16 @@ func (m *Machine) arm(kind TimerKind, after time.Duration, deliveryID string) {
 	} else {
 		cancel = m.deps.Clock.AfterFunc(after, f)
 	}
-	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: m.deps.Clock.Now().Add(after)}
+	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: m.deps.Clock.Now().Add(after),
+		incarnation: ev.Incarnation, window: ev.Window}
 }
 
 // armAt is arm for a timer due at a moment (Clock.At).
 func (m *Machine) armAt(kind TimerKind, at time.Time, deliveryID string) {
+	if m.ctx.Err() != nil {
+		m.disarm(kind)
+		return
+	}
 	ev := m.nextTimer(kind, deliveryID)
 	f := func() { m.fire(ev) }
 	var cancel Cancel
@@ -7858,7 +7893,8 @@ func (m *Machine) armAt(kind TimerKind, at time.Time, deliveryID string) {
 	} else {
 		cancel = m.deps.Clock.At(at, f)
 	}
-	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: at}
+	m.timers[kind] = armed{seq: ev.Seq, deliveryID: deliveryID, cancel: cancel, due: at,
+		incarnation: ev.Incarnation, window: ev.Window}
 }
 
 // nextTimer disarms any timer of kind and answers the event the next one fires, under the next
@@ -7866,7 +7902,12 @@ func (m *Machine) armAt(kind TimerKind, at time.Time, deliveryID string) {
 func (m *Machine) nextTimer(kind TimerKind, deliveryID string) Timer {
 	m.disarm(kind)
 	m.seq++
-	return Timer{Claim: m.claim.Token, Kind: kind, Generation: m.claim.Generation, Seq: m.seq, DeliveryID: deliveryID}
+	ev := Timer{Claim: m.claim.Token, Kind: kind, Generation: m.claim.Generation, Seq: m.seq, DeliveryID: deliveryID}
+	if kind == TimerRegistration || kind == TimerContactLease {
+		w := m.contactWindow(kind)
+		ev.Incarnation, ev.Window = w.incarnation, w.sequence
+	}
+	return ev
 }
 
 // fire hands the machine ev, a timer of its own firing, on the goroutine it fires on: the

@@ -73,6 +73,10 @@
       "types": "./src/daemon-client.ts",
       "bun": "./src/daemon-client.ts"
     },
+    "./daemon-wait": {
+      "types": "./src/daemon-wait.ts",
+      "bun": "./src/daemon-wait.ts"
+    },
     "./handoff-record": {
       "types": "./src/handoff-record.ts",
       "bun": "./src/handoff-record.ts"
@@ -88,6 +92,10 @@
     "./legion-claim-core": {
       "types": "./src/legion-claim-core.ts",
       "bun": "./src/legion-claim-core.ts"
+    },
+    "./claim-contact": {
+      "types": "./src/claim-contact.ts",
+      "bun": "./src/claim-contact.ts"
     },
     "./claim-first-turn-bound": {
       "types": "./src/claim-first-turn-bound.ts",

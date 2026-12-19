@@ -351,6 +351,8 @@ var rebuildFields = map[string]string{
 	"stopping":               "kept: true only inside a runtime call of the decision",
 	"turnsEnded":             "kept: a count the daemon reads across decisions",
 	"seq":                    "kept: a timer armed before the rebuild stays fenced out by its sequence",
+	"contact":                "kept: same-launch origins, overlap credit, logical windows and reporter identity; a rebuild is not a boot",
+	"contactPending":         built + ": current registration eligibility, published atomically for the assembly probe",
 	"lastSend":               "kept: a later send fences an older attempt after its outcome",
 	"goroutines":             "kept: sends and revocations still running report to it",
 	"registrationEvents":     "kept: Taken callbacks of the registration still running report to it",
@@ -489,6 +491,10 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 		switch f.Name {
 		case "timers":
 			gotTimers, wantTimers := armedTimers(h.m.timers), armedTimers(fresh.timers)
+			if h.m.contactStopped() {
+				delete(wantTimers, TimerRegistration)
+				delete(wantTimers, TimerContactLease)
+			}
 			if relaunchOwed {
 				a, ok := h.m.timers[TimerRelaunch]
 				if !ok || !a.due.Equal(h.clock.Now().Add(testProbe)) {
@@ -498,6 +504,12 @@ func (h *harness) wantBuiltAsAtStart(relaunchOwed bool) {
 			}
 			if !reflect.DeepEqual(gotTimers, wantTimers) {
 				h.t.Errorf("timers armed %v, want a daemon start's %v", gotTimers, wantTimers)
+			}
+		case "contactPending":
+			wantPending := fresh.contactPending.Load() && !h.m.contactStopped()
+			if h.m.contactPending.Load() != wantPending {
+				h.t.Errorf("registration pending = %t, want %t for the row and known runtime stop",
+					h.m.contactPending.Load(), wantPending)
 			}
 		case "restoredDoubt":
 			want := fresh.restoredDoubt

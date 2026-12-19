@@ -2599,11 +2599,14 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * secret, since neither claim holds a secret any more: a claim the daemon holds failed, asked from
  * the session the claim records (from any session when it records none), and a retired claim of
  * the daemon's project, asked from the session it records, whether or not the daemon still holds
- * its machine (contract entry 20261211144214). */
+ * its machine (contract entry 20261211144214).
+ * The post-boot contact schedule sets optional `lease: true` (entry 20261218080234).
+ * Omission and false do not renew a lease, and no owed read changes activity. */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
   secret: nonEmptyString,
+  lease: z.boolean().optional(),
 });
 
 export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
@@ -2846,15 +2849,8 @@ export const LegionControllerCredentialResponse = z.object({
   installed: z.array(nonEmptyString),
 });
 
-/** Claim routes refuse with only a sentence; credential and workflow routes add a stable code.
- * One object with an optional `code`, not a union of a sentence-only shape and a coded one: now
- * that the answer side ignores unknown keys, a union matches its first member and drops `code`,
- * which the daemon client's refusal names and its record read decides by (`RECORD_NOT_FOUND`), so
- * a coded refusal must keep its code. A body in this shape, coded or not, is the daemon's own
- * answer: the restart retry of `packages/pi-shared/src/daemon-client.ts`
- * (`retryWhileDaemonRestarts`, by `daemonUnreachable`) waits out for up to ten minutes only an
- * outage (a 5xx, a 408 or a 429) whose body is not this shape, such as a proxy's page in front of
- * the daemon. */
+/** A single shape preserves a coded refusal when unknown answer keys are dropped.
+ * A sentence-only first union branch would accept the response and discard its code. */
 export const LegionErrorResponse = z.object({
   error: nonEmptyString,
   code: nonEmptyString.optional(),

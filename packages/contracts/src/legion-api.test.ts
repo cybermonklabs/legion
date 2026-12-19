@@ -357,6 +357,7 @@ const schemas: Record<string, z.ZodType> = {
     callBoundMs: z.number().int().positive(),
     stepMs: z.number().int().positive(),
     declaredDeadlineMostMs: z.number().int().positive(),
+    daemonWaitBudgetMs: z.number().int().positive(),
     callBoundMsByRole: z.record(
       z.enum([...LEGION_ROLES, "controller"]),
       z.number().int().nonnegative()
@@ -2823,6 +2824,21 @@ test("every request the plugin sends parses and names its required fields", () =
       schema.safeParse(missing).success,
       `${name} refuses a missing required field`
     ).toBeFalse();
+  }
+});
+
+test("R1 owed lease is optional and strictly boolean", () => {
+  const identity = {
+    claimToken: "legion-legion-legion-208-tester",
+    sessionId: "ses_tester_208",
+    secret: CLAIM_SECRET,
+  };
+  expect(LegionOwedRequest.parse(identity)).toEqual(identity);
+  for (const lease of [false, true]) {
+    expect(LegionOwedRequest.parse({ ...identity, lease })).toEqual({ ...identity, lease });
+  }
+  for (const lease of ["true", 1, null]) {
+    expect(LegionOwedRequest.safeParse({ ...identity, lease }).success).toBeFalse();
   }
 });
 

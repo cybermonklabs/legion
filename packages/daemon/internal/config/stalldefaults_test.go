@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemonwait"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
 )
 
@@ -23,6 +24,7 @@ type stallDefaults struct {
 	// backstop floor is reckoned from it, so it is a copy of a plugin number like the three
 	// above and is held to the plugin's own DECLARED_DEADLINE_MOST_MS the same way.
 	DeclaredDeadlineMostMs int64 `json:"declaredDeadlineMostMs"`
+	DaemonWaitBudgetMs     int64 `json:"daemonWaitBudgetMs"`
 	// CallBoundMsByRole is the bound's default for every role a session can hold, the controller
 	// among them, since the bound's default is the role's and the daemon's floor is per role.
 	CallBoundMsByRole map[claim.Role]int64 `json:"callBoundMsByRole"`
@@ -35,8 +37,6 @@ type stallDefaults struct {
 // to DEFAULT_STALL_LIMITS, to the per-role bounds the plugin resolves and to the watchdog's
 // DECLARED_DEADLINE_MOST_MS, so a number moved on one side alone fails a test on the other.
 func TestStallDefaultsGolden(t *testing.T) {
-	// RoleConfigRoles is Legion's six issue roles and then the controller: the roles of Legion's a
-	// session's LEGION_ROLE can hold, and so the set the bound has a default for.
 	byRole := make(map[claim.Role]int64, len(RoleConfigRoles))
 	for _, role := range RoleConfigRoles {
 		byRole[role] = StallCallBoundFor(role).Milliseconds()
@@ -46,6 +46,7 @@ func TestStallDefaultsGolden(t *testing.T) {
 		CallBoundMs:            StallCallBound.Milliseconds(),
 		StepMs:                 StallStep.Milliseconds(),
 		DeclaredDeadlineMostMs: StallDeclaredDeadlineCap.Milliseconds(),
+		DaemonWaitBudgetMs:     daemonwait.RestartBudget.Milliseconds(),
 		CallBoundMsByRole:      byRole,
 	})
 }

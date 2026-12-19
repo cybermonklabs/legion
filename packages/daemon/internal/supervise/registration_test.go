@@ -21,7 +21,11 @@ func TestTheRegistrationDeadlineRetiresALiveUnregisteredProcess(t *testing.T) {
 			h.reach(state)
 			alive := h.locator()
 
-			h.advance(deadline)
+			wait := deadline
+			if state == StateShimConnected {
+				wait = postHelloDeadline
+			}
+			h.advance(wait)
 
 			if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
 				t.Errorf("suspended %+v, want the live process", suspends[0].Locator)
@@ -54,7 +58,7 @@ func TestTheRegistrationDeadlineLogsTheClaimTheReasonAndTheAttempt(t *testing.T)
 	h := newHarness(t)
 	h.reach(StateRegistered)
 
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 
 	lines := h.logs.lines("supervise: the agent registered and never said it was ready; retired its process")
 	if len(lines) != 1 {
@@ -69,42 +73,21 @@ func TestTheRegistrationDeadlineLogsTheClaimTheReasonAndTheAttempt(t *testing.T)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 }
 
-// A daemon stopping mid-relaunch leaves a claim with no Locator at all, in StateLaunching: the
-// registration deadline retires the live process (letGo clears Locator) and starts its relaunch,
-// but the relaunch's own backoff wait (launchAfter's backOff, machine.go) returns the context's
-// own cancellation before ever reaching a new Spawn, since the daemon's shutdown context is what
-// every internally-armed timer's Handle call carries (arm, machine.go). The retired process's own
-// connection then closing (onClosed is valid in StateLaunching, table.go) must not crash: probe
-// has nothing to probe and nothing to arm, since the claim's own relaunch path, not this stream
-// event, decides what happens to it next.
-func TestAStreamClosedAfterAShutdownInterruptedRelaunchDoesNotCrash(t *testing.T) {
+func TestShutdownDoesNotRetireAProcessAtItsRegistrationDeadline(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateShimConnected)
+	alive := h.locator()
+	queued := r1Timer(t, h.m, TimerRegistration)
 	h.shutdown()
-
-	h.advance(deadline)
-
-	if loc := h.claim().Locator; loc != nil {
-		t.Fatalf("claim %+v, want no Locator: the relaunch's own backoff wait should have been cut short by the shutdown before any new Spawn", loc)
-	}
-	h.wantState(StateLaunching)
-	if lines := h.logs.lines("the wait before the next launch was cut short"); len(lines) != 1 {
-		t.Fatalf("logged %v, want the relaunch's wait cut short by the shutdown once", lines)
-	}
-	before := len(h.rt.Methods())
-
-	h.must(StreamClosed{Claim: h.token})
-
-	h.wantState(StateLaunching)
-	if loc := h.claim().Locator; loc != nil {
-		t.Errorf("claim %+v, want still no Locator: the stream closing records no new process", loc)
-	}
-	if after := h.rt.Methods(); len(after) != before {
-		t.Errorf("runtime calls after the stream closed: %v, want none added: nothing to probe with no Locator", after[before:])
-	}
-	if lines := h.logs.lines("probed with no process to probe"); len(lines) != 1 {
-		t.Errorf("logged %v, want the no-op probe logged once", lines)
+	h.m.Wait()
+	h.advance(2 * postHelloDeadline)
+	h.must(queued)
+	h.wantState(StateShimConnected)
+	h.wantCalls("Suspend", 0)
+	h.wantBudgets(Budgets{})
+	if h.locator() != alive || h.clock.Live() != 0 {
+		t.Fatal("shutdown changed the process or retained a timer")
 	}
 }
 
@@ -163,7 +146,7 @@ func TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing(t *tes
 				h := lifecycleHarness(t, store, queuedClaim())
 				h.reach(StateRegistered)
 				h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
-				h.advance(deadline)
+				h.advance(postHelloDeadline)
 				h.wantState(StateLaunching)
 				return h, h.handle(StreamHello{Claim: testToken, Generation: h.generation()}), h.handle(registration(h.generation()))
 			},
@@ -233,11 +216,6 @@ func TestTheRegistrationDeadlineWaitsOutProvisioningThenStillRetires(t *testing.
 	h.wantState(StateLaunching)
 }
 
-// The shim's first hello (helloed, table.go) re-arms the registration deadline at the base
-// Boot×RegistrationIntervals alone: armRegistration adds the runtime's ProvisionBound only while
-// the claim is still StateLaunching, and helloed sets StateShimConnected before it re-arms, so a
-// claim that hellos and never registers is retired counted from the hello, not from launch + base
-// + the provisioning bound.
 func TestTheRegistrationDeadlineReArmsAtTheBaseBoundFromTheFirstHello(t *testing.T) {
 	t.Parallel()
 	h := newBareHarness(t)
@@ -246,21 +224,14 @@ func TestTheRegistrationDeadlineReArmsAtTheBaseBoundFromTheFirstHello(t *testing
 	h.launch()
 	alive := h.locator()
 
-	// Well inside the bound (launch + base + bound is 13×testBoot here): the hello arrives, and
-	// the deadline re-arms from it rather than continuing to count toward the wider bound.
 	h.advance(2 * testBoot)
 	h.connect()
 	h.wantState(StateShimConnected)
 	h.wantCalls("Suspend", 0)
 
-	// Just short of hello + base: not yet retired — a too-short re-arm (Boot alone, or one Probe
-	// interval) would already have fired by here.
-	h.advance(deadline - time.Nanosecond)
+	h.advance(postHelloDeadline - time.Nanosecond)
 	h.wantCalls("Suspend", 0)
 
-	// hello + base exactly (2×testBoot + deadline = 5×testBoot total), nowhere near launch + base
-	// + bound (13×testBoot): still retired, since the re-arm dropped the bound rather than adding
-	// to it.
 	h.advance(time.Nanosecond)
 	if suspends := h.wantCalls("Suspend", 1); suspends[0].Locator != alive {
 		t.Errorf("suspended %+v, want the live process", suspends[0].Locator)
@@ -345,7 +316,7 @@ func TestABootingClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	alive := h.locator()
 	h.restart()
 
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
@@ -368,11 +339,9 @@ func TestARestartDoesNotReArmTheProvisioningBoundForAClaimAlreadyPastItsHello(t 
 
 	h.restart()
 
-	// Just short of the base deadline alone: not yet retired.
-	h.advance(deadline - time.Nanosecond)
+	h.advance(postHelloDeadline - time.Nanosecond)
 	h.wantCalls("Suspend", 0)
 
-	// At the base deadline alone, nowhere near base+bound (11×testBoot here): retired.
 	h.advance(time.Nanosecond)
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
 		t.Errorf("suspended %+v, want the process that never registered", suspend.Locator)
@@ -410,10 +379,7 @@ func TestARestartOfAClaimStillLaunchingKeepsTheFullProvisioningBound(t *testing.
 	h.wantState(StateLaunching)
 }
 
-// An agent that registers and never says it is ready never became a working agent. The deadline
-// runs again from the registration, and at it the live process is retired, one launch failure is
-// charged, and the same session is resumed one generation later. Whether its shim said hello first
-// changes nothing. The relaunched agent that says it is ready is sent the task the claim held.
+// A first registration preserves the shim hello's origin; without a hello it starts that window.
 func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -427,6 +393,7 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			h := newHarness(t)
 			h.launch()
 			h.advance(testBoot)
+			origin := h.clock.Now()
 			if tc.stream {
 				h.connect()
 				h.advance(testBoot)
@@ -436,9 +403,7 @@ func TestARegisteredAgentThatNeverSaysReadyIsRelaunchedAtTheDeadline(t *testing.
 			h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 			alive := h.locator()
 
-			// Just short of the registration plus the deadline, and past any deadline armed before
-			// the registration: left alone.
-			h.advance(deadline - time.Nanosecond)
+			h.advance(origin.Add(postHelloDeadline).Sub(h.clock.Now()) - time.Nanosecond)
 			h.wantCalls("Suspend", 0)
 			h.wantState(StateRegistered)
 
@@ -475,7 +440,7 @@ func TestARegisteredClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	alive := h.locator()
 	h.restart()
 
-	h.advance(deadline - time.Nanosecond)
+	h.advance(postHelloDeadline - time.Nanosecond)
 	h.wantCalls("Suspend", 0)
 	h.advance(time.Nanosecond)
 	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != alive {
@@ -488,15 +453,14 @@ func TestARegisteredClaimIsWatchedAgainAfterARestart(t *testing.T) {
 	h.wantState(StateLaunching)
 }
 
-// The same session registering again is issued a new secret and leaves the deadline where its first
-// registration set it: an agent that keeps registering and never says ready is still relaunched.
+// Secret rotation cannot grant a fresh startup allowance.
 func TestARepeatedRegistrationDoesNotPutTheDeadlineOff(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateRegistered)
-	h.advance(deadline / 2)
+	h.advance(postHelloDeadline / 2)
 	h.register()
-	h.advance(deadline - deadline/2)
+	h.advance(postHelloDeadline - postHelloDeadline/2)
 	h.wantCalls("Suspend", 1)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
 	h.wantState(StateLaunching)
@@ -510,7 +474,7 @@ func TestARegisteredAgentWhoseProcessIsGoneAtTheDeadlineCountsOneFailureWithoutA
 	h.reach(StateRegistered)
 	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
 
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 
 	h.wantCalls("Suspend", 0)
 	h.wantCalls("Resume", 1)
@@ -525,12 +489,12 @@ func TestAgentsThatNeverSayReadyFailTheClaimAtTheLaunchFailureLimit(t *testing.T
 	h := newHarness(t)
 	h.reach(StateRegistered)
 	for range testLimits().LaunchFailures - 1 {
-		h.advance(deadline)
+		h.advance(postHelloDeadline)
 		h.wantState(StateLaunching)
 		h.connect()
 		h.register()
 	}
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 	h.wantState(StateFailed)
 	h.wantBudgets(Budgets{LaunchFailures: testLimits().LaunchFailures})
 	h.wantCalls("Suspend", testLimits().LaunchFailures)

@@ -12,6 +12,9 @@ The side that defines a shape holds its source; the other side is generated from
 - Written here, in TypeScript or JSON Schema: the Envoy envelope and subjects, the shared limits, the Dispatch specs the `dispatch` command is built from, and the typed-block schema.
   `scripts/gen-go.ts` writes their Go into `packages/envoy` and `packages/daemon`.
 
+- `src/daemon-wait.ts` defines the retry budget, attempt limit and claim-contact durations.
+  `scripts/gen-go.ts` writes them into `packages/daemon/internal/daemonwait/generated.go`; TypeScript callers import `@legion/contracts/daemon-wait`, and daemon callers import the generated `internal/daemonwait` package.
+
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into `schemas/dispatch-openapi*/`, from which `scripts/gen-api.ts` renders the TypeScript on install and before each typecheck.
 

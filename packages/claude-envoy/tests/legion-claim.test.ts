@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { afterEach, expect, jest, setDefaultTimeout, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -10,6 +10,8 @@ import {
   type SetRoleResult,
 } from "@legion/envoy-client/transport"
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
 import { settled } from "@legion/test-fixtures/wait"
@@ -27,6 +29,7 @@ import {
   stopPane,
   waitForTranscript,
 } from "../src/legion-claim"
+import { createPhaseHookEndpoint, paneReminderLog, phaseStallFile } from "../src/legion-phase-hook"
 
 /** The contract this build speaks, as `legion-claim.ts` reads it (`daemonContract`): this
  * checkout's. */
@@ -50,6 +53,7 @@ const scratch: string[] = []
 afterEach(async () => {
   for (const dir of scratch.splice(0)) await rm(dir, { recursive: true, force: true })
 })
+afterEach(() => jest.useRealTimers())
 
 async function tempDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "claude-envoy-legion-claim-"))
@@ -751,14 +755,13 @@ test("a claim under this session's own id that is never granted stops the pane o
   expect(stops).toBe(1)
 })
 
-test("a registration the daemon failed (5xx) is logged and leaves the pane to the registration deadline", async () => {
+test("R1 a terminal registration 500 returns stopped without ending the pane", async () => {
   const configDir = await tempDir()
   await mkdir(join(configDir, "projects", "p"), { recursive: true })
   await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
   const { fetch } = daemonAnswering(() =>
-    Response.json({ error: "register failed" }, { status: 503 }),
+    Response.json({ error: "register failed" }, { status: 500 }),
   )
-  const lines: string[] = []
   let stops = 0
   const claim = startLegionClaim({
     pane: { daemonUrl: "http://daemon.test", bootToken: "boot-1", configDir, launcherSaves: false },
@@ -771,7 +774,7 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
     client: { setRole: async () => ({ claimed: false, holder: "x" }) },
     session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
     signal: new AbortController().signal,
-    log: (line) => lines.push(line),
+    log: () => undefined,
     stop: () => {
       stops += 1
     },
@@ -780,17 +783,14 @@ test("a registration the daemon failed (5xx) is logged and leaves the pane to th
   // A boot that failed before a registration claims nothing, and says so at once rather than
   // leaving a caller waiting for a step that is never coming.
   await claim.claimed
-  expect(lines).toEqual([
-    "claims/register registration failed (503): register failed",
-    "claim boot failed before a registration; the daemon's registration deadline relaunches the pane: POST /legion/v1/claims/register failed with 503: register failed",
-  ])
+  expect(await claim.booted).toEqual({ kind: "stopped" })
   expect(stops).toBe(0)
 })
 
 async function bootOn(env: Record<string, string>): Promise<{
   readonly posted: Posted[]
   readonly transcript: string
-  readonly booted: Promise<void>
+  readonly booted: LegionClaim["booted"]
 }> {
   const configDir = await tempDir()
   const pane = await legionPane({
@@ -1122,3 +1122,392 @@ test("stopPane once the server's stop has begun writes nothing and ends nothing"
     pane.restore()
   }
 })
+
+test.each(["register", "ready"] as const)(
+  "R1 Claude late %s keeps an early turn and returns genuine ready",
+  async (stage) => {
+    const configDir = await tempDir()
+    await mkdir(join(configDir, "projects", "p"), { recursive: true })
+    await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
+    const asked = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let attempts = 0
+    let time = 0
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const route = new URL(request.url).pathname
+        if (route.endsWith(`/claims/${stage}`)) {
+          if (++attempts === 1) return new Response("proxy restarting", { status: 503 })
+          asked.resolve()
+          await release.promise
+        }
+        return route.endsWith("/claims/register")
+          ? Response.json(registeredClaim)
+          : new Response(null, { status: 204 })
+      },
+    })
+    const abort = new AbortController()
+    const roles: string[] = []
+    const turn: { started?: () => void } = {}
+    const claim = startLegionClaim({
+      pane: {
+        daemonUrl: String(server.url),
+        bootToken: fixtureSecret("boot"),
+        configDir,
+        launcherSaves: false,
+      },
+      sessionID: SESSION,
+      daemon: createLegionDaemonClient(String(server.url), { pluginContract: PLUGIN_CONTRACT }),
+      clientInstanceID: INSTANCE,
+      client: {
+        setRole: async ({ role }) => {
+          roles.push(role)
+          return {
+            claimed: true,
+            interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
+            warnings: [],
+          }
+        },
+      },
+      session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+      signal: abort.signal,
+      log: () => undefined,
+      stop: () => {
+        throw new Error("no stop expected")
+      },
+      onFirstTurn: (started) => {
+        turn.started = started
+      },
+      env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
+      restart: {
+        now: () => time,
+        sleep: async () => {
+          time += 61 * 60_000
+        },
+      },
+    })
+    try {
+      await asked.promise
+      turn.started?.()
+      expect(roles).toEqual([])
+      expect(time).toBe(61 * 60_000)
+      release.resolve()
+      expect((await claim.booted).kind).toBe("ready")
+      await claim.claimed
+      expect(roles).toEqual([registeredClaim["claimToken"] as string])
+    } finally {
+      abort.abort()
+      release.resolve()
+      server.stop(true)
+    }
+  },
+)
+
+test("R1 Claude host stop cancels an unanswered register and returns stopped", async () => {
+  const configDir = await tempDir()
+  await mkdir(join(configDir, "projects", "p"), { recursive: true })
+  await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
+  const asked = Promise.withResolvers<void>()
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => {
+      asked.resolve()
+      return new Promise<Response>(() => undefined)
+    },
+  })
+  const abort = new AbortController()
+  const lines: string[] = []
+  const claim = startLegionClaim({
+    pane: {
+      daemonUrl: String(server.url),
+      bootToken: fixtureSecret("boot"),
+      configDir,
+      launcherSaves: false,
+    },
+    sessionID: SESSION,
+    daemon: createLegionDaemonClient(String(server.url), { pluginContract: PLUGIN_CONTRACT }),
+    clientInstanceID: INSTANCE,
+    client: {
+      setRole: async () => {
+        throw new Error("no role expected")
+      },
+    },
+    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    signal: abort.signal,
+    log: (line) => lines.push(line),
+    stop: () => {
+      throw new Error("no extra stop expected")
+    },
+    onFirstTurn: firstTurnNow,
+  })
+  try {
+    await asked.promise
+    abort.abort()
+    expect(await claim.booted).toEqual({ kind: "stopped" })
+    await claim.claimed
+    expect(lines).toEqual([])
+  } finally {
+    abort.abort()
+    server.stop(true)
+  }
+})
+
+test.each(["ready", "refused"] as const)(
+  "P2 Claude contact cadence waits for successful boot: %s",
+  async (outcome) => {
+    useRowGuard(5_000)
+    const configDir = await tempDir()
+    await mkdir(join(configDir, "projects", "p"), { recursive: true })
+    await writeFile(join(configDir, "projects", "p", `${SESSION}.jsonl`), "{}\n")
+    const register = Promise.withResolvers<Response>()
+    const ready = Promise.withResolvers<Response>()
+    let registering = false
+    let readyPending = false
+    const requests: {
+      readonly path: string
+      readonly body: Record<string, unknown>
+      readonly at: number
+    }[] = []
+    const work = "the implementing phase of LEGION-208"
+    // The golden registration is an architect's, and the phase hook reminds no architect.
+    const implementer: Record<string, unknown> & {
+      readonly role: string
+      readonly claimToken: string
+    } = {
+      ...registeredClaim,
+      role: "implementer",
+      claimToken: "legion-legion-legion-208-implementer",
+    }
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname
+        const body = (await request.json()) as Record<string, unknown>
+        requests.push({ path, body, at: Date.now() })
+        if (path === "/legion/v1/claims/register") {
+          registering = true
+          return register.promise
+        }
+        if (path === "/legion/v1/claims/ready") {
+          readyPending = true
+          return ready.promise
+        }
+        if (path === "/legion/v1/claims/owed") return Response.json({ owes: true, work })
+        if (path === "/legion/v1/claims/activity") return new Response(null, { status: 204 })
+        return Response.json({ error: "unexpected route" }, { status: 404 })
+      },
+    })
+    const abort = new AbortController()
+    const rawDaemon = createLegionDaemonClient(String(server.url), {
+      pluginContract: PLUGIN_CONTRACT,
+    })
+    let settledOwed = 0
+    const daemon = {
+      ...rawDaemon,
+      owed: (...args: Parameters<typeof rawDaemon.owed>) =>
+        rawDaemon.owed(...args).finally(() => {
+          settledOwed += 1
+        }),
+    }
+    const roles: string[] = []
+    const inbox: string[] = []
+    const lines: string[] = []
+    let reportTurn: (() => void) | undefined
+    let turnStarted = false
+    let stops = 0
+    jest.useFakeTimers()
+    const claim = startLegionClaim({
+      pane: {
+        daemonUrl: String(server.url),
+        bootToken: fixtureSecret("boot"),
+        configDir,
+        launcherSaves: false,
+      },
+      sessionID: SESSION,
+      daemon,
+      clientInstanceID: INSTANCE,
+      client: {
+        setRole: async ({ role }) => {
+          roles.push(role)
+          return {
+            claimed: true,
+            interest: { session_id: SESSION, machine_id: "m", dir: "/w", topics: [] },
+            warnings: [],
+          }
+        },
+      },
+      session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+      signal: abort.signal,
+      log: (line) => {
+        lines.push(line)
+      },
+      stop: () => {
+        stops += 1
+      },
+      onFirstTurn: (started) => {
+        reportTurn = started
+        if (turnStarted) started()
+      },
+      env: { LEGION_CLAIM_FIRST_TURN_BOUND_MS: "600000" },
+    })
+    let bootDone = false
+    let bootError: unknown
+    void claim.booted.then(
+      () => {
+        bootDone = true
+      },
+      (error: unknown) => {
+        bootError = error
+        bootDone = true
+      },
+    )
+    const endpoint = createPhaseHookEndpoint({
+      stateFile: phaseStallFile(configDir, SESSION),
+      claim: claim.capability,
+      booted: claim.booted,
+      firstTurnStarted: () => {
+        turnStarted = true
+        reportTurn?.()
+      },
+      sessionStateDirectory: () => join(configDir, "dispatch-state", SESSION),
+      readOwed: (question, signal) => daemon.owed(question, { signal }),
+      reportNews: (input, signal) => daemon.waitNews(input, { signal }),
+      reportActivity: (activity, signal) => daemon.activity(activity, { signal }),
+      inbox: async (text) => {
+        inbox.push(text)
+      },
+      publish: async () => ({}),
+      env: {
+        LEGION_PROJECT: "legion",
+        LEGION_STALL_REMINDER_MS: "1000",
+        LEGION_STALL_WAITING_MS: "2000",
+        LEGION_STALL_RESUME_MS: "1000",
+        LEGION_STALL_ARCHITECT_AFTER: "99",
+      },
+      log: paneReminderLog((line) => {
+        lines.push(line)
+      }),
+    })
+    const reads = () => requests.filter(({ path }) => path === "/legion/v1/claims/owed")
+    const marked = () => reads().filter(({ body }) => body["lease"] === true)
+    try {
+      await turnsUntil("Claude's registration request", () => registering || bootDone)
+      if (bootError !== undefined) throw bootError
+      expect(registering).toBe(true)
+      expect(claim.capability()).toBeUndefined()
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: "Start implementing." })
+      jest.advanceTimersByTime(60_000)
+      await turn()
+      expect(reads()).toEqual([])
+      expect(bootDone).toBe(false)
+
+      register.resolve(Response.json(implementer))
+      await turnsUntil("Claude's pending ready request", () => readyPending || bootDone)
+      if (bootError !== undefined) throw bootError
+      expect(readyPending).toBe(true)
+      expect(claim.capability()).toBeDefined()
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." }),
+      ).toMatchObject({
+        decision: "block",
+        reason: expect.stringContaining(work),
+      })
+      expect(reads().map(({ body }) => body)).toEqual([
+        {
+          claimToken: implementer.claimToken,
+          sessionId: SESSION,
+          secret: implementer["secret"],
+        },
+      ])
+      expect(
+        await endpoint.handle({ event: "Stop", lastAssistantMessage: "Still working." }),
+      ).toEqual({})
+      jest.advanceTimersByTime(1000)
+      await turnsUntil("Claude's pre-ready reminder timer to read owed", () => reads().length > 1)
+      await turnsUntil("Claude's pre-ready reminder to reach the inbox", () => inbox.length > 0)
+      expect(
+        reads().every(({ body }) => body["lease"] === undefined || body["lease"] === false),
+      ).toBe(true)
+      expect(inbox).toHaveLength(1)
+      await endpoint.handle({ event: "UserPromptSubmit", prompt: inbox[0] ?? "" })
+      jest.advanceTimersByTime(60_000)
+      await turn()
+      expect(marked()).toEqual([])
+      expect(bootDone).toBe(false)
+
+      ready.resolve(
+        outcome === "ready"
+          ? new Response(null, { status: 204 })
+          : Response.json({ error: "this claim's process was retired" }, { status: 409 }),
+      )
+      await turnsUntil("Claude's boot to return", () => bootDone)
+      if (bootError !== undefined) throw bootError
+      expect((await claim.booted).kind).toBe(outcome === "ready" ? "ready" : "stopped")
+      expect(stops).toBe(outcome === "ready" ? 0 : 1)
+      const returnedAt = Date.now()
+      const delivered = inbox.length
+      expect(marked()).toEqual([])
+      jest.advanceTimersByTime(29_999)
+      await turn()
+      expect(marked()).toEqual([])
+      jest.advanceTimersByTime(1)
+      if (outcome === "refused") {
+        jest.advanceTimersByTime(60_000)
+        await turn()
+        expect(marked()).toEqual([])
+        expect(roles).toEqual([])
+        return
+      }
+      await claim.claimed
+      expect(roles).toEqual([implementer.claimToken])
+      await turnsUntil(
+        "Claude's first post-ready lease-marked owed request",
+        () => marked().length > 0,
+        {
+          state: () => JSON.stringify(requests),
+        },
+      )
+      expect(marked()).toEqual([
+        {
+          path: "/legion/v1/claims/owed",
+          at: returnedAt + 30_000,
+          body: {
+            claimToken: implementer.claimToken,
+            sessionId: SESSION,
+            secret: implementer["secret"],
+            lease: true,
+          },
+        },
+      ])
+      await turnsUntil(
+        "Claude's first post-ready lease-marked owed read to settle",
+        () => settledOwed >= reads().length,
+      )
+      await turn()
+      jest.advanceTimersByTime(30_000)
+      await turnsUntil(
+        "Claude's second post-ready lease-marked owed request",
+        () => marked().length > 1,
+      )
+      expect(marked().map(({ at }) => at - returnedAt)).toEqual([30_000, 60_000])
+      expect(inbox).toHaveLength(delivered)
+      abort.abort()
+      jest.advanceTimersByTime(60_000)
+      await turn()
+      expect(marked()).toHaveLength(2)
+    } finally {
+      abort.abort()
+      endpoint.stop()
+      register.resolve(Response.json(implementer))
+      ready.resolve(new Response(null, { status: 204 }))
+      await claim.booted
+      jest.useRealTimers()
+      server.stop(true)
+    }
+  },
+  5_000,
+)

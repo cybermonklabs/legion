@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,26 +16,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// reportClock is a Config.Clock on which only a turn report's bound passes, and only once the row
-// releases it: every other timer of the bridge's, its stop's, never fires on it.
+// Only the overall wait expires: an attempt timeout must not consume the report's hour.
 type reportClock struct {
 	release chan struct{}
+	now     atomic.Int64
 }
 
-func (c reportClock) After(d time.Duration) <-chan time.Time {
+func (c *reportClock) After(d time.Duration) <-chan time.Time {
 	fires := make(chan time.Time, 1)
-	if d == reportTimeout {
+	if d == time.Hour {
 		go func() {
 			<-c.release
+			c.now.Store(int64(d))
 			fires <- time.Unix(0, 0).Add(d)
 		}()
 	}
 	return fires
 }
 
-// A turn report the daemon takes and never answers is given up on at reportTimeout, which passes
-// on the bridge's clock once the daemon has the report, and the pane's line says that bound, not
-// the cancel that carried it: the report's context ends with errReportTimeout as its cause.
+func (c *reportClock) Now() time.Time { return time.Unix(0, c.now.Load()) }
+
+// A report that never receives an answer must name the overall bound when it ends.
 func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 	taken, hang := make(chan struct{}, 1), make(chan struct{})
 	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
@@ -50,15 +52,17 @@ func TestATurnReportCutByItsBoundNamesTheBound(t *testing.T) {
 	if err := os.WriteFile(tokenFile, []byte(testBootToken+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	clock := reportClock{release: make(chan struct{})}
+	clock := &reportClock{release: make(chan struct{})}
 	r := startRig(t, []string{"LEGION_DAEMON_URL=" + daemon.URL, "LEGION_BOOT_TOKEN_FILE=" + tokenFile, "LEGION_GENERATION=4"},
 		clock, "-p", "--resume", sessionID)
 	r.prompt("p1", "say hello")
 	r.untilTurnEnds()
 	testwait.Receive(t, "the daemon to take the turn's report", taken)
 	close(clock.release)
-	want := "could not report the outcome of turn 1 (clean): " + errReportTimeout.Error()
-	r.waitFor("the bridge to log the report given up at its bound: "+want, func() bool { return strings.Contains(r.log.String(), want) })
+	r.waitFor("the bridge to log the report given up at the hour", func() bool {
+		logged := r.log.String()
+		return strings.Contains(logged, "could not report the outcome of turn 1") && strings.Contains(logged, "60 minutes")
+	})
 }
 
 // reportingRig is a rig whose pane names a daemon: every turn the bridge ends is reported to the
@@ -281,4 +285,36 @@ func TestABridgeWithNoDaemonReportsNothingAndStillBridges(t *testing.T) {
 	r.expect("agent_start", nil)
 	r.untilTurnEnds()
 	r.quiet()
+}
+
+func TestR1TurnReportBridgeShutdown(t *testing.T) {
+	taken, cancelled := make(chan struct{}, 1), make(chan struct{})
+	hang := make(chan struct{})
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		_, _ = io.Copy(io.Discard, request.Body)
+		taken <- struct{}{}
+		select {
+		case <-request.Context().Done():
+			close(cancelled)
+		case <-hang:
+		}
+	}))
+	t.Cleanup(daemon.Close)
+	t.Cleanup(func() { close(hang) })
+	tokenFile := filepath.Join(t.TempDir(), "boot-token")
+	if err := os.WriteFile(tokenFile, []byte(testBootToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newRigWithEnv(t, []string{"LEGION_DAEMON_URL=" + daemon.URL, "LEGION_BOOT_TOKEN_FILE=" + tokenFile, "LEGION_GENERATION=4"},
+		"-p", "--resume", sessionID)
+	r.prompt("p1", "say hello")
+	r.untilTurnEnds()
+	testwait.Receive(t, "the daemon to hold the turn report", taken)
+	r.stopped()
+	code := testwait.Receive(t, "the bridge to exit with its reports stopped", r.done)
+	r.done <- code
+	testwait.Receive(t, "the real HTTP request to be cancelled by bridge shutdown", cancelled)
+	if !strings.Contains(r.log.String(), "could not report the outcome of turn 1") {
+		t.Fatalf("the bridge exited before its report ended: %s", r.log.String())
+	}
 }

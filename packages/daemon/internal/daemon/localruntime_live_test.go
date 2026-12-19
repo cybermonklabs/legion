@@ -22,13 +22,9 @@
 //
 // What differs from `internal/runtime/tmux`, and why:
 //
-//   - There is no tmux, so there is no window, no pane id and no server-wide environment table.
-//     The locator still says `tmux`, because `runtime.Locator.Validate` admits two runtime words,
-//     and a local process is neither a pod nor nothing. Its window is the claim's issue, or
-//     `controller` for the daemon's own controller, which works on no issue (launch), and its pane
-//     `%<pid>`, so `Locator.Label` still reads as a place. The incarnation is
-//     the tmux runtime's own `<pid>:<start ticks>`, read from /proc, so a reissued pid is told from
-//     the process the locator recorded exactly as it is there.
+//   - There is no tmux. By default the locator uses its `<pid>:<start ticks>` incarnation and
+//     `%<pid>` pane. Proofs that need independent pod witnesses can instead select sandbox-shaped
+//     locators; process observation still uses the PID and start ticks recorded at launch.
 //   - The inner Oh My Pi command is an argv rather than a shell fragment. It names the claim's
 //     prompt file as a pane's does: the prompt composed (runtime.ComposePrompt) and written to
 //     runtime.WriteSystemPrompt under the claim's name, and that path as the one `--append-system-prompt` value.
@@ -37,8 +33,8 @@
 //     is the same pane a runtime with no GitHubBundles source opens.
 //   - ProvisionsWorkspaces answers true, as the Sandbox runtime does, so the daemon clones no
 //     repository on its host; this runtime makes the claim's working directory itself.
-//   - PodDrift, ReplacePod and CleanupTree hold nothing per place or per tree, so each answers
-//     as a process-only runtime answers: no drift, nothing to replace, nothing to delete.
+//   - PodDrift and CleanupTree hold nothing. Optional simulated pods share one UID across an
+//     issue's roles; ReplacePod stops those actual processes before discarding that UID.
 //
 // Every child is started in a process group of its own (Setpgid), and every stop signals that
 // group. So the agent and the shim go together. A failed or finished run leaves no child behind:
@@ -61,12 +57,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -90,12 +88,15 @@ const localObserveInterval = 2 * time.Second
 // localPane is one running worker: the command, the locator the runtime minted for it, and the
 // channel its Wait goroutine closes when the process group's leader has gone.
 type localPane struct {
-	spec    runtime.SpawnSpec
-	cmd     *exec.Cmd
-	locator runtime.Locator
-	pid     int
-	log     string
-	done    chan struct{}
+	spec      runtime.SpawnSpec
+	cmd       *exec.Cmd
+	locator   runtime.Locator
+	pid       int
+	ticks     uint64
+	started   time.Time
+	log       string
+	done      chan struct{}
+	displaced atomic.Bool
 }
 
 // running is whether the pane's process group's leader still runs: its Wait goroutine has not
@@ -120,12 +121,15 @@ type localRuntime struct {
 	// claude is the Claude Code launch a spawn on runtime.BackendClaude runs, as the daemon's own
 	// boot resolves one (resolveClaude). A proof that drives no Claude Code pane leaves it zero.
 	// Such a spawn is then refused, as a daemon that resolved no Claude Code launch refuses it.
-	claude    tmux.ClaudeLaunch
-	home      string
-	profile   string
-	daemonURL string
-	envoyURL  string
-	natsURLs  []string
+	claude                tmux.ClaudeLaunch
+	home                  string
+	profile               string
+	daemonURL             string
+	daemonURLFor          func(runtime.SpawnSpec) string
+	claudeMCPIdleBoundFor func(claim.Role) time.Duration
+	sandboxLocators       bool
+	envoyURL              string
+	natsURLs              []string
 	// dispatchURL and dispatchTokenFile are the Dispatch every pane is told as DISPATCH_URL and
 	// DISPATCH_TOKEN_FILE, as the tmux runtime tells a pane its daemon's configured Dispatch
 	// (tmux.Options.DispatchURL): both or neither, and with neither a pane's Dispatch is off.
@@ -164,12 +168,15 @@ type localRuntime struct {
 	// each claim (rigRoleStateHome).
 	stateHome func(stateDir string, token claim.Token) string
 
-	mu      sync.Mutex
-	panes   map[claim.Token]*localPane
-	started []*localPane
-	seq     int
-	obs     chan runtime.Observation
-	stopped bool
+	mu         sync.Mutex
+	podChanges sync.RWMutex
+	panes      map[claim.Token]*localPane
+	started    []*localPane
+	seq        int
+	podUIDs    map[string]string
+	podSeq     uint64
+	obs        chan runtime.Observation
+	stopped    bool
 	// held is the claims a step has taken the hold over, by token (hold). It stands beside the
 	// panes rather than on one, because what it holds back is everything this runtime would say
 	// about the claim, and a pane that has been killed under it says the most.
@@ -398,6 +405,13 @@ func (r *localRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec r
 // (agentCommand). A claim whose process still runs is refused, one claim and one process, as the
 // tmux runtime refuses it.
 func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if r.sandboxLocators {
+		r.podChanges.RLock()
+		defer r.podChanges.RUnlock()
+	}
+	if r.claudeMCPIdleBoundFor != nil {
+		spec.ClaudeMCPIdleBound = r.claudeMCPIdleBoundFor(spec.Role)
+	}
 	if err := runtime.ValidateSpawnSpec(spec, nil); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -446,8 +460,12 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	daemonURL := r.daemonURL
+	if r.daemonURLFor != nil {
+		daemonURL = r.daemonURLFor(spec)
+	}
 	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{
-		StateDir: r.stateDir, Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL,
+		StateDir: r.stateDir, Workspace: workDir, DaemonURL: daemonURL, EnvoyURL: r.envoyURL,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchTokenFile,
 		NATSURLs: r.natsURLs, RoleConfigFiles: r.overlays(spec.Claim),
 	}, files)
@@ -479,12 +497,25 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = workDir
 	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, spec.Issue), pairs...)
+	if runtime.Of(spec.Backend) == runtime.BackendClaude {
+		idle := claudelaunch.IdleTimeout(spec.ClaudeMCPIdleBound)
+		environment := cmd.Env[:0]
+		for _, pair := range cmd.Env {
+			name, value, _ := strings.Cut(pair, "=")
+			if name == claudelaunch.IdleTimeoutVariable {
+				idle = claudelaunch.IdleTimeout(spec.ClaudeMCPIdleBound, idle, value)
+			} else {
+				environment = append(environment, pair)
+			}
+		}
+		cmd.Env = append(environment, claudelaunch.IdleTimeoutVariable+"="+idle)
+	}
 	if stateHome != "" {
 		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
 	}
 	cmd.Stdout, cmd.Stderr = logFile, logFile
-	// Its own process group: one signal ends the shim, Oh My Pi and whatever Oh My Pi started.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	started := time.Now()
 	if err := cmd.Start(); err != nil {
 		logFile.Close()
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -498,13 +529,28 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
 	}
 	pane := &localPane{
-		spec: spec, cmd: cmd, pid: pid, log: logPath, done: make(chan struct{}),
+		spec: spec, cmd: cmd, pid: pid, ticks: ticks, started: started, log: logPath, done: make(chan struct{}),
 		locator: runtime.Locator{
 			Runtime:     runtime.RuntimeTmux,
 			Claim:       spec.Claim,
 			Incarnation: strconv.Itoa(pid) + ":" + strconv.FormatUint(ticks, 10),
 			Tmux:        &runtime.TmuxLocator{Window: window, Pane: "%" + strconv.Itoa(pid)},
 		},
+	}
+	if r.sandboxLocators {
+		pod := r.podUIDFor(spec.Claim)
+		container := runtime.IssuePodContainer
+		if spec.Role == claim.RoleController {
+			container = runtime.ControllerPodContainer
+		}
+		pane.locator = runtime.Locator{
+			Runtime: runtime.RuntimeSandbox, Claim: spec.Claim,
+			Incarnation: runtime.SandboxIncarnation(pod, spec.Generation),
+			Sandbox: &runtime.SandboxLocator{
+				Namespace: "rig", Name: "rig-" + window, PodUID: pod,
+				Container: container, Generation: spec.Generation,
+			},
+		}
 	}
 	r.mu.Lock()
 	r.panes[spec.Claim] = pane
@@ -520,7 +566,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		}
 		logFile.Close()
 		close(pane.done)
-		r.report(runtime.Observation{Locator: pane.locator, Kind: runtime.Gone, At: time.Now(),
+		r.report(runtime.Observation{Locator: pane.locator, Kind: runtime.Gone, At: time.Now(), Displaced: pane.displaced.Load(),
 			Detail: "the worker's process group ended; its log is " + logPath})
 	}()
 	return pane.locator, nil
@@ -740,10 +786,7 @@ func (r *localRuntime) observation(loc runtime.Locator) runtime.Observation {
 		return runtime.Observation{Locator: loc, Kind: runtime.Gone, At: now,
 			Detail: "this runtime records no such process for the claim"}
 	}
-	pid, recordedTicks, err := parseLocalIncarnation(loc.Incarnation)
-	if err != nil {
-		return runtime.Observation{Locator: loc, Kind: runtime.Uncertain, At: now, Detail: err.Error()}
-	}
+	pid, recordedTicks := pane.pid, pane.ticks
 	ticks, running, err := startTicks(pid)
 	switch {
 	case err != nil:
@@ -895,9 +938,66 @@ func (r *localRuntime) PodRepository(context.Context, runtime.Known) (string, er
 	return "", nil
 }
 
-// ReplacePod has no place to replace.
-func (r *localRuntime) ReplacePod(context.Context, runtime.Known, func(context.Context) error) error {
+func (r *localRuntime) ReplacePod(ctx context.Context, k runtime.Known, due func(context.Context) error) error {
+	if !r.sandboxLocators || k.Locator == nil || k.Locator.Sandbox == nil {
+		return nil
+	}
+	r.podChanges.Lock()
+	defer r.podChanges.Unlock()
+	if err := k.Validate(); err != nil {
+		return err
+	}
+	uid := k.Locator.Sandbox.PodUID
+	r.mu.Lock()
+	key := localPodKey(k.Claim)
+	current := r.podUIDs[key]
+	var panes []*localPane
+	for _, pane := range r.panes {
+		if pane.locator.Sandbox != nil && pane.locator.Sandbox.PodUID == uid {
+			panes = append(panes, pane)
+		}
+	}
+	r.mu.Unlock()
+	if current != uid {
+		return nil
+	}
+	if err := due(ctx); err != nil {
+		return err
+	}
+	for _, pane := range panes {
+		pane.displaced.Store(true)
+		if err := r.stop(ctx, pane.locator); err != nil {
+			pane.displaced.Store(false)
+			return err
+		}
+	}
+	r.mu.Lock()
+	if r.podUIDs[key] == uid {
+		delete(r.podUIDs, key)
+	}
+	r.mu.Unlock()
 	return nil
+}
+
+func localPodKey(token claim.Token) string {
+	if issue, _, ok := token.Cut(); ok {
+		return issue
+	}
+	return string(token)
+}
+
+func (r *localRuntime) podUIDFor(token claim.Token) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.podUIDs == nil {
+		r.podUIDs = map[string]string{}
+	}
+	key := localPodKey(token)
+	if r.podUIDs[key] == "" {
+		r.podSeq++
+		r.podUIDs[key] = fmt.Sprintf("rig-%s-%d", key, r.podSeq)
+	}
+	return r.podUIDs[key]
 }
 
 // CleanupTree holds nothing per tree.

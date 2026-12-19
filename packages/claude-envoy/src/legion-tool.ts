@@ -1,5 +1,6 @@
+import { DAEMON_RESTART_BUDGET_MS } from "@legion/contracts/daemon-wait"
 import { messageFor } from "@legion/envoy-client/errors"
-import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import type { DaemonRestartRetry, LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import {
   type ClaimCapability,
   executePhaseOp,
@@ -55,6 +56,7 @@ export interface LegionToolRuntime {
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
   readonly branchHead: PhaseOpRuntime["branchHead"]
   readonly onWaitDeclared?: (id: string) => void | Promise<void>
+  readonly restart?: Omit<DaemonRestartRetry, "signal" | "toolCallId">
 }
 
 /** Runs one call of the `legion` tool and answers its JSON result; a refusal throws its reason.
@@ -64,6 +66,7 @@ export async function executeLegionTool(
   runtime: LegionToolRuntime,
   input: unknown,
   signal?: AbortSignal,
+  toolCallId?: string,
 ): Promise<unknown> {
   const claim = runtime.claim()
   if (claim === undefined) {
@@ -80,7 +83,12 @@ export async function executeLegionTool(
       branchHead: runtime.branchHead,
       ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
       ...(runtime.env === undefined ? {} : { env: runtime.env }),
-      ...(signal === undefined ? {} : { restart: { signal } }),
+      restart: {
+        ...runtime.restart,
+        ...(signal === undefined ? {} : { signal }),
+        ...(toolCallId === undefined ? {} : { toolCallId }),
+        policy: { kind: "bounded", budgetMs: DAEMON_RESTART_BUDGET_MS },
+      },
     },
     input,
   )
@@ -117,6 +125,7 @@ export async function answerLegionTool(
   args: Record<string, unknown>,
   hooks: LegionToolHooks,
   signal?: AbortSignal,
+  toolCallId?: string,
 ): Promise<unknown> {
   const answer = await executeLegionTool(
     {
@@ -125,6 +134,7 @@ export async function answerLegionTool(
     },
     args,
     signal,
+    toolCallId,
   )
   if (args["op"] === "ready_for_update") {
     try {

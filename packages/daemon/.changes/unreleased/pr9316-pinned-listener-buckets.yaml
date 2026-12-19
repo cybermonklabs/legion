@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The daemon's live-proof rig provisions its NATS buckets with the pinned listener's own
+  fixturebuckets command before starting the listener. The provisioner uses a harness-only
+  NATS user while the listener keeps its production grants. Older listener releases that
+  create their own buckets still run without a provisioner.
+time: 2026-12-14T04:54:58Z
+custom:
+  Issue: pr9316

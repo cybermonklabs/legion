@@ -1704,7 +1704,7 @@ func TestTheRegistrationDeadlineOfADeadProcessIsNotFiredWhileItsRelaunchWaits(t 
 	// The agent registered and never said it was ready; its deadline has nearly run out when the
 	// sweep finds the process gone, and a claim of the wave takes the burst the limiter saved
 	// meanwhile, so the relaunch waits a turn.
-	h.advance(deadline - wakeInterval)
+	h.advance(postHelloDeadline - wakeInterval)
 	queueAhead(h, 1)
 	h.observe(runtime.Gone)
 
@@ -2255,7 +2255,7 @@ func TestALaunchRefusedAtItsTurnLeavesItsBootingProcessWatched(t *testing.T) {
 	// The store answers again, and the agent of that process never registers: its deadline
 	// retires the process and relaunches, which is the whole of what still watches the claim.
 	store.failing = false
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 
 	h.wantCalls("Suspend", 1)
 	h.wantBudgets(Budgets{LaunchFailures: 1})

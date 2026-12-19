@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Workers and supervised controllers now retry startup calls (`claims/register`, `claims/ready`,
+  and controller `/healthz`) until startup succeeds or the host stops, and retry bounded
+  at-most-once daemon calls (`handoff_complete`, `register_gate`, `register_plan`, `stop_task`,
+  `sign_off`, `escalate`, `claims/turn-outcome`, and stopped-watchdog reports) for up to 60
+  minutes with a 5-minute per-attempt bound while preserving proxy `500`, `408`, `429`, and
+  other `5xx` retries plus uncoded `502`/`503`/`504` gateway retries.
+
+  Post-ready setup and the 30-second scheduled `claims/owed` contact reader (`lease: true`) start
+  only after genuine returned ready, while pre-ready reminder and watchdog owed reads stay
+  unmarked and operator controllers stay outside lease reporting. Per-tool-call daemon waits are
+  excluded from stall-watchdog call and step-gap accounting, reactive host-stop hooks cancel
+  pending waits on shutdown, and correlated `daemon_wait` records emit for retries.
+time: 2026-12-13T01:20:00Z
+custom:
+  Issue: pr9316

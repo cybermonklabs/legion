@@ -14,6 +14,7 @@ go_library(
         "answer.go",
         "budgets.go",
         "compact.go",
+        "contactlease.go",
         "delivery.go",
         "endedwork.go",
         "gate.go",
@@ -47,9 +48,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/supervise",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/apihealth",
         "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/daemonwait",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/notify",
@@ -87,6 +90,8 @@ go_test(
         "claudebridge_consumer_test.go",
         "compact_test.go",
         "completion_interleaving_test.go",
+        "contact_contract_test.go",
+        "contactlease_test.go",
         "controller_hold_test.go",
         "credit_paths_test.go",
         "cyberpolicy_test.go",
@@ -169,7 +174,9 @@ go_test(
         "refusedend_test.go",
         "refusedpod_test.go",
         "registered_test.go",
+        "registration_credit_test.go",
         "registration_test.go",
+        "registration_wait_test.go",
         "relaunch_record_table_test.go",
         "relaunch_test.go",
         "relaunch_waits_test.go",
@@ -217,6 +224,7 @@ go_test(
         "start_at_branch_test.go",
         "start_work_test.go",
         "step_suspension_mark_test.go",
+        "supervisionstop_test.go",
         "suspendturn_test.go",
         "table_test.go",
         "takeback_restart_test.go",
@@ -254,6 +262,8 @@ go_test(
         "x86_64",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/api",
+        "//packages/daemon/internal/apihealth",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudebridge",
@@ -297,6 +307,22 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "supervise_contact_race_test",
+    of = "supervise_test",
+    args = [
+        "-test.run",
+        anchored(["TestR1ContactWithConcurrentExpiry"]),
+    ],
+    race = "on",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+        "x86_64",
     ],
 )
 

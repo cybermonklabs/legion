@@ -1,13 +1,17 @@
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound";
-import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import type { DaemonRestartRetry, LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import {
   exportJjSessionAttribution,
   type PaneAttribution,
   paneAttributionOptions,
   sessionIdFromTranscript,
 } from "@legion/pi-shared/jj-attribution";
-import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
+import {
+  bootLegionClaim,
+  claimStepRecord,
+  type LegionClaimBoot,
+} from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
@@ -16,7 +20,7 @@ import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
-import { requiredEnvironment, requiredSecret } from "./classify";
+import { launchWaitIdentity, requiredEnvironment, requiredSecret } from "./classify";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
 
 /** The daemon API contract this build speaks, which its registration states as `pluginContract`
@@ -27,7 +31,8 @@ export interface ClaimSession {
   /** Boots the claim behind a root architect's or a phase worker's pane (`legion.ts` calls it for
    * every Legion session but the controller). A second call while the first runs waits on it; a
    * call once the claim is registered, from its session or another, boots nothing. */
-  readonly bootstrap: (context: SessionContext) => Promise<void>;
+  readonly bootstrap: (context: SessionContext) => Promise<LegionClaimBoot>;
+  readonly signal: AbortSignal;
   /** The claim `sessionID` registered, or undefined: before its registration, and for any other
    * session. */
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
@@ -85,8 +90,8 @@ export function attributionInputs(
  * {@link ClaimSession.firstTurnStarted}, which `legion.ts` calls from `agent_start`, and the
  * bound the boot falls back to is this session's own `claimFirstTurnBoundMs`, so a role brought
  * back with no task of its own still takes its name and still hears what waited for it. Only the
- * claim is deferred: the boot itself is still awaited inside `session_start`, where no turn of
- * this session can begin.
+ * claim is deferred. The host's session_start handler can stop waiting before boot answers;
+ * only the session's actual stop cancels the claim.
  *
  * The transcript is recorded as the bootstrapped session before the registration; the jj
  * attribution (`exportJjSessionAttribution`) runs once it answered, before the capability is set.
@@ -101,34 +106,39 @@ export function attributionInputs(
 export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
+    readonly restart?: DaemonRestartRetry;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
   }
 ): ClaimSession {
   let capability: ClaimCapability | undefined;
-  let booting: Promise<void> | undefined;
-  // The boot's first-turn signal, held from the moment the boot registers it, and whether a turn
-  // of this session has started. Calling it reports a turn and claims nothing: the claim step the
-  // boot runs after `claims/ready` is what takes the name. The two arrive in either order and both
-  // orders take the name exactly once: a turn that starts before the boot registers the signal is
-  // remembered here and reported the moment it registers, and a second turn reports a turn already
-  // reported, which does nothing (`listenForFirstTurn`, `@legion/pi-shared/legion-claim-core`).
+  let booting: Promise<LegionClaimBoot> | undefined;
   let reportFirstTurn: (() => void) | undefined;
   let turnStarted = false;
-  // Aborts as the session's stop begins: the boot's signal (`LegionClaimHost.signal`).
   const stopped = new AbortController();
+  let removeHostStop: (() => void) | undefined;
+  const stop = (): void => {
+    stopped.abort();
+    removeHostStop?.();
+    removeHostStop = undefined;
+  };
 
   const boot = async (
     context: SessionContext,
     sessionID: string,
     bootToken: string,
     daemon: LegionDaemonClient
-  ): Promise<void> => {
+  ): Promise<LegionClaimBoot> => {
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
     const retryState = { conditioned: false, legacy: false };
-    await bootLegionClaim({
+    const identity = deps.restart?.identity ?? launchWaitIdentity(process.env, sessionID);
+    const restart: DaemonRestartRetry | undefined =
+      deps.restart === undefined && identity === undefined
+        ? undefined
+        : { ...deps.restart, ...(identity === undefined ? {} : { identity }) };
+    return bootLegionClaim({
       daemon,
       registration: {
         bootToken,
@@ -154,7 +164,7 @@ export function createClaimSession(
         } catch (error) {
           // Envoy refused the claim because the session's stop has begun: the stop is this
           // boot's too, so the failure ends the claim step quietly (`claimRoleAtFirstTurn`).
-          if (claimRefusedForStop(error)) stopped.abort();
+          if (claimRefusedForStop(error)) stop();
           throw error;
         }
       },
@@ -175,38 +185,53 @@ export function createClaimSession(
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
+      restart,
       stopping: "exiting so the daemon launches it again",
       // A boot the session's stop overtook exits nothing: the stop ends the process itself. A boot
       // that fails while the host's stop runs exits once that stop has ended.
       stop: () => {
-        if (!stopped.signal.aborted) void exitAfterHostStop(deps, 1);
+        if (stopped.signal.aborted) return;
+        try {
+          void exitAfterHostStop(deps, 1);
+        } finally {
+          stop();
+        }
       },
     });
   };
 
-  const bootstrap = async (context: SessionContext): Promise<void> => {
+  const bootstrap = async (context: SessionContext): Promise<LegionClaimBoot> => {
     const sessionID = context.sessionManager.getSessionId();
-    if (capability !== undefined && capability.sessionID !== sessionID) return;
+    if (capability !== undefined && capability.sessionID !== sessionID) return { kind: "stopped" };
     if (booting !== undefined) return booting;
+    if (stopped.signal.aborted) return { kind: "stopped" };
+    const remove = deps.onHostStop?.(stop);
+    if (stopped.signal.aborted) remove?.();
+    else removeHostStop = remove;
 
     booting = requiredSecret(process.env, "LEGION_BOOT_TOKEN").then((bootToken) =>
       boot(context, sessionID, bootToken, deps.daemon())
     );
     try {
-      await booting;
+      const result = await booting;
+      if (result.kind === "stopped") stop();
+      return result;
     } catch (error) {
       booting = undefined;
+      removeHostStop?.();
+      removeHostStop = undefined;
       throw error;
     }
   };
 
   return {
     bootstrap,
+    signal: stopped.signal,
     capability: (sessionID) => (capability?.sessionID === sessionID ? capability : undefined),
     firstTurnStarted: () => {
       turnStarted = true;
       reportFirstTurn?.();
     },
-    stop: () => stopped.abort(),
+    stop,
   };
 }

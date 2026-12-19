@@ -109,13 +109,13 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 				h := newHarness(t)
 				h.reach(StateRegistered)
 				for range limit - 1 {
-					h.advance(deadline)
+					h.advance(postHelloDeadline)
 					h.wantState(StateLaunching)
 					h.connect()
 					h.register()
 				}
 				at := h.clock.Now()
-				h.advance(deadline)
+				h.advance(postHelloDeadline)
 				return h, at
 			},
 			cause:   CauseNeverRegistered,

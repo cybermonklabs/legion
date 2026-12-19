@@ -11,6 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemonwait"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -246,7 +247,7 @@ func jsDigits(s string) bool {
 
 // StallLadderFor is the whole of what a working plugin can legitimately take for role before
 // anything is left for the daemon to do, and so the floor of the daemon's own backstop bound
-// (checkStallBackstops): the longest a call of that worker can run unjudged, the grace over it,
+// (checkStallBackstops): the longest legitimate local call, a daemon restart wait, the call grace,
 // and the two gaps between the ladder's three recovery steps.
 //
 // The longest a call can run is the larger of two numbers, because a worker judges a call by
@@ -260,22 +261,19 @@ func jsDigits(s string) bool {
 // Duration holds (maxStallMilliseconds), which leaves nothing of the Duration for the grace and
 // the two gaps on top of it.
 func (c Config) StallLadderFor(role claim.Role) time.Duration {
-	return saturatingSum(max(c.StallLimits.CallBoundFor(role), StallDeclaredDeadlineCap), c.StallLimits.CallGrace, c.StallLimits.Step, c.StallLimits.Step)
+	return saturatingSum(max(c.StallLimits.CallBoundFor(role), StallDeclaredDeadlineCap), daemonwait.RestartBudget, c.StallLimits.CallGrace, c.StallLimits.Step, c.StallLimits.Step)
 }
 
 // StallBackstopFor is how long after a claim's recorded last step the daemon ends role's turn
 // itself: the bound `worker_stall_backstop_hours` names for that role, and twice the role's own
 // bound (StallLimits.CallBoundFor) where the file names none, which is what the approved spec's
 // Design says — the daemon's backstop bound is twice the role's, so the worker acts first
-// wherever it can act at all. That is eight hours for an implementer and a reviewer and two for
-// every other role and the controller, on the shipped numbers.
+// wherever it can act at all. On the shipped numbers the default is eight hours for an implementer
+// and a reviewer and two hours nine minutes for every other role and the controller.
 //
-// It is never below the floor every named bound must clear (StallLadderFor), which twice the
-// role's bound falls under wherever that bound is below about 35 minutes on the shipped grace
-// and gaps — the ladder starts from the hour a declared deadline may run — or where a deployment
-// has stretched the grace or the step gaps: a default below that floor would have the daemon do
-// the very thing the file is refused for. 0 is the backstop off for that role, which only the
-// file can ask for: no sweep acts on a role whose bound is 0.
+// It is never below the floor every named bound must clear (StallLadderFor): a shorter default
+// could end a healthy call or a call still waiting for the daemon. 0 is the backstop off for that
+// role, which only the file can ask for: no sweep acts on a role whose bound is 0.
 //
 // The doubling saturates (saturatingSum), as the ladder's own sum does: twice a bound at the
 // top of what the reader takes is past what a Duration holds, and a default wrapped negative is
@@ -405,9 +403,10 @@ func checkStallBackstops(cfg Config) error {
 		if StallDeclaredDeadlineCap > called {
 			from = fmt.Sprintf("the hour the host clamps a call's own declared deadline to, longer here than the %s bound a call no deadline judges runs on", calledShown)
 		}
-		return fmt.Errorf("%s is below the whole stall ladder the %s's own plugin runs (%s + %s + 2 × %s = %s, where the first number is %s): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role",
+		return fmt.Errorf("%s is below the whole stall ladder the %s's own plugin runs (%s + %s daemon wait + %s + 2 × %s = %s, where the first number is %s): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role",
 			keyWithDuration(stallBackstopKey+"."+string(role), bound), role,
 			durationShown(max(called, StallDeclaredDeadlineCap), "LEGION_STALL_CALL_BOUND_MS"),
+			daemonwait.RestartBudget,
 			durationShown(cfg.StallLimits.CallGrace, "LEGION_STALL_CALL_GRACE_MS"),
 			durationShown(cfg.StallLimits.Step, "LEGION_STALL_STEP_MS"),
 			durationShown(ladder, "their sum"), from)

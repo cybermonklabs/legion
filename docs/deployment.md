@@ -1203,6 +1203,15 @@ state file, one per session,
 and it outlives every launch of the claim. A fresh launch passes `--session-id <new id>` and seeds the transcript.
 A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
 The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
+
+Every tmux and Kubernetes launch carries `LEGION_CLAIM_TOKEN` from its canonical launch claim beside `LEGION_GENERATION`.
+This is a public claim name, not the boot token or registration secret; the bridge reads it without reconstructing an identity from the current role.
+Legacy or manual bridge launches can omit it.
+For Claude Code, both runtimes set only `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` from the role's resolved stall ladder.
+On the shipped settings this is 7740000 ms for a short role and 18540000 ms for an implementer or reviewer: local call bound, 60-minute daemon wait, 5-minute grace and two 2-minute recovery gaps.
+A larger explicit idle setting survives; a shorter or invalid setting is raised after operator and per-launch environment values are combined.
+`MCP_TOOL_TIMEOUT` is unchanged and Claude Code still gives that overall timeout precedence.
+
 A role moved to Claude Code since its session was
 recorded is refused rather than resumed, naming the Oh My Pi session file. A role moved back to Oh
 My Pi gets its recorded Claude Code transcript passed to `omp --resume`, as every recorded session
@@ -1319,6 +1328,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_ROLE` | sets | The role the pane runs. |
 | `LEGION_ROLE_PROFILE` | sets | `rebuilt` on every launch: the role catalog the daemon records for that launch, so a Claude Code claim whose recorded transcript ran another catalog starts a fresh session rather than keep its earlier system prompt. |
 | `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
+| `LEGION_CLAIM_TOKEN` | sets | The claim's canonical name, which the Claude Code bridge reads beside `LEGION_GENERATION` rather than rebuild an identity from the role: a public name, not the boot token or the registration secret. |
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_DAEMON_URL` | sets | Where the pane's plugin calls this daemon. |
 | `LEGION_STATE_DIR` | sets | The directory the pane writes its own files under: the daemon's state directory, or `<state_dir>/panes` under a pane user, which is the one of the two the pane user may write. |
@@ -1348,6 +1358,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, the value `pane_env` gives it, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`; a value in the daemon's own environment reaches no pane. |
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
 | `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
+| `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` | sets | On a Claude Code pane, the largest of the role's resolved stall ladder, the daemon's own value, `pane_env`'s and the launch's, so a held MCP tool call outlives the daemon's hour-long wait. |
 | `OMP_SESSION_EXCLUSIVE` | sets | `1` on a pane that resumes a recorded Oh My Pi session, which holds that Oh My Pi to the session it was told to resume. |
 | `OMP_SESSION_STORAGE` | sets | `sql`, only on a pane of a runtime given a session database, so its Oh My Pi keeps its session as a row of that database, as a pod's does. This release's daemon gives the runtime none, whatever `session_store` says, so no pane is told it yet. |
 | `OMP_SESSION_SQL_DSN_FILE` | sets | Only beside `OMP_SESSION_STORAGE`: the file holding the session database's URL, never the URL itself, which is a credential. No pane is told it yet, for the same reason. |
@@ -1431,7 +1442,8 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `XDG_*` | removes | Under a pane user, the daemon's own XDG base directories, `XDG_RUNTIME_DIR` among them, are the daemon user's, which the pane user neither reads nor writes. |
 
 - **`pane_env`** refuses every name the runtime sets on a pane itself (its own `LEGION_*` names,
-  the gh variables, `PI_CONFIG_FILES`, `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the
+  including `LEGION_CLAIM_TOKEN`, the gh variables, `PI_CONFIG_FILES`,
+  `LEGION_CONTROLLER`, `LEGION_SLACK_CHANNELS`), the
   variables it sets on every Claude Code pane
   (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_DISABLE_CRON`), the one it sets to `1` on every pane that
   resumes a recorded Oh My Pi session (`OMP_SESSION_EXCLUSIVE`, which holds that Oh My Pi to the
@@ -1450,7 +1462,9 @@ A name in no row of this table is the pane's as the daemon holds it.
   Every process of the host can read tmux's command line, so a secret reaches a pane as a file.
   The loader refuses these at load
   and the runtime again at boot, naming the variable and never its value. A launch whose own
-  variable or secret pointer collides with a `pane_env` name is refused.
+  variable or secret pointer collides with a `pane_env` name is refused, except for a Claude
+  launch's `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`: that value is composed from both sources and the
+  resolved ladder, preserving the largest.
   `PATH` and the four `XDG_*` directories are the operator's to set here; a `PATH` set here
   reaches the pane only inside the `PATH` the pane's own command exports, behind the launcher
   directory, and boot holds it to [the daemon's own rule](#what-a-panes-gh-git-and-jj-are).
@@ -1460,7 +1474,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   `XDG_STATE_HOME: <state_dir>/home/.local/state`; a pane user may not write there (the boot makes
   no `home` in the `0710` state directory), so under one leave the four unset or point them at
   directories provisioned for that user.
-  `OTEL_RESOURCE_ATTRIBUTES` is the one composed name `pane_env` accepts: the runtime composes
+  `OTEL_RESOURCE_ATTRIBUTES` is composed on every pane. The runtime composes
   `PI_CONFIG_FILES` from `pi_config_files` and so refuses that name in the list above, while the
   attributes are the operator's to begin and the runtime's to finish.
   The operator sets the attributes this deployment's spend is billed

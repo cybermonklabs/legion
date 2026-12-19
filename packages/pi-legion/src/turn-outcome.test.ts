@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
+import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { AgentEndEvent } from "@legion/pi-shared/pi-types";
 import { clean, rig, SESSION } from "../test/turn-outcome-test-rig";
+import { createTurnOutcomeReporter } from "./turn-outcome";
 
 const toolCall = () => ({ type: "toolCall", id: "call_1", name: "bash", arguments: {} });
 
@@ -973,4 +975,125 @@ test("a classifier that fails leaves the refused turn reported with no code, and
   expect(warned).toEqual([
     "legion: the host could not class a refused turn; it is reported with no code",
   ]);
+});
+
+test("R1 turn outcome retries immutable generation, sequence and provider refusal fields over HTTP", async () => {
+  const posted: unknown[] = [];
+  let time = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      posted.push(await request.json());
+      return posted.length === 1
+        ? new Response("proxy restarting", { status: 503 })
+        : Response.json({ refusedRun: 1, failed: false });
+    },
+  });
+  const claim = {
+    sessionID: SESSION,
+    tree: "LEGION-208",
+    issue: "LEGION-208",
+    role: "implementer" as const,
+    secret: "U2VjcmV0",
+    claimToken: "legion-legion-legion-208-implementer",
+    generation: 7,
+  };
+  const debugged: string[] = [];
+  const warned: string[] = [];
+  const reporter = createTurnOutcomeReporter({
+    daemon: () => createLegionDaemonClient(String(server.url), { pluginContract: 60 }),
+    claim: () => claim,
+    log: { debug: (line) => debugged.push(line), warn: (line) => warned.push(line) },
+    cyberPolicyRefusal: async () => true,
+    restart: {
+      now: () => time,
+      sleep: async (ms) => {
+        time += ms;
+      },
+    },
+  });
+  try {
+    await reporter.report(SESSION, {
+      messages: [
+        {
+          role: "assistant",
+          stopReason: "error",
+          errorMessage: "provider refused",
+          errorStatus: 403,
+        },
+      ],
+    });
+    expect(posted).toEqual([
+      {
+        claimToken: claim.claimToken,
+        sessionId: SESSION,
+        secret: claim.secret,
+        generation: 7,
+        sequence: 1,
+        outcome: "refused",
+        message: "provider refused",
+        httpStatus: 403,
+        unprompted: true,
+        code: "cyber_policy",
+      },
+      {
+        claimToken: claim.claimToken,
+        sessionId: SESSION,
+        secret: claim.secret,
+        generation: 7,
+        sequence: 1,
+        outcome: "refused",
+        message: "provider refused",
+        httpStatus: 403,
+        unprompted: true,
+        code: "cyber_policy",
+      },
+    ]);
+    expect(time).toBe(500);
+    expect(warned).toEqual([]);
+    expect(debugged).toHaveLength(1);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test("R1 turn outcome host cancellation aborts an unanswered request without rejecting publicly", async () => {
+  const abort = new AbortController();
+  const asked = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<Response>();
+  const state: { signal?: AbortSignal | null; posted: number } = { posted: 0 };
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: 60,
+    fetch: (async (_input, init) => {
+      state.posted += 1;
+      state.signal = init?.signal;
+      asked.resolve();
+      return held.promise;
+    }) as typeof fetch,
+  });
+  const reporter = createTurnOutcomeReporter({
+    daemon: () => client,
+    claim: () => ({
+      sessionID: SESSION,
+      tree: "LEGION-208",
+      issue: "LEGION-208",
+      role: "implementer",
+      secret: "U2VjcmV0",
+      claimToken: "legion-legion-legion-208-implementer",
+      generation: 3,
+    }),
+    log: { debug: () => undefined, warn: () => undefined },
+    cyberPolicyRefusal: async () => false,
+    restart: { signal: abort.signal },
+  });
+  const result = reporter.report(SESSION, {
+    messages: [{ role: "assistant", stopReason: "stop" }],
+  });
+  await asked.promise;
+  abort.abort();
+  await expect(result).resolves.toBeUndefined();
+  expect(state.signal?.aborted).toBe(true);
+  held.resolve(Response.json({ refusedRun: 0, failed: false }));
+  expect(state.posted).toBe(1);
 });

@@ -1457,7 +1457,7 @@ What each part is for:
   ```yaml
   worker_stall_backstop_hours:
     implementer: 6
-    controller: 1.5
+    controller: 2.5
   ```
 
   Each key is a Legion role (`architect`, `planner`, `implementer`, `tester`, `reviewer`,
@@ -1473,18 +1473,32 @@ What each part is for:
   architect is told to the architect above that child. A root architect's own stall is told to
   the controller as well only when the replacement failed that architect's claim.
 
-  A role the file leaves out runs on twice its own worker's bound for a tool call no deadline
-  judges — 8 hours for an implementer and a reviewer, 2 for every other role and the controller —
-  so the worker acts first wherever it can act at all, and never on less than the floor under any
-  bound you set: the whole stall ladder that worker's plugin runs, which on the shipped numbers is
-  the shorter of the two, and which a bound below about 35 minutes makes the default itself. The
-  ladder is the longest one of its calls can legitimately run — the larger of that bound and the
-  hour the host clamps a deadline a call declares for itself to — plus the grace over it and the
-  two gaps between the plugin's three recovery steps. The loader refuses a bound below it, naming
-  the role and that arithmetic
+  A role the file leaves out runs on the larger of twice its own call bound and its whole stall
+  ladder. The shipped defaults are 8 hours for an implementer and a reviewer, and 2 hours
+  9 minutes for every other role and the controller. The ladder is the longest legitimate local
+  call — the larger of the role's call bound and the hour the host caps a declared deadline at —
+  plus the daemon's 60-minute restart wait, the call grace and two recovery gaps. Its shipped
+  minimum is 5 hours 9 minutes for an implementer and a reviewer
+  (4h + 1h + 5m + 2 × 2m), and 2 hours 9 minutes for the other roles
+  (1h + 1h + 5m + 2 × 2m). The loader refuses an explicit nonzero bound below the resolved ladder,
+  naming the role and the arithmetic
   ([Troubleshooting](/legion/legion/troubleshooting/#the-daemon-will-not-start)), because the
   daemon cannot see that ladder running and a shorter bound would end a turn the plugin it backs
   up is still recovering, or a call still inside the deadline it declared for itself.
+
+  Before selecting a daemon image with these floors, read the rendered configuration, deployment
+  environment and referenced `role_config_files`. Raise any incompatible explicit backstop first,
+  then run the candidate binary's `config check --config <rendered-legion.yaml>` with those files
+  available. Only then update the image. Repeat the compatibility read before the first pin
+  deployment; an image-provenance check does not validate stall settings. Rolling back uses the
+  preceding daemon and worker pins; larger compatible backstops can remain.
+
+  Both runtimes set `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`, in milliseconds, from the same resolved
+  ladder for a Claude Code launch: 7740000 for a short role or 18540000 for an implementer or
+  reviewer on the shipped settings. A larger explicit idle setting is preserved; a shorter or
+  invalid one is raised to the ladder after per-launch and operator environment values are
+  combined. Legion does not set `MCP_TOOL_TIMEOUT`: Claude Code's explicit overall timeout keeps
+  its precedence over the idle timeout.
 
   Which calls that watch judges is the call's own business. One is overdue when it has been open
   past the deadline its arguments declared, or its tool's default where they declared none, plus

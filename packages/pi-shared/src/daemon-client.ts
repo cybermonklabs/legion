@@ -1,3 +1,4 @@
+import { DAEMON_ATTEMPT_LIMIT_MS, DAEMON_RESTART_BUDGET_MS } from "@legion/contracts/daemon-wait";
 import { mayHaveReachedServer, outage, retryAfterMs } from "@legion/contracts/http-status";
 import {
   type LegionActivityRequest,
@@ -75,6 +76,16 @@ import {
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { messageFor } from "@legion/envoy-client/errors";
 import type { z } from "zod";
+import {
+  type DaemonWaitEnd,
+  type DaemonWaitIdentity,
+  type DaemonWaitOutcome,
+  daemonWaitBegan,
+  daemonWaitIdentity,
+  daemonWaitLog,
+} from "./daemon-wait";
+
+export type { DaemonWaitIdentity } from "./daemon-wait";
 
 /**
  * The plugin's client for the daemon (`packages/daemon`), the one `extensions/legion.ts` boots
@@ -143,6 +154,10 @@ export interface StateReader {
   readonly secret: string;
 }
 
+export interface DaemonRequestOptions {
+  readonly signal?: AbortSignal;
+}
+
 export interface LegionDaemonClient {
   /** The daemon's whole state, read with `reader`. */
   readonly state: (reader: StateReader) => Promise<LegionState>;
@@ -164,21 +179,25 @@ export interface LegionDaemonClient {
   ) => Promise<LegionIssue | undefined>;
   /** That the daemon is serving, and the project it serves: one word for the controller's boot
    * check, which read the whole state for it before. */
-  readonly health: (options?: { readonly signal?: AbortSignal }) => Promise<LegionHealth>;
+  readonly health: (options?: DaemonRequestOptions) => Promise<LegionHealth>;
   /** The contract the daemon states on its answer, or `undefined` where it states none. It
    * reads the health route's header and parses no body, so it answers for a daemon whose health
    * body this build cannot read: the two numbers are what a reader compares. */
-  readonly daemonContract: (options?: {
-    readonly signal?: AbortSignal;
-  }) => Promise<number | undefined>;
-  readonly register: (input: RegisterInput) => Promise<LegionRegistration>;
+  readonly daemonContract: (options?: DaemonRequestOptions) => Promise<number | undefined>;
+  readonly register: (
+    input: RegisterInput,
+    options?: DaemonRequestOptions
+  ) => Promise<LegionRegistration>;
   /** The same route, for the operator-launched controller: `bootToken` is the capability `legion
    * controller start` fetched, and the answer is the controller's registration. */
-  readonly registerController: (input: RegisterInput) => Promise<LegionControllerRegistration>;
+  readonly registerController: (
+    input: RegisterInput,
+    options?: DaemonRequestOptions
+  ) => Promise<LegionControllerRegistration>;
   /** The agent saying it can be prompted. `signal` aborts the request, its answer's body
    * included: a caller that stops waiting for a daemon that does not answer (the capability
    * schedule's bounded send) aborts it rather than leave it open. */
-  readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
+  readonly ready: (input: ReadyInput, options?: DaemonRequestOptions) => Promise<void>;
   readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
   readonly declareWait: (
     input: z.input<typeof LegionWaitRequest>
@@ -191,23 +210,18 @@ export interface LegionDaemonClient {
   /** The turn's outcome and the run of refused turns the daemon derived, or undefined when the
    * claim retired before it could record the report. */
   readonly turnOutcome: (
-    input: z.input<typeof LegionTurnOutcomeRequest>
+    input: z.input<typeof LegionTurnOutcomeRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionTurnOutcomeResponse> | undefined>;
   /** The session's activity, reported after each turn and on changes. The route answers 204
    * when it records the report and 409 CLAIM_RETIRED when the claim has retired; both are normal.
    * `signal` aborts the request and its body at the host's turn-end or between-turns bound. */
-  readonly activity: (
-    input: ActivityInput,
-    options?: { readonly signal?: AbortSignal }
-  ) => Promise<void>;
+  readonly activity: (input: ActivityInput, options?: DaemonRequestOptions) => Promise<void>;
   /** What this session's claim owes now, read from the daemon's record, and what that work is
    * called (`POST /legion/v1/claims/owed`). It is authenticated by the claim, as `activity` is,
    * and changes nothing. `signal` aborts the request, its answer's body included: the phase
    * reminder bounds the question and aborts it at the bound rather than leave it open. */
-  readonly owed: (
-    input: OwedInput,
-    options?: { readonly signal?: AbortSignal }
-  ) => Promise<LegionOwed>;
+  readonly owed: (input: OwedInput, options?: DaemonRequestOptions) => Promise<LegionOwed>;
   /** The deployment's idle-release records of one window: every release, resume and hold the
    * daemon recorded at or after `since`, oldest first. It is authenticated by the claim, as
    * `activity` is, and the claim's secret rides in the body rather than a query string, which
@@ -216,13 +230,15 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionReleaseRecordsRequest>
   ) => Promise<z.output<typeof LegionReleaseRecordsResponse>>;
   readonly grant: (
-    input: z.input<typeof LegionGrantRequest>
+    input: z.input<typeof LegionGrantRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionGrantResponse>>;
   readonly controllerGrant: (
     input: z.input<typeof LegionControllerGrantRequest>
   ) => Promise<z.output<typeof LegionGrantResponse>>;
   readonly handoffComplete: (
-    input: z.input<typeof LegionHandoffCompleteRequest>
+    input: z.input<typeof LegionHandoffCompleteRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
@@ -246,7 +262,8 @@ export interface LegionDaemonClient {
    * on a basis, the ancestor's document id (`basisArtifactId`), its `basisVersion` and the
    * architect's `reason` (entry 20261125161152 (gate-basis)), which the daemon takes together or not at all. */
   readonly gateRegister: (
-    input: z.input<typeof LegionGateRegisterRequest>
+    input: z.input<typeof LegionGateRegisterRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** The controller's `compact`: the agent on `role` of `issue` has its Oh My Pi session
    * compacted and is then sent the task it owes again, the effect `legion claims compact` runs
@@ -393,7 +410,8 @@ export interface LegionDaemonClient {
    * same architect already sent queues nothing and is answered the same, so one call keeps one id
    * across its retries. Refused for a grant that is no architect's (`ARCHITECT_REQUIRED`). */
   readonly escalate: (
-    input: z.input<typeof LegionEscalateRequest>
+    input: z.input<typeof LegionEscalateRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** A root architect's report that its stall watch stopped short of the step that would free a
    * stuck tool call (`POST /legion/v1/stall/stopped`, entry 20261130090804, stall-stopped): the
@@ -405,10 +423,12 @@ export interface LegionDaemonClient {
    * (`INVALID_STALL_STOP`, `INVALID_STALL_CALL`). A daemon that predates the route answers 404
    * with no code. */
   readonly stallStopped: (
-    input: z.input<typeof LegionStallStoppedRequest>
+    input: z.input<typeof LegionStallStoppedRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   readonly signOff: (
-    input: z.input<typeof LegionSignOffRequest>
+    input: z.input<typeof LegionSignOffRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
   /** `report_defect` (the defect-calls entry): a defect of the change of an issue, found once its
    * task's last step passed, at the head it was seen at. The implementer reports in retro, the
@@ -450,13 +470,15 @@ export interface LegionDaemonClient {
    * `PLAN_NOT_TAKEN`: such an issue takes only a version that changes nothing but the text of its
    * running task `default`. */
   readonly planRegister: (
-    input: z.input<typeof LegionPlanRegisterRequest>
+    input: z.input<typeof LegionPlanRegisterRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionPlanRegisterResponse>>;
   /** The owner's `stop_task` (contract 219): one task of the plan Legion runs for the issue stops,
    * and the issue is held `task-stopped` until a later version of the plan changes that task or,
    * on a root, a person sets the root `todo`. */
   readonly taskStop: (
-    input: z.input<typeof LegionTaskStopRequest>
+    input: z.input<typeof LegionTaskStopRequest>,
+    options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
 }
 
@@ -557,52 +579,12 @@ export class LegionDaemonContractError extends Error {
   }
 }
 
-// Bounds retries of the transient `claims/ready` request: three attempts, the waits between them
-// 1 s, or as long as the answer's `Retry-After` asks but never longer than 30 s. So the retry
-// waits at most 60 s, well inside the daemon's registration deadline, whose default is 360 s
-// (`worker_boot_timeout_seconds` 120 times `worker_boot_registration_deadline_intervals` 3), past
-// which the daemon relaunches a pane that never said it was ready.
 const READY_RETRY_ATTEMPTS = 3;
 const READY_RETRY_DELAY_MS = 1_000;
 const READY_RETRY_AFTER_MAX_MS = 30_000;
 
-function isNetworkOrTimeoutError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  if (error.name === "NetworkError" || error.name === "TimeoutError") return true;
-
-  const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  return (
-    code === "ConnectionRefused" ||
-    code === "ConnectionTimeout" ||
-    code === "EAI_AGAIN" ||
-    code === "ECONNREFUSED" ||
-    code === "ECONNRESET" ||
-    code === "EHOSTUNREACH" ||
-    code === "ENETUNREACH" ||
-    code === "ENOTFOUND" ||
-    code === "ETIMEDOUT" ||
-    (error instanceof TypeError &&
-      (error.message === "Failed to fetch" || error.message === "fetch failed"))
-  );
-}
-
-/** Runs a ready request, retrying only one that can pass on its own: an outage (`outage`: a 5xx, a
- * 408 or a 429) or a network failure. It asks an outage again whatever its body, a body in the
- * daemon's refusal shape included, where `daemonUnreachable` asks none such again: the ready
- * route's own 503 is the daemon's refusal and means "try the ready again" (the daemon could not
- * queue the publication of the issue's role sessions: `ready` in
- * packages/daemon/internal/api/claims.go). The daemon answers no 408 and no 429 itself, so either
- * is a proxy between the session and the daemon. Each Legion host's claim (pi-legion's claim
- * session, claude-envoy's Legion claim) sends its `claims/ready` through it, at boot and after each
- * role regain. It makes `READY_RETRY_ATTEMPTS` attempts, and waits between them 1 s, or what the
- * answer's `Retry-After` asks for where that is longer, but never longer than
- * `READY_RETRY_AFTER_MAX_MS`: a proxy that asks for longer is asked again at that bound. Each
- * failed attempt is said on `log`, the host's own writer.
- *
- * `signal` aborts when the host stops (R24 of dispatch://INFRA-3589). From then on nothing is
- * said and no attempt is made: a wait for the next attempt ends at once, and the call throws the
- * last attempt's error. `sleep` is the wait, a test's own, which ends at once when the signal it
- * is given aborts. */
+/** Ready retries terminal daemon outage answers three times; the outer loop owns transport and
+ * uncoded gateway outages. Retry-After keeps its one-second floor and thirty-second cap. */
 export async function callReadyWithRetry(
   label: string,
   call: () => Promise<void>,
@@ -623,14 +605,16 @@ export async function callReadyWithRetry(
   // Read afresh at each use: the abort comes while an attempt or a wait is pending.
   const stopped = (): boolean => signal?.aborted === true;
   for (let attempt = 1; ; attempt++) {
+    signal?.throwIfAborted();
     try {
       await call();
       return;
     } catch (error) {
       const retryable =
-        error instanceof LegionDaemonApiError
+        daemonUnreachable(error) === undefined &&
+        (error instanceof LegionDaemonApiError
           ? outage(error.status)
-          : isNetworkOrTimeoutError(error);
+          : error instanceof Error && error.name === "NetworkError");
       if (!retryable || stopped()) throw error;
       if (attempt === READY_RETRY_ATTEMPTS) {
         log(`${label} failed after ${attempt} attempts: ${messageFor(error)}`);
@@ -647,135 +631,306 @@ export async function callReadyWithRetry(
   }
 }
 
-/** What a call retried across a daemon restart is told: once, on its first connection failure,
- * the sentence for the host to show (Oh My Pi's `onUpdate` reaches its TUI and RPC client, not
- * the model); the abort signal that ends the wait, checked before every attempt; and the clock it
- * waits on (a test's own). */
+/** Startup is bounded by the host's lifetime; other calls get one hour of daemon time. */
 export interface DaemonRestartRetry {
   readonly onRetrying?: (message: string) => void;
   readonly signal?: AbortSignal;
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  readonly policy?:
+    | { readonly kind: "bounded"; readonly budgetMs: number }
+    | { readonly kind: "startup" };
+  /** Test clock for the fixed attempt bound; aborting answered cancels the pending alarm. */
+  readonly attemptLimit?: (ms: number, answered: AbortSignal) => Promise<void>;
+  readonly toolCallId?: string;
+  readonly identity?: DaemonWaitIdentity;
 }
 
-/** How long a call waits for a restarting daemon, and its backoff from first to longest wait. */
-export const DAEMON_RESTART_BUDGET_MS = 10 * 60_000;
+/** Backoff is shared by bounded calls and startup calls. */
 const DAEMON_RESTART_FIRST_DELAY_MS = 500;
 const DAEMON_RESTART_MAX_DELAY_MS = 30_000;
 
-/** Why a request got no answer from the daemon: `refused` never reached it (nothing was sent: a
- * refused connection, or a 429 whose body is not the daemon's refusal shape, a proxy in front of
- * the daemon turning the request away before it forwarded anything); `dropped` may have reached it
- * (a connection reset or closed before a response, or a 5xx or a 408 whose body is not the
- * daemon's refusal shape: a proxy's page, which it may have sent once the daemon had the request,
- * as a proxy whose own timeout ran out after it forwarded the request answers 408). Each of those
- * statuses is an outage (`outage`), and `mayHaveReachedServer` says which of the two it is.
- * Undefined for everything else, which is never retried: a body in the daemon's refusal shape
- * (`refusalShape`), which is the daemon's answer whatever its status and whether or not it
- * carries a code, such as a claim route's 500 that names no code or the 502 `DISPATCH_FAILED`;
- * and any other body whose status is not an outage, which answers the same request the same way. */
+export class LegionDaemonNoAnswerError extends Error {
+  constructor(
+    readonly label: string,
+    readonly limitMs: number
+  ) {
+    super(`${label}: the Legion daemon did not answer within ${limitMs} ms`);
+    this.name = "LegionDaemonNoAnswerError";
+  }
+}
+
+export type OutsideTheDaemon = <S>(step: () => Promise<S>) => Promise<S>;
+
+function waitFor(ms: number, signal?: AbortSignal): Promise<void> {
+  const waited = Promise.withResolvers<void>();
+  const stop = (): void => {
+    clearTimeout(timer);
+    waited.resolve();
+  };
+  const timer = setTimeout(stop, ms);
+  if (signal?.aborted) stop();
+  else signal?.addEventListener("abort", stop, { once: true });
+  return waited.promise.finally(() => signal?.removeEventListener("abort", stop));
+}
+
+function limitOneAttempt(ms: number, answered: AbortSignal): Promise<void> {
+  const overdue = Promise.withResolvers<void>();
+  const timer = setTimeout(overdue.resolve, ms);
+  answered.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  return overdue.promise;
+}
+
+async function oneAttempt<T>(
+  label: string,
+  call: (signal: AbortSignal, outside: OutsideTheDaemon) => Promise<T>,
+  options: DaemonRestartRetry,
+  remaining: () => number | undefined,
+  time: { readonly paused: () => void; readonly resumed: () => void },
+  ownFailures: Set<unknown>
+): Promise<T> {
+  const attempt = new AbortController();
+  const ended = Promise.withResolvers<never>();
+  const now = options.now ?? Date.now;
+  let attemptRemainingMs = DAEMON_ATTEMPT_LIMIT_MS;
+  let onDaemonSince: number | undefined;
+  let timer: AbortController | undefined;
+  let settled = false;
+  let outsideDepth = 0;
+  const cancel = (): void => {
+    const error = new Error(
+      `${label}: the call was aborted; an attempt may have been applied, so read the record before calling again`
+    );
+    attempt.abort(error);
+    ended.reject(error);
+  };
+  const startLimit = (): void => {
+    onDaemonSince = now();
+    const running = new AbortController();
+    timer = running;
+    const ms = Math.max(0, Math.min(attemptRemainingMs, remaining() ?? attemptRemainingMs));
+    const limitMs = DAEMON_ATTEMPT_LIMIT_MS - attemptRemainingMs + ms;
+    void (options.attemptLimit ?? limitOneAttempt)(ms, running.signal).then(
+      () => {
+        if (running.signal.aborted) return;
+        const error = new LegionDaemonNoAnswerError(label, limitMs);
+        attempt.abort(error);
+        ended.reject(error);
+      },
+      (error: unknown) => {
+        if (!running.signal.aborted) ended.reject(error);
+      }
+    );
+  };
+  const outside: OutsideTheDaemon = async (step) => {
+    attempt.signal.throwIfAborted();
+    if (outsideDepth++ === 0) {
+      timer?.abort();
+      if (onDaemonSince !== undefined) {
+        attemptRemainingMs = Math.max(0, attemptRemainingMs - (now() - onDaemonSince));
+        onDaemonSince = undefined;
+      }
+      time.paused();
+    }
+    try {
+      const value = await step();
+      attempt.signal.throwIfAborted();
+      return value;
+    } catch (error) {
+      ownFailures.add(error);
+      throw error;
+    } finally {
+      if (--outsideDepth === 0 && !settled) {
+        time.resumed();
+        startLimit();
+      }
+    }
+  };
+  options.signal?.throwIfAborted();
+  options.signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const answer = (async () => call(attempt.signal, outside))();
+    if (outsideDepth === 0) startLimit();
+    const value = await Promise.race([answer, ended.promise]);
+    attempt.signal.throwIfAborted();
+    const left = remaining();
+    if (left !== undefined && left <= 0) {
+      const error = new LegionDaemonNoAnswerError(label, 0);
+      attempt.abort(error);
+      throw error;
+    }
+    return value;
+  } finally {
+    settled = true;
+    timer?.abort();
+    options.signal?.removeEventListener("abort", cancel);
+  }
+}
+
+/** A syntactically valid daemon code belongs to the caller. Only uncoded gateway answers override
+ * refusal shape; the proxy outage set stays the shared contract's, including 408, 429 and all 5xx. */
 export function daemonUnreachable(error: unknown): "refused" | "dropped" | undefined {
+  if (error instanceof LegionDaemonNoAnswerError) return "dropped";
   if (error instanceof LegionDaemonApiError) {
+    if (error.code !== undefined) return undefined;
+    if (error.status === 502 || error.status === 503 || error.status === 504) return "dropped";
     if (error.refusalShape || !outage(error.status)) return undefined;
     return mayHaveReachedServer(error.status) ? "dropped" : "refused";
   }
   if (!(error instanceof Error)) return undefined;
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ConnectionRefused" || code === "ECONNREFUSED") return "refused";
-  if (code === "ConnectionClosed" || code === "ECONNRESET" || code === "EPIPE") return "dropped";
+  switch (code) {
+    case "ConnectionRefused":
+    case "ECONNREFUSED":
+    case "ENOTFOUND":
+    case "EAI_AGAIN":
+    case "EHOSTUNREACH":
+    case "ENETUNREACH":
+      return "refused";
+    case "ConnectionClosed":
+    case "ECONNRESET":
+    case "EPIPE":
+    case "ConnectionTimeout":
+    case "ETIMEDOUT":
+    case "ESOCKETTIMEDOUT":
+      return "dropped";
+  }
+  if (error.name === "TimeoutError") return "dropped";
   return error instanceof TypeError &&
     (error.message === "Failed to fetch" || error.message === "fetch failed")
     ? "dropped"
     : undefined;
 }
 
-/**
- * Runs `call` until it gets the daemon's answer, retrying with capped exponential backoff while
- * the daemon is unreachable (`daemonUnreachable`), for up to `DAEMON_RESTART_BUDGET_MS` or until
- * `signal` aborts; an abort during a wait sends no further attempt. Only a call that the daemon
- * applies at most once however often it arrives may run through it: `handoff_complete` (a repeat
- * is answered HANDOFF_ALREADY_RECORDED, or, once the completion moved the issue, refused as no
- * longer the role's phase), `sign_off` (a repeat finds the issue out of accepting and changes
- * nothing), `register_gate` (its fact is keyed by the gate's issue, generation, document,
- * version and Dispatch sequence, and by its basis's document and version where it names one; a
- * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
- * same document and tells no one again), `register_plan` (the daemon judges every give against its
- * store: a repeat of a give it applied is answered as taken while that version is in force, and
- * writes nothing; its answer names the same plan, and the act each running task stands at
- * (`running`) as the record holds it at the repeat, which can be a later act), `stop_task` (a
- * repeat finds the task stopped and changes nothing), `escalate` (the daemon queues one notice per
- * architect and `requestId`, which the call keeps across its attempts, so a repeat queues nothing),
- * `stall/stopped` (the daemon queues one alert per claim, tool call and stop, so a repeat queues
- * nothing) and `claims/turn-outcome` (one outcome per claim, generation and sequence, so a repeat
- * writes the cell its first attempt wrote). `call` is the whole
- * operation, grant mint included, since grants live in the daemon's memory and do not survive
- * its restart. `onRetrying` is told once. A daemon refusal after a dropped attempt is told that
- * the dropped one may have been applied.
- */
+/** Retries at-most-once operations whole, including fresh grants. Local work uses `outside` so
+ * only daemon time consumes the overall budget, attempt limit and tool-call wait credit.
+ * A terminal refusal after a dropped attempt retains the may-have-applied warning. */
 export async function retryWhileDaemonRestarts<T>(
   label: string,
-  call: () => Promise<T>,
+  call: (attempt: AbortSignal, outside: OutsideTheDaemon) => Promise<T>,
   options: DaemonRestartRetry = {}
 ): Promise<T> {
   const { signal } = options;
   const now = options.now ?? Date.now;
-  const sleep =
-    options.sleep ??
-    ((ms: number, abort?: AbortSignal) => {
-      const wait = Promise.withResolvers<void>();
-      const timer = setTimeout(wait.resolve, ms);
-      abort?.addEventListener(
-        "abort",
-        () => {
-          clearTimeout(timer);
-          wait.resolve();
-        },
-        { once: true }
-      );
-      return wait.promise;
-    });
-  const deadline = now() + DAEMON_RESTART_BUDGET_MS;
+  const sleep = options.sleep ?? waitFor;
+  const budgetMs =
+    options.policy?.kind === "bounded" ? options.policy.budgetMs : DAEMON_RESTART_BUDGET_MS;
+  let deadline = now() + budgetMs;
+  const remaining = (): number | undefined =>
+    options.policy?.kind === "startup" ? undefined : deadline - now();
   let delay = DAEMON_RESTART_FIRST_DELAY_MS;
   let told = false;
   let dropped = false;
   let lastFailure: unknown;
-  for (;;) {
-    // An abort during the wait sends nothing more: a write the agent cancelled is never applied.
-    if (signal?.aborted && lastFailure !== undefined) {
-      throw new Error(
-        `${label}: the Legion daemon was unreachable (${messageFor(lastFailure)}) and the call was aborted${dropped ? "; an attempt lost its connection before the daemon answered and may have been applied, so read the record before calling again" : "; call it again once the daemon is back"}`
-      );
-    }
-    try {
-      return await call();
-    } catch (error) {
-      const unreachable = daemonUnreachable(error);
-      if (unreachable === undefined) {
-        if (
-          dropped &&
-          (error instanceof LegionDaemonApiError || error instanceof LegionDaemonContractError)
-        ) {
-          error.message += ` (an earlier attempt of ${label} lost its connection before the daemon answered, and may have been applied: read_record of your own issue says whether it landed)`;
+  const ownFailures = new Set<unknown>();
+  signal?.throwIfAborted();
+  const from = now();
+  const identity = daemonWaitIdentity(options.identity);
+  let endRecord: DaemonWaitEnd | undefined;
+  let observationStarted = false;
+  let outcome: DaemonWaitOutcome = "failed";
+  let attempted = false;
+  let daemonSince: number | undefined = from;
+  let daemonElapsed = 0;
+  const observe = (): void => {
+    if (observationStarted) return;
+    observationStarted = true;
+    endRecord = daemonWaitLog(identity, label, from);
+  };
+  const waited =
+    options.toolCallId === undefined ? undefined : daemonWaitBegan(options.toolCallId, now());
+  let pausedAt = 0;
+  const time = {
+    paused: () => {
+      pausedAt = now();
+      if (daemonSince !== undefined) daemonElapsed += Math.max(0, pausedAt - daemonSince);
+      daemonSince = undefined;
+      waited?.paused(pausedAt);
+    },
+    resumed: () => {
+      const at = now();
+      deadline += at - pausedAt;
+      daemonSince = at;
+      waited?.resumed(at);
+    },
+  };
+  const expired = (): Error => {
+    outcome = "expired";
+    if (attempted) observe();
+    return new Error(
+      `${label}: the Legion daemon was unreachable (${messageFor(lastFailure)}) and stayed so for ${budgetMs / 60_000} minutes${dropped ? "; an attempt lost its connection before the daemon answered and may have been applied, so read the record before calling again" : "; call it again once the daemon is back"}`
+    );
+  };
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const left = remaining();
+      if (left !== undefined && left <= 0) throw expired();
+      try {
+        attempted = true;
+        const value = await oneAttempt(label, call, options, remaining, time, ownFailures);
+        outcome = "success";
+        return value;
+      } catch (error) {
+        if (ownFailures.has(error)) throw error;
+        if (signal?.aborted) throw error;
+        const unreachable = daemonUnreachable(error);
+        if (unreachable === undefined) {
+          outcome = error instanceof LegionDaemonApiError ? "refused" : "failed";
+          if (
+            dropped &&
+            (error instanceof LegionDaemonApiError || error instanceof LegionDaemonContractError)
+          ) {
+            error.message += ` (an earlier attempt of ${label} lost its connection before the daemon answered, and may have been applied: read_record of your own issue says whether it landed)`;
+          }
+          throw error;
         }
-        throw error;
-      }
-      lastFailure = error;
-      dropped ||= unreachable === "dropped";
-      const remaining = deadline - now();
-      if (remaining <= 0) {
-        throw new Error(
-          `${label}: the Legion daemon was unreachable (${messageFor(error)}) and stayed so for ${DAEMON_RESTART_BUDGET_MS / 60_000} minutes${dropped ? "; an attempt lost its connection before the daemon answered and may have been applied, so read the record before calling again" : "; call it again once the daemon is back"}`
+        lastFailure = error;
+        dropped ||= unreachable === "dropped";
+        observe();
+        const left = remaining();
+        if (left !== undefined && left <= 0) throw expired();
+        if (!told) {
+          told = true;
+          const bound =
+            options.policy?.kind === "startup"
+              ? "until startup succeeds or the host stops"
+              : `for up to ${budgetMs / 60_000} minutes`;
+          const reason =
+            error instanceof LegionDaemonApiError
+              ? `HTTP ${error.status}`
+              : error instanceof LegionDaemonNoAnswerError
+                ? "attempt timed out"
+                : "transport unavailable";
+          const message = `The Legion daemon is unreachable, most likely restarting (${reason}); ${label} is being retried ${bound}.`;
+          console.error(`[legion] ${message}`);
+          options.onRetrying?.(message);
+        }
+        const asked = error instanceof LegionDaemonApiError ? error.retryAfterMs : 0;
+        await sleep(
+          Math.min(
+            Math.max(delay, Math.min(asked, DAEMON_RESTART_MAX_DELAY_MS)),
+            left ?? DAEMON_RESTART_MAX_DELAY_MS
+          ),
+          signal
         );
+        delay = Math.min(delay * 2, DAEMON_RESTART_MAX_DELAY_MS);
       }
-      if (!told && !signal?.aborted) {
-        told = true;
-        const message = `The Legion daemon is unreachable, most likely restarting (${messageFor(error)}); ${label} is being retried for up to ${DAEMON_RESTART_BUDGET_MS / 60_000} minutes.`;
-        console.error(`[legion] ${message}`);
-        options.onRetrying?.(message);
-      }
-      if (!signal?.aborted) await sleep(Math.min(delay, remaining), signal);
-      delay = Math.min(delay * 2, DAEMON_RESTART_MAX_DELAY_MS);
     }
+  } catch (error) {
+    if (signal?.aborted) {
+      outcome = "cancelled";
+      if (attempted) observe();
+    }
+    throw error;
+  } finally {
+    const at = now();
+    waited?.ended(at);
+    endRecord?.(
+      at,
+      daemonElapsed + (daemonSince === undefined ? 0 : Math.max(0, at - daemonSince)),
+      outcome
+    );
   }
 }
 
@@ -933,6 +1088,7 @@ export function createLegionDaemonClient(
     readonly text: string;
     readonly daemonContract: number | undefined;
   }> => {
+    signal?.throwIfAborted();
     const credential: Record<string, string> =
       reader === undefined
         ? {}
@@ -948,6 +1104,7 @@ export function createLegionDaemonClient(
       ...(signal === undefined ? {} : { signal }),
     });
     const text = await response.text();
+    signal?.throwIfAborted();
     const daemonContract = statedContract(response.headers);
     if (response.ok) return { status: response.status, text, daemonContract };
     const asked = retryAfterMs(response.headers);
@@ -1061,19 +1218,27 @@ export function createLegionDaemonClient(
     // its health body carries, so this parses no schema.
     daemonContract: async (reading) =>
       (await call("GET", "/healthz", undefined, reading?.signal)).daemonContract,
-    register: (input) => read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input),
-    registerController: (input) =>
-      read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input),
+    register: (input, options) =>
+      read("POST", "/legion/v1/claims/register", LegionRegisterResponse, input, options?.signal),
+    registerController: (input, options) =>
+      read(
+        "POST",
+        "/legion/v1/claims/register",
+        LegionControllerRegisterResponse,
+        input,
+        options?.signal
+      ),
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
     readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
-    turnOutcome: async (input) => {
+    turnOutcome: async (input, options) => {
       try {
         return await post(
           "/legion/v1/claims/turn-outcome",
           LegionTurnOutcomeRequest,
           LegionTurnOutcomeResponse,
-          input
+          input,
+          options?.signal
         );
       } catch (error) {
         if (retiredClaimRefusal(error)) return undefined;
@@ -1108,15 +1273,17 @@ export function createLegionDaemonClient(
         LegionReleaseRecordsResponse,
         input
       ),
-    grant: (input) => post("/legion/v1/grants", LegionGrantRequest, LegionGrantResponse, input),
+    grant: (input, options) =>
+      post("/legion/v1/grants", LegionGrantRequest, LegionGrantResponse, input, options?.signal),
     controllerGrant: (input) =>
       post("/legion/v1/grants", LegionControllerGrantRequest, LegionGrantResponse, input),
-    handoffComplete: (input) =>
+    handoffComplete: (input, options) =>
       post(
         "/legion/v1/handoff/complete",
         LegionHandoffCompleteRequest,
         LegionHandoffCompleteResponse,
-        input
+        input,
+        options?.signal
       ),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),
@@ -1195,20 +1362,38 @@ export function createLegionDaemonClient(
         LegionIntakeDiscardResponse,
         input
       ),
-    gateRegister: (input) =>
-      post("/legion/v1/gates/register", LegionGateRegisterRequest, LegionEmptyResponse, input),
+    gateRegister: (input, options) =>
+      post(
+        "/legion/v1/gates/register",
+        LegionGateRegisterRequest,
+        LegionEmptyResponse,
+        input,
+        options?.signal
+      ),
     waveRelease: (input) =>
       post("/legion/v1/waves/release", LegionWaveReleaseRequest, LegionWaveReleaseResponse, input),
     phaseBackward: (input) =>
       post("/legion/v1/phase/backward", LegionPhaseBackwardRequest, LegionEmptyResponse, input),
     phaseRetry: (input) =>
       post("/legion/v1/phase/retry", LegionPhaseRetryRequest, LegionEmptyResponse, input),
-    escalate: (input) =>
-      post("/legion/v1/escalations", LegionEscalateRequest, LegionEmptyResponse, input),
-    stallStopped: (input) =>
-      post("/legion/v1/stall/stopped", LegionStallStoppedRequest, LegionEmptyResponse, input),
-    signOff: (input) =>
-      post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input),
+    escalate: (input, options) =>
+      post(
+        "/legion/v1/escalations",
+        LegionEscalateRequest,
+        LegionEmptyResponse,
+        input,
+        options?.signal
+      ),
+    stallStopped: (input, options) =>
+      post(
+        "/legion/v1/stall/stopped",
+        LegionStallStoppedRequest,
+        LegionEmptyResponse,
+        input,
+        options?.signal
+      ),
+    signOff: (input, options) =>
+      post("/legion/v1/signoff", LegionSignOffRequest, LegionEmptyResponse, input, options?.signal),
     reportDefect: (input) =>
       post(
         "/legion/v1/defects/report",
@@ -1229,14 +1414,21 @@ export function createLegionDaemonClient(
       post("/legion/v1/children/rerun", LegionChildRequest, LegionEmptyResponse, input),
     reviewAssign: (input) =>
       post("/legion/v1/reviews/assign", LegionReviewAssignRequest, LegionEmptyResponse, input),
-    planRegister: (input) =>
+    planRegister: (input, options) =>
       post(
         "/legion/v1/plans/register",
         LegionPlanRegisterRequest,
         LegionPlanRegisterResponse,
-        input
+        input,
+        options?.signal
       ),
-    taskStop: (input) =>
-      post("/legion/v1/tasks/stop", LegionTaskStopRequest, LegionEmptyResponse, input),
+    taskStop: (input, options) =>
+      post(
+        "/legion/v1/tasks/stop",
+        LegionTaskStopRequest,
+        LegionEmptyResponse,
+        input,
+        options?.signal
+      ),
   };
 }

@@ -23,16 +23,17 @@ import (
 )
 
 const (
-	testToken   claim.Token = "legion-legion-legion-209-implementer"
-	rootToken   claim.Token = "legion-legion-legion-208-architect"
-	testBoot                = 120 * time.Second
-	testRPC                 = 5 * time.Second
-	testProbe               = 30 * time.Second
-	testStop                = 10 * time.Second
-	intervals               = 3
-	deadline                = testBoot * intervals
-	session                 = "ses_implementer"
-	sessionFile             = "/state/sessions/implementer.jsonl"
+	testToken         claim.Token = "legion-legion-legion-209-implementer"
+	rootToken         claim.Token = "legion-legion-legion-208-architect"
+	testBoot                      = 120 * time.Second
+	testRPC                       = 5 * time.Second
+	testProbe                     = 30 * time.Second
+	testStop                      = 10 * time.Second
+	intervals                     = 3
+	deadline                      = testBoot * intervals
+	postHelloDeadline             = 66 * time.Minute
+	session                       = "ses_implementer"
+	sessionFile                   = "/state/sessions/implementer.jsonl"
 )
 
 var epoch = time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)

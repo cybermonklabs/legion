@@ -3,30 +3,43 @@ package claudebridge
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/daemonwait"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/timewords"
 )
 
-// reportTimeout bounds one report's call. A turn's outcome is a few hundred bytes to a daemon on
-// the cluster network, and the report is made from a goroutine of its own, so the bound is there
-// for a daemon that accepts the connection and never answers rather than for a slow one.
-const reportTimeout = 15 * time.Second
+const (
+	firstPause   = 500 * time.Millisecond
+	longestPause = 30 * time.Second
+)
 
-// errReportTimeout is the cause a report's context ends with when reportTimeout passes on the
-// bridge's clock, so the pane's line says the bound rather than the cancel that carried it.
-var errReportTimeout = fmt.Errorf("the daemon gave no answer within the report's bound of %s", reportTimeout)
+var (
+	errReportTimeout  = fmt.Errorf("the daemon gave no answer within the report's bound of %s", timewords.Words(daemonwait.RestartBudget))
+	errAttemptTimeout = fmt.Errorf("the daemon gave no answer within %s", timewords.Words(daemonwait.AttemptLimit))
+	waitProducerID    = rand.Text()
+	waitSequence      atomic.Uint64
+)
 
 // turnReports is the bridge as the Claude Code backend's producer of turn outcomes: every turn the
 // bridge ends is reported to the daemon, clean or refused, with the bridge's own sequence within
@@ -50,6 +63,10 @@ var errReportTimeout = fmt.Errorf("the daemon gave no answer within the report's
 // bridge's exit cuts short is a turn the daemon never hears of, which counts neither way, and the
 // bridge is torn down only when its pane is ending.
 type turnReports struct {
+	ctx        context.Context
+	pending    sync.WaitGroup
+	claimToken claim.Token
+	sessionID  string
 	url        string
 	bootToken  string
 	generation uint64
@@ -71,7 +88,7 @@ type turnReports struct {
 // no daemon, no boot token file or no generation: a bridge run by hand reports to nobody. A boot
 // token file it cannot read is the same, said once, since nothing it could report would
 // authenticate.
-func startTurnReports(cfg Config, logger *log.Logger) *turnReports {
+func startTurnReports(ctx context.Context, cfg Config, logger *log.Logger) *turnReports {
 	if cfg.DaemonURL == "" || cfg.BootTokenFile == "" || cfg.Generation == 0 {
 		logger.Printf("reporting no turn outcomes: this pane names %s", missingReportInputs(cfg))
 		return nil
@@ -84,6 +101,9 @@ func startTurnReports(cfg Config, logger *log.Logger) *turnReports {
 	// The report sends over http.DefaultTransport with a record of each TLS handshake timeout it
 	// meets (turnTLSTimeouts), which hands the report the transport's own error.
 	return &turnReports{
+		ctx:        ctx,
+		claimToken: cfg.ClaimToken,
+		sessionID:  cfg.SessionID,
 		url:        strings.TrimSuffix(cfg.DaemonURL, "/") + "/legion/v1/claims/turn-outcome",
 		bootToken:  strings.TrimSpace(string(token)),
 		generation: cfg.Generation,
@@ -154,88 +174,264 @@ func (r *turnReports) turnEnded(sequence uint64, refusal string, status int, pro
 			request.HTTPStatus = status
 		}
 	}
-	go r.post(request)
+	sessionID := r.sessionID
+	r.pending.Add(1)
+	go func() {
+		defer r.pending.Done()
+		r.post(request, sessionID)
+	}()
 	return sequence
+}
+
+func (r *turnReports) stop() {
+	if r != nil {
+		r.pending.Wait()
+	}
 }
 
 // post makes one report and logs what the daemon made of it. A retired-claim refusal is a
 // normal end of the claim; every other refusal is logged.
-func (r *turnReports) post(request claim.TurnOutcomeRequest) {
+func (r *turnReports) post(request claim.TurnOutcomeRequest, sessionID string) {
 	body, err := json.Marshal(request)
 	if err != nil {
 		r.log.Printf("could not encode the outcome of turn %d: %v", request.Sequence, err)
 		return
 	}
-	// The call's bound, reportTimeout, runs on the bridge's clock; ending the request's context
-	// ends its dial, its wait for an answer and its read of the body alike, and the cause it ends
-	// with, errReportTimeout, is what the line says.
-	ctx, cancel := context.WithCancelCause(context.Background())
-	defer cancel(nil)
-	go func() {
-		select {
-		case <-r.clock.After(reportTimeout):
-			cancel(errReportTimeout)
-		case <-ctx.Done():
+	wait := turnReportWait{
+		started: r.clock.Now(),
+		record: daemonWaitRecord{
+			Event: "daemon_wait", Version: 1, Producer: "go-turn-report", ProducerID: waitProducerID,
+			ClaimToken: string(r.claimToken), SessionID: sessionID, Generation: request.Generation,
+			Operation: "claims/turn-outcome",
+		},
+	}
+	outcome := "failed"
+	defer func() {
+		if wait.record.WaitID == "" {
+			return
 		}
+		now := r.clock.Now()
+		wait.record.Phase, wait.record.Outcome = "end", outcome
+		wait.record.AtMS = now.UnixMilli()
+		wait.record.ElapsedDaemonWaitMS = max(0, now.Sub(wait.started).Milliseconds())
+		r.writeWaitRecord(wait.record)
 	}()
-	post, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url, bytes.NewReader(body))
+	answer, err := r.deliver(r.ctx, request, body, &wait)
 	if err != nil {
-		r.log.Printf("could not report the outcome of turn %d: %v", request.Sequence, redact.RequestError("the daemon", r.url, err))
-		return
-	}
-	post.Header.Set("Content-Type", "application/json")
-	// LEGION_DAEMON_URL is the daemon's daemon_url, which can carry a user name and a password: a
-	// report that got no answer is named through redact.RequestError, so neither the URL's
-	// credential nor the host a dial's error names (a password's tail, when it holds an unencoded
-	// "@") is logged.
-	response, err := r.client.Do(post)
-	if err != nil {
-		shown := redact.RequestError("the daemon", r.url, err)
-		if cause := context.Cause(ctx); cause != nil {
-			shown = fmt.Errorf("%w (%v)", cause, shown)
+		switch {
+		case errors.Is(err, errReportTimeout):
+			outcome = "expired"
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			outcome = "cancelled"
 		}
-		r.log.Printf("could not report the outcome of turn %d (%s): %v", request.Sequence, request.Outcome, shown)
+		if wait.attempted && (outcome == "expired" || outcome == "cancelled") {
+			r.beginWait(&wait)
+		}
+		r.log.Printf("could not report the outcome of turn %d (%s): %v", request.Sequence, request.Outcome, redact.RequestError("the daemon", r.url, err))
 		return
 	}
-	defer func() { _ = response.Body.Close() }()
-	answer, decoded, retired := decodeTurnOutcome(ctx, response)
+	var decoded claim.TurnOutcomeResponse
 	switch {
-	case retired:
-		return
-	case response.StatusCode/100 != 2:
-		r.log.Printf("the daemon refused the outcome of turn %d (%s): %s", request.Sequence, request.Outcome, answer)
+	case answer.code == http.StatusConflict && retiredClaimRefusal(answer.body):
+		// The daemon answered: the claim retired, which ends its reports and is logged by nobody.
+		outcome = "refused"
+	case answer.code/100 != 2:
+		outcome = "refused"
+		r.log.Printf("the daemon refused the outcome of turn %d (%s): HTTP %d", request.Sequence, request.Outcome, answer.code)
+	case json.Unmarshal(answer.body, &decoded) != nil || len(answer.body) == 0:
+		r.log.Printf("could not read the daemon's answer to the outcome of turn %d: invalid turn outcome response", request.Sequence)
 	case decoded.Failed:
-		// claim.TurnOutcomeResponse says which report sets Failed.
-		r.log.Printf("the daemon failed this claim: turn %d ran no prompt of the daemon's and the provider refused it with an error that cannot clear (%s)", request.Sequence, request.Message)
+		outcome = "success"
+		r.log.Printf("the daemon failed this claim: turn %d ran no prompt of the daemon's and the provider refused it with an error that cannot clear", request.Sequence)
 	case decoded.RefusedRun > 0:
+		outcome = "success"
 		r.log.Printf("reported turn %d as %s; the daemon counts %d refused turns in a row", request.Sequence, request.Outcome, decoded.RefusedRun)
+	default:
+		outcome = "success"
 	}
 }
 
-// decodeTurnOutcome reads the outcome, the refusal text, and whether the answer is the
-// retired-claim refusal.
-func decodeTurnOutcome(ctx context.Context, response *http.Response) (string, claim.TurnOutcomeResponse, bool) {
-	var decoded claim.TurnOutcomeResponse
-	body, err := readAnswer(response)
+type daemonAnswer struct {
+	code int
+	body []byte
+}
+
+type daemonWaitRecord struct {
+	Event               string `json:"event"`
+	Version             int    `json:"version"`
+	Producer            string `json:"producer"`
+	ProducerID          string `json:"producerId"`
+	WaitID              string `json:"waitId"`
+	ClaimToken          string `json:"claimToken"`
+	SessionID           string `json:"sessionId"`
+	Generation          uint64 `json:"generation"`
+	Operation           string `json:"operation"`
+	Phase               string `json:"phase"`
+	AtMS                int64  `json:"atMs"`
+	ElapsedDaemonWaitMS int64  `json:"elapsedDaemonWaitMs"`
+	Outcome             string `json:"outcome"`
+}
+
+type turnReportWait struct {
+	started   time.Time
+	attempted bool
+	observed  bool
+	record    daemonWaitRecord
+}
+
+func (r *turnReports) beginWait(wait *turnReportWait) {
+	if wait.observed {
+		return
+	}
+	wait.observed = true
+	if !waitIdentityPart(wait.record.ClaimToken) || !waitIdentityPart(wait.record.SessionID) || wait.record.Generation == 0 {
+		r.log.Print("daemon wait observation unavailable: missing or invalid launch identity")
+		return
+	}
+	wait.record.WaitID = strconv.FormatUint(waitSequence.Add(1), 10)
+	wait.record.Phase, wait.record.Outcome = "start", "waiting"
+	wait.record.AtMS = wait.started.UnixMilli()
+	r.writeWaitRecord(wait.record)
+}
+
+func waitIdentityPart(value string) bool {
+	if len(value) == 0 || len(value) > 512 {
+		return false
+	}
+	for _, ch := range value {
+		if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' || ch == '_' || ch == '.' || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (r *turnReports) writeWaitRecord(record daemonWaitRecord) {
+	encoded, _ := json.Marshal(record)
+	r.log.Print(string(encoded))
+}
+
+func (r *turnReports) deliver(ctx context.Context, request claim.TurnOutcomeRequest, body []byte, wait *turnReportWait) (daemonAnswer, error) {
+	// Only this channel ages the report, including every attempt's body and every retry pause.
+	bound := r.clock.After(daemonwait.RestartBudget)
+	pause := firstPause
+	for waiting := false; ; waiting = true {
+		select {
+		case <-ctx.Done():
+			return daemonAnswer{}, ctx.Err()
+		case <-bound:
+			return daemonAnswer{}, errReportTimeout
+		default:
+		}
+		wait.attempted = true
+		answer, err := r.attempt(ctx, body, bound)
+		if !notServing(answer, err) {
+			return answer, err
+		}
+		r.beginWait(wait)
+		if !waiting {
+			r.log.Printf("the Legion daemon is unreachable, most likely restarting; the outcome of turn %d (%s) is being sent again for up to %s",
+				request.Sequence, request.Outcome, timewords.Words(daemonwait.RestartBudget))
+		}
+		select {
+		case <-ctx.Done():
+			return daemonAnswer{}, ctx.Err()
+		case <-bound:
+			return daemonAnswer{}, errReportTimeout
+		case <-r.clock.After(pause):
+		}
+		pause = min(2*pause, longestPause)
+	}
+}
+
+func (r *turnReports) attempt(parent context.Context, body []byte, bound <-chan time.Time) (daemonAnswer, error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	post, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url, bytes.NewReader(body))
 	if err != nil {
-		if cause := context.Cause(ctx); cause != nil {
-			err = fmt.Errorf("%w (%v)", cause, err)
-		}
-		return fmt.Sprintf("%s (its answer could not be read: %v)", response.Status, err), decoded, false
+		return daemonAnswer{}, err
 	}
-	if response.StatusCode == http.StatusConflict {
-		var refusal struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
+	post.Header.Set("Content-Type", "application/json")
+	attemptBound := r.clock.After(daemonwait.AttemptLimit)
+	var answer daemonAnswer
+	var failure error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if failure = ctx.Err(); failure != nil {
+			return
 		}
-		if json.Unmarshal(body, &refusal) == nil && refusal.Code == claim.RetiredClaimCode && refusal.Error != "" {
-			return "", decoded, true
+		response, err := r.client.Do(post)
+		if err != nil {
+			failure = err
+			return
 		}
+		defer func() { _ = response.Body.Close() }()
+		answer.code = response.StatusCode
+		answer.body, failure = readAnswer(response)
+	}()
+	select {
+	case <-parent.Done():
+		err = parent.Err()
+	case <-bound:
+		err = errReportTimeout
+	case <-attemptBound:
+		err = errAttemptTimeout
+	case <-done:
+		return answer, failure
 	}
-	if json.Unmarshal(body, &decoded) != nil || len(body) == 0 {
-		return fmt.Sprintf("%s %s", response.Status, strings.TrimSpace(string(body))), decoded, false
+	// A cancelled attempt must finish before its replacement, or bridge shutdown, can finish.
+	cancel()
+	<-done
+	return daemonAnswer{}, err
+}
+
+func notServing(answer daemonAnswer, err error) bool {
+	if err != nil {
+		if errors.Is(err, errAttemptTimeout) {
+			return true
+		}
+		if errors.Is(err, context.Canceled) {
+			return false
+		}
+		var unresolved *net.DNSError
+		var timeout interface{ Timeout() bool }
+		for _, end := range []error{syscall.ECONNREFUSED, syscall.EHOSTUNREACH, syscall.ENETUNREACH,
+			syscall.ECONNRESET, syscall.EPIPE, syscall.ETIMEDOUT, io.EOF, io.ErrUnexpectedEOF} {
+			if errors.Is(err, end) {
+				return true
+			}
+		}
+		return errors.As(err, &unresolved) || errors.As(err, &timeout) && timeout.Timeout()
 	}
-	return response.Status, decoded, false
+	if !httpoutage.Is(answer.code) {
+		return false
+	}
+	var refusal map[string]json.RawMessage
+	if json.Unmarshal(answer.body, &refusal) != nil {
+		return true
+	}
+	var message string
+	if json.Unmarshal(refusal["error"], &message) != nil || message == "" {
+		return true
+	}
+	var code string
+	if value, present := refusal["code"]; present {
+		// Invalid optional codes invalidate the refusal, just as LegionErrorResponse does.
+		return json.Unmarshal(value, &code) != nil || code == ""
+	}
+	return answer.code == http.StatusBadGateway || answer.code == http.StatusServiceUnavailable || answer.code == http.StatusGatewayTimeout
+}
+
+// retiredClaimRefusal is whether a 409 answer's body is the daemon's retired-claim refusal: its
+// code and a sentence. A retired claim's report is a normal end of the claim, not a refusal to log.
+func retiredClaimRefusal(body []byte) bool {
+	var refusal struct {
+		Code  string `json:"code"`
+		Error string `json:"error"`
+	}
+	return json.Unmarshal(body, &refusal) == nil && refusal.Code == claim.RetiredClaimCode && refusal.Error != ""
 }
 
 // readAnswer reads at most maxAnswerBytes of the daemon's answer: a refusal is a sentence, and

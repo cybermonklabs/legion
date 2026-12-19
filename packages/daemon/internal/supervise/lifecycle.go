@@ -435,6 +435,10 @@ func (m *Machine) watchAgain() {
 		if !armed(TimerRegistration) {
 			m.armRegistration()
 		}
+	case StateReady, StateWorking, StateIdle:
+		if w := m.contact.lease; w.sequence != 0 && !armed(TimerContactLease) {
+			m.armAt(TimerContactLease, w.origin.Add(w.allowance+w.credit), "")
+		}
 	}
 	if p := m.claim.Pending; p != nil && !m.processGone && m.outstandingPrompt(p.ID) && p.ConfirmedAt.IsZero() && !armed(TimerTurn) {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)

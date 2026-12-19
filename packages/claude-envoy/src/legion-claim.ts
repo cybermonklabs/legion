@@ -5,8 +5,14 @@ import { daemonContract } from "@legion/contracts/daemon-contract"
 import { messageFor } from "@legion/envoy-client/errors"
 import { readSecretFile } from "@legion/envoy-client/secret-file"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
+import { type ClaimContactSchedule, startClaimContact } from "@legion/pi-shared/claim-contact"
 import { claimFirstTurnBoundMs } from "@legion/pi-shared/claim-first-turn-bound"
-import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import {
+  createLegionDaemonClient,
+  type DaemonRestartRetry,
+  type LegionDaemonClient,
+} from "@legion/pi-shared/daemon-client"
+import type { DaemonWaitIdentity } from "@legion/pi-shared/daemon-wait"
 import { bootLegionClaim, type LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import pkg from "../package.json" with { type: "json" }
@@ -37,6 +43,15 @@ export interface LegionPane {
   readonly bootToken: string
   readonly configDir: string
   readonly launcherSaves: boolean
+  readonly claimToken?: string
+  readonly generation?: number
+}
+
+function parseLaunchGeneration(raw: string | undefined): number | undefined {
+  const value = configuredValue(raw)
+  if (value === undefined || !/^[1-9][0-9]*$/.test(value)) return undefined
+  const generation = Number(value)
+  return Number.isSafeInteger(generation) ? generation : undefined
 }
 
 export async function legionPane(env: NodeJS.ProcessEnv): Promise<LegionPane | undefined> {
@@ -51,6 +66,8 @@ export async function legionPane(env: NodeJS.ProcessEnv): Promise<LegionPane | u
     }
     return value
   }
+  const claimToken = configuredValue(env["LEGION_CLAIM_TOKEN"])
+  const generation = parseLaunchGeneration(env["LEGION_GENERATION"])
   return {
     daemonUrl: required("LEGION_DAEMON_URL"),
     configDir: required("CLAUDE_CONFIG_DIR"),
@@ -59,6 +76,8 @@ export async function legionPane(env: NodeJS.ProcessEnv): Promise<LegionPane | u
         ? required("LEGION_BOOT_TOKEN")
         : await readSecretFile("LEGION_BOOT_TOKEN_FILE", pointer),
     launcherSaves: configuredValue(env["LEGION_CLAUDE_SESSION_ID"]) !== undefined,
+    ...(claimToken === undefined ? {} : { claimToken }),
+    ...(generation === undefined ? {} : { generation }),
   }
 }
 
@@ -193,8 +212,7 @@ export const ROLE_CLAIM_WAIT_MS = SESSION_LIVE_WINDOW_MS + ROLE_CLAIM_RETRY_MS
 export interface LegionClaim {
   /** The registered claim, or undefined until `claims/register` has answered. */
   readonly capability: () => ClaimCapability | undefined
-  /** Settles once the boot has run: ready sent, or the failure reported. Never rejects. */
-  readonly booted: Promise<void>
+  readonly booted: Promise<LegionClaimBoot>
   /** Settles once the boot's last step has run — the Envoy role claimed at this session's first
    * turn or at the bound, or the refusal logged and the pane stopped — and at once for a boot
    * that never reached that step (`LegionClaimBoot.claimed`). Never rejects. */
@@ -237,13 +255,8 @@ export function startLegionClaim(deps: {
   readonly log: (line: string) => void
   /** Ends the pane's Claude Code, this server's parent, so the daemon launches the claim again. */
   readonly stop: () => void
-  /** Registers the step that takes this session's Envoy name, to be run once a turn of this
-   * session has started: the channel server holds it in a slot the phase hook's
-   * `UserPromptSubmit` calls, the only sight this process has of a turn beginning
-   * (`./legion-phase-hook`). It is called once the boot has registered, and a prompt submitted
-   * before that — the bridge's seeding `/rename`, which runs before any claim exists — runs
-   * nothing, so the name is never taken ahead of the daemon's task
-   * (`src/envoy-channel-server.ts`). */
+  /** The server retains real turns while boot waits for the transcript or registration.
+   * It excludes the bridge's /rename seed, which must not take the role before the task. */
   readonly onFirstTurn: (claim: () => void) => void
   /**
    * How long a claim refused by a standing claim under this very session id keeps asking before
@@ -257,13 +270,30 @@ export function startLegionClaim(deps: {
    * will not wait 30 seconds. */
   readonly env?: NodeJS.ProcessEnv
   readonly pollMs?: number
+  readonly restart?: DaemonRestartRetry
 }): LegionClaim {
   let capability: ClaimCapability | undefined
+  let contactSchedule: ClaimContactSchedule | undefined
   const { sessionID } = deps
   const roleWaitMs = deps.roleWaitMs ?? ROLE_CLAIM_WAIT_MS
   const roleRetryMs = deps.roleRetryMs ?? ROLE_CLAIM_RETRY_MS
   const retryState = { conditioned: false, legacy: false }
-
+  const launchIdentity: DaemonWaitIdentity | undefined =
+    deps.restart?.identity ??
+    (deps.pane.claimToken !== undefined && deps.pane.generation !== undefined
+      ? {
+          claimToken: deps.pane.claimToken,
+          sessionId: sessionID,
+          generation: deps.pane.generation,
+        }
+      : undefined)
+  const restart: DaemonRestartRetry | undefined =
+    deps.restart === undefined && launchIdentity === undefined
+      ? undefined
+      : {
+          ...deps.restart,
+          ...(launchIdentity === undefined ? {} : { identity: launchIdentity }),
+        }
   const boot = async (): Promise<LegionClaimBoot> => {
     const transcript = await waitForTranscript(
       deps.pane.configDir,
@@ -274,7 +304,7 @@ export function startLegionClaim(deps: {
     if (deps.pane.launcherSaves) {
       await waitForSavedTranscript(transcript, deps.signal, deps.pollMs)
     }
-    return await bootLegionClaim({
+    const result = await bootLegionClaim({
       daemon: deps.daemon,
       registration: {
         bootToken: deps.pane.bootToken,
@@ -346,13 +376,29 @@ export function startLegionClaim(deps: {
       log: deps.log,
       // The server's shutdown: a claim answered 503 is not made again once it aborts.
       signal: deps.signal,
+      ...(restart === undefined ? {} : { restart }),
       stopping: "stopping the pane so the daemon launches it again",
       // A boot the shutdown aborted stops nothing: this server is already going, and `stop`
       // would SIGTERM the `claude` it runs under on its way out.
       stop: () => {
+        contactSchedule?.stop()
+        contactSchedule = undefined
         if (!deps.signal.aborted) deps.stop()
       },
     })
+    if (result.kind === "ready" && !deps.signal.aborted && capability !== undefined) {
+      contactSchedule?.stop()
+      contactSchedule = startClaimContact({
+        client: deps.daemon,
+        identity: {
+          claimToken: capability.claimToken,
+          sessionId: capability.sessionID,
+          secret: capability.secret,
+        },
+        signal: deps.signal,
+      })
+    }
+    return result
   }
 
   // A boot that failed before a registration claims nothing, and says so with a `claimed` that
@@ -364,11 +410,13 @@ export function startLegionClaim(deps: {
         `claim boot failed before a registration; the daemon's registration deadline relaunches the pane: ${messageFor(error)}`,
       )
     }
-    return { claimed: Promise.resolve() }
+    return { kind: "stopped" }
   })
   return {
     capability: () => capability,
-    booted: started.then(() => undefined),
-    claimed: started.then((claimBoot) => claimBoot.claimed),
+    booted: started,
+    claimed: started.then((claimBoot) =>
+      claimBoot.kind === "ready" ? claimBoot.claimed : undefined,
+    ),
   }
 }

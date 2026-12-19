@@ -424,13 +424,21 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, backendFor: tc.backend, appOwners: noAppOwners}
+			cfg := config.Config{StallLimits: config.StallLimits{CallGrace: config.StallCallGrace, Step: config.StallStep}}
+			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, backendFor: tc.backend, appOwners: noAppOwners,
+				claudeMCPIdleBound: cfg.StallLadderFor}
 			spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: tc.role})
 			if err != nil {
 				t.Fatalf("SpawnSpec: %v", err)
 			}
 			if spec.Backend != tc.want {
 				t.Errorf("backend = %q, want %q", spec.Backend, tc.want)
+			}
+			if tc.want == runtime.BackendClaude && spec.ClaudeMCPIdleBound != 309*time.Minute {
+				t.Errorf("Claude MCP idle bound = %s, want the resolved long-role ladder", spec.ClaudeMCPIdleBound)
+			}
+			if tc.want != runtime.BackendClaude && spec.ClaudeMCPIdleBound != 0 {
+				t.Errorf("Oh My Pi launch carries a Claude idle bound: %s", spec.ClaudeMCPIdleBound)
 			}
 			parts, err := composer.Compose(tc.role, false)
 			if err != nil {

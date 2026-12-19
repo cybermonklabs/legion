@@ -33,8 +33,8 @@ func TestRetiredTurnOutcomeDoesNotLogARefusal(t *testing.T) {
 			}))
 			defer server.Close()
 			var lines bytes.Buffer
-			r := &turnReports{url: server.URL, client: server.Client(), clock: wallClock{}, log: log.New(&lines, "", 0)}
-			r.post(claim.TurnOutcomeRequest{BootToken: "boot-token", Generation: 1, Sequence: 1, Outcome: claim.TurnClean})
+			r := &turnReports{ctx: t.Context(), url: server.URL, client: server.Client(), clock: wallClock{}, log: log.New(&lines, "", 0)}
+			r.post(claim.TurnOutcomeRequest{BootToken: "boot-token", Generation: 1, Sequence: 1, Outcome: claim.TurnClean}, "")
 			warned := strings.Contains(lines.String(), "the daemon refused the outcome of turn")
 			if warned != tc.warn {
 				t.Fatalf("warning = %t, want %t; log %q", warned, tc.warn, lines.String())

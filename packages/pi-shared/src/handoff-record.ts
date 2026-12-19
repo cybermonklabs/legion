@@ -105,7 +105,11 @@ import { staleGitLockNote } from "./git-lock";
 
 /** Runs the pane's jj with `args` against the workspace at `cwd` and answers its trimmed stdout;
  * throws on a non-zero exit. */
-export type JjRunner = (args: readonly string[], cwd: string) => Promise<string>;
+export type JjRunner = (
+  args: readonly string[],
+  cwd: string,
+  options?: { readonly signal?: AbortSignal }
+) => Promise<string>;
 
 /** A handoff record as `LatestOwnHandoff` answers it (envoy-client's `Handoff` carries these
  * fields among others). `body` is the record's exact text, the JSON object the phase's role wrote,
@@ -119,10 +123,11 @@ export interface LatestHandoffRecord {
 /** The newest handoff record of `issue`'s phase `word` that the pane's own session wrote, its
  * author a `session` of that id (the daemon's `HandoffAuthor.IsSession`, which a completion's
  * record must meet for the claim's session), or `undefined` when that session wrote none of the
- * phase. Throws Dispatch's answer to a read it refuses. */
+ * phase. Throws Dispatch's answer to a read it refuses. `signal` aborts the reads. */
 export type LatestOwnHandoff = (
   issue: string,
-  word: string
+  word: string,
+  options?: { readonly signal?: AbortSignal }
 ) => Promise<LatestHandoffRecord | undefined>;
 
 /** The fields a completion adds to its request (`LegionHandoffCompleteRequest`), each present only
@@ -157,6 +162,7 @@ export interface HandoffReportInput {
   readonly latestHandoff: LatestOwnHandoff;
   /** PATH's jj by default, the one the pane's own shell runs. */
   readonly jj?: JjRunner;
+  readonly signal?: AbortSignal;
 }
 
 /** The daemon's completion phase remains authoritative; step selects only task-local state. */
@@ -167,7 +173,8 @@ export type HandoffRecordFields = Pick<
 
 export type HandoffReporter = (
   issue: HandoffRecordFields,
-  role: LegionStepRole
+  role: LegionStepRole,
+  options?: { readonly signal?: AbortSignal }
 ) => Promise<HandoffReport>;
 
 /** The handoff a file-backed phase ends with, by the phase's word, and the role that works it:
@@ -184,14 +191,18 @@ const execFileAsync = promisify(execFile);
 /** PATH's jj, run as `jj -R <workspace> …` from the workspace, so a revset names the same commits
  * from any directory. The stderr of a failure is the error, followed by a note on each stale git
  * lock it names (`staleGitLockNote`). */
-export const pathJj: JjRunner = async (args, cwd) => {
+export const pathJj: JjRunner = async (args, cwd, options) => {
+  options?.signal?.throwIfAborted();
   try {
     const { stdout } = await execFileAsync("jj", ["-R", cwd, ...args], {
       cwd,
       maxBuffer: 16 * 1024 * 1024,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
     });
+    options?.signal?.throwIfAborted();
     return stdout.trim();
   } catch (error) {
+    options?.signal?.throwIfAborted();
     const detail =
       error !== null && typeof error === "object" && "stderr" in error
         ? String(error.stderr).trim()
@@ -220,19 +231,28 @@ export function paneLatestOwnHandoff(
   userAgent: string,
   fetchImpl: typeof fetch = fetch
 ): LatestOwnHandoff {
-  return async (issue, word) => {
+  return async (issue, word, options) => {
+    const signal = options?.signal;
+    signal?.throwIfAborted();
     const { dispatch } = await sessionDispatchSettings(file, env, { cwd, session });
+    signal?.throwIfAborted();
     if (!dispatch.enabled) {
       throw new Error(`Dispatch is off for this pane: ${dispatch.error ?? dispatch.notice}`);
     }
-    const client = new DispatchClient(dispatch.url, dispatch.credential, fetchImpl, { userAgent });
+    const client = new DispatchClient(dispatch.url, dispatch.credential, fetchImpl, {
+      userAgent,
+      signal,
+    });
     // The issue's handoffs come newest first and without bodies: the first of the phase that this
     // session wrote is its newest, which is then read with its body.
     const own = (await client.listHandoffs(issue)).find(
       (summary) =>
         summary.phase === word && summary.author.kind === "session" && summary.author.id === session
     );
-    return own === undefined ? undefined : client.handoff(own.id);
+    signal?.throwIfAborted();
+    const record = own === undefined ? undefined : await client.handoff(own.id);
+    signal?.throwIfAborted();
+    return record;
   };
 }
 
@@ -244,7 +264,7 @@ export function paneHandoffReport(
   session: string,
   userAgent: string
 ): HandoffReporter {
-  return (issue, role) =>
+  return (issue, role, options) =>
     findHandoffReport({
       phase: issue.phase,
       completionPhase: issue.completionPhase,
@@ -252,6 +272,7 @@ export function paneHandoffReport(
       ...(issue.step === undefined ? {} : { step: issue.step }),
       role,
       env,
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
       latestHandoff: paneLatestOwnHandoff(file, env, cwd, session, userAgent),
     });
 }
@@ -465,8 +486,15 @@ async function standingReport(input: HandoffReportInput, jj: JjRunner): Promise<
 
 /** Reports the authoritative completion phase, on this session's delivered working copy. */
 export async function findHandoffReport(input: HandoffReportInput): Promise<HandoffReport> {
-  const { role, env } = input;
-  const jj = input.jj ?? pathJj;
+  const { role, env, signal } = input;
+  signal?.throwIfAborted();
+  const runner = input.jj ?? pathJj;
+  const jj: JjRunner = async (args, cwd) => {
+    signal?.throwIfAborted();
+    const answer = await runner(args, cwd, signal === undefined ? undefined : { signal });
+    signal?.throwIfAborted();
+    return answer;
+  };
   const at = input.step?.phase ?? input.phase;
   const of = completionPhaseOf(input);
   const handoff = FILE_BACKED[of];
@@ -477,8 +505,14 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   const bookmark = input.step?.bookmark ?? own.bookmark;
   let record: LatestHandoffRecord | undefined;
   try {
-    record = await input.latestHandoff(issue, handoff.word);
+    record = await input.latestHandoff(
+      issue,
+      handoff.word,
+      signal === undefined ? undefined : { signal }
+    );
+    signal?.throwIfAborted();
   } catch (error) {
+    signal?.throwIfAborted();
     const answer =
       error instanceof DispatchServiceError && error.fromDispatch
         ? `${error.status} ${error.code}: ${error.message}`

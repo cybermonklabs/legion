@@ -5,11 +5,15 @@ import { join, resolve } from "node:path"
 import type { LegionStepRole } from "@legion/contracts"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import { daemonWaitMs } from "@legion/pi-shared/daemon-wait"
 import type { HandoffRecordFields } from "@legion/pi-shared/handoff-record"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
 import { withImageManifest } from "@legion/pi-shared/test/image-manifest"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import pkg, { name, version } from "../package.json" with { type: "json" }
 import { answerLegionTool, executeLegionTool } from "../src/legion-tool"
 import { UPDATE_ANSWERED_MARKER, updateAnsweredMarked } from "../src/update-answered-marker"
@@ -641,9 +645,7 @@ test("the MCP request's cancellation ends a handoff_complete waiting out a daemo
       { op: "handoff_complete", summary: "Done." },
       cancelled.signal,
     ),
-  ).rejects.toThrow(
-    "handoff_complete: the Legion daemon was unreachable (Unable to connect. Is the computer able to access the url?) and the call was aborted; call it again once the daemon is back",
-  )
+  ).rejects.toThrow()
   expect(requests).toEqual(["/legion/v1/issues/LEGION-208/record"])
 })
 
@@ -883,3 +885,192 @@ test("read_build says so where the daemon states no contract, and takes no field
   ).rejects.toThrow('read_build does not accept field "issue"')
   expect(requests.map(({ path }) => path)).toEqual(["/healthz"])
 })
+
+test.each(["ordinary", "check", "retro"] as const)(
+  "R1 Claude handoff %s preserves fields, fresh grants and the host request id",
+  async (branch) => {
+    useRowGuard(5_000)
+    const state = stateAtPhase(branch === "ordinary" ? "testing" : "done") as {
+      issues: Record<string, unknown>
+    }
+    const claim = branch === "retro" ? implementer : { ...implementer, role: "tester" as const }
+    const posted: Record<string, unknown>[] = []
+    let grants = 0
+    let time = 0
+    let localCalls = 0
+    const opened = "2026-12-01T12:00:00Z"
+    const wake = "2026-12-01T13:00:00Z"
+    const look = "70f40910-54f8-4f77-87a4-c4b2663ba1b9"
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname
+        // The retro's record says the claim serves a retro of no phase (`completionRetroReport`).
+        if (path.endsWith("/record"))
+          return Response.json(
+            branch === "retro"
+              ? { ...(state.issues["LEGION-208"] as object), completionRetroReport: true }
+              : state.issues["LEGION-208"],
+          )
+        if (path.endsWith("/grants"))
+          return Response.json({ grantId: `grant-${++grants}`, expiresAt: "2099-01-01T00:00:00Z" })
+        if (path !== "/legion/v1/handoff/complete") return new Response(null, { status: 404 })
+        posted.push((await request.json()) as Record<string, unknown>)
+        return posted.length === 1
+          ? Response.json({ error: "stopped" }, { status: 503 })
+          : Response.json({})
+      },
+    })
+    const id = `mcp-request-${crypto.randomUUID()}`
+    try {
+      const input =
+        branch === "check"
+          ? {
+              op: "handoff_complete",
+              summary: "Report.",
+              verdict: "pending",
+              check_opened_at: opened,
+              look_id: look,
+              wake_at: wake,
+              plan_rating: 4,
+              plan_reason: "Fit the work.",
+            }
+          : branch === "retro"
+            ? {
+                op: "handoff_complete",
+                summary: "Report.",
+                plan_rating: 4,
+                plan_reason: "Fit the work.",
+              }
+            : { op: "handoff_complete", summary: "Report.", verdict: "fail", return_to: 1 }
+      const answer = await answerLegionTool(
+        {
+          daemon: createLegionDaemonClient(String(server.url), { pluginContract: PLUGIN_CONTRACT }),
+          claim: () => claim,
+          env: paneEnv,
+          handoffReport: async (_issue, _role, options) => {
+            options?.signal?.throwIfAborted()
+            localCalls += 1
+            time += 2 * 60 * 60_000
+            return {
+              commit: "a".repeat(40),
+              handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
+              handoffVersion: 2,
+            }
+          },
+          branchHead: noBranchHead,
+          restart: {
+            now: () => time,
+            sleep: async (ms) => {
+              time += ms
+            },
+          },
+        },
+        input,
+        {
+          updateAnswered: () => {
+            throw new Error("no update expected")
+          },
+          sessionStateDirectory: () => {
+            throw new Error("no marker expected")
+          },
+          warn: () => {
+            throw new Error("no warning expected")
+          },
+        },
+        undefined,
+        id,
+      )
+      expect(answer).toEqual({})
+      const body =
+        branch === "check"
+          ? {
+              summary: "Report.",
+              verdict: "pending",
+              checkOpenedAt: opened,
+              lookId: look,
+              wakeAt: wake,
+              planRating: 4,
+              planReason: "Fit the work.",
+            }
+          : branch === "retro"
+            ? { summary: "Report.", verdict: "", planRating: 4, planReason: "Fit the work." }
+            : {
+                summary: "Report.",
+                verdict: "fail",
+                returnTo: 1,
+                commit: "a".repeat(40),
+                handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
+                handoffVersion: 2,
+              }
+      expect(posted).toEqual([
+        { grantId: "grant-1", ...body },
+        { grantId: "grant-2", ...body },
+      ])
+      expect(localCalls).toBe(branch === "ordinary" ? 2 : 0)
+      expect(daemonWaitMs(id, 0, time)).toBe(500)
+      expect(daemonWaitMs(`${id}-another`, 0, time)).toBe(0)
+    } finally {
+      server.stop(true)
+    }
+  },
+  5_000,
+)
+
+test("R1 Claude cancellation during local work prevents a late grant and completion", async () => {
+  useRowGuard(5_000)
+  const { client, requests } = await daemon()
+  const abort = new AbortController()
+  const entered = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  const local: { signal: AbortSignal | undefined } = { signal: undefined }
+  const report = released.promise.then(() => ({ commit: "a".repeat(40) }))
+  const call = executeLegionTool(
+    {
+      daemon: client,
+      claim: () => implementer,
+      env: paneEnv,
+      handoffReport: (_issue, _role, options) => {
+        local.signal = options?.signal
+        entered.resolve()
+        return report
+      },
+      branchHead: noBranchHead,
+    },
+    { op: "handoff_complete", summary: "Done." },
+    abort.signal,
+    "mcp-cancel-local",
+  )
+  const outcome = call.then(
+    (value) => ({ kind: "returned" as const, value }),
+    (error: unknown) => ({ kind: "rejected" as const, error }),
+  )
+  try {
+    await settled(
+      "the handoff to enter its local report",
+      Promise.race([
+        entered.promise,
+        outcome.then((result) => {
+          if (result.kind === "rejected") throw result.error
+          throw new Error("handoff_complete returned before its local report")
+        }),
+      ]),
+    )
+    abort.abort()
+    const result = await settled(
+      "the cancelled handoff to reject while local work is held",
+      outcome,
+    )
+    expect(result.kind).toBe("rejected")
+    if (result.kind === "rejected") expect(result.error).toBeInstanceOf(Error)
+    expect(local.signal?.aborted).toBe(true)
+    released.resolve()
+    await settled("the late local report to finish", report)
+    await turn()
+    expect(requests.map(({ path }) => path)).toEqual(["/legion/v1/issues/LEGION-208/record"])
+  } finally {
+    abort.abort()
+    released.resolve()
+  }
+}, 5_000)

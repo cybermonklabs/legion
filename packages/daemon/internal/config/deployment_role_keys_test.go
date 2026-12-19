@@ -64,12 +64,12 @@ func TestTheCheckAcrossKeysSeesEveryKeyItJudges(t *testing.T) {
 // defines no such role is refused with the text of any other name that is no Legion role, and a
 // name no role holds with a list that names the roles of the deployment beside Legion's.
 func TestTheStallBackstopTakesARoleOfTheDeployment(t *testing.T) {
-	cfg, err := Load(rolesFile(t, checkerRole+"worker_stall_backstop_hours: {checker: 2}\n"), noEnv)
+	cfg, err := Load(rolesFile(t, checkerRole+"worker_stall_backstop_hours: {checker: 3}\n"), noEnv)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got := cfg.WorkerStallBackstops["checker"]; got != 2*time.Hour {
-		t.Errorf("WorkerStallBackstops[checker] = %s, want 2h", got)
+	if got := cfg.WorkerStallBackstops["checker"]; got != 3*time.Hour {
+		t.Errorf("WorkerStallBackstops[checker] = %s, want 3h", got)
 	}
 
 	for _, tc := range []struct{ name, body, want string }{

@@ -407,7 +407,8 @@ func (s *server) controllerCapabilityCurrent(r *http.Request, secret string) (bo
 // answers, which the session's controller grants authenticate with. It answers no `replaces`:
 // the operator's controller holds no claim, so no forget records a session it left behind.
 func (s *server) registerController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest) {
-	ctx := context.WithoutCancel(r.Context())
+	ctx, decided := s.decision(r, claim.ControllerToken(s.project))
+	defer decided()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
 	stored, found, err := s.controller.Controller(ctx, s.project)
@@ -525,6 +526,11 @@ func (s *server) controllerSessionGrant(w http.ResponseWriter, r *http.Request, 
 	if !found || !controllerSessionRegistered(stored, req.SessionID, req.Secret) {
 		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
 		return
+	}
+	if s.controllerLaunched {
+		if m, authenticated, ok := s.authenticated(claim.ControllerToken(s.project), req.Secret); ok {
+			observeHTTPContact(m, authenticated, req.SessionID, authenticated.Generation, false)
+		}
 	}
 	if s.refuseIfStaleController(w, r, stored) {
 		return

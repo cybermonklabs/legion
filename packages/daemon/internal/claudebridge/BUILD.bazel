@@ -19,9 +19,12 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/daemonwait",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/timewords",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
@@ -44,6 +47,7 @@ go_test(
         "turnoutcome_tail_test.go",
         "turnoutcome_test.go",
         "turnoutcome_tls_timeout_test.go",
+        "turnoutcome_wait_test.go",
         "wallhold_test.go",
     ],
     data = glob(["testdata/**"]),
@@ -57,6 +61,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -144,14 +145,15 @@ func bootNameRows() []bootNameRow {
 // GITHUB_TOKEN, two of the gh names the runtime empties, are such names, so their rows say this.
 const credentialShapedPaneVariable = "runtime.tmux.pane_env entry 1 names a credential-shaped variable: a secret reaches a pane as a file (provider_keys), never as a value on tmux's command line\n"
 
-// paneEnvTheOperatorMaySet are the two names of the runtime's own lists that `pane_env` takes all
+// paneEnvTheOperatorMaySet are the three names of the runtime's own lists that `pane_env` takes all
 // the same, so listedNameRows writes no pane variable row for them: the spend attributes, which
 // the operator begins and the runtime finishes rather than overwrites (tmux's composed,
-// panePairs), and the shared leak check, which an operator may point a pane at another copy of
-// (tmux's TestAnOperatorsCheckAndASpecsOutrankTheResolvedOne). A third such name fails these
-// rows, which is the point: a name the runtime sets and the operator may still write is a
-// decision, not an omission.
-var paneEnvTheOperatorMaySet = []string{runtime.SpendAttributesVariable, leakguard.CheckVar}
+// panePairs), the shared leak check, which an operator may point a pane at another copy of
+// (tmux's TestAnOperatorsCheckAndASpecsOutrankTheResolvedOne), and the Claude Code MCP idle
+// timeout, whose largest value a Claude Code launch keeps (tmux's claudeIdlePairs). Another such
+// name fails these rows, which is the point: a name the runtime sets and the operator may still
+// write is a decision, not an omission.
+var paneEnvTheOperatorMaySet = []string{runtime.SpendAttributesVariable, leakguard.CheckVar, claudelaunch.IdleTimeoutVariable}
 
 // listedNameRows is one row per name of each finite list the boot refuses, in `provider_keys` and
 // in `pane_env` where the boot refuses it there: the names the tmux runtime gives a pane a value

@@ -213,6 +213,7 @@ const (
 	// TimerRegistration is the registration deadline, which runs until the agent is ready: a live
 	// process whose agent never registered, or registered and never said it was ready, is retired.
 	TimerRegistration TimerKind = "registration"
+	TimerContactLease TimerKind = "contact_lease"
 	// TimerTurn is the wait for the turn an outstanding prompt, acknowledged or held, should start.
 	TimerTurn TimerKind = "turn"
 	// TimerProbe is the re-probe of an uncertain process.
@@ -280,11 +281,13 @@ const (
 
 // Timer is a timer the machine armed, firing.
 type Timer struct {
-	Claim      claim.Token
-	Kind       TimerKind
-	Generation uint64
-	Seq        uint64
-	DeliveryID string
+	Claim       claim.Token
+	Kind        TimerKind
+	Generation  uint64
+	Seq         uint64
+	DeliveryID  string
+	Incarnation string
+	Window      uint64
 }
 
 // StalePlugin is a re-adopted claim found still speaking a plugin contract this daemon does not,
@@ -1186,6 +1189,7 @@ const (
 	onRefused       eventKind = "prompt_refused"
 	onBootTimer     eventKind = timerPrefix + eventKind(TimerBoot)
 	onDeadline      eventKind = timerPrefix + eventKind(TimerRegistration)
+	onContactLease  eventKind = timerPrefix + eventKind(TimerContactLease)
 	onTurnTimer     eventKind = timerPrefix + eventKind(TimerTurn)
 	onProbeTimer    eventKind = timerPrefix + eventKind(TimerProbe)
 	onSuspendTimer  eventKind = timerPrefix + eventKind(TimerSuspend)
@@ -1589,6 +1593,11 @@ func fillTable(t *builder) {
 	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
 
+	t.row(onContactLease, "the contact lease lapsed: stop the process, then decide its death", contactLeaseExpired,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, StateReady, StateWorking, StateIdle)
+	t.ignore(onContactLease, "the agent has no contact lease", unready...)
+	t.ignore(onContactLease, "the claim has stopped", gone...)
+
 	t.row(onTurnTimer, "an outstanding prompt started no turn", noTurn, []ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, prompted...)
 	t.ignore(onTurnTimer, "the turn started", StateWorking)
 	t.ignore(onTurnTimer, noSend, unready...)
@@ -1984,13 +1993,8 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 	}, TimerProbe, m.deps.Timeouts.Probe)
 }
 
-// helloed is the shim's first connection: StateLaunching to StateShimConnected, and the only path
-// where the process is known to hold a running agent process (OMP's own, not whatever the pod ran
-// before it under init), so the registration deadline is re-armed from here at its base
-// Boot×RegistrationIntervals alone (armRegistration derives the bound from m.claim.State, which
-// this sets to StateShimConnected first): a Kubernetes pod can only dial its hello once both init
-// containers have finished. An Oh My Pi that boots and never registers is retired on that base
-// deadline alone, counted from the hello rather than from the launch.
+// The first hello ends provisioning: init containers have finished, so subsequent registrations
+// share one post-hello window rather than receiving another provisioning allowance.
 func helloed(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.State = StateShimConnected
 	m.armRegistration()
@@ -3713,6 +3717,9 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 // records no pending cause and waits no backoff. An agent that registered as the session records
 // its file, so its deadline is named and charged as every other one is.
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
+	if !m.contactDue(TimerRegistration) {
+		return nil
+	}
 	if m.held != nil && m.held.By.Holds() {
 		return m.suspendHeld(ctx)
 	}
@@ -3874,8 +3881,8 @@ func spawn(m *Machine, ctx context.Context, ev Event) error {
 // claim that recorded a session and no file, resumed by the id, records the file again here, with
 // the file's names held, and the mark of a start that had Oh My Pi resume the session by its id is
 // cleared in the same write (Claim.AgentResumeGeneration), since that start has registered. The
-// boot intervals end with the registration, but not the deadline: it is armed again at its base
-// bound, and only the agent's ready ends it. A registration whose answer never reached its agent
+// boot intervals end with registration, but its deadline retains the first hello's origin and
+// credited overlap. Only the agent's ready ends it. A registration whose answer never reached its agent
 // leaves a claim no ready will ever come for, and from here that looks exactly like an agent slow
 // to boot. A registration whose plugin still differs from the daemon's is relaunched at once and
 // refused (staleRegistration): the agent that just registered is not the one that relaunch starts.
@@ -3915,9 +3922,8 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	return m.ensureEnrolled(ctx)
 }
 
-// reregister is the recorded session registering again: it is issued a new secret, and the
-// deadline stays where the first registration set it, so an agent that keeps registering and never
-// says it is ready is still relaunched. The session is held as register holds it, by every name of
+// Re-registration rotates the secret without granting more startup time.
+// The session is held as register holds it, by every name of
 // it: one the claim recorded before the daemon held sessions is the claim's, unless another claim
 // recorded it too, when it is held for neither (the claim_sessions migration). It writes the file
 // alone, since the session is the one register recorded with a file at this launch's first
@@ -3978,7 +3984,10 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	if !m.launchMet() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
+	m.reconcileContactWindow(TimerRegistration, m.deps.Clock.Now(), "ready")
 	m.disarm(TimerRegistration)
+	m.contactPending.Store(false)
+	m.startContactLease(m.deps.Clock.Now(), "ready")
 	if m.held != nil {
 		return m.suspendHeld(ctx)
 	}

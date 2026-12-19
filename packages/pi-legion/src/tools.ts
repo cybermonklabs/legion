@@ -8,6 +8,7 @@ import {
   tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
+import { DAEMON_RESTART_BUDGET_MS } from "@legion/contracts/daemon-wait";
 import {
   LEGION_PHASES,
   LegionGateRegisterRequest,
@@ -976,6 +977,7 @@ const OPEN_BLOCKS_UNDER_A_BASIS = {
 export function createLegionTool(deps: {
   readonly pi: PiApi;
   readonly daemon: () => LegionDaemonClient;
+  readonly signal?: AbortSignal;
   readonly session: (context: SessionContext) => LegionToolSession;
   /** Mints the controller's grant, authenticated by its registration's secret. */
   readonly controllerGrant: (sessionId: string) => Promise<LegionGrant>;
@@ -1437,7 +1439,13 @@ export function createLegionTool(deps: {
     }),
     defaultInactive: true,
     parameters: toolSchema(pi),
-    execute: async (_id, parameters, signal, onUpdate, context) => {
+    execute: async (id, parameters, signal, onUpdate, context) => {
+      const lifetime =
+        deps.signal === undefined
+          ? signal
+          : signal === undefined
+            ? deps.signal
+            : AbortSignal.any([signal, deps.signal]);
       // The writes the daemon applies at most once however often they arrive (handoff_complete,
       // sign_off, register_gate, register_plan, stop_task, escalate) wait out its restart until
       // the agent's abort.
@@ -1445,7 +1453,9 @@ export function createLegionTool(deps: {
       // RPC event stream; the model sees only the final result.
       const restart: DaemonRestartRetry = {
         ...restartClock,
-        ...(signal === undefined ? {} : { signal }),
+        policy: { kind: "bounded", budgetMs: DAEMON_RESTART_BUDGET_MS },
+        toolCallId: id,
+        ...(lifetime === undefined ? {} : { signal: lifetime }),
         onRetrying: (message) => {
           if (typeof onUpdate === "function") {
             onUpdate({ content: [{ type: "text", text: message }], details: {} });
@@ -1614,6 +1624,14 @@ export function createLegionTool(deps: {
           await client.issueStatus({ grantId, issue, status, expectedSequence: sequence });
           return jsonSuccess({});
         }
+        const claimRestart: DaemonRestartRetry = {
+          ...restart,
+          identity: {
+            claimToken: active.claimToken,
+            sessionId: active.sessionID,
+            generation: active.generation,
+          },
+        };
         switch (operation) {
           case "register_gate": {
             const parsedVersion = LegionGateRegisterRequest.shape.version.safeParse(
@@ -1684,16 +1702,19 @@ export function createLegionTool(deps: {
             // after the sequence moved is a re-registration the gate absorbs.
             await retryWhileDaemonRestarts(
               "register_gate",
-              async () =>
-                client.gateRegister({
-                  grantId: await mintClaimGrant(client, active),
-                  issue,
-                  artifactId,
-                  version,
-                  ...(step === undefined ? {} : { step }),
-                  ...basisFields,
-                }),
-              restart
+              async (signal) =>
+                client.gateRegister(
+                  {
+                    grantId: await mintClaimGrant(client, active, signal),
+                    issue,
+                    artifactId,
+                    version,
+                    ...(step === undefined ? {} : { step }),
+                    ...basisFields,
+                  },
+                  { signal }
+                ),
+              claimRestart
             );
             return jsonSuccess({});
           }
@@ -1712,14 +1733,17 @@ export function createLegionTool(deps: {
             // applied is answered as taken while that version is in force, and writes nothing.
             const taken = await retryWhileDaemonRestarts(
               "register_plan",
-              async () =>
-                client.planRegister({
-                  grantId: await mintClaimGrant(client, active),
-                  issue,
-                  artifactId,
-                  version,
-                }),
-              restart
+              async (signal) =>
+                client.planRegister(
+                  {
+                    grantId: await mintClaimGrant(client, active, signal),
+                    issue,
+                    artifactId,
+                    version,
+                  },
+                  { signal }
+                ),
+              claimRestart
             );
             return jsonSuccess(taken);
           }
@@ -1729,9 +1753,12 @@ export function createLegionTool(deps: {
             // A repeat after a stop that landed finds the task stopped and changes nothing.
             await retryWhileDaemonRestarts(
               "stop_task",
-              async () =>
-                client.taskStop({ grantId: await mintClaimGrant(client, active), issue, task }),
-              restart
+              async (signal) =>
+                client.taskStop(
+                  { grantId: await mintClaimGrant(client, active, signal), issue, task },
+                  { signal }
+                ),
+              claimRestart
             );
             return jsonSuccess({});
           }
@@ -1773,13 +1800,16 @@ export function createLegionTool(deps: {
             const requestId = crypto.randomUUID();
             await retryWhileDaemonRestarts(
               "escalate",
-              async () =>
-                client.escalate({
-                  grantId: await mintClaimGrant(client, active),
-                  requestId,
-                  reason,
-                }),
-              restart
+              async (signal) =>
+                client.escalate(
+                  {
+                    grantId: await mintClaimGrant(client, active, signal),
+                    requestId,
+                    reason,
+                  },
+                  { signal }
+                ),
+              claimRestart
             );
             return jsonSuccess({});
           }
@@ -1790,9 +1820,12 @@ export function createLegionTool(deps: {
             const task = namedTask(parameters, operation);
             await retryWhileDaemonRestarts(
               "sign_off",
-              async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task }),
-              restart
+              async (signal) =>
+                client.signOff(
+                  { grantId: await mintClaimGrant(client, active, signal), issue, ...task },
+                  { signal }
+                ),
+              claimRestart
             );
             return jsonSuccess({});
           }

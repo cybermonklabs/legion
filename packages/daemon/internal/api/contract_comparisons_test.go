@@ -218,6 +218,12 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "A deployment role's registration", compares: []comparisonSite{
 		comparedIn("internal/api/claims.go", "server.refusedDeploymentRole", "pluginContract >= first"),
 	}},
+	{row: "The supervised contact-reporting contract", compares: []comparisonSite{
+		comparedIn("internal/supervise/contactlease.go", "Machine.contactEligible", "m.deps.ContactReportingContract > 0"),
+		comparedIn("internal/supervise/contactlease.go", "Machine.contactEligible", "m.claim.PluginContract >= m.deps.ContactReportingContract"),
+	}, declares: []declarationSite{
+		{"internal/api/contract_20261218080234_claim-contact-lease.go", "ContactReportingContract"},
+	}},
 }
 
 // Every comparison of a contract number in the daemon's code has a row of the table

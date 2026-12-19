@@ -184,9 +184,11 @@ type rigRelay struct {
 	resolve  func(string) (claim.Token, uint64, bool)
 	ln       net.Listener
 
-	mu    sync.Mutex
-	links []*relayLink
-	seq   int
+	closed   chan struct{}
+	ackGates map[claim.Token]*rigHelloAckGate
+	mu       sync.Mutex
+	links    []*relayLink
+	seq      int
 }
 
 // relayConn is the record of one connection the relay carried, named by the launch its boot
@@ -220,6 +222,22 @@ type relayFrame struct {
 	typ string
 }
 
+type rigHelloAckGate struct {
+	reached chan relayConn
+	release chan struct{}
+	once    sync.Once
+}
+
+func (g *rigHelloAckGate) resume() { g.once.Do(func() { close(g.release) }) }
+
+func (r *rigRelay) armHelloAck(token claim.Token) *rigHelloAckGate {
+	gate := &rigHelloAckGate{reached: make(chan relayConn, 1), release: make(chan struct{})}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ackGates[token] = gate
+	return gate
+}
+
 // label names a connection as a note prints it.
 func (c relayConn) label() string {
 	if !c.known {
@@ -237,7 +255,8 @@ func newRigRelay(t *testing.T) *rigRelay {
 	if err != nil {
 		t.Fatalf("listen for the rig's worker-stream relay: %v", err)
 	}
-	r := &rigRelay{address: "unix://" + path, ln: ln}
+	r := &rigRelay{address: "unix://" + path, ln: ln, closed: make(chan struct{}),
+		ackGates: map[claim.Token]*rigHelloAckGate{}}
 	r.upstream.Store("")
 	t.Cleanup(r.close)
 	go r.accept()
@@ -258,6 +277,7 @@ func (r *rigRelay) accept() {
 }
 
 func (r *rigRelay) close() {
+	close(r.closed)
 	_ = r.ln.Close()
 	r.mu.Lock()
 	links := slices.Clone(r.links)
@@ -356,17 +376,37 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 	for {
 		line, err := from.ReadBytes('\n')
 		if len(line) > 0 {
+			frame := relayFrame{}
 			if toShim {
-				frame := relayFrameOf(line)
+				frame = relayFrameOf(line)
+				if frame.typ == shimwire.TypeHelloAck {
+					r.mu.Lock()
+					gate := r.ackGates[c.rec.claim]
+					delete(r.ackGates, c.rec.claim)
+					rec := c.rec
+					rec.toShim = slices.Clone(rec.toShim)
+					r.mu.Unlock()
+					if gate != nil {
+						gate.reached <- rec
+						select {
+						case <-gate.release:
+						case <-r.closed:
+							return
+						}
+					}
+				}
+			}
+			if _, werr := to.Write(line); werr != nil {
+				return
+			}
+			if toShim {
+				frame.at = time.Now()
 				r.mu.Lock()
 				if frame.typ == shimwire.TypeHelloAck && c.rec.ackAt.IsZero() {
 					c.rec.ackAt = frame.at
 				}
 				c.rec.toShim = append(c.rec.toShim, frame)
 				r.mu.Unlock()
-			}
-			if _, werr := to.Write(line); werr != nil {
-				return
 			}
 		}
 		if err != nil {

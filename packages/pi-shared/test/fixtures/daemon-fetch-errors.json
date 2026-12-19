@@ -1,0 +1,126 @@
+{
+  "provenance": {
+    "run": "https://github.com/cybermonklabs/legion/actions/runs/49037225680",
+    "head": "55eafb18eeb3cd85c8a91a6c0b11d3315c11b31a",
+    "command": "bash scripts/e2e/daemon-wait-capture.sh",
+    "bun": "1.4.4",
+    "revision": "38afee6c84fcf48c0edb2466aa4b27d287a59c30"
+  },
+  "observed": [
+    {
+      "cause": "refused",
+      "error": {
+        "name": "TypeError",
+        "code": "ECONNREFUSED",
+        "message": "ECONNREFUSED: Unable to connect. Is the computer able to access the url?"
+      }
+    },
+    {
+      "cause": "reset",
+      "error": {
+        "name": "TypeError",
+        "code": "ECONNRESET",
+        "message": "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+      }
+    },
+    {
+      "cause": "closed",
+      "error": {
+        "name": "TypeError",
+        "code": "ECONNRESET",
+        "message": "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+      }
+    },
+    {
+      "cause": "body-closed",
+      "error": {
+        "name": "TypeError",
+        "code": "ECONNRESET",
+        "message": "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+      }
+    },
+    {
+      "cause": "dns-not-found",
+      "error": {
+        "name": "TypeError",
+        "code": "ENOTFOUND",
+        "message": "getaddrinfo ENOTFOUND <dns-host>"
+      }
+    },
+    {
+      "cause": "dns-again",
+      "error": {
+        "name": "TypeError",
+        "code": "EAI_AGAIN",
+        "message": "getaddrinfo EAI_AGAIN <dns-host>"
+      }
+    },
+    {
+      "cause": "host-unreachable",
+      "error": {
+        "name": "TypeError",
+        "code": "EHOSTUNREACH",
+        "message": "EHOSTUNREACH: Was there a typo in the url or port?"
+      }
+    },
+    {
+      "cause": "network-unreachable",
+      "error": {
+        "name": "TypeError",
+        "code": "ENETUNREACH",
+        "message": "ENETUNREACH: Was there a typo in the url or port?"
+      }
+    },
+    {
+      "cause": "headers-timeout",
+      "error": { "name": "TimeoutError", "code": 23, "message": "The operation timed out." }
+    },
+    {
+      "cause": "body-timeout",
+      "error": { "name": "TimeoutError", "code": 23, "message": "The operation timed out." }
+    }
+  ],
+  "collapsed": [["reset", "closed", "body-closed"], ["headers-timeout", "body-timeout"]],
+  "injected_aliases": [
+    {
+      "origin": "injected-alias-not-observed",
+      "error": {
+        "name": "Error",
+        "code": "ConnectionRefused",
+        "message": "Injected ConnectionRefused alias"
+      }
+    },
+    {
+      "origin": "injected-alias-not-observed",
+      "error": { "name": "Error", "code": "EPIPE", "message": "Injected EPIPE alias" }
+    },
+    {
+      "origin": "injected-alias-not-observed",
+      "error": {
+        "name": "Error",
+        "code": "ConnectionClosed",
+        "message": "Injected ConnectionClosed alias"
+      }
+    },
+    {
+      "origin": "injected-alias-not-observed",
+      "error": {
+        "name": "Error",
+        "code": "ConnectionTimeout",
+        "message": "Injected ConnectionTimeout alias"
+      }
+    },
+    {
+      "origin": "injected-alias-not-observed",
+      "error": { "name": "Error", "code": "ETIMEDOUT", "message": "Injected ETIMEDOUT alias" }
+    },
+    {
+      "origin": "injected-alias-not-observed",
+      "error": {
+        "name": "Error",
+        "code": "ESOCKETTIMEDOUT",
+        "message": "Injected ESOCKETTIMEDOUT alias"
+      }
+    }
+  ]
+}

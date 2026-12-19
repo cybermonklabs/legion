@@ -78,6 +78,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -1274,6 +1275,95 @@ function registeredClientInstance(requests: readonly DaemonRequest[], sessionID:
 }
 
 describe.skipIf(skip)("Legion OMP extension", () => {
+  test("R1 late boot keeps an early turn and activates the tool after 31 seconds", async () => {
+    const register = Promise.withResolvers<Response>();
+    const ready = Promise.withResolvers<Response>();
+    const registering = Promise.withResolvers<void>();
+    const readyAsked = Promise.withResolvers<void>();
+    const pane = await claimPane({
+      role: "implementer",
+      sessionId: "ses_r1_late",
+      register: () => {
+        registering.resolve();
+        return register.promise;
+      },
+      ready: () => {
+        readyAsked.resolve();
+        return ready.promise;
+      },
+    });
+    const start = pane.start();
+    await registering.promise;
+    await pane.handlersFor("agent_start").at(-1)?.({}, pane.context);
+    setSystemTime(new Date(Date.now() + 31_000));
+    expect(pane.activeTools).not.toContain("legion");
+    register.resolve(Response.json(pane.registration));
+    await readyAsked.promise;
+    expect(pane.activeTools).not.toContain("legion");
+    ready.resolve(new Response(null, { status: 204 }));
+    await start;
+    expect(pane.activeTools.filter((name) => name === "legion")).toHaveLength(1);
+    await firstTurn(pane);
+    expect(pane.requests.filter(({ path }) => isRoleSetPath(path))).toHaveLength(1);
+    for (const timer of pane.timers) await timer.callback();
+    expect(pane.requests.filter(({ path }) => path === "/legion/v1/claims/owed")).toEqual([]);
+    await hook(pane.handlers, "session_shutdown")({}, pane.context);
+  });
+
+  test("R1 a stopped boot with early capability installs no returned-ready setup", async () => {
+    const ready = Promise.withResolvers<Response>();
+    const readyAsked = Promise.withResolvers<void>();
+    const pane = await claimPane({
+      role: "implementer",
+      ready: () => {
+        readyAsked.resolve();
+        return ready.promise;
+      },
+    });
+    const start = pane.start();
+    await readyAsked.promise;
+    const before = pane.intervals.length;
+    await hook(pane.handlers, "session_shutdown")({}, pane.context);
+    await start;
+    ready.resolve(new Response(null, { status: 204 }));
+    expect(pane.activeTools).not.toContain("legion");
+    expect(pane.intervals).toHaveLength(before);
+    expect(pane.timers).toEqual([]);
+  });
+
+  test("R1 the controller's actual tool keeps its deadline without admitting worker retry operations", async () => {
+    process.env.LEGION_STALL_CALL_BOUND_MS = "120000";
+    const controller = await daemonController("ses_r1_controller_deadline", "");
+    const context = controller.context("ses_r1_controller_deadline");
+    await hook(controller.handlers, "session_start")({}, context);
+    const tool = controller.tools.find(({ name }) => name === "legion");
+    if (tool === undefined) throw new Error("no Legion tool");
+    const call = {
+      toolName: "legion",
+      toolCallId: "r1-controller-state",
+      input: { op: "read_state" },
+    };
+    expect(await hook(controller.handlers, "tool_call")(call, context)).toEqual({
+      deadlineMs: 120000,
+    });
+    expect(
+      (await tool.execute(call.toolCallId, call.input, undefined, undefined, context)).isError
+    ).toBeUndefined();
+    const before = controller.requests.length;
+    expect(
+      (
+        await tool.execute(
+          "r1-controller-handoff",
+          { op: "handoff_complete", summary: "Done." },
+          undefined,
+          undefined,
+          context
+        )
+      ).isError
+    ).toBe(true);
+    expect(controller.requests).toHaveLength(before);
+    await hook(controller.handlers, "session_shutdown")({}, context);
+  });
   test("classifies controllers, root architects, sub-architects, phase workers, and ordinary sessions", () => {
     // The root architect's own issue key equals the tree's.
     expect(
@@ -2292,6 +2382,228 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       for (const tick of pane.intervals) await tick();
     };
 
+    test("R1 pre-ready capability keeps ordinary reminders and unmarked owed reads usable", async () => {
+      const ready = Promise.withResolvers<Response>();
+      const asked = Promise.withResolvers<void>();
+      const pane = await claimPane({
+        role: "implementer",
+        sessionId: "ses_stall",
+        ready: () => {
+          asked.resolve();
+          return ready.promise;
+        },
+        extraRoutes: (url) => {
+          if (url.pathname === "/legion/v1/claims/owed") return owesWork();
+          if (url.pathname === "/legion/v1/claims/activity")
+            return new Response(null, { status: 204 });
+          return undefined;
+        },
+      });
+      const boot = pane.start();
+      await asked.promise;
+      const worker = session(pane.handlers, pane.context);
+      await worker.starts();
+      expect(await worker.settles("Pushed.")).toEqual(followUp(STALL_REMINDER));
+      const owed = pane.requests.filter(({ path }) => path === "/legion/v1/claims/owed");
+      expect(owed).toHaveLength(1);
+      expect(owed[0]?.body).not.toHaveProperty("lease");
+      expect(pane.activeTools).not.toContain("legion");
+      await hook(pane.handlers, "session_shutdown")({}, pane.context);
+      await boot;
+      ready.resolve(new Response(null, { status: 204 }));
+    });
+
+    test.each(["ready", "refused"] as const)(
+      "P2 OMP worker contact cadence waits for successful boot: %s",
+      async (outcome) => {
+        useRowGuard(5_000);
+        process.env.LEGION_STALL_REMINDER_MS = "1000";
+        process.env.LEGION_STALL_WAITING_MS = "2000";
+        process.env.LEGION_STALL_ARCHITECT_AFTER = "99";
+        const registering = Promise.withResolvers<void>();
+        const register = Promise.withResolvers<Response>();
+        const readyAsked = Promise.withResolvers<void>();
+        const ready = Promise.withResolvers<Response>();
+        const reads: { readonly at: number; readonly body: Record<string, unknown> }[] = [];
+        let settledOwed = 0;
+        const peer = Bun.serve({
+          port: 0,
+          hostname: "127.0.0.1",
+          fetch: async (request) => {
+            const route = new URL(request.url).pathname;
+            const body = (await request.json()) as Record<string, unknown>;
+            if (route === "/legion/v1/claims/register") {
+              registering.resolve();
+              return register.promise;
+            }
+            if (route === "/legion/v1/claims/ready") {
+              readyAsked.resolve();
+              return ready.promise;
+            }
+            if (route === "/legion/v1/claims/owed") {
+              reads.push({ at: Date.now(), body });
+              return owesWork();
+            }
+            if (route === "/legion/v1/claims/activity") return new Response(null, { status: 204 });
+            return Response.json({ error: "unexpected route" }, { status: 404 });
+          },
+        });
+        onTestFinished(() => peer.stop(true));
+        const pane = await claimPane({
+          role: "implementer",
+          sessionId: "ses_stall",
+          extraRoutes: (url, _body, init) => {
+            if (
+              ["register", "ready", "owed", "activity"].some(
+                (route) => url.pathname === `/legion/v1/claims/${route}`
+              )
+            ) {
+              return originalFetch(new URL(url.pathname, peer.url), init).then((response) => {
+                if (url.pathname === "/legion/v1/claims/owed") {
+                  const text = response.text.bind(response);
+                  Object.defineProperty(response, "text", {
+                    value: () =>
+                      text().finally(() => {
+                        settledOwed += 1;
+                      }),
+                  });
+                }
+                return response;
+              });
+            }
+            return undefined;
+          },
+        });
+        setLegionBootstrapExitForTests((code) => {
+          pane.exits.push(code);
+          return undefined as never;
+        });
+        jest.useFakeTimers();
+        let registeringNow = false;
+        let readyPending = false;
+        let bootDone = false;
+        let bootError: unknown;
+        void registering.promise.then(() => {
+          registeringNow = true;
+        });
+        void readyAsked.promise.then(() => {
+          readyPending = true;
+        });
+        const boot = pane.start();
+        void boot.then(
+          () => {
+            bootDone = true;
+          },
+          (error: unknown) => {
+            bootError = error;
+            bootDone = true;
+          }
+        );
+        const marked = () => reads.filter(({ body }) => body.lease === true);
+        try {
+          await turnsUntil("the worker's registration request", () => registeringNow || bootDone);
+          if (bootError !== undefined) throw bootError;
+          expect(registeringNow).toBe(true);
+          await session(pane.handlers, pane.context).starts();
+          jest.advanceTimersByTime(60_000);
+          await turn();
+          expect(reads).toEqual([]);
+          expect(bootDone).toBe(false);
+
+          register.resolve(Response.json(pane.registration));
+          await turnsUntil("the worker's pending ready request", () => readyPending || bootDone);
+          if (bootError !== undefined) throw bootError;
+          expect(readyPending).toBe(true);
+          expect(pane.activeTools).not.toContain("legion");
+          const worker = session(pane.handlers, pane.context);
+          expect(await worker.settles("Pushed.")).toEqual(followUp(STALL_REMINDER));
+          expect(reads.map(({ body }) => body)).toEqual([
+            {
+              claimToken: pane.claimToken,
+              sessionId: "ses_stall",
+              secret: pane.registration.secret,
+            },
+          ]);
+          await worker.settles("Still working.");
+
+          jest.advanceTimersByTime(60_000);
+          await turn();
+          expect(marked()).toEqual([]);
+          expect(bootDone).toBe(false);
+          const reminder = pane.timers.at(-1);
+          expect(reminder).toBeDefined();
+          await reminder?.callback();
+          expect(reads).toHaveLength(2);
+          expect(reads.every(({ body }) => body.lease === undefined || body.lease === false)).toBe(
+            true
+          );
+
+          ready.resolve(
+            outcome === "ready"
+              ? new Response(null, { status: 204 })
+              : Response.json({ error: "this claim's process was retired" }, { status: 409 })
+          );
+          await turnsUntil("the worker boot to return", () => bootDone);
+          if (bootError !== undefined) throw bootError;
+          expect(pane.exits).toEqual(outcome === "ready" ? [] : [1]);
+          expect(marked()).toEqual([]);
+          const returnedAt = Date.now();
+          const messages = pane.sentMessages.length;
+          jest.advanceTimersByTime(29_999);
+          await turn();
+          expect(marked()).toEqual([]);
+          jest.advanceTimersByTime(1);
+          if (outcome === "refused") {
+            jest.advanceTimersByTime(60_000);
+            await turn();
+            expect(marked()).toEqual([]);
+            expect(pane.activeTools).not.toContain("legion");
+            return;
+          }
+          await turnsUntil(
+            "the first post-ready lease-marked owed request",
+            () => marked().length > 0,
+            {
+              state: () => JSON.stringify(reads),
+            }
+          );
+          expect(marked()).toEqual([
+            {
+              at: returnedAt + 30_000,
+              body: {
+                claimToken: pane.claimToken,
+                sessionId: "ses_stall",
+                secret: pane.registration.secret,
+                lease: true,
+              },
+            },
+          ]);
+          await turnsUntil(
+            "the first post-ready lease-marked owed read to settle",
+            () => settledOwed >= reads.length
+          );
+          await turn();
+          jest.advanceTimersByTime(30_000);
+          await turnsUntil(
+            "the second post-ready lease-marked owed request",
+            () => marked().length > 1
+          );
+          expect(marked().map(({ at }) => at - returnedAt)).toEqual([30_000, 60_000]);
+          expect(pane.sentMessages).toHaveLength(messages);
+          await hook(pane.handlers, "session_shutdown")({}, pane.context);
+          jest.advanceTimersByTime(60_000);
+          await turn();
+          expect(marked()).toHaveLength(2);
+        } finally {
+          register.resolve(Response.json(pane.registration));
+          ready.resolve(new Response(null, { status: 204 }));
+          await hook(pane.handlers, "session_shutdown")({}, pane.context);
+          await boot;
+          jest.useRealTimers();
+        }
+      },
+      5_000
+    );
     // INFRA-945: the daemon releases no claim whose last report is older than its last turn, so
     // every settle reports, and between turns only a change of what the report says does.
     test("every settle reports what this session is doing, and a tick reports only a change", async () => {
@@ -4525,15 +4837,22 @@ describe.skipIf(skip)("Legion OMP extension", () => {
   }
 
   for (const status of [500, 503]) {
-    test(`a ${status} at claims/register propagates and the process stays for the registration deadline`, async () => {
+    test(`R1 a terminal ${status} at claims/register propagates and the process stays for the registration deadline`, async () => {
       const pane = await claimPane({
         role: "implementer",
         sessionId: `ses_daemon_${status}`,
-        register: () => Response.json({ error: "register failed" }, { status }),
+        register: () =>
+          Response.json(
+            {
+              error: "register failed",
+              ...(status === 503 ? { code: "DISPATCH_UNAVAILABLE" } : {}),
+            },
+            { status }
+          ),
       });
 
       await expect(pane.start()).rejects.toThrow(
-        `POST /legion/v1/claims/register failed with ${status}: register failed`
+        `POST /legion/v1/claims/register failed with ${status}${status === 503 ? " DISPATCH_UNAVAILABLE" : ""}: register failed`
       );
       expect(pane.exits).toEqual([]);
       expect(pane.errors).toEqual([
@@ -4542,20 +4861,37 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
   }
 
-  test("a registration that never reached the daemon propagates and the process stays", async () => {
+  test("R1 a registration that never reached the daemon waits and succeeds after recovery", async () => {
+    const asked = Promise.withResolvers<void>();
+    let attempts = 0;
     const pane = await claimPane({
       role: "implementer",
       sessionId: "ses_unreachable",
       register: () => {
-        throw new TypeError("fetch failed");
+        if (++attempts === 1) {
+          asked.resolve();
+          throw new TypeError("fetch failed");
+        }
+        return Response.json(pane.registration);
       },
     });
-
-    await expect(pane.start()).rejects.toThrow("fetch failed");
-    expect(pane.exits).toEqual([]);
+    jest.useFakeTimers();
+    try {
+      const boot = pane.start();
+      await asked.promise;
+      await turn();
+      jest.advanceTimersByTime(500);
+      await boot;
+      expect(attempts).toBe(2);
+      expect(pane.activeTools).toContain("legion");
+      expect(pane.exits).toEqual([]);
+    } finally {
+      jest.useRealTimers();
+      await hook(pane.handlers, "session_shutdown")({}, pane.context);
+    }
   });
 
-  test("claims/ready is retried on a 5xx and on a transport failure, three attempts a second apart", async () => {
+  test("R1 claims/ready retries uncoded gateway and transport outages on the outer backoff", async () => {
     const posted = [1, 2, 3].map(() => Promise.withResolvers<void>());
     const recovered = await claimPane({
       role: "implementer",
@@ -4569,9 +4905,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
     const readyPosts = () =>
       daemonRequests(recovered.requests).filter((r) => r.path === "/legion/v1/claims/ready").length;
-    // The pause between attempts is a `setTimeout` of this process, so the row holds the clock it
-    // runs on (Bun's fake timers) and moves it: each next attempt comes once a whole second has
-    // passed since the failure before it, and not a millisecond sooner.
     jest.useFakeTimers();
     try {
       const booting = recovered.start();
@@ -4579,7 +4912,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         await posted[failed - 1]?.promise;
         // The stand-in answers in memory, so the failure is read and its pause armed in microtasks.
         await turn();
-        jest.advanceTimersByTime(999);
+        jest.advanceTimersByTime((failed === 1 ? 500 : 1000) - 1);
         await turn();
         expect(readyPosts()).toBe(failed);
         jest.advanceTimersByTime(1);
@@ -4595,14 +4928,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(recovered.exits).toEqual([]);
   });
 
-  test("claims/ready failing transiently three times ends the boot and exits once", async () => {
+  test("claims/ready failing with a terminal coded 5xx three times ends the boot and exits once", async () => {
     const posted = [1, 2, 3].map(() => Promise.withResolvers<void>());
     const exhausted = await claimPane({
       role: "implementer",
       sessionId: "ses_ready_exhausted",
       ready: (attempt) => {
         posted[attempt - 1]?.resolve();
-        return Response.json({ error: "daemon unavailable" }, { status: 503 });
+        return Response.json(
+          { error: "daemon unavailable", code: "DISPATCH_UNAVAILABLE" },
+          { status: 503 }
+        );
       },
     });
     const readyPosts = () =>
@@ -6595,7 +6931,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       sessionId: registered,
       register: () =>
         refuseRegister
-          ? Response.json({ error: "daemon unavailable" }, { status: 503 })
+          ? Response.json(
+              { error: "daemon unavailable", code: "DISPATCH_UNAVAILABLE" },
+              { status: 503 }
+            )
           : undefined,
     });
     await startOperatorController(controller, controller.context(registered));
@@ -9584,6 +9923,74 @@ describe("the stall watch the plugin's entry arms", () => {
     await hook(pane.handlers, "tool_execution_start")(stuckCall, context);
     anHourPasses();
   };
+
+  test("P2 OMP pre-ready watchdog reads remain observable without lease", async () => {
+    useRowGuard(5_000);
+    shortLimits();
+    setLegionStallProcessesForTests(() => fakeProcesses([]));
+    const ready = Promise.withResolvers<Response>();
+    let readyPending = false;
+    const pane = await claimPane({
+      role: "implementer",
+      ready: () => {
+        readyPending = true;
+        return ready.promise;
+      },
+      extraRoutes: (url) =>
+        url.pathname === "/legion/v1/claims/owed"
+          ? Response.json({ owes: true, work: "the implementing phase of REPO-43" })
+          : undefined,
+    });
+    jest.useFakeTimers();
+    let bootDone = false;
+    let bootError: unknown;
+    const boot = pane.start();
+    void boot.then(
+      () => {
+        bootDone = true;
+      },
+      (error: unknown) => {
+        bootError = error;
+        bootDone = true;
+      }
+    );
+    try {
+      await turnsUntil(
+        "ready to be pending before the watchdog runs",
+        () => readyPending || bootDone
+      );
+      if (bootError !== undefined) throw bootError;
+      expect(readyPending).toBe(true);
+      await hook(pane.handlers, "tool_call")(stuckCall, pane.context);
+      await hook(pane.handlers, "tool_execution_start")(stuckCall, pane.context);
+      jest.advanceTimersByTime(2);
+      for (const tick of pane.intervals) tick();
+      await turnsUntil("the pre-ready watchdog's owed request", () =>
+        pane.requests.some(({ path }) => path === "/legion/v1/claims/owed")
+      );
+      await turnsUntil(
+        "the pre-ready watchdog's first step to finish",
+        () => records(pane.entries).length >= 2
+      );
+      expect(
+        pane.requests
+          .filter(({ path }) => path === "/legion/v1/claims/owed")
+          .map(({ body }) => body)
+      ).toEqual([
+        {
+          claimToken: pane.claimToken,
+          sessionId: "ses_implementer",
+          secret: pane.registration.secret,
+        },
+      ]);
+      expect(bootDone).toBe(false);
+    } finally {
+      await hook(pane.handlers, "session_shutdown")({}, pane.context);
+      ready.resolve(new Response(null, { status: 204 }));
+      await boot;
+      jest.useRealTimers();
+    }
+  }, 5_000);
 
   test("the tool_call handler records the call's arguments and returns at once: it awaits nothing, blocks nothing and revises nothing", async () => {
     shortLimits();

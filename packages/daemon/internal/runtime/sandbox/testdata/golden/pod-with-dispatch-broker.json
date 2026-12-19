@@ -39,6 +39,7 @@
     "JJ_EMAIL": "1+legion-implement[bot]@users.noreply.github.com",
     "JJ_USER": "legion-implement[bot]",
     "LEGION_BOOT_TOKEN_FILE": "/var/run/legion/private/g1/LEGION_BOOT_TOKEN",
+    "LEGION_CLAIM_TOKEN": "legion-legion-legion-208-tester",
     "LEGION_DAEMON_URL": "http://192.0.2.250:13370",
     "LEGION_GENERATION": "1",
     "LEGION_GH_OWNERS_DIR": "/var/run/legion/gh",

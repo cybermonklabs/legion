@@ -575,7 +575,7 @@ func PacedLaunch(deps *Deps, c *Claim) bool {
 func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 	m.wake = waiting
 	if m.claim.Locator != nil {
-		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerProbe, TimerTurn} {
+		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerContactLease, TimerProbe, TimerTurn} {
 			m.disarm(kind)
 		}
 	} else {

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_ROLES } from "@legion/contracts";
+import { DAEMON_RESTART_BUDGET_MS } from "@legion/contracts/daemon-wait";
 import {
   DEFAULT_STALL_LIMITS,
   defaultCallBoundMs,
@@ -138,6 +139,7 @@ function daemonFixture(): {
   readonly callBoundMs: number;
   readonly stepMs: number;
   readonly declaredDeadlineMostMs: number;
+  readonly daemonWaitBudgetMs: number;
   readonly callBoundMsByRole: Record<string, number>;
 } {
   return JSON.parse(
@@ -185,4 +187,5 @@ test("the daemon's fixture carries the same defaults and the same per-role bound
 // call.
 test("the daemon's fixture carries the hour the host clamps a declared deadline to", () => {
   expect(daemonFixture().declaredDeadlineMostMs).toBe(DECLARED_DEADLINE_MOST_MS);
+  expect(daemonFixture().daemonWaitBudgetMs).toBe(DAEMON_RESTART_BUDGET_MS);
 });

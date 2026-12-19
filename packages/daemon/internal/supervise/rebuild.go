@@ -384,6 +384,12 @@ func (m *Machine) giveBackHeld() {
 //     hello; otherwise the registration is stopped and each is zeroed (keepRowsProcess).
 //   - podLoad: kept where the row records the process whose load it holds, since a load has a
 //     bound once started; otherwise ended (keepRowsProcess).
+//   - contact: the next logical identity, registration and lease origins, allowances, overlap
+//     credit, fixed pending-evidence bounds, generation/incarnation fences, reporter identity and
+//     the last completed runtime stop stay with the same launch; a refused write is not a boot.
+//     contactPending is rebuilt from the resulting registration watch for lock-free probe reads.
+//     A process this daemon actually stopped receives no fresh contact window when that stop's
+//     state write is refused; a real restart has no such runtime observation.
 //
 // The claim's enrollment is the row's: one memory holds and the row does not is revoked at the
 // broker, as the boot revokes one its repair detaches (internal/daemon's supervisor.restore). What
@@ -391,7 +397,7 @@ func (m *Machine) giveBackHeld() {
 // owed mark held for its write (owedClaimWrite.after): the row records the process, the
 // enrollment and the registration those acts would have ended.
 //
-// Two things differ from a daemon start's machine on purpose. A process memory records and the row
+// Rebuild also differs from a daemon start's machine in its runtime work. A process memory records and the row
 // does not — a start whose locator write was refused — is stopped, and it becomes the process the
 // claim last ran (previous): no row names it, and in this daemon's run no orphan sweep stops it. A
 // stop the runtime refuses is logged at Error and leaves stopUnconfirmed set. A process a refused

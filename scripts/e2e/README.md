@@ -233,6 +233,46 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [message-refused-rig.sh](docs/message-refused-rig.md)
 
+## [daemon-wait-capture.sh](docs/daemon-wait-capture.md)
+
+## [daemon-wait-fast.sh](docs/daemon-wait-fast.md)
+
+## [daemon-wait-closed.sh](docs/daemon-wait-closed.md)
+
+## [daemon-wait-held.sh](docs/daemon-wait-held.md)
+
+## [daemon-wait-http.sh](docs/daemon-wait-http.md)
+
+## [daemon-wait-health-quiet.sh](docs/daemon-wait-health-quiet.md)
+
+## [daemon-wait-health-witness.sh](docs/daemon-wait-health-witness.md)
+
+## [daemon-wait-span.sh](docs/daemon-wait-span.md)
+
+## [daemon-wait-lost-ready-1.sh](docs/daemon-wait-lost-ready-1.md)
+
+## [daemon-wait-lost-ready-2.sh](docs/daemon-wait-lost-ready-2.md)
+
+## [daemon-wait-lost-ready-3.sh](docs/daemon-wait-lost-ready-3.md)
+
+## [daemon-wait-lost-ready-4.sh](docs/daemon-wait-lost-ready-4.md)
+
+## [daemon-wait-lost-ready-5.sh](docs/daemon-wait-lost-ready-5.md)
+
+## [daemon-wait-lost-ready-5-control.sh](docs/daemon-wait-lost-ready-5-control.md)
+
+## [daemon-wait-lost-ready-6.sh](docs/daemon-wait-lost-ready-6.md)
+
+## [daemon-wait-lost-ready-6-control.sh](docs/daemon-wait-lost-ready-6-control.md)
+
+## [daemon-wait-lost-ready-7.sh](docs/daemon-wait-lost-ready-7.md)
+
+## [daemon-wait-lease-plugin-1.sh](docs/daemon-wait-lease-plugin-1.md)
+
+## [daemon-wait-lease-plugin-2.sh](docs/daemon-wait-lease-plugin-2.md)
+
+## [daemon-wait-control.sh](docs/daemon-wait-control.md)
+
 ## [mode-switch.sh](docs/mode-switch.md)
 
 ## [stalled-work.sh](docs/stalled-work.md)
@@ -424,6 +464,14 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
+
+## [lib/capture-daemon-fetch-errors.py](docs/lib/capture-daemon-fetch-errors.md)
+
+## [lib/daemon-wait-row.sh](docs/lib/daemon-wait-row.md)
+
+## [lib/daemon-wait-mutate.py](docs/lib/daemon-wait-mutate.md)
+
+## [lib/daemon-wait-reading.ts](docs/lib/daemon-wait-reading.md)
 
 ## [lib/pane-rig.sh](docs/lib/pane-rig.md)
 

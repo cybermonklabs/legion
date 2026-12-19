@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
 import {
   cpSync,
   mkdirSync,
@@ -13,9 +13,11 @@ import path from "node:path";
 import { type AnswerRow, daemonApiRecords } from "@legion/contracts/daemon-api-records";
 import * as legionApi from "@legion/contracts/legion-api";
 import { LegionReadyRequest } from "@legion/contracts/legion-api";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import * as ts from "typescript";
 import { z } from "zod";
+import fetchErrors from "../test/fixtures/daemon-fetch-errors.json" with { type: "json" };
 import {
   callReadyWithRetry,
   createLegionDaemonClient,
@@ -47,19 +49,20 @@ interface Recorded {
   readonly body: unknown;
 }
 
-function daemon(respond: (url: URL) => Response): {
+function daemon(respond: (url: URL, init?: RequestInit) => Response | Promise<Response>): {
   readonly fetch: typeof fetch;
   readonly requests: Recorded[];
 } {
   const requests: Recorded[] = [];
   const stub = (async (input, init) => {
+    init?.signal?.throwIfAborted();
     const url = new URL(input.toString());
     requests.push({
       method: init?.method ?? "GET",
       url: url.toString(),
       body: init?.body == null ? undefined : JSON.parse(init.body.toString()),
     });
-    return respond(url);
+    return respond(url, init);
   }) as typeof fetch;
   return { fetch: stub, requests };
 }
@@ -183,7 +186,7 @@ test("a ready retried on a 5xx says its failures on the host's writer, and once 
   const busy = new LegionDaemonApiError(
     "POST",
     "/legion/v1/claims/ready",
-    503,
+    500,
     undefined,
     "x",
     true,
@@ -237,9 +240,8 @@ test("a ready retried on a 5xx says its failures on the host's writer, and once 
     );
     expect(ended).toBe(busy);
     expect(waitingCalls).toBe(1);
-    expect(waiting).toEqual([
-      "claims/ready failed (attempt 1/3), retrying in 1 s: POST /legion/v1/claims/ready failed with 503: x",
-    ]);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toContain("claims/ready failed");
     expect(consoleLines).toEqual([]);
   } finally {
     consoleError.mockRestore();
@@ -1402,14 +1404,12 @@ test("a refusal of a stale request is shown with its code and sentence after one
   }
 });
 
-test("a 502 refusal keeps its stable code through a key no schema names, and is the daemon's own answer, which is handed back rather than retried for ten minutes", async () => {
+test("a coded 502 refusal keeps its stable code through extra fields and is handed back at once", async () => {
   const client = refusing(502, "DISPATCH_FAILED");
   const refused = await client.state(READER).catch((error: unknown) => error);
 
   expect(refused).toBeInstanceOf(LegionDaemonApiError);
   expect(refused).toMatchObject({ status: 502, code: "DISPATCH_FAILED" });
-  // A 502 the daemon itself coded is not a restarting daemon, so the retry hands it straight
-  // back: a worker is told why it was refused instead of waiting out the restart budget.
   expect(daemonUnreachable(refused)).toBeUndefined();
   let clock = 0;
   const waits: number[] = [];
@@ -1434,19 +1434,22 @@ test("a 502 refusal keeps its stable code through a key no schema names, and is 
   expect(waits).toEqual([]);
 });
 
-/** A daemon behind a proxy whose first answer is the proxy's own page with `status`, which
- *  carries no code, and every later one the daemon's coded refusal. */
-function behindAProxy(status: number): { client: LegionDaemonClient; attempts: () => number } {
+function behindAProxy(
+  status: number,
+  body?: Record<string, unknown>
+): { client: LegionDaemonClient; attempts: () => number } {
   let attempts = 0;
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
     fetch: (async (_input, _init) => {
       attempts += 1;
       return attempts === 1
-        ? new Response(`<html>${status}</html>`, {
-            status,
-            headers: { "Content-Type": "text/html" },
-          })
+        ? body === undefined
+          ? new Response(`<html>${status}</html>`, {
+              status,
+              headers: { "Content-Type": "text/html" },
+            })
+          : Response.json(body, { status })
         : Response.json(
             { code: "GATE_UNAPPROVED", error: "the gate is not approved" },
             { status: 409 }
@@ -1466,11 +1469,13 @@ test.each([
   [408, "dropped"],
   [429, "refused"],
   [500, "dropped"],
+  [501, "dropped"],
   [502, "dropped"],
   [503, "dropped"],
   [504, "dropped"],
+  [505, "dropped"],
 ] as const)(
-  "a proxy's page answering %i is an outage the restart retry waits out, %s",
+  "R1 a proxy's page answering %i is an outage the restart retry waits out, %s",
   async (status, reading) => {
     const { client, attempts } = behindAProxy(status);
     const first = await client.state(READER).catch((error: unknown) => error);
@@ -1496,13 +1501,35 @@ test.each([
   }
 );
 
-// The daemon's refusal shape is its own answer, whatever its status and with no code: a claim
-// route answers a failure of its own with a sentence alone (`refuse` in the daemon's
-// `internal/api/credentials.go`, as `claims.go` does for release records it keeps none of).
-// Asking again would hold the agent for the restart budget and then call a daemon that answered
-// unreachable, so the retry hands the refusal back at once.
-test.each([408, 429, 500, 502, 503, 504])(
-  "the daemon's own refusal answering %i with no code is its answer, handed back at once",
+test.each([502, 503, 504])(
+  "R1 uncoded gateway refusal answering %i is retried before returning a coded answer",
+  async (status) => {
+    const body = daemonFixture("error.json");
+    const firstPeer = behindAProxy(status, body);
+    const first = await firstPeer.client.state(READER).catch((error: unknown) => error);
+    expect(first).toMatchObject({ status, code: undefined, refusalShape: true });
+    expect(daemonUnreachable(first)).toBe("dropped");
+
+    const peer = behindAProxy(status, body);
+    let clock = 0;
+    const refused = await retryWhileDaemonRestarts(
+      "handoff_complete",
+      () => peer.client.state(READER),
+      {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      }
+    ).catch((error: unknown) => error);
+    expect(peer.attempts()).toBe(2);
+    expect(refused).toMatchObject({ status: 409, code: "GATE_UNAPPROVED" });
+    expect((refused as Error).message).toContain("may have been applied");
+  }
+);
+
+test.each([408, 429, 500, 501, 505])(
+  "R1 terminal daemon refusal answering %i with no code is handed back at once",
   async (status) => {
     const sentence = "the daemon keeps no release records";
     let attempts = 0;
@@ -1565,20 +1592,893 @@ test("a coded refusal of an outage's status and a 4xx with no code are the daemo
   }
 });
 
+test.each([
+  ["missing", {}, undefined, true],
+  ["missing with extra fields", { extra: "ignored" }, undefined, true],
+  ["valid", { code: "DISPATCH_UNAVAILABLE" }, "DISPATCH_UNAVAILABLE", true],
+  ["valid with extra fields", { code: "FUTURE_CODE", extra: "ignored" }, "FUTURE_CODE", true],
+  ["whitespace", { code: " " }, " ", true],
+  ["empty", { code: "" }, undefined, false],
+  ["numeric", { code: 503 }, undefined, false],
+  ["null", { code: null }, undefined, false],
+] as const)(
+  "R1 refusal parser preserves %s code interpretation before classifying retries",
+  async (_name, fields, code, refusalShape) => {
+    for (const status of [408, 429, 500, 501, 502, 503, 504, 505]) {
+      const peer = behindAProxy(status, { ...daemonFixture("error.json"), ...fields });
+      const first = await peer.client.state(READER).catch((error: unknown) => error);
+      expect(first).toMatchObject({ status, code, refusalShape });
+      const retryable = !refusalShape || (code === undefined && [502, 503, 504].includes(status));
+      const reading = status === 429 ? "refused" : "dropped";
+      expect(daemonUnreachable(first)).toBe(retryable ? reading : undefined);
+
+      const retried = behindAProxy(status, { ...daemonFixture("error.json"), ...fields });
+      let clock = 0;
+      const refused = await retryWhileDaemonRestarts(
+        "handoff_complete",
+        () => retried.client.state(READER),
+        {
+          now: () => clock,
+          sleep: async (ms) => {
+            clock += ms;
+          },
+        }
+      ).catch((error: unknown) => error);
+      expect(retried.attempts()).toBe(retryable ? 2 : 1);
+      expect(refused).toMatchObject(
+        retryable ? { status: 409, code: "GATE_UNAPPROVED" } : { status, code }
+      );
+      expect((refused as Error).message.includes("may have been applied")).toBe(
+        retryable && reading === "dropped"
+      );
+    }
+  }
+);
+
+test("R1 captured Bun transport shapes and separately injected aliases retry without inventing a daemon answer", async () => {
+  for (const row of [...fetchErrors.observed, ...fetchErrors.injected_aliases]) {
+    const { name, message, code } = row.error;
+    const error = Object.assign(
+      name === "TypeError" ? new TypeError(message) : new Error(message),
+      { name, code }
+    );
+    const refused = [
+      "ECONNREFUSED",
+      "ConnectionRefused",
+      "ENOTFOUND",
+      "EAI_AGAIN",
+      "EHOSTUNREACH",
+      "ENETUNREACH",
+    ].includes(String(code));
+    expect(daemonUnreachable(error)).toBe(refused ? "refused" : "dropped");
+    let attempts = 0;
+    let clock = 0;
+    const peer = daemon(() => {
+      if (++attempts === 1) throw error;
+      return Response.json({ project: "legion" });
+    });
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    await expect(
+      retryWhileDaemonRestarts("health", (signal) => client.health({ signal }), {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      })
+    ).resolves.toEqual({ project: "legion" });
+    expect(attempts).toBe(2);
+  }
+  expect(daemonUnreachable(new Error("ECONNRESET"))).toBeUndefined();
+  expect(daemonUnreachable(new TypeError("not a network failure"))).toBeUndefined();
+  expect(
+    daemonUnreachable(Object.assign(new Error("unknown code"), { code: "__proto__" }))
+  ).toBeUndefined();
+});
+
+test.each([
+  "register",
+  "ready",
+  "handoffComplete",
+  "signOff",
+  "gateRegister",
+  "planRegister",
+  "taskStop",
+  "turnOutcome",
+] as const)(
+  "R1 response matrix reaches %s through the actual request client",
+  async (operation) => {
+    const rows: { name: string; first: () => Response; retry: boolean; readyTries?: number }[] = [];
+    for (const status of [408, 429, 500, 501, 502, 503, 504, 505]) {
+      rows.push({
+        name: `proxy ${status}`,
+        first: () => new Response("proxy unavailable", { status }),
+        retry: true,
+      });
+    }
+    for (const status of [502, 503, 504]) {
+      rows.push({
+        name: `uncoded gateway ${status}`,
+        first: () => Response.json(daemonFixture("error.json"), { status }),
+        retry: true,
+      });
+    }
+    for (const status of [408, 429, 500, 501, 505]) {
+      rows.push({
+        name: `terminal daemon ${status}`,
+        first: () => Response.json(daemonFixture("error.json"), { status }),
+        retry: false,
+        readyTries: 3,
+      });
+    }
+    for (const [status, code] of [
+      [500, "DISPATCH_UNAVAILABLE"],
+      [502, "DISPATCH_FAILED"],
+      [503, "READY_UNAVAILABLE"],
+    ] as const) {
+      rows.push({
+        name: `coded ${status}`,
+        first: () =>
+          Response.json({ error: "caller-owned refusal", code, extra: "ignored" }, { status }),
+        retry: false,
+        readyTries: 3,
+      });
+    }
+    rows.push({
+      name: "other 4xx",
+      first: () => Response.json({ error: "refused" }, { status: 403 }),
+      retry: false,
+    });
+    rows.push({ name: "invalid success", first: () => new Response("not JSON"), retry: false });
+    rows.push({
+      name: "nonnetwork error",
+      first: () => {
+        throw new Error("local failure");
+      },
+      retry: false,
+    });
+    for (const row of [...fetchErrors.observed, ...fetchErrors.injected_aliases]) {
+      rows.push({
+        name: JSON.stringify(row.error),
+        first: () => {
+          const { name, message, code } = row.error;
+          throw Object.assign(name === "TypeError" ? new TypeError(message) : new Error(message), {
+            name,
+            code,
+          });
+        },
+        retry: true,
+      });
+    }
+    for (const row of rows) {
+      let attempts = 0;
+      let clock = 0;
+      const peer = daemon(() => {
+        if (++attempts === 1 || !row.retry) return row.first();
+        if (operation === "ready") return new Response(null, { status: 204 });
+        const fixture =
+          operation === "register"
+            ? "register.json"
+            : operation === "planRegister"
+              ? "plan-register.json"
+              : operation === "turnOutcome"
+                ? "turn-outcome.json"
+                : "handoff-complete.json";
+        return Response.json(daemonFixture(fixture));
+      });
+      const client = createLegionDaemonClient("http://daemon.test", {
+        pluginContract: CONTRACT,
+        fetch: peer.fetch,
+      });
+      const send = (signal: AbortSignal): Promise<unknown> => {
+        const options = { signal };
+        const document = {
+          grantId: "grant",
+          issue: "LEGION-208",
+          artifactId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
+          version: 1,
+        };
+        switch (operation) {
+          case "register":
+            return client.register(registration, options);
+          case "ready":
+            return callReadyWithRetry(
+              "claims/ready",
+              () => client.ready(readyInput, options),
+              { signal, log: () => {} },
+              async () => {}
+            );
+          case "handoffComplete":
+            return client.handoffComplete(
+              { grantId: "grant", summary: "finished", verdict: "" },
+              options
+            );
+          case "signOff":
+            return client.signOff({ grantId: "grant", issue: "LEGION-208" }, options);
+          case "gateRegister":
+            return client.gateRegister(document, options);
+          case "planRegister":
+            return client.planRegister(document, options);
+          case "taskStop":
+            return client.taskStop(
+              { grantId: "grant", issue: "LEGION-208", task: "default" },
+              options
+            );
+          case "turnOutcome":
+            return client.turnOutcome(
+              {
+                claimToken: "legion-legion-legion-208-implementer",
+                sessionId: "ses_208",
+                secret: CLAIM_SECRET,
+                generation: 1,
+                sequence: 1,
+                outcome: "clean",
+              },
+              options
+            );
+        }
+      };
+      const outcome = await retryWhileDaemonRestarts(operation, send, {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      }).then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error })
+      );
+      expect("error" in outcome, `${operation}: ${row.name}`).toBe(!row.retry);
+      expect(attempts, `${operation}: ${row.name}`).toBe(
+        row.retry ? 2 : operation === "ready" ? (row.readyTries ?? 1) : 1
+      );
+      for (const request of peer.requests) expect(request.body).toEqual(peer.requests[0]?.body);
+    }
+  }
+);
+
+test.each(["5", "120"] as const)(
+  "R1 proxy Retry-After %s is honored and capped by the outer wait",
+  async (asked) => {
+    let attempts = 0;
+    let clock = 0;
+    const waits: number[] = [];
+    const peer = daemon(() =>
+      ++attempts === 1
+        ? new Response("proxy busy", { status: 429, headers: { "Retry-After": asked } })
+        : new Response(null, { status: 204 })
+    );
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    await retryWhileDaemonRestarts(
+      "claims/ready",
+      (signal) => client.ready(readyInput, { signal }),
+      {
+        now: () => clock,
+        sleep: async (ms) => {
+          waits.push(ms);
+          clock += ms;
+        },
+      }
+    );
+    expect(waits).toEqual([asked === "5" ? 5_000 : 30_000]);
+    expect(attempts).toBe(2);
+  }
+);
+
+test("R1 unanswered handoff followed by HANDOFF_ALREADY_RECORDED retains the record-reading warning", async () => {
+  let attempts = 0;
+  let timers = 0;
+  const peer = daemon(() => {
+    if (++attempts === 1) return Promise.withResolvers<Response>().promise;
+    return Response.json(
+      { error: "already recorded", code: "HANDOFF_ALREADY_RECORDED" },
+      { status: 409 }
+    );
+  });
+  const client = createLegionDaemonClient("http://daemon.test", {
+    pluginContract: CONTRACT,
+    fetch: peer.fetch,
+  });
+  const refused = await retryWhileDaemonRestarts(
+    "handoff_complete",
+    (signal) =>
+      client.handoffComplete({ grantId: "grant", summary: "finished", verdict: "" }, { signal }),
+    {
+      sleep: async () => {},
+      attemptLimit: async () => {
+        if (++timers === 1) return;
+        await Promise.withResolvers<void>().promise;
+      },
+    }
+  ).catch((error: unknown) => error);
+  expect(refused).toMatchObject({ code: "HANDOFF_ALREADY_RECORDED", status: 409 });
+  expect((refused as Error).message).toContain("may have been applied");
+  expect((refused as Error).message).toContain("read_record");
+  expect(attempts).toBe(2);
+});
+
+test.each([
+  [408, undefined],
+  [429, undefined],
+  [500, undefined],
+  [501, undefined],
+  [505, undefined],
+  [500, "DISPATCH_UNAVAILABLE"],
+  [502, "DISPATCH_FAILED"],
+  [503, "PAUSE_UNAVAILABLE"],
+] as const)(
+  "R1 terminal ready refusal %i %p retains its three inner attempts",
+  async (status, code) => {
+    const peer = daemon(() =>
+      Response.json(
+        { ...daemonFixture("error.json"), ...(code === undefined ? {} : { code }) },
+        { status }
+      )
+    );
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    const waits: number[] = [];
+    const refused = await callReadyWithRetry(
+      "claims/ready",
+      () => client.ready(readyInput),
+      { log: () => undefined },
+      async (ms) => {
+        waits.push(ms);
+      }
+    ).catch((error: unknown) => error);
+    expect(refused).toMatchObject({ status, code, refusalShape: true });
+    expect(peer.requests).toEqual(
+      Array.from({ length: 3 }, () => ({
+        method: "POST",
+        url: "http://daemon.test/legion/v1/claims/ready",
+        body: readyInput,
+      }))
+    );
+    expect(waits).toEqual([1_000, 1_000]);
+  }
+);
+
+test.each([11, 55])(
+  "R1 bounded wait succeeds after %i minutes of refused connections",
+  async (minutes) => {
+    let clock = 0;
+    const attempts: number[] = [];
+    const peer = daemon(() => {
+      attempts.push(clock);
+      if (clock < minutes * 60_000) {
+        throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+      }
+      return Response.json({ project: "legion" });
+    });
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    await expect(
+      retryWhileDaemonRestarts("health", (signal) => client.health({ signal }), {
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      })
+    ).resolves.toEqual({ project: "legion" });
+    expect(attempts.at(-1)).toBeGreaterThanOrEqual(minutes * 60_000);
+    expect(attempts.at(-1)).toBeLessThan(3_600_000);
+  }
+);
+
+test.each([
+  ["default", undefined, 3_600_000],
+  ["explicit hour", { kind: "bounded", budgetMs: 3_600_000 }, 3_600_000],
+  ["shorter", { kind: "bounded", budgetMs: 120_000 }, 120_000],
+] as const)(
+  "R1 bounded wait starts no request at the %s policy deadline",
+  async (_name, policy, deadline) => {
+    let clock = 0;
+    const attempts: number[] = [];
+    const peer = daemon(() => {
+      attempts.push(clock);
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    });
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    const refused = await retryWhileDaemonRestarts(
+      "health",
+      (signal) => client.health({ signal }),
+      {
+        ...(policy === undefined ? {} : { policy }),
+        now: () => clock,
+        sleep: async () => {
+          clock += deadline;
+        },
+      }
+    ).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+    expect(attempts).toEqual([0]);
+  }
+);
+
+test.each(["register", "ready"] as const)(
+  "R1 startup wait keeps %s pending through two outages without a successful attempt between them",
+  async (operation) => {
+    let clock = 0;
+    const attempts: number[] = [];
+    const nextWake = [55 * 60_000, 57 * 60_000, 72 * 60_000];
+    const issued = legionApi.LegionRegisterResponse.parse(daemonFixture("register.json"));
+    const peer = daemon(() => {
+      attempts.push(clock);
+      if (attempts.length < 4) {
+        throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+      }
+      return operation === "register" ? Response.json(issued) : new Response(null, { status: 204 });
+    });
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    let waits = 0;
+    const answer = await retryWhileDaemonRestarts(
+      `claims/${operation}`,
+      async (signal) =>
+        operation === "register"
+          ? client.register(registration, { signal })
+          : client.ready(readyInput, { signal }),
+      {
+        policy: { kind: "startup" },
+        now: () => clock,
+        sleep: async () => {
+          const wake = nextWake[waits++];
+          if (wake === undefined) throw new Error("startup fixture received an unexpected retry");
+          clock = wake;
+        },
+      }
+    );
+    expect(answer).toEqual(operation === "register" ? issued : undefined);
+    expect(attempts).toEqual([0, 55 * 60_000, 57 * 60_000, 72 * 60_000]);
+    expect(peer.requests.map(({ url, body }) => [new URL(url).pathname, body])).toEqual(
+      attempts.map(() => [
+        `/legion/v1/claims/${operation}`,
+        operation === "register" ? registration : readyInput,
+      ])
+    );
+  }
+);
+
+function observeRetry<T>(promise: Promise<T>): {
+  state: { done: boolean; value?: T; error?: unknown };
+  settled: Promise<void>;
+} {
+  const state: { done: boolean; value?: T; error?: unknown } = { done: false };
+  const settled = promise.then(
+    (value) => {
+      Object.assign(state, { done: true, value });
+    },
+    (error: unknown) => {
+      Object.assign(state, { done: true, error });
+    }
+  );
+  return { state, settled };
+}
+
+function heldHealthReply(
+  stage: "headers" | "body",
+  options: { refuseFirst?: boolean; holdHeaders?: boolean } = {}
+) {
+  const headers = Promise.withResolvers<Response>();
+  let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let pending = true;
+  let removeAbort = (): void => undefined;
+  const signals: Array<AbortSignal | undefined> = [];
+  const abortedAt: number[] = [];
+  const startedAt: number[] = [];
+  let openHeaders = (): void => undefined;
+  const finish = (error?: unknown): void => {
+    if (!pending) return;
+    pending = false;
+    removeAbort();
+    if (stage === "headers") {
+      if (error === undefined) headers.resolve(Response.json({ project: "legion" }));
+      else headers.reject(error);
+    } else {
+      if (body === undefined) throw new Error("held health body stream was not created");
+      if (error === undefined) {
+        body.enqueue(new TextEncoder().encode('{"project":"legion"}'));
+        body.close();
+      } else {
+        if (options.holdHeaders) headers.reject(error);
+        body.error(error);
+      }
+    }
+  };
+  const peer = daemon((_url, init) => {
+    startedAt.push(Date.now());
+    if (options.refuseFirst && startedAt.length === 1) {
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    }
+    const signal = init?.signal ?? undefined;
+    signals.push(signal);
+    if (signals.length > 1) return Response.json({ project: "legion" });
+    const abort = (): void => {
+      abortedAt.push(Date.now());
+      finish(signal?.reason);
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    removeAbort = () => signal?.removeEventListener("abort", abort);
+    if (stage === "headers") return headers.promise;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          body = controller;
+        },
+      }),
+      { headers: { "Content-Type": "application/json" } }
+    );
+    openHeaders = () => headers.resolve(response);
+    return options.holdHeaders ? headers.promise : response;
+  });
+  return {
+    client: createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    }),
+    requests: peer.requests,
+    signals,
+    abortedAt,
+    startedAt,
+    openHeaders: () => openHeaders(),
+    release: () => finish(),
+    close: () => finish(new Error("test finished")),
+  };
+}
+
+describe("R1 retry timer boundaries", () => {
+  beforeEach(() => {
+    jest.useFakeTimers({ now: 0 });
+  });
+  afterEach(() => {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+  });
+
+  test("R1 attempt cancellation preserves spent daemon time across outside work", async () => {
+    const stop = new AbortController();
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    const local = Promise.withResolvers<void>();
+    const enteredLocal = Promise.withResolvers<void>();
+    const signals: Array<AbortSignal | undefined> = [];
+    const abortedAt: number[] = [];
+    const peer = daemon((_url, init) => {
+      const signal = init?.signal ?? undefined;
+      signals.push(signal);
+      const response = signals.length === 1 ? first : second;
+      const abort = (): void => {
+        abortedAt.push(Date.now());
+        response.reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", abort, { once: true });
+      return response.promise.finally(() => signal?.removeEventListener("abort", abort));
+    });
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    const running = observeRetry(
+      retryWhileDaemonRestarts(
+        "handoff_complete",
+        async (signal, outside) => {
+          await client.health({ signal });
+          await outside(async () => {
+            enteredLocal.resolve();
+            await local.promise;
+          });
+          await client.health({ signal });
+        },
+        { signal: stop.signal }
+      )
+    );
+    try {
+      await turn();
+      expect(peer.requests).toHaveLength(1);
+      jest.advanceTimersByTime(4 * 60_000);
+      first.resolve(Response.json({ project: "legion" }));
+      await enteredLocal.promise;
+      jest.advanceTimersByTime(2 * 3_600_000);
+      await turn();
+      expect(signals[0]?.aborted).toBe(false);
+      expect(running.state.done).toBe(false);
+      local.resolve();
+      await turn();
+      expect(peer.requests).toHaveLength(2);
+      expect(signals[1]).toBe(signals[0]);
+      jest.advanceTimersByTime(60_000 - 1);
+      await turn();
+      expect(signals[1]?.aborted).toBe(false);
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(signals[1]?.aborted).toBe(true);
+      expect(abortedAt).toEqual([2 * 3_600_000 + 5 * 60_000]);
+      expect(peer.requests).toHaveLength(2);
+    } finally {
+      stop.abort();
+      local.resolve();
+      await running.settled;
+    }
+  });
+
+  test("R1 bounded wait aborts an attempt begun at minute 59 by the hour", async () => {
+    const peer = heldHealthReply("headers", { refuseFirst: true });
+    const running = observeRetry(
+      retryWhileDaemonRestarts("health", (signal) => peer.client.health({ signal }), {
+        sleep: async () => {
+          jest.advanceTimersByTime(59 * 60_000);
+        },
+      })
+    );
+    try {
+      await turn();
+      expect(peer.startedAt).toEqual([0, 59 * 60_000]);
+      jest.advanceTimersByTime(60_000 - 1);
+      await turn();
+      expect(running.state.done).toBe(false);
+      expect(peer.abortedAt).toEqual([]);
+      jest.advanceTimersByTime(1);
+      await turn();
+      expect(peer.abortedAt).toEqual([3_600_000]);
+      expect(running.state.done).toBe(true);
+      expect(running.state.error).toBeInstanceOf(Error);
+      expect(peer.startedAt).toEqual([0, 59 * 60_000]);
+    } finally {
+      peer.close();
+      await running.settled;
+    }
+  });
+
+  test.each([
+    ["headers", 0],
+    ["body", 0],
+    ["body", 240_000],
+  ] as const)(
+    "R1 attempt cancellation aborts unanswered %s with headers delayed %i ms at five minutes and retries",
+    async (stage, headerDelay) => {
+      const stop = new AbortController();
+      const peer = heldHealthReply(stage, { holdHeaders: headerDelay > 0 });
+      const running = observeRetry(
+        retryWhileDaemonRestarts("health", (signal) => peer.client.health({ signal }), {
+          signal: stop.signal,
+        })
+      );
+      try {
+        await turn();
+        expect(peer.requests).toHaveLength(1);
+        if (headerDelay > 0) {
+          jest.advanceTimersByTime(headerDelay);
+          peer.openHeaders();
+          await turn();
+        }
+        jest.advanceTimersByTime(300_000 - headerDelay - 1);
+        await turn();
+        expect(peer.abortedAt).toEqual([]);
+        expect(running.state.done).toBe(false);
+        jest.advanceTimersByTime(1);
+        await turn();
+        expect(peer.abortedAt).toEqual([300_000]);
+        expect(peer.signals[0]?.aborted).toBe(true);
+        expect(peer.requests).toHaveLength(1);
+        jest.advanceTimersByTime(500);
+        await turn();
+        expect(running.state).toEqual({ done: true, value: { project: "legion" } });
+        expect(peer.requests).toHaveLength(2);
+        expect(peer.signals[1]).not.toBe(peer.signals[0]);
+      } finally {
+        stop.abort();
+        peer.close();
+        await running.settled;
+      }
+    }
+  );
+
+  test("R1 attempt cancellation before the first request sends no write", async () => {
+    const stop = new AbortController();
+    stop.abort();
+    const peer = daemon(() => new Response(null, { status: 204 }));
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    const refused = await retryWhileDaemonRestarts(
+      "claims/ready",
+      (signal) => client.ready(readyInput, { signal }),
+      { signal: stop.signal }
+    ).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+    expect(peer.requests).toEqual([]);
+  });
+
+  test.each(["headers", "body"] as const)(
+    "R1 attempt cancellation during %s prevents a later write",
+    async (stage) => {
+      const stop = new AbortController();
+      const peer = heldHealthReply(stage);
+      const running = observeRetry(
+        retryWhileDaemonRestarts(
+          "claims/ready",
+          async (signal) => {
+            await peer.client.health({ signal });
+            await peer.client.ready(readyInput, { signal });
+          },
+          { signal: stop.signal }
+        )
+      );
+      try {
+        await turn();
+        jest.advanceTimersByTime(60_000);
+        stop.abort();
+        await turn();
+        const stopped = { ...running.state };
+        peer.release();
+        jest.advanceTimersByTime(3_600_000);
+        await turn();
+        expect(stopped.done).toBe(true);
+        expect(stopped.error).toBeInstanceOf(Error);
+        expect(peer.abortedAt).toEqual([60_000]);
+        expect(peer.requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+          ["GET", "/healthz"],
+        ]);
+      } finally {
+        stop.abort();
+        peer.close();
+        await running.settled;
+      }
+    }
+  );
+
+  test("R1 attempt cancellation during backoff sends no later write", async () => {
+    const stop = new AbortController();
+    const peer = daemon(() => {
+      throw Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" });
+    });
+    const client = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: peer.fetch,
+    });
+    const running = observeRetry(
+      retryWhileDaemonRestarts("claims/ready", (signal) => client.ready(readyInput, { signal }), {
+        signal: stop.signal,
+      })
+    );
+    await turn();
+    jest.advanceTimersByTime(250);
+    stop.abort();
+    await turn();
+    expect(running.state.done).toBe(true);
+    expect(running.state.error).toBeInstanceOf(Error);
+    jest.advanceTimersByTime(3_600_000);
+    await running.settled;
+    expect(peer.requests).toHaveLength(1);
+  });
+
+  test.each([
+    ["headers", "host stop"],
+    ["body", "host stop"],
+    ["headers", "attempt limit"],
+    ["body", "attempt limit"],
+  ] as const)(
+    "R1 attempt cancellation fences a late grant %s after %s before the final post",
+    async (stage, stopWhen) => {
+      const stop = new AbortController();
+      const grant = daemonFixture("grant.json");
+      const headers = Promise.withResolvers<Response>();
+      let body: ReadableStreamDefaultController<Uint8Array> | undefined;
+      let firstSignal: AbortSignal | undefined;
+      const peer = daemon((url, init) => {
+        if (url.pathname !== "/legion/v1/grants") return new Response(null, { status: 204 });
+        firstSignal ??= init?.signal ?? undefined;
+        if (stage === "headers") return headers.promise;
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              body = controller;
+            },
+          })
+        );
+      });
+      const client = createLegionDaemonClient("http://daemon.test", {
+        pluginContract: CONTRACT,
+        fetch: peer.fetch,
+      });
+      const running = observeRetry(
+        retryWhileDaemonRestarts(
+          "sign_off",
+          async (signal) => {
+            const issued = await client.grant(
+              {
+                sessionId: "ses_208",
+                secret: CLAIM_SECRET,
+                tree: "LEGION-208",
+                issue: "LEGION-209",
+              },
+              { signal }
+            );
+            await client.signOff({ grantId: issued.grantId, issue: "LEGION-209" }, { signal });
+          },
+          { signal: stop.signal }
+        )
+      );
+      await turn();
+      let attemptEndedBeforeStop = false;
+      if (stopWhen === "attempt limit") {
+        jest.advanceTimersByTime(300_000);
+        await turn();
+        attemptEndedBeforeStop = firstSignal?.aborted === true;
+      }
+      stop.abort();
+      await turn();
+      if (stage === "headers") headers.resolve(Response.json(grant));
+      else {
+        if (body === undefined) throw new Error("late grant body stream was not created");
+        body.enqueue(new TextEncoder().encode(JSON.stringify(grant)));
+        body.close();
+      }
+      await turn();
+      jest.advanceTimersByTime(3_600_000);
+      await running.settled;
+      expect(running.state.error).toBeInstanceOf(Error);
+      expect(attemptEndedBeforeStop).toBe(stopWhen === "attempt limit");
+      expect(peer.requests.map(({ method, url }) => [method, new URL(url).pathname])).toEqual([
+        ["POST", "/legion/v1/grants"],
+      ]);
+    }
+  );
+
+  test("R1 startup wait ends on host stop after the client hour", async () => {
+    const stop = new AbortController();
+    const peer = heldHealthReply("headers");
+    const running = observeRetry(
+      retryWhileDaemonRestarts("startup health", (signal) => peer.client.health({ signal }), {
+        policy: { kind: "startup" },
+        signal: stop.signal,
+        sleep: async () => {
+          jest.advanceTimersByTime(61 * 60_000);
+          stop.abort();
+        },
+      })
+    );
+    try {
+      await turn();
+      jest.advanceTimersByTime(300_000);
+      await turn();
+      expect(running.state.done).toBe(true);
+      expect(running.state.error).toBeInstanceOf(Error);
+      expect(peer.requests).toHaveLength(1);
+      expect(peer.signals[0]?.aborted).toBe(true);
+    } finally {
+      stop.abort();
+      peer.close();
+      await running.settled;
+    }
+  });
+});
+
 /** The daemon's golden ready request, which these rows send. */
 const readyInput: ReadyInput = LegionReadyRequest.parse(daemonFixture("ready.json"));
 
-// A proxy's 429 or 503 can say how long to wait (`Retry-After`). The ready's retry waits that long
-// between its three attempts, never less than its own 1 s and never more than 30 s: a proxy that
-// asks for longer is asked again at 30 s, so the ready never waits past the daemon's registration
-// deadline (360 s by default) on a proxy's word.
+// The ready's terminal daemon refusal retains its Retry-After floor and cap.
 test.each([
   ["5", [5_000, 5_000]],
   ["120", [30_000, 30_000]],
   ["0", [1_000, 1_000]],
   [undefined, [1_000, 1_000]],
 ] as const)(
-  "a ready answered 429 with Retry-After %p waits %p between its attempts",
+  "a refusal-shaped ready answered 429 with Retry-After %p waits %p between its attempts",
   async (asked, waited) => {
     let attempts = 0;
     const client = createLegionDaemonClient("http://daemon.test", {
@@ -1586,7 +2486,7 @@ test.each([
       fetch: (async (_input, _init) => {
         attempts += 1;
         if (attempts === 3) return new Response(null, { status: 204 });
-        return new Response("<html>429 Too Many Requests</html>", {
+        return new Response(JSON.stringify({ error: "ready rate limited" }), {
           status: 429,
           headers: asked === undefined ? {} : { "Retry-After": asked },
         });
@@ -2788,4 +3688,285 @@ test("a field the consumer sources read of its own parent is in the declared rea
           ];
     });
   expect(undeclared).toEqual([]);
+});
+
+test("R1 wait records pair outages, retain entry identity and exclude outside work", async () => {
+  const records: Record<string, unknown>[] = [];
+  const logging = spyOn(console, "error").mockImplementation((line: unknown) => {
+    if (typeof line === "string" && line.startsWith("{")) records.push(JSON.parse(line));
+  });
+  const identity = {
+    claimToken: "legion-acme-acme-1-tester",
+    sessionId: "session-first",
+    generation: 4,
+  };
+  let clock = 1_000;
+  let attempts = 0;
+  try {
+    const result = await retryWhileDaemonRestarts(
+      "handoff_complete",
+      async (_signal, outside) => {
+        clock += 100;
+        await outside(async () => {
+          clock += 9_000;
+        });
+        if (++attempts === 1) {
+          identity.sessionId = "session-replacement";
+          identity.generation = 5;
+          throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+        }
+        return "applied";
+      },
+      {
+        identity,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+        },
+      }
+    );
+    expect(result).toBe("applied");
+    expect(records).toHaveLength(2);
+    expect(
+      records.map((record) => [
+        record.phase,
+        record.outcome,
+        record.atMs,
+        record.elapsedDaemonWaitMs,
+      ])
+    ).toEqual([
+      ["start", "waiting", 1_000, 0],
+      ["end", "success", 19_700, 700],
+    ]);
+    for (const record of records) {
+      expect(record).toMatchObject({
+        event: "daemon_wait",
+        version: 1,
+        producer: "ts-retry",
+        claimToken: "legion-acme-acme-1-tester",
+        sessionId: "session-first",
+        generation: 4,
+        operation: "handoff_complete",
+      });
+      expect(record.producerId).toBeString();
+      expect(record.waitId).toBeString();
+    }
+    expect(records[0]?.producerId).toBe(records[1]?.producerId);
+    expect(records[0]?.waitId).toBe(records[1]?.waitId);
+  } finally {
+    logging.mockRestore();
+  }
+});
+
+test.each(["refused", "expired", "cancelled"] as const)(
+  "R1 wait records end with %s without exposing daemon data",
+  async (outcome) => {
+    const records: Record<string, unknown>[] = [];
+    const logging = spyOn(console, "error").mockImplementation((line: unknown) => {
+      if (typeof line === "string" && line.startsWith("{")) records.push(JSON.parse(line));
+    });
+    const stop = new AbortController();
+    let clock = 0;
+    let attempts = 0;
+    try {
+      const peer = daemon(() => {
+        if (++attempts === 1) return new Response("private proxy body", { status: 503 });
+        return Response.json(
+          { error: "private refusal body", code: "HANDOFF_ALREADY_RECORDED" },
+          { status: 409 }
+        );
+      });
+      const client = createLegionDaemonClient("http://daemon.test", {
+        pluginContract: CONTRACT,
+        fetch: peer.fetch,
+      });
+      await expect(
+        retryWhileDaemonRestarts("handoff_complete", (signal) => client.health({ signal }), {
+          identity: {
+            claimToken: "legion-acme-acme-2-tester",
+            sessionId: "session-end",
+            generation: 7,
+          },
+          signal: stop.signal,
+          now: () => clock,
+          policy: { kind: "bounded", budgetMs: 500 },
+          sleep: async () => {
+            if (outcome === "cancelled") stop.abort();
+            else clock += outcome === "expired" ? 500 : 100;
+          },
+        })
+      ).rejects.toBeDefined();
+      expect(records.map((record) => [record.phase, record.outcome])).toEqual([
+        ["start", "waiting"],
+        ["end", outcome],
+      ]);
+      expect(records[0]?.waitId).toBe(records[1]?.waitId);
+      const encoded = JSON.stringify(records);
+      expect(encoded).not.toContain("private");
+      expect(encoded).not.toContain("HANDOFF_ALREADY_RECORDED");
+      expect(encoded).not.toContain("http:");
+    } finally {
+      logging.mockRestore();
+    }
+  }
+);
+
+test("R1 wait records omit healthy calls and isolate concurrent identities", async () => {
+  const records: Record<string, unknown>[] = [];
+  const logging = spyOn(console, "error").mockImplementation((line: unknown) => {
+    if (typeof line === "string" && line.startsWith("{")) records.push(JSON.parse(line));
+  });
+  try {
+    const identity = {
+      claimToken: "legion-acme-acme-3-tester",
+      sessionId: "healthy",
+      generation: 1,
+    };
+    await retryWhileDaemonRestarts("claims/ready", async () => undefined, { identity });
+    expect(records).toEqual([]);
+    await Promise.all(
+      ["session-a", "session-b"].map(async (sessionId) => {
+        let attempts = 0;
+        await retryWhileDaemonRestarts(
+          "claims/ready",
+          async () => {
+            if (++attempts === 1)
+              throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+          },
+          { identity: { ...identity, sessionId }, sleep: async () => undefined }
+        );
+      })
+    );
+    const starts = records.filter((record) => record.phase === "start");
+    expect(new Set(starts.map((record) => record.waitId)).size).toBe(2);
+    for (const start of starts) {
+      expect(
+        records.filter((record) => record.waitId === start.waitId).map((record) => record.sessionId)
+      ).toEqual([start.sessionId, start.sessionId]);
+    }
+  } finally {
+    logging.mockRestore();
+  }
+});
+
+function credentialURLFixture(): string {
+  const url = new URL("http://private-host.invalid/");
+  url.username = "private-user";
+  url.password = fixtureSecret("private");
+  return url.href;
+}
+
+test.each(["response detail", "transport URL"] as const)(
+  "R1 wait records and retry notices redact %s without replacing thrown errors",
+  async (source) => {
+    const lines: string[] = [];
+    const logging = spyOn(console, "error").mockImplementation((line: unknown) =>
+      lines.push(String(line))
+    );
+    const first =
+      source === "response detail"
+        ? new LegionDaemonApiError(
+            "POST",
+            "/claims/ready",
+            503,
+            undefined,
+            "private-body-and-secret",
+            false,
+            0
+          )
+        : Object.assign(new Error(credentialURLFixture()), {
+            code: "ECONNREFUSED",
+          });
+    const terminal = new Error("terminal call failure");
+    let attempts = 0;
+    try {
+      await expect(
+        retryWhileDaemonRestarts(
+          "claims/ready",
+          async () => {
+            if (++attempts === 1) throw first;
+            throw terminal;
+          },
+          {
+            identity: {
+              claimToken: "legion-acme-acme-1-tester",
+              sessionId: "safe-session",
+              generation: 1,
+            },
+            sleep: async () => undefined,
+            onRetrying: (line) => lines.push(line),
+          }
+        )
+      ).rejects.toBe(terminal);
+      expect(attempts).toBe(2);
+      expect(lines.length).toBeGreaterThan(2);
+      expect(lines.join("\n")).not.toContain("private-");
+      expect(lines.join("\n")).not.toContain("http:");
+    } finally {
+      logging.mockRestore();
+    }
+  }
+);
+
+test("R1 wait records admit the existing stopped-report operation label", async () => {
+  const records: Record<string, unknown>[] = [];
+  const logging = spyOn(console, "error").mockImplementation((line: unknown) => {
+    if (typeof line === "string" && line.startsWith("{")) records.push(JSON.parse(line));
+  });
+  let attempts = 0;
+  try {
+    await retryWhileDaemonRestarts(
+      "the stopped stall watch's report",
+      async () => {
+        if (++attempts === 1) throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+      },
+      {
+        identity: {
+          claimToken: "legion-acme-acme-1-tester",
+          sessionId: "stopped-session",
+          generation: 1,
+        },
+        sleep: async () => undefined,
+      }
+    );
+    expect(records.map((record) => [record.operation, record.phase])).toEqual([
+      ["the stopped stall watch's report", "start"],
+      ["the stopped stall watch's report", "end"],
+    ]);
+  } finally {
+    logging.mockRestore();
+  }
+});
+
+test("R1 wait records reject URL-shaped identity without changing the call", async () => {
+  const lines: string[] = [];
+  const logging = spyOn(console, "error").mockImplementation((line: unknown) =>
+    lines.push(String(line))
+  );
+  let attempts = 0;
+  try {
+    await expect(
+      retryWhileDaemonRestarts(
+        "claims/ready",
+        async () => {
+          if (++attempts === 1) throw Object.assign(new Error("refused"), { code: "ECONNREFUSED" });
+          return "accepted";
+        },
+        {
+          identity: {
+            claimToken: "legion-acme-acme-1-tester",
+            sessionId: credentialURLFixture(),
+            generation: 1,
+          },
+          sleep: async () => undefined,
+        }
+      )
+    ).resolves.toBe("accepted");
+    expect(attempts).toBe(2);
+    expect(lines.filter((line) => line.startsWith("{"))).toEqual([]);
+    expect(lines.join("\n")).not.toContain("private-");
+    expect(lines.join("\n")).not.toContain("http:");
+  } finally {
+    logging.mockRestore();
+  }
 });

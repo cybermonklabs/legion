@@ -155,9 +155,9 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 	add(slackChannelsVariable, "Legion's runtime sets for the controller it launches, from the project's slack_channels alone", false)
 	add(launcher.TestPGVariable, "Legion's runtime sets in every role of an issue pod whose deployment serves the pod's own test database (runtime.kubernetes.test_postgres), and refuses here whether or not it does, since a pod env naming another server would point every test at it", false)
 	const claude = "Legion's runtime sets for a role it launches on Claude Code (worker_backends)"
-	for _, pair := range claudelaunch.Environment("") {
+	for _, pair := range claudelaunch.Environment("", 0) {
 		name, _, _ := strings.Cut(pair, "=")
-		add(name, claude, false)
+		add(name, claude, name == claudelaunch.IdleTimeoutVariable)
 	}
 	add(claudelaunch.SessionVariable, claude, false)
 	add(runtime.SessionExclusiveVariable, "Legion's runtime sets on every launch that resumes a recorded Oh My Pi session, to hold it to that session", false)

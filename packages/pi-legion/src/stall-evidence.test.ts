@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,8 +13,12 @@ import {
   type PublishInput,
   type PublishResult,
 } from "@legion/envoy-client/transport";
-import { LegionDaemonApiError, type OwedInput } from "@legion/pi-shared/daemon-client";
-import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
+import {
+  createLegionDaemonClient,
+  LegionDaemonApiError,
+  type OwedInput,
+} from "@legion/pi-shared/daemon-client";
+import { type ClaimCapability, mintClaimGrant } from "@legion/pi-shared/legion-phase-ops";
 import type { EnvoyPublish } from "@legion/pi-shared/phase-reminder";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs } from "@legion/pi-shared/stall-limits";
 import {
@@ -24,11 +28,10 @@ import {
   type StallWatchdog,
   type StallWatchdogTeller,
 } from "@legion/pi-shared/stall-watchdog";
-import { turn } from "@legion/test-fixtures/fake-clock";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
-// The import above is this file's merge-base check: on the merge base there is no
-// `./stall-evidence`, so every test here fails to resolve rather than passing vacuously.
 import type { LegionSessionKind } from "./classify";
 import {
   boundedText,
@@ -1061,3 +1064,122 @@ test("a call that ends before the bound sends nothing at all", async () => {
   expect(rig.published).toEqual([]);
   expect(rig.entries).toEqual([]);
 });
+
+test("R1 stopped reporting detaches at its foreground bound and retries with a fresh grant", async () => {
+  useRowGuard(5_000);
+  const reports: unknown[] = [];
+  let grants = 0;
+  let clock = START;
+  const state: {
+    backoff: boolean;
+    foregroundDone: boolean;
+    foregroundError?: unknown;
+    reportDone: boolean;
+    reportError?: string;
+  } = { backoff: false, foregroundDone: false, reportDone: false };
+  const resume = Promise.withResolvers<void>();
+  const stopped = new AbortController();
+  const claim = claimOf({ issue: "INFRA-1000", role: "architect", sessionID: "ses_root" });
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      if (new URL(request.url).pathname.endsWith("/grants"))
+        return Response.json({ grantId: `grant-${++grants}`, expiresAt: "2099-01-01T00:00:00Z" });
+      reports.push(await request.json());
+      return reports.length === 1
+        ? new Response("proxy restarting", { status: 503 })
+        : Response.json({});
+    },
+  });
+  const daemon = createLegionDaemonClient(String(server.url), { pluginContract: 60 });
+  const teller = createStallTeller({
+    signal: stopped.signal,
+    now: () => clock,
+    session: () => ({ kind: "root-architect", tree: "INFRA-1000" }),
+    claim: () => claim,
+    project: "legion",
+    readOwed: async () => {
+      throw new Error("no owed read expected");
+    },
+    publisher: async () => undefined,
+    reportStopped: async (claim, report, signal) => {
+      const grantId = await mintClaimGrant(daemon, claim, signal);
+      await daemon.stallStopped({ grantId, ...report }, { signal });
+      state.reportDone = true;
+    },
+    appendEntry: () => undefined,
+    log: {
+      debug: () => undefined,
+      warn: (_message, context) => {
+        if (context?.error !== undefined) state.reportError = String(context.error);
+      },
+    },
+    owedBoundMs: 1,
+    sleep: async (ms) => {
+      clock += ms;
+      state.backoff = true;
+      await resume.promise;
+    },
+  });
+  jest.useFakeTimers();
+  try {
+    const call = callOf();
+    void Promise.resolve(
+      teller.tellStopped(call, { kind: "exit-cap", exits: 3, reason: "the exit cap was reached" })
+    ).then(
+      () => {
+        state.foregroundDone = true;
+      },
+      (error: unknown) => {
+        state.foregroundError = error;
+        state.foregroundDone = true;
+      }
+    );
+    await turnsUntil("the first stopped report to reach retry backoff", () => {
+      if (state.reportError !== undefined) throw new Error(state.reportError);
+      if ("foregroundError" in state) throw state.foregroundError;
+      return state.backoff;
+    });
+    jest.advanceTimersByTime(1);
+    await turnsUntil("the stopped report's foreground deadline", () => state.foregroundDone);
+    if ("foregroundError" in state) throw state.foregroundError;
+    expect(state.reportDone).toBe(false);
+    expect(reports).toEqual([
+      {
+        grantId: "grant-1",
+        toolCallId: call.toolCallId,
+        tool: call.toolName,
+        stop: "exit-cap",
+        exits: 3,
+      },
+    ]);
+    resume.resolve();
+    await turnsUntil("the daemon to accept the detached stopped report", () => {
+      if (state.reportError !== undefined) throw new Error(state.reportError);
+      return state.reportDone;
+    });
+    expect(reports).toEqual([
+      {
+        grantId: "grant-1",
+        toolCallId: call.toolCallId,
+        tool: call.toolName,
+        stop: "exit-cap",
+        exits: 3,
+      },
+      {
+        grantId: "grant-2",
+        toolCallId: call.toolCallId,
+        tool: call.toolName,
+        stop: "exit-cap",
+        exits: 3,
+      },
+    ]);
+    expect(grants).toBe(2);
+  } finally {
+    stopped.abort();
+    jest.useRealTimers();
+    resume.resolve();
+    server.stop(true);
+  }
+}, 5_000);

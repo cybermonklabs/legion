@@ -14,13 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// OwedRequest is the body of POST /legion/v1/claims/owed: the claim the asking session holds,
-// that session, and the secret the claim's registration issued it — the three fields
-// claims/activity carries, and no generation, since the question changes nothing.
+// OwedRequest authenticates the session's read independently of activity.
 type OwedRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
 	Secret     string      `json:"secret"`
+	Lease      bool        `json:"lease,omitempty"`
 }
 
 // OwedResponse is the body POST /legion/v1/claims/owed answers: whether the claim owes work now,
@@ -93,7 +92,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	) {
 		return
 	}
-	_, c, ok := s.authenticated(req.ClaimToken, req.Secret)
+	m, c, ok := s.authenticated(req.ClaimToken, req.Secret)
 	if !ok {
 		c, held, found, read := s.claimWithoutSecret(w, r, req.ClaimToken, "an owed request", "the owed request")
 		if !read {
@@ -115,6 +114,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidSecret.Status, claim.InvalidSecret)
 		return
 	}
+	observeHTTPContact(m, c, req.SessionID, c.Generation, req.Lease)
 	if s.refuseIfStaleClaim(w, r, c) {
 		return
 	}

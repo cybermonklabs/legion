@@ -1251,12 +1251,14 @@ type SpawnSpec struct {
 	Variants          []Variant
 	IssueTrailer      string
 	Backend           Backend
-	ReviewHead        string
-	ReviewBase        string
-	Model             string
-	MergedHeads       []string
-	PlanRole          bool
-	PhaseCommits      PhaseCommits
+	// The config boundary resolves this once; runtimes do not duplicate the stall ladder.
+	ClaudeMCPIdleBound time.Duration
+	ReviewHead         string
+	ReviewBase         string
+	Model              string
+	MergedHeads        []string
+	PlanRole           bool
+	PhaseCommits       PhaseCommits
 }
 
 // PhaseCommits is a launch's answer to whether its role commits to its issue's shared working copy

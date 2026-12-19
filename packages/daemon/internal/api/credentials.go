@@ -105,7 +105,7 @@ func (s *server) grant(w http.ResponseWriter, r *http.Request) {
 // claimGrant is the claim form: the claim registered as req's session on its tree and issue,
 // proving its registration secret, mints a grant for that claim.
 func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantRequest) {
-	machine, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
+	machine, c, authenticated, err := s.claimForGrant(r.Context(), req.SessionID, req.Secret, req.Tree, req.Issue)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: list claims to mint grant")
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
@@ -115,7 +115,7 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 		s.writeFailure(w, r, http.StatusForbidden, "INVALID_SESSION_SECRET", claim.InvalidSecret.Message)
 		return
 	}
-	c := machine.Claim()
+	observeHTTPContact(machine, c, req.SessionID, c.Generation, false)
 	if s.refuseIfStaleClaimFailure(w, r, c) {
 		return
 	}
@@ -133,13 +133,13 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 // body (grantIdentityCheck) uses it too. It reads that one claim (Supervisor.GrantClaim), the
 // first in token order that matches, in any state: authentication checks the machine's current
 // capability, which a machine still retired does not hold.
-func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, bool, error) {
+func (s *server) claimForGrant(ctx context.Context, sessionID, secret, tree, issue string) (*supervise.Machine, supervise.Claim, bool, error) {
 	current, found, err := s.supervisor.GrantClaim(ctx, issue, tree, sessionID)
 	if err != nil || !found {
-		return nil, false, err
+		return nil, supervise.Claim{}, false, err
 	}
-	m, _, ok := s.authenticated(current.Token, secret)
-	return m, ok, nil
+	m, authenticated, ok := s.authenticated(current.Token, secret)
+	return m, authenticated, ok, nil
 }
 
 // grantIdentityCheck is readBody's identity check for the grants route: the claim form
@@ -156,11 +156,12 @@ func (s *server) grantIdentityCheck(w http.ResponseWriter, r *http.Request, body
 		if id.SessionID == "" || id.Secret == "" {
 			return false
 		}
-		machine, authenticated, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
-		if err != nil || !authenticated {
+		machine, authenticated, ok, err := s.claimForGrant(r.Context(), id.SessionID, id.Secret, id.Tree, id.Issue)
+		if err != nil || !ok {
 			return false
 		}
-		return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
+		observeHTTPContact(machine, authenticated, id.SessionID, authenticated.Generation, false)
+		return s.refuseIfStaleClaimFailure(w, r, authenticated)
 	case id.SessionID != "" || id.Secret != "":
 		return s.refuseIfStaleControllerSession(w, r, id.SessionID, id.Secret)
 	default:
@@ -199,14 +200,16 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 		return credential.Grant{}, false
 	}
 	if grant.Controller {
+		s.observeControllerGrant(r, grant)
 		return grant, true
 	}
-	machine, holds := s.claimHolds(grant)
+	machine, authenticated, holds := s.claimHolds(grant)
 	if !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
 		return credential.Grant{}, false
 	}
-	if s.refuseIfStaleClaimFailure(w, r, machine.Claim()) {
+	observeHTTPContact(machine, authenticated, authenticated.Session, authenticated.Generation, false)
+	if s.refuseIfStaleClaimFailure(w, r, authenticated) {
 		return credential.Grant{}, false
 	}
 	noteRequester(r.Context(), grant.Claim)
@@ -217,12 +220,16 @@ const grantRevoked = "grant no longer belongs to an authenticated claim"
 
 // claimHolds says whether grant's claim is supervised and still holds the capability that minted
 // it, and the machine when it does.
-func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, bool) {
+func (s *server) claimHolds(grant credential.Grant) (*supervise.Machine, supervise.Claim, bool) {
 	machine, supervised := s.supervisor.Machine(grant.Claim)
-	if !supervised || !s.grants.StillMatches(grant, machine.Claim()) {
-		return nil, false
+	if !supervised {
+		return nil, supervise.Claim{}, false
 	}
-	return machine, true
+	authenticated := machine.Claim()
+	if !s.grants.StillMatches(grant, authenticated) {
+		return nil, supervise.Claim{}, false
+	}
+	return machine, authenticated, true
 }
 
 // redeemIdentityCheck is readBody's identity check for every grant-bearing route: {grantId}. A
@@ -244,11 +251,12 @@ func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, bod
 	if grant.Controller {
 		return false
 	}
-	machine, holds := s.claimHolds(grant)
+	machine, authenticated, holds := s.claimHolds(grant)
 	if !holds {
 		return false
 	}
-	return s.refuseIfStaleClaimFailure(w, r, machine.Claim())
+	observeHTTPContact(machine, authenticated, authenticated.Session, authenticated.Generation, false)
+	return s.refuseIfStaleClaimFailure(w, r, authenticated)
 }
 
 func (s *server) operatorAuthorized(r *http.Request) bool {

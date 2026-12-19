@@ -415,11 +415,14 @@ func (r *olderLauncherRig) goneEvent() supervise.Event {
 		Locator: *loc, Kind: runtime.Gone, At: r.clock.Now(), Detail: olderLauncherNotFoundExit}}
 }
 
-// deadline fires the registration deadline the last launch armed.
+// deadline fires the registration deadline the last launch armed. The machine arms it for a moment
+// and retires the process only once its clock has reached that moment, so the held clock passes
+// the start's bound first.
 func (r *olderLauncherRig) deadline() {
 	r.t.Helper()
 	timeouts := r.sup.deps.Timeouts
-	if fired := r.clock.fire(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, r.rt.ProvisionBound())); fired == 0 {
+	r.clock.advance(runtime.RegistrationDeadline(timeouts.Boot, timeouts.RegistrationIntervals, r.rt.ProvisionBound()))
+	if fired := r.clock.fireKind(supervise.TimerRegistration); fired == 0 {
 		r.t.Fatal("no registration deadline was armed")
 	}
 	r.machine.Wait()

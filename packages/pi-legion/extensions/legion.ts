@@ -12,6 +12,7 @@ import {
   sessionEnvoySettings,
 } from "@legion/envoy-client/session-settings";
 import { createEnvoyClient } from "@legion/envoy-client/transport";
+import { type ClaimContactSchedule, startClaimContact } from "@legion/pi-shared/claim-contact";
 import {
   createFailureLogGate,
   createLegionDaemonClient,
@@ -89,7 +90,7 @@ import {
   rereadRecords,
 } from "../src/controller-open-records";
 import { createControllerSession } from "../src/controller-session";
-import { ompHostStop } from "../src/host-stop";
+import { ompHostStop, onOmpHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
 import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
@@ -550,12 +551,6 @@ export default function legionExtension(pi: PiApi): void {
   // after turn ends either of them the same way, and a `task` subagent, whose instance registers
   // no claim of its own, reports nothing. A refused turn is classed with the host's own
   // classifier (`cyberPolicyRefusal` above).
-  const turnOutcomes = createTurnOutcomeReporter({
-    daemon: roleDaemon,
-    claim: (sessionID) => claimSession.capability(sessionID),
-    log: logger,
-    cyberPolicyRefusal,
-  });
 
   // A root architect's or phase worker's claim, and the operator-launched controller's. Each exit
   // a failed claim makes waits for the host's stop where that stop has begun (`ompHostStop`).
@@ -564,6 +559,7 @@ export default function legionExtension(pi: PiApi): void {
     persistedTranscript,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    onHostStop: onOmpHostStop,
   });
   const controllerSession = createControllerSession({
     daemon: roleDaemon,
@@ -571,6 +567,7 @@ export default function legionExtension(pi: PiApi): void {
     pi,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    onHostStop: onOmpHostStop,
     // A file the daemon answered at a path no skill has is the daemon's defect: the controller
     // goes on with none of its repository's skills, and the log says why.
     repositorySkills: (registration) => {
@@ -582,6 +579,13 @@ export default function legionExtension(pi: PiApi): void {
         });
       }
     },
+  });
+  const turnOutcomes = createTurnOutcomeReporter({
+    daemon: roleDaemon,
+    claim: (sessionID) => claimSession.capability(sessionID),
+    log: logger,
+    restart: { signal: claimSession.signal },
+    cyberPolicyRefusal,
   });
 
   /** A Dispatch client of the session's own Dispatch, as pi-envoy's session reads it (Oh My Pi's
@@ -687,10 +691,11 @@ export default function legionExtension(pi: PiApi): void {
         // A root architect's stopped ladder goes to the daemon's typed route as that claim's
         // grant, which raises the daemon's own alert (`StallTellerDeps.reportStopped`). Each call
         // mints its own grant, since a retry may follow a daemon restart.
-        reportStopped: async (claim, report) => {
+        signal: claimSession.signal,
+        reportStopped: async (claim, report, signal) => {
           const daemon = roleDaemon();
-          const grantId = await mintClaimGrant(daemon, claim);
-          await daemon.stallStopped({ grantId, ...report });
+          const grantId = await mintClaimGrant(daemon, claim, signal);
+          await daemon.stallStopped({ grantId, ...report }, { signal });
         },
         appendEntry: (customType, data) => pi.appendEntry(customType, data),
         log: logger,
@@ -860,6 +865,9 @@ export default function legionExtension(pi: PiApi): void {
   // The recreated-workspace notice this process owes its first run: set at session_start below,
   // with the id its copies carry, and owed until that run starts (agent_start), whatever starts it.
   let recreatedNotice: WorkspaceRecreatedNotice | undefined;
+  let readySetup = false;
+  let paneTurnStarted = false;
+  let contactSchedule: ClaimContactSchedule | undefined;
 
   pi.on("session_start", async (_event, context) => {
     // A `task`-spawned subagent session loads a fresh instance of this whole module: bail out
@@ -899,6 +907,11 @@ export default function legionExtension(pi: PiApi): void {
     // mints its own controller grant.
     if (session.kind === "controller") {
       await controllerSession.handleSessionStart(context);
+      if (
+        daemonLaunchedController(process.env) &&
+        controllerSession.supervisedReady(context.sessionManager.getSessionId()) === undefined
+      )
+        return;
       // The controller reports no activity — the daemon releases no pod of its — so it has no
       // managed interval of its own beside the stall watch's sweep above.
     } else {
@@ -918,12 +931,14 @@ export default function legionExtension(pi: PiApi): void {
           triggerTurn: false,
         });
       }
-      await claimSession.bootstrap(context);
+      const boot = await claimSession.bootstrap(context);
+      if (boot.kind !== "ready" || claimSession.signal.aborted || readySetup) return;
+      readySetup = true;
       // The claim is registered. A phase worker relaunched owing work gets its reminder from a
       // timer, since nothing else would wake it; the daemon's answer when the timer is due says
       // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
       // exactly the case to drop — the daemon re-sending an interrupted task arrives as a prompt.
-      if (phaseWorkerSession(context)) await phaseReminder.armResumeReminder();
+      if (!paneTurnStarted && phaseWorkerSession(context)) await phaseReminder.armResumeReminder();
       // Between turns, the host's own managed interval is the only sight of this session's
       // background work; it sends nothing unless what it reads has changed. Every claimed
       // session reports, an architect's as much as a phase worker's: the daemon releases a pod
@@ -951,6 +966,19 @@ export default function legionExtension(pi: PiApi): void {
        * so the rows see the tool surface `session_start` exposes.
        */
       const capabilityClaim = claimSession.capability(context.sessionManager.getSessionId());
+      contactSchedule?.stop();
+      contactSchedule =
+        capabilityClaim === undefined
+          ? undefined
+          : startClaimContact({
+              client: roleDaemon(),
+              identity: {
+                claimToken: capabilityClaim.claimToken,
+                sessionId: capabilityClaim.sessionID,
+                secret: capabilityClaim.secret,
+              },
+              signal: claimSession.signal,
+            });
       if (capabilityClaim !== undefined) {
         const capabilityInput = {
           cwd: context.cwd,
@@ -1027,6 +1055,8 @@ export default function legionExtension(pi: PiApi): void {
     if (!subagentEvent(context)) {
       if (remindedSession(context)) phaseReminder.turnStarted();
       claimSession.firstTurnStarted();
+      paneTurnStarted = true;
+      phaseReminder.turnStarted();
       // This run's own token: a mark that a `session_stop` pass of an earlier run left with no end
       // after it is that run's, and reports nothing of this one (`reportingStopPasses`, below,
       // says when the host publishes no such end).
@@ -1042,6 +1072,8 @@ export default function legionExtension(pi: PiApi): void {
     // does the same.
     claimSession.stop();
     controllerSession.stop();
+    contactSchedule?.stop();
+    contactSchedule = undefined;
     clearStartupTurn(context.sessionManager.getSessionId());
     // Whatever this session had open is not this watch's business any more.
     stallWatch?.sessionChanged();
@@ -1418,6 +1450,7 @@ export default function legionExtension(pi: PiApi): void {
       createLegionTool({
         pi,
         daemon: roleDaemon,
+        signal: claimSession.signal,
         session: (context) => {
           const sessionID = context.sessionManager.getSessionId();
           const active = claimSession.capability(sessionID);
@@ -1436,14 +1469,14 @@ export default function legionExtension(pi: PiApi): void {
         // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
         // the pane's `dispatch handoff-write` wrote the record to.
         env: process.env,
-        handoffReport: (issue, role) =>
+        handoffReport: (issue, role, options) =>
           paneHandoffReport(
             sessionConfigFile("omp", process.env),
             process.env,
             process.cwd(),
             currentSessionID(),
             PI_LEGION_USER_AGENT
-          )(issue, role),
+          )(issue, role, options),
         branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
         dispatch: () => sessionDispatchClient(),

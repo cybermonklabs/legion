@@ -49,6 +49,14 @@ Claude Code installs from `.claude-plugin/marketplace.json`, Codex from `.agents
 
 - `hooks/mod.ts`
 
+- The claim boot returns ready or stopped separately from its early capability and deferred Envoy role claim.
+  Ordinary phase hooks remain capability-based while ready waits.
+  Only returned ready installs resume work and the lease-marked contact schedule, and server shutdown cancels startup, contact reporting and pending Legion requests.
+  The channel server excludes the bridge's `/rename` seed while remembering real turns that arrive before registration answers.
+
+- Legion handoff retries use the MCP request id and cancellation signal.
+  Each attempt passes its signal through record reads, fresh grants and completion writes; local handoff work is excluded from daemon-wait accounting.
+
 ## Component notes
 
 - `.dispatch/architecture/claude-envoy-bridge.md` at the repository root: the Claude Code plugin.

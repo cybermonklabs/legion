@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/apihealth"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -336,6 +337,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	supervising, cancel := context.WithCancel(background)
 	draining, endDrain := context.WithCancel(background)
 	tokens := api.NewBootTokens(st)
+	contactBoot := p.clock.Now()
+	contactHealth := apihealth.New(contactBoot)
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
@@ -443,10 +446,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			Rate:     cfg.WorkerWakesPerMinute,
 			Burst:    cfg.WorkerWakeBurst,
 		},
-		RefreshGate:        refreshGate,
-		PodStarts:          podStarts(cfg, p.clock, p.podLoadSettle),
-		PluginContract:     api.DaemonAPIVersion(),
-		PluginRelaunchable: p.pluginRelaunchable,
+		RefreshGate:              refreshGate,
+		PodStarts:                podStarts(cfg, p.clock, p.podLoadSettle),
+		PluginContract:           api.DaemonAPIVersion(),
+		PluginRelaunchable:       p.pluginRelaunchable,
+		ContactHealth:            contactHealth,
+		ContactReportingContract: api.ContactReportingContract(),
+		ContactBoot:              contactBoot,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, backends, c)
 		},
@@ -648,6 +654,9 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 	if err := s.holdRecordedSessions(starting); err != nil {
 		return err
 	}
+	if s.supervisor.deps.ContactHealth != nil {
+		s.supervisor.deps.ContactBoot = s.plan.clock.Now()
+	}
 	unfinished, err := s.supervisor.restore(starting, s.claims)
 	if err != nil {
 		return err
@@ -707,6 +716,13 @@ func (s *supervision) start(starting context.Context, settle func() error) error
 		// it takes a hold mark of its own.
 		s.reconcileOrphans(pg.Worker(s.supervisor.ctx, pg.ClassSupervise))
 	}()
+	if s.supervisor.deps.ContactHealth != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			s.probeAPIHealth()
+		}()
+	}
 	s.endPluginRounds(s.claims)
 	// A claim whose record says its end is decided is relaunched for that end in the boot's pass
 	// over the unfinished launches, in their order (relaunchUnfinished), and that launch is on this

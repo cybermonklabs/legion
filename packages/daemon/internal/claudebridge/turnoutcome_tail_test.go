@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A LEGION_DAEMON_URL whose made-up password holds an unencoded "@" leaves the password's tail
@@ -22,15 +23,24 @@ func TestAFailedTurnReportLogsNoPartOfThePassword(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logged bytes.Buffer
+			clock := &reportClock{release: make(chan struct{}, 1)}
 			reports := &turnReports{
+				ctx:        testwait.Context(t),
 				url:        "http://" + passwordAt + tail + "/legion/v1/claims/turn-outcome",
 				bootToken:  "boot-token",
 				generation: 1,
-				client:     &http.Client{Timeout: reportTimeout},
-				clock:      Config{}.clock(),
-				log:        log.New(&logged, "", 0),
+				client: &http.Client{Transport: r1TurnTransport(func(request *http.Request) (*http.Response, error) {
+					response, err := http.DefaultTransport.RoundTrip(request)
+					select {
+					case clock.release <- struct{}{}:
+					default:
+					}
+					return response, err
+				})},
+				clock: clock,
+				log:   log.New(&logged, "", 0),
 			}
-			reports.post(claim.TurnOutcomeRequest{BootToken: "boot-token", Generation: 1, Sequence: 1, Outcome: claim.TurnClean})
+			reports.post(claim.TurnOutcomeRequest{BootToken: "boot-token", Generation: 1, Sequence: 1, Outcome: claim.TurnClean}, reports.sessionID)
 			lower := strings.ToLower(logged.String())
 			if !strings.Contains(lower, "could not report the outcome of turn 1") {
 				t.Fatalf("the log %q names no failed report", logged.String())

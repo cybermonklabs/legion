@@ -30,6 +30,9 @@ Change the source and regenerate; never edit these by hand.
   inventory of the issue tree's members at a stored version, from
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile), and here
   `src/block-schema.generated.ts`.
+- `scripts/gen-go.ts` writes `packages/daemon/internal/daemonwait/generated.go` from
+  `src/daemon-wait.ts`: the daemon retry, request and claim-contact durations as typed
+  `time.Duration` constants in package `daemonwait`.
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
   table by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
 - `schemas/dispatch-openapi/` (`/api/v1`) and `schemas/dispatch-openapi-v2/` (`/api/v2`)

@@ -19,8 +19,11 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -192,13 +195,31 @@ func MCPConfig(bun, pluginDir, configDir string) ([]byte, error) {
 // prompt of the clock's is a turn no task of the daemon's asked for. Background tasks are not
 // turned off: a background result wakes Claude Code into a turn of its own, which the bridge
 // reports to the daemon as a turn (internal/claudebridge).
-func Environment(configDir string) []string {
-	env := make([]string, 0, 1+len(runtime.ClaudeDisabledFeatures))
-	env = append(env, runtime.ClaudeConfigDirVariable+"="+configDir)
+func Environment(configDir string, idleBound time.Duration) []string {
+	env := make([]string, 0, 2+len(runtime.ClaudeDisabledFeatures))
+	env = append(env, runtime.ClaudeConfigDirVariable+"="+configDir,
+		IdleTimeoutVariable+"="+IdleTimeout(idleBound, os.Getenv(IdleTimeoutVariable)))
 	for _, feature := range runtime.ClaudeDisabledFeatures {
 		env = append(env, feature+"=1")
 	}
 	return env
+}
+
+const IdleTimeoutVariable = "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"
+
+// IdleTimeout keeps explicit launch settings above the resolved call ladder without touching
+// MCP_TOOL_TIMEOUT, which Claude Code gives precedence over its idle timeout.
+func IdleTimeout(bound time.Duration, values ...string) string {
+	var milliseconds int64
+	if bound > 0 {
+		milliseconds = int64((bound-1)/time.Millisecond) + 1
+	}
+	for _, value := range values {
+		if explicit, err := strconv.ParseInt(value, 10, 64); err == nil {
+			milliseconds = max(milliseconds, explicit)
+		}
+	}
+	return strconv.FormatInt(milliseconds, 10)
 }
 
 // SessionVariable is how the Kubernetes runtime tells a pod's role launcher that a generation runs

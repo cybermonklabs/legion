@@ -131,7 +131,9 @@ function settled(): Promise<void> {
  * `exited` settles at the first. */
 function pane(
   options: {
-    readonly ready?: () => Response;
+    readonly ready?: () => Response | Promise<Response>;
+    readonly register?: (signal?: AbortSignal | null) => Response | Promise<Response>;
+    readonly onHostStop?: (stop: () => void) => () => void;
     readonly hostStop?: () => Promise<void> | undefined;
     readonly steps?: string[];
     readonly claimError?: (role: string) => Error;
@@ -146,10 +148,13 @@ function pane(
   );
   const daemon = createLegionDaemonClient("http://daemon.test", {
     pluginContract: 60,
-    fetch: (async (input) => {
+    fetch: (async (input, init) => {
       const route = new URL(input.toString()).pathname;
       if (route.endsWith("/claims/register")) {
-        return new Response(registered, { headers: { "content-type": "application/json" } });
+        return (
+          options.register?.(init?.signal) ??
+          new Response(registered, { headers: { "content-type": "application/json" } })
+        );
       }
       if (route.endsWith("/claims/ready") && options.ready !== undefined) return options.ready();
       return new Response(null, { status: 204 });
@@ -178,6 +183,7 @@ function pane(
       return undefined as never;
     },
     hostStop: options.hostStop ?? (() => undefined),
+    onHostStop: options.onHostStop,
   });
   const context = {
     sessionManager: { getSessionId: () => PANE_SESSION },
@@ -335,6 +341,84 @@ describe("a claim the daemon refuses while the host's stop runs", () => {
     } finally {
       jest.useRealTimers();
       lines.mockRestore();
+    }
+  });
+});
+
+describe("R1 late boot", () => {
+  it("remembers a turn before registration and returns ready only after the late ready answers", async () => {
+    const registered = readFileSync(
+      path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
+      "utf8"
+    );
+    const registration = Promise.withResolvers<Response>();
+    const ready = Promise.withResolvers<Response>();
+    const readyAsked = Promise.withResolvers<void>();
+    const { claim, context, claims } = pane({
+      register: () => registration.promise,
+      ready: () => {
+        readyAsked.resolve();
+        return ready.promise;
+      },
+    });
+    let settledBoot = false;
+    const boot = claim.bootstrap(context).then((result) => {
+      settledBoot = true;
+      return result;
+    });
+    claim.firstTurnStarted();
+    await settled();
+    expect(settledBoot).toBe(false);
+    expect(claim.capability(PANE_SESSION)).toBeUndefined();
+    registration.resolve(new Response(registered));
+    await readyAsked.promise;
+    expect(claim.capability(PANE_SESSION)).toBeDefined();
+    expect(settledBoot).toBe(false);
+    expect(claims).toEqual([]);
+    ready.resolve(new Response(null, { status: 204 }));
+    const result = await boot;
+    expect(result.kind).toBe("ready");
+    if (result.kind === "ready") await result.claimed;
+    expect(claims).toHaveLength(1);
+    expect((await claim.bootstrap(context)).kind).toBe("ready");
+    claim.stop();
+  });
+
+  it("cancels an unanswered registration at actual host stop without session_shutdown", async () => {
+    const host: { stop?: () => void; signal?: AbortSignal | null } = {};
+    let removed = 0;
+    const asked = Promise.withResolvers<void>();
+    const { claim, context, exits } = pane({
+      register: (signal) => {
+        host.signal = signal;
+        asked.resolve();
+        return new Promise<Response>(() => undefined);
+      },
+      onHostStop: (stop) => {
+        host.stop = stop;
+        return () => {
+          removed += 1;
+        };
+      },
+    });
+    const boot = claim.bootstrap(context);
+    await asked.promise;
+    host.stop?.();
+    expect(await boot).toEqual({ kind: "stopped" });
+    expect(claim.signal.aborted).toBe(true);
+    expect(host.signal?.aborted).toBe(true);
+    expect(exits).toEqual([]);
+    expect(removed).toBe(1);
+  });
+
+  it("does not mistake a handled ready refusal for success", async () => {
+    const { claim, context } = pane({ ready: readyRefused });
+    const lines = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(await claim.bootstrap(context)).toEqual({ kind: "stopped" });
+    } finally {
+      lines.mockRestore();
+      claim.stop();
     }
   });
 });

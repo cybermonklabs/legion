@@ -15,10 +15,15 @@ go_test(
     name = "claudelaunch_test",
     srcs = [
         "claudelaunch_test.go",
+        "daemon_wait_e2e_test.go",
         "role_profile_test.go",
     ],
     deadline = 900,  # keep
     embed = [":claudelaunch"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/claim"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/testbin",
+        "//packages/daemon/internal/testwait",
+    ],
 )

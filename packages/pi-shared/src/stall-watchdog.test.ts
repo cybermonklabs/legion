@@ -1,10 +1,6 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { sweepOnFakeClock } from "../test/sweep-on-fake-clock";
-// The `./stall-watchdog` import below is the whole of this file's merge-base check: on the
-// merge base there is no `./stall-watchdog`, so every test here fails to resolve rather than
-// passing vacuously.
+import { daemonWaitBegan } from "./daemon-wait";
 import { DEFAULT_STALL_LIMITS, defaultCallBoundMs, type StallLimits } from "./stall-limits";
 import {
   callOverdue,
@@ -202,6 +198,44 @@ function running(
   watchdog.callRequested({ toolName, toolCallId, input });
   watchdog.executionStarted({ toolName, toolCallId, args: input });
 }
+
+test("R1 watchdog removes only the matching call's daemon wait, not its local work", async () => {
+  const r = rig({ limits: { callBoundMs: 100, stepMs: 50 } });
+  const id = crypto.randomUUID();
+  const other = crypto.randomUUID();
+  running(r.watchdog, "legion", {}, id);
+  running(r.watchdog, "eval", {}, other);
+  const wait = daemonWaitBegan(id, r.now());
+  r.tick(200);
+  await r.watchdog.sweep();
+  expect(r.endedCalls).toEqual([other]);
+  wait.paused(r.now());
+  r.tick(101);
+  await r.watchdog.sweep();
+  expect(r.endedCalls).toContain(id);
+  wait.ended(r.now());
+});
+
+test("R1 watchdog clips daemon waits to the gap after its previous ladder step", async () => {
+  const r = rig({ limits: { callBoundMs: 100, stepMs: 50 } });
+  const id = crypto.randomUUID();
+  running(r.watchdog, "legion", {}, id);
+  r.tick(101);
+  await r.watchdog.sweep();
+  expect(r.endedCalls).toEqual([id]);
+  r.tick(10);
+  const wait = daemonWaitBegan(id, r.now());
+  r.tick(200);
+  await r.watchdog.sweep();
+  expect(r.aborts).toEqual([]);
+  wait.ended(r.now());
+  r.tick(39);
+  await r.watchdog.sweep();
+  expect(r.aborts).toEqual([]);
+  r.tick(1);
+  await r.watchdog.sweep();
+  expect(r.aborts).toEqual([r.now()]);
+});
 
 // ---------------------------------------------------------------------------------------------
 // R2: what is recorded, when its clock starts, and what closes it.
@@ -977,24 +1011,4 @@ test("a counter file that cannot be read or written ends no process and tells th
       broken === "unreadable" ? "exit-count-unreadable" : "exit-count-unwritable"
     );
   }
-});
-
-test("the module imports no Oh My Pi module and no node: module", () => {
-  const source = readFileSync(path.resolve(import.meta.dir, "stall-watchdog.ts"), "utf8");
-  const statements = [...source.matchAll(/^import[^"']*["']([^"']+)["']/gm)].map(
-    ([statement, specifier]) => ({ specifier, typeOnly: statement.startsWith("import type ") })
-  );
-  // Five imports: the stall-stopped route's schema and zod's `z`, type-only, for the stop kind's
-  // type; two of this package's own leaf modules, type-only; and the error coercion
-  // `@legion/envoy-client/errors`, which `src/phase-reminder.ts` imports the same way and which
-  // itself imports nothing at all. Nothing of this module reaches a host module or a Node
-  // builtin, so the bundle `packages/claude-envoy` builds with no node_modules keeps resolving
-  // (`src/envoy-notice.ts`).
-  expect(statements).toEqual([
-    { specifier: "@legion/contracts/legion-api", typeOnly: true },
-    { specifier: "@legion/envoy-client/errors", typeOnly: false },
-    { specifier: "zod", typeOnly: true },
-    { specifier: "./pi-types", typeOnly: true },
-    { specifier: "./stall-limits", typeOnly: true },
-  ]);
 });

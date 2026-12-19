@@ -4,17 +4,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Subprocess } from "bun";
 
-// R16 of dispatch://INFRA-3589, against Oh My Pi's own exit callbacks (`postmortem` of
-// `@oh-my-pi/pi-utils`), not a stand-in for them. Each claim runs in an OS process of its own
-// (`test/host-stop-pane.ts`). This file sends it a real SIGTERM, as the worker shim does when the
-// daemon's registration deadline retires a claim. In RPC mode the SIGTERM emits no
-// `session_shutdown`: Oh My Pi runs pi-envoy's stop from its exit callbacks, and the claim has not
-// heard of that stop when the daemon refuses its ready. The claim's exit waits for the stop's
-// DELETE (`ompHostStop`, `exitAfterHostStop`), and Oh My Pi then ends the process itself, with 143.
-// With no stop begun, the claim exits at once with 1. The rows below take real time
-// because the process, its signal and Oh My Pi's handler are real; each waits on what the process
-// writes, never on a set delay. The bound on the wait is held by the rows of
-// `claim-session.test.ts` and `controller-session.test.ts`, on fake timers.
+// Only a real postmortem pass proves that SIGTERM cancels boot without session_shutdown.
+// The Envoy stand-in finishes its DELETE only after the unanswered boot has settled.
 
 const CHILD = path.join(import.meta.dir, "..", "test", "host-stop-pane.ts");
 const SCRATCH = temporaryDirectory("host-stop-pane");
@@ -85,7 +76,7 @@ async function ended(child: Subprocess): Promise<number> {
   return status;
 }
 
-describe("a claim the daemon refuses while Oh My Pi's stop runs", () => {
+describe("R1 a claim waiting while Oh My Pi's stop runs", () => {
   test.each(["pane", "controller"] as const)(
     "a %s exits only after pi-envoy's stop has sent its DELETE",
     async (kind) => {

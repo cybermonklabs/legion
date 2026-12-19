@@ -2202,7 +2202,7 @@ func (r *stepModelsLive) captureClaude(name, served string) *stepModelsCapture {
 	cmd := exec.CommandContext(ctx, r.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
 		"--permission-mode", "bypassPermissions", "--session-id", claudelaunch.NewSessionID())
 	cmd.Dir = cwd
-	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, claudelaunch.Environment(configDir)...)
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home}, claudelaunch.Environment(configDir, r.cfg.StallLadderFor(claim.RoleImplementer))...)
 	cmd.Env = append(cmd.Env, claudeStandinEnvironment(standin.url)...)
 	cmd.Stdin = strings.NewReader(`{"type":"user","message":{"role":"user","content":"` + stepModelsCaptureMarker + `"}}` + "\n")
 	var stderr bytes.Buffer

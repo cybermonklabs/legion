@@ -41,6 +41,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.
   It holds its lock through each runtime call, so an event during a relaunch meets the claim the relaunch left.
   It reads no configuration and knows neither the worker stream nor a runtime's implementation; a runtime reports process facts only.
+  Authenticated HTTP contact takes that machine's lock through a memory-only entrypoint, without the repair, durable writes or publication of an event decision.
+
+- Accepted claim registrations serialize per claim through secret issuance and response construction, whether or not the client cancels after admission, so the secret a later retry receives is the one the daemon holds (`internal/api`).
 
 - Every start of a step an agent holds (any step but a merge or a step the owner does), a re-admitted tree's promoted worker included, waits until the step's logical agent and its actual claim are free, so a phase worker's agent does one step at a time.
 
@@ -157,6 +160,17 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - The worker image is public and ships no Claude Code, whose license grants no redistribution, and no Chrome: a pod downloads each when it needs it.
 
 - Never give a test or a migration the database `OMP_SESSION_SQL_DSN_FILE` names: it is the live sessions database every pod shares.
+
+- Contact health has one boot-scoped shared-outage detector with a retained interval union (`internal/apihealth`); each launch's registration and contract-gated contact-lease windows are `supervise/contactlease.go`'s, the advertised-project health probe runs while startup windows are pending (`daemon/apihealth.go`), and `daemonwait` holds durations generated from `packages/contracts/src/daemon-wait.ts`.
+  Contact observation and expiry acquire the machine lock before the shared `apihealth` lock.
+  The detector receives immutable claim and current pod identities, explicit times and retention handles; it calls no machine and imports no runtime, API, configuration or store.
+  Only assembly performs network probes.
+  Only a validated marked owed read renews a running lease; first ready and real boot start it.
+  No contact read changes ready, activity, tool-step or idle-release timestamps.
+  A real daemon boot starts fresh windows; a same-process refused-write rebuild preserves their origin, credit and logical identity.
+  A lapse must stop the process before the existing death, held-suspension, budget and lifecycle decisions run.
+  `Machine.ContactWindows` reconciles actual overlap for evidence reads after another machine's recovery, without a durable decision or timer rearm.
+  Its effective due and its separately reported armed timer time are different observations.
 
 ### Credentials, the controller and prompts
 

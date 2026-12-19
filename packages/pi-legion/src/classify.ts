@@ -1,6 +1,7 @@
 import { isStepRole, type LegionStepRole } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
 import { readSecretFile } from "@legion/envoy-client/secret-file";
+import type { DaemonWaitIdentity } from "@legion/pi-shared/daemon-wait";
 
 export type LegionSessionKind =
   | { kind: "controller" }
@@ -68,4 +69,18 @@ export async function requiredControllerCapability(env: NodeJS.ProcessEnv): Prom
     );
   }
   return holdSecret(secret);
+}
+
+export function launchWaitIdentity(
+  env: NodeJS.ProcessEnv,
+  sessionId: string
+): DaemonWaitIdentity | undefined {
+  const claimToken = env.LEGION_CLAIM_TOKEN?.trim();
+  const rawGeneration = env.LEGION_GENERATION?.trim();
+  if (!claimToken || !rawGeneration || !/^[1-9][0-9]*$/.test(rawGeneration)) {
+    return undefined;
+  }
+  const generation = Number(rawGeneration);
+  if (!Number.isSafeInteger(generation)) return undefined;
+  return { claimToken, sessionId, generation };
 }

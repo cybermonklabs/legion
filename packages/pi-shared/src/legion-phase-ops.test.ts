@@ -1,13 +1,15 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { LEGION_PHASE_BACKWARD_TARGETS, type LegionPhase } from "@legion/contracts/legion-api";
 import { fakeLatestHandoff } from "@legion/envoy-client/test/fake-dispatch";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import { namesMissing, namesWhole } from "@legion/test-fixtures/names-whole";
 import { z } from "zod";
 import { PlanRatingCases } from "../../contracts/src/plan-rating-cases";
 import { stateAtPhase } from "../test/daemon-state";
-import { createLegionDaemonClient } from "./daemon-client";
+import { createLegionDaemonClient, retryWhileDaemonRestarts } from "./daemon-client";
+import { daemonWaitMs } from "./daemon-wait";
 import { findHandoffReport, type HandoffReport, type JjRunner } from "./handoff-record";
 import {
   type ClaimCapability,
@@ -192,6 +194,169 @@ function runtime(
   };
   return { ops, routes, bytes, posted, lookups, claims };
 }
+
+test("R1 local report work leaves daemon accounting and preserves a network-shaped local error", async () => {
+  const { ops, routes } = runtime();
+  const id = crypto.randomUUID();
+  const failure = Object.assign(new Error("Dispatch is unavailable"), { code: "ECONNRESET" });
+  let clock = 0;
+  let reports = 0;
+  const stopped = await executePhaseOp(
+    {
+      ...ops,
+      restart: { toolCallId: id, now: () => clock },
+      handoffReport: async () => {
+        reports++;
+        clock += 2 * 3_600_000;
+        throw failure;
+      },
+    },
+    { op: "handoff_complete", summary: "finished" }
+  ).catch((error: unknown) => error);
+  expect(stopped).toBe(failure);
+  expect(reports).toBe(1);
+  expect(routes).toEqual(["/legion/v1/issues/LEGION-208/record"]);
+  expect(daemonWaitMs(id, 0, clock)).toBe(0);
+});
+
+test("R1 local report work pauses the bounded call and attempt clocks", async () => {
+  let clock = 0;
+  const limits: number[] = [];
+  const value = await retryWhileDaemonRestarts(
+    "handoff_complete",
+    async (signal, outside) => {
+      await outside(async () => {
+        clock += 2 * 3_600_000;
+        signal.throwIfAborted();
+      });
+      return "reported";
+    },
+    {
+      now: () => clock,
+      attemptLimit: (ms) => {
+        limits.push(ms);
+        return Promise.withResolvers<void>().promise;
+      },
+    }
+  );
+  expect(value).toBe("reported");
+  expect(limits).toEqual([300_000]);
+});
+
+test("R1 local report work receives host stop and cannot mint or post afterward", async () => {
+  const { ops, routes } = runtime();
+  const stop = new AbortController();
+  const entered = Promise.withResolvers<void>();
+  let localSignal: AbortSignal | undefined;
+  const pending = executePhaseOp(
+    {
+      ...ops,
+      restart: { signal: stop.signal },
+      handoffReport: async (_issue, _role, options) => {
+        localSignal = options?.signal;
+        entered.resolve();
+        const stopped = Promise.withResolvers<void>();
+        localSignal?.addEventListener("abort", () => stopped.reject(localSignal?.reason), {
+          once: true,
+        });
+        await stopped.promise;
+        return REPORT;
+      },
+    },
+    { op: "handoff_complete", summary: "finished" }
+  ).catch((error: unknown) => error);
+  await entered.promise;
+  stop.abort(new Error("host stopped"));
+  await turn();
+  expect(localSignal?.aborted).toBe(true);
+  expect(await pending).toBeInstanceOf(Error);
+  expect(routes).toEqual(["/legion/v1/issues/LEGION-208/record"]);
+});
+
+test.each(["ordinary", "check", "retro"] as const)(
+  "R1 handoff branches retain %s fields, fresh grants and attempt cancellation",
+  async (branch) => {
+    const state = stateAtPhase(branch === "ordinary" ? "testing" : "done");
+    const claim = branch === "retro" ? implementer : { ...implementer, role: "tester" as const };
+    const base = runtime(claim, state);
+    const requests: {
+      route: string;
+      body: Record<string, unknown>;
+      signal: AbortSignal | null | undefined;
+    }[] = [];
+    let grants = 0;
+    let posts = 0;
+    let clock = 0;
+    const fetchImpl = (async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = init?.body === undefined ? {} : JSON.parse(String(init.body));
+      requests.push({ route, body, signal: init?.signal });
+      const record = RECORD_ROUTE.exec(route);
+      if (record !== null) {
+        const issue = record[1];
+        if (issue === undefined) throw new Error("record route fixture has no issue capture");
+        // The retro's record says the claim serves a retro of no phase, which alone sends the
+        // completion down the retro path (`completionRetroReport`).
+        return recordAnswer(
+          decodeURIComponent(issue),
+          state,
+          branch === "retro" ? { completionRetroReport: true } : {}
+        );
+      }
+      if (route === "/legion/v1/grants")
+        return Response.json({ ...daemonFixture("grant.json"), grantId: `grant-${++grants}` });
+      if (route === "/legion/v1/handoff/complete") {
+        return ++posts === 1
+          ? new Response("proxy restarting", { status: 503 })
+          : Response.json(daemonFixture("handoff-complete.json"));
+      }
+      throw new Error(`unexpected ${route}`);
+    }) as typeof fetch;
+    const fields =
+      branch === "ordinary"
+        ? { verdict: "fail", return_to: 1 }
+        : branch === "check"
+          ? {
+              verdict: "pending",
+              check_opened_at: CHECK_OPENED,
+              look_id: LOOK_ID,
+              wake_at: NEXT_LOOK,
+            }
+          : { plan_rating: 4, plan_reason: "The plan fit the work." };
+    await expect(
+      executePhaseOp(
+        {
+          ...base.ops,
+          daemon: createLegionDaemonClient("http://daemon.test", {
+            pluginContract: CONTRACT,
+            fetch: fetchImpl,
+          }),
+          restart: {
+            now: () => clock,
+            sleep: async (ms) => {
+              clock += ms;
+            },
+          },
+        },
+        { op: "handoff_complete", summary: "finished", ...fields }
+      )
+    ).resolves.toEqual(daemonFixture("handoff-complete.json"));
+    const completed = requests.filter(({ route }) => route === "/legion/v1/handoff/complete");
+    const expected =
+      branch === "ordinary"
+        ? { verdict: "fail", returnTo: 1, ...REPORT }
+        : branch === "check"
+          ? { verdict: "pending", checkOpenedAt: CHECK_OPENED, lookId: LOOK_ID, wakeAt: NEXT_LOOK }
+          : { verdict: "", planRating: 4, planReason: "The plan fit the work." };
+    expect(completed.map(({ body }) => body)).toEqual([
+      { grantId: "grant-1", summary: "finished", ...expected },
+      { grantId: "grant-2", summary: "finished", ...expected },
+    ]);
+    expect(requests.every(({ signal }) => signal instanceof AbortSignal)).toBe(true);
+    expect(completed[0]?.signal).not.toBe(completed[1]?.signal);
+    expect(base.lookups).toHaveLength(branch === "ordinary" ? 2 : 0);
+  }
+);
 
 const CHECK_OPENED = "2026-10-19T06:00:00.123456Z";
 
@@ -3003,6 +3168,63 @@ test("read_build takes no field, and refuses one it is given before any request"
     'read_build does not accept field "issue"'
   );
   expect(routes).toEqual([]);
+});
+
+test("R1 wait records use the handoff capability rather than stale retry identity", async () => {
+  const records: Record<string, unknown>[] = [];
+  const logging = spyOn(console, "error").mockImplementation((line: unknown) => {
+    if (typeof line === "string" && line.startsWith("{")) records.push(JSON.parse(line));
+  });
+  const claim = { ...implementer, role: "tester" as const };
+  let posts = 0;
+  try {
+    const daemon = createLegionDaemonClient("http://daemon.test", {
+      pluginContract: CONTRACT,
+      fetch: (async (input) => {
+        const route = new URL(input.toString()).pathname;
+        if (route === "/legion/v1/grants") return Response.json(daemonFixture("grant.json"));
+        if (route === "/legion/v1/handoff/complete") {
+          return ++posts === 1
+            ? new Response("proxy unavailable", { status: 503 })
+            : Response.json(daemonFixture("handoff-complete.json"));
+        }
+        throw new Error(`unexpected ${route}`);
+      }) as typeof fetch,
+    });
+    await executePhaseOp(
+      {
+        ...runtime(claim).ops,
+        daemon,
+        restart: {
+          identity: {
+            claimToken: "legion-acme-acme-99-tester",
+            sessionId: "replaced-session",
+            generation: 99,
+          },
+          sleep: async () => undefined,
+        },
+      },
+      {
+        op: "handoff_complete",
+        summary: "still checking",
+        verdict: "pending",
+        check_opened_at: CHECK_OPENED,
+        look_id: LOOK_ID,
+        wake_at: NEXT_LOOK,
+      }
+    );
+    expect(posts).toBe(2);
+    expect(records).toHaveLength(2);
+    for (const record of records) {
+      expect(record).toMatchObject({
+        claimToken: claim.claimToken,
+        sessionId: claim.sessionID,
+        generation: claim.generation,
+      });
+    }
+  } finally {
+    logging.mockRestore();
+  }
 });
 
 test("declare_wait posts its own claim and session, then tells the host the returned wait id", async () => {

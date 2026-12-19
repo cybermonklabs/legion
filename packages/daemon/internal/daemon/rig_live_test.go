@@ -9,8 +9,8 @@
 //     process (rig_nats_live_test.go).
 //   - Envoy: normally the listener release production pins (testenvoy.PinnedBinary), built from
 //     that commit. A proof of an unreleased listener can instead request this checkout's build.
-//     Both use production's session age (rigSessionAge) and the listener's own NATS user; every
-//     pane and the daemon reach it through a front (rigFront, rig_runtime_live_test.go).
+//     The default session age is production's (rigSessionAge); a proof can select a shorter one.
+//     Every pane and the daemon reach it through a front (rigFront, rig_runtime_live_test.go).
 //     A run that leaves it out (rigLeaveOutEnv) starts none and points the front at a socket that
 //     never answers, so a proof's steps read what a missing listener does to them.
 //   - The daemon: run, the function `legion start` calls, over the package's run database
@@ -31,9 +31,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -42,6 +45,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -54,6 +58,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/ompdirs"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -134,7 +140,11 @@ type rigOptions struct {
 	supervising func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	// headListener builds the listener from this checkout for a proof of an unreleased listener.
 	// The production-pin proofs leave this false.
-	headListener bool
+	headListener       bool
+	listenerSessionAge time.Duration
+	bootOverrides      func(*overrides)
+	daemonAPIProxy     bool
+	sandboxLocators    bool
 }
 
 // rig is one run of the rig.
@@ -162,9 +172,17 @@ type rig struct {
 	home     string
 	profile  string
 	evidence string
+	// sessionCopies is the ordinal directory of each transcript's copy under the evidence's
+	// sessions/ (persistSessions), kept across calls so a copy an earlier manifest named still holds
+	// its transcript.
+	sessionCopies map[string]string
 	// apiSocket is the daemon's API port, held from startRig until the test ends and handed to
 	// each boot (heldSocketListen), so no other process takes the port while the daemon restarts.
-	apiSocket *os.File
+	apiSocket      *os.File
+	apiProxy       *w1ContactProxy
+	diagnosticURL  string
+	apiReservation *rigPortReservation
+	boots          uint64
 	// booted is when the latest boot began.
 	booted time.Time
 	// failedAt is the assertion the running step failed at (fails), which step prints.
@@ -220,7 +238,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	} else if listenerBinary == "" {
 		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
 	}
-	r := &rig{opts: opts, built: &built{}, root: t}
+	r := &rig{opts: opts, built: &built{}, root: t, sessionCopies: map[string]string{}}
 	r.evidence = t.TempDir()
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		r.evidence = filepath.Dir(daemonLog)
@@ -253,17 +271,27 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		if opts.headListener || opts.listenerBinary != "" {
 			// A listener of this checkout creates none of the buckets it copies.
 			r.nats.provisionCopiedBuckets()
+		} else if fixtureBuckets := testenvoy.PinnedFixtureBuckets(t); fixtureBuckets != "" {
+			// The pinned listener's tree supplies its provisioner; an older pinned release that has
+			// none creates its own buckets.
+			r.nats.provisionBuckets(fixtureBuckets, r.evidence)
+		}
+		sessionAge := opts.listenerSessionAge
+		if sessionAge == 0 {
+			sessionAge = rigSessionAge
 		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
-			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
+			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: sessionAge,
 			Env: opts.listenerEnv,
 		})
 		r.listenerURL, r.listenerToken = r.listener.BaseURL(), r.listener.Token()
 		r.cfg.EnvoyTokenFile = r.listener.TokenFile(t)
+		r.captureListener()
 	}
 	r.front = newRigFront(t, r.listenerURL)
 	r.cfg.EnvoyURL = r.front.url
 	r.apiSocket = takeHeldSocket(t, net.JoinHostPort(r.cfg.Bind, strconv.Itoa(r.cfg.Port)))
+	r.diagnosticURL = "http://" + net.JoinHostPort(r.cfg.Bind, strconv.Itoa(r.cfg.Port))
 	var err error
 	if r.project, err = claim.ProjectToken(r.cfg.Project); err != nil {
 		t.Fatal(err)
@@ -308,6 +336,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	overlay := filepath.Join(work, "rig-model.yml")
 	writeRoleOverlay(t, overlay, r.model)
 
+	t.Cleanup(func() {
+		if r.rt != nil {
+			r.persistSessions()
+		}
+	})
 	r.relay = newRigRelay(t)
 	// Registered before the runtime, so its cleanup has stopped every pane when this runs
 	// (cleanupAfterPanes). Each deferred call runs even when one before it panics or ends the test.
@@ -318,6 +351,16 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	})
 	local := newLocalRuntime(t, r.cfg.StateDir, r.legion, omp, r.home, r.profile)
 	local.daemonURL, local.envoyURL, local.natsURLs = r.cfg.DaemonURL, r.front.url, r.cfg.NatsURLs
+	local.sandboxLocators = opts.sandboxLocators
+	local.claudeMCPIdleBoundFor = func(role claim.Role) time.Duration { return r.cfg.StallLadderFor(role) }
+	if opts.daemonAPIProxy {
+		r.apiProxy = newW1ContactProxy(t, r.diagnosticURL, r.evidence)
+		r.apiProxy.resolve = local.bootTokenOf
+		r.cfg.DaemonURL = r.apiProxy.witnessURL()
+		local.daemonURLFor = func(spec runtime.SpawnSpec) string {
+			return r.apiProxy.workerURL(local.podUIDFor(spec.Claim))
+		}
+	}
 	if r.scratch != nil {
 		// Panes reach the rig's own Dispatch where the rig runs one, as a pod's roles reach the
 		// deployment's (DISPATCH_URL, DISPATCH_TOKEN_FILE); the stand-in the daemon reads otherwise
@@ -560,13 +603,15 @@ func (r *rig) boot() {
 // bootWith starts the same daemon with the proof's extra overrides, if any.
 func (r *rig) bootWith(edit func(*overrides)) {
 	r.t.Helper()
+	r.reacquireAPISocket()
+	r.boots++
 	r.booted = time.Now()
 	r.failedAt = "daemon-boot"
 	o := r.overrides()
 	if edit != nil {
 		edit(&o)
 	}
-	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, o, slog.New(r.daemon))
+	r.d = startDaemonLoggingFor(r.root, r.t, r.cfg, o, slog.New(r.daemon).With("rig_boot", r.boots))
 	r.failedAt = ""
 	r.d.t = r.t
 }
@@ -612,7 +657,273 @@ func (r *rig) overrides() overrides {
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.githubAPI
 	o.supervising = r.opts.supervising
+	if r.opts.bootOverrides != nil {
+		r.opts.bootOverrides(&o)
+	}
 	return o
+}
+
+type rigAPIPortMode string
+
+const (
+	rigAPIPortHeld   rigAPIPortMode = "held"
+	rigAPIPortClosed rigAPIPortMode = "closed"
+)
+
+func (r *rig) stopDaemonAPI(mode rigAPIPortMode) time.Time {
+	r.t.Helper()
+	if mode != rigAPIPortHeld && mode != rigAPIPortClosed {
+		r.t.Fatalf("unknown daemon API port mode %q", mode)
+	}
+	r.d.stop()
+	if mode == rigAPIPortClosed && r.apiSocket != nil {
+		if err := r.apiSocket.Close(); err != nil {
+			r.t.Fatalf("close the retained daemon API listener: %v", err)
+		}
+		r.apiSocket = nil
+		reservation, err := reserveRigPort(r.cfg.Port)
+		if err != nil {
+			r.t.Fatalf("reserve the daemon's closed address %s: %v", r.diagnosticURL, err)
+		}
+		r.apiReservation = reservation
+		r.root.Cleanup(reservation.close)
+	}
+	return time.Now()
+}
+
+type rigPortReservation struct {
+	fd int
+}
+
+func reserveRigPort(port int) (*rigPortReservation, error) {
+	syscall.ForkLock.RLock()
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	if err == nil {
+		syscall.CloseOnExec(fd)
+	}
+	syscall.ForkLock.RUnlock()
+	if err != nil {
+		return nil, err
+	}
+	p := &rigPortReservation{fd: fd}
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		p.close()
+		return nil, err
+	}
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		p.close()
+		return nil, err
+	}
+	// A second SO_REUSEADDR listener could otherwise bind beside this non-listening socket.
+	if err := syscall.SetsockoptInt(fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 0); err != nil {
+		p.close()
+		return nil, err
+	}
+	return p, nil
+}
+
+func (p *rigPortReservation) close() {
+	if p.fd >= 0 {
+		_ = syscall.Close(p.fd)
+		p.fd = -1
+	}
+}
+
+func (r *rig) reacquireAPISocket() {
+	r.t.Helper()
+	if r.apiSocket != nil {
+		return
+	}
+	p := r.apiReservation
+	if p == nil || p.fd < 0 {
+		r.t.Fatal("the daemon's API address has neither a listener nor a closed-port reservation")
+	}
+	// Reuse the bound descriptor so the address is never offered to another process at restart.
+	if err := syscall.SetsockoptInt(p.fd, syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1); err != nil {
+		r.t.Fatalf("prepare the reserved daemon API address for listening: %v", err)
+	}
+	if err := syscall.Listen(p.fd, syscall.SOMAXCONN); err != nil {
+		r.t.Fatalf("listen again on the reserved daemon API address %s: %v", r.diagnosticURL, err)
+	}
+	socket := os.NewFile(uintptr(p.fd), "rig-daemon-api")
+	p.fd = -1
+	r.apiSocket, r.apiReservation = socket, nil
+	r.root.Cleanup(func() { _ = socket.Close() })
+}
+
+type rigSessionLink struct {
+	Claim          claim.Token `json:"claim"`
+	Generation     uint64      `json:"generation"`
+	Source         string      `json:"source"`
+	UpstreamStatus int         `json:"upstream_status,omitempty"`
+	Answer         string      `json:"answer,omitempty"`
+}
+
+type rigSessionEvidence struct {
+	Source        string           `json:"source"`
+	Copy          string           `json:"copy"`
+	SessionID     string           `json:"session_id,omitempty"`
+	Timestamp     string           `json:"timestamp,omitempty"`
+	Cwd           string           `json:"cwd,omitempty"`
+	ParentSession string           `json:"parent_session,omitempty"`
+	RoleClaim     string           `json:"role_claim,omitempty"`
+	Links         []rigSessionLink `json:"links"`
+}
+
+func (r *rig) persistSessions() {
+	r.root.Helper()
+	dir := filepath.Join(r.evidence, "sessions")
+	byPath, bySession := map[string][]rigSessionLink{}, map[string][]rigSessionLink{}
+	directories := map[string]bool{}
+	stored := map[claim.Token]bool{}
+	for _, pane := range r.rt.startedPanes() {
+		spec := pane.spec
+		if spec.ResumeSessionFile != "" {
+			byPath[spec.ResumeSessionFile] = append(byPath[spec.ResumeSessionFile],
+				rigSessionLink{Claim: spec.Claim, Generation: spec.Generation, Source: "launch-resume-session-file"})
+		}
+		env := make(map[string]string, len(pane.cmd.Env))
+		for _, pair := range pane.cmd.Env {
+			name, value, _ := strings.Cut(pair, "=")
+			env[name] = value
+		}
+		if sessions, err := ompdirs.SessionsDir(env, pane.cmd.Dir); err != nil {
+			r.root.Errorf("resolve the Oh My Pi sessions directory of %s generation %d: %v", spec.Claim, spec.Generation, err)
+		} else {
+			directories[sessions] = true
+		}
+		if stored[spec.Claim] {
+			continue
+		}
+		stored[spec.Claim] = true
+		if held, found, err := r.st.ReadClaim(context.Background(), spec.Claim); err != nil {
+			r.root.Errorf("read %s for session evidence: %v", spec.Claim, err)
+		} else if found && held.SessionFile != "" {
+			byPath[held.SessionFile] = append(byPath[held.SessionFile],
+				rigSessionLink{Claim: spec.Claim, Generation: held.Generation, Source: "stored-claim-session-file"})
+		}
+	}
+	if r.apiProxy != nil {
+		for _, exchange := range r.apiProxy.records() {
+			if exchange.Route == "/legion/v1/claims/register" && exchange.Claim != "" && exchange.Session != "" {
+				bySession[exchange.Session] = append(bySession[exchange.Session], rigSessionLink{
+					Claim: exchange.Claim, Generation: exchange.Generation, Source: fmt.Sprintf("daemon-api-exchange-%d-register", exchange.ID),
+					UpstreamStatus: exchange.UpstreamStatus, Answer: exchange.Answer,
+				})
+			}
+		}
+	}
+	paths := map[string]bool{}
+	required := map[string]bool{}
+	for path := range byPath {
+		paths[path] = true
+		directories[filepath.Dir(path)] = true
+		required[filepath.Dir(path)] = true
+	}
+	for directory := range directories {
+		err := filepath.WalkDir(directory, func(path string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if !entry.IsDir() && strings.HasSuffix(path, ".jsonl") {
+				paths[path] = true
+			}
+			return nil
+		})
+		// A launch that never started Oh My Pi has no sessions directory; a recorded session's does.
+		if err != nil && (required[directory] || !errors.Is(err, fs.ErrNotExist)) {
+			r.root.Errorf("find session evidence under %s: %v", directory, err)
+		}
+	}
+	var manifest []rigSessionEvidence
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		// Not the source's own path: upload-artifact leaves out a path with a component that starts
+		// with a dot, as the profile's .omp does.
+		ordinal, named := r.sessionCopies[path]
+		if !named {
+			ordinal = strconv.Itoa(len(r.sessionCopies))
+			r.sessionCopies[path] = ordinal
+		}
+		copied := filepath.Join("sessions", ordinal, filepath.Base(path))
+		dest := filepath.Join(r.evidence, copied)
+		body, err := os.ReadFile(path)
+		if err != nil {
+			r.root.Errorf("read required session evidence %s: %v", path, err)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+			r.root.Errorf("make session evidence directory: %v", err)
+			continue
+		}
+		if err := os.WriteFile(dest, body, 0o600); err != nil {
+			r.root.Errorf("persist required session evidence %s: %v", path, err)
+			continue
+		}
+		described := ompsessions.Describe(body)
+		links := append(slices.Clone(byPath[path]), bySession[described.ID]...)
+		if links == nil {
+			links = []rigSessionLink{}
+		}
+		manifest = append(manifest, rigSessionEvidence{
+			Source: path, Copy: copied, SessionID: described.ID, Timestamp: described.Timestamp, Cwd: described.Cwd,
+			ParentSession: described.ParentSession, RoleClaim: described.RoleClaim, Links: links,
+		})
+	}
+	body, err := json.MarshalIndent(manifest, "", "  ")
+	if err == nil {
+		err = os.MkdirAll(dir, 0o700)
+	}
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, "manifest.json"), append(body, '\n'), 0o600)
+	}
+	if err != nil {
+		r.root.Errorf("persist the session evidence manifest: %v", err)
+	}
+}
+
+func (r *rig) captureListener() {
+	t := r.root
+	t.Helper()
+	file, err := os.OpenFile(filepath.Join(r.evidence, "listener.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		offset := 0
+		appendOutput := func() error {
+			output := r.listener.Output()
+			if _, err := io.WriteString(file, output[offset:]); err != nil {
+				return err
+			}
+			offset = len(output)
+			return file.Sync()
+		}
+		for {
+			select {
+			case <-ticker.C:
+				if err := appendOutput(); err != nil {
+					done <- err
+					return
+				}
+			case <-finish:
+				done <- appendOutput()
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		r.listener.Stop(t)
+		close(finish)
+		if err := <-done; err != nil {
+			t.Errorf("append complete listener output: %v", err)
+		}
+		if err := file.Close(); err != nil {
+			t.Errorf("close listener evidence: %v", err)
+		}
+	})
 }
 
 // conn is the daemon's own connection to token's shim, as its worker stream holds it now.

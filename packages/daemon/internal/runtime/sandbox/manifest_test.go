@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -1481,6 +1482,9 @@ func expectStaticEnvironmentReservations(t testing.TB, what string, carried, res
 		}
 	}
 	for name := range carried {
+		if name == claudelaunch.IdleTimeoutVariable {
+			continue
+		}
 		if !reserved[name] {
 			t.Errorf("%s carries %s without reserving it from a launch spec", what, name)
 		}
@@ -1566,6 +1570,7 @@ func TestAPodIsToldTheIssueKeyItStampsItsCommitsWith(t *testing.T) {
 	}{
 		"LEGION_ISSUE":         {want: stamping.Issue, owned: true},
 		"LEGION_ISSUE_TRAILER": {want: stamping.Issue, owned: true},
+		"LEGION_CLAIM_TOKEN":   {want: string(stamping.Claim), owned: true},
 	} {
 		if env[name] != expect.want {
 			t.Errorf("a pane whose repository the project names is told %s=%q, want %q", name, env[name], expect.want)
@@ -3596,6 +3601,7 @@ func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := claudeWorkerSpec(t)
+	spec.ClaudeMCPIdleBound = 309 * time.Minute
 	claude := envOf(workerOf(t, r, spec))
 	for name, expect := range map[string]struct {
 		want  string
@@ -3603,6 +3609,7 @@ func TestOnlyAClaudeWorkerIsToldClaudeCodesOwnVariables(t *testing.T) {
 	}{
 		"CLAUDE_CONFIG_DIR":                    {want: scratchRoot + "/state/" + string(spec.Role) + "/claude", owned: true},
 		"CLAUDE_CODE_DISABLE_CRON":             {want: "1", owned: true},
+		"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT":    {want: "18540000", owned: false},
 		"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": {want: "", owned: false},
 	} {
 		if claude[name] != expect.want {
@@ -3788,5 +3795,62 @@ func TestOnlyAResumedOhMyPiLaunchIsHeldToItsSession(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestR1ClaudePodIdleBoundPrecedence(t *testing.T) {
+	// Not parallel: t.Setenv clears the daemon's own idle timeout for every row.
+	t.Setenv(claudelaunch.IdleTimeoutVariable, "")
+	for _, row := range []struct {
+		name     string
+		role     claim.Role
+		bound    time.Duration
+		operator string
+		launch   string
+		want     string
+	}{
+		{"short role", claim.RoleTester, 129 * time.Minute, "", "", "7740000"},
+		{"long role", claim.RoleImplementer, 309 * time.Minute, "", "", "18540000"},
+		{"configured ladder", claim.RoleReviewer, 436 * time.Minute, "", "", "26160000"},
+		{"short operator value", claim.RoleImplementer, 309 * time.Minute, "1000", "", "18540000"},
+		{"larger operator value", claim.RoleImplementer, 309 * time.Minute, "28800000", "", "28800000"},
+		{"short launch value", claim.RoleImplementer, 309 * time.Minute, "", "1000", "18540000"},
+		{"larger launch value", claim.RoleImplementer, 309 * time.Minute, "", "28800000", "28800000"},
+		{"short later value", claim.RoleImplementer, 309 * time.Minute, "28800000", "1000", "28800000"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			opts := goldenOptions()
+			opts.Pod.Env = map[string]string{"MCP_TOOL_TIMEOUT": "1000"}
+			if row.operator != "" {
+				opts.Pod.Env[claudelaunch.IdleTimeoutVariable] = row.operator
+			}
+			r, err := configure(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spec := claudeWorkerSpec(t)
+			spec.Role, spec.ClaudeMCPIdleBound = row.role, row.bound
+			if row.launch != "" {
+				spec.Env[claudelaunch.IdleTimeoutVariable] = row.launch
+			}
+			start := launcherCommand(launchOf(t, r, spec), r)
+			var idle []string
+			var overall string
+			for _, pair := range start.Env {
+				name, value, _ := strings.Cut(pair, "=")
+				if name == claudelaunch.IdleTimeoutVariable {
+					idle = append(idle, value)
+				}
+				if name == "MCP_TOOL_TIMEOUT" {
+					overall = value
+				}
+			}
+			if len(idle) != 1 || idle[0] != row.want {
+				t.Errorf("effective pod idle settings = %q, want only %s", idle, row.want)
+			}
+			if overall != "1000" {
+				t.Errorf("MCP_TOOL_TIMEOUT = %q, want the operator's unchanged overall timeout", overall)
+			}
+		})
 	}
 }

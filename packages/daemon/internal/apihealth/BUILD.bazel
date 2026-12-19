@@ -1,0 +1,20 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "apihealth",
+    srcs = ["health.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/apihealth",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/daemonwait",
+    ],
+)
+
+go_test(
+    name = "apihealth_test",
+    srcs = ["health_test.go"],
+    embed = [":apihealth"],
+    race = "on",  # keep
+    deps = ["//packages/daemon/internal/claim"],
+)

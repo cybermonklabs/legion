@@ -369,7 +369,7 @@ func TestAResumeByOhMyPisOwnLookupThatDoesNotRegisterIsForgottenAtTheNextTry(t *
 		}
 		from := len(r.rt.Calls())
 
-		r.advance(deadline)
+		r.advance(postHelloDeadline)
 
 		r.wantBudgets(Budgets{LaunchFailures: 1})
 		if cause := r.claim().PendingCause; cause != CauseNeverRegistered {
@@ -479,7 +479,7 @@ func TestAnEndThePolicyChargesNothingIsNoEndOfTheControllersSession(t *testing.T
 		end  func(r *byIDRig)
 	}{
 		{"its process is reported gone", func(r *byIDRig) { r.observe(runtime.Gone) }},
-		{"its registration deadline passes", func(r *byIDRig) { r.advance(deadline) }},
+		{"its registration deadline passes", func(r *byIDRig) { r.advance(postHelloDeadline) }},
 	} {
 		t.Run(end.name, func(t *testing.T) {
 			c := byIDClaim(StateLaunching, 3)

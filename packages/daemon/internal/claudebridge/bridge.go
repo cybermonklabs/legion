@@ -216,7 +216,12 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 	// file Claude Code writes to and exec's Wait copies nothing.
 	b := &bridge{cfg: cfg, log: log.New(redact.Writer(logOut), "[claude-bridge] ", 0)}
 	b.frames = shimwire.NewWriter(&b.encoded)
-	b.reports = startTurnReports(cfg, b.log)
+	reportsCtx, stopReports := context.WithCancel(ctx)
+	b.reports = startTurnReports(reportsCtx, cfg, b.log)
+	defer func() {
+		stopReports()
+		b.reports.stop()
+	}()
 	// stop ends the outputs' writers and every reader's send, once Run returns. It does not
 	// interrupt a reader blocked on its pipe, and Run does not wait for those readers.
 	stop := make(chan struct{})
@@ -618,6 +623,7 @@ func (b *bridge) fromClaude(line []byte) {
 		Subtype          string          `json:"subtype"`
 		Message          json.RawMessage `json:"message"`
 		IsReplay         bool            `json:"isReplay"`
+		SessionID        string          `json:"session_id"`
 		UUID             json.RawMessage `json:"uuid"`
 		UserMessageUUID  json.RawMessage `json:"user_message_uuid"`
 		UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
@@ -664,6 +670,9 @@ func (b *bridge) fromClaude(line []byte) {
 		}
 	case "system":
 		if head.Subtype == "init" {
+			if b.reports != nil && head.ParentToolUseID == "" && head.SessionID != "" {
+				b.reports.sessionID = head.SessionID
+			}
 			b.systemInit(head.Model, decoded[[]string](head.UserMessageUUIDs))
 		}
 	case "command_lifecycle":

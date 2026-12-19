@@ -131,7 +131,7 @@ func TestTheRegistrationDeadlineRevokesAnUnregisteredPodsEnrollment(t *testing.T
 	broker := h.withSecrets()
 	h.launch()
 	h.helloWithIdentity()
-	h.advance(deadline)
+	h.advance(postHelloDeadline)
 	if got := broker.revocations(); len(got) != 0 {
 		t.Fatalf("revocations %v for a pod that was never enrolled", got)
 	}
@@ -139,7 +139,7 @@ func TestTheRegistrationDeadlineRevokesAnUnregisteredPodsEnrollment(t *testing.T
 		t.Fatalf("%d enrollments", n)
 	}
 	// The relaunched pod's hello carries its own identity; registration enrolls it, not the old one.
-	h.helloWithIdentity()
+	h.helloWithToken(podToken(h.clock.Now().Add(time.Hour)))
 	h.register()
 	if e := broker.enrolled(); len(e) != 1 || e[0].PodUID != h.locator().Incarnation {
 		t.Fatalf("enrolled %+v, want the relaunched pod", e)

@@ -9,6 +9,7 @@ import {
   type PublishResult,
 } from "@legion/envoy-client/transport"
 import { type ActivityInput, createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
+import type { LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder"
 import { owedReminder } from "@legion/pi-shared/phase-stall"
@@ -89,7 +90,7 @@ interface Harness {
   /** What the daemon answers `claims/owed` from now on: its record has moved. */
   readonly answersOwed: (answer: () => Response) => void
   /** Settles the claim's boot, as `startLegionClaim`'s `booted` does. */
-  readonly boot: () => void
+  readonly boot: (kind?: "ready" | "stopped") => void
   /** How often the endpoint has said a turn of this session started (`firstTurnStarted`). */
   readonly turnsStarted: () => number
   /** The session's Dispatch state directory, where `update-answered` lives. */
@@ -155,7 +156,7 @@ async function harness(
   const published: PublishInput[] = []
   const reports: ActivityInput[] = []
   let turnsStarted = 0
-  const booted = Promise.withResolvers<void>()
+  const booted = Promise.withResolvers<LegionClaimBoot>()
   const endpoint = createPhaseHookEndpoint({
     stateFile: file,
     claim: () => options.claim,
@@ -200,7 +201,8 @@ async function harness(
     answersOwed: (answer) => {
       owed = answer
     },
-    boot: booted.resolve,
+    boot: (kind = "ready") =>
+      booted.resolve(kind === "ready" ? { kind, claimed: Promise.resolve() } : { kind }),
     turnsStarted: () => turnsStarted,
     stateDirectory,
     lines,
@@ -1635,5 +1637,63 @@ test("an inbox write the bridge refused is not counted, and the reminder comes a
     })
   } finally {
     await close()
+  }
+})
+
+test.each(["ready", "stopped"] as const)(
+  "R1 returned %s boot gates resume setup, not capability-based pre-ready reminders",
+  async (kind) => {
+    const run = await harness({ claim: implementer, env: { LEGION_STALL_RESUME_MS: "100000" } })
+    try {
+      const answer = await run.endpoint.handle({ event: "Stop", lastAssistantMessage: "Pushed." })
+      expect(answer).toMatchObject({ decision: "block" })
+      expect(run.asked).toHaveLength(1)
+      expect(run.asked[0]).not.toHaveProperty("lease")
+      run.endpoint.stop()
+      jest.useFakeTimers()
+      run.boot(kind)
+      await Promise.resolve()
+      jest.advanceTimersByTime(100001)
+      await Promise.resolve()
+      expect(run.inbox).toEqual([])
+    } finally {
+      jest.useRealTimers()
+      await run.close()
+    }
+  },
+)
+
+test("R1 a handled failed boot with capability installs no resume reminder", async () => {
+  const run = await harness({ claim: implementer })
+  try {
+    jest.useFakeTimers()
+    run.boot("stopped")
+    await Promise.resolve()
+    jest.advanceTimersByTime(60)
+    await Promise.resolve()
+    expect(run.asked).toEqual([])
+    expect(run.inbox).toEqual([])
+  } finally {
+    jest.useRealTimers()
+    await run.close()
+  }
+})
+
+test("R1 a real turn before capability suppresses late resume setup without losing ordinary hooks", async () => {
+  const options: { claim?: ClaimCapability } = {}
+  const run = await harness(options)
+  try {
+    await run.endpoint.handle({ event: "UserPromptSubmit", prompt: "Start implementing." })
+    options.claim = implementer
+    jest.useFakeTimers()
+    run.boot()
+    await Promise.resolve()
+    jest.advanceTimersByTime(60)
+    await Promise.resolve()
+    expect(run.asked).toEqual([])
+    expect(run.inbox).toEqual([])
+  } finally {
+    jest.useRealTimers()
+    await run.close()
   }
 })

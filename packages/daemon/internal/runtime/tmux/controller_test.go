@@ -61,6 +61,9 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	if told["LEGION_CONTROLLER"] != "1" {
 		t.Errorf("LEGION_CONTROLLER = %q, want 1", told["LEGION_CONTROLLER"])
 	}
+	if got := told["LEGION_CLAIM_TOKEN"]; got != string(spec.Claim) {
+		t.Errorf("LEGION_CLAIM_TOKEN = %q, want the controller's canonical claim %s", got, spec.Claim)
+	}
 	if value, ok := told["LEGION_SLACK_CHANNELS"]; !ok || value != "" {
 		t.Errorf("LEGION_SLACK_CHANNELS = %q (set %v), want it set and empty", value, ok)
 	}

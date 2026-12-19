@@ -4,6 +4,7 @@ import { dirname, join } from "node:path"
 import type { LegionOwed, LegionWaitNews } from "@legion/contracts/legion-api"
 import { messageFor } from "@legion/envoy-client/errors"
 import type { ActivityInput, OwedInput, WaitNewsInput } from "@legion/pi-shared/daemon-client"
+import type { LegionClaimBoot } from "@legion/pi-shared/legion-claim-core"
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops"
 import {
   createPhaseReminder,
@@ -164,18 +165,10 @@ export interface PhaseHookDeps {
   readonly stateFile: string
   /** The pane's registered claim, or undefined while its boot is still registering. */
   readonly claim: () => ClaimCapability | undefined
-  /** Settles once the pane's claim boot has run (`startLegionClaim`'s `booted`). The resume
-   * reminder and the recreated-workspace notice both need the claim, and neither is sent before
-   * one exists. Never rejects. */
-  readonly booted: Promise<void>
-  /** A turn of this session has started, whatever started it: the daemon's task, an Envoy
-   * delivery, a reminder, a person. The channel server answers it by firing the claim boot's
-   * deferred role claim (`startLegionClaim`'s `onFirstTurn`), so the session takes its Envoy
-   * name inside a turn that is already running (INFRA-1573). It is called for every
-   * `UserPromptSubmit`, and the server decides which of them counts: one before the boot
-   * registered its step — the bridge's seeding `/rename` — signals nothing, and one after the
-   * name is taken costs nothing. */
-  readonly firstTurnStarted: () => void
+  readonly booted: Promise<LegionClaimBoot>
+  /** The bridge's transcript-creating `/rename` seed must not take the Envoy role ahead of the
+   * daemon's task. The server excludes that seed and retains real turns that precede registration. */
+  readonly firstTurnStarted: (prompt?: string) => void
   /** The session's Dispatch state directory (`sessionDirectory`,
    * `@legion/envoy-client/dispatch-session-directory`) for the session id live now, which holds the
    * marker a `ready_for_update` that answered leaves (`./update-answered-marker`). The endpoint
@@ -580,8 +573,10 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     )
   }
 
+  let turnStarted = false
   let turnEvents = 0
-  void deps.booted.then(async () => {
+  void deps.booted.then(async (boot) => {
+    if (closed || boot.kind !== "ready") return
     const claim = deps.claim()
     if (claim === undefined) return
     sendRecreatedNotice(claim.issue)
@@ -589,7 +584,7 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
     // it, and the daemon's answer when it is due says whether anything is owed. The guard drops
     // that timer when a turn started meanwhile, which is exactly the case to drop — the daemon
     // re-sending an interrupted task arrives as a `UserPromptSubmit`.
-    if (claim.role !== "architect") {
+    if (!turnStarted && claim.role !== "architect") {
       await reminder.armResumeReminder()
       // An armed timer reports when its owed check clears the wake. Only a wait that leaves no
       // timer needs a boot report of its own, so a quiet claim is not left unreported.
@@ -644,7 +639,12 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       // `ready_for_update` left: the run this prompt starts is one the turn-end stale-ask check
       // may continue again, in any pane.
       if (event.event === "UserPromptSubmit") {
-        deps.firstTurnStarted()
+        if (event.prompt?.startsWith("/rename ") !== true) {
+          turnStarted = true
+          reminder.turnStarted()
+          dropTimer()
+        }
+        deps.firstTurnStarted(event.prompt)
         try {
           clearUpdateAnswered(deps.sessionStateDirectory())
         } catch (error) {
@@ -745,8 +745,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
           // which makes every armed timer stale, and the pending one is dropped outright: the
           // runner's generation guard answers the same for the timers it armed, and dropping the
           // one timer this server holds is the plainest way to say the same thing.
-          reminder.turnStarted()
-          dropTimer()
           const prompt = event.prompt ?? ""
           if (prompt === lastReminder) return {}
           reminder.apply({ kind: "inbound" })

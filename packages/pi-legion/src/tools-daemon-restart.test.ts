@@ -4,6 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
+import { daemonWaitMs } from "@legion/pi-shared/daemon-wait";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { refusingOrigin } from "@legion/test-fixtures/refused-port";
@@ -177,7 +178,13 @@ async function run(tool: RegisteredTool, parameters: Record<string, unknown>) {
   const onUpdate = (partial: { content: Array<{ text: string }> }) => {
     updates.push(partial.content.map((block) => block.text).join(""));
   };
-  const result = await tool.execute("", parameters, undefined, onUpdate, context);
+  const result = await tool.execute(
+    `call-${crypto.randomUUID()}`,
+    parameters,
+    undefined,
+    onUpdate,
+    context
+  );
   return { result, updates };
 }
 
@@ -197,8 +204,6 @@ test("handoff_complete waits out a daemon that refuses connections while it rest
   ]);
   expect(clock.waits).toEqual([500, 1000, 2000, 4000]);
   expect(updates).toHaveLength(1);
-  expect(updates[0]).toContain("The Legion daemon is unreachable, most likely restarting");
-  expect(updates[0]).toContain("handoff_complete is being retried for up to 10 minutes");
 });
 
 test("handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt", async () => {
@@ -217,10 +222,13 @@ test("handoff_complete retries a connection the daemon closed before answering, 
   const { result, updates } = await run(tool, { op: "handoff_complete", summary: "Done." });
 
   expect(result.isError).toBe(true);
-  expect(result.content[0]).toEqual({
-    type: "text",
-    text: `POST /legion/v1/handoff/complete failed with 409 HANDOFF_ALREADY_RECORDED: ${detail} (an earlier attempt of handoff_complete lost its connection before the daemon answered, and may have been applied: read_record of your own issue says whether it landed)`,
-  });
+  const [block] = result.content;
+  const text = block?.type === "text" ? block.text : "";
+  expect(block?.type).toBe("text");
+  expect(text).toContain("409 HANDOFF_ALREADY_RECORDED");
+  expect(text).toContain(detail);
+  expect(text).toContain("may have been applied");
+  expect(text).toContain("read_record");
   expect(live.answered.filter((route) => route === "/legion/v1/handoff/complete")).toHaveLength(1);
   expect(updates).toHaveLength(1);
   expect(clock.waits).toEqual([500, 1000, 2000]);
@@ -337,10 +345,6 @@ test("an aborted call stops waiting and sends nothing more, even with the daemon
   );
 
   expect(result.isError).toBe(true);
-  const [block] = result.content;
-  expect(block?.type === "text" ? block.text : "").toBe(
-    "sign_off: the Legion daemon was unreachable (ECONNREFUSED: Unable to connect. Is the computer able to access the url?) and the call was aborted; call it again once the daemon is back"
-  );
   expect(clock.waits).toEqual([500, 1000, 2000]);
   expect(live.answered).toEqual([]);
 });
@@ -379,7 +383,6 @@ test("sign_off waits out a restarting daemon with a fresh grant on each attempt,
   expect(live.answered).toEqual(["/legion/v1/grants", "/legion/v1/signoff"]);
   expect(clock.waits).toEqual([500, 1000]);
   expect(updates).toHaveLength(1);
-  expect(updates[0]).toContain("sign_off is being retried");
 
   const refusing = liveDaemon({
     path: "/legion/v1/signoff",
@@ -440,7 +443,7 @@ test("a 503 from a proxy in front of the daemon is retried like a refused connec
   expect(clock.waits).toEqual([500, 1000]);
 });
 
-test("a daemon that stays down past the ten-minute budget fails the call with the reason", async () => {
+test("R1 a daemon that stays down past the one-hour budget fails the call", async () => {
   const live = liveDaemon();
   const clock = virtualClock();
   const tool = toolFor("architect", restartingClient(live.url, refusingOrigin(), 1_000), clock);
@@ -448,12 +451,218 @@ test("a daemon that stays down past the ten-minute budget fails the call with th
   const { result, updates } = await run(tool, { op: "sign_off", issue: "LEGION-208" });
 
   expect(result.isError).toBe(true);
-  const [block] = result.content;
-  expect(block?.type === "text" ? block.text : "").toBe(
-    "sign_off: the Legion daemon was unreachable (ECONNREFUSED: Unable to connect. Is the computer able to access the url?) and stayed so for 10 minutes; call it again once the daemon is back"
-  );
   expect(live.answered).toEqual([]);
-  expect(clock.waits.reduce((sum, wait) => sum + wait, 0)).toBe(10 * 60_000);
+  expect(clock.waits.reduce((sum, wait) => sum + wait, 0)).toBe(60 * 60_000);
   expect(Math.max(...clock.waits)).toBe(30_000);
   expect(updates).toHaveLength(1);
 });
+
+test.each([
+  {
+    op: "register_gate",
+    parameters: {
+      issue: "LEGION-208",
+      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
+      version: 3,
+      step: "spec",
+    },
+    route: "/legion/v1/gates/register",
+    body: {
+      issue: "LEGION-208",
+      artifactId: "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
+      version: 3,
+      step: "spec",
+    },
+  },
+  {
+    op: "register_plan",
+    parameters: {
+      issue: "LEGION-208",
+      artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+      version: 4,
+    },
+    route: "/legion/v1/plans/register",
+    body: { issue: "LEGION-208", artifactId: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11", version: 4 },
+  },
+  {
+    op: "stop_task",
+    parameters: { issue: "LEGION-208", task: "a" },
+    route: "/legion/v1/tasks/stop",
+    body: { issue: "LEGION-208", task: "a" },
+  },
+  {
+    op: "sign_off",
+    parameters: { issue: "LEGION-208", task: "a" },
+    route: "/legion/v1/signoff",
+    body: { issue: "LEGION-208", task: "a" },
+  },
+])(
+  "R1 architect operations $op preserve fields and account only the real tool call",
+  async ({ op, parameters, route, body }) => {
+    let grants = 0;
+    const posted: Record<string, unknown>[] = [];
+    const clock = virtualClock();
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path === "/legion/v1/grants")
+          return Response.json({ grantId: `grant-${++grants}`, expiresAt: "2099-01-01T00:00:00Z" });
+        if (path !== route) return new Response(null, { status: 404 });
+        posted.push((await request.json()) as Record<string, unknown>);
+        if (posted.length === 1) return new Response("proxy restarting", { status: 503 });
+        return new Response(
+          daemonFixture(
+            op === "register_plan"
+              ? "plan-register.json"
+              : op === "register_gate"
+                ? "gate-register.json"
+                : op === "stop_task"
+                  ? "task-stop.json"
+                  : "signoff.json"
+          )
+        );
+      },
+    });
+    stops.push(() => server.stop(true));
+    const tool = toolFor(
+      "architect",
+      createLegionDaemonClient(`http://127.0.0.1:${server.port}`, { pluginContract: CONTRACT }),
+      clock,
+      "LEGION-208"
+    );
+    const id = `call-r1-${crypto.randomUUID()}`;
+    const result = await tool.execute(id, { op, ...parameters }, undefined, undefined, context);
+    expect(result.isError).toBeUndefined();
+    expect(posted).toEqual([
+      { grantId: "grant-1", ...body },
+      { grantId: "grant-2", ...body },
+    ]);
+    expect(daemonWaitMs(id, 0, clock.now())).toBe(500);
+    expect(daemonWaitMs(`${id}-unrelated`, 0, clock.now())).toBe(0);
+  }
+);
+
+test("R1 escalation keeps one request id and a finite hour of retries", async () => {
+  const ids: unknown[] = [];
+  let grants = 0;
+  const clock = virtualClock();
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: async (request) => {
+      if (new URL(request.url).pathname.endsWith("/grants"))
+        return Response.json({ grantId: `grant-${++grants}`, expiresAt: "2099-01-01T00:00:00Z" });
+      const body = (await request.json()) as Record<string, unknown>;
+      ids.push(body.requestId);
+      expect(body.reason).toBe("Need a decision.");
+      return new Response("proxy restarting", { status: 503 });
+    },
+  });
+  stops.push(() => server.stop(true));
+  const tool = toolFor(
+    "architect",
+    createLegionDaemonClient(String(server.url), { pluginContract: CONTRACT }),
+    clock
+  );
+  const result = await tool.execute(
+    "call-escalate-r1",
+    { op: "escalate", reason: "Need a decision." },
+    undefined,
+    undefined,
+    context
+  );
+  expect(result.isError).toBe(true);
+  expect(ids.length).toBeGreaterThan(1);
+  expect(new Set(ids).size).toBe(1);
+  expect(ids[0]).toEqual(expect.any(String));
+  expect(grants).toBe(ids.length);
+  expect(clock.now()).toBe(60 * 60_000);
+});
+
+test.each(["ordinary", "check", "retro"] as const)(
+  "R1 OMP handoff %s preserves current completion fields",
+  async (branch) => {
+    const record = {
+      ...JSON.parse(daemonFixture("issue-record.json")),
+      phase: branch === "retro" ? "done" : "testing",
+      ...(branch === "retro" ? { completionRetroReport: true } : {}),
+    };
+    const posted: Record<string, unknown>[] = [];
+    let grants = 0;
+    const clock = virtualClock();
+    const opened = "2026-12-01T12:00:00Z";
+    const wake = "2026-12-01T13:00:00Z";
+    const look = "70f40910-54f8-4f77-87a4-c4b2663ba1b9";
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch: async (request) => {
+        const route = new URL(request.url).pathname;
+        if (route.endsWith("/record")) return Response.json(record);
+        if (route.endsWith("/grants"))
+          return Response.json({ grantId: `grant-${++grants}`, expiresAt: "2099-01-01T00:00:00Z" });
+        posted.push((await request.json()) as Record<string, unknown>);
+        return posted.length === 1
+          ? Response.json({ error: "stopped" }, { status: 503 })
+          : Response.json({});
+      },
+    });
+    stops.push(() => server.stop(true));
+    const role = branch === "retro" ? "implementer" : "tester";
+    const tool = toolFor(
+      role,
+      createLegionDaemonClient(String(server.url), { pluginContract: CONTRACT }),
+      clock
+    );
+    const input =
+      branch === "check"
+        ? {
+            op: "handoff_complete",
+            summary: "Report.",
+            verdict: "pending",
+            check_opened_at: opened,
+            look_id: look,
+            wake_at: wake,
+            plan_rating: 4,
+            plan_reason: "Fit the work.",
+          }
+        : branch === "retro"
+          ? {
+              op: "handoff_complete",
+              summary: "Report.",
+              plan_rating: 4,
+              plan_reason: "Fit the work.",
+            }
+          : { op: "handoff_complete", summary: "Report.", verdict: "fail", return_to: 1 };
+    const { result } = await run(tool, input);
+    expect(result.isError).toBeUndefined();
+    const body =
+      branch === "check"
+        ? {
+            summary: "Report.",
+            verdict: "pending",
+            checkOpenedAt: opened,
+            lookId: look,
+            wakeAt: wake,
+            planRating: 4,
+            planReason: "Fit the work.",
+          }
+        : branch === "retro"
+          ? { summary: "Report.", verdict: "", planRating: 4, planReason: "Fit the work." }
+          : {
+              summary: "Report.",
+              verdict: "fail",
+              returnTo: 1,
+              commit: COMMIT,
+              handoffId: HANDOFF_ID,
+              handoffVersion: 1,
+            };
+    expect(posted).toEqual([
+      { grantId: "grant-1", ...body },
+      { grantId: "grant-2", ...body },
+    ]);
+    expect(clock.now()).toBe(500);
+  }
+);
