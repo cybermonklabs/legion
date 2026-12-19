@@ -79,10 +79,13 @@ func (startup *startupState) openLeasePool() {
 	//     and the HNSW freeze (hnswfreeze.Worker.Run, hourly from a tick at start, independent
 	//     of NATS and the embedder), each recording its passes in duty_passes. The search items
 	//     worker (api.RunSearchItemsWorker, every second, at once again while a batch is full)
-	//     is the ninth, and the one not leased: it runs in every process and records no pass, because
-	//     each of its batches takes the one transaction-scoped advisory lock the search items
-	//     fill's batches take too, so two processes' workers and the fill write search_items one
-	//     batch at a time. The task progress reconciliation
+	//     is the ninth, and the file text extractor (api.RunFileTextExtractor, at the same pace)
+	//     the tenth, and these two are not leased: each runs in every process and records no pass.
+	//     Each of the worker's batches takes the one transaction-scoped advisory lock the search
+	//     items fill's batches take too, so two processes' workers and the fill write search_items
+	//     one batch at a time; each of the extractor's batches claims its rows of file_text for a
+	//     minute in one statement, `for update skip locked`, and reads their files holding no
+	//     connection, so two processes read no file twice within a minute. The task progress reconciliation
 	//     (docs.Service.RunTaskProgressReconciliation) runs beside these, in every process with
 	//     no lease and no record of its passes: at start alone, on no tick and no event, since
 	//     each round reads every issue.

@@ -176,6 +176,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261212092902_delivery_rank_visibility_trigger": {
 			"projects": {"ShareRowExclusiveLock"},
 		},
+		// file_text's foreign key takes SHARE ROW EXCLUSIVE on artifacts, and its trigger SHARE
+		// ROW EXCLUSIVE on artifact_versions, each in a migration of its own, which no read waits
+		// on. The insert of the rows of the files stored before it checks its foreign key with a
+		// key share of each file's artifacts row, which no write of an artifact's columns waits on;
+		// this database holds no file, so it writes none.
+		"20261218080734_file_text": {
+			"artifacts": {"ShareRowExclusiveLock"},
+		},
+		"20261218080735_artifact_versions_file_text_trigger": {
+			"artifact_versions": {"ShareRowExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
