@@ -9,9 +9,12 @@ import (
 
 // backlinkCountPassesShipped is the fill's passes this build ships, DISPATCH_BACKLINK_COUNT_PASSES
 // unset, and backlinkCountPassesMost the most the setting takes: each pass holds a connection of
-// the shared pool and a backend for a whole count, beside the reads the processes serve.
+// the shared pool and a backend for a whole count, beside the reads the processes serve. Two, not
+// one: at production's cost of a first count, about 0.42 ms a link, one pass at a time needs about
+// 200 s for the 477,000 links of the first 40 issues in the fill's order, and the fill must count
+// issues among them within 3 minutes of the worker's start.
 const (
-	backlinkCountPassesShipped = 1
+	backlinkCountPassesShipped = 2
 	backlinkCountPassesMost    = 8
 )
 
