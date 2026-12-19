@@ -30,7 +30,7 @@
 # duration replacing each mode's own load window, or `mode` for the mode's own; BASE_REPORTS is
 # `none`, or the object name, under the output prefix, of an earlier two-arm run's base reports,
 # `<RUN>/base-reports.tgz`, which that run uploads, for a run of the head arm alone.
-# MIX_GENERATION and MIX_SHA256 name the measured GitHub mix `scripts/e2e/github_mix.py --project <project> --to <T>`
+# MIX_GENERATION and MIX_SHA256 name the measured GitHub mix `scripts/e2e/github_mix.py --to <T>`
 # wrote, staged as `github-mix.json` under the run's input prefix, which c-keeps-up-9x and c-hot-tree
 # require and the head run and each planted-fault run reuse; both are `none` for every other mode.
 # HOT_TREE_STOP (`none` or `burst-end`) and ACK_RECORD (`on` or `off`) are c-hot-tree's
