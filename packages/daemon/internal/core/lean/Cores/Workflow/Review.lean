@@ -558,11 +558,13 @@ def roundDue (st : Stepping) (ti : Nat) : Bool :=
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: a
 reviewer's completion whose review round answers nothing, its task running at its review, waiting for nothing, owed to
 no one, its round standing (`roundStands`) and not waiting on GitHub (`roundWaits`), emits the round effect
-(`roundEffect`) and records its id as the task's `round`; the composed route opens the round obligation on it (kind
-round, start limit, the issue's architect told at its deadline) and closes it on the reviewer's next report. A round
-that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer, which it asks
-(`waitOnGitHub`); nor does a completion with no round standing (a rerun at the merge of a review-phase step of another
-role). `settleRound` calls it at each exit that moves no task, through `roundOpens`. -/
+(`roundEffect`) and records its id as the task's `round`. The composed route opens the round obligation on it (LEGION
+2026-12-19 07:21:25Z, `Daemon.coreEffect`: kind round, subject `roundSubject`, the effect's id its episode, the start
+limit, the issue's owner, its architect, told at its points), closes it `answered` at the reviewer's next report, which
+clears the task's `round` (`clearRound`; `Daemon.answerRound`), and ends it at the core's round moot (`endRound`,
+`rejoinAttester`). A round that waits on GitHub asks none: it holds no obligation, and its next move is GitHub's answer,
+which it asks (`waitOnGitHub`); nor does a completion with no round standing (a rerun at the merge of a review-phase
+step of another role). `settleRound` calls it at each exit that moves no task, through `roundOpens`. -/
 def openRound (st : Stepping) (ti : Nat) (worked : StepRecord) : Stepping :=
   let t := st.s.tasks.getD ti default
   if roundDue st ti && roundStands t && !roundWaits st.s t then

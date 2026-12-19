@@ -885,7 +885,7 @@ out of wherever it stood, so a task that stood at its merge leaves its owed reru
 other return out of the merge does (Q2; LEGION 2026-12-18 16:54Z: "the rejoin out of the merge clears the reruns ...
 its steps all run again in order from the first attesting place"). A task that held an open round obligation
 (`round ≠ 0`) leaves its round with it: the core moots that episode (kind `round`, `roundSubject`, by
-`NoLongerWanted`, the shared leaf having no Close outcome for kind `round`) and clears `round` (INFRA-6532 spec R7,
+`NoLongerWanted`, R7's moot close, which the composed route gives the table) and clears `round` (INFRA-6532 spec R7,
 revised 2026-12-19: the round obligation is open only while the round runs unanswered). -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
