@@ -8,6 +8,7 @@ import {
   projectAsksWaitingCountQuery,
   projectsQuery,
 } from "../../api/queries";
+import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { type TabDefinition, Tabs } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -23,7 +24,6 @@ import {
   surfaceMutedBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
@@ -179,7 +179,7 @@ export function ProjectPage(): ReactNode {
             {project.name}
           </h1>
           <Link
-            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+            className={`${pillClassName("selected-label")} min-h-11 md:min-h-9 ${textSecondaryHoverToPrimary}`}
             to={buildProjectPath({ kind: "issues", project: route.project })}
           >
             {route.project}

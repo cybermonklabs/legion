@@ -5,6 +5,7 @@ import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
+import { useStoredTextReader } from "../../refs/display-reading";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
@@ -199,9 +200,13 @@ export function useDecisionsEntries({
     },
     [refetchAsks, refetchDecisions]
   );
+  // The stored-text reader's state, which a decision the read sent no reading of waits on: the
+  // changes are read again once it lands or fails (`decisionChanges`'s `unread`).
+  const textReader = useStoredTextReader();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `textReader` is the trigger: `decisionChanges` reads each decision's words through the stored-text reader it names.
   const changes = useMemo(
     () => decisionChanges(decisions, comments, issue, documents),
-    [decisions, comments, issue, documents]
+    [decisions, comments, issue, documents, textReader]
   );
   // How this issue addresses a node, which is the one rule the tree was built with, so a
   // `shaped` tie resolves to the node it names (`tree-drafts.ts`).

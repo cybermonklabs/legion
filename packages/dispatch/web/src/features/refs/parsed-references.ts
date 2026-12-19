@@ -31,14 +31,16 @@ export interface LoadedEngine {
  * reads a text's words through the parse, rather than draws the text, asks for the load when it
  * mounts and draws again when the load lands or fails; while it loads the engine is undefined,
  * which is the load state the component shows (`markdown-engine.ts` reports a failure's cause).
+ * A caller that needs the engine for some of its texts only passes `wanted`: while it is false
+ * the hook starts no load and waits for none (`display-reading.ts`'s `useDrawnStoredText`).
  */
-export function useLoadedEngine(): LoadedEngine {
+export function useLoadedEngine(wanted = true): LoadedEngine {
   const [loaded, setLoaded] = useState<LoadedEngine>(() => ({
     engine: loadedEngine(),
     failed: false,
   }));
   useEffect(() => {
-    if (loaded.engine !== undefined || loaded.failed) {
+    if (!wanted || loaded.engine !== undefined || loaded.failed) {
       return;
     }
     let live = true;
@@ -53,7 +55,7 @@ export function useLoadedEngine(): LoadedEngine {
     return () => {
       live = false;
     };
-  }, [loaded]);
+  }, [loaded, wanted]);
   return loaded;
 }
 

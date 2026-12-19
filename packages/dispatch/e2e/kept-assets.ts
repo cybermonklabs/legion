@@ -17,8 +17,9 @@
  */
 import type { Route } from "@playwright/test";
 
-/** A script as a rewrite serves it. */
-export interface RewrittenAsset {
+/** A script as a rewrite serves it, with the count of call sites its rewrite answered: a number,
+ *  or a count by kind for a rewrite that counts several kinds of call (`parse-counting.ts`). */
+export interface RewrittenAsset<Sites = number> {
   /** What `route.fulfill` answers the page with: the rewritten body, and the server's status and
    *  headers, less the two that described the encoded body the server sent. */
   readonly answer: {
@@ -27,22 +28,28 @@ export interface RewrittenAsset {
     readonly status: number;
   };
   /** How many call sites the rewrite replaced in it, which every serve of it adds. */
-  readonly sites: number;
+  readonly sites: Sites;
 }
 
 /** A rewrite of one script's source, and how many call sites it replaced. */
-export type Rewrite = (source: string) => { readonly code: string; readonly sites: number };
+export type Rewrite<Sites = number> = (source: string) => {
+  readonly code: string;
+  readonly sites: Sites;
+};
 
 /** A fetched and rewritten script, and whether it may be served for its address again. */
-interface Fetched {
-  readonly asset: RewrittenAsset;
+interface Fetched<Sites> {
+  readonly asset: RewrittenAsset<Sites>;
   readonly keep: boolean;
 }
 
 /** Fetches what `route` asks for from the server, and rewrites it with `rewrite`. Only a 200 that
  *  answers the requested address itself is the file: a refusal is no file, and a redirect answers
  *  for another address. */
-async function fetchRewritten(route: Route, rewrite: Rewrite): Promise<Fetched> {
+async function fetchRewritten<Sites>(
+  route: Route,
+  rewrite: Rewrite<Sites>
+): Promise<Fetched<Sites>> {
   const response = await route.fetch();
   try {
     const { code, sites } = rewrite(await response.text());
@@ -74,8 +81,10 @@ async function fetchRewritten(route: Route, rewrite: Rewrite): Promise<Fetched> 
  * context closes before the answer; each route that took it then fetches the file for itself,
  * unkept, rather than fail with the page that closed.
  */
-export function keptRewrites(rewrite: Rewrite): (route: Route) => Promise<RewrittenAsset> {
-  const kept = new Map<string, Promise<Fetched>>();
+export function keptRewrites<Sites = number>(
+  rewrite: Rewrite<Sites>
+): (route: Route) => Promise<RewrittenAsset<Sites>> {
+  const kept = new Map<string, Promise<Fetched<Sites>>>();
   return async (route) => {
     const request = route.request();
     const url = request.url();

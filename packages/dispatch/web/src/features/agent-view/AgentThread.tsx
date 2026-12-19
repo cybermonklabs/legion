@@ -36,6 +36,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import { floatingPillClassName } from "../../components/Pill";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
@@ -208,6 +209,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
+  const tree = useAuiState((state) => readDispatchMarks(state.message.metadata.custom).tree);
   return (
     <MarkdownBody
       taskComments={WHOLE_TEXT}
@@ -217,6 +219,7 @@ const MarkdownText: TextMessagePartComponent = ({ text }) => {
       resolveReferences={!running}
       softBreaks="line"
       surface="agent-turn-text"
+      tree={tree}
       wholeText
     />
   );
@@ -1385,7 +1388,7 @@ export function AgentThread({
           </ThreadPrimitive.Viewport>
           {follow.atEnd ? null : (
             <button
-              className={`absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg ${primaryButtonBg} ${primaryButtonHoverBg}`}
+              className={`${floatingPillClassName} absolute bottom-3 left-1/2 z-10 min-h-11 -translate-x-1/2 font-semibold whitespace-nowrap ${primaryButtonBg} ${primaryButtonHoverBg}`}
               data-testid="jump-to-latest"
               onClick={follow.jumpToEnd}
               ref={jumpRef}

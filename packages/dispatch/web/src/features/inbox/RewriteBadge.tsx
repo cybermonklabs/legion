@@ -1,6 +1,7 @@
 import { type ReactNode, type Ref, useId } from "react";
 
 import type { TextRewrite } from "../../api/types";
+import { pillCompactShapeClassName } from "../../components/Pill";
 import { StripMeasure } from "../../components/strip-text";
 import { useTooltips, withoutEllipsis } from "../../components/tooltips";
 import {
@@ -18,9 +19,10 @@ import {
 } from "../../theme/classes";
 import { badgeBlocking, borderTransparent } from "../../theme/shell-classes";
 
-/** Every state is the same box: a 1 px border, clear unless the state draws it (Original). */
-const PILL =
-  "inline-flex shrink-0 items-center rounded-full border px-2 py-px text-xs leading-4 font-medium whitespace-nowrap";
+/** Every state is the same box: the compact pill with a 1 px border, 20 px tall in every state,
+ *  so no state changes the height of the card's line it stands on. The border is clear unless
+ *  the state draws it (Original). */
+const PILL = `${pillCompactShapeClassName} border`;
 /** A pressable state's button is the pill's hit area: below 1280 px every button is a 44 px tap
  *  target (`styles.css`), and the pill inside keeps its own size; the focus ring is the pill's. */
 const HIT = "group inline-flex shrink-0 items-center justify-center outline-none";

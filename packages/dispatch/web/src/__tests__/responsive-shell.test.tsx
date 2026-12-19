@@ -8,9 +8,11 @@ import { ApiError, api } from "../api/client";
 import type { Agent, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
+import { pillShapeClassName } from "../components/Pill";
 import { controlBar } from "./chips-line";
 import { jump, onFakeClock } from "./fake-clock";
 import { nextFrame } from "./frames";
+import { expectShape } from "./pill-shape-utilities";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -288,6 +290,51 @@ test("the compact header's Inbox link is plain while nothing waits and nothing i
   );
   expect(screen.getByRole("link", { name: "Inbox" })).toHaveAttribute("href", "/");
   expect(screen.queryByRole("link", { name: /^Replies/ })).not.toBeInTheDocument();
+});
+
+// The phone bar's three pills are controls in the pill's shape: each stays the
+// element it is, keeps its name and its place in the Tab order, and draws the shared one-line
+// pill (`pillShapeClassName`) with no padding, font size or line height of its own over it.
+test("the phone bar's Inbox link keeps its name and focus and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
+  renderShellAt(800, 0, 2);
+
+  const inbox = await screen.findByRole("link", { name: "Inbox 2" });
+  expect(inbox.tagName).toBe("A");
+  act(() =>
+    screen.getByRole("button", { name: "Peek at the inbox without leaving this page" }).focus()
+  );
+  await user.tab();
+  expect(document.activeElement).toBe(inbox);
+  expectShape(inbox, pillShapeClassName);
+});
+
+test("the phone bar's Peek keeps its name and focus and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  renderShellAt(800);
+
+  const peek = await screen.findByRole("button", {
+    name: "Peek at the inbox without leaving this page",
+  });
+  expect(peek.tagName).toBe("BUTTON");
+  act(() => screen.getByRole("link", { name: "Dispatch" }).focus());
+  await user.tab();
+  expect(document.activeElement).toBe(peek);
+  expectShape(peek, pillShapeClassName);
+});
+
+test("the phone bar's unread replies link keeps its name and focus and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({ planner: { unread_replies: 1 } });
+  renderShellAt(800, 0, 2);
+
+  const replies = await screen.findByRole("link", { name: "New reply 1" });
+  expect(replies.tagName).toBe("A");
+  act(() => screen.getByRole("link", { name: "Inbox 2" }).focus());
+  await user.tab();
+  expect(document.activeElement).toBe(replies);
+  expectShape(replies, pillShapeClassName);
 });
 
 /** A session Dispatch lists, for the rail's pinned rows. */

@@ -44,6 +44,7 @@ export const TREE_PAIRS: readonly string[] = [
   "Decision.text",
   "DecisionEntry.answer",
   "DecisionEntry.text",
+  "DecisionLinkTargetWithTrees.text",
   "GoingRequest.words",
   "GraphExcerpt.text",
   "GraphExcerptWithTrees.text",
@@ -87,14 +88,24 @@ export const TREE_PAIRS: readonly string[] = [
 /** The pairs whose tree their schema carries for some kinds of member alone, each with those
  *  kinds, by the member's own `kind`. A reference target's name has a tree only where the member
  *  names a node of the node-model kinds by the node's own id - an interaction, a lens, a risk, a
- *  constraint, a lens kind - and never where it names an issue, a block, an ask or any other
- *  kind, whose name is cut from a text no tree is read of: `nameTreeKinds` in
+ *  constraint, a lens kind - or a post, named by its question or its body - an ask, a comment, a
+ *  message - and never where it names an issue, a block or any other kind, whose name is cut
+ *  from a text no tree is read of: `nameTreeKinds` in
  *  `packages/envoy/internal/dispatch/api/reference_targets.go`, whose kinds these are. A gone
- *  member carries no name, so it is demanded no tree. A kind the Go list gains or loses fails
- *  every recording that holds a member of it: a member of one of these kinds with a name and no
- *  tree, or a member of any other kind with one. */
+ *  member carries no name, and a deleted post's member is named `""`, so neither is demanded a
+ *  tree. A kind the Go list gains or loses fails every recording that holds a member of it: a
+ *  member of one of these kinds with a name and no tree, or a member of any other kind with one. */
 export const TREE_PAIR_KINDS: Readonly<Record<string, readonly string[]>> = {
-  "ReferenceTarget.name": ["constraint", "interaction", "lens", "lens_kind", "risk"],
+  "ReferenceTarget.name": [
+    "ask",
+    "comment",
+    "constraint",
+    "interaction",
+    "lens",
+    "lens_kind",
+    "message",
+    "risk",
+  ],
 };
 
 /** The schema a pair names. */

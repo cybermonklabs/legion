@@ -114,3 +114,11 @@ export const glyphTarget: Record<ControlSize, string> = {
   // A header's funnel is no toolbar's control: at the toolbar size it takes the compact target.
   toolbar: "min-h-11 min-w-11 md:min-h-8 md:min-w-8",
 };
+
+/** The compact secondary button's shape, with no colour: a 44 px tap target below `sm`, 28 px
+ *  from `sm`. `theme/shell-classes.ts`'s `secondaryButtonCompact` and
+ *  `secondaryButtonCompactDanger` compose it with their own colours, and each host that paints
+ *  the button in its own colours composes it with those: `RefusableButton`'s page look,
+ *  `ComponentPicker`'s and `IssueLabels`' triggers. */
+export const secondaryButtonCompactShape =
+  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";

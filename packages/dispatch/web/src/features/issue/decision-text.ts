@@ -2,6 +2,7 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 
 import type { DecisionEntry, DisplayTree } from "../../api/types";
 import { leadingMarkLength, type TextExtent } from "../refs/code-ranges";
+import { EMPTY_READING, storedTextChoice } from "../refs/display-reading";
 import { readTextReferences } from "../refs/text-references";
 import { ownWords } from "./decision-words";
 
@@ -54,6 +55,21 @@ export function ownTree(tree: DisplayTree | undefined): DisplayTree | undefined 
   return tree === undefined || block === undefined ? tree : { ...tree, content: block.content };
 }
 
+/** A decision's own content as the reading module chooses between its reading and its markdown
+ *  (`features/refs/display-reading.ts`'s `storedTextChoice`): the top-level blocks of the
+ *  server's reading of it (`ownTree`) where the answer carried one whose `content` is an array,
+ *  its own markdown (`ownWords`) where the text is read from its Markdown, and no blocks for an
+ *  empty text. */
+function ownContent(
+  tree: DisplayTree | undefined,
+  text: string
+): { readonly blocks: readonly DisplayTree[] } | { readonly markdown: string } {
+  const choice = storedTextChoice(text, tree);
+  if ("markdown" in choice) return { markdown: ownWords(choice.markdown) };
+  if ("none" in choice || choice.tree === EMPTY_READING) return { blocks: [] };
+  return { blocks: ownTree(choice.tree)?.content as DisplayTree[] };
+}
+
 /** The block of a decision's own content that names it: the first that holds any words. */
 function nameBlock(content: readonly DisplayTree[]): DisplayTree | undefined {
   return content.find((node) => wordsOf(node).trim() !== "");
@@ -85,8 +101,8 @@ const PLAIN_TITLE_MARKDOWN = /^(?![-*+>][ \t]|\d+[.)][ \t]|-{3,}$)[^\n`*_~[\]<>\
 const AUTOLINK_ADDRESS = /https?:\/\/|mailto:|www\./i;
 
 /** Whether a markdown block holds only plain text that a card's title shows in full. Used only
- *  in the rolling-deploy fallback with no server reading, so a formatted or reference-bearing
- *  first line stays in the body there too. */
+ *  where a decision's text is read from its Markdown (`ownContent`), so a formatted or
+ *  reference-bearing first line stays in the body there too. */
 function isPlainTitleMarkdown(markdown: string): boolean {
   if (markdown === "" || markdown.startsWith(UNSURE_PREFIX)) return false;
   if (!PLAIN_TITLE_MARKDOWN.test(markdown) || AUTOLINK_ADDRESS.test(markdown)) return false;
@@ -143,8 +159,8 @@ export function pieceMarkdown(piece: string): string {
  *  words (`name`, undefined for an ask's question), the block that names it is left out too, if
  *  the plain heading shows all of that block. In the server's reading of the text, its top-level
  *  blocks (`text` as nodes), that is the naming block (`nameBlock`) where `isPlainTitleBlock`
- *  holds, as a converted section's plain first paragraph is. Where the answer carried no reading -
- *  a pod of the build before this one serves none during a rolling deploy - `text` is the
+ *  holds, as a converted section's plain first paragraph is. Where the text is read from its
+ *  Markdown (`storedTextChoice`, for an answer that carried no reading), `text` is the
  *  markdown, with the extent the decision's text has (`extent`): it is divided into blocks by
  *  `markdownPieces`, which drops a whole text's one leading byte order mark before it splits, so
  *  every block is a piece of the text and a view reads each as a piece. A block that opens with
@@ -188,12 +204,12 @@ export function blocksBelowHeading(
  *  An ask is named by its question instead (`decisionHeading`), so the words named here are a
  *  decision block's own content, a piece of its document, of which no byte order mark is dropped. */
 export function decisionName(tree: DisplayTree | undefined, text: string): string {
-  const content = ownTree(tree)?.content;
-  if (tree !== undefined && Array.isArray(content)) {
-    const block = nameBlock(content as DisplayTree[]);
+  const own = ownContent(tree, text);
+  if ("blocks" in own) {
+    const block = nameBlock(own.blocks);
     return block === undefined ? "" : goTrimSpace(wordsOf(block));
   }
-  const line = ownWords(text)
+  const line = own.markdown
     .split("\n")
     .map((written) => goTrimSpace(written))
     .find((written) => written !== "" && !written.startsWith(":::"));
@@ -231,11 +247,10 @@ export function holdsUnsureParagraph(
   text: string,
   extent: TextExtent
 ): boolean {
-  const content = ownTree(tree)?.content;
-  if (tree !== undefined && Array.isArray(content)) {
-    return (content as DisplayTree[]).some(isUnsureBlock);
-  }
-  return markdownPieces(ownWords(text), extent).some((block) => block.startsWith(UNSURE_PREFIX));
+  const own = ownContent(tree, text);
+  return "blocks" in own
+    ? own.blocks.some(isUnsureBlock)
+    : markdownPieces(own.markdown, extent).some((block) => block.startsWith(UNSURE_PREFIX));
 }
 
 /** The words of the `Unsure:` paragraph a decision's node holds as values: converting a

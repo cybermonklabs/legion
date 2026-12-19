@@ -2,6 +2,8 @@ import { expect, mock, test } from "bun:test";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
+import { expectShape } from "../../__tests__/pill-shape-utilities";
+import { pillCompactShapeClassName } from "../../components/Pill";
 import { RewriteBadge, RewriteBadgeSizes } from "./RewriteBadge";
 
 // The one mark a rewrite leaves: Rewriting… while it runs, Rewritten once it is
@@ -19,6 +21,8 @@ test("a rewrite that runs reads Rewriting…, which is no control", () => {
   );
   try {
     expect(screen.getByRole("status").textContent).toBe("Rewriting…");
+    expectShape(screen.getByRole("status"), pillCompactShapeClassName);
+    expect(screen.getByRole("status")).toHaveClass("border");
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -51,6 +55,8 @@ test("a rewrite in place reads Rewritten, and the badge or w shows the original 
     const badge = screen.getByRole("button", { name: "Rewritten" });
     expect(badge).toHaveAttribute("aria-pressed", "false");
     expect(badge).toHaveAttribute("title", "Show the original wording (w)");
+    expectShape(screen.getByText("Rewritten"), pillCompactShapeClassName);
+    expect(screen.getByText("Rewritten")).toHaveClass("border");
     await user.click(badge);
     expect(onToggle).toHaveBeenCalledTimes(1);
 
@@ -65,6 +71,8 @@ test("a rewrite in place reads Rewritten, and the badge or w shows the original 
     const original = screen.getByRole("button", { name: "Original" });
     expect(original).toHaveAttribute("aria-pressed", "true");
     expect(original).toHaveAttribute("title", "Show the rewrite (w)");
+    expectShape(screen.getByText("Original"), pillCompactShapeClassName);
+    expect(screen.getByText("Original")).toHaveClass("border");
   } finally {
     view.unmount();
   }
@@ -102,6 +110,8 @@ test("a failed rewrite reads Rewrite failed, says why only in its tooltip, and t
     expect(badge.textContent).toBe("Rewrite failed");
     expect(view.container.textContent).not.toContain(reason);
     expect(badge).toHaveAttribute("title", `${reason} Try again (r)`);
+    expectShape(screen.getByText("Rewrite failed"), pillCompactShapeClassName);
+    expect(screen.getByText("Rewrite failed")).toHaveClass("border");
     await user.click(badge);
     expect(onRetry).toHaveBeenCalledTimes(1);
   } finally {

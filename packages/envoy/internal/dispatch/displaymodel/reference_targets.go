@@ -89,10 +89,11 @@ type ReferenceTarget struct {
 	// issue's documents included, on a gone member and on every other kind.
 	DocumentName string      `json:"document_name,omitempty"`
 	TextTree     DisplayTree `json:"text_tree,omitempty"`
-	// NameTree is Name as the tree a reader is shown, on a member naming an interaction, a lens,
-	// a risk, a constraint or a lens kind that is not gone, whose name is the head of its stored
-	// text, and only for a caller that sent `Dispatch-Trees: 1`. A member of any other kind
-	// carries none: a block's whole text is its TextTree.
+	// NameTree is Name as the tree a reader is shown, only for a caller that sent
+	// `Dispatch-Trees: 1`, on a member that is not gone and names an interaction, a lens, a risk,
+	// a constraint or a lens kind, whose name is the head of its stored text, or an ask, a comment
+	// or a message, whose name is its question or its body. A deleted post's member, named "",
+	// and a member of any other kind carry none: a block's whole text is its TextTree.
 	NameTree DisplayTree `json:"name_tree,omitempty"`
 }
 

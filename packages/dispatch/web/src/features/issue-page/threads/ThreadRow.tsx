@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
+import { pillCompactShapeClassName } from "../../../components/Pill";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
 import {
   focusVisibleRing,
@@ -106,7 +107,7 @@ export function ThreadRow({
             </span>
             {mark === undefined ? null : (
               <span
-                className={`rounded-full border px-1.5 font-semibold tabular-nums ${pageWaitingChip}`}
+                className={`${pillCompactShapeClassName} border tabular-nums ${pageWaitingChip}`}
                 data-thread-mark=""
                 {...authorText}
               >

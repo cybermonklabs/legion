@@ -16,7 +16,8 @@ import type {
 import { DismissControl, RowDismissContext } from "../inbox/DismissControl";
 import { ThreadTitle } from "../inbox/ThreadTitle";
 import { MarkdownBody } from "./MarkdownBody";
-import { useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { warmMarkdownRenderer } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { partyLink } from "./party-mention";
 import { PlainText, usePlainHeadline } from "./plain-text";
 import { WordedLinksMarked } from "./RefLink";

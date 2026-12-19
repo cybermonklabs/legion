@@ -1,6 +1,6 @@
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
+import { type Item, listItemAt } from "@legion/proof-editor/list-items";
 import { armListTabExit, armsListTabExit, isListTabExit } from "@legion/proof-editor/list-tab-exit";
-import { fromMarkdown, type Transform } from "mdast-util-from-markdown";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -8,44 +8,6 @@ import { moveTheBox } from "../doc/readers-place";
 import { refusesTyping, replaceNatively, selectionOf } from "./textarea-edit";
 
 boundBlockNesting();
-
-type Block = Parameters<Transform>[0]["children"][number];
-type Item = Extract<Block, { type: "listItem" }>;
-
-type List = Extract<Block, { type: "list" }>;
-
-interface Located {
-  readonly item: Item;
-  readonly previous: Item | undefined;
-  readonly parent: Item | undefined;
-  readonly list: List;
-  readonly quotes: number;
-}
-
-/** Uses CommonMark's containers, so code, thematic breaks and separate lists are not siblings. */
-function locate(
-  nodes: readonly Block[],
-  line: number,
-  parent?: Item,
-  quotes = 0
-): Located | undefined {
-  for (const node of nodes) {
-    if (node.type === "blockquote") {
-      const nested = locate(node.children, line, undefined, quotes + 1);
-      if (nested !== undefined) return nested;
-    }
-    if (node.type !== "list") continue;
-    for (let index = 0; index < node.children.length; index++) {
-      const item = node.children[index];
-      if (item.position?.start.line === line) {
-        return { item, list: node, parent, previous: node.children[index - 1], quotes };
-      }
-      const nested = locate(item.children, line, item, quotes);
-      if (nested !== undefined) return nested;
-    }
-  }
-  return undefined;
-}
 
 function columns(text: string, column = 0): number {
   for (const character of text) column += character === "\t" ? 4 - (column % 4) : 1;
@@ -126,7 +88,7 @@ function markerLine(
 /** Reads an offset of the source as the same offset of `text`, when the two are one string. */
 const sameOffset = (offset: number) => offset;
 
-/** `original` reads an offset of the source `locate` parsed as an offset of `text`. */
+/** `original` reads an offset of the source `listItemAt` parsed as an offset of `text`. */
 function marker(text: string, item: Item, quotes: number, original = sameOffset) {
   const point = item.position?.start;
   if (point?.offset === undefined) return undefined;
@@ -148,7 +110,7 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
   const line = text.slice(0, start).split("\n").length;
-  let found = locate(fromMarkdown(text).children, line);
+  let found = listItemAt(text, line);
   let original = sameOffset;
   if (found === undefined && candidate.empty) {
     // A bare nested marker can be a lazy paragraph continuation, and one with no space after it
@@ -157,7 +119,7 @@ export function listTabEdit(text: string, caret: number, outdent: boolean) {
     const probeAt = candidate.end;
     const probe = candidate.padding === "" ? " x" : "x";
     const probed = `${text.slice(0, probeAt)}${probe}${text.slice(probeAt)}`;
-    found = locate(fromMarkdown(probed).children, line);
+    found = listItemAt(probed, line);
     if (found?.parent === undefined) return undefined;
     original = (offset) => (offset > probeAt ? offset - probe.length : offset);
   }

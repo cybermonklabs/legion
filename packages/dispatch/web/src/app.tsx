@@ -33,6 +33,7 @@ import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
+import { floatingPillClassName, pillShapeClassName } from "./components/Pill";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -523,7 +524,7 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   const counted = count !== undefined && count !== 0;
   const label = counted ? `Inbox ${count}` : "Inbox";
   const badge = {
-    className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
+    className: `${pillShapeClassName} ${
       counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
     }`,
     "data-inbox-count-pending": pending || undefined,
@@ -546,7 +547,7 @@ function CompactUnreadReplies(): ReactNode {
       .data ?? 0;
   return unread === 0 ? null : (
     <Link
-      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+      className={`${pillShapeClassName} ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
       to="/agents"
     >
       {unreadRepliesLabel(unread)}
@@ -1097,7 +1098,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           {connection === "stuck" ? (
             <p
               aria-live="polite"
-              className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
+              className={`${floatingPillClassName} flex items-center gap-2 border font-medium ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
               data-testid="connection-pill"
             >
               Live updates are not reaching this page
@@ -1108,7 +1109,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           ) : connection === "reconnecting" ? (
             <p
               aria-live="polite"
-              className={`rounded-full border px-3 py-1 text-xs font-medium shadow-lg ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
+              className={`${floatingPillClassName} border font-medium ${calloutWarningBorder} ${statusConnecting.bg} ${statusConnecting.text}`}
               data-testid="connection-pill"
             >
               Reconnecting…
@@ -1136,7 +1137,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                   <>
                     <button
                       aria-label="Peek at the inbox without leaving this page"
-                      className={`whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${railHoverBg}`}
+                      className={`${pillShapeClassName} ${railHoverBg}`}
                       onClick={() => setInboxDrawerOpen(true)}
                       type="button"
                     >

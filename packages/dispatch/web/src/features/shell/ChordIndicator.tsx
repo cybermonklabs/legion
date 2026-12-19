@@ -1,5 +1,6 @@
 import { type ReactNode, useRef } from "react";
 
+import { floatingPillClassName } from "../../components/Pill";
 import { useFootInset } from "../../hooks/useFootInset";
 import { card, kbdHint, textMutedOnSurface } from "../../theme/shell-classes";
 import { usePendingChord } from "./keymap";
@@ -18,7 +19,7 @@ export function ChordIndicator(): ReactNode {
   }
   return (
     <output
-      className={`fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-40 flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm shadow-lg [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
+      className={`${floatingPillClassName} fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-40 flex items-center gap-1.5 border [--foot-floor:8rem] xl:[--foot-floor:4rem] ${card} ${textMutedOnSurface}`}
       data-testid="chord-indicator"
       ref={indicatorRef}
     >

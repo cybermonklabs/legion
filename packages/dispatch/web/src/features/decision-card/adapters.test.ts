@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { graphNode } from "../../__tests__/graph-fixture";
-import type { DecisionEntry } from "../../api/types";
-import { fromEntry } from "./adapters";
+import type { DecisionEntry, DisplayTree } from "../../api/types";
+import { fromEntry, textBelowHeading } from "./adapters";
 import { decisionRef, KEY } from "./decision-fixture";
 
 /** An entry of the Decisions read (`entries`) for an agent's `decision` block of the spec, whose
@@ -131,4 +131,62 @@ test("only a tie to a block is a statement the decision shaped, with the tie's o
       text: "Notices are stored.",
     },
   ]);
+});
+
+/** A block of a reading holding `words` as one text run, as `type` (a heading at level 2). */
+function block(type: "heading" | "paragraph", words: string): DisplayTree {
+  return {
+    ...(type === "heading" ? { attrs: { level: 2 } } : {}),
+    content: [{ text: words, type: "text" }],
+    type,
+  };
+}
+
+// S17: a card's host draws a decision's text below its heading by the reading module's choice
+// (`storedTextChoice`). A reading whose `content` is an array gives its own blocks, its heading
+// left out, and keeps the whole markdown and its extent for its references: the host draws that
+// tree and parses nothing. The reading holds words the markdown does not, so a text read from the
+// markdown would hold other words.
+test("the text below a heading is the reading's own blocks where the reading holds a content array", () => {
+  const markdown = "## Keep a log\n\nA log is enough.";
+  const reading: DisplayTree = {
+    content: [block("heading", "Keep a log"), block("paragraph", "The server's reading.")],
+    type: "doc",
+  };
+  expect(textBelowHeading({ markdown, tree: reading, wholeText: true }, "Keep a log")).toEqual({
+    markdown,
+    tree: { content: [block("paragraph", "The server's reading.")], type: "doc" },
+    wholeText: true,
+  });
+});
+
+// S17: with no reading, the text is read from its Markdown and split into main's pieces
+// (`blocksBelowHeading`): a whole text's one byte order mark is dropped before the split, each
+// piece is trimmed as Go trims it, a heading and the plain block that names the decision are left
+// out, and the pieces joined are spelled as a piece for the host's parse (`pieceMarkdown`).
+test("the text below a heading is its markdown's pieces where it carries no reading", () => {
+  expect(
+    textBelowHeading(
+      { markdown: "\ufeff# Keep a log\n\n  A log is enough.  \n\nUnsure: maybe", wholeText: true },
+      "Keep a log"
+    )
+  ).toEqual({ markdown: "A log is enough.\n\nUnsure: maybe" });
+  expect(
+    textBelowHeading(
+      { markdown: "Keep a log\n\n\ufeffA log is enough.", wholeText: false },
+      "Keep a log"
+    )
+  ).toEqual({ markdown: "\n\ufeffA log is enough." });
+});
+
+// S17: a reading with no `content` array holds no blocks and is no reading, so the text below the
+// heading is its markdown's pieces, as where the answer carried none, and the host draws no
+// heading of the text again.
+test("the text below a heading is its markdown's pieces where its reading holds no content array", () => {
+  expect(
+    textBelowHeading(
+      { markdown: "## Keep a log\n\nA log is enough.", tree: { type: "doc" }, wholeText: false },
+      "Keep a log"
+    )
+  ).toEqual({ markdown: "A log is enough." });
 });

@@ -171,7 +171,11 @@ function DecisionItem({
   // or what Dashboard cites changes.
   const card = useMemo(() => fromEntry(decision), [decision]);
   const shown = useMemo(
-    () => withStatementTexts(card, (reference) => ({ text: names.excerptOf(reference) })),
+    () =>
+      withStatementTexts(card, (reference) => ({
+        text: names.excerptOf(reference),
+        text_tree: names.treeOf(reference),
+      })),
     [card, names]
   );
   // The heading's reading as the card's heading draws it, made again only for a new reading:

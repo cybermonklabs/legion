@@ -20,7 +20,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
-import { displayTree } from "../../__tests__/display-trees";
+import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import {
   type Lists,
   newQueryClient,
@@ -39,6 +39,7 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
+import { expectShape } from "../../__tests__/pill-shape-utilities";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
@@ -65,12 +66,14 @@ import type {
   UserIssueState,
   UserState,
 } from "../../api/types";
+import { floatingPillClassName, pillCompactShapeClassName } from "../../components/Pill";
+import { linkText, surfaceMutedBg } from "../../theme/shell-classes";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
@@ -848,6 +851,47 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
     // The one Retry on the page is the standing comment's.
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// A deleted comment's text is empty, and an empty text holds no mention: its mention list reads
+// no title from it, so the comment hands that text to the shared engine neither to parse nor to
+// draw.
+test("a deleted comment's mention list hands its empty text to no engine", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", {
+        body: "",
+        deleted_at: "2026-09-20T00:05:00Z",
+        deleted_by: alice,
+        deliveries: [
+          mentionAttempt({
+            comment_id: "comment-1",
+            error: DELETED_POST_DELIVERY_ERROR,
+            session_id: "worker",
+            target: "session:worker",
+          }),
+        ],
+        mentions: [{ delivery: "btw", session_id: "worker", target: "session:worker" }],
+      }),
+    ],
+  });
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("the Markdown engine did not load");
+  const parses = countEngineParses();
+  const draws = spyOn(engine, "draw");
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await screen.findByText(wholeText("session:worker… · Ended by the post's delete"));
+    expect(
+      { draws: draws.mock.calls.length, parses: parses.count() },
+      "the empty text of a deleted comment went to the engine"
+    ).toEqual({ draws: 0, parses: 0 });
+  } finally {
+    draws.mockRestore();
+    parses.restore();
     view.unmount();
     stub.restore();
   }
@@ -2348,6 +2392,76 @@ test(
     }
   })
 );
+
+// Jump to latest is a floating button in the pill's shape (the pill census's row 19): it stays
+// a button named by its words, Tab reaches it from the filter before it, it draws the shared
+// floating pill (`floatingPillClassName`) with no padding, font size or line height of its own
+// over it, and it keeps its 44 px touch target.
+test(
+  "Jump to latest keeps its name and focus and takes the floating shape",
+  withScrollY(async () => {
+    const user = userEvent.setup();
+    const layout = installScrollLayoutMocks();
+    const stub = stubLists({ messages: [thread(message("message-1", { body: "A message" }))] });
+    const queryClient = newQueryClient();
+    const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
+
+    try {
+      await screen.findByText("A message");
+      await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
+      Object.defineProperty(window, "scrollY", {
+        configurable: true,
+        value: 4_500,
+        writable: true,
+      });
+      act(() => {
+        window.dispatchEvent(new Event("scroll"));
+      });
+
+      const latest = screen.getByRole("button", { name: "Jump to latest" });
+      expect(latest.tagName).toBe("BUTTON");
+      const filters = screen.getByRole("group", { name: "Conversations" });
+      act(() => within(filters).getByRole("button", { name: "Closed" }).focus());
+      await user.tab();
+      expect(document.activeElement).toBe(latest);
+      expectShape(latest, floatingPillClassName);
+      expect(latest).toHaveClass("min-h-11");
+    } finally {
+      view.unmount();
+      layout.restore();
+      stub.restore();
+    }
+  })
+);
+
+// The New mark an unread conversation carries is a display pill (the pill census's row 18),
+// drawn by the cards (`ConversationCards.tsx`'s `UnreadMark`): only the unread conversation
+// carries it, and it draws the shared compact pill (`pillCompactShapeClassName`) with no padding,
+// font size or line height of its own over it, centred in its byline (`self-center`), in the
+// colours it had.
+test("an unread conversation's New mark takes the compact pill shape", async () => {
+  const stub = stubLists({
+    comments: [
+      comment("comment-1", { body: "A read comment", created_at: "2026-09-20T00:00:00Z" }),
+      comment("comment-2", { body: "An unread comment", created_at: "2026-09-20T00:05:00Z" }),
+    ],
+    unread: [headEvent(9, "2026-09-20T00:05:00Z")],
+  });
+  const view = render(tab({ "CORE-1": issueState([], 3) }, true, newQueryClient()));
+
+  try {
+    await screen.findByText("An unread comment");
+    const unread = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-2"]');
+    if (unread === null) throw new Error("the unread comment drew no card");
+    const mark = await within(unread).findByText("New");
+    expect(screen.getAllByText("New")).toEqual([mark]);
+    expectShape(mark, pillCompactShapeClassName);
+    expect(mark).toHaveClass("self-center", surfaceMutedBg, linkText);
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
 
 test(
   "Jump to latest counts the unread conversations and returns to the newest",

@@ -7,6 +7,7 @@ import { prioritySummaryQuery, projectsQuery, userAgentStateQuery } from "../../
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { pillCompactShapeClassName } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import {
   railAccentText,
@@ -77,7 +78,7 @@ function PinnedAgentRow({
       />
       {unread === 0 ? null : (
         <span
-          className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
+          className={`${pillCompactShapeClassName} ${railBadgeBg} ${railBadgeText}`}
           title={unreadRepliesLabel(unread)}
         >
           {unread}
@@ -145,9 +146,7 @@ function RailRow({
           )}
         </span>
         {badge === undefined ? null : (
-          <span
-            className={`shrink-0 rounded-full px-1.5 py-0.5 text-xs ${railBadgeBg} ${railBadgeText}`}
-          >
+          <span className={`${pillCompactShapeClassName} ${railBadgeBg} ${railBadgeText}`}>
             {badge}
           </span>
         )}
@@ -305,7 +304,7 @@ export function Sidebar({
               <span>Agents</span>
               {unreadReplies === 0 ? null : (
                 <span
-                  className={`rounded-full px-1.5 py-0.5 text-xs ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
+                  className={`${pillCompactShapeClassName} ${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}`}
                 >
                   {unreadRepliesLabel(unreadReplies)}
                 </span>

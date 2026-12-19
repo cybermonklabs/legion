@@ -6,6 +6,36 @@
       "comment": "A cycle: each module of it loads the others first. The quality report counts each cycle once.",
       "from": {},
       "to": { "circular": true }
+    },
+    {
+      "name": "stored-reading-only-from-reading-module",
+      "severity": "error",
+      "comment": "Only the display-tree reading module imports the stored-text reader, so it stays in its own lazy chunk and no view bypasses display-tree choice.",
+      "from": {
+        "path": "^packages/dispatch/web/src/",
+        "pathNot": [
+          "^packages/dispatch/web/src/features/refs/display-reading\\.ts$",
+          "\\.test\\.tsx?$",
+          "/__tests__/"
+        ]
+      },
+      "to": { "path": "^packages/dispatch/web/src/features/decision-card/stored-reading\\.ts$" }
+    },
+    {
+      "name": "markdown-parsers-only-in-readers",
+      "severity": "error",
+      "comment": "Only the stored-text reader and the Markdown engine's own files may import mdast-util-* or micromark-* packages directly; the engine reaches them through @legion/proof-editor/headless.",
+      "from": {
+        "path": "^packages/dispatch/web/src/",
+        "pathNot": [
+          "^packages/dispatch/web/src/features/decision-card/stored-reading\\.ts$",
+          "^packages/dispatch/web/src/features/refs/(markdown-engine|parsed-references|markdown-parse\\.worker)\\.ts$",
+          "^packages/dispatch/web/src/features/refs/useRenderedMarkdown\\.tsx$",
+          "\\.test\\.tsx?$",
+          "/__tests__/"
+        ]
+      },
+      "to": { "path": "(^|/)node_modules/(mdast-util-|micromark)" }
     }
   ],
   "options": {

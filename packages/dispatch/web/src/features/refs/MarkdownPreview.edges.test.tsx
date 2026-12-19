@@ -13,7 +13,8 @@ import type { AskRead, DisplayTree, IssueReferenceSummary } from "../../api/type
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { loadedEngine, useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { ReferenceHostIs } from "./reference-host";
 import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
 import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";

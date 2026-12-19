@@ -48,6 +48,7 @@ import { sql } from "./psql";
 import type { ProxiedRequest } from "./round-robin-proxy";
 import { liveWindowSeconds } from "./seed";
 import { navigateInApp } from "./sends";
+import { serveWithoutDisplayTrees } from "./strip-trees";
 import { type Browser, expect, type Locator, type Page, type Request, test } from "./test";
 import {
   type Dist,
@@ -337,8 +338,12 @@ interface Visit {
   readonly shows: (page: Page) => readonly Locator[];
   readonly loads?: readonly LazyPiece[];
   /** Opens with the new issue page turned on for alice, which stays on for every visit after it:
-   *  so it is the walk's last visit (`walkOf`). */
+   *  so only the visit that takes the display trees out follows it (`walkOf`). */
   readonly outline?: true;
+  /** Opens with every answer served as a pod of a build that sends no display trees answers it
+   *  (`serveWithoutDisplayTrees`), which stays so for every visit after it: so it is the walk's
+   *  last visit (`walkOf`). */
+  readonly withoutTrees?: true;
 }
 
 function heading(page: Page, name: string): Locator {
@@ -693,8 +698,9 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
       // Only a reader with the new issue page turned on loads its chunk (`IssueOutlinePage`), so
-      // no visit above loads it. This visit is last because the choice stays on for the rest of
-      // the walk: an issue visit after it would draw the new page rather than today's.
+      // no visit above loads it. This visit and the next are last because what each turns on
+      // stays on for the rest of the walk: an issue visit after this one would draw the new page
+      // rather than today's.
       outline: true,
       route: "/issues/:key/*",
       shows: (page) => [
@@ -703,6 +709,25 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
           .getByRole("heading", { exact: true, level: 1, name: shown.issue }),
       ],
       url: issue,
+    },
+    {
+      // The stored-text reader's chunk loads only for a stored text whose answer carries no tree
+      // (features/refs/display-reading.ts), and the server sends every tree, so this visit's
+      // reads are served as a pod of a build that sends none answers them, every tree taken out
+      // (`serveWithoutDisplayTrees`), live socket included. The comment's line in Contents is the
+      // reader's: its words are drawn only once that chunk, from the build that did not serve
+      // this page, has read the comment. The line is cut to the pane's width, so the landmark
+      // waits for its first words. The routes stay on the page, so this visit is the last.
+      loads: ["stored-reader"],
+      route: "/issues/:key/*",
+      shows: (page) => [
+        page
+          .getByTestId("issue-contents")
+          .locator("[data-contents-line]")
+          .filter({ hasText: shown.comment.split(" ").slice(0, 3).join(" ") }),
+      ],
+      url: `${issue}/conversation?issue_page=new`,
+      withoutTrees: true,
     },
   ];
 }
@@ -767,7 +792,8 @@ async function expectInboxRum(
 }
 
 /** Every visit of a walk on pages of `dist`, held to e2e/two-builds-routes.ts: a visit for each
- *  route and for each lazy piece, and the visit that turns the new issue page on last of all. */
+ *  route and for each lazy piece, and last of all the visit that turns the new issue page on and
+ *  then the one that takes the display trees out. */
 function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   const planned = visits(seed, dist);
   expect(
@@ -782,7 +808,11 @@ function walkOf(seed: Seeded, dist: Dist): readonly Visit[] {
   ).toEqual([]);
   expect(
     planned.findIndex((visit) => visit.outline),
-    "the visit that turns the new issue page on is the walk's last"
+    "the visit that turns the new issue page on is the walk's last but one"
+  ).toBe(planned.length - 2);
+  expect(
+    planned.findIndex((visit) => visit.withoutTrees),
+    "the visit that takes the display trees out is the walk's last"
   ).toBe(planned.length - 1);
   return planned;
 }
@@ -902,6 +932,7 @@ async function walk(
       const shows = visit.shows(page);
       try {
         if (visit.outline) await withIssuePage(page.context(), "alice");
+        if (visit.withoutTrees) await serveWithoutDisplayTrees(page);
         awaitingCommit = true;
         if (visit === planned[0]) {
           await measuredLoad(page, dist, pageProcess, assetProcess, "walk first page", () =>
@@ -1309,6 +1340,7 @@ async function roll(
             window.localStorage.setItem("dispatch.issue.page:alice", "outline")
           );
         }
+        if (visit.withoutTrees) await serveWithoutDisplayTrees(page);
         await navigateInApp(page, visit.url);
         // A refused asset ends the visit at once: the landmark it keeps from rendering would
         // only add a timeout.

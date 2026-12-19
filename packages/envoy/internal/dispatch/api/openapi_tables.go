@@ -90,6 +90,10 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(artifactApprovalRead{}):           "ArtifactApprovalWithTrees",
 	reflect.TypeOf(graphExcerptRead{}):               "GraphExcerptWithTrees",
 	reflect.TypeOf(graphEdgeRead{}):                  "GraphEdgeWithTrees",
+	// A Decisions entry's shaped link and its target, which carries the reading of its words;
+	// announced by packages/contracts/.changes/unreleased/INFRA-7678-Added-20261214-100000.yaml.
+	reflect.TypeOf(shapedLinkRead{}):   "DecisionLinkWithTrees",
+	reflect.TypeOf(shapedTargetRead{}): "DecisionLinkTargetWithTrees",
 	// The ones whose published name is the model's own rather than a `WithTrees` of it: the
 	// shaping is the whole body each route answers, so a client that reads an architecture tree,
 	// a node's references, an issue's references or a handoff with its body reads one of these

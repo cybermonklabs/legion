@@ -26,6 +26,7 @@ import type {
   IssueDecisions,
   ReferenceTarget,
 } from "../../api/types";
+import { loadStoredTextReader } from "../refs/display-reading";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -160,8 +161,12 @@ function issueView(): IssueDecisions {
   return { decisions: [], document: null, entries: [open, table, named, file], open_questions: [] };
 }
 
+// A decision's body draws through the shared engine, and a Change of a decision the read sent no
+// reading of reads its words through the stored-text reader; both load lazily and the rows run
+// in random order, so the file loads both before its first row.
 beforeAll(async () => {
   await warmMarkdownRenderer();
+  await loadStoredTextReader();
 });
 
 afterEach(cleanup);
@@ -834,8 +839,9 @@ const SHAPED = [
 /** A refusal of a read, as Dispatch answers one it cannot serve now. */
 const REFUSED = new ApiError(503, { code: "UNAVAILABLE", error: "the read is refused" });
 
-/** A decision that waits for review whose ties name their statements by address alone, as the
- *  bare decisions read does today, so the words of each come from the names read alone. */
+/** A decision that waits for review whose ties name their statements by address alone, with no
+ *  words, as the decisions read sends a statement whose text is empty (`text` is omitted then),
+ *  so the words of each come from the names read alone. */
 function unnamedView(): IssueDecisions {
   return waitingView({
     shaped: SHAPED.map(({ block, ref }) => ({
@@ -1042,9 +1048,9 @@ test("a decision's references are read from its own markdown, not from the words
   }
 });
 
-// An answer with no reading of its text comes from a pod of the build before this one during a
-// rolling deploy. The panel draws it the way every other view does: it splits the markdown
-// itself and parses each block, so the decision keeps its body, its doubt and its Change.
+// An answer with no reading of its text is read from its Markdown, as the reading module chooses
+// (`storedTextChoice`): the panel splits the markdown itself and parses each block, so the
+// decision keeps its body, its doubt and its Change.
 test("a decision whose answer carried no reading is still drawn, quoted and marked unsure", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
@@ -1067,6 +1073,78 @@ test("a decision whose answer carried no reading is still drawn, quoted and mark
   } finally {
     read.mockRestore();
   }
+});
+
+/** The text of the decision the S17 rows draw: a heading, a paragraph with a mark, a doubt. */
+const S17_TEXT = "## Keep a log\n\nA log is **enough**.\n\nUnsure: the index may be slow.";
+
+/** What the tab draws below the heading of a waiting decision whose text is `S17_TEXT` and whose
+ *  reading is `tree`: its paragraphs, its strong words and its doubt, and whether the page's
+ *  engine parsed any markdown to draw them. */
+async function drawnBelowHeading(tree: DisplayTree | undefined) {
+  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
+    waitingView({ text: S17_TEXT, text_tree: tree })
+  );
+  const parse = countParses();
+  try {
+    renderPanel();
+    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    const paragraphs = await waitFor(() => {
+      const drawn = [...waiting.querySelectorAll("[data-decision-text] p")].map(
+        (paragraph) => paragraph.textContent
+      );
+      expect(drawn).toHaveLength(2);
+      return drawn;
+    });
+    return {
+      parsed: parse.mock.calls.length > 0,
+      paragraphs,
+      strong: [...waiting.querySelectorAll("[data-decision-text] strong")].map(
+        (word) => word.textContent
+      ),
+      unsure: within(waiting).getByTestId("decision-unsure").textContent,
+    };
+  } finally {
+    parse.mockRestore();
+    read.mockRestore();
+  }
+}
+
+// S17: the tab takes a decision's blocks by the reading module's choice (`storedTextChoice`). A
+// reading whose `content` is an array is drawn block by block and nothing is parsed. This reading
+// holds words the markdown does not, so a body drawn from the markdown would show other words.
+test("a decision whose reading holds a content array is drawn from that reading's blocks, parsing nothing", async () => {
+  const reading = displayTree(
+    "## Keep a log\n\nThe server's **reading**.\n\nUnsure: the index may be slow."
+  );
+  expect(await drawnBelowHeading(reading)).toEqual({
+    parsed: false,
+    paragraphs: ["The server's reading.", "Unsure: the index may be slow."],
+    strong: ["reading"],
+    unsure: "Unsure: the index may be slow.",
+  });
+});
+
+// S17: with no reading, the text is read from its Markdown and split into main's pieces
+// (`blocksBelowHeading`): the heading left out, each block parsed to draw it, the doubt marked.
+test("a decision with no reading is drawn from its markdown's pieces", async () => {
+  expect(await drawnBelowHeading(undefined)).toEqual({
+    parsed: true,
+    paragraphs: ["A log is enough.", "Unsure: the index may be slow."],
+    strong: ["enough"],
+    unsure: "Unsure: the index may be slow.",
+  });
+});
+
+// S17: a reading with no `content` array holds no blocks and is no reading, so the tab draws the
+// markdown's pieces, as it does where the answer carried none.
+test("a decision whose reading holds no content array is drawn from its markdown's pieces", async () => {
+  expect(await drawnBelowHeading({ type: "doc" })).toEqual({
+    parsed: true,
+    paragraphs: ["A log is enough.", "Unsure: the index may be slow."],
+    strong: ["enough"],
+    unsure: "Unsure: the index may be slow.",
+  });
 });
 
 // The conversion of a decisions document moves a decision's `Unsure:` paragraph into its node's

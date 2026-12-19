@@ -8,6 +8,7 @@ import type { BarActionProps, BarActionRefusal } from "../../components/BarActio
 import { textGlyph } from "../../components/bar-look";
 import { ControlRow } from "../../components/ControlRow";
 import { barActionOrMoreIn } from "../../components/control-names";
+import { pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -214,8 +215,8 @@ function NodeName({
  *  (`nameSource`) - is drawn as its plain-text projection, the reading list's
  *  `artifacts-reference-name`: a link's words hold no markup, so the formatting goes and a
  *  reference in the name reads as its target's name, never its address. It is read from the tree
- *  the server sent of it, and from a parse of the name where a Dispatch from before `name_tree`
- *  sent none. The words are the whole name, as the server cut it, and none until the projection
+ *  the server sent of it, with `features/refs/display-reading.ts` handling any missing-tree
+ *  fallback. The words are the whole name, as the server cut it, and none until the projection
  *  has answered, which is one pre-paint commit on a page whose engine is loaded. Any other name -
  *  a document's name, an issue's title, a component's - is drawn as the characters it is, as the
  *  reference graph's excerpts draw those (`api/display_trees.go`'s `graphExcerptRead`), so a
@@ -443,9 +444,7 @@ function ArtifactRow({
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2 empty:hidden">
         {artifact.primary ? (
-          <span
-            className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
+          <span className={`${pillShapeClassName} ${badgePrimary.bg} ${badgePrimary.text}`}>
             Primary
           </span>
         ) : null}

@@ -28,6 +28,7 @@ import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { EMPTY_READING, storedTextChoice } from "./display-reading";
 import { drawGitHubSnippets } from "./github-snippets";
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
@@ -778,6 +779,8 @@ export function useRenderedMarkdown(
     setIsFallback(false);
     renders.current += 1;
     const render = renders.current;
+    const choice = storedTextChoice(markdown, tree);
+    const chosenTree = "tree" in choice ? choice.tree : undefined;
     /** Whether a frame newer than this render's source is still owed, which is what leaves the
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
@@ -789,20 +792,50 @@ export function useRenderedMarkdown(
       if (tracksDrawn.current) setDrawnReferences(references);
     }
 
+    /** Stops the paint still replacing what the element holds, and forgets it. */
+    function replacePaint(): void {
+      replacingPaint.current?.();
+      replacingPaint.current = undefined;
+    }
+
+    /** Stops the highlights, snippets and diagrams the paint before asked for, and forgets them. */
+    function stopDrawing(): void {
+      drawing.current?.();
+      drawing.current = undefined;
+    }
+
     function showSource(): void {
       element.replaceChildren(document.createTextNode(markdown));
       setAskHosts(NO_ASK_HOSTS);
       setAnchors(portalAnchors(element, decorate, references, host, { wholeText }));
     }
 
+    if (chosenTree === EMPTY_READING) {
+      // An older source's answer the worker still owes lands after this one, and must find this
+      // render ready so that it paints nothing over the emptied element.
+      readyRender.current = render;
+      replacePaint();
+      runner?.cancel();
+      stopDrawing();
+      painted.current = "";
+      paintedTree.current = undefined;
+      blockPaint.current = undefined;
+      wasPending.current = false;
+      setIsPending(false);
+      element.replaceChildren();
+      setAskHosts(NO_ASK_HOSTS);
+      setAnchors(portalAnchors(element, decorate, references, host));
+      onRenderedRef.current?.();
+      return;
+    }
+
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
-      drawing.current?.();
-      drawing.current = undefined;
+      stopDrawing();
       const replacesPending = wasPending.current;
       if (runner === undefined) wasPending.current = owed();
       const first =
         painted.current !== markdown ||
-        replaceEqualDeep(paintedTree.current, tree) !== paintedTree.current;
+        replaceEqualDeep(paintedTree.current, chosenTree) !== paintedTree.current;
       let releaseTheirPlace: (() => void) | undefined;
       const releasePlace = (): void => {
         const release = releaseTheirPlace;
@@ -887,7 +920,7 @@ export function useRenderedMarkdown(
         if (replaceInSlices === undefined) {
           paint(element, parsed, engine.serializer, taskComments, beforeAttach);
           painted.current = markdown;
-          paintedTree.current = tree;
+          paintedTree.current = chosenTree;
           finish();
           return;
         }
@@ -900,7 +933,7 @@ export function useRenderedMarkdown(
             running = false;
             replacingPaint.current = undefined;
             painted.current = markdown;
-            paintedTree.current = tree;
+            paintedTree.current = chosenTree;
             finish();
           }
         );
@@ -918,7 +951,7 @@ export function useRenderedMarkdown(
       const large = paintsAcrossTasks(parsed);
       const inSlices = (previous === undefined || first) && (large || previous?.large === true);
       let reconciling = false;
-      const fromMarkdown = tree === undefined;
+      const fromMarkdown = chosenTree === undefined;
       const slices = (function* (): Generator<SliceYield> {
         // A sliced paint, including one from the parse cache, can land after its own commit.
         if (replacesPending || inSlices) {
@@ -954,7 +987,7 @@ export function useRenderedMarkdown(
         const { outlets: liveOutlets, paint: bound } = bindPaint(prepared, outlets, kept);
         blockPaint.current = { element, fromMarkdown, large, outlets: liveOutlets };
         painted.current = markdown;
-        paintedTree.current = tree;
+        paintedTree.current = chosenTree;
         reconciling = false;
         finish(bound, openFence);
       })();
@@ -982,7 +1015,7 @@ export function useRenderedMarkdown(
 
     const cancelRender = renderWithEngine(
       markdown,
-      tree,
+      chosenTree,
       softBreaks,
       rawHtml,
       (answer) => {
@@ -1007,8 +1040,7 @@ export function useRenderedMarkdown(
           return;
         }
         readyRender.current = render;
-        replacingPaint.current?.();
-        replacingPaint.current = undefined;
+        replacePaint();
         if (runner === undefined) applyPaint(answer);
         else runner.accept(() => applyPaint(answer));
       },

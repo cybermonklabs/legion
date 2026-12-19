@@ -1,14 +1,25 @@
-import { expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
-import { createElement, Fragment, type ReactElement, type ReactNode, useEffect } from "react";
+import userEvent from "@testing-library/user-event";
+import {
+  createElement,
+  Fragment,
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useState,
+} from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { expectShape } from "../../__tests__/pill-shape-utilities";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Actor } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { KEY } from "../decision-card/decision-fixture";
+import { forgetStoredTextReader, loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PublishedReferenceNames, ReferenceNamesProvider } from "../refs/reference-names";
 import { producingMessages } from "./contents-entries";
@@ -23,7 +34,7 @@ import type { TreeNode } from "./issue-tree";
 import { NoTooltips } from "./NoTooltips";
 import { type LineNames, useIssueNames } from "./one-line";
 import { OutlineRequestProvider, useAskOutline } from "./outline-request";
-import { CONTROL_LABELS, type NodeType } from "./page-words";
+import { CONTROL_LABELS, NODE_TYPE_NAMES, type NodeType } from "./page-words";
 import { presetView } from "./presets";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 import { RowText } from "./RowText";
@@ -33,6 +44,13 @@ import { SENTENCE_TABLE } from "./sentence-table";
  * The Contents list's entries, nested under the nearest entry above them, over a tree built
  * by hand. The issue itself is no entry: the header is the issue.
  */
+
+// An entry's line is read from its node's stored text where the node carries no reading of it,
+// by the stored-text reader, which loads lazily; the rows run in random order, so the file loads
+// it before its first row, whichever row that is.
+beforeAll(async () => {
+  await loadStoredTextReader();
+});
 
 /** One node of a hand-built tree. A requirement here is one of the issue's own spec, which the
  *  page's model marks a statement (`isStatement`), so the list counts it as the filter row
@@ -345,6 +363,54 @@ test("a list drawn again after the focus left the outline marks the entry holdin
   }
 });
 
+/** The Contents list over `nested` whose Focus branch is on or off as its last press left it, as
+ *  the slot holds it. */
+function FocusBranchList(): ReactNode {
+  const [focusBranch, setFocusBranch] = useState(false);
+  return createElement(ContentsList, {
+    focusBranch,
+    lineNames: NO_NAMES,
+    onFocusBranch: () => setFocusBranch((on) => !on),
+    onGo: () => {},
+    producing: producingMessages(nested),
+    root: nested,
+  });
+}
+
+// Focus branch is a switch in the one-line pill (the pill census's row 29): it stays a toggle
+// button named by its words, Tab reaches it first in the list, a press turns it on, and it draws
+// the shared one-line pill (`pillShapeClassName`) with no padding, font size or line height of its
+// own over it.
+test("Focus branch keeps its name, Tab and pressed state and takes the pill shape", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    createElement(
+      QueryClientProvider,
+      { client: readerClient() },
+      createElement(
+        FocusedNodeProvider,
+        null,
+        createElement(OutlineRequestProvider, null, createElement(FocusBranchList))
+      )
+    )
+  );
+  try {
+    const focusBranch = within(view.container).getByRole("button", {
+      name: CONTROL_LABELS.focus_branch,
+    });
+    expect(focusBranch.tagName).toBe("BUTTON");
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await user.tab();
+    expect(document.activeElement).toBe(focusBranch);
+    expect(focusBranch).toHaveAttribute("aria-pressed", "false");
+    await user.keyboard(" ");
+    expect(focusBranch).toHaveAttribute("aria-pressed", "true");
+    expectShape(focusBranch, pillShapeClassName);
+  } finally {
+    view.unmount();
+  }
+});
+
 // The list reads who is reading as the tree reads it, kept fresh by events and never read again
 // by its age (`EVENT_FRESH`). Under the app's 30 s `staleTime` (`main.tsx`) a list drawn more than
 // 30 s after whoami answered asked for it again, a request of the list's own.
@@ -529,6 +595,30 @@ test("an entry draws its node's first block as its line, never its first two blo
     expect(line?.textContent).toBe("A short note");
   } finally {
     view.unmount();
+  }
+});
+
+// R1, R14 and R22: an entry whose node carries no reading of its words is drawn from the
+// stored-text reader's reading of its stored text, which loads lazily. Until it has loaded the
+// entry draws no line at all, and never its kind's word, which names an entry whose words hold
+// none; the list draws again once the reader lands.
+test("an entry whose node has no reading draws its line once the stored-text reader has loaded, and no kind's word before it", async () => {
+  forgetStoredTextReader();
+  const opened = node("CORE-1", "issue", [
+    node("comment-mine", "comment", [], { author: alice, text: "A **short** note" }),
+  ]);
+  const view = drawList(opened, 600);
+  try {
+    const line = () =>
+      view.container.querySelector<HTMLElement>(
+        '[data-contents-entry="comment-mine"] [data-contents-line]'
+      )?.textContent;
+    expect(line(), "the entry drew a line before the reader loaded").toBe("");
+    expect(line()).not.toBe(NODE_TYPE_NAMES.comment);
+    await waitFor(() => expect(line()).toBe("A short note"));
+  } finally {
+    view.unmount();
+    await loadStoredTextReader();
   }
 });
 

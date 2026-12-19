@@ -9,8 +9,8 @@ import {
   type ReferenceName,
   type ReferenceNameLookup,
   type ReferenceNaming,
-  useMarkdownHeadline,
 } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { isPartyRoute } from "./party-references";
 import { citesPost } from "./post-citation";
 import { useProjectKeys } from "./project-keys";

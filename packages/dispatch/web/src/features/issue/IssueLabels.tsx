@@ -5,9 +5,11 @@ import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { projectIssuesQuery } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
+import { secondaryButtonCompactShape } from "../../components/control-names";
 import { MultiSelect } from "../../components/MultiSelect";
+import { pillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pageLabelChip, pagePaperBg, surfaceMutedStrongBg } from "../../theme/classes";
+import { pagePaperBg } from "../../theme/classes";
 import {
   pageLineBorder,
   pageMutedText,
@@ -15,7 +17,6 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 
 const maxLabelLength = 40;
@@ -247,10 +248,10 @@ export function IssueLabels({
       className={
         page === null
           ? chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`
+            ? `${pillClassName("selected-label", false, true)} min-h-11 sm:min-h-7`
             : `inline-flex shrink-0 items-center whitespace-nowrap ${chipClassName}`
           : chipClassName === undefined
-            ? `inline-flex min-h-11 max-w-full items-center rounded-full px-3 py-1 text-xs font-medium [overflow-wrap:anywhere] sm:min-h-7 sm:px-2 ${pageLabelChip}`
+            ? `${pillClassName("label", true)} min-h-11 sm:min-h-7`
             : `inline-flex max-w-full items-center [overflow-wrap:anywhere] ${chipClassName}`
       }
       key={label}
@@ -299,7 +300,7 @@ export function IssueLabels({
           // Inside `NoTooltips` each colour is one of the new issue page's: a label above is
           // its label chip (the prototype's `.lchip`), and this trigger its secondary control, the
           // header control's rule and muted words on the paper, with quiet words while it is busy.
-          triggerClassName={`min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
+          triggerClassName={`${secondaryButtonCompactShape} ${
             page === null
               ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
               : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`

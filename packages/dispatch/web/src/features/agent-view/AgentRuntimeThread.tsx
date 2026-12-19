@@ -17,7 +17,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
-import type { Message } from "../../api/types";
+import type { Message, MessageWithTrees } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
   dispatchId,
@@ -360,7 +360,7 @@ function mergeTranscript(
     return priorRows?.drawn.get(dispatchId(message.id))?.storedAt ?? report.firstAt;
   }
 
-  function addStored(message: Message, stream?: StreamPosition): void {
+  function addStored(message: MessageWithTrees, stream?: StreamPosition): void {
     const storedAt = storedTime(message);
     const id = dispatchId(message.id);
     const corrected = correctionMarks(message);
@@ -369,7 +369,7 @@ function mergeTranscript(
         content: [{ text: message.body, type: "text" }],
         createdAt: new Date(storedAt),
         id,
-        metadata: dispatchMetadata({ ...corrected, dispatch: true }),
+        metadata: dispatchMetadata({ ...corrected, dispatch: true, tree: message.body_tree }),
         role: "assistant",
         status: { reason: "stop", type: "complete" },
         storedAt,
@@ -399,14 +399,14 @@ function mergeTranscript(
     // frame did (`sendTakes`); native history brings the frame itself back.
     const observed =
       first === undefined && stream === undefined ? knownTakes.get(message.id) : undefined;
-    const content =
-      outputs === undefined && echo === undefined
-        ? [{ text: message.body, type: "text" as const }]
-        : shellContent(
-            message.body,
-            outputs ?? (echo?.output === undefined ? [] : [echo.output]),
-            first?.content
-          );
+    const bodyAlone = outputs === undefined && echo === undefined;
+    const content = bodyAlone
+      ? [{ text: message.body, type: "text" as const }]
+      : shellContent(
+          message.body,
+          outputs ?? (echo?.output === undefined ? [] : [echo.output]),
+          first?.content
+        );
     addUser(
       {
         content,
@@ -419,6 +419,7 @@ function mergeTranscript(
       {
         ...corrected,
         author: otherAuthor(message, viewer),
+        tree: bodyAlone ? message.body_tree : undefined,
         turn: first === undefined || first.id === id ? undefined : id,
       },
       message

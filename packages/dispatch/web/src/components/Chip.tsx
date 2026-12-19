@@ -96,14 +96,14 @@ const pageChipColours: Record<ChipLook, string> = {
  *  Its colours are the page's colours of the chip's look, as `Chip`'s own shape takes them inside
  *  `NoTooltips`: at rest the page's hairline, paper and muted words, the words in its failed red
  *  where the chip warns; selected, its ink, or the page's colour of its tone. */
-const pagePillShape = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
+export const pagePillShapeClassName = `max-w-full rounded-full border px-3 py-0.5 text-sm leading-5 font-semibold ${focusVisibleRing} ${forcedColorsPressedOutline}`;
 
 /** The class of the page's shape a host picks: the page's pill, in `colours`, the page's colours
  *  of the chip's look, or the composer's kind chip, in its kind's colours at rest or pressed
  *  whatever the chip's tone and whether it warns, since its kind is its tone, and whose words
  *  `pageComposerControl` centres in the box's 24 px target (`styles.css`). */
 function pageShapeClass(shape: ChipPageShape, colours: string, selected: boolean): string {
-  if (shape === "pill") return `${pagePillShape} ${colours}`;
+  if (shape === "pill") return `${pagePillShapeClassName} ${colours}`;
   const kindColours = selected ? pageComposer.chipOn : pageComposer.chipOff;
   return `${pageComposer.chip} ${pageComposerControl} ${kindColours[shape.composerKind]}`;
 }

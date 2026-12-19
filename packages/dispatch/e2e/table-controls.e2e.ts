@@ -16,9 +16,9 @@
 import type { APIResponse, Locator, Route } from "@playwright/test";
 import { AGENT_LIST_REFILLING, REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import { CONTROL } from "../web/src/components/control-names";
+import { pillClassName } from "../web/src/components/Pill";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import * as theme from "../web/src/theme/classes";
-import { textSecondaryOnSurface } from "../web/src/theme/shell-classes";
 import {
   agentFilter,
   agentGroupToggle,
@@ -3166,22 +3166,20 @@ function classTokens(text: string): string[] {
   return [...new Set(text.split(/\s+/).filter((token) => token !== ""))].sort();
 }
 
-/** The classes of the project page's `Blocked on you · N` pill at the merge base, main's
- *  69a993046e8, as a sorted set of tokens, so neither their order nor a repeat is read. Main's
- *  #5224 moved the pill's order, so the tokens are read from that base's two lines that write
- *  them: `web/src/features/project/ProjectPage.tsx:191`, which passes the pill its `className`
- *  (`shrink-0 md:order-last`), and `web/src/features/inbox/BlockedOnYou.tsx:120`, which adds the
- *  pill's own shape and its three colour roles. Its colours are written by the three roles that
- *  base's `BlockedOnYou.tsx` drew them with, because no file here may write a colour utility of
- *  its own (`web/src/theme/no-raw-colors.test.ts`); `theme/classes.ts` and, since main's #6313,
- *  `theme/shell-classes.ts` give each the value the base read. */
-const PILL_CLASSES_AT_THE_BASE = classTokens(
+/** The classes of the project page's `Blocked on you · N` pill, as a sorted set of tokens, so
+ *  neither their order nor a repeat is read. The pill draws the selected label's shared pill,
+ *  so the tokens are read from the one definition that draws it,
+ *  `web/src/components/Pill.tsx`'s `pillClassName("selected-label")`, with what
+ *  `web/src/features/inbox/BlockedOnYouLink.tsx` adds over it, the 44 px touch height under
+ *  `md` and 36 px from it and the hover colour, and the project page's own place classes
+ *  (`shrink-0 md:order-last`, `web/src/features/project/ProjectPage.tsx`). A copy of the shape's
+ *  tokens here would hold the pill to one shape while the shared one moved on. */
+const PILL_CLASSES = classTokens(
   [
-    "shrink-0 md:order-last inline-flex min-h-11 items-center rounded-full px-3 text-xs",
-    "font-medium md:min-h-9 md:px-2",
-    theme.surfaceMutedStrongBg,
-    textSecondaryOnSurface,
+    pillClassName("selected-label"),
+    "min-h-11 md:min-h-9",
     theme.textSecondaryHoverToPrimary,
+    "shrink-0 md:order-last",
   ].join(" ")
 );
 
@@ -3370,9 +3368,10 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   await expect(blocked).toHaveAccessibleName("Blocked on you");
   await expect(blocked).toHaveText("Blocked on you");
 
-  // On the project page the same component draws its pill as it did at the merge base: its
-  // words with the project's count, its link to the Inbox, and its classes
-  // (`PILL_CLASSES_AT_THE_BASE`). Nothing waits on her now, so a fresh ask on her issue counts.
+  // On the project page the same component draws its pill: its words with the project's count,
+  // its link to the Inbox, and its classes, the selected label's shared pill with
+  // the project page's own place classes (`PILL_CLASSES`). Nothing waits on her now, so a fresh
+  // ask on her issue counts.
   await createAsk(mine[0]?.issue ?? "", { question: "One more?" }, SURFACE_SESSION);
   await page.goto("/projects/CORE/issues");
   const pill = page.getByRole("link", { name: /^Blocked on you · / });
@@ -3382,8 +3381,8 @@ test("k-needs-you: Blocked on you carries what the banner carried, narrows the I
   const pillClass = (await pill.getAttribute("class")) ?? "";
   expect(
     classTokens(pillClass),
-    "the project page's pill wears other classes than it wore at the base"
-  ).toEqual(PILL_CLASSES_AT_THE_BASE);
+    "the project page's pill wears other classes than the shared pill and its place give it"
+  ).toEqual(PILL_CLASSES);
 });
 
 // SLOW(>=2s): eleven tables across five pages, each seeded and read.

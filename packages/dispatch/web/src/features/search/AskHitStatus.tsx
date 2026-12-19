@@ -1,12 +1,13 @@
 import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import type { DisplayTree, SearchAsk } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { badgeLow, textMutedOnSelectedCard, textPrimaryOnSurface } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AskResolutionLine } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { drawWithEngine, loadedEngine } from "../refs/markdown-engine";
+import { drawWithEngine } from "../refs/markdown-engine";
 import { Timestamp } from "../refs/Timestamp";
 import {
   commentCount,
@@ -52,13 +53,19 @@ function useAnswerHeadScope(
       return;
     }
     return drawWithEngine(whole, (document) => {
-      const cut = document === undefined ? undefined : loadedEngine()?.draw(head);
-      if (document === undefined || cut === undefined) {
+      if (document === undefined) {
         setScope(EMPTY_CUT);
         return;
       }
-      const kept = commentCount(cut);
-      setScope(cutScope(taskFormOrdinals(document).filter((ordinal) => ordinal < kept)));
+      // The engine drew `whole`, so it has loaded and draws `head` in this task too.
+      drawWithEngine(head, (cut) => {
+        if (cut === undefined) {
+          setScope(EMPTY_CUT);
+          return;
+        }
+        const kept = commentCount(cut);
+        setScope(cutScope(taskFormOrdinals(document).filter((ordinal) => ordinal < kept)));
+      });
     });
   }, [head, whole]);
   return scope;
@@ -95,7 +102,7 @@ export function AskHitStatus({
       className={`mt-1 min-w-0 text-xs ${muted ? textMutedOnSelectedCard : textSecondaryOnSurface}`}
     >
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}>
           {askStateLabel(ask)}
         </span>
         {ask.state === "resolved" && resolution !== undefined ? (
@@ -117,10 +124,8 @@ export function AskHitStatus({
                 {(answer.selected ?? []).map((label, index) => (
                   <Fragment key={label}>
                     {index === 0 ? null : ", "}
-                    {/* Each label is drawn from its own tree, beside it at the same index. Only
-                        a server older than `selected_trees` answers a label with no tree, and
-                        the renderer then parses it, as it parses every stored text of that
-                        server's answers. */}
+                    {/* Each label is drawn from its own tree, beside it at the same index;
+                        `features/refs/display-reading.ts` handles any missing-tree fallback. */}
                     <MarkdownBody
                       taskComments={WHOLE_TEXT}
                       markdown={label}

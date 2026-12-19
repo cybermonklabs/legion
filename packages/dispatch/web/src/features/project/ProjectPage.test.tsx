@@ -15,10 +15,12 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
+import { expectShape } from "../../__tests__/pill-shape-utilities";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { projectAsksWaitingCountQuery } from "../../api/queries";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
+import { pillClassName } from "../../components/Pill";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
@@ -304,6 +306,27 @@ test("renders header, tabs, and the Issues panel; /documents selects Documents",
   }
 });
 
+// The project key is a link in the pill's shape (the pill census's row 56): it stays a link
+// named by the key, Tab reaches it first on the page, it draws the selected label's pill
+// (`pillClassName("selected-label")`) with no padding, font size or line height of its own over
+// it, and it keeps its 44 px touch target below `md`.
+test("the project key link keeps its name and focus and takes the selected-label pill", async () => {
+  const user = userEvent.setup();
+  const page = renderPage("/projects/CORE/issues", undefined, "alice", 0, "pending");
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    const key = screen.getByRole("link", { name: "CORE" });
+    expect(key.tagName).toBe("A");
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    await user.tab();
+    expect(document.activeElement).toBe(key);
+    expectShape(key, pillClassName("selected-label"));
+    expect(key).toHaveClass("min-h-11");
+  } finally {
+    page.restore();
+  }
+});
+
 test("shows a compact blocker link only when asks await the viewer", async () => {
   const waiting = renderPage("/projects/CORE", undefined, "alice", 1);
   try {
@@ -333,6 +356,27 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
     expect(screen.queryByRole("link", { name: /Blocked on you/ })).not.toBeInTheDocument();
   } finally {
     clear.restore();
+  }
+});
+
+// Blocked on you is a link in the pill's shape (the pill census's row 24): it stays a link
+// named by its words and its count, Tab reaches it from the project key, it draws the selected
+// label's pill (`pillClassName("selected-label")`) with no padding, font size or line height of
+// its own over it, and it keeps its 44 px touch target below `md`.
+test("the project page's Blocked on you link keeps its name and focus and takes the selected-label pill", async () => {
+  const user = userEvent.setup();
+  const page = renderPage("/projects/CORE", undefined, "alice", 1);
+  try {
+    await screen.findByRole("heading", { name: "Core" });
+    const blocked = await screen.findByRole("link", { name: "Blocked on you · 1" });
+    expect(blocked.tagName).toBe("A");
+    act(() => screen.getByRole("link", { name: "CORE" }).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(blocked);
+    expectShape(blocked, pillClassName("selected-label"));
+    expect(blocked).toHaveClass("min-h-11");
+  } finally {
+    page.restore();
   }
 });
 

@@ -10,9 +10,9 @@ import {
   parsesInTheWorker,
   type RawHtml,
   renderWithEngine,
-  useMarkdownHeadline,
   warmMarkdownRenderer,
 } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { flushTasks, installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { cutScope, EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";

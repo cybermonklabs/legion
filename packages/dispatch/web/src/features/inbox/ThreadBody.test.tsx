@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { expectShape, stopBefore } from "../../__tests__/pill-shape-utilities";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
 import { ApiError, api } from "../../api/client";
@@ -18,6 +19,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -929,7 +931,13 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
   expect(createAgentMessage).toHaveBeenCalledTimes(1);
 });
 
-test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
+/** An Agent card beside the selection bar the shell mounts, with the words of its reply selected
+ *  and the bar drawn over them: the reply box the bar quotes into, and the bar. */
+async function selectAgentReply(): Promise<{
+  bar: HTMLElement;
+  composer: HTMLTextAreaElement;
+  reply: Element;
+}> {
   listed([session]);
   spy("listAgentMessages", [
     {
@@ -943,7 +951,6 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
       ],
     } satisfies MessageRead,
   ]);
-  const user = userEvent.setup();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
 
@@ -970,12 +977,10 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
 
   const composer = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
   const threadBody = await screen.findByTestId("inbox-thread-agent");
-  const replyTurn = threadBody.querySelector(
-    '[data-inbox-thread-turn="reply-1"] .dispatch-markdown'
-  );
-  if (replyTurn === null) throw new Error("reply turn not drawn");
+  const reply = threadBody.querySelector('[data-inbox-thread-turn="reply-1"] .dispatch-markdown');
+  if (reply === null) throw new Error("reply turn not drawn");
   const range = document.createRange();
-  range.selectNodeContents(replyTurn);
+  range.selectNodeContents(reply);
   const selection = window.getSelection();
   selection?.removeAllRanges();
   selection?.addRange(range);
@@ -984,6 +989,12 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
   });
 
   const bar = await screen.findByRole("toolbar", { name: "Selected words" });
+  return { bar, composer, reply };
+}
+
+test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
+  const user = userEvent.setup();
+  const { bar, composer } = await selectAgentReply();
   expect(within(bar).getByRole("button", { name: /Quote reply/ })).toBeTruthy();
 
   await user.keyboard("q");
@@ -991,6 +1002,30 @@ test("a selection in an Agent card's turns offers Quote reply and q puts it in t
     expect(composer.value).toBe("> Both hold: the mirror keeps **one lease per shard**.\n\n")
   );
   expect(document.activeElement).toBe(composer);
+});
+
+// The bar's Quote reply is a control in the pill's shape: it stays a button named for what it
+// does, Tab reaches it from the stop before it, and it draws the shared one-line pill
+// (`pillShapeClassName`) with no padding, font size or line height of its own over it. Under a
+// mouse it is the pill's own height; once the words are touched, the bar is drawn for a finger
+// and the button keeps its 44 px hit area.
+test("the selection bar's Quote reply is a button in the pill shape that Tab reaches, 44 px tall for touch", async () => {
+  const user = userEvent.setup();
+  const { bar, reply } = await selectAgentReply();
+  const quote = within(bar).getByRole("button", { name: /^Quote reply/ });
+  expect(quote.tagName).toBe("BUTTON");
+  act(() => stopBefore(document.body, quote).focus());
+  await user.tab();
+  expect(document.activeElement).toBe(quote);
+  expectShape(quote, pillShapeClassName);
+  expect(quote).not.toHaveClass("min-h-11");
+
+  act(() => {
+    reply.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    reply.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" }));
+  });
+  await waitFor(() => expect(quote).toHaveClass("min-h-11"));
+  expectShape(quote, pillShapeClassName);
 });
 
 // The reading pane's thread opens at its first unread reply under Oldest first. An order picked

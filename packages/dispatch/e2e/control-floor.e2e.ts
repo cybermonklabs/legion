@@ -7,8 +7,9 @@
  * that draws the outline and its Contents list. They also read today's Inbox.
  * The controls they read, with the size their own classes give them:
  *
- * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): `text-xs leading-5`,
- *   `py-px` and a 1 px border, 24 px tall at every width;
+ * - the Focus branch toggle above the Contents list (`IssueContents.tsx`): the one-line pill
+ *   (`pillShapeClassName`, `text-xs leading-4` and `py-1`) with a 1 px border, 26 px tall at
+ *   every width;
  * - each view menu row below 1280 px: the shared `DisplayMenu` label around its radio.
  *   From 768 px without the touch floor, `IssuePresets.tsx` gives it 7 px of padding
  *   above and below the 20 px text line, for a total of 34 px;
@@ -132,7 +133,7 @@ test("with a mouse below 1280 px a control takes its 1280 px height", async ({ b
         await focusToggle(page, seed.key, width),
         `Focus branch at ${width}`
       );
-      expect(toggle.height, `Focus branch at ${width} px is not its own 24 px`).toBeCloseTo(24, 0);
+      expect(toggle.height, `Focus branch at ${width} px is not its own 26 px`).toBeCloseTo(26, 0);
       // Wait for every view before measuring its clickable row.
       for (const item of await (await menuItems(page)).all()) {
         expect(
@@ -204,8 +205,8 @@ test("with touch the floor holds @phone", async ({ browser }, testInfo) => {
  *  touch alike: Focus branch, then the view row's seven toolbar toggles, in order, to a tenth of
  *  a pixel. */
 const BASE_HEIGHTS: Readonly<Record<1280 | 1440, readonly number[]>> = {
-  1280: [24, 33, 33, 33, 33, 33, 33, 33],
-  1440: [24, 33, 33, 33, 33, 33, 33, 33],
+  1280: [26, 33, 33, 33, 33, 33, 33, 33],
+  1440: [26, 33, 33, 33, 33, 33, 33, 33],
 };
 
 // SLOW(>=2s): an issue seeded and read at two widths, with a mouse and with touch.

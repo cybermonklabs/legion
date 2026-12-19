@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/v1/issues/{key}/decisions` gives each statement a decision shaped its reading beside
+  its words: `entries[].shaped[].to.text_tree`, the display tree of `to.text` read as a whole text
+  in the latest mode, to a caller that sends `Dispatch-Trees: 1`, so the dashboard draws a
+  statement's line from this read alone rather than parsing it.
+time: 2026-12-14T10:00:00Z
+custom:
+    Issue: INFRA-7678

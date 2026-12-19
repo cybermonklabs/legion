@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v1/reference-targets` and `GET /api/v2/reference-targets` also give `name_tree` to a
+  caller that sends `Dispatch-Trees: 1` on each member naming an ask, a comment or a message that
+  is not gone, beside the node-model kinds that already carry it: the display tree of the member's
+  `name`, an ask's question read in the latest mode and a comment's or a message's body in the
+  body mode, so the dashboard draws a post's name from the server's tree rather than parsing it.
+  A deleted post's member, named `""`, carries none.
+time: 2026-12-04T07:35:39Z
+custom:
+    Issue: INFRA-7678
