@@ -1358,7 +1358,7 @@ last_page_path() {
 # explain_statement_timeout bounds each EXPLAIN (ANALYZE) of explain_forms. A statement that runs
 # longer at rest cannot meet the read limits under load, so its plan is recorded as one that did
 # not EXPLAIN, with the timeout as its error, rather than holding the run to its Job's deadline.
-explain_statement_timeout=300s
+explain_statement_timeout=60s
 
 # explain_forms [last]: the statements of one request of each form, with last a second request of
 # its last page (last_page_path) for each form whose first page is not its last, and EXPLAIN
@@ -1442,6 +1442,11 @@ explain_forms() {
         n=$((n + 1))
         jq -n -c --arg form "$form" --argjson i "$i" --arg plan "$plan" --arg error "$(sed -n 1p "$dir/$form.$i.$plan.err")" \
           '{form: $form, statement: $i, plan: $plan, error: $error}' >>"$dir/plans.jsonl"
+        # The plan that ran past explain_statement_timeout is kept as the planner chose it, planned
+        # and not run (<form>.<i>.<plan>.shape.json), so the record names the plan that ran too long.
+        sed 's/explain (analyze, buffers, format json)/explain (format json)/' "$dir/$form.$i.$plan.sql" >"$dir/$form.$i.$plan.shape.sql"
+        stack_psql dispatch -f "$dir/$form.$i.$plan.shape.sql" >"$dir/$form.$i.$plan.shape.json" 2>>"$dir/$form.$i.$plan.err" ||
+          note "explain: $form statement $i, the $plan plan, could not be planned either ($dir/$form.$i.$plan.err)"
       fi
     done
   done <"$dir/todo.jsonl"
