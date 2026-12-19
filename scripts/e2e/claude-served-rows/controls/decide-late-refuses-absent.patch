@@ -1,13 +1,15 @@
-diff --git a/packages/daemon/internal/claudebridge/native_writes.go b/packages/daemon/internal/claudebridge/native_writes.go
-index c62c697..14fa48b 100644
---- a/packages/daemon/internal/claudebridge/native_writes.go
-+++ b/packages/daemon/internal/claudebridge/native_writes.go
-@@ -428,6 +428,8 @@ func (b *bridge) transcriptEvidence(written, dropped map[string]struct{}) {
- 			if _, earlier := b.native[uuid]; !earlier {
- 				b.decideNotTaken(uuid, droppedByHook, "a UserPromptSubmit hook dropped it from Claude Code's queue")
- 			}
-+		case b.handed[uuid].undecided:
-+			b.decideNotTaken(uuid, droppedByHook, "a read that began after its step's end finds no row of it")
+diff --git a/packages/daemon/internal/claudebridge/receipts.go b/packages/daemon/internal/claudebridge/receipts.go
+--- a/packages/daemon/internal/claudebridge/receipts.go
++++ b/packages/daemon/internal/claudebridge/receipts.go
+@@ -809,6 +809,11 @@ func (b *bridge) decideLate() {
+ 			delete(b.handed, a.UUID)
+ 			b.answerNotTaken(d, droppedByHook)
+ 			b.resumeCancelled(p)
++		case b.owedReads > 3:
++			b.log.Printf("Envoy delivery %s, which an owed mark keeps, has no row in the native transcript at the third read again for it, so Claude Code did not take it: a refused line follows once its refusal is durable", a.ID)
++			delete(b.handed, a.UUID)
++			b.answerNotTaken(d, "")
++			b.resumeCancelled(p)
  		}
  	}
  }

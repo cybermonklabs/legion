@@ -1,23 +1,24 @@
 diff --git a/scripts/e2e/lib/served-rows-answer.ts b/scripts/e2e/lib/served-rows-answer.ts
-index 4fc0b5f68c..368ac15d4e 100644
 --- a/scripts/e2e/lib/served-rows-answer.ts
 +++ b/scripts/e2e/lib/served-rows-answer.ts
-@@ -171,13 +171,15 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
+@@ -223,12 +223,18 @@ export async function answerIdless(ctx: RowContext): Promise<void> {
    assistant(`Fixture answer one ${i1}`, undefined);
    assistant(`Fixture answer two ${i2}`, undefined);
    user("Fixture question before the recovery record.");
--  assistant(`Fixture recovery answer ${i3}`, undefined, {
--    legion: { display_id: crypto.randomUUID() },
--  });
 +  const actualParent = parent;
-   for (let k = 0; k < 110; k++) {
-     user(`Fixture padding question ${k}.`);
-     assistant(`Fixture padding answer ${k}.`, `msg_fixture_${k}`);
-   }
++  for (let k = 0; k < 110; k++) {
++    user(`Fixture padding question ${k}.`);
++    assistant(`Fixture padding answer ${k}.`, `msg_fixture_${k}`);
++  }
 +  parent = actualParent;
-+  assistant(`Fixture recovery answer ${i3}`, undefined, {
-+    legion: { display_id: crypto.randomUUID() },
-+  });
+   assistant(`Fixture recovery answer ${i3}`, undefined, {
+     legion: { display_id: crypto.randomUUID() },
+   });
+   for (let k = 0; k < 110; k++) {
+-    user(`Fixture padding question ${k}.`);
+-    assistant(`Fixture padding answer ${k}.`, `msg_fixture_${k}`);
++    user(`Fixture question after the misplaced leaf ${k}.`);
++    assistant(`Fixture answer after the misplaced leaf ${k}.`, `msg_fixture_leaf_${k}`);
+   }
    const path = session.transcriptPath;
    if (!path) throw new Error("the session has no transcript to add the fixture to");
-   appendFileSync(path, fixture.map((row) => `${JSON.stringify(row)}\n`).join(""));

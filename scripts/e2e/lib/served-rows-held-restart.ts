@@ -915,8 +915,11 @@ export async function stopFault(ctx: RowContext): Promise<void> {
 
 /**
  * The press of a Stop on a stopped Claude Code (SIGSTOP of its own pid) and a crash before the
- * Stop's bound, once the records of its turn, its intent for the frame among them where the frame
- * is a person's Send, are durable in the journal's file and the store's row.
+ * Stop's bound, once the records of its turn, its target record of the frame among them, are
+ * durable in the journal's file and the store's row. That record is the frame's by its attempt,
+ * not by the message it names: the message is the Stop's intent to withdraw a Send, by which the
+ * restart withdraws it (stopIntent), so a record that names none must reach the restart's
+ * decision, which each part judges after the crash.
  */
 async function crashBeforeBound(
   session: Session,
@@ -958,7 +961,6 @@ async function crashBeforeBound(
   const held =
     recordedAt !== undefined &&
     target !== undefined &&
-    (frame.message === undefined || target.message === frame.message) &&
     answered === undefined &&
     take === undefined &&
     Date.now() - pressedAt <= 3_500;
@@ -2550,6 +2552,12 @@ async function absentCancelDrop(
         (record.kind === "withdrawn" || record.kind === "refused") &&
         record.uuid === f.handover.uuid
     );
+    const dropped = session.lines(
+      new RegExp(
+        `Envoy delivery ${String(f.handover.id)}, answered transcript_unread, was dropped unrun at a stop's cancel`
+      ),
+      pressedAt
+    )[0]?.line;
     const refusedAcks = session.lines(
       new RegExp(`the refused line of Envoy delivery ${String(f.handover.id)} is acknowledged`)
     ).length;
@@ -2566,6 +2574,7 @@ async function absentCancelDrop(
       thawedAt,
       stop,
       cancel,
+      dropped,
       killed,
       withdrawnAt,
       records,
@@ -2573,20 +2582,24 @@ async function absentCancelDrop(
       shown,
       withdrawalPosts: posts,
     });
+    // The drop is read from the bridge's own line of it (lateDropped), not from the withdrawal
+    // record it leads to, which is the next check's claim.
     check(
       untoldLine !== undefined &&
         untoldLine.at <= thawedAt &&
         cancel !== undefined &&
-        records.some((record) => record.kind === "withdrawn"),
+        dropped !== undefined,
       `${part}: F, answered transcript_unread while the Stop waits, is dropped at the Stop's cancel`,
-      { untoldLine: untoldLine?.line, thawedAt, cancel, records }
+      { untoldLine: untoldLine?.line, thawedAt, cancel, dropped }
     );
     check(
-      records.some(
-        (record) =>
-          record.kind === "refused" &&
-          String(record.reason ?? "").startsWith("withdrawn by a stop of turn")
-      ) && refusedAcks <= 1,
+      records.some((record) => record.kind === "withdrawn") &&
+        records.some(
+          (record) =>
+            record.kind === "refused" &&
+            String(record.reason ?? "").startsWith("withdrawn by a stop of turn")
+        ) &&
+        refusedAcks <= 1,
       `${part}: the bridge records F's withdrawal and its refusal with the Stop's words, and sends one refused line`,
       { records, refusedAcks }
     );

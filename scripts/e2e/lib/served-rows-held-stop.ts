@@ -2316,6 +2316,9 @@ async function agentBehindQueued(ctx: RowContext): Promise<void> {
   await sleep(5_000);
   queued.task?.release();
   const fAnswer = cancelAnswer(session, uuid, pressedAt);
+  const fTakenAt = recordAt(
+    session.journalFile().find((r) => r.kind === "take" && r.uuid === uuid)
+  );
   const aHandover = handoverOf(session, message.eventId);
   const aHandovers = session
     .journalFile()
@@ -2328,6 +2331,7 @@ async function agentBehindQueued(ctx: RowContext): Promise<void> {
     pressedAt,
     stop,
     fAnswer,
+    fTakenAt,
     fWithdrawals: withdrawals(session, f.id),
     aHandover,
     aHandovers,
@@ -2339,10 +2343,18 @@ async function agentBehindQueued(ctx: RowContext): Promise<void> {
     queued.premise.facts
   );
   const aAt = recordAt(aHandover);
+  // F is queued and unstarted until Claude Code answers its cancel or takes it, whichever comes
+  // first: A's hold is judged against that end, not against the cancel's answer alone, since the
+  // cancel is the next check's claim. F's take is read from its journal record, whose time is
+  // the bridge's, as A's handover record's is.
+  const fLeftAt = Math.min(
+    fAnswer?.at ?? Number.POSITIVE_INFINITY,
+    fTakenAt ?? Number.POSITIVE_INFINITY
+  );
   check(
-    aHandedAtPress === undefined && aAt !== undefined && fAnswer !== undefined && aAt >= fAnswer.at,
+    aHandedAtPress === undefined && aAt !== undefined && Number.isFinite(fLeftAt) && aAt >= fLeftAt,
     "the bridge does not hand the agent's message A over while F is queued and unstarted",
-    { aHandedAtPress, aHandover, fAnswer }
+    { aHandedAtPress, aHandover, fAnswer, fTakenAt }
   );
   check(
     fAnswer?.cancelled === true &&

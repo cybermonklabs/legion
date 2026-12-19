@@ -1,20 +1,30 @@
 diff --git a/packages/daemon/internal/claudebridge/journal.go b/packages/daemon/internal/claudebridge/journal.go
-index c3d463f..02a1cd0 100644
 --- a/packages/daemon/internal/claudebridge/journal.go
 +++ b/packages/daemon/internal/claudebridge/journal.go
-@@ -819,13 +819,10 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
+@@ -800,6 +800,7 @@ func parseJournal(data []byte) ([]journalEntry, error) {
+ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
+ 	capable := make(map[JournalAttempt]bool)
+ 	marked := make(map[JournalAttempt]bool)
++	untold := make(map[JournalAttempt]bool)
+ 	for _, entry := range entries {
+ 		r := entry.record
+ 		a := JournalAttempt{ID: r.ID, UUID: r.UUID}
+@@ -809,6 +810,9 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
+ 		if r.Kind == JournalOwed || r.Kind == JournalUndecided {
+ 			marked[a] = true
+ 		}
++		if r.Kind == JournalUnsynced && r.Reason == untoldReason {
++			untold[a] = true
++		}
+ 	}
+ 	owed = make(map[JournalReceipt]JournalRecord)
+ 	answered := make(map[JournalAttempt]bool)
+@@ -816,7 +820,7 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
+ 	for _, entry := range entries {
+ 		r := entry.record
+ 		receipt := JournalReceipt{Attempt: JournalAttempt{ID: r.ID, UUID: r.UUID}}
+-		if !capable[receipt.Attempt] || !marked[receipt.Attempt] {
++		if !capable[receipt.Attempt] || !marked[receipt.Attempt] || untold[receipt.Attempt] && (r.Kind == JournalTake || r.Kind == JournalOwed) {
+ 			continue
  		}
  		switch r.Kind {
- 		case JournalTake:
--			receipt.Of = JournalAckSettled
- 			took[receipt.Attempt] = true
-+			continue
- 		case JournalOwed:
--			receipt.Of = JournalAckSettled
--			if _, owes := owed[receipt]; owes || !r.ReceiptRequired || !took[receipt.Attempt] {
--				continue
--			}
-+			continue
- 		case JournalRefused:
- 			receipt.Of, receipt.Count = JournalAckRefused, r.Count
- 		case JournalUnsynced:
