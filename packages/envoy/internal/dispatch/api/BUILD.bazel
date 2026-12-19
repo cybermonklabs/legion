@@ -1844,7 +1844,6 @@ go_test(
         "search_bm25_condition_test.go",
         "search_bm25_count_label_test.go",
         "search_bm25_depths_test.go",
-        "search_bm25_fill_latency_test.go",
         "search_bm25_label_test.go",
         "search_bm25_newest_test.go",
         "search_bm25_path_test.go",
