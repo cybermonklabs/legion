@@ -19,4 +19,11 @@ harness_test(
     ],
 )
 
+# The release status, which //packages/daemon/image/bun:release_keys_test runs to hold the key of
+# each plugin version it writes to the key that plugin's release pack reads.
+exports_files(
+    ["status-release.sh"],
+    visibility = ["//packages/daemon/image/bun:__pkg__"],
+)
+
 all_files()

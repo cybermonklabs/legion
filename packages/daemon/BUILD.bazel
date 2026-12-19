@@ -620,6 +620,18 @@ filegroup(
     visibility = ["//packages/daemon/image:__subpackages__"],
 )
 
+# The CodeGraph plugin's project, which the worker image ships at /opt/omp-plugins beside its
+# install (//packages/daemon/image/bun:codegraph): its manifest, its lockfile and its patches.
+# keep
+filegroup(
+    name = "image_omp_plugins",
+    srcs = [
+        "docker/omp-plugins/bun.lock",
+        "docker/omp-plugins/package.json",
+    ] + glob(["docker/omp-plugins/patches/**"]),
+    visibility = ["//packages/daemon/image:__subpackages__"],
+)
+
 # The image's wrappers and installs, which the leak guard's tests read beside its own copies of
 # them (internal/leakguard/wrappers_test.go).
 # keep
@@ -665,6 +677,7 @@ filegroup(
         "//packages/daemon/image:all_files",
         "//packages/daemon/image/apt:all_files",
         "//packages/daemon/image/azure:all_files",
+        "//packages/daemon/image/bun:all_files",
         "//packages/daemon/image/downloads:all_files",
         "//packages/daemon/image/go:all_files",
         "//packages/daemon/image/probes:all_files",
@@ -824,6 +837,7 @@ filegroup(
         "//packages/daemon/image:context_files",
         "//packages/daemon/image/apt:context_files",
         "//packages/daemon/image/azure:context_files",
+        "//packages/daemon/image/bun:context_files",
         "//packages/daemon/image/downloads:context_files",
         "//packages/daemon/image/go:context_files",
         "//packages/daemon/image/probes:context_files",
