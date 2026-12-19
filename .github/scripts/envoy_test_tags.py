@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""envoy_test_tags.py [--root DIR] [--controls | --base REV]: fails on each go test or go vet of
+"""envoy_test_tags.py [--root DIR] [--base REV]: fails on each go test or go vet of
 the Envoy module whose tags lack testhooks.
 
 The Envoy module (packages/envoy, not packages/envoy/infra and not packages/daemon, which are
@@ -9,9 +9,8 @@ test or vet (test -c included) whose working module is packages/envoy passes tes
 each tag of its own, and a command run by hand, by a script or by CI tests the build Bazel tests.
 
 Run from the repository root. With no option it checks the tree. --root DIR reads that tree
-instead; --controls holds the check to naming each of its controls; --base REV runs the comparison
-below. CI runs the check alone (//.github/scripts:envoy_test_tags, in the checkout, since it asks
-git for the tracked files); the controls run in its harness over fixture copies of their files.
+instead; --base REV runs the comparison below in place of the check. CI runs the check alone
+(//.github/scripts:envoy_test_tags, in the checkout, since it asks git for the tracked files).
 
 The files are the tracked files (git ls-files, or a walk where the root is no git checkout), less
 CHANGELOG.md, .changes/, docs/plans/, docs/solutions/, docs/superpowers/, pinned/, node_modules/
@@ -31,40 +30,47 @@ and *.md and *.txt (prose, which a separate sweep reads). It reads:
             (exec.Command, exec.CommandContext, []string{...}), with cmd.Dir or Dir: where set;
   Python    *.py: list and tuple literals that hold "go", "test" or "go", "vet", with cwd=;
   Bazel     BUILD.bazel and *.bzl: each list of strings (with_tools_test's args, step_test's
-            command) read as argv, and each string, + concatenation included, that a list holds or
-            an = assigns, read as a shell line ($$ is Bazel's $).
+            command, run in its directory =) read as argv, and each string, + concatenation
+            included, that a list holds or an = assigns, read as a shell line ($$ is Bazel's $).
 
-Shell is tokenized as bash does for this purpose: quotes (a quoted string is one word), backslash
-escapes and backslash-newline, # comments at a word start, $(...), backticks and <(...) read as
-nested commands, name=(...) arrays, and ; && || | & ( ) { } and case's ;; and ) splitting
-commands. A heredoc body is skipped, but where a bash or sh with no script operand reads it as its
-script, and `bash -c '<text>'` and `sh -c` read <text>, as shell. An invocation is a simple command
-whose words hold go (or a path ending in /go), then an optional -C <dir>, then test or vet,
-anywhere in its words, so `env GOWORK=off go test` and `timeout 600 go vet` count; a word that
-expands a variable whose assignment ends in the go binary ("${go_cmd[@]}" of go_cmd=(env GOWORK=off
-go)) counts as that assignment's words.
+Shell is tokenized (source_tokens.py) as bash does for this purpose: quotes (a quoted string is one
+word), backslash escapes and backslash-newline, # comments at a word start, $(...), backticks and
+<(...) read as nested commands, name=(...) arrays, and ; && || | & ( ) { } and case's ;; and )
+splitting commands. A heredoc body is skipped, but where a bash or sh with no script operand reads
+it as its script, and `bash -c '<text>'` and `sh -c` read <text>, as shell; a shell's options read
+as bash reads them, so in `bash -euo pipefail -c '<text>'` o takes pipefail and -c still applies.
+An invocation is a simple command whose words hold go (or a path ending in /go), then an optional
+-C <dir>, then test or vet, anywhere in its words, so `env GOWORK=off go test` and `timeout 600 go
+vet` count; a word that expands a variable whose assignment ends in the go binary ("${go_cmd[@]}"
+of go_cmd=(env GOWORK=off go)) counts as that assignment's words.
 
-Its tags are what its -tags X, -tags=X (and --tags) and a GOFLAGS=...-tags=X... word on the same
-command name, read up to -args or --, whose words are the test binary's; for argv forms, the
-"-tags", X pair and "-tags=X", where testcheckout.Tags, which is testhooks in the tagged build,
-holds testhooks. A -tags value that names a variable holds testhooks where an assignment of the
-variable shows it (tags=odatrace,testhooks; -tags "$tags"). A word that is a variable holds it where
-an assignment of the variable passes a -tags flag that holds it: in its words (flags=(-tags "$tags"
--race)), through a shell function of the file whose commands pass one (mapfile -t line_tags <
-<(module_tags "$dir")), or through another such variable; a word that merely holds the text
-testhooks (bin=$work/testhooks.test) passes no tag. An append (+=) under a guard (an if, while or
-case condition, or the command before && or ||) that does not name the Envoy module may not run,
-so what it appends does not count; a plain assignment under a guard counts. A name=(go test ...)
-array also takes the tags of its other assignments. A go command in a shell function that takes
-its tags from its calls ("$@") and lacks testhooks itself is read once for each call, at the
-call's line with the call's tags, where some call passes the function a -tags flag; where none
-does, at its own line.
+Its tags are the -tags value go applies: go keeps a flag's last value and reads the command line
+after GOFLAGS, so the last of the command's -tags X, -tags=X and --tags, read up to -args or --,
+whose words are the test binary's, else the last -tags=X of its last GOFLAGS=... word; for argv
+forms, the last "-tags", X pair or "-tags=X", where testcheckout.Tags, which is testhooks in the
+tagged build, holds testhooks. A value holds testhooks where testhooks is one of its tags, not part
+of a path or of a command substitution (-tags "$(cat x/testhooks.tags)" holds none), or where it
+names a variable an assignment of which shows it (tags=odatrace,testhooks; -tags "$tags"). A word
+that is a variable passes a -tags value, in its place among the command's, where an assignment of
+the variable passes one, and that value holds testhooks where such an assignment's last -tags
+does: in its words (flags=(-tags "$tags" -race)), through a shell function of the file whose
+commands pass one (mapfile -t line_tags < <(module_tags "$dir")), or through another such
+variable; a word that merely holds the text testhooks (bin=$work/testhooks.test) passes no tag. An
+append (+=) under a guard (an if, while or case condition, or the command before && or ||) may not
+run, so what it appends does not count; a plain assignment under a guard counts. A name=(go test
+...) array also takes the -tags values its appends add after its own words. A go command in a
+shell function that passes on the function's arguments ("$@") is read once for each call, at the
+call's line, with the call's -tags values in the place of the arguments (run() { go test -tags
+testhooks "$@"; }; run -tags e2e ./... applies e2e), where some call passes the function a -tags
+value; where none does, at its own line.
 
 Its working module, from the literal paths the command names:
   1. go -C <dir>;
   2. for a name=(go test ...) array, the cd of the commands that run "${name[@]}";
-  3. a cd or pushd earlier in the same command list, subshell or brace group, a workflow step's
-     working-directory, package.json's own directory, a with_tools_test's --in <dir>;
+  3. a cd or pushd earlier in the same command list, subshell or brace group (a brace group's cd
+     holds after it, a function body's only where it is called), a workflow step's
+     working-directory, package.json's own directory, a with_tools_test's --in <dir>, a
+     step_test's directory =;
   4. for argv forms, the cwd or Dir expression, else another argument of the same call whose
      literals name a directory (run([...], join(root, "packages/envoy")));
   5. the file's own location: the module whose go.mod directory holds the file.
@@ -98,40 +104,39 @@ exported by an earlier command or a job's env, and prose (*.md, *.txt, comments)
 CI does not run it: a later change that drops a tag on purpose would fail it, and a CI checkout's
 depth decides which REV it can read. It reads the same files as they stand at REV (in one git
 cat-file batch; a file REV does not hold, or that does not parse, has no command there) with the
-same parser and the module rules of REV's go.mod directories, and pairs each envoy command of the
-tree with the same command at REV. A command's key is its path and its words with its tags taken
-out (-tags X and --tags X, a -tags=X word, a GOFLAGS -tags=X part, the argv "-tags", X pair and a
-"-tags=X" element), its whitespace collapsed. Where a key occurs more than once in a file, its
-commands pair in order of their lines, the first in the tree with the first at REV, and a command
-left over has no pair. A pair fails where its tags at REV, less testhooks, are not all among its
-tags in the tree: FAIL <path>:<line>: <the command>: lost <tag,...> (at <REV short>: <its tags at
-REV>). Tags read as their -tags values, split at commas, with testcheckout.Tags as testhooks and a
-variable read where the file assigns it exactly one literal value; a pair whose tags at REV, or in
-the tree, it cannot read is counted, not failed. A command with no pair passes. Its summary line
-counts the pairs compared, those whose tags at REV it could not read, those whose tags in the tree
-it could not read, and the failures. Exit 1 on a failure, 2 on a usage error or a REV git cannot
-read.
+same parser and the module rules of REV's go.mod directories, and pairs each command of the tree
+that the check holds to testhooks, its module envoy or unknown, with the same command at REV: an
+unknown module may be the Envoy module, and the other modules' tags are their own. A command's key
+is its path and its words with its tags taken out (-tags X and --tags X, a -tags=X word, a GOFLAGS
+-tags=X part, the argv "-tags", X pair and a "-tags=X" element), its whitespace collapsed. Where a
+key occurs more than once in a file, each of its commands at REV, in order of their lines, pairs
+first with the first command in the tree not yet paired that keeps all its tags, and those left
+then pair in order of their lines; a command left over has no pair. A pair fails where its tags at
+REV, less testhooks, are not all among its tags in the tree: FAIL <path>:<line>: <the command>: lost
+<tag,...> (at <REV short>: <its tags at REV>). Tags read as the -tags value go applies, split at
+commas, with testcheckout.Tags as testhooks and a variable read where the file assigns it exactly
+one literal value; a pair whose tags at REV, or in the tree, it cannot read is counted, not failed.
+A command with no pair passes. Its summary line counts the pairs compared, those whose tags at REV
+it could not read, those whose tags in the tree it could not read, and the failures. Exit 1 on a
+failure, 2 on a usage error or a REV git cannot read.
 
-Output: one line per failure, FAIL <path>:<line>: <the command, cut to 160 characters>: tags
-<found or none>: <lacks testhooks | module unknown>, and a summary line of the commands read, the
-envoy commands, the exceptions used and the failures. The controls revert, in memory, five fixes
-of the tree, and read the tree as the check does with its exceptions; each must fail naming its
-file at the reverted text. Exit 1 on any failure, 2 on a usage error.
+Output: one line per failure, FAIL <path>:<line>: <the command, cut to 160 characters>: tags <the
+-tags value go applies, or none>: <lacks testhooks | module unknown>, and a summary line of the
+commands read, the envoy commands, the exceptions used and the failures. Exit 1 on any failure, 2
+on a usage error.
 """
 
 import argparse
-import ast
-import io
 import json
 import os
 import re
 import subprocess
 import sys
-import tokenize
-from collections import defaultdict, deque
+from collections import defaultdict
 from pathlib import Path
 
 import yaml
+from source_tokens import ASSIGN_RAW, REDIRECTS, Tokens, Unreadable, collapse, lex_code, lex_python, lex_shell
 from workflow_paths import mapping_get, scalar, walk
 
 ENVOY = "packages/envoy"
@@ -140,40 +145,6 @@ FIXED_MODULES = ("packages/envoy", "packages/envoy/infra", "packages/daemon")
 NO_MODULE = ""
 EXCEPTIONS_PATH = ".github/scripts/envoy-test-tags-exceptions.txt"
 MODELS_MANIFEST = "tests/models/manifest.json"
-
-# (path, fixed text, reverted text): five fixes of the tree, one of each form a text search
-# misses: a TypeScript spawn, a TypeScript argv Biome wraps across lines, a tag array a helper
-# fills, a wrapper function whose body passes the tag, and a call that passes a wrapper its tags.
-CONTROLS = (
-    (
-        "packages/proof-editor/scripts/parity-fuzz.ts",
-        '["go", "test", "-c", "-tags", "testhooks", "-o", binary, "."]',
-        '["go", "test", "-c", "-o", binary, "."]',
-    ),
-    (
-        "scripts/dispatch/display-read-census.ts",
-        '"go",\n          "test",\n          "-tags",\n          "testhooks",\n          GO_PACKAGE,\n'
-        '          "-run",\n          "^TestDifferentialDump$",',
-        '"go",\n          "test",\n          GO_PACKAGE,\n          "-run",\n          "^TestDifferentialDump$",',
-    ),
-    (
-        "scripts/red-at-base.sh",
-        'run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 '
-        '"${line_tags[@]}" -run "$test" .',
-        'run_in "$wt" env GOWORK=off GOPROXY=off go -C "${wt}/${dir}" test -json -count=1 '
-        '-run "$test" .',
-    ),
-    (
-        "scripts/e2e/dispatch-github-verified.sh",
-        'go test -tags testhooks "$@"',
-        'go test "$@"',
-    ),
-    (
-        "scripts/red-at-base.sh",
-        'check_base_package "$dir" "${line_tags[@]}"',
-        'check_base_package "$dir"',
-    ),
-)
 
 SKIP = re.compile(
     r"(?:^|/)(?:\.changes|pinned|node_modules)/|^docs/(?:plans|solutions|superpowers)/|\.(?:md|txt)$"
@@ -188,10 +159,13 @@ TH = re.compile(r"(?<![\w-])testhooks(?![\w-])")
 SH_VAR = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
 POSITIONAL = re.compile(r"\$(?:[@*1-9]|\{[@*1-9]\})")
 ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?\+?=(.*)", re.S)
-ASSIGN_RAW = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 TAGS_EQ = re.compile(r"--?tags=(.*)", re.S)
 GOFLAGS_TAGS = re.compile(r"--?tags[= ](\S+)")
 GOFLAGS_PART = re.compile(r"\s*--?tags[= ][^\s\"']+")
+# A command or process substitution, whose output is no tag text the check can read, and a
+# parameter expansion, which ends a literal tag beside it (testhooks${extra:+,$extra}).
+SUBSTITUTION = re.compile(r"\$\((?:[^()]|\([^()]*\))*\)|`[^`]*`|<\((?:[^()]|\([^()]*\))*\)")
+EXPANSION = re.compile(r"\$\{[^}]*\}|\$(?:[A-Za-z_][A-Za-z0-9_]*|[@*#?$!0-9-])")
 CODE_LIT = re.compile(r'"((?:[^"\\\n]|\\.)*)"|\'((?:[^\'\\\n]|\\.)*)\'|`([^`]*)`')
 CODE_NAME = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)(?![\w$])(?!\s*\()")
 # A word that is one variable's expansion, as a command word: $name, ${name}, ${name[@]}.
@@ -200,17 +174,6 @@ WHOLE_VAR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)(?:\[[@*]\])?\}?")
 ARGS_END = ("-args", "--")
 KEYWORDS = {"if", "then", "else", "elif", "fi", "do", "done", "while", "until", "!", "time", "coproc"}
 NOT_CALLS = {"export", "declare", "typeset", "unset", "readonly", "local", "type", "which", "hash", "command"}
-REDIRECTS = {"<", ">", ">>", "<<", "<<-", "<<<", "<&", ">&", "<>", ">|", "&>", "&>>"}
-OPS = ("<<<", "<<-", ";;&", "&>>", "&&", "||", ";;", ";&", "|&", "<<", ">>", "<&", ">&", "<>", ">|",
-       "&>", ";", "&", "|", "<", ">")
-
-
-class Unreadable(Exception):
-    pass
-
-
-def collapse(text):
-    return re.sub(r"\s+", " ", text.replace("\\\n", "")).strip()
 
 
 def cut(text, limit=160):
@@ -312,316 +275,6 @@ def cd_state(text, prev):
 # Shell
 
 
-class Word:
-    __slots__ = ("raw", "value", "line", "quoted", "subs", "array", "fd", "heredoc")
-
-    def __init__(self, raw, value, line, quoted, subs, array=None):
-        self.raw, self.value, self.line, self.quoted = raw, value, line, quoted
-        self.subs, self.array, self.fd, self.heredoc = subs, array, False, None
-
-
-SH_PLAIN = re.compile(r"[^\s;&|()<>\\'\"`$]+")
-DQ_PLAIN = re.compile(r'[^"\\$`]+')
-
-
-class ShellLexer:
-    """Words and operators of a shell text; nested command texts are lexed into the word."""
-
-    def __init__(self, text, pos=0, line=1):
-        self.t, self.i, self.line = text, pos, line
-        self.heredocs = []
-        self.want_delim = None
-
-    def run(self, close=False):
-        t, n, out, depth, at_start = self.t, len(self.t), [], 0, True
-        while self.i < n:
-            c = t[self.i]
-            if c in " \t\r\f\v":
-                self.i += 1
-                continue
-            if c == "\\" and t.startswith("\\\n", self.i):
-                self.i += 2
-                self.line += 1
-                continue
-            if c == "\n":
-                out.append(("nl", None, self.line))
-                self.i += 1
-                self.line += 1
-                if self.heredocs:
-                    self.skip_heredocs()
-                at_start = True
-                continue
-            if c == "#":
-                j = t.find("\n", self.i)
-                self.i = n if j < 0 else j
-                continue
-            if c == ")":
-                self.i += 1
-                if close and depth == 0:
-                    return out
-                depth = max(depth - 1, 0)
-                out.append(("op", ")", self.line))
-                at_start = False
-                continue
-            if c == "(":
-                if at_start and t.startswith("((", self.i):
-                    j = self.match_parens(self.i)
-                    self.line += t.count("\n", self.i, j)
-                    self.i = j
-                    continue
-                depth += 1
-                self.i += 1
-                out.append(("op", "(", self.line))
-                at_start = True
-                continue
-            if c in "<>" and t.startswith("(", self.i + 1):
-                start, line = self.i, self.line
-                sub = ShellLexer(t, self.i + 2, self.line)
-                toks = sub.run(close=True)
-                self.i, self.line = sub.i, sub.line
-                self.word_done(Word(t[start:self.i], t[start:self.i], line, False, [toks]), out)
-                at_start = False
-                continue
-            if c in ";&|<>":
-                op = next(o for o in OPS if t.startswith(o, self.i))
-                out.append(("op", op, self.line))
-                self.i += len(op)
-                if op in ("<<", "<<-"):
-                    self.want_delim = op == "<<-"
-                at_start = op not in REDIRECTS
-                continue
-            w = self.read_word()
-            self.word_done(w, out)
-            at_start = not w.quoted and w.value in ("if", "then", "else", "elif", "do", "while", "until", "!", "{")
-        return out
-
-    def word_done(self, w, out):
-        if self.want_delim is not None:
-            self.heredocs.append((w, self.want_delim))
-            self.want_delim = None
-        if not w.fd:
-            out.append(("w", w, w.line))
-
-    def skip_heredocs(self):
-        """Steps past each pending heredoc's body, and keeps the body and its first line on its
-        delimiter word, for a command that hands the body to a shell."""
-        t, n = self.t, len(self.t)
-        for word, strip in self.heredocs:
-            start, start_line = self.i, self.line
-            i, line = start, start_line
-            while i < n:
-                j = t.find("\n", i)
-                end = n if j < 0 else j
-                body = t[i:end]
-                if strip:
-                    body = body.lstrip("\t")
-                if body.rstrip("\r") == word.value:
-                    word.heredoc = (t[start:i], start_line)
-                    self.i, self.line = (n if j < 0 else end + 1), line + 1
-                    break
-                if j < 0:
-                    break
-                i, line = j + 1, line + 1
-        self.heredocs = []
-
-    def match_parens(self, i):
-        t, depth = self.t, 0
-        for j in range(i, len(t)):
-            if t[j] == "(":
-                depth += 1
-            elif t[j] == ")":
-                depth -= 1
-                if depth == 0:
-                    return j + 1
-        return len(t)
-
-    def match_brace(self, i):
-        t, n, depth, j = self.t, len(self.t), 0, i
-        while j < n:
-            ch = t[j]
-            if ch == "\\":
-                j += 2
-                continue
-            if ch in "'\"":
-                k = j + 1
-                while k < n and t[k] != ch:
-                    k += 2 if t[k] == "\\" and ch == '"' else 1
-                j = k + 1
-                continue
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                if depth == 0:
-                    return j + 1
-            j += 1
-        return n
-
-    def read_word(self):
-        t, n = self.t, len(self.t)
-        start, line = self.i, self.line
-        parts, subs, quoted, array = [], [], False, None
-        while self.i < n:
-            c = t[self.i]
-            if c in " \t\r\f\v\n;&|<>)":
-                break
-            if c == "(":
-                if not quoted and ASSIGN_RAW.fullmatch(t, start, self.i):
-                    array = self.read_array()
-                break
-            if c == "\\":
-                if t.startswith("\\\n", self.i):
-                    self.i += 2
-                    self.line += 1
-                    continue
-                parts.append(t[self.i + 1 : self.i + 2])
-                self.i += 2
-                quoted = True
-                continue
-            if c == "'":
-                j = t.find("'", self.i + 1)
-                j = n if j < 0 else j
-                seg = t[self.i + 1 : j]
-                parts.append(seg)
-                self.line += seg.count("\n")
-                self.i = j + 1
-                quoted = True
-                continue
-            if c == '"':
-                self.read_dquote(parts, subs)
-                quoted = True
-                continue
-            if c == "`":
-                self.read_backtick(parts, subs)
-                continue
-            if c == "$":
-                quoted |= self.read_dollar(parts, subs)
-                continue
-            m = SH_PLAIN.match(t, self.i)
-            parts.append(m.group())
-            self.i = m.end()
-        w = Word(t[start : self.i], "".join(parts), line, quoted, subs, array)
-        if not quoted and w.value.isdigit() and self.i < n and t[self.i] in "<>":
-            w.fd = True
-        return w
-
-    def read_array(self):
-        t, n = self.t, len(self.t)
-        self.i += 1
-        words = []
-        while self.i < n:
-            c = t[self.i]
-            if c in " \t\r\f\v":
-                self.i += 1
-            elif c == "\n":
-                self.i += 1
-                self.line += 1
-            elif c == "\\" and t.startswith("\\\n", self.i):
-                self.i += 2
-                self.line += 1
-            elif c == "#":
-                j = t.find("\n", self.i)
-                self.i = n if j < 0 else j
-            elif c == ")":
-                self.i += 1
-                return words
-            elif c in ";&|<>(":
-                self.i += 1
-            else:
-                words.append(self.read_word())
-        return words
-
-    def read_dollar(self, parts, subs):
-        t, n, i = self.t, len(self.t), self.i
-        nxt = t[i + 1 : i + 2]
-        if nxt == "'":
-            j = i + 2
-            while j < n and t[j] != "'":
-                j += 2 if t[j] == "\\" else 1
-            seg = t[i + 2 : j]
-            parts.append(seg)
-            self.line += seg.count("\n")
-            self.i = j + 1
-            return True
-        if nxt == '"':
-            self.i += 1
-            self.read_dquote(parts, subs)
-            return True
-        if nxt == "(":
-            if t.startswith("$((", i):
-                j = self.match_parens(i + 1)
-            else:
-                sub = ShellLexer(t, i + 2, self.line)
-                subs.append(sub.run(close=True))
-                j = sub.i
-            seg = t[i:j]
-            parts.append(seg)
-            self.line += seg.count("\n")
-            self.i = j
-            return False
-        if nxt == "{":
-            j = self.match_brace(i + 1)
-            seg = t[i:j]
-            parts.append(seg)
-            self.line += seg.count("\n")
-            self.i = j
-            return False
-        parts.append("$")
-        self.i += 1
-        return False
-
-    def read_dquote(self, parts, subs):
-        t, n = self.t, len(self.t)
-        self.i += 1
-        while self.i < n:
-            c = t[self.i]
-            if c == '"':
-                self.i += 1
-                return
-            if c == "\\":
-                nx = t[self.i + 1 : self.i + 2]
-                if nx == "\n":
-                    self.i += 2
-                    self.line += 1
-                elif nx and nx in '$`"\\':
-                    parts.append(nx)
-                    self.i += 2
-                else:
-                    parts.append("\\")
-                    self.i += 1
-                continue
-            if c == "$":
-                if t.startswith("$'", self.i) or t.startswith('$"', self.i):
-                    parts.append("$")
-                    self.i += 1
-                else:
-                    self.read_dollar(parts, subs)
-                continue
-            if c == "`":
-                self.read_backtick(parts, subs)
-                continue
-            m = DQ_PLAIN.match(t, self.i)
-            seg = m.group()
-            parts.append(seg)
-            self.line += seg.count("\n")
-            self.i = m.end()
-
-    def read_backtick(self, parts, subs):
-        t, n = self.t, len(self.t)
-        j = self.i + 1
-        while j < n and t[j] != "`":
-            j += 2 if t[j] == "\\" else 1
-        raw = t[self.i + 1 : j]
-        subs.append(ShellLexer(re.sub(r"\\([\\`$])", r"\1", raw), 0, self.line).run())
-        parts.append(t[self.i : j + 1])
-        self.line += raw.count("\n")
-        self.i = j + 1
-
-
-def lex_shell(text, line=1):
-    return ShellLexer(text, 0, line).run()
-
-
 class Scope:
     __slots__ = ("cd", "func", "kind")
 
@@ -630,11 +283,10 @@ class Scope:
 
 
 class Cmd:
-    __slots__ = ("words", "line", "func", "cd", "redirs", "guard", "array_of")
+    __slots__ = ("words", "line", "func", "cd", "array_of")
 
-    def __init__(self, words, line, func, cd, redirs, guard, array_of=None):
-        self.words, self.line, self.func, self.cd = words, line, func, cd
-        self.redirs, self.guard, self.array_of = redirs, guard, array_of
+    def __init__(self, words, line, func, cd, array_of=None):
+        self.words, self.line, self.func, self.cd, self.array_of = words, line, func, cd, array_of
 
 
 class Assign:
@@ -648,13 +300,9 @@ class Assign:
         self.values, self.raw, self.append, self.guard = values, raw, append, guard
 
     def counts(self):
-        """An append under a guard that does not name the Envoy module may not run, so what it
-        adds is not read as reaching the command."""
-        return not (self.append and self.guard and not names_envoy(self.guard))
-
-
-def names_envoy(text):
-    return "envoy" in text.lower() and "envoy/infra" not in text
+        """An append under a guard may not run, so what it adds is not read as reaching the
+        command."""
+        return not (self.append and self.guard)
 
 
 def command_index(words):
@@ -664,19 +312,42 @@ def command_index(words):
     return i
 
 
-def reads_stdin(values):
-    """Whether a shell given these words after its name reads its script from standard input:
-    options alone, no script operand and no -c."""
+def shell_options(values):
+    """(whether -c is given, whether -s is, the index of the first operand or None) of the words
+    after bash or sh, read as bash reads them: long options first (--rcfile and --init-file take
+    the next word), then clusters of single-letter options led by - or +, up to - or --, in which
+    each o or O takes the next word not yet taken (in -euo pipefail, o takes pipefail)."""
+    c = s = False
     j = 0
+    while j < len(values) and values[j].startswith("--") and values[j] != "--":
+        j += 2 if values[j] in ("--rcfile", "--init-file") else 1
     while j < len(values):
         v = values[j]
-        if v in ("-o", "+o"):
-            j += 2
-        elif v.startswith("-") and len(v) > 1 and (v.startswith("--") or "c" not in v[1:]):
+        if v in ("-", "--"):
             j += 1
-        else:
-            return False
-    return True
+            break
+        if len(v) < 2 or v[0] not in "-+":
+            break
+        j += 1
+        for ch in v[1:]:
+            if ch in "oO":
+                j += 1
+            c |= ch == "c"
+            s |= ch == "s"
+    return c, s, j if j < len(values) else None
+
+
+def shell_c_operand(values):
+    """The index, among the words after bash or sh, of the text its -c reads; None if none."""
+    c, _, operand = shell_options(values)
+    return operand if c else None
+
+
+def reads_stdin(values):
+    """Whether a shell given these words after its name reads its script from standard input:
+    with -s, or with no -c and no script operand."""
+    c, s, operand = shell_options(values)
+    return not c and (s or operand is None)
 
 
 class ShellUnit:
@@ -736,12 +407,17 @@ class ShellUnit:
                 if not words and not w.quoted:
                     v = w.value
                     if v == "{":
-                        stack.append(Scope(None if pending_func else stack[-1].cd, pending_func or stack[-1].func, "brace"))
+                        kind = "func" if pending_func else "brace"
+                        stack.append(Scope(None if pending_func else stack[-1].cd, pending_func or stack[-1].func, kind))
                         pending_func = None
                         continue
                     if v == "}":
-                        if len(stack) > 1 and stack[-1].kind == "brace":
-                            stack.pop()
+                        if len(stack) > 1 and stack[-1].kind in ("brace", "func"):
+                            closed = stack.pop()
+                            # A brace group runs in the shell itself, so its cd holds after it; a
+                            # function body's runs only where the function is called.
+                            if closed.kind == "brace":
+                                stack[-1].cd = closed.cd
                         continue
                     if v == "esac" and cases:
                         if cases.pop()[0] == "body" and guards:
@@ -766,7 +442,7 @@ class ShellUnit:
                     if v in KEYWORDS:
                         continue
                 if len(words) == 2 and words[0].value == "function" and w.value == "{" and not w.quoted:
-                    stack.append(Scope(None, words[1].value, "brace"))
+                    stack.append(Scope(None, words[1].value, "func"))
                     words = []
                     continue
                 words.append(w)
@@ -827,7 +503,7 @@ class ShellUnit:
 
     def emit(self, words, redirs, scope, guard):
         line = (words or redirs)[0].line
-        self.cmds.append(Cmd(words, line, scope.func, scope.cd, redirs, guard))
+        self.cmds.append(Cmd(words, line, scope.func, scope.cd))
         if scope.func:
             self.func_cmds[scope.func].append([w.value for w in words + redirs])
         for w in words + redirs:
@@ -839,7 +515,7 @@ class ShellUnit:
                         self.parse(sub, Scope(scope.cd, scope.func, "sub"), guard)
                 if w.array:
                     name = ASSIGN.fullmatch(w.value).group(1)
-                    self.cmds.append(Cmd(w.array, w.array[0].line, scope.func, scope.cd, [], guard, array_of=name))
+                    self.cmds.append(Cmd(w.array, w.array[0].line, scope.func, scope.cd, array_of=name))
                     if scope.func:
                         self.func_cmds[scope.func].append([a.value for a in w.array])
         i0 = command_index(words)
@@ -1013,32 +689,21 @@ class ShellUnit:
     # tags
 
     def value_th(self, text):
-        """Whether a -tags value holds testhooks: in its text, or in a variable it names whose
-        assignment shows it."""
-        return bool(TH.search(text)) or any(self.var_holds("value", n) for n in SH_VAR.findall(text))
+        """Whether a -tags value holds testhooks: as one of its tags, or through a variable it names
+        whose assignment shows it; not through a path or a command substitution that holds the
+        text (-tags "$(cat x/testhooks.tags)")."""
+        if names_testhooks(text):
+            return True
+        return any(self.var_holds("value", n) for n in SH_VAR.findall(SUBSTITUTION.sub(",", text)))
 
     def flags_hold(self, values, th):
-        """Whether words pass go a -tags flag, one that holds testhooks where th: -tags X, -tags=X,
-        a GOFLAGS -tags part, or a variable whose assignment passes one. A word that holds
-        testhooks but is no -tags value, and every word after -args or --, passes none."""
+        """Whether words pass go a -tags flag (th false), or one whose value go applies holds
+        testhooks (th true): -tags X, -tags=X, a GOFLAGS -tags part, or a variable whose assignment
+        passes one, read up to -args or --. A word that holds testhooks but is no -tags value
+        passes none."""
         tokens = [t for v in values for t in (v.split() or [v])]
-        i = 0
-        while i < len(tokens):
-            t = tokens[i]
-            if t in ARGS_END:
-                break
-            if t in ("-tags", "--tags"):
-                if i + 1 < len(tokens) and (not th or self.value_th(tokens[i + 1])):
-                    return True
-                i += 2
-                continue
-            m = TAGS_EQ.match(t) or (GOFLAGS_TAGS.search(t) if t.startswith("GOFLAGS=") else None)
-            if m and (not th or self.value_th(m.group(1))):
-                return True
-            if "$" in t and any(self.var_holds("flag" if th else "anyflag", n) for n in SH_VAR.findall(t)):
-                return True
-            i += 1
-        return False
+        value = applied(self.tag_values(tokens, read=False), self.goflags_values(tokens, read=False))
+        return value is not None and (value.holds or not th)
 
     def var_holds(self, kind, name):
         """Whether the variable shows testhooks as a -tags value (value), passes a -tags flag that
@@ -1079,53 +744,60 @@ class ShellUnit:
         if self.runs(a.raw, kind):
             return True
         if kind == "value":
-            return bool(TH.search(a.raw)) or any(self.var_holds("value", n) for n in SH_VAR.findall(a.raw) if n != name)
+            return any(self.value_th(v) for v in (a.values if a.values is not None else [a.raw]))
         return a.values is not None and self.flags_hold(a.values, kind == "flag")
 
     def words_hold(self, values, kind):
         if kind == "value":
-            return any(TH.search(v) for v in values)
+            return any(names_testhooks(v) for v in values)
         return self.flags_hold(values, kind == "flag")
 
-    def tags(self, before, after):
-        """(the tag texts the words name, whether they hold testhooks, and the tags each names,
-        None where it cannot read them). before: the words before go, whose GOFLAGS=... it reads;
-        after: the words from go on, read up to -args or --."""
-        texts, holds, parts = [], False, []
+    def tag_value(self, text, read=True):
+        return TagValue(text, self.value_th(text), self.read_tags(text) if read else None)
 
-        def named(text):
-            nonlocal holds
-            texts.append(text)
-            holds |= self.value_th(text)
-            parts.append(self.read_tags(text))
-
-        for v in before:
-            if v.startswith("GOFLAGS="):
-                for m in GOFLAGS_TAGS.finditer(v):
-                    named(m.group(1))
-        i = 0
-        while i < len(after):
-            v = after[i]
+    def tag_values(self, words, read=True):
+        """The -tags values the words pass go, in their order, read up to -args or --: each -tags X,
+        --tags X and -tags=X, each word that expands a variable whose assignment passes a -tags flag
+        (its tags unread), and ARGUMENTS for a word that passes on its function's arguments. read:
+        whether to read the tags each value names."""
+        out, i = [], 0
+        while i < len(words):
+            v = words[i]
             if v in ARGS_END:
                 break
-            if v in ("-tags", "--tags") and i + 1 < len(after):
-                named(after[i + 1])
+            if v in ("-tags", "--tags"):
+                if i + 1 < len(words):
+                    out.append(self.tag_value(words[i + 1], read))
                 i += 2
                 continue
             m = TAGS_EQ.match(v)
             if m:
-                named(m.group(1))
-            elif "$" in v and not POSITIONAL.search(v):
+                out.append(self.tag_value(m.group(1), read))
+            elif POSITIONAL.search(v):
+                out.append(ARGUMENTS)
+            elif "$" in v:
                 names = SH_VAR.findall(v)
-                if any(self.var_holds("flag", n) for n in names):
-                    texts.append(v)
-                    holds = True
-                    parts.append(None)
-                elif any(self.var_holds("anyflag", n) for n in names):
-                    texts.append(v)
-                    parts.append(None)
+                if any(self.var_holds("anyflag", n) for n in names):
+                    out.append(TagValue(v, any(self.var_holds("flag", n) for n in names), None))
             i += 1
-        return texts, holds, parts
+        return out
+
+    def goflags_values(self, words, read=True):
+        """The -tags values of the last GOFLAGS=... among the words."""
+        out = []
+        for v in words:
+            if v.startswith("GOFLAGS="):
+                out = [self.tag_value(m.group(1), read) for m in GOFLAGS_TAGS.finditer(v)]
+        return out
+
+    def appended_values(self, name):
+        """The -tags values of the appends (+=) to an array that count, in their order: the words
+        they add follow the array's own."""
+        out = []
+        for a in self.assigns.get(name, ()):
+            if a.append and a.counts() and a.values is not None:
+                out += self.tag_values([t for v in a.values for t in (v.split() or [v])])
+        return out
 
     def read_tags(self, text):
         """The tags a -tags value names, each variable in it read where the file assigns it
@@ -1171,38 +843,32 @@ class ShellUnit:
 
     def invocations(self):
         """The Found of each go test or vet: one for the command, or, for a command in a shell
-        function that takes its tags from its calls ("$@") and lacks testhooks itself, where some
-        call passes the function a -tags flag, one for each call, at the call's line."""
+        function that passes on the function's arguments ("$@"), where some call passes the
+        function a -tags value, one for each call, at the call's line, with the call's -tags values
+        in the place of the arguments and the call's GOFLAGS=... where the command has none."""
         for cmd in self.cmds:
             values, sources = self.expanded(cmd)
             found = go_invocation(values)
             if found is None:
                 continue
             gi, cdir, si = found
-            texts, holds, parts = self.tags(values[:gi], values[gi:])
-            if cmd.array_of and not holds:
-                extra = [
-                    a.raw
-                    for a in self.assigns.get(cmd.array_of, ())
-                    if a.counts() and a.values is not None and self.flags_hold(a.values, True)
-                ]
-                texts += extra
-                parts += [None] * len(extra)
-                holds = bool(extra)
-            args = values[si + 1 :]
-            modules = self.command_modules(cmd, args, cdir)
-            if cmd.func and not holds and any(POSITIONAL.search(v) for v in until_args_end(args)):
-                calls = self.callers(cmd.func)
-                if any(self.flags_hold([w.value for w in c.words[i + 1 :]], False) for c, i in calls):
-                    for call, idx in calls:
+            goflags = self.goflags_values(values[:gi])
+            own = self.tag_values(values[gi:])
+            if cmd.array_of:
+                own += self.appended_values(cmd.array_of)
+            modules = self.command_modules(cmd, values[si + 1 :], cdir)
+            if cmd.func and ARGUMENTS in own:
+                calls = [(c, i, self.tag_values([w.value for w in c.words[i + 1 :]])) for c, i in self.callers(cmd.func)]
+                if any(t is not ARGUMENTS for _, _, passed in calls for t in passed):
+                    for call, idx, passed in calls:
                         call_values = [w.value for w in call.words]
-                        call_texts, call_holds, call_parts = self.tags([], call_values[idx:])
+                        spliced = [v for t in own for v in (passed if t is ARGUMENTS else [t])]
+                        value = applied(spliced, goflags or self.goflags_values(call_values[:idx]))
                         text = collapse(" ".join(w.raw for w in call.words))
-                        key = untagged(call_values, idx)
-                        yield Found(call.line, text, texts + call_texts, call_holds, modules, key, parts + call_parts)
+                        yield Found(call.line, text, value, modules, untagged(call_values, idx))
                     continue
             text = collapse(" ".join(w.raw for w in cmd.words))
-            yield Found(sources[gi].line, text, texts, holds, modules, untagged(values, gi), parts)
+            yield Found(sources[gi].line, text, applied(own, goflags), modules, untagged(values, gi))
 
 
 def until_args_end(words):
@@ -1280,6 +946,12 @@ def split_tags(text):
     return frozenset(t for t in re.split(r"[,\s]+", text.replace('"', "").replace("'", "")) if t)
 
 
+def names_testhooks(text):
+    """Whether a -tags text names testhooks as one of its own tags: not as part of a path or of a
+    command substitution's text, beside which a parameter expansion ends a tag."""
+    return "testhooks" in split_tags(EXPANSION.sub(",", SUBSTITUTION.sub(",", text)))
+
+
 def untagged(values, gi):
     """A command's words less its tags (-tags X, --tags X, -tags=X and a GOFLAGS -tags part), as
     one text: its key in --base."""
@@ -1309,37 +981,51 @@ def argv_key(args):
     return collapse(" ".join(out))
 
 
+class TagValue:
+    """A -tags value a command passes go: its text, whether it holds testhooks, and the tags it
+    names (None where the check cannot read them)."""
+
+    __slots__ = ("text", "holds", "tags")
+
+    def __init__(self, text, holds, tags):
+        self.text, self.holds, self.tags = text, holds, tags
+
+
+# Among a command's -tags values, the place of a word that passes on its function's arguments
+# ($@, $1), which a call's -tags values take.
+ARGUMENTS = object()
+
+
+def applied(cmdline, goflags):
+    """The -tags value go applies, None where it is passed none: the command line's last, else
+    GOFLAGS's last, since go keeps the last value of a flag and applies the command line's flags
+    after GOFLAGS's."""
+    values = [v for v in cmdline if v is not ARGUMENTS] or goflags
+    return values[-1] if values else None
+
+
 class Found:
-    """A go test or vet the check read: its line, its text, its tag texts, whether they hold
-    testhooks, its modules, its key in --base, the tags it names (None where it cannot read one of
-    them), and, in a Bazel file, the target or macro that holds it."""
+    """A go test or vet the check read: its line, its text, the -tags value go applies to it (None
+    where it passes none), its modules, its key in --base, and, in a Bazel file, the target or
+    macro that holds it."""
 
-    __slots__ = ("line", "text", "tags", "holds", "modules", "key", "tagset", "target")
+    __slots__ = ("line", "text", "value", "modules", "key", "target")
 
-    def __init__(self, line, text, tags, holds, modules, key, parts, target=None):
-        self.line, self.text, self.tags, self.holds, self.modules, self.key = line, text, tags, holds, modules, key
-        self.tagset = None if any(p is None for p in parts) else frozenset().union(*parts)
-        self.target = target
+    def __init__(self, line, text, value, modules, key, target=None):
+        self.line, self.text, self.value, self.modules, self.key, self.target = line, text, value, modules, key, target
 
+    @property
+    def tags(self):
+        return [self.value.text] if self.value is not None else []
 
-def shell_c_operand(values):
-    """The index, among the words after bash or sh, of the text its -c reads; None if none."""
-    j = 0
-    while j < len(values):
-        v = values[j]
-        if v in ("-o", "+o"):
-            j += 2
-            continue
-        if v.startswith("--"):
-            j += 1
-            continue
-        if v.startswith("-") and len(v) > 1:
-            if "c" in v[1:]:
-                return j + 1 if j + 1 < len(values) else None
-            j += 1
-            continue
-        return None
-    return None
+    @property
+    def holds(self):
+        return self.value is not None and self.value.holds
+
+    @property
+    def tagset(self):
+        """The tags go applies, None where the check cannot read them."""
+        return frozenset() if self.value is None else self.value.tags
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1382,272 +1068,20 @@ class CodeFile:
 
     def holds(self, kind, name):
         """Whether an assignment of the name shows testhooks as a -tags value (value: testhooks or
-        testcheckout.Tags in it), or passes a "-tags" flag (flag: one whose value holds testhooks;
-        anyflag: any)."""
+        testcheckout.Tags in it), or passes a "-tags" flag (anyflag: any; flag: one whose last
+        value, the one go applies, holds testhooks)."""
         for v in self.lookup(name):
             if kind == "value":
                 if TH.search(v) or "testcheckout.Tags" in v:
                     return True
                 continue
-            for m in CODE_FLAG.finditer(v):
-                value = m.group(1) or m.group(2) or ""
-                if kind == "anyflag" or TH.search(value) or "testcheckout.Tags" in value:
-                    return True
+            flags = list(CODE_FLAG.finditer(v))
+            if not flags:
+                continue
+            value = flags[-1].group(1) or flags[-1].group(2) or ""
+            if kind == "anyflag" or TH.search(value) or "testcheckout.Tags" in value:
+                return True
         return False
-
-
-def read_c_string(text, i, quote):
-    j, n, buf = i + 1, len(text), []
-    while j < n:
-        ch = text[j]
-        if ch == "\\":
-            nx = text[j + 1 : j + 2]
-            buf.append({"n": "\n", "t": "\t"}.get(nx, nx))
-            j += 2
-            continue
-        if ch == quote:
-            return j + 1, "".join(buf)
-        if ch == "\n":
-            return j, None
-        buf.append(ch)
-        j += 1
-    return n, None
-
-
-def read_template(text, i):
-    """(end, literal parts, expression texts) of the JS template literal at text[i] == '`'."""
-    j, n, parts, exprs, start = i + 1, len(text), [], [], i + 1
-    while j < n:
-        ch = text[j]
-        if ch == "\\":
-            j += 2
-            continue
-        if ch == "`":
-            parts.append(text[start:j])
-            return j + 1, parts, exprs
-        if ch == "$" and text.startswith("${", j):
-            parts.append(text[start:j])
-            k = j + 2
-            depth = 1
-            while k < n:
-                c = text[k]
-                if c in "\"'":
-                    k, _ = read_c_string(text, k, c)
-                    continue
-                if c == "`":
-                    k = read_template(text, k)[0]
-                    continue
-                if c == "{":
-                    depth += 1
-                elif c == "}":
-                    depth -= 1
-                    if depth == 0:
-                        break
-                k += 1
-            exprs.append(text[j + 2 : k])
-            parts.append(None)
-            j = k + 1
-            start = j
-            continue
-        j += 1
-    parts.append(text[start:n])
-    return n, parts, exprs
-
-
-REGEX_BEFORE_OPS = set("(,=:[!&|?{};+-*%<>~^")
-REGEX_BEFORE_NAMES = {"return", "typeof", "case", "in", "of", "new", "delete", "void", "throw", "yield", "await"}
-IDENT = re.compile(r"[A-Za-z_$][\w$]*")
-NUMBER = re.compile(r"[\w.]+")
-
-
-def skip_regex(text, i):
-    j, n, in_class = i + 1, len(text), False
-    while j < n:
-        ch = text[j]
-        if ch == "\\":
-            j += 2
-            continue
-        if ch == "\n":
-            return None
-        if in_class:
-            in_class = ch != "]"
-        elif ch == "[":
-            in_class = True
-        elif ch == "/":
-            j += 1
-            while j < n and text[j].isalpha():
-                j += 1
-            return j
-        j += 1
-    return None
-
-
-def lex_code(text, lang):
-    """Tokens (kind, value, line, start, end, statement start) of JS, TS or Go: str, tmpl,
-    name, op and x (any other atom)."""
-    toks, i, n, line, prev = [], 0, len(text), 1, None
-    while i < n:
-        c = text[i]
-        if c == "\n":
-            line += 1
-            i += 1
-            continue
-        if c in " \t\r\f\v":
-            i += 1
-            continue
-        if c == "/" and text.startswith("//", i):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if c == "/" and text.startswith("/*", i):
-            j = text.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            line += text.count("\n", i, j)
-            i = j
-            continue
-        if c == "/" and lang == "js" and (
-            prev is None
-            or (prev[0] == "op" and prev[1] in REGEX_BEFORE_OPS)
-            or (prev[0] == "name" and prev[1] in REGEX_BEFORE_NAMES)
-        ):
-            j = skip_regex(text, i)
-            if j is not None:
-                tok = ("x", None, line, i, j, False)
-                i = j
-                toks.append(tok)
-                prev = tok
-                continue
-        if c in "\"'":
-            j, val = read_c_string(text, i, c)
-            tok = ("x" if lang == "go" and c == "'" else "str", val, line, i, j, False)
-            i = j
-        elif c == "`":
-            if lang == "go":
-                j = text.find("`", i + 1)
-                j = n if j < 0 else j + 1
-                tok = ("str", text[i + 1 : j - 1], line, i, j, False)
-            else:
-                j, parts, exprs = read_template(text, i)
-                tok = ("tmpl", (parts, exprs), line, i, j, False)
-            line += text.count("\n", i, j)
-            i = j
-        elif c.isalpha() or c in "_$":
-            m = IDENT.match(text, i)
-            tok = ("name", m.group(), line, i, m.end(), False)
-            i = m.end()
-        elif c.isdigit():
-            m = NUMBER.match(text, i)
-            tok = ("x", None, line, i, m.end(), False)
-            i = m.end()
-        else:
-            tok = ("op", c, line, i, i + 1, False)
-            i += 1
-        toks.append(tok)
-        prev = tok
-    return toks
-
-
-def lex_python(text):
-    """The same tokens for Python and Starlark, from the tokenize module; a string that starts a
-    statement (a docstring) is marked so."""
-    offsets = [0]
-    for m in re.finditer("\n", text):
-        offsets.append(m.end())
-
-    def off(pos):
-        return offsets[pos[0] - 1] + pos[1]
-
-    toks, stmt, fdepth, fstart = [], True, 0, None
-    fs_start = getattr(tokenize, "FSTRING_START", None)
-    fs_end = getattr(tokenize, "FSTRING_END", None)
-    try:
-        for tk in tokenize.generate_tokens(io.StringIO(text).readline):
-            typ = tk.type
-            if fdepth:
-                if typ == fs_start:
-                    fdepth += 1
-                elif typ == fs_end:
-                    fdepth -= 1
-                    if fdepth == 0:
-                        toks.append(("x", None, fstart[2], fstart[0], off(tk.end), False))
-                        stmt = False
-                continue
-            if typ in (tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT):
-                stmt = True
-                continue
-            if typ in (tokenize.COMMENT, tokenize.NL, tokenize.ENCODING, tokenize.ENDMARKER):
-                continue
-            if typ == fs_start:
-                fdepth, fstart = 1, (off(tk.start), None, tk.start[0])
-                continue
-            start, end = off(tk.start), off(tk.end)
-            if typ == tokenize.STRING:
-                try:
-                    val = ast.literal_eval(tk.string)
-                except (ValueError, SyntaxError):
-                    val = None
-                toks.append(("str", val if isinstance(val, str) else None, tk.start[0], start, end, stmt))
-            elif typ == tokenize.NAME:
-                toks.append(("name", tk.string, tk.start[0], start, end, False))
-            elif typ == tokenize.OP:
-                toks.append(("op", tk.string, tk.start[0], start, end, False))
-            else:
-                toks.append(("x", None, tk.start[0], start, end, False))
-            stmt = False
-    except (tokenize.TokenError, SyntaxError) as e:
-        raise Unreadable(f"its tokens do not read as Python or Starlark ({e})") from e
-    return toks
-
-
-class Tokens:
-    """Tokens with their brackets matched: match[open] is its close, parent[k] the open bracket
-    that holds token k (a bracket's parent is the one that holds it)."""
-
-    def __init__(self, toks, text):
-        self.toks, self.text = toks, text
-        self.match = [-1] * len(toks)
-        self.parent = [-1] * len(toks)
-        stack = []
-        for k, tk in enumerate(toks):
-            self.parent[k] = stack[-1] if stack else -1
-            if tk[0] == "op" and tk[1] in "([{" and len(tk[1]) == 1:
-                stack.append(k)
-            elif tk[0] == "op" and tk[1] in ")]}" and len(tk[1]) == 1 and stack:
-                o = stack.pop()
-                self.match[o] = k
-                self.parent[k] = self.parent[o]
-
-    def is_op(self, k, chars):
-        return 0 <= k < len(self.toks) and self.toks[k][0] == "op" and self.toks[k][1] in chars
-
-    def elements(self, c):
-        """The (start, end) token ranges of the elements of the bracket that opens at c."""
-        end = self.match[c] if self.match[c] >= 0 else len(self.toks)
-        out, start = [], c + 1
-        for k in range(c + 1, end):
-            if self.parent[k] == c and self.toks[k][0] == "op" and self.toks[k][1] == ",":
-                if k > start:
-                    out.append((start, k))
-                start = k + 1
-        if end > start:
-            out.append((start, end))
-        return out
-
-    def source(self, a, b):
-        return collapse(self.text[self.toks[a][3] : self.toks[b - 1][4]])
-
-    def array_in(self, a, b):
-        """The bracket that holds an array literal's elements where the range is one: [...] or
-        Go's []T{...}."""
-        if not self.is_op(a, "[") or self.match[a] < 0:
-            return None
-        if self.match[a] == b - 1:
-            return a
-        if self.match[a] == a + 1 and self.is_op(b - 1, "}"):
-            for k in range(a + 2, b):
-                if self.is_op(k, "{"):
-                    return k if self.match[k] == b - 1 else None
-        return None
 
 
 class Arg:
@@ -1748,51 +1182,46 @@ class CodeReader:
         if not (j < len(args) and args[j].lit in ("test", "vet")):
             return None
         text = "go " + " ".join(a.text for a in args)
-        texts, holds, parts = self.argv_tags(args)
         modules = self.argv_modules(k, c, argv_c, pos, cdir)
-        return Found(tk.toks[k][2], text, texts, holds, modules, argv_key(args), parts)
+        return Found(tk.toks[k][2], text, self.argv_value(args), modules, argv_key(args))
 
-    def argv_tags(self, args):
-        """(the tag texts, whether they hold testhooks, and the tags each names, None where it
-        cannot read them), read up to -args or --."""
-        texts, holds, parts, i = [], False, [], 0
+    def argv_value(self, args):
+        """The -tags value go applies to an argv command, None where it passes none: the last, read
+        up to -args or --, of its "-tags", X pairs, "-tags=X" elements, elements that build a -tags
+        flag, and names whose assignment passes one."""
+        values, i = [], 0
         while i < len(args):
             a = args[i]
             if a.lit in ARGS_END:
                 break
             if a.lit in ("-tags", "--tags") and i + 1 < len(args):
                 b = args[i + 1]
-                texts.append(b.text)
-                holds |= self.arg_holds(b, "value")
                 if b.lit is not None:
-                    parts.append(split_tags(b.lit))
+                    tags = split_tags(b.lit)
+                    values.append(TagValue(b.text, "testhooks" in tags, tags))
                 else:
-                    parts.append(frozenset({"testhooks"}) if b.text == "testcheckout.Tags" else None)
+                    tags = frozenset({"testhooks"}) if b.text == "testcheckout.Tags" else None
+                    values.append(TagValue(b.text, self.arg_holds(b, "value"), tags))
                 i += 2
                 continue
             if a.lit is not None:
                 m = TAGS_EQ.match(a.lit)
                 if m:
-                    texts.append(m.group(1))
-                    holds |= bool(TH.search(m.group(1)))
-                    parts.append(split_tags(m.group(1)))
+                    tags = split_tags(m.group(1))
+                    values.append(TagValue(m.group(1), "testhooks" in tags, tags))
             elif "-tags" in a.text:
-                texts.append(a.text)
-                holds |= self.arg_holds(a, "value")
-                parts.append(None)
+                values.append(TagValue(a.text, self.arg_holds(a, "value"), None))
             elif self.arg_holds(a, "anyflag"):
-                texts.append(a.text)
-                holds |= self.arg_holds(a, "flag")
-                parts.append(None)
+                values.append(TagValue(a.text, self.arg_holds(a, "flag"), None))
             i += 1
-        return texts, holds, parts
+        return applied(values, [])
 
     def arg_holds(self, a, kind):
         """Whether an argument shows testhooks as a -tags value (value: in its text, as
         testcheckout.Tags, or through a name whose assignment shows it), or is a name whose
         assignment passes a "-tags" flag (flag: one that holds testhooks; anyflag: any)."""
         if a.lit is not None:
-            return kind == "value" and bool(TH.search(a.lit))
+            return kind == "value" and "testhooks" in split_tags(a.lit)
         if kind == "value" and (TH.search(a.text) or "testcheckout.Tags" in a.text):
             return True
         return any(self.code.holds(kind, n) for n in CODE_NAME.findall(CODE_LIT.sub(" ", a.text)))
@@ -1989,6 +1418,18 @@ def bazel_invocations(path, text, modules):
                 return cd_state(b.lit, ROOT_CD)
         return None
 
+    def step_dir(c):
+        """The directory, from the root, a step_test's directory = "<dir>" names, where the bracket
+        at c is an argument of that step_test."""
+        p = tk.parent[c]
+        if not (tk.is_op(p, "(") and p > 0 and tk.toks[p - 1][:2] == ("name", "step_test")):
+            return None
+        for a, b in tk.elements(p):
+            toks = tk.toks[a:b]
+            if len(toks) == 3 and toks[0][:2] == ("name", "directory") and tk.is_op(a + 1, "=") and toks[2][0] == "str":
+                return cd_state(toks[2][1], ROOT_CD) if toks[2][1] is not None else None
+        return None
+
     for c in range(len(tk.toks)):
         if not tk.is_op(c, "["):
             continue
@@ -1998,8 +1439,10 @@ def bazel_invocations(path, text, modules):
         if found is None:
             continue
         gi, cdir, si = found
-        texts, holds, parts = unit.tags(values[:gi], values[gi:])
+        value = applied(unit.tag_values(values[gi:]), unit.goflags_values(values[:gi]))
         cd = in_dir(args[:gi])
+        if cd is None:
+            cd = step_dir(c)
         if cdir is not None:
             modules_found = unit.dir_modules(cd_state(cdir, cd), values[si + 1 :])
         elif cd is not None:
@@ -2007,7 +1450,7 @@ def bazel_invocations(path, text, modules):
         else:
             modules_found = modules.location(path)
         key = untagged(values, gi)
-        yield Found(args[gi].line, " ".join(values[gi:]), texts, holds, modules_found, key, parts, bazel_target(tk, c))
+        yield Found(args[gi].line, " ".join(values[gi:]), value, modules_found, key, bazel_target(tk, c))
 
     for first, (end, value, line) in strings.items():
         shell = value.replace("$$", "$")
@@ -2021,6 +1464,8 @@ def bazel_invocations(path, text, modules):
         cd = None
         if in_list:
             cd = in_dir([arg for (a, _), arg in zip(tk.elements(p), list_args(p)) if a < first])
+            if cd is None:
+                cd = step_dir(p)
         sub = ShellUnit(path, modules)
         sub.parse(lex_shell(shell, line), Scope(cd, None, "top"))
         target = bazel_target(tk, first)
@@ -2123,8 +1568,8 @@ def models_invocations(path, text, modules):
             words = "go test -trimpath -count=1".split() + (["-tags", ",".join(tags)] if tags else [])
             words += [entry.get("package", "")] + (["-run", entry["run"]] if entry.get("run") else [])
             module = modules.of_path(entry.get("module", ""))
-            texts = [",".join(tags)] if tags else []
-            found.append(Found(line, " ".join(words), texts, "testhooks" in tags, {module} if module else set(), untagged(words, 0), [frozenset(tags)]))
+            value = TagValue(",".join(tags), "testhooks" in tags, frozenset(tags)) if tags else None
+            found.append(Found(line, " ".join(words), value, {module} if module else set(), untagged(words, 0)))
     return found
 
 
@@ -2189,16 +1634,21 @@ def tracked_files(root):
     return sorted(os.path.relpath(p, root) for p in walk(Path(root)))
 
 
-def file_kind(root, path):
+def file_kind(path, first_line):
+    """The kind of a file, by its path, else sh where its first line, which first_line() reads
+    only then, opens with a bash or sh shebang."""
     kind = kind_of(path)
     if kind is not None:
         return kind
+    return "sh" if SHEBANG.match(first_line()[:256]) else None
+
+
+def disk_first_line(root, path):
     try:
         with open(os.path.join(root, path), "rb") as f:
-            head = f.readline(256)
+            return f.readline(256)
     except OSError:
-        return None
-    return "sh" if SHEBANG.match(head) else None
+        return b""
 
 
 def read_text(root, path):
@@ -2238,12 +1688,13 @@ def judge(path, found):
 class ExceptionEntry:
     """One line of the exceptions file: the path, the command it excuses (its text exactly as the
     check prints it before the cut; in a BUILD.bazel or .bzl file, the name of the target or macro
-    that holds it), the count of failing commands it excuses, and why."""
+    that holds it) and the count of failing commands it excuses. Its reason column, which must not
+    be empty, is for the reader."""
 
-    __slots__ = ("line", "path", "match", "count", "reason", "used")
+    __slots__ = ("line", "path", "match", "count", "used")
 
-    def __init__(self, line, path, match, count, reason):
-        self.line, self.path, self.match, self.count, self.reason = line, path, match, count, reason
+    def __init__(self, line, path, match, count):
+        self.line, self.path, self.match, self.count = line, path, match, count
         self.used = 0
 
     def excuses(self, failure):
@@ -2268,7 +1719,7 @@ def load_exceptions(root):
                 note = "malformed exception: wants <path><TAB><command, or Bazel target><TAB><count><TAB><reason>"
                 malformed.append(Failure(EXCEPTIONS_PATH, n, note=note))
                 continue
-            entries.append(ExceptionEntry(n, parts[0], parts[1], int(parts[2]), parts[3]))
+            entries.append(ExceptionEntry(n, parts[0], parts[1], int(parts[2])))
     return entries, malformed
 
 
@@ -2279,7 +1730,7 @@ def read_tree(root, files, modules):
     for path in files:
         if SKIP.search(path):
             continue
-        kind = file_kind(root, path)
+        kind = file_kind(path, lambda: disk_first_line(root, path))
         if kind is None:
             continue
         try:
@@ -2337,43 +1788,6 @@ def check(root, files, modules):
     return not failures
 
 
-def controls(root, files, modules):
-    """Each control: the tree read as the check reads it, its exceptions applied, with the control's
-    file holding its fix reverted in memory, must fail naming that file at the reverted text."""
-    found, _ = read_tree(root, files, modules)
-    tree = dict(found)
-    tracked = set(files)
-    exceptions, _ = load_exceptions(root)
-    ok = True
-    for path, fixed, reverted in CONTROLS:
-        text = read_text(root, path) if path in tracked and os.path.isfile(os.path.join(root, path)) else ""
-        count = text.count(fixed)
-        kind = None if SKIP.search(path) else file_kind(root, path)
-        if count != 1 or kind is None:
-            why = f"the fixed text is in it {count} times, not once" if count != 1 else "the check does not read it"
-            print(f"FAIL control {path}: control stale: {why}: {cut(collapse(fixed))}")
-            ok = False
-            continue
-        start = text.index(fixed)
-        first = text.count("\n", 0, start) + 1
-        last = first + reverted.count("\n")
-        changed = text[:start] + reverted + text[start + len(fixed) :]
-        try:
-            changed_found = invocations_of(path, kind, changed, modules)
-        except Unreadable as e:
-            print(f"FAIL control {path}: with the fix reverted it is unreadable: {e}")
-            ok = False
-            continue
-        failures = evaluate(list({**tree, path: changed_found}.items()), exceptions)[0]
-        named = [f for f in failures if f.note is None and f.path == path and first <= f.line <= last]
-        if named:
-            print(f"control {path}:{named[0].line}: named with the fix reverted: {named[0]}")
-        else:
-            print(f"FAIL control {path}: with the fix reverted at lines {first}-{last}, the check names no failure there")
-            ok = False
-    return ok
-
-
 def git_out(root, *args, stdin=None):
     return subprocess.run(["git", "-C", root, *args], input=stdin, capture_output=True, check=True).stdout
 
@@ -2395,16 +1809,29 @@ def base_texts(root, commit, paths):
     return texts
 
 
-def text_kind(path, text):
-    kind = kind_of(path)
-    if kind is not None:
-        return kind
-    return "sh" if SHEBANG.match(text.split("\n", 1)[0].encode()[:256]) else None
+def keeps(base, head):
+    """Whether a command in the tree holds every tag the same command at REV has, testhooks aside."""
+    return base.tagset is not None and head.tagset is not None and not base.tagset - {"testhooks"} - head.tagset
+
+
+def pair_commands(bases, heads):
+    """[(command at REV, command in the tree)] of the commands of one key, each list in line order:
+    each command at REV first with the first free command in the tree that keeps all its tags,
+    then those left in order."""
+    free, rest, out = list(heads), [], []
+    for b in bases:
+        h = next((h for h in free if keeps(b, h)), None)
+        if h is None:
+            rest.append(b)
+        else:
+            free.remove(h)
+            out.append((b, h))
+    return out + list(zip(rest, free))
 
 
 def compare(root, rev, files, modules):
-    """--base: each envoy command of the tree paired with the same command at rev, failing where
-    it lost a tag it had there."""
+    """--base: each command the check holds to testhooks (its module envoy or unknown) paired with
+    the same command at rev, failing where it lost a tag it had there."""
     try:
         top = git_out(root, "rev-parse", "--show-toplevel").decode().strip()
         commit = git_out(root, "rev-parse", "--verify", "--end-of-options", rev + "^{commit}").decode().strip()
@@ -2421,28 +1848,27 @@ def compare(root, rev, files, modules):
     found, failures = read_tree(root, files, modules)
     heads = {}
     for path, commands in found:
-        envoy = sorted((f for f in commands if ENVOY in f.modules), key=lambda f: f.line)
-        if envoy:
-            heads[path] = envoy
+        held = [f for f in commands if ENVOY in f.modules or not f.modules]
+        if held:
+            heads[path] = held
     texts = base_texts(root, commit, sorted(heads)) if heads else {}
     pairs = base_unread = head_unread = 0
     for path, head in sorted(heads.items()):
         text = texts.get(path)
-        kind = text_kind(path, text) if text is not None else None
+        kind = file_kind(path, lambda: text.split("\n", 1)[0].encode()) if text is not None else None
         base = []
         if kind is not None:
             try:
                 base = invocations_of(path, kind, text, base_modules)
             except Unreadable:
                 base = []
-        queues = defaultdict(deque)
+        bases, by_key = defaultdict(list), defaultdict(list)
         for b in sorted(base, key=lambda f: f.line):
-            queues[b.key].append(b)
-        for h in head:
-            queue = queues.get(h.key)
-            if not queue:
-                continue
-            b = queue.popleft()
+            bases[b.key].append(b)
+        for h in sorted(head, key=lambda f: f.line):
+            by_key[h.key].append(h)
+        matched = [pair for key, hs in by_key.items() for pair in pair_commands(bases.get(key, []), hs)]
+        for b, h in sorted(matched, key=lambda pair: pair[1].line):
             pairs += 1
             if b.tagset is None:
                 base_unread += 1
@@ -2468,9 +1894,7 @@ def main(argv):
         description="Fails on each go test or go vet of the Envoy module whose tags lack testhooks.",
     )
     parser.add_argument("--root", help="the tree to read (default: the working directory)")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--controls", action="store_true", help="hold the check to naming each control, over the tree")
-    mode.add_argument("--base", metavar="REV", help="compare each envoy command's tags with the same command at REV")
+    parser.add_argument("--base", metavar="REV", help="compare each envoy command's tags with the same command at REV")
     args = parser.parse_args(argv)
     root = args.root if args.root is not None else os.getcwd()
     if not os.path.isdir(root):
@@ -2480,8 +1904,6 @@ def main(argv):
     modules = Modules(os.path.dirname(p) for p in files if p.endswith("/go.mod"))
     if args.base is not None:
         return compare(root, args.base, files, modules)
-    if args.controls:
-        return 0 if controls(root, files, modules) else 1
     return 0 if check(root, files, modules) else 1
 
 

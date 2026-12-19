@@ -1344,7 +1344,10 @@ with_tools_test(
 # Job test-arm64: the production unit, scripts/production-unit.sh in the module's tree: every test
 # of the test files only the untagged build compiles (the !testhooks files, which no go_test of the
 # module compiles, since each builds with testhooks), as scripts/testfuncs reads them with
-# go/parser, run untagged with the declared Go SDK, each held to its own top-level pass. The named
+# go/parser, run untagged with the declared Go SDK, each held to its own top-level pass. A fuzz
+# target or an example in those files, which go test -run would run beside the tests, fails it, as
+# does a test file both builds leave out whose //go:build expression negates testhooks
+# (natslive && !testhooks), whose tests no run executes; it names each by file and line. The named
 # tests after the script are the production-path tests both builds compile that must also pass
 # untagged. The Postgres service serves the tests that open a database, cmd/dispatch's
 # TestTheProductionBuildServesNoHook among them, which starts the untagged binary and fails on a

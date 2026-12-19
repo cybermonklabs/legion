@@ -15,7 +15,7 @@ package policy_test
 //
 //	git worktree add --detach <tmp>/guard-base 545b2116
 //	sed -e 's#envoy/internal/cipher/secretstore/memory#envoy/internal/broker/secrets#' -e 's#envoy/internal/cipher/#envoy/internal/broker/#' -e 's/memory\.Secret/secrets.LocalSecret/g; s/memory\.New/secrets.NewLocal/g; s/\*memory\.Store/*secrets.Local/g' packages/envoy/internal/cipher/policy/rollbackguard_base_test.go > <tmp>/guard-base/packages/envoy/internal/broker/policy/rollbackguard_base_test.go
-//	go test -C <tmp>/guard-base/packages/envoy -tags testhooks ./internal/broker/policy -run TestTheRollbackGuardBaseAnswersAreRecorded -count=1 -v -args -write-rollback-golden
+//	go test -C <tmp>/guard-base/packages/envoy ./internal/broker/policy -run TestTheRollbackGuardBaseAnswersAreRecorded -count=1 -v -args -write-rollback-golden
 //	cp <tmp>/guard-base/packages/envoy/internal/broker/policy/testdata/rollback-guard-merge-base.json packages/envoy/internal/cipher/policy/testdata/
 //
 // Never regenerate it at a later commit: a later broker reads the guard as no requester, so a

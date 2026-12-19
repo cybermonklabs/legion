@@ -13,7 +13,7 @@ package policy_test
 //
 //	git archive 233828e4aeb packages/envoy | tar -x -C <tmp>
 //	sed -e 's#envoy/internal/cipher/secretstore/memory#envoy/internal/cipher/secrets#' -e 's/memory\.Secret/secrets.LocalSecret/g; s/memory\.New/secrets.NewLocal/g; s/\*memory\.Store/*secrets.Local/g' packages/envoy/internal/cipher/policy/kindsguard_base_test.go > <tmp>/packages/envoy/internal/cipher/policy/kindsguard_base_test.go
-//	go test -C <tmp>/packages/envoy -tags testhooks ./internal/cipher/policy -run TestTheKindsGuardBaseAnswersAreRecorded -count=1 -v -args -write-kinds-guard-golden
+//	go test -C <tmp>/packages/envoy ./internal/cipher/policy -run TestTheKindsGuardBaseAnswersAreRecorded -count=1 -v -args -write-kinds-guard-golden
 //	cp <tmp>/packages/envoy/internal/cipher/policy/testdata/kinds-guard-merge-base.json packages/envoy/internal/cipher/policy/testdata/
 //
 // Never regenerate it at a later commit: a later broker reads the guard as no requester, so a

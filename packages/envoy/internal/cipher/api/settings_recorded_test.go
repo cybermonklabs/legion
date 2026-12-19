@@ -8,7 +8,7 @@ package api_test
 //
 //	git worktree add --detach <tmp>/main 67bcd7c78393
 //	git show 414d2709f4b4:packages/envoy/internal/cipher/api/settings_recorded_test.go > <tmp>/main/packages/envoy/internal/cipher/api/settings_recorded_test.go
-//	go test -C <tmp>/main/packages/envoy -tags testhooks ./internal/cipher/api/ -run TestSettingsRecordedOnMain -args -record
+//	go test -C <tmp>/main/packages/envoy ./internal/cipher/api/ -run TestSettingsRecordedOnMain -args -record
 //	cp <tmp>/main/packages/envoy/internal/cipher/api/testdata/settings-recorded-on-main-*.json packages/envoy/internal/cipher/api/testdata/
 //	git worktree remove --force <tmp>/main
 //

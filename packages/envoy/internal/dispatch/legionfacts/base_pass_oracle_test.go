@@ -9,7 +9,7 @@ package legionfacts
 //	d=$(mktemp -d "$TMPDIR/base-fa1a7917.XXXXXX") && git archive fa1a7917 | tar -x -C "$d"
 //	cp packages/envoy/internal/dispatch/legionfacts/base_pass_oracle_test.go "$d/packages/envoy/internal/dispatch/legionfacts/"
 //	(cd "$d/packages/envoy" && DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" LEGIONFACTS_RECORD_BASE_PASS=1 \
-//		go test -tags testhooks -count=1 -run '^TestAPassWritesTheBasesFactsAndFilings$' -v ./internal/dispatch/legionfacts/)
+//		go test -count=1 -run '^TestAPassWritesTheBasesFactsAndFilings$' -v ./internal/dispatch/legionfacts/)
 //	cp "$d/packages/envoy/internal/dispatch/legionfacts/testdata/fa1a7917-pass.json" packages/envoy/internal/dispatch/legionfacts/testdata/
 //
 // Run from the workspace root. A second recording must write the same bytes. All timestamps

@@ -136,14 +136,16 @@ def tree_checks_targets():
     # Job test-arm64: the Envoy test-tag check over fixture trees, each read by the real
     # envoy_test_tags.py with --root: each form of an untagged go test or vet of the Envoy module it
     # names by file and line, each it leaves alone, exceptions held to their exact command and
-    # count, --base over a fixture git repository, and --controls over fixture copies of its control
-    # files. It reads YAML with the declared PyYAML.
+    # count, --base over a fixture git repository, and fixture copies of five fixes of the tree,
+    # each passing with its fix and named at its line without it. It reads YAML with the declared
+    # PyYAML.
     tool_harness_test(
         name = "envoy_test_tags_test",
         src = "envoy-test-tags.test.sh",
         data = [
             "envoy-test-tags-exceptions.txt",
             "envoy_test_tags.py",
+            "source_tokens.py",
             "test-lib.sh",
             "workflow_paths.py",
         ],

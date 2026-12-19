@@ -11,7 +11,7 @@ package aws_test
 //	git worktree add --detach <tmp>/main f57cfa7e2ffe
 //	git show 414d2709f4b4:packages/envoy/internal/cipher/secrets/source_recorded_test.go > <tmp>/main/packages/envoy/internal/cipher/secrets/source_recorded_test.go
 //	git show 414d2709f4b4:packages/envoy/internal/cipher/secrets/export_test.go > <tmp>/main/packages/envoy/internal/cipher/secrets/export_test.go
-//	go test -C <tmp>/main/packages/envoy -tags testhooks ./internal/cipher/secrets/ -run TestSourceFormatRecordedOnMain -args -record
+//	go test -C <tmp>/main/packages/envoy ./internal/cipher/secrets/ -run TestSourceFormatRecordedOnMain -args -record
 //	cp <tmp>/main/packages/envoy/internal/cipher/secrets/testdata/source-recorded-on-main-aws.json packages/envoy/internal/cipher/secretstore/aws/testdata/
 //	git worktree remove --force <tmp>/main
 //
