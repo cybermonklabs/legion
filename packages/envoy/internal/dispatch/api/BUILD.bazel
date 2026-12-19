@@ -777,6 +777,7 @@ go_library(
         "session_answers.go",
         "settings_delivery.go",
         "settings_legion.go",
+        "sight.go",
         "slow_write_hook.go",
         "source_maps.go",
         "spec_form.go",
@@ -1812,6 +1813,9 @@ go_test(
         "round_trip_replacement_words_test.go",
         "route_facts_layout_test.go",
         "route_owner_lock_test.go",
+        "route_pass_graph_test.go",
+        "route_pass_test.go",
+        "route_pass_values_test.go",
         "route_xid_window_documents_test.go",
         "route_xid_window_issues_test.go",
         "route_xid_window_messages_test.go",
@@ -1935,6 +1939,11 @@ go_test(
         "session_answers_test.go",
         "settings_delivery_test.go",
         "settings_legion_test.go",
+        "sight_fixture_test.go",
+        "sight_named_rows_test.go",
+        "sight_seeds_test.go",
+        "sight_test.go",
+        "sight_walk_test.go",
         "socket_admission_test.go",
         "source_maps_test.go",
         "spec_form_bound_plain_test.go",
@@ -2258,6 +2267,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/searchtest",
@@ -2310,6 +2320,9 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@org_golang_x_sync//semaphore",
+        "@org_golang_x_tools//go/packages",
+        "@org_golang_x_tools//go/ssa",
+        "@org_golang_x_tools//go/ssa/ssautil",
     ],
 )
 
@@ -2611,6 +2624,30 @@ go_test_part(
         "//packages/contracts:testdata/approval-readers.json",
         "//packages/envoy:tree",
     ],
+    deadline = 900,
+    env = {},
+    services = [],
+    tags = ["resources:memory:7500"],
+    tools = [
+        "go",
+        "source_tree",
+    ],
+)
+
+# The route pass (route_pass_test.go, `//go:build !race`): it loads this package and every package
+# it imports from source with the declared go and module proxy (go/packages) in the tree of the
+# module's files (source_tree), builds the module's packages to SSA, and walks every GET route's
+# handler, so no database or other service is started. It runs in the plain build alone: the race
+# build would slow the type checker several times over.
+# keep
+go_test_part(
+    name = "api_route_pass_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(["TestTheRoutePassPairIsTheLedgers"]),
+    ],
+    data = ["//packages/envoy:tree"],
     deadline = 900,
     env = {},
     services = [],
