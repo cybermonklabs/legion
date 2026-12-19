@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -23,11 +24,13 @@ import (
 // from where the work stands, the report of the step that ended, handoff, the row that report
 // completed (startReport), and the move's reason; the entry is raised and the run opened (enter),
 // and the start is queued (started), carrying the original owed identity and its opening
-// generation. from is the phase the move left and movedBack whether it went back. It answers
+// generation. from is the phase the move left and movedBack whether it went back. agentWaitSince is
+// the moment the core's await_agent holds the start from where owed is that await's start
+// obligation, which the start keeps its wait from (keepStart), and zero otherwise. It answers
 // whether it started the step: a step whose role or model the deployment no longer defines starts
 // nothing (refuseLostStart), and its obligation stays open.
 func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, role claim.Role, handoff record.PhaseRow,
-	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+	from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -38,7 +41,7 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	}
 	marks := owedStartMarks(owed, obligationGeneration)
 	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from,
-		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed)}, marks, taskPull{})
+		StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}, marks, taskPull{})
 }
 
 // refuseLostStart refuses the start of s's step at the place its task stands, whose role or model
@@ -213,12 +216,12 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // take of a merge already made. It enters place and no other: the move's own place is the core's.
 // The end of the run the task left is the core's too (its end_step): arrive's naming of that end
 // is put back as the core left it. handoff is the report of the step that ended, movedBack whether
-// the move went back and reason its reason. The core tells the move's notices itself, so the move
-// tells none. It answers whether it started the step: where the deployment no longer defines the
-// role or model of the step at place, the move stands and nothing of the step's start runs
-// (refuseLostStart), so its obligation stays open.
+// the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the move's
+// notices itself, so the move tells none. It answers whether it started the step: where the
+// deployment no longer defines the role or model of the step at place, the move stands and nothing
+// of the step's start runs (refuseLostStart), so its obligation stays open.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
-	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64,
+	handoff record.PhaseRow, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -256,7 +259,7 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 	move := moveStart{into: to, role: s.walk.endingRole(to), pull: pull, owedEffect: m.owedEffect, obligation: m.obligation,
 		obligationGeneration: m.obligationGeneration,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: reason, StepWaitFrom: from, StartMovedBack: movedBack,
-			AgentWaitEffect: agentWaitEffectOf(owed)}}
+			AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
 	return true, e.startMove(ctx, tx, s, pr, move)
 }
 
