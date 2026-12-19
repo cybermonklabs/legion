@@ -435,9 +435,11 @@ check "and says the replaced archive's attestation verifies" \
   "$(contains "$out" "^jj-pin-attestation: jj: the attestation of jj-v2.97.0-x86_64-unknown-linux-musl.tar.gz (sha256 $repacked_x86) in .github/ci-tools-attestations/sha256-$repacked_x86.jsonl verifies for cli/cli, made by $cli_identity on refs/heads/trunk$")"
 
 echo "case: a changed pin whose base commits no trusted root fails before gh is asked and names the command that writes it"
-# Its control: an overlay that verifies without the base's trusted root, so gh would read the TUF
-# repositories over the network, fails it.
-no_root=1 run_case no-root genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
+# The head commits a root of its own, so a script that fell back to the head's root where the base
+# holds none would ask gh and fail the case. Its control: an overlay that verifies without the base's
+# trusted root, so gh would read the TUF repositories over the network, fails it; so does one that
+# falls back to the head's root.
+no_root=1 head_root='{"a root the change committed":true}' run_case no-root genuine "${old[@]}" cli/cli 2.98.0 address "${cli_from[@]}"
 check "exits 1" "$(is "$status" 1)"
 check "and asked gh nothing" "$(is "$gh_calls" "")"
 check "names the trusted root a change of its own must commit and the command that writes it" \
