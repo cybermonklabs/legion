@@ -1388,6 +1388,9 @@ func (s *planTaskScan) task() (PlanTask, error) {
 	if len(task.JoinReported) == 0 {
 		task.JoinReported = nil
 	}
+	if len(task.Reruns) == 0 {
+		task.Reruns = nil
+	}
 	var err error
 	if task.Counts.BackwardMoves, err = decodeBackwardMoves(s.moves); err != nil {
 		return PlanTask{}, fmt.Errorf("task %s of %s: %w", task.Task, task.Issue, err)
