@@ -10,8 +10,9 @@ body: |-
   (migrations `20261218171509` and `20261218171510`); a boot fill writes the chains of the rows
   stored before (`priority_members_chain_fill`, `20261218171511`), and the priorities read walks
   the issues until that fill is done. Every function that keeps `priority_members` runs as its
-  owner with `search_path` set to `pg_catalog, public`. Each access-log request line names the
-  commit its process serves (`commit`), and `/metrics` serves
+  owner with `search_path` set to `pg_catalog, public`. Each access-log request line, and the line
+  of each member of a read of several, names the commit its process serves (`commit`), and
+  `/metrics` serves
   `envoy_dispatch_priorities_request_duration_seconds`, which times each priorities read by API
   version, full or summary form, and response status class.
 time: 2026-12-18T17:15:00Z
