@@ -62,7 +62,7 @@ func GraphMigrationRefusals(m pgmigrate.Migration, foundation int, legacy bool, 
 	later := !receipted
 	definitions := graphDefinitions(statements, later)
 	added := graphAddedColumns(statements)
-	hidden := hiddenGraphWriters(definitions, added, later)
+	hidden := hiddenGraphWriters(statements, definitions, added, later)
 	schema := graphSchemaOf(definitions, hidden, added).withTriggers(statements)
 	graph := writesGraph(statements, hidden, schema, later)
 	var refusals []string
@@ -349,9 +349,10 @@ func writesGraph(statements []sqlStatement, hidden map[string]bool, schema graph
 // hiddenGraphWriters names, by the last part of their names, the definitions whose executable
 // bodies write graph data, call the protocol, or reach another hidden writer. includeDDL also
 // counts graph-table DDL; columns is what the file says about the columns it adds
-// (graphAddedColumns).
-func hiddenGraphWriters(definitions []graphDefinition, columns graphColumns, includeDDL bool) map[string]bool {
-	defined := graphSchemaOf(definitions, nil, columns)
+// (graphAddedColumns), and statements are the file's own, whose schema triggers an ENABLE ALWAYS
+// in a body may name (withTriggers).
+func hiddenGraphWriters(statements []sqlStatement, definitions []graphDefinition, columns graphColumns, includeDDL bool) map[string]bool {
+	defined := graphSchemaOf(definitions, nil, columns).withTriggers(statements)
 	hidden := map[string]bool{}
 	for {
 		changed := false
