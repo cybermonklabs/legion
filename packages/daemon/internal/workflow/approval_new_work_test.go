@@ -157,6 +157,34 @@ func approvedAtItsMerge(t *testing.T, key string) *retroRig {
 	return r
 }
 
+// A dismissal of a review of the task's own pull request at its merge resets the approval
+// (INFRA-3570 spec v117, R13: "a dismissal"), whichever review it dismissed: the approval reads no
+// with the dismissal's reason, the merger holds, and the reviewer's step runs again in place, the task
+// kept at its merge.
+func TestADismissalAtTheMergeResetsTheApprovalAndRunsTheReviewerAgain(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	r := approvedAtItsMerge(t, key)
+	before := taskOf(t, r.pool, r.engine, key)
+	r.at(time.Hour)
+	if result := r.apply("dismissal", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 999, State: "dismissed",
+		Author: "a-person", SubmittedAt: r.engine.Now()}); result.Refusal != nil {
+		t.Fatalf("the dismissal was refused: %+v", result.Refusal)
+	}
+	want := record.Approval{ResetWhy: "a review was dismissed", MergerTold: "hold@" + headOne}
+	if got := recordedPR(t, r.pool, key).Approval; got == nil || *got != want {
+		t.Fatalf("the approval after the dismissal = %+v, want %+v", got, want)
+	}
+	task := taskOf(t, r.pool, r.engine, key)
+	if task.Place != before.Place || len(task.Reruns) != 1 {
+		t.Fatalf("task a after the dismissal is at %+v with reruns %v, want it at its merge %+v with the reviewer's rerun owed", task.Place,
+			task.Reruns, before.Place)
+	}
+	if run := reviewerRunAt(t, r, key, task.Reruns[0]); run != "open" {
+		t.Fatalf("the reviewer's run at its own place after the dismissal is %q, want open", run)
+	}
+}
+
 // A reset of the approval at the merge runs end to end (INFRA-3570 spec v117, R13 and R24; LEGION
 // 2026-12-17 23:31Z, points 1-3; CHECK's runner contract of 2026-12-19 04:15Z): a new commit that is
 // no merge of main sets the approval to no and the merger holds; the reviewer's step runs again in

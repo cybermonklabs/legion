@@ -179,7 +179,8 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 		return err
 	}
 	s := start{subject: subject, owe: f, on: on, identity: identity, enters: claimMove(ctx, o.Task, o.Place), release: claimRelease(ctx, o.Task, o.Place),
-		waited: o.FromAgentWait, rerun: rerunOwe(on, o)}
+		rerun: rerunOwe(on, o)}
+	s.waited = o.FromAgentWait && !s.rerun
 	if s.rerun {
 		s.reason = o.Reason
 	}
@@ -211,11 +212,12 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 	return c.start(ctx, tx, s)
 }
 
-// rerunOwe says whether o is the core's start of a stale step in place at the merge (oweRerun): it
-// carries no report and no failed input, and its place is the first of the task's reruns, which
-// Save wrote before the carrier runs, while the task stands at another place.
+// rerunOwe says whether o is the core's start of a stale step in place at the merge (oweRerun, or
+// agentAvailable's release of its held start, FromAgentWait): it carries no report and no failed
+// input, and its place is the first of the task's reruns, which Save wrote before the carrier runs,
+// while the task stands at another place.
 func rerunOwe(on owed, o workflow.Owe) bool {
-	return !o.FromAgentWait && o.Report == (workflow.Handoff{}) && o.Failed == (workflow.FailedInput{}) &&
+	return o.Report == (workflow.Handoff{}) && o.Failed == (workflow.FailedInput{}) &&
 		len(on.line.task.Reruns) > 0 && on.line.task.Reruns[0] == o.Place && on.line.task.Place != on.place
 }
 

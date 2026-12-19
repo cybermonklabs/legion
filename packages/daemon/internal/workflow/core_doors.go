@@ -44,12 +44,14 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // StartRerunStep starts role's step of task at place again in place, the step whose pass went
 // stale with the approval of the task's own pull request, while the task stands at its merge
 // (INFRA-3570 S3; R13, R24: "That step runs again at the new head while the task stays at its
-// merge"; LEGION 2026-12-17 23:31Z, points 1-3; the core's oweRerun): the task keeps its place, its
-// state and its wait, and the step's run at place opens with a new entry, its task composed from
-// where the work stands and reason, the words the core tells a stale step, with no report, since no
-// step reported it; the start carries owed and its opening generation, as StartStep's does. It
-// answers whether it started the step: a step whose role or model the deployment no longer defines
-// starts nothing (refuseLostStart), and its obligation stays open.
+// merge"; LEGION 2026-12-17 23:31Z, points 1-3; the core's oweRerun, or agentAvailable's release of
+// its held start): the task keeps its place and its state, and the step's run at place opens with a
+// new entry, its task composed from where the work stands and reason, the words the core tells a
+// stale step, with no report, since no step reported it; the start carries owed and its opening
+// generation, as StartStep's does. A wait for an agent the task's row holds is the rerun's own,
+// which the task at its merge holds for it (the adapter's rerunWait): the start ends it, and the
+// task waits for nothing. It answers whether it started the step: a step whose role or model the
+// deployment no longer defines starts nothing (refuseLostStart), and its obligation stays open.
 func (e *Engine) StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role,
 	reason string, owed record.ObligationRef, obligationGeneration uint64,
 ) (bool, error) {
@@ -57,13 +59,19 @@ func (e *Engine) StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return false, err
 	}
-	// The start reads the step at its own place, not the merge the task stands at, and leaves the
-	// task's wait alone: the task itself waits for nothing while its stale step runs again.
-	s.walk.Place, s.walk.Wait, s.walk.WaitSince = place, record.StepWaitNone, nil
 	if why, named, lost := s.walk.lostWork(place, e.cfg.Deployment); lost {
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}
-	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Merging},
+	if s.walk.Wait == record.StepWaitAgent {
+		if err := e.store.SetStepWait(ctx, tx, issue.Key, issue.Generation, task, record.StepWaitNone, nil); err != nil {
+			return false, err
+		}
+	}
+	// The start reads the step at its own place, not the merge the task stands at. An await_agent
+	// (owed names a start obligation) keeps the start on the task's row for the start after the wait
+	// (keepStart), which is the rerun's wait the task's row holds.
+	s.walk.Place, s.walk.Wait, s.walk.WaitSince = place, record.StepWaitNone, nil
+	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Merging, AgentWaitEffect: agentWaitEffectOf(owed)},
 		owedStartMarks(owed, obligationGeneration), taskPull{})
 }
 

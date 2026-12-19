@@ -1501,12 +1501,19 @@ func linkName(links *linkIndex, repository ghrepo.Repository, number int) string
 	return repository.String()
 }
 
+// decodeReview decodes a review event: a submitted review, and a dismissed one (GitHub's action
+// `dismissed`, whose review state reads `dismissed`), which the workflow core takes back the
+// decisions of and which resets the approval of the task's own pull request (INFRA-3570 spec v117,
+// R13: "a dismissal"). Every other review action decides nothing and is no fact.
 func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string]json.RawMessage) (Fact, []string, error) {
 	number, action, ok := githubIdentity(raw)
-	if !ok || action != "submitted" {
+	if !ok || action != "submitted" && action != "dismissed" {
 		return nil, nil, nil
 	}
 	state, _ := rawString(raw, "state")
+	if action == "dismissed" {
+		state = "dismissed"
+	}
 	commitID, _ := rawString(raw, "commit_id")
 	headSHA, _ := rawString(raw, "head_sha")
 	author, _ := rawString(raw, "author")

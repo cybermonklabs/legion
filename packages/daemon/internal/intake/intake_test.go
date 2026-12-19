@@ -2444,6 +2444,49 @@ func TestDecodingCarriesTheReviewOrder(t *testing.T) {
 	}
 }
 
+// A dismissal of a review is a review fact whose state reads dismissed, naming the review it
+// dismissed (INFRA-3570 spec v117, R13: "a dismissal" resets the approval; the workflow core takes
+// back the decisions the review gave): the decoder takes GitHub's `dismissed` action, whatever state
+// the listener's payload carries, and every other review action but `submitted` is still no fact.
+func TestADismissedReviewIsDecodedAsADismissal(t *testing.T) {
+	t.Parallel()
+	decode := func(t *testing.T, set map[string]any) decodedMessage {
+		t.Helper()
+		var envelope map[string]any
+		if err := json.Unmarshal(capturedGitHubEnvelope(t, "review.json"), &envelope); err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(envelope["payload"].(string)), &payload); err != nil {
+			t.Fatal(err)
+		}
+		for key, value := range set {
+			payload[key] = value
+		}
+		text, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope["payload"] = string(text)
+		data, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeMessage("notifications.github.sjawhar.legion.pr.42.review", "CAPTURE", capturedRepositories, nil, data, nil)
+		if err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return decoded
+	}
+	decoded := decode(t, map[string]any{"action": "dismissed", "state": "approved", "review_id": "5325101010"})
+	if review, ok := decoded.Fact.(PullRequestReview); !ok || review.State != "dismissed" || review.ID != 5325101010 {
+		t.Fatalf("a dismissed review decodes as %#v, want a review fact of review 5325101010 whose state reads dismissed", decoded.Fact)
+	}
+	if decoded := decode(t, map[string]any{"action": "edited", "review_id": "5325101010"}); decoded.Fact != nil {
+		t.Fatalf("an edited review decodes as %#v, want no fact", decoded.Fact)
+	}
+}
+
 // The workflow decides a review round inside a transaction and performs no I/O, so whether the
 // review's author may write to the repository is read before the fact is applied, and only for a
 // review that decides a round and names its author: a comment costs no GitHub call, and neither

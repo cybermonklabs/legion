@@ -104,8 +104,29 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	}
 	s.RunningAgentsKnown = true
 	for _, step := range running {
-		s.RunningAgents = append(s.RunningAgents, workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
-			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)})
+		occupant := workflow.AgentOccupant{Task: step.Task, Place: occupantPlace(lines, step), Agent: string(step.Agent),
+			ClaimAgent: string(step.RunsAsAgent), ChildrenHeld: record.StartHeldByChildren(*issue, stored, step.Task, step.Phase)}
+		// A task at its merge whose stale step runs again holds that step's agent, and a merge
+		// reserves none; while that step waits for its agent the task holds none (S3; the S3 note's
+		// running snapshot, CHECK's runner contract: the rerun's start remembers its agent).
+		if l, ok := lineOfRun(lines, step.Task); ok && rerunAt(l) != 0 {
+			if rerunWait(l) {
+				continue
+			}
+			at := rerunAt(l)
+			ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == l.task.Task })
+			if ti < 0 || at > int64(len(s.Tasks[ti].Line)) {
+				continue
+			}
+			line := s.Tasks[ti].Line[at-1]
+			claimed, err := claimAt(*issue, l, line)
+			if err != nil {
+				return workflow.State{}, err
+			}
+			occupant.Place, occupant.Agent, occupant.ClaimAgent = at, line.Agent, cmp.Or(line.ClaimAgent, claimed)
+			occupant.ChildrenHeld = record.StartHeldByChildren(*issue, stored, l.task.Task, l.phases[at-1])
+		}
+		s.RunningAgents = append(s.RunningAgents, occupant)
 	}
 	if s.Rows, err = c.rows(ctx, tx, *issue, lines); err != nil {
 		return workflow.State{}, err
@@ -262,6 +283,12 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
 	if len(l.task.Reruns) > 0 {
 		t.Reruns = slices.Clone(l.task.Reruns)
+	}
+	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
+	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
+	// the task stays at its merge, running, wait "").
+	if rerunWait(l) {
+		t.Wait = ""
 	}
 	t.JoinBlocked = len(l.task.JoinConflicts) > 0 || l.task.JoinUnmerged
 	if t.State == workflow.TaskRunning && l.task.StepWait == record.StepWaitJoin {

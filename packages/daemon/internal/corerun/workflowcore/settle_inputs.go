@@ -89,14 +89,31 @@ func (c Core) openRunOf(ctx context.Context, tx pgx.Tx, issue record.Issue, run 
 	return read, nil
 }
 
-// rerunOpen says whether the run at place of l's task is the run of its step that runs again in
-// place while the task stands at its merge (INFRA-3570 S3; LEGION 2026-12-17 23:31Z, point 1; the
-// copy's OpenRun.retroOpen, Types.lean): place is the first of the task's reruns and the task stands
-// at another place, its merge. The core's runOver ends no such run while the task waits there.
-func rerunOpen(l line, place int64) bool {
+// rerunAt is the place of the step of l's task that runs again in place while the task stands at
+// its merge (INFRA-3570 S3; LEGION 2026-12-17 23:31Z, points 1-3; CHECK's runner contract of
+// 2026-12-19 04:15Z): the first of its reruns, where the task stands at another place, its merge; 0
+// for none.
+func rerunAt(l line) int64 {
 	at := l.place(l.task.Place)
-	return len(l.task.Reruns) > 0 && l.task.Reruns[0] == place && at != place && at >= 1 && at <= int64(len(l.phases)) &&
-		l.phases[at-1] == phase.Merging
+	if len(l.task.Reruns) == 0 || l.task.Reruns[0] == at || at < 1 || at > int64(len(l.phases)) || l.phases[at-1] != phase.Merging {
+		return 0
+	}
+	return l.task.Reruns[0]
+}
+
+// rerunOpen says whether the run at place of l's task is the run of its step that runs again in
+// place while the task stands at its merge (rerunAt; the copy's OpenRun.retroOpen, Types.lean). The
+// core's runOver ends no such run while the task waits there.
+func rerunOpen(l line, place int64) bool {
+	return place != 0 && rerunAt(l) == place
+}
+
+// rerunWait says whether the record's wait of l's task for an agent is the wait of its rerun's step
+// (rerunAt; the core's holdRerun), held while the task stands at its merge, which waits for nothing
+// itself: the task's one wait row is free, so it holds the rerun's, at the rerun's place
+// (agentWaiters), and the start after the wait starts that step there (Engine.StartRerunStep).
+func rerunWait(l line) bool {
+	return l.task.StepWait == record.StepWaitAgent && rerunAt(l) != 0
 }
 
 // agentWaiters is each wait of issue's for an agent as the core reads it (State.AgentWaiters), in
@@ -124,6 +141,11 @@ func (c Core) agentWaiters(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 		l, ok := lineOf(lines, step.Task)
 		ti := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return t.ID == step.Task })
 		at := l.place(step.Place)
+		// A task at its merge whose first rerun waits for its agent keeps that wait in its own row:
+		// the waiter is the rerun's, at the rerun's place (the core's holdRerun).
+		if ok && rerunWait(l) {
+			at = l.task.Reruns[0]
+		}
 		if !ok || ti < 0 || at < 1 || at > int64(len(s.Tasks[ti].Line)) {
 			continue
 		}
