@@ -14,10 +14,11 @@ body: |-
   source `outbox-notice-published`), written before each publish, and takes a listener's report of a
   failed forward under a key with a time as its own only where it kept that key. The controller's
   notice read-back takes both forms and answers `NOTICE_NOT_FOUND` for the row's id with another
-  time. The key form of a release before, `legion-outbox:<id>`, is still read as this store's row, for
-  a row in flight across the upgrade, which goes out under each form once. The marks the daemon keeps
-  of its own publishes stay under `legion-outbox:<id>`. No migration is added: the way back is the
-  release before, which publishes `legion-outbox:<id>` again.
+  time (daemon API entry 20261219111956, controller-notice-key). The key form of a release before,
+  `legion-outbox:<id>`, is still read as this store's row, for a row in flight across the upgrade,
+  which goes out under each form once. The marks the daemon keeps of its own publishes stay under
+  `legion-outbox:<id>`. No migration is added: the way back is the release before, which publishes
+  `legion-outbox:<id>` again.
 time: 2026-12-19T09:03:10Z
 custom:
   Issue: INFRA-7852
