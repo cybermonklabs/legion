@@ -511,8 +511,10 @@ type SessionConsumerStart struct {
 	// have delivered from StartSeq have aged out of the stream or been discarded.
 	Gap bool
 	// Clamped is set when create moved a start past the sequence after the stream's last to the
-	// stream's first sequence. It is set only once the server confirmed the create, when create
-	// writes the WARN line of that clamp.
+	// stream's first sequence. An Ensure or a restart answers it only once the server confirmed the
+	// create, when create writes the WARN line of that clamp; a create Prepare plans carries it on
+	// its planned answer (SessionConsumerCreate.Start) before it is sent, and writes that line only
+	// once the server confirms it.
 	Clamped bool
 	// StreamID is the stream's identity (StreamIDMetadataKey) as the call read it, when it created
 	// the consumer; "" when the stream carries none.

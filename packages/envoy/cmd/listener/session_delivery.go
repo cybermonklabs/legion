@@ -1117,7 +1117,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	// most the rest of that registration's grace (sendCreate). It sent nothing, so a second read
 	// that fails refuses it with nothing to settle.
 	if creating := m.inFlight(body.SessionID); creating != nil {
-		gap, err := m.resumeGap(ctx, resume, streamID, lastSeq, creating.start)
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, streamID, lastSeq, creating.start)
 		if err != nil {
 			return sessionDeliveryOutcome{}, m.refused(body.SessionID, err), unlock
 		}
@@ -1153,7 +1153,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	// registration may have started a create meanwhile: this one then answers with that create's
 	// start and sends none of its own.
 	if creating := m.inFlight(body.SessionID); create != nil && creating != nil {
-		gap, err := m.resumeGap(ctx, resume, streamID, lastSeq, creating.start)
+		gap, err := m.resumeGap(ctx, body.SessionID, resume, streamID, lastSeq, creating.start)
 		if err != nil {
 			refusal := m.refused(body.SessionID, err)
 			refusal.filtered = mayHaveWritten
@@ -1172,7 +1172,7 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	// no create in flight, and a start kept for the session stays kept. The update of a consumer
 	// the call found may have set the plan's filter, which that refusal settles
 	// (deliveryRefusal.filtered); a create not yet sent set none.
-	gap, err := m.resumeGap(ctx, resume, streamID, lastSeq, answered)
+	gap, err := m.resumeGap(ctx, body.SessionID, resume, streamID, lastSeq, answered)
 	if err != nil {
 		refusal := m.refused(body.SessionID, err)
 		refusal.filtered = create == nil || mayHaveWritten
@@ -1200,15 +1200,16 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 	return outcome, nil, unlock
 }
 
-// resumeGap is the gap a registration whose resume point is resume is answered for a consumer
-// that starts at start, on the stream whose identity and last sequence the registration read as
-// streamID and lastSeq (consumerFor): a start below the stream's first sequence
+// resumeGap is the gap a registration of sessionID whose resume point is resume is answered for a
+// consumer that starts at start, on the stream whose identity and last sequence the registration
+// read as streamID and lastSeq (consumerFor): a start below the stream's first sequence
 // (bus.SessionConsumerStart.Gap), a start create clamped (bus.SessionConsumerStart.Clamped), a
 // resume point of another stream, and a resume point of this stream past lastSeq that a second
-// read, begun now, still finds past the stream's end or on another identity. That read's error is
-// returned, for which the caller refuses the registration rather than answer a gap it did not
-// judge.
-func (m *sessionDelivery) resumeGap(ctx context.Context, resume *listenerwire.SubscribeResume, streamID string, lastSeq uint64, start bus.SessionConsumerStart) (bool, error) {
+// read, begun now, still finds past the stream's end or on another identity. That read is sent
+// again on each answer 10008 within ctx (retryLeaderless), as the registration's first stream read
+// is; its last error is returned, for which the caller refuses the registration rather than answer
+// a gap it did not judge.
+func (m *sessionDelivery) resumeGap(ctx context.Context, sessionID string, resume *listenerwire.SubscribeResume, streamID string, lastSeq uint64, start bus.SessionConsumerStart) (bool, error) {
 	if start.Gap || start.Clamped || (resume != nil && resume.StreamID != "" && resume.StreamID != streamID) {
 		return true, nil
 	}
@@ -1220,8 +1221,12 @@ func (m *sessionDelivery) resumeGap(ctx context.Context, resume *listenerwire.Su
 	// held to a second read, begun after the first, as create holds a start past its read's end
 	// (bus.SessionConsumers.create), so a point the stream has reached by then is never answered a
 	// gap.
-	newerID, newerLastSeq, err := m.consumers.StreamIDAndLastSequence(ctx)
-	if err != nil {
+	var newerID string
+	var newerLastSeq uint64
+	if err := m.retryLeaderless(ctx, sessionID, func() (err error) {
+		newerID, newerLastSeq, err = m.consumers.StreamIDAndLastSequence(ctx)
+		return err
+	}); err != nil {
 		return false, err
 	}
 	return newerID != streamID || *resume.Seq > newerLastSeq, nil

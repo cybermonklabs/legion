@@ -591,7 +591,9 @@ of a missing consumer (`sendCreate`). Its start and gap are fixed under the sess
 waits for it at most 500 ms, or what is left of its budget. A create that ends in that time is
 answered as before; one still in flight is answered 200 with the start and gap it was fixed at and
 lands at exactly that start. While it is in flight, a registration of the same session answers
-with that start and gap and sends no create, a relay restart pauses, and a delete waits for the
+with that start and sends no create; its gap is that start's, or its own resume point's when that
+point names another stream or lies past the stream's end (`resumeGap`), and a registration whose
+second stream read for that fails is refused. A relay restart pauses, and a delete waits for the
 create within its bound before it reads the bucket. The landing repairs the consumer under the
 session's lock, as a registration's confirm does, and then starts the relay, unless the session
 was deleted meanwhile (`land`). A create that fails after its answer is logged at WARN, and the
