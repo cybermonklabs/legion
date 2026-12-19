@@ -257,11 +257,11 @@ func (e envoyEnvelope) valid() error {
 // the trigger is published on its mention topics beside its own, each copy the same fact, decoded
 // from the payload and applied once. A checks settlement keeps its event_id: its dedupe_key names a
 // commit's settlement generation, which Envoy's CI store starts again once the commit's record
-// expires, and processed_events is never pruned. A Dispatch event's event_id is its dedupe_key,
-// `dispatch-<id>` with the id of the event in Dispatch's feed, and that id is what the read-back
-// reads the event by (ConsumerSpec.ReadDispatchEvent and ConsumerSpec.ReadDispatchProjectEvent,
-// handleMessage): an event_id of any other form names no event Dispatch stores
-// (dispatchEventNumber).
+// expires, and a fact's row in processed_events is never pruned. A Dispatch event's event_id is
+// its dedupe_key, `dispatch-<id>` with the id of the event in Dispatch's feed, and that id is what
+// the read-back reads the event by (ConsumerSpec.ReadDispatchEvent and
+// ConsumerSpec.ReadDispatchProjectEvent, handleMessage): an event_id of any other form names no
+// event Dispatch stores (dispatchEventNumber).
 func (e envoyEnvelope) factID() string {
 	if e.Source == "github" && e.DedupeKey == "github."+e.SourceEventID {
 		return e.DedupeKey

@@ -173,7 +173,7 @@ func (o *owedPassTimer) due() (owedPassDue, bool) {
 
 // eventID is the owed pass's event id: the project, the boot, the owed count it pays and the end of
 // the pass the rest ran from, in Unix nanoseconds (0 for none). processed_events is keyed on source
-// and id alone and keeps every row, so another boot's pass of the same count is a fact of its own;
+// and id alone and keeps every fact, so another boot's pass of the same count is a fact of its own;
 // an apply tried again after a commit whose outcome was unknown is the same fact, which ApplyFact
 // answers as a duplicate; and the apply after a pass that took the fact lock first (admit's
 // applyOwedPass) measures its rest from that pass's end, so it is a fact of its own too.

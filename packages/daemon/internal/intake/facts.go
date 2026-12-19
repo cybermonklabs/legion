@@ -4135,7 +4135,7 @@ var errFoundUnmarked = errors.New("the fact's id was found unmarked")
 // pool's turn as ApplyFact does and, in one transaction under
 // the fact lock (SerializeFacts), finds the id marked (MarkProcessed answers it not first seen),
 // records the stream position ctx carries (recordStreamPosition) and closes the replay ctx carries
-// as already applied (closeReplayed). It answers whether it found the id marked. A committed
+// as already applied (closeReplayed). It answers whether it found the id marked. A fact's committed
 // processed_events row goes away only inside the transaction of the fact that marked it
 // (ApplyFact, ForgetProcessed), so an id Applied read is still marked here; one found unmarked all
 // the same rolls the transaction back, its mark with it, and answers false, for the caller to
