@@ -33,7 +33,10 @@ var searchLabelMoveAllowed = map[string]string{
 // (searchlabel.Moves): no file may write a column that decides an item's owner, but the files
 // searchLabelMoveAllowed names with their reason. Its reading is first held to what it must and
 // must not count as a move, so a pattern that missed one fails here. A move belongs behind the
-// same rule: relabel the moved items' rows of search_items in its transaction, then name it here.
+// same rule: write a queue row of search_items_queue for each moved item in its transaction, which
+// the worker takes under the search items lock, then name it here. A relabel of search_items in the
+// move's transaction would write search_items in a person's write, outside that lock (the
+// code-rule analyzer searchitemswriters).
 func TestNoMigrationOrScriptMovesASearchItemToAnotherProject(t *testing.T) {
 	t.Parallel()
 	for _, text := range []string{
@@ -76,8 +79,10 @@ func TestNoMigrationOrScriptMovesASearchItemToAnotherProject(t *testing.T) {
 	if len(offences) > 0 {
 		t.Fatalf("these move an item search_items holds, or its owner, to another owner:\n\t%s\n"+
 			"A search scoped to a project tests the item's project label first, so a move that leaves the "+
-			"label behind hides the item from its new project's searches. Relabel the moved items' rows "+
-			"of search_items in the move's transaction, then name the file in searchLabelMoveAllowed.",
+			"label behind hides the item from its new project's searches. Write a row of search_items_queue "+
+			"for each moved item in the move's transaction, which the worker takes under the search items "+
+			"lock and relabels from: a relabel of search_items in the move would write it in a person's "+
+			"write, outside that lock. Then name the file in searchLabelMoveAllowed.",
 			strings.Join(offences, "\n\t"))
 	}
 	for path := range searchLabelMoveAllowed {

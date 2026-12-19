@@ -1,16 +1,16 @@
 // Package program summarises the programs of the module for the code rules that are about the
 // Dispatch server's program as a whole: the order the copy lock is taken in, the writes a keyed
 // route reaches, the raw query a /api/v2 handler reads, the decision-block check a route reaches,
-// the projected tables a store write covers, and the fixture writers the server
-// imports. Those rules read one call graph of each root (IsRoot) from its source: every function,
-// method and function literal of the module's packages in the root's closure, read from their
-// non-test files. The closure of a main package is every package its non-test files import,
-// directly or through another; the closure of a package's test variant or external test package
-// holds besides every package its test files import, test helpers among them, so a rule judged
-// there reads those helpers' functions too. Each call is resolved to what the type checker says
-// it names, an interface method call to the method of every type of the closure that implements
-// it, and a call through a variable or a field to every function the closure stores in it; and
-// each function body is read in path order.
+// the projected tables a store write covers, the writes of search_items a route reaches, and the
+// fixture writers the server imports. Those rules read one call graph of each root (IsRoot) from
+// its source: every function, method and function literal of the module's packages in the root's
+// closure, read from their non-test files. The closure of a main package is every package its
+// non-test files import, directly or through another; the closure of a package's test variant or
+// external test package holds besides every package its test files import, test helpers among
+// them, so a rule judged there reads those helpers' functions too. Each call is resolved to what
+// the type checker says it names, an interface method call to the method of every type of the
+// closure that implements it, and a call through a variable or a field to every function the
+// closure stores in it; and each function body is read in path order.
 //
 // A go vet pass sees one package, so the graph is carried as a package fact: the pass of each
 // package of the module exports a Summary of its own non-test files and of every package the
@@ -404,9 +404,13 @@ const (
 	PendingRow
 	// EventInsert is an insert into events.
 	EventInsert
+	// SearchItemsWrite is a write of search_items (SearchItemsWriteStatement), or a pgx.Identifier
+	// that names it as the table a copy goes into (CopiesIntoSearchItems).
+	SearchItemsWrite
 )
 
-// Statement is one statement of a function, as package sqltext folds it.
+// Statement is one statement of a function, as package sqltext folds it, or a copy into
+// search_items.
 type Statement struct {
 	At    Pos
 	Kinds StatementKind
