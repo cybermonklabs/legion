@@ -6315,7 +6315,9 @@ The removal writes these lines:
 
 - `dispatch: dropping a retired index concurrently` and `dispatch: dropped a retired index`, with the index and how long its drop took.
 
-- `dispatch: the retirement of an index is deferred behind maintenance of its table; trying again later`, at WARN, with the timed-out lock wait or the index builds in progress; a lock wait that timed out is also diagnosed with its holders, as a migration's is.
+- `dispatch: the retirement of an index is deferred behind maintenance of its table; trying again later`, at WARN, with the timed-out lock wait or the index builds in progress; a lock wait that timed out is also diagnosed with its holders, as a migration's is, and says that the next attempt drops the index and that the drop is tried again later.
+
+- `dispatch: the retirement of the retired indexes failed; trying again later`, at ERROR, with the error, for any other failure of an attempt.
 
 - `dispatch: another session holds the index retirement's advisory lock …`, at INFO, while another process retires the same indexes.
 
@@ -7154,8 +7156,8 @@ With `keywords_only` it sends `searchAsOfQuery`, whose `q` is materialized, as e
 It makes no embedding call, takes no meaning slot and answers with no degraded marker, even where no embedder is configured.
 Issues, asks and messages still match by words and meaning.
 
-This build keeps `embeddings_cosine`, the graph over every kind's vectors, valid and maintained, comment and document vectors included.
-An earlier build that serves beside this one during a roll still runs the past-time comment and document meaning arms, whose distance-ordered scans can walk that graph.
+No statement of this build reads `embeddings_cosine`, the graph over every kind's vectors, and a process of this build drops it once it serves ("Retired indexes", above).
+The build before it, the reader release, already ran no past-time comment or document meaning arm, so no process that serves beside this one during a roll reads the graph.
 
 **Issue heap pages reserve room for updates.**
 [The heap migration](../../internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) sets `fillfactor = 80` on `public.issues` alone.

@@ -1162,10 +1162,11 @@ func TestAnIndexDropsStatementIsADropConcurrentIndexAdmits(t *testing.T) {
 
 // ExecIndexDrop drops its index under the index build's bound, as ExecNonTransactional drops one
 // for a marked migration: behind a holder of SHARE UPDATE EXCLUSIVE on the table it gives up at
-// the Locking's IndexBuildTimeout, 300 ms here, with a *LockTimeoutError marked Drop that names
-// that bound, and drops nothing; once the holder has ended, the next attempt drops the index, and
-// an attempt after that finds none and returns nil. The table's other index stands throughout. The
-// Locking's clock is a fake the row never moves, so the lock watch never dials the database.
+// the Locking's IndexBuildTimeout, 300 ms here, with a *LockTimeoutError marked Drop and
+// CallerRetries that names that bound, and drops nothing; once the holder has ended, the next
+// attempt drops the index, and an attempt after that finds none and returns nil. The table's
+// other index stands throughout. The Locking's clock is a fake the row never moves, so the lock
+// watch never dials the database.
 func TestExecIndexDropDropsItsIndexAndGivesUpAtTheIndexBuildBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1189,8 +1190,8 @@ func TestExecIndexDropDropsItsIndexAndGivesUpAtTheIndexBuildBound(t *testing.T) 
 	short := Locking{IndexBuildTimeout: 300 * time.Millisecond, Clock: fake}
 	err = short.ExecIndexDrop(ctx, conn, drop, nil)
 	var timedOut *LockTimeoutError
-	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout || !timedOut.Drop {
-		t.Fatalf("ExecIndexDrop behind the holder = %v, want a *LockTimeoutError marked Drop whose Timeout is %v", err, short.IndexBuildTimeout)
+	if !errors.As(err, &timedOut) || timedOut.Timeout != short.IndexBuildTimeout || !timedOut.Drop || !timedOut.CallerRetries {
+		t.Fatalf("ExecIndexDrop behind the holder = %v, want a *LockTimeoutError marked Drop and CallerRetries whose Timeout is %v", err, short.IndexBuildTimeout)
 	}
 	if want := "(the concurrent drop's 300ms)"; !strings.Contains(err.Error(), want) {
 		t.Errorf("error %q does not name the drop's bound as %q", err, want)

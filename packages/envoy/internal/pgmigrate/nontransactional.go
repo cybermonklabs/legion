@@ -274,7 +274,8 @@ func (d IndexDrop) migration() (Migration, concurrentStatement) {
 // ExecIndexDrop runs drop as ExecNonTransactional runs a marked migration that drops one index: the
 // same pinned session, each lock wait bounded by l's IndexBuildTimeout, the same lock watch, a
 // timed-out wait answered as a *LockTimeoutError marked Drop, and the session's settings given
-// back. It calls no parser (IndexDrop).
+// back. It calls no parser (IndexDrop). Its caller tries a timed-out drop again itself, so the
+// error is marked CallerRetries too, and says so rather than that the service must start again.
 func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDrop, signIn func(context.Context, *pgx.ConnConfig) error) error {
 	migration, statement := drop.migration()
 	if err := l.timeoutRefusal(); err != nil {
@@ -283,7 +284,12 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	if conn.PgConn().TxStatus() != 'I' {
 		return fmt.Errorf("migration %s must run outside a transaction", migration.Name)
 	}
-	return l.execConcurrent(ctx, conn, migration, statement, signIn, nil)
+	err := l.execConcurrent(ctx, conn, migration, statement, signIn, nil)
+	var timedOut *LockTimeoutError
+	if errors.As(err, &timedOut) {
+		timedOut.CallerRetries = true
+	}
+	return err
 }
 
 func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, sent func()) error {
