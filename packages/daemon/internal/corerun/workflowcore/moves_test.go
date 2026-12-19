@@ -91,7 +91,7 @@ func rejoinPlaceOf(t *testing.T, s workflow.State, p workflow.Phase) int64 {
 func TestASettleRejoinCountsNoReturnAndFiresNoHook(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	test := rejoinPlaceOf(t, s, workflow.Testing)
 	pass, attempt := s.Tasks[0].Pass+1, s.Tasks[0].JoinAttempt+1
 	r.carry("rejoin", func(s *workflow.State) {
@@ -110,7 +110,7 @@ func TestASettleRejoinCountsNoReturnAndFiresNoHook(t *testing.T) {
 func TestAnInputReturnCountsItsMoveBackWithNoEndStepOfItsOwn(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Testing, nil)
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	impl, test := rejoinPlaceOf(t, s, workflow.Implementing), rejoinPlaceOf(t, s, workflow.Testing)
 	pass := s.Tasks[0].Pass + 1
 	tester := s.Tasks[0].Line[test-1].Claim
@@ -142,7 +142,7 @@ func TestAReturnTheSettleRejoinsCountsOnce(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Reviewing, nil)
 	r.seedEntry(claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review", Given: "review"})
-	s := r.load(workflow.NewRestart(0))
+	s := r.load(workflow.Event{})
 	test, review := rejoinPlaceOf(t, s, workflow.Testing), rejoinPlaceOf(t, s, workflow.Reviewing)
 	pass, attempt := s.Tasks[0].Pass+2, s.Tasks[0].JoinAttempt+1
 	r.carry("return then rejoin", func(s *workflow.State) {
