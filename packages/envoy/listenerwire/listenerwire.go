@@ -887,11 +887,11 @@ const MaxLegionAgentSessionIDBytes = 128
 
 // IsLegionAgentSessionID is whether id is a session id the Legion agent registry can hold an entry
 // of: one key token of its bucket - letters, digits, '-' and '_', so nats.go's key alphabet without
-// the dot, which separates tokens, and without the slash and equals sign, which no session id holds
-// and a slash would split the registry route's path - of at most MaxLegionAgentSessionIDBytes bytes.
-// The registry refuses every other id (legionagents.ValidateSessionID), so it holds no entry of one,
-// and Dispatch reads such a session as no Legion agent without asking
-// (dispatch/envoy.Client.LegionAgentRole).
+// the dot, which separates tokens, and without the slash, which would split the registry route's
+// path, and the equals sign - of at most MaxLegionAgentSessionIDBytes bytes. The registry refuses
+// every other id (legionagents.ValidateSessionID), so it holds no entry of one. The listener still
+// registers a session under such an id and lets it claim a Legion role, so Dispatch reads such a
+// session as one the registry cannot clear, without asking (dispatch/envoy.Client.LegionAgentRole).
 func IsLegionAgentSessionID(id string) bool {
 	if id == "" || len(id) > MaxLegionAgentSessionIDBytes {
 		return false

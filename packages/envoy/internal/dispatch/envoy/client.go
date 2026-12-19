@@ -1047,13 +1047,16 @@ func (c *Client) SessionIncludingStopped(ctx context.Context, sessionID string) 
 // listener refuses a registry write only from a secrets-broker token, so any caller of an open
 // listener's /v1 and every holder of the daemon's Envoy bearer can write one. The listener's own
 // 404, `unknown legion agent <id>` (listenerwire.UnknownLegionAgentError), is ErrNotFound: the
-// session is no Legion agent, and so is a session id the registry can hold no entry of
-// (listenerwire.IsLegionAgentSessionID), which is asked nothing. Every other answer is
-// ErrUnavailable, a 404 with another body and a 400 among them - a listener without the route
-// answers its router's 404 - so a caller never takes a read it could not make for "not an agent".
+// session is no Legion agent. Every other answer is ErrUnavailable, a 404 with another body and a
+// 400 among them - a listener without the route answers its router's 404 - so a caller never takes
+// a read it could not make for "not an agent". So is a session id the registry can hold no entry
+// of (listenerwire.IsLegionAgentSessionID), which is asked nothing: the listener registers a
+// session under any id of nats.go's key alphabet, '=' and '/' among them, and lets it claim a Legion
+// role, so the registry's silence on such an id clears nothing.
 func (c *Client) LegionAgentRole(ctx context.Context, sessionID string) (string, error) {
 	if !listenerwire.IsLegionAgentSessionID(sessionID) {
-		return "", ErrNotFound
+		return "", fmt.Errorf("%w: the Legion agent registry can hold no entry of session id %q, so it cannot say whose agent the session is",
+			ErrUnavailable, sessionID)
 	}
 	route := "/v1/legion/agents/sessions/" + url.PathEscape(sessionID)
 	response, err := c.get(ctx, route, "")

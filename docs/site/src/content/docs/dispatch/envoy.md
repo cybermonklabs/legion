@@ -557,12 +557,14 @@ before the daemon's can make a session read as another project's agent, or as a 
 project's for good. A session that holds a role the writer may not reach, or whose registry entry
 names such a role, fails with `no live session <id>`, naming no session, and nothing is sent or
 queued for it. Only the registry's own `404` `unknown legion agent <id>` says a session is no
-agent, and Dispatch asks nothing of a session id the registry can hold no entry of (letters,
-digits, `-` and `_`, at most 128 bytes). A registry read that fails refuses the send, with the
-listener's outage as its error and naming no session, unless the writer sees every project
-Dispatch holds, private ones included: such a writer reaches the role of any of them, so the
-registry's answer could not refuse it. So, while any project is private, every other person's and
-agent's send to a session by its id depends on the registry. An answer to an ask is sent to no
+agent. A session id the registry can hold no entry of (anything but letters, digits, `-` and `_`,
+or past 128 bytes) is asked nothing and read as a registry read that failed: the listener lets a
+session of such an id, `priv=held` say, claim a Legion role, and the registry can never name it.
+A registry read that fails refuses the send, with the listener's outage as its error and naming
+no session, unless the writer sees every project Dispatch holds, private ones included: such a
+writer reaches the role of any of them, so the registry's answer could not refuse it. So, while
+any project is private, every other person's and agent's send to a session by its id depends on
+the registry. An answer to an ask is sent to no
 role, and no session that holds one, that its text names and the answerer may not reach: the
 answer is taken, and such a party is left out of its `named_targets`. An issue's route is held to
 the same rule, the issue being the post: a route to such a role or session is refused

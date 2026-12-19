@@ -356,6 +356,56 @@ func TestARestrictedMembersSubscriberListLeavesOutAStoppedAgentOfAPrivateProject
 	}
 }
 
+// A session whose id the Legion agent registry can hold no entry of is a session the registry
+// cannot clear, not one it clears: the listener registers a session under any id of nats.go's key
+// alphabet, '=' among them, and lets it claim a Legion role, while the registry keys only
+// [A-Za-z0-9_-]. priv=held, such a session, stopped after it held PRIV-1's reviewer, follows
+// TEST-1 beside other-stopped-session, which the registry names no entry of. Carol, restricted and
+// listed on TEST alone, does not read priv=held among TEST-1's subscribers, with the registry up
+// and while it answers 503. The controls: with the registry up, carol reads other-stopped-session,
+// and bob, who sees every project, reads both. (No send reaches such a session by its id: a
+// session route's grammar is the registry's, model.ParseRoute.)
+func TestARestrictedMembersSubscriberListClearsNoSessionTheRegistryCanHoldNoEntryOf(t *testing.T) {
+	t.Parallel()
+	setup := newQueueingListener(t, nil)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: setup.url})
+	seedRestrictedCarol(t, handler, database, deps)
+	topics := []string{"notifications.dispatch.issue.TEST-1.>"}
+	url, fake := newFakeListener(t, map[string][]string{"priv=held": topics, "other-stopped-session": topics}, []map[string]any{})
+	subscribersHandler := newSubscribersHandler(t, database, url)
+	subscribers := func(reader string) []string {
+		t.Helper()
+		read := dispatchRequest(t, subscribersHandler, http.MethodGet, "/api/v1/issues/TEST-1/subscribers", nil, reader)
+		if read.Code != http.StatusOK {
+			t.Fatalf("%s reads TEST-1's subscribers: status=%d body=%s", reader, read.Code, read.Body.String())
+		}
+		var ids []string
+		for _, row := range decodeBody[[]subscriber](t, read) {
+			ids = append(ids, row.SessionID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got, want := subscribers("bob"), []string{"other-stopped-session", "priv=held"}; !slices.Equal(got, want) {
+		t.Fatalf("bob reads TEST-1's subscribers as %v, want %v", got, want)
+	}
+	for _, outage := range []bool{false, true} {
+		fake.mu.Lock()
+		fake.agentsFail = nil
+		if outage {
+			fake.agentsFail = map[string]bool{"priv=held": true, "other-stopped-session": true}
+		}
+		fake.mu.Unlock()
+		want := []string{"other-stopped-session"}
+		if outage {
+			want = nil
+		}
+		if got := subscribers(restrictedCarol); !slices.Equal(got, want) {
+			t.Errorf("carol reads TEST-1's subscribers as %v (registry failing %v), want %v", got, outage, want)
+		}
+	}
+}
+
 // A write's audience (write_recipients) names a subscriber its writer may not read of no more than
 // the subscriber list does: priv-old-session, which the Legion agent registry names PRIV-1's
 // reviewer; priv-controller-session, a live session whose record holds PRIV's controller role, which

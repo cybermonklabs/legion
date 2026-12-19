@@ -19,11 +19,12 @@ import (
 
 // LegionAgentRole reads only the listener's own 404 for a session its Legion agent registry holds
 // no entry of, in the text the listener writes (listenerwire.UnknownLegionAgentError), as "no
-// agent", and a session id the registry can hold no entry of (listenerwire.IsLegionAgentSessionID)
-// as "no agent" with no call made, since the registry refuses such an id 400. The controls: the
-// entry's role token for a session the registry names, and every other 404 - the router's of a
-// listener without the route, and an unknown-agent answer naming another session - and a 503, which
-// are each ErrUnavailable, never "no agent".
+// agent". A session id the registry can hold no entry of (listenerwire.IsLegionAgentSessionID),
+// priv=held among them, is ErrUnavailable with no call made: the listener lets such a session claim
+// a Legion role, and the registry can never name it. The controls: the entry's role token for a
+// session the registry names, and every other 404 - the router's of a listener without the route,
+// and an unknown-agent answer naming another session - and a 503, which are each ErrUnavailable,
+// never "no agent".
 func TestLegionAgentRoleReadsOnlyTheRegistrysOwnUnknownAgentAnswerAsNoAgent(t *testing.T) {
 	var calls atomic.Int32
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,9 +73,9 @@ func TestLegionAgentRoleReadsOnlyTheRegistrysOwnUnknownAgentAnswerAsNoAgent(t *t
 		}
 	}
 	before := calls.Load()
-	for _, sessionID := range []string{"ses.bad", strings.Repeat("s", listenerwire.MaxLegionAgentSessionIDBytes+1), ""} {
-		if token, err := client.LegionAgentRole(context.Background(), sessionID); !errors.Is(err, ErrNotFound) || token != "" {
-			t.Errorf("a session id the registry holds no entry of, %q: %q, %v; want ErrNotFound", sessionID, token, err)
+	for _, sessionID := range []string{"priv=held", "ses.bad", strings.Repeat("s", listenerwire.MaxLegionAgentSessionIDBytes+1), ""} {
+		if token, err := client.LegionAgentRole(context.Background(), sessionID); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrNotFound) || token != "" {
+			t.Errorf("a session id the registry holds no entry of, %q: %q, %v; want ErrUnavailable", sessionID, token, err)
 		}
 	}
 	if made := calls.Load() - before; made != 0 {
