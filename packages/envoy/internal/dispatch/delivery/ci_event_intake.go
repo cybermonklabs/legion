@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // Dispatch's CI-lane intake (D6): the one writer of Dispatch's CI record. It reads the CI events
@@ -33,10 +34,6 @@ import (
 // ciIntakeConnectionName is the name of the CI intake's own NATS connection.
 const ciIntakeConnectionName = "dispatch-ci-intake"
 
-// ciIntakeDurable is the CI intake's durable on topology.CIEventsStream, which the webhook
-// listener creates.
-const ciIntakeDurable = "dispatch-ci"
-
 // ciDurableAbsent is the WARN of an intake whose durable the hub does not hold yet (D6): it waits
 // for it, once a minute saying so, and never exits for it.
 const ciDurableAbsent = "dispatch ci intake: durable dispatch-ci is not on the hub yet"
@@ -47,7 +44,7 @@ const ciDurableAbsent = "dispatch ci intake: durable dispatch-ci is not on the h
 // the webhook listener creates. The server reserves them whether or not NATS is configured, as it
 // reserves every caller (ReserveIntakeLeases).
 func ReserveCIIntakeLeases(callers *store.LeaseCallers) (DurableLeases, error) {
-	return callers.ForAll(intakeHoldName(ciIntakeDurable), intakeHoldName(ciIntakeDurable)+" renewal")
+	return callers.ForAll(intakeHoldName(topology.DispatchCIDurable), intakeHoldName(topology.DispatchCIDurable)+" renewal")
 }
 
 // StartCIIntake runs the CI intake until ctx ends, on a NATS client of its own that connect opens
@@ -111,7 +108,7 @@ func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, l
 	}
 	intake := &CIIntake{
 		tuning: tuning, nats: client, pool: pool, leases: leases, registry: registry, holder: uuid.New(),
-		durable: ciIntakeDurable, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
+		durable: topology.DispatchCIDurable, held: map[uint64]bool{}, pending: map[uint64][]func(cievents.HeldMessage){},
 	}
 	intake.replayer = cievents.NewReplayer(registry, intake.publishReplay)
 	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
