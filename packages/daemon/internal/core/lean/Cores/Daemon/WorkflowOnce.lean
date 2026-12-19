@@ -4,12 +4,14 @@ import Cores.Daemon.WorkflowRun
 # Each effect's identity and each act, once, over runs of the routed step
 
 `WorkflowEffectIds` states R8's effect identity for the table's effects of the routed step: each
-step gives them, in order, the next identities of the table's counter, and over a run from the empty
-table no two share one and none is 0. `WorkflowActsOnce` states R7's "tells its owner, once" and the
-issue alert's and the outage item's acts the same way: a step answers each at most once, and no two
-steps of a run from the empty table answer the same act of the same entry. Both read the effects a
-run answers, not the flags a step writes, so a route cannot meet them by resetting its own flags or
-identities. `workflow_effect_ids` and `workflow_acts_once` prove them for `stepWorkflow`.
+step gives the issue's effects the next identities of the issue's counter and the outage item's the
+next of the outage row's; over an issue's run no two of the issue's share one and none is 0, and
+over a project's run no two outage effects share one and none is 0. `WorkflowActsOnce` states R7's
+"tells its owner, once" and the issue alert's and the outage item's acts the same way: a step
+answers each at most once, and no two steps of an issue's run answer the same act of the same
+entry. Both read the effects a run answers, not the flags a step writes, so a route cannot meet
+them by resetting its own flags or identities. `workflow_effect_ids` and `workflow_acts_once` prove
+them for `stepWorkflow`.
 -/
 
 namespace Daemon
@@ -18,15 +20,14 @@ open Core
 
 /-! ## The statements -/
 
-/-- The last identity of `ids` when each is the one before it plus 1 and the first is `from_ + 1`:
-`from_` for none, and nothing when one breaks the chain. -/
-def nextIds (from_ : EffectID) : List EffectID → Option EffectID
-  | [] => some from_
-  | id :: ids => if id = from_ + 1 then nextIds id ids else none
-
-/-- The identities of the table-part effects of `fs`, in order. -/
+/-- The identities of the table-part effects of `fs` but the outage item's, in order: those the
+issue's counter mints. -/
 def tableIds (fs : List WorkflowEffect) : List EffectID :=
-  (fs.filter (·.part == partTable)).map (·.table.id)
+  ((fs.filter (·.part == partTable)).filter (fun f => !isOutageEffect f.table)).map (·.table.id)
+
+/-- The identities of the outage item's effects of `fs`, in order: those the outage row mints. -/
+def outageIds (fs : List WorkflowEffect) : List EffectID :=
+  ((fs.filter (·.part == partTable)).filter (fun f => isOutageEffect f.table)).map (·.table.id)
 
 /-- Whether the route of `e` acts on the work point a runner's point event reaches: the table
 answers `work_point`, which the step gives the core instead of answering it (`workflow.go:60-62`). -/
@@ -34,20 +35,58 @@ def workPointActed (s : WorkflowState) (e : WorkflowEvent) : Bool :=
   e.part == partTable && reachesWork s.table e.table
 
 /-- Whether the step of event `i` of a run acts on a work point. -/
-def actedAt (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (i : Nat) : Bool :=
+def actedAt (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (i : Nat) : Bool :=
   match evs[i]? with
-  | some e => workPointActed (wfStateAt R l s0 evs i) e
+  | some (_, e) => workPointActed (wfStateAt R l s0 evs i) e
   | none => false
 
-/-- The identities of a run's table-part effects, step by step, in order. -/
-def wfTableIds (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) :
+/-- The identities of an issue's run's effects that its counter mints, step by step, in order. -/
+def wfTableIds (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent)) :
     List EffectID :=
   (List.range evs.length).flatMap fun i => tableIds (wfEffectsAt R l s0 evs i)
 
-/-- How many identities the table mints in a run: one for each table-part effect and one for each
-work point a step acts on. -/
-def wfMinted (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) : Nat :=
+/-- How many identities the issue's counter mints in a run: one for each of its effects and one for
+each work point a step acts on. -/
+def wfMinted (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent)) :
+    Nat :=
   (wfTableIds R l s0 evs).length + (List.range evs.length).countP (actedAt R l s0 evs)
+
+/-- A project's routed state: every issue's row and the outage row, and the issues' states. -/
+structure ProjectState where
+  tables : Project
+  issues : List Workflow.State
+
+/-- One event of the project under `R`, applied to the table of the issue `key` gives it, beside the
+outage row. Go's `key` is the event's issue (`WorkflowEvent.issue`, or the issue of the obligation a
+table event names). -/
+def projectRoute (R : RouteFn) (l : Limits) (key : WorkflowEvent → String) (p : ProjectState)
+    (e : WorkflowEvent) : ProjectState × List WorkflowEffect :=
+  let k := key e
+  let r := R l { table := p.tables.table k, issues := p.issues } e
+  ({ tables := { issues := fun k' => if k' = k then r.1.table.issuePart else p.tables.issues k',
+                 outage := r.1.table.outage },
+     issues := r.1.issues }, r.2)
+
+def pwRunOf (R : RouteFn) (l : Limits) (key : WorkflowEvent → String) :
+    ProjectState → List WorkflowEvent → ProjectState
+  | p, [] => p
+  | p, e :: es => pwRunOf R l key (projectRoute R l key p e).1 es
+
+def pwStateAt (R : RouteFn) (l : Limits) (key : WorkflowEvent → String) (s0 : ProjectState)
+    (evs : List WorkflowEvent) (k : Nat) : ProjectState :=
+  pwRunOf R l key s0 (evs.take k)
+
+def pwEffectsAt (R : RouteFn) (l : Limits) (key : WorkflowEvent → String) (s0 : ProjectState)
+    (evs : List WorkflowEvent) (i : Nat) : List WorkflowEffect :=
+  match evs[i]? with
+  | some e => (projectRoute R l key (pwStateAt R l key s0 evs i) e).2
+  | none => []
+
+/-- The outage effects' identities of a project's run, step by step. -/
+def pwOutageIds (R : RouteFn) (l : Limits) (key : WorkflowEvent → String) (s0 : ProjectState)
+    (evs : List WorkflowEvent) : List EffectID :=
+  (List.range evs.length).flatMap fun i => outageIds (pwEffectsAt R l key s0 evs i)
 
 /-- R8, "Effect result": "Each effect has an identity. Its result ... comes back as an event that
 names it. After a restart, the runner repeats each effect with an unknown result under the same
@@ -57,31 +96,39 @@ one effect; 0 names none" (`core.go:14`). Each effect of the routed step "keeps 
 own part minted", and "Every effect of the table is an effect of the step, but AtWorkPoint", which
 the step gives the core (`workflow.go:44-45`, `:60-62`).
 
-1. The table-part effects of a step carry, in their order, the next identities of the table's
+1. The issue's effects of a step carry, in their order, the next identities of the issue's
    counter: the first is the counter plus 1, or plus 2 where the step acts on a work point, whose
    `work_point` took the identity between (`workPointActed`); each next one is the one before plus
    1; and the counter after the step is the last of them, or, where the step answers none, the
    counter plus the work point it acted on (`nextIds`).
-2. Over a run from the empty table that mints at most the largest `Int64` identities (`wfMinted`),
-   each identity the run answers is above every one before it, so no two share one, and above 0.
-   The runner queues each point request under its identity as a `core_point` outbox row, whose
-   check refuses an `id` that is not above 0 (`record/outbox_core_point.go`, `CorePoint.validate`),
-   and applies its event under the key `point:<project>:<id>`, which two points of one identity
-   would spend once for both (`corerun/apply.go`, `DeliverPoint`).
+2. The outage item's effects of a step carry, in their order, the next identities of the outage
+   row's counter, and the row's counter after the step is the last of them.
+3. Over an issue's run from a table with no entry, no Highest and a counter of 0, beside any outage
+   rows, that mints at most the largest `Int64` identities (`wfMinted`), each identity of the
+   issue's the run answers is above every one before it, so no two share one, and above 0. The
+   runner queues each point request under its identity as a `core_point` outbox row, whose check
+   refuses an `id` that is not above 0 (`record/outbox_core_point.go`, `CorePoint.validate`).
+4. Over a project's run from the empty project, every route, with at most the largest `Int64`
+   outage effects, each outage identity the run answers, of any issue, is above every one before it
+   and above 0: Dispatch keeps each outage write once by (project, item, effect).
 
-Hypotheses of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s: a project's first
-table is Go's zero `Table`, which is `Table.empty`. A table made again after the way back of
-`20261217084904` starts its `LastEffect` at the highest point id the runner spent for the project
-(`LockComposition`), so its points take no spent key; this clause does not cover that start, and
-`point_way_back_test.go` shows it.
-And the bound `wfMinted ≤ Int64.maxValue`: past it Go's `LastEffect+1`, an `int64`, wraps as the
-copy's `Int64` does (`Table.lean`, "the same `Int64` arithmetic"). Test: the comparison
-`TestWorkflowStepAgreesWithLean` compares each effect's identity with the copy's. -/
+The issue's identities repeat across issues; no reader needs them distinct across issues (the point
+key names the obligation, `ProjectPointKeys`). A table made by the migration that split the
+project's table starts each counter at the project's `LastEffect`; no clause covers that start.
+And the bounds: past them Go's `LastEffect+1`, an `int64`, wraps as the copy's `Int64` does
+(`Table.lean`, "the same `Int64` arithmetic"). Test: the comparison `TestWorkflowStepAgreesWithLean`
+compares each effect's identity with the copy's. -/
 def WorkflowEffectIds (R : RouteFn) : Prop :=
   (∀ l s e, nextIds (s.table.lastEffect + (if workPointActed s e = true then 1 else 0))
       (tableIds (R l s e).2) = some (R l s e).1.table.lastEffect) ∧
-  (∀ l s0 evs, s0.table = Table.empty → (wfMinted R l s0 evs : Int) ≤ Int64.maxValue.toInt →
-      (wfTableIds R l s0 evs).Pairwise (· < ·) ∧ ∀ id ∈ wfTableIds R l s0 evs, 0 < id)
+  (∀ l s e, nextIds s.table.outage.lastEffect (outageIds (R l s e).2) =
+      some (R l s e).1.table.outage.lastEffect) ∧
+  (∀ l s0 evs, s0.table.issuePart = Table.empty.issuePart →
+      (wfMinted R l s0 evs : Int) ≤ Int64.maxValue.toInt →
+      (wfTableIds R l s0 evs).Pairwise (· < ·) ∧ ∀ id ∈ wfTableIds R l s0 evs, 0 < id) ∧
+  (∀ l key s0 evs, s0.tables.outage = OutageRow.empty →
+      ((pwOutageIds R l key s0 evs).length : Int) ≤ Int64.maxValue.toInt →
+      (pwOutageIds R l key s0 evs).Pairwise (· < ·) ∧ ∀ id ∈ pwOutageIds R l key s0 evs, 0 < id)
 
 /-- The acts R7 gives an obligation once: its owner told after its work point, its issue alerted at
 its alert point, its join to the outage item at its outage point. -/
@@ -103,13 +150,11 @@ clauses 6-7; test
 `TestStepTable` "the work point goes to the core first, and its owner check tells the owner once",
 `table_test.go`, and "the alert point alerts the issue once, and tells no agent").
 
-Hypothesis of clause 2: `s0.table = Table.empty`, as `WorkflowDeadlineMet`'s, a project's first
-table; a table made again after the way back of `20261217084904` starts its `LastEffect` at the
-highest point id the runner spent for the project (`LockComposition`), which this clause does not
-cover. -/
+Hypothesis of clause 2: the run starts from a table with no entry, no Highest and a counter of 0,
+beside any outage rows, as `WorkflowDeadlineMet`'s. -/
 def WorkflowActsOnce (R : RouteFn) : Prop :=
   (∀ l s e k, OnceAct k → ((R l s e).2.filter (isAct k)).length ≤ 1) ∧
-  (∀ l s0 evs i j f g, s0.table = Table.empty → i < j →
+  (∀ l s0 evs i j f g, s0.table.issuePart = Table.empty.issuePart → i < j →
     f ∈ wfEffectsAt R l s0 evs i → g ∈ wfEffectsAt R l s0 evs j →
     f.part = partTable → g.part = partTable → OnceAct f.table.kind → g.table.kind = f.table.kind →
     g.table.ref ≠ f.table.ref)

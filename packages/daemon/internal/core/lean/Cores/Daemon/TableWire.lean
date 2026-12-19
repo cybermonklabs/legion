@@ -62,16 +62,26 @@ instance : Wire Highest where
     pure (⟨kind, subject, episode⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire OutageRow where
+  put x rest := Wire.put x.item <| Wire.put x.lastItem <| Wire.put x.members <|
+    Wire.put x.lastEffect rest
+  get bs := do
+    let (item, bs) ← Wire.get bs
+    let (lastItem, bs) ← Wire.get bs
+    let (members, bs) ← Wire.get bs
+    let (lastEffect, bs) ← Wire.get bs
+    pure (⟨item, lastItem, members, lastEffect⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire Table where
-  put x rest := Wire.put x.entries <| Wire.put x.highest <| Wire.put x.outage <|
-    Wire.put x.lastOutage <| Wire.put x.lastEffect rest
+  put x rest := Wire.put x.entries <| Wire.put x.highest <| Wire.put x.lastEffect <|
+    Wire.put x.outage rest
   get bs := do
     let (entries, bs) ← Wire.get bs
     let (highest, bs) ← Wire.get bs
-    let (outage, bs) ← Wire.get bs
-    let (lastOutage, bs) ← Wire.get bs
     let (lastEffect, bs) ← Wire.get bs
-    pure (⟨entries, highest, outage, lastOutage, lastEffect⟩, bs)
+    let (outage, bs) ← Wire.get bs
+    pure (⟨entries, highest, lastEffect, outage⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire TableEvent where
@@ -118,9 +128,13 @@ instance : Mark Entry where
 instance : Mark Highest where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩
 
+instance : Mark OutageRow where
+  mark p x := ⟨Mark.mark (p + 1) x.item, Mark.mark (p + 2) x.lastItem, Mark.mark (p + 3) x.members,
+    Mark.mark (p + 4) x.lastEffect⟩
+
 instance : Mark Table where
   mark p x := ⟨Mark.mark (p + 1) x.entries, Mark.mark (p + 2) x.highest,
-    Mark.mark (p + 3) x.outage, Mark.mark (p + 4) x.lastOutage, Mark.mark (p + 5) x.lastEffect⟩
+    Mark.mark (p + 3) x.lastEffect, Mark.mark (p + 4) x.outage⟩
 
 instance : Mark TableEvent where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at_, Mark.mark (p + 3) x.open_,
@@ -154,6 +168,8 @@ theorem entry_get_put (v : Entry) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) := Wire.get_put v rest
 theorem highest_get_put (v : Highest) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) := Wire.get_put v rest
+theorem outageRow_get_put (v : OutageRow) (rest : List UInt8) :
+    Wire.get (Wire.put v rest) = some (v, rest) := Wire.get_put v rest
 theorem table_get_put (v : Table) (rest : List UInt8) :
     Wire.get (Wire.put v rest) = some (v, rest) := Wire.get_put v rest
 theorem tableEvent_get_put (v : TableEvent) (rest : List UInt8) :
@@ -171,6 +187,8 @@ theorem tableRun_get_put (v : TableRun) (rest : List UInt8) :
 #guard_msgs in #print axioms entry_get_put
 /-- info: 'Daemon.highest_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms highest_get_put
+/-- info: 'Daemon.outageRow_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms outageRow_get_put
 /-- info: 'Daemon.table_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms table_get_put
 /-- info: 'Daemon.tableEvent_get_put' depends on axioms: [propext, Classical.choice, Quot.sound] -/

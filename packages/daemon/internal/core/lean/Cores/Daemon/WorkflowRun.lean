@@ -23,46 +23,51 @@ namespace Daemon
 
 open Core
 
-/-- The routed state after each event of `evs` in turn, from `s`, under `R`. -/
-def wfRunOf (R : RouteFn) (l : Limits) : WorkflowState → List WorkflowEvent → WorkflowState
+/-- `s` with its table's outage row `o`: the row the project's other issues left. -/
+def WorkflowState.withOutage (s : WorkflowState) (o : OutageRow) : WorkflowState :=
+  { s with table := { s.table with outage := o } }
+
+/-- The routed state after each event of `evs` in turn, from `s`, under `R`, each applied beside
+its outage row: an issue's run, which holds however the project's issues interleave. -/
+def wfRunOf (R : RouteFn) (l : Limits) : WorkflowState → List (OutageRow × WorkflowEvent) → WorkflowState
   | s, [] => s
-  | s, e :: es => wfRunOf R l (R l s e).1 es
+  | s, (o, e) :: es => wfRunOf R l (R l (s.withOutage o) e).1 es
 
 /-- The routed state before event `k` of `evs`, from `s0`. -/
-def wfStateAt (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent) (k : Nat) :
-    WorkflowState :=
+def wfStateAt (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
+    (k : Nat) : WorkflowState :=
   wfRunOf R l s0 (evs.take k)
 
 /-- The effects of event `i` of `evs`. -/
-def wfEffectsAt (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List WorkflowEvent)
+def wfEffectsAt (R : RouteFn) (l : Limits) (s0 : WorkflowState) (evs : List (OutageRow × WorkflowEvent))
     (i : Nat) : List WorkflowEffect :=
   match evs[i]? with
-  | some e => (R l (wfStateAt R l s0 evs i) e).2
+  | some (o, e) => (R l ((wfStateAt R l s0 evs i).withOutage o) e).2
   | none => []
 
-/-- R9's `deadline_met` over runs of the routed step: "by its deadline, each obligation has a work
-outcome, a turn that carries its notice, or its place in an outage item. It assumes only that the
-runner keeps the runner allowance r for each event and its effects." Event `i` of a run asked for
-the outage point of `ref` at time `a`, and the runner kept its allowance for it: event `j`, after
-`i`, is the runner's point event of that outage point, at a runner time from `a` to `a + r`. Then
-the obligation ended in the step that made it and is never in the table again, or that time is by
-the deadline the entry was made with, and from event `j` on the entry has left the table or is in an
-outage item, with its fixed fields.
+/-- R9's `deadline_met` over an issue's runs of the routed step: "by its deadline, each obligation
+has a work outcome, a turn that carries its notice, or its place in an outage item. It assumes only
+that the runner keeps the runner allowance r for each event and its effects." Event `i` of a run
+asked for the outage point of `ref` at time `a`, and the runner kept its allowance for it: event
+`j`, after `i`, is the runner's point event of that outage point, at a runner time from `a` to
+`a + r`. Then the obligation ended in the step that made it and is never in the issue's table again,
+or that time is by the deadline the entry was made with, and from event `j` on the entry has left
+the table or is in an outage item, with its fixed fields; whatever outage rows the project's other
+issues left between the issue's events.
 
 Hypotheses: the runner allowance (`a ≤ ev.at_ ≤ a + r`), R9's one assumption, which the runner's
 "Recovery and downtime" clause of R8 ("the runner gives the step a point event for each point that
 passed while it was down") keeps while downtime is at most r; `past_allowance_breaks_deadline` is a
-run past it. `s0.table = Table.empty`: a run from a project's first table, Go's zero `Table`, which
-is empty (`workflow_test.go:56-57`, `wfOpened`, test `TestStepWorkflow`), as the table's
-statements start (`TableSpec.lean:22-24`, `stateAt`); the issue states are any. A table made
-again after the way back of `20261217084904` starts its `LastEffect` at the highest point id the
-runner spent for the project (`LockComposition`), so its points take no spent key; this statement
-does not cover that start, and `point_way_back_test.go` shows it. The states a step writes are
-`workflow_state_frame`'s, not this statement's. -/
+run past it. `s0.table` holds no entry, no Highest and a counter of 0, as `Table.empty` does: a run
+from an issue's first table, Go's zero `Table` beside whatever outage row, as the table's statements
+start (`TableSpec.lean`, `stateAt`); the issue states are any. An issue's table made by the
+migration that split the project's table starts its counter at the project's `LastEffect`, which
+this statement does not cover. The states a step writes are `workflow_state_frame`'s, not this
+statement's. -/
 def WorkflowDeadlineMet (R : RouteFn) : Prop :=
-  ∀ l s0 evs i j a ev, s0.table = Table.empty →
+  ∀ l s0 evs i j a o ev, s0.table.issuePart = Table.empty.issuePart →
     a ∈ wfEffectsAt R l s0 evs i → a.part = partTable → a.table.kind = "ask_point" →
-    a.table.point = pointOutage → i < j → evs[j]? = some ev → ev.part = partTable →
+    a.table.point = pointOutage → i < j → evs[j]? = some (o, ev) → ev.part = partTable →
     ev.table.kind = "point" → ev.table.ref = a.table.ref → ev.table.point = pointOutage →
     a.table.at_ ≤ ev.table.at_ → ev.table.at_ ≤ a.table.at_ + l.runner →
     (∀ k, i < k → find? a.table.ref (wfStateAt R l s0 evs k).table.entries = none) ∨
@@ -237,9 +242,9 @@ value" of the limits). This is `WorkflowDeadlineMet` with the allowance read ove
 Hypotheses: `WorkflowDeadlineMet`'s, the runner allowance (R9's one assumption) and the empty start
 table; and that bound, `a.table.at_.toInt + l.runner.toInt ≤ Int64.maxValue.toInt`. -/
 def WorkflowDeadlineMetInt64 (R : RouteFn) : Prop :=
-  ∀ l s0 evs i j a ev, s0.table = Table.empty →
+  ∀ l s0 evs i j a o ev, s0.table.issuePart = Table.empty.issuePart →
     a ∈ wfEffectsAt R l s0 evs i → a.part = partTable → a.table.kind = "ask_point" →
-    a.table.point = pointOutage → i < j → evs[j]? = some ev → ev.part = partTable →
+    a.table.point = pointOutage → i < j → evs[j]? = some (o, ev) → ev.part = partTable →
     ev.table.kind = "point" → ev.table.ref = a.table.ref → ev.table.point = pointOutage →
     a.table.at_.toInt + l.runner.toInt ≤ Int64.maxValue.toInt →
     a.table.at_.toInt ≤ ev.table.at_.toInt → ev.table.at_.toInt ≤ a.table.at_.toInt + l.runner.toInt →

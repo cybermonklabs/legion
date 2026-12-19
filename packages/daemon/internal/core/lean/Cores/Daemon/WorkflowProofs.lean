@@ -279,51 +279,66 @@ def WorkflowAlerted (R : RouteFn) : Prop :=
         x.alerted = false) ∧
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind ≠ "controller_notice")
 
-/-- R14's outage item over the routed step. From a table whose entries in an outage item are in the
-item open now, the step keeps it so. At the runner's point event of an entry's outage point, at or
-after it, the entry is after the step in the open item with its fixed fields, and where it was in
-no item the step answers `outage_join` for it with that item; every `outage_join` is of that case,
-with the item open after the step, never 0. An entry in an item stays in that item or leaves the
-table at every event ("The outage item does not close it"). An `outage_end` ends the item
-that was open, which no entry is left in and which is no longer open; and when the last entry of
-the open item leaves, the step answers `outage_end` for it ("The outage ends when no obligation of
-it is open"). An entry that joins an item while none is open opens an item that is not the last
-item opened (`Table.lastOutage`), and that item is then the last opened ("The next outage point
-after that opens a new item"; the table's clause (g), `OutageHolds`, `TableSpec.lean`; tests
-`TestStepTable` "the outage item count skips zero when it wraps", `table_test.go:250`, and "each
-entry open at its outage point joins the open outage item, which ends when none of it is open",
-`table_test.go:284`).
+/-- R14's outage item over the routed step, of one issue's table beside the project's outage row.
+At the runner's point event of an entry's outage point, at or after it, the entry is after the step
+in the open item with its fixed fields, and one of its members; where it was in no item the step
+answers `outage_join` for it with that item; every `outage_join` is of that case, with the item
+open after the step, never 0. An entry in an item stays in that item or leaves the table at every
+event ("The outage item does not close it"). An `outage_end` ends the item that was open, which is
+no longer open, has no member and no entry of the issue left in it; and when the last entry of the
+open item leaves, the step answers `outage_end` for it ("The outage ends when no obligation of it is
+open"). An entry that joins an item while none is open opens an item that is not the last item
+opened (`OutageRow.lastItem`), and that item is then the last opened ("The next outage point after
+that opens a new item"; the table's clause (g), `OutageHolds`, `TableSpec.lean`). The step adds no
+member and removes none that is no entry of its issue's table.
 
 Hypotheses: `Inv s.table`, as in `WorkflowCreated` (`inv_empty`, `workflow_keeps_inv`, test
-`TestLean_workflow_keeps_inv`); `OutageInv s.table`, which holds of the empty table
-(`TableProofs.lean` `outage_item_holds`, test `TestLean_outage_item_holds`) and which this
-statement's first clause keeps. -/
+`TestLean_workflow_keeps_inv`); `OutageInv s.table`, the outage row agreeing with the issue's
+table, which every issue's table of a state a project's run reaches satisfies
+(`ProjectOutageHolds`, clause (a), `TableSpec.lean`). Before the split per issue this statement
+also said the step keeps `OutageInv`; over one issue's table that is no longer the step's to keep,
+and the project's runs keep it (`ProjectOutageHolds`). -/
 def WorkflowOutageHolds (R : RouteFn) : Prop :=
   ∀ l s e, Inv s.table → OutageInv s.table →
-    OutageInv (R l s e).1.table ∧
     (∀ x, e.part = partTable → e.table.kind = "point" → e.table.point = pointOutage →
       find? e.table.ref s.table.entries = some x → x.outagePoint ≤ e.table.at_ →
       (∃ x', find? e.table.ref (R l s e).1.table.entries = some x' ∧ x'.fixed = x.fixed ∧
-        x'.outage ≠ 0 ∧ x'.outage = (R l s e).1.table.outage) ∧
+        x'.outage ≠ 0 ∧ x'.outage = (R l s e).1.table.outage.item ∧
+        e.table.ref ∈ (R l s e).1.table.outage.members) ∧
       (x.outage = 0 → ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "outage_join" ∧
-        f.table.ref = e.table.ref ∧ f.table.item = (R l s e).1.table.outage)) ∧
+        f.table.ref = e.table.ref ∧ f.table.item = (R l s e).1.table.outage.item)) ∧
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind = "outage_join" →
       e.part = partTable ∧ e.table.kind = "point" ∧ e.table.point = pointOutage ∧
-      e.table.ref = f.table.ref ∧ f.table.item ≠ 0 ∧ f.table.item = (R l s e).1.table.outage ∧
+      e.table.ref = f.table.ref ∧ f.table.item ≠ 0 ∧ f.table.item = (R l s e).1.table.outage.item ∧
       ∃ x, find? f.table.ref s.table.entries = some x ∧ x.outagePoint ≤ e.table.at_ ∧ x.outage = 0) ∧
     (∀ id x, find? id s.table.entries = some x → x.outage ≠ 0 →
       find? id (R l s e).1.table.entries = none ∨
         ∃ x', find? id (R l s e).1.table.entries = some x' ∧ x'.outage = x.outage) ∧
     (∀ f ∈ (R l s e).2, f.part = partTable → f.table.kind = "outage_end" →
-      f.table.item ≠ 0 ∧ f.table.item = s.table.outage ∧ (R l s e).1.table.outage ≠ f.table.item ∧
+      f.table.item ≠ 0 ∧ f.table.item = s.table.outage.item ∧
+      (R l s e).1.table.outage.item ≠ f.table.item ∧ (R l s e).1.table.outage.members = [] ∧
       ∀ y ∈ (R l s e).1.table.entries, y.outage ≠ f.table.item) ∧
-    (s.table.outage ≠ 0 → (∃ y ∈ s.table.entries, y.outage = s.table.outage) →
-      (∀ y ∈ (R l s e).1.table.entries, y.outage ≠ s.table.outage) →
+    (s.table.outage.item ≠ 0 → s.table.outage.members ⊆ s.table.entries.map Entry.id →
+      (∃ y ∈ s.table.entries, y.outage = s.table.outage.item) →
+      (∀ y ∈ (R l s e).1.table.entries, y.outage ≠ s.table.outage.item) →
       ∃ f ∈ (R l s e).2, f.part = partTable ∧ f.table.kind = "outage_end" ∧
-        f.table.item = s.table.outage) ∧
-    (∀ id x x', s.table.outage = 0 → find? id s.table.entries = some x → x.outage = 0 →
+        f.table.item = s.table.outage.item) ∧
+    (∀ id x x', s.table.outage.item = 0 → find? id s.table.entries = some x → x.outage = 0 →
       find? id (R l s e).1.table.entries = some x' → x'.outage ≠ 0 →
-      x'.outage ≠ s.table.lastOutage ∧ (R l s e).1.table.lastOutage = x'.outage)
+      x'.outage ≠ s.table.outage.lastItem ∧ (R l s e).1.table.outage.lastItem = x'.outage) ∧
+    (∀ id, (∀ x ∈ s.table.entries, x.id ≠ id) → (∀ x ∈ (R l s e).1.table.entries, x.id ≠ id) →
+      (id ∈ (R l s e).1.table.outage.members ↔ id ∈ s.table.outage.members))
+
+/-- The outage row's frame over the routed step (`OutageFrame`, `TableSpec.lean`): a step where
+`workflowNeedsOutage` does not hold writes, from any outage row, the same issue table, the same issue
+states and the same effects, and leaves the row as it was. Go reads `NeedsOutage` of the issue's
+table and the event before the step and locks the outage row only where it holds, so applies of
+different issues that need no outage row do not wait on one another. -/
+def WorkflowOutageFrame (R : RouteFn) : Prop :=
+  ∀ l s o e, workflowNeedsOutage s e = false →
+    (R l { s with table := { s.table with outage := o } } e).1 =
+        { (R l s e).1 with table := { (R l s e).1.table with outage := o } } ∧
+      (R l { s with table := { s.table with outage := o } } e).2 = (R l s e).2
 
 /-- Whether a core effect is one of the three through which a core tells the composed step about
 its obligations (`core.Open`, `core.Close`, `core.Moot`, R11). -/
