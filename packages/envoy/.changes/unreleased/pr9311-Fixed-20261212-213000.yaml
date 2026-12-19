@@ -1,0 +1,26 @@
+kind: Fixed
+body: |-
+  The merge window's reconcile reads again, on its next pass, a pull request whose state it could
+  not read, even while the read of another pull request fails on every pass. Before, a listed pull
+  request whose read failed, or a GraphQL error GitHub answered for one pull request of the list,
+  ended the pass before the pull requests the list does not record were read directly; a direct
+  read stopped at the first pull request whose read failed; and a direct read's batch that GitHub
+  refused, or answered an error for one pull request of, stopped every batch after it. So one such
+  pull request kept another pull request's check at "Not judged" until it read again.
+  A check that waits on an unread fact of another pull request now names that fact (its state,
+  reviews, checks, stack, queue place or approval check) in its title, and names in its summary
+  the answer of the read that left it unread, GitHub's own or the read's failure, cut at 200
+  characters. Missing CI records and failed head-row repairs name their checks or state reason.
+  An answering event or read from either build in a rolling release clears the stored reason so
+  it cannot reappear after a later head move. An answered checks row clears only its head's reason.
+  Failed CI reads decide their unread mark and reason together against a checks-row write version,
+  so a settlement that began earlier but committed during the read cannot be overwritten by it.
+  A successful CI read clears the checks reasons in the transaction of its answer, so checks
+  whose answer fails stay unread with their reason.
+  A give-way summary keeps the repository's unread-since text first and adds the unread facts
+  and reasons, without changing its success conclusion or title. Each pass and each refresh
+  logs one WARN line for each pull request it left a fact of unread, with the repository, the
+  number and each fact with the whole answer.
+time: 2026-12-12T21:30:00Z
+custom:
+    Issue: pr9311
