@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -256,7 +257,12 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// Not parallel: it shortens embedqueue's coverage statement timeout for the whole process
 	// (embedqueue.ShortenCoverageBoundForTest).
 	statements := &backendStatements{}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements})
+	probeBegan := time.Now()
+	handler, database, _ := newTestServer(t, testServerOptions{embedder: &fakeEmbedder{}, tracer: statements, noRelay: os.Getenv("PROBE_NORELAY") != ""})
+	probeStep := func(what string) {
+		t.Logf("PROBE-COV %s at %v, pool acquired %d", what, time.Since(probeBegan).Round(time.Millisecond), database.Pool.Stat().AcquiredConns())
+	}
+	probeStep("server built")
 	ctx := context.Background()
 	fillCoverageCounts(t, database)
 	// A one-time bound, not a periodic pass, so a rule against a shortened interval does not
@@ -265,6 +271,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	const bound = 100 * time.Millisecond
 	testcleanup.Add(t, embedqueue.ShortenCoverageBoundForTest(bound))
 	holdLock(t, database, "lock table search_coverage_counts in access exclusive mode")
+	probeStep("lock held")
 	blocked := func() int {
 		t.Helper()
 		var count int
@@ -283,6 +290,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 	// released, or destroyed, after its Exec returns, so a count read after the control can still
 	// hold it and would wait for a connection that never comes back.
 	acquired := database.Pool.Stat().AcquiredConns()
+	probeStep(fmt.Sprintf("acquired read as %d", acquired))
 
 	// The control: the read counts a statement of the test's own blocked behind the lock, and
 	// counts none once that statement is cancelled.
@@ -296,6 +304,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		count := blocked()
 		return count, count == 1
 	})
+	probeStep("control seen blocked")
 	cancelControl()
 	if err := testwait.Receive(t, "the cancelled control statement to end", controlEnded); err == nil {
 		t.Fatal("control: the read of search_coverage_counts behind the lock answered, want it ended by its cancel")
@@ -304,6 +313,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		count := blocked()
 		return count, count == 0
 	})
+	probeStep("no backend blocked after the control")
 
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/search/coverage", nil)
@@ -314,6 +324,7 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		answered <- response
 	}()
 	got := testwait.Receive(t, fmt.Sprintf("the route's answer, with its statement bound to %s", bound), answered)
+	probeStep("answered")
 
 	if got.Code != http.StatusServiceUnavailable {
 		t.Fatalf("coverage past its bound: status=%d body=%s, want 503", got.Code, got.Body.String())
@@ -341,8 +352,14 @@ func TestSearchCoverageRefusesAtItsBound(t *testing.T) {
 		conns      int32
 		statements int
 	}
+	probeLast := time.Now()
 	testwait.Until(t, fmt.Sprintf("the pool to hold the %d acquired connections it held before the request and no backend to be blocked: the bound frees the coverage statement's backend (acquired connections, blocked backends)", acquired), func() (freed, bool) {
 		now := freed{conns: database.Pool.Stat().AcquiredConns(), statements: blocked()}
+		if time.Since(probeLast) > time.Second {
+			probeLast = time.Now()
+			probeStep(fmt.Sprintf("freed wait sees conns=%d blocked=%d (want %d, 0)", now.conns, now.statements, acquired))
+		}
 		return now, now.conns == acquired && now.statements == 0
 	})
+	probeStep("freed")
 }
