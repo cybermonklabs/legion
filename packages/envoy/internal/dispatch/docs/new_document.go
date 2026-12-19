@@ -27,8 +27,9 @@ import (
 // deleted_at and deleted_by are a deleted document's mark, its row of artifact_deletions
 // (migration 20261210055750_artifact_deletions), so every read of an artifact row carries it, and
 // a write that reads the row first sees whether its document is deleted. model.Artifact.Retired
-// independently records whether artifact_retirements holds a row for the document.
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
+// independently records whether artifact_retirements holds a row for the document. project_key
+// is named with its table, since artifact_deletions holds a project_key too.
+const ArtifactColumns = `id::text, issue_key, artifacts.project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, artifact_deletions.deleted_at, artifact_deletions.deleted_by, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
 // ArtifactDeletionJoin joins the artifacts table, named as itself, to the document's row of
 // artifact_deletions, which ArtifactColumns reads the mark from: a statement that selects

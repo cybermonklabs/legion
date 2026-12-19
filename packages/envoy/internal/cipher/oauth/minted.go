@@ -42,7 +42,10 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	request := oauth2.NewRequest()
 	request.Client = client
 	request.Session = session
-	request.RequestedAt = time.Now().UTC().Truncate(time.Second)
+	// To the millisecond, which the introspection answers as the token's iat
+	// (oauthwire.Introspection.IssuedAt): a reader that orders a session's tokens by it
+	// (dispatch's api.recordSessionProject) tells two tokens of one second apart.
+	request.RequestedAt = time.Now().UTC().Truncate(time.Millisecond)
 	request.SetRequestedScopes(grant.Scopes)
 	for _, scope := range grant.Scopes {
 		request.GrantScope(scope)

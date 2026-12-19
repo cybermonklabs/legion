@@ -1,0 +1,35 @@
+-- 20261217063004_rls_key_search_coverage_issues.up.sql — search_coverage_issues' key: project_key,
+-- its issue's project.
+--
+-- The key trigger search_coverage_issues_keys sets it on each insert and on every update, from the
+-- issue key names (dispatch_keys_from_issue_unlocked, 20261217062945), so every row written from
+-- this migration on, by this release or the one before, is keyed by its own write; store.FillKeys
+-- keys the rows stored before it. The trigger alone holds it: main gives the table no foreign key to
+-- issues, so a row may outlive its issue, and a key that names no issue stays null. The table's
+-- trigger search_coverage_issue_classes returns at once where has_text, model, matched and dead are
+-- as they were (20261124011834), so the fill's update of the key alone writes no delta.
+--
+-- It fires on every update, not on an update of key alone, and unlike every other key trigger it
+-- takes no lock on the issue, because an issue's move must not wait on an embedding write: an
+-- embedding write holds its issue's row here (`for update`, in search_coverage_issue_refresh) until
+-- it commits, and main holds an issue move to never wait on one
+-- (store.TestMeaningVectorProjectMoveRepairsConcurrentCopy). So issues_rekey_children
+-- (20261217063010) re-keys this table with `skip locked`, and a row it skipped takes its issue's
+-- new project at the issue's next refresh that writes the row, which this trigger re-derives the
+-- key on, or at the coverage recount's next pass, whose find of stale rows (embedqueue's
+-- staleIssueKeys) finds a row whose key is not its issue's and re-keys it (rekeyIssueStates): the
+-- refresh writes no row whose computed values are unchanged. A row left on the old key is
+-- invisible to no reader of this table: its readers are embedqueue's counts and coverage loops,
+-- and the coverage route answers 404 to any caller who may not read every project before it reads
+-- a count (api/search_coverage.go:36-58). It is written by a restricted request, which runs the
+-- refresh inside its own transaction, so the refresh runs as its owner from 20261218001200: under
+-- the policy flip slice 2 makes, a writer of another project would find no row where this one
+-- stands and its loop would never end.
+--
+-- Catalog changes alone: the column has no default, so adding it writes one pg_attribute row under
+-- a brief ACCESS EXCLUSIVE on the table, and the trigger takes SHARE ROW EXCLUSIVE and reads no row.
+-- It rewrites and refuses no row. The release before neither reads nor writes the column; rollback
+-- is an image rollback, and the column and the trigger stay.
+alter table public.search_coverage_issues add column project_key text;
+create trigger search_coverage_issues_keys before insert or update on public.search_coverage_issues
+	for each row execute function public.dispatch_keys_from_issue_unlocked('key');

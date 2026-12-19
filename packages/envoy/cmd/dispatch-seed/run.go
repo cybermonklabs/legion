@@ -89,6 +89,25 @@ const (
 	batchItems     = 250
 )
 
+// seedNameLocks is the most exclusive name locks one seed transaction takes (store's
+// dispatch_lock_item_names, plan ledger H96): an issue's insert takes one (issueNameLocks) and a
+// document's two, its address and its id (documentNameLocks), each held until the transaction
+// commits, in Postgres's shared lock table. That table holds max_locks_per_transaction (64 by
+// default) times max_connections (100 by default), 6,400 entries in all; 500 leaves it room for
+// every other connection's locks while a batch runs. TestASeedBatchTakesAtMostTheNameLockCap reads
+// the two counts from pg_locks.
+const (
+	seedNameLocks     = 500
+	issueNameLocks    = 1
+	documentNameLocks = 2
+)
+
+// nameLockBatch is rows, cut to the most rows of locksPerRow exclusive name locks each that one
+// transaction can write under seedNameLocks.
+func nameLockBatch(rows, locksPerRow int) int {
+	return min(rows, seedNameLocks/locksPerRow)
+}
+
 // do writes the whole data set and reports it. It creates projects and their meaning-vector
 // partitions first, before the rows they own and their embeddings. It then writes architecture
 // and issues, then the priorities the issues of every project advance, then the documents they
@@ -171,13 +190,18 @@ func (r *seedRun) do(ctx context.Context) error {
 
 // ensureMeaningVectorPartitions creates each seeded project's partition before vectors are
 // written, so the first server pass has no seeded default rows to move or owners to repair.
-// An older schema seeded with --no-migrate may not have the table.
+// An older schema seeded with --no-migrate may not have the table. Where it has the table, the
+// step fails on any project left without its partition (store.AttachMeaningVectorPartitions), as
+// on a schema with meaning_vectors from before row security, whose attach fails: the policies the
+// attach gives the new table call a function that schema lacks. The server's own pass logs such a
+// project and goes on, but the seed would then write that project's vectors into the default
+// partition.
 func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
 	present, err := schemaCarriesTable(ctx, r.database, "meaning_vectors")
 	if err != nil || !present {
 		return err
 	}
-	return r.database.EnsureMeaningVectorPartitions(ctx)
+	return r.database.AttachMeaningVectorPartitions(ctx)
 }
 
 // inBatches runs write over [0, total) in transactions of at most size rows, reporting progress
@@ -188,8 +212,8 @@ func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, 
 		return nil
 	}
 	started := time.Now()
-	for from := 0; from < total; from += size {
-		to := min(from+size, total)
+	for _, bound := range batchBounds(total, size) {
+		from, to := bound[0], bound[1]
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			return write(ctx, tx, from, to)
 		}); err != nil {
@@ -199,6 +223,15 @@ func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, 
 	}
 	fmt.Fprintf(r.out, "  %s %d in %s\n", label, total, time.Since(started).Round(time.Millisecond))
 	return nil
+}
+
+// batchBounds is [from, to) of each batch of at most size rows over [0, total), in order.
+func batchBounds(total, size int) [][2]int {
+	var bounds [][2]int
+	for from := 0; from < total; from += size {
+		bounds = append(bounds, [2]int{from, min(from+size, total)})
+	}
+	return bounds
 }
 
 // inTransaction runs write in one transaction and commits it.
