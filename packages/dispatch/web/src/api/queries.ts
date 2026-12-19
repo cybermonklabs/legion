@@ -125,7 +125,7 @@ export const issuePageQuery = (key: string | undefined, form: IssuePageCountForm
     queryKey: issuePageQueryKey(key, form),
     queryFn: ({ signal }): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      return api.getIssue(key, { referencedByCount: form, signal });
+      return api.getIssue(key, form === "stored" ? { signal } : { referencedByCount: form, signal });
     },
     structuralSharing: (cached: unknown, next: unknown) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
