@@ -1,6 +1,6 @@
-/** Two-process mode's origin (e2e/harness-processes.ts): the one listener on `DISPATCH_E2E_PORT`,
- *  in front of Dispatch A on `DISPATCH_E2E_PORT_A` and B on `DISPATCH_E2E_PORT_B`, as a load
- *  balancer stands in front of a deployment's two pods.
+/** Two-process mode's origin (e2e/harness-processes.ts): the listener on `DISPATCH_E2E_PORT`, on
+ *  127.0.0.1 and ::1 both, in front of Dispatch A on `DISPATCH_E2E_PORT_A` and B on
+ *  `DISPATCH_E2E_PORT_B`, as a load balancer stands in front of a deployment's two pods.
  *
  *  - Each HTTP request and each websocket upgrade goes to the other process from the last one of
  *    its kind, starting with A, so a page's document, its assets, its API calls and its sockets
@@ -49,6 +49,7 @@
  *  rows as `ProxiedRequest`, `ProxiedSocket` and `CapturedAnswers`, imported as types only:
  *  importing this file's values starts the listener. */
 import type { RumEvent } from "@datadog/browser-rum-slim";
+import type { Server } from "bun";
 
 import { harnessPorts } from "./harness-ports";
 import {
@@ -422,77 +423,148 @@ async function receiveRum(request: Request): Promise<Response> {
   }
 }
 
-const listener = Bun.serve<RoundRobinSocket>({
-  hostname: "127.0.0.1",
-  // A request the server under test is slow to answer sends nothing while it waits, and Bun's
-  // default 10 s idle timeout would cut it; the browser and the server keep their own deadlines.
-  idleTimeout: 0,
-  port: ports.dispatch.port,
-  async fetch(request, server) {
-    const { pathname } = new URL(request.url);
-    if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
-    if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
-    const pin = pinOf(request, pathname);
-    if (pin instanceof Response) return pin;
-    const websocket = isWebSocketUpgrade(request);
-    const headers = forwardedHeaders(request.headers, websocket);
-    headers.delete(processPinHeader);
-    const host = request.headers.get("host");
-    if (host !== null) headers.set("host", host);
-    if (websocket) {
-      const target = chooseTarget("websocket", pin);
-      if (target === undefined) return noProcessRunning();
-      const url = upstreamUrl(request, upstreams[target].origin, true);
-      const data: RoundRobinSocket = {
-        headers: Object.fromEntries(headers),
-        path: `${url.pathname}${url.search}`,
-        pending: [],
-        target,
-        url: url.href,
-      };
-      return server.upgrade(request, { data })
-        ? undefined
-        : new Response("WebSocket upgrade failed", { status: 400 });
-    }
-    const body = await requestBody(request);
-    if (!pathname.includes("/_test/")) {
-      const target = chooseTarget("http", pin);
-      if (target === undefined) return noProcessRunning();
-      return forward(request, target, headers, body);
-    }
-    const targets = runningProcesses();
-    if (targets.length === 0) return noProcessRunning();
-    if (targets.length === 1) return forward(request, targets[0], headers, body);
-    const [a, b] = await Promise.all([
-      forward(request, "a", headers, body),
-      forward(request, "b", headers, body),
-    ]);
-    if (a.ok && !b.ok) {
-      await a.body?.cancel();
-      return b;
-    }
-    await b.body?.cancel();
-    return a;
-  },
-  websocket: relayWebSocket<RoundRobinSocket>({
-    closed(ws) {
-      if (ws.data.record) ws.data.record.open = false;
+/** The proxy's server on `hostname` at `port`. Both loopbacks' servers answer alike: the lists,
+ *  the alternation and the stopped set above are this process's, not one server's. */
+function serveOn(hostname: string, port: number) {
+  return Bun.serve<RoundRobinSocket>({
+    hostname,
+    // A request the server under test is slow to answer sends nothing while it waits, and Bun's
+    // default 10 s idle timeout would cut it; the browser and the server keep their own deadlines.
+    idleTimeout: 0,
+    port,
+    async fetch(request, server) {
+      const { pathname } = new URL(request.url);
+      if (pathname.includes("/_proxy/")) return answerOwn(request, pathname);
+      if (captureRum && pathname === "/api/v2/rum") return receiveRum(request);
+      const pin = pinOf(request, pathname);
+      if (pin instanceof Response) return pin;
+      const websocket = isWebSocketUpgrade(request);
+      const headers = forwardedHeaders(request.headers, websocket);
+      headers.delete(processPinHeader);
+      const host = request.headers.get("host");
+      if (host !== null) headers.set("host", host);
+      if (websocket) {
+        const target = chooseTarget("websocket", pin);
+        if (target === undefined) return noProcessRunning();
+        const url = upstreamUrl(request, upstreams[target].origin, true);
+        const data: RoundRobinSocket = {
+          headers: Object.fromEntries(headers),
+          path: `${url.pathname}${url.search}`,
+          pending: [],
+          target,
+          url: url.href,
+        };
+        return server.upgrade(request, { data })
+          ? undefined
+          : new Response("WebSocket upgrade failed", { status: 400 });
+      }
+      const body = await requestBody(request);
+      if (!pathname.includes("/_test/")) {
+        const target = chooseTarget("http", pin);
+        if (target === undefined) return noProcessRunning();
+        return forward(request, target, headers, body);
+      }
+      const targets = runningProcesses();
+      if (targets.length === 0) return noProcessRunning();
+      if (targets.length === 1) return forward(request, targets[0], headers, body);
+      const [a, b] = await Promise.all([
+        forward(request, "a", headers, body),
+        forward(request, "b", headers, body),
+      ]);
+      if (a.ok && !b.ok) {
+        await a.body?.cancel();
+        return b;
+      }
+      await b.body?.cancel();
+      return a;
     },
-    opened(ws) {
-      const { path, target } = ws.data;
-      ws.data.record = {
-        id: nextSocketId++,
-        open: true,
-        openedAt: Date.now(),
-        path,
-        upstream: target,
-      };
-      sockets.push(ws.data.record);
-    },
-  }),
-});
+    websocket: relayWebSocket<RoundRobinSocket>({
+      closed(ws) {
+        if (ws.data.record) ws.data.record.open = false;
+      },
+      opened(ws) {
+        const { path, target } = ws.data;
+        ws.data.record = {
+          id: nextSocketId++,
+          open: true,
+          openedAt: Date.now(),
+          path,
+          upstream: target,
+        };
+        sockets.push(ws.data.record);
+      },
+    }),
+  });
+}
 
+// Chromium opens the second Dispatch hostname, `localhost` on this port (`secondDispatchOrigin` in
+// e2e/verified-identity.ts), with its own resolver: it tries ::1 first and falls back to 127.0.0.1
+// only when ::1 refuses the connection. Any other program holding [::1] at this port answers in
+// the proxy's place, so the proxy holds the port on both loopbacks from one pick. A port taken on
+// ::1 alone is given up and the OS picks again, at most this many times: that many ports in a row
+// taken on ::1 alone means something on the host takes them, which more picks would only hide.
+const portPicks = 10;
+
+/** The proxy's servers on 127.0.0.1 and ::1 at one port, or on 127.0.0.1 alone on a host with no
+ *  IPv6 loopback, where `localhost` cannot reach ::1. A port `DISPATCH_E2E_PORT` gives is used as
+ *  given: one taken on ::1 is refused, as one taken on 127.0.0.1 is. */
+function holdBothLoopbacks(): {
+  readonly v4: Server<RoundRobinSocket>;
+  readonly v6: Server<RoundRobinSocket> | undefined;
+} {
+  const given = ports.dispatch.port;
+  const taken: number[] = [];
+  for (;;) {
+    const v4 = serveOn("127.0.0.1", given);
+    const port = Number(v4.url.port);
+    try {
+      return { v4, v6: serveOn("::1", port) };
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
+      const why = error instanceof Error ? error.message : String(error);
+      if (code === "EADDRNOTAVAIL") {
+        console.log(
+          `round-robin proxy: [::1]:${port} refused with EADDRNOTAVAIL (${why}), so this host ` +
+            "has no IPv6 loopback for localhost to reach, and the proxy serves 127.0.0.1 alone"
+        );
+        return { v4, v6: undefined };
+      }
+      void v4.stop(true);
+      if (code !== "EADDRINUSE") {
+        throw new Error(
+          `The round-robin proxy cannot listen on [::1]:${port}, beside 127.0.0.1:${port}: ` +
+            `${String(code)} (${why}).`
+        );
+      }
+      if (given !== 0) {
+        throw new Error(
+          `The round-robin proxy cannot listen on [::1]:${port}, the IPv6 loopback side of ` +
+            `${ports.dispatch.variable}=${given}: address already in use (EADDRINUSE). ` +
+            "Free that port on ::1 too, or leave the variable unset to have the OS choose one."
+        );
+      }
+      taken.push(port);
+      if (taken.length === portPicks) {
+        throw new Error(
+          `The round-robin proxy found no port free on both 127.0.0.1 and ::1 in ${portPicks} ` +
+            `picks: each of ${taken.join(", ")} was free on 127.0.0.1 and taken on ::1 ` +
+            "(EADDRINUSE)."
+        );
+      }
+      console.log(
+        `round-robin proxy: port ${port} is free on 127.0.0.1 and taken on ::1 (EADDRINUSE), ` +
+          `so the OS picks again (pick ${taken.length + 1} of ${portPicks})`
+      );
+    }
+  }
+}
+
+const { v4, v6 } = holdBothLoopbacks();
+
+// The line's start is the report e2e/harness-listeners.ts matches, so the ::1 origin goes last.
 console.log(
-  `round-robin proxy on ${listener.url.origin} for ${upstreams.a.name} at ${upstreams.a.origin} ` +
-    `and ${upstreams.b.name} at ${upstreams.b.origin}`
+  `round-robin proxy on ${v4.url.origin} for ${upstreams.a.name} at ${upstreams.a.origin} ` +
+    `and ${upstreams.b.name} at ${upstreams.b.origin}` +
+    (v6 === undefined ? "" : `, and on ${v6.url.origin}`)
 );

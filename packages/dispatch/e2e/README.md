@@ -524,6 +524,8 @@ It builds the contracts and the dashboard (`web/dist`), then runs Playwright wit
 The run is: Dispatch A on `DISPATCH_E2E_PORT_A` serving this tree's web dist (`DISPATCH_E2E_WEB_DIST`, else `web/dist`), Dispatch B on `DISPATCH_E2E_PORT_B` serving `DISPATCH_E2E_WEB_DIST_B` (A's dist where it is unset), and `e2e/round-robin-proxy.ts` on `DISPATCH_E2E_PORT`, which alternates requests and websockets between them.
 As every harness port, each is used as given when set and chosen by the OS when unset.
 The proxy starts before the servers, since both serve its origin, so A's and B's ports are held first (a `held-port.py keep` each) and each server serves on its keeper's port.
+The proxy holds its port on `127.0.0.1` and `::1` from one pick, since Chromium opens the `localhost` origin on `::1` first, and a program holding `::1` at that port would answer in its place.
+A port taken on `::1` alone makes it pick again, at most 10 times; a set `DISPATCH_E2E_PORT` taken on `::1` fails with `address already in use`; and a host with no IPv6 loopback, whose `::1` bind fails with `EADDRNOTAVAIL`, gets the proxy on `127.0.0.1` alone, with a line that says so.
 Both servers sign cookies with one key the run generates, so a person stays signed in whichever answers.
 `DISPATCH_E2E_SERVER_BIN` runs a prebuilt `envoy-dispatch` instead of the one `run-server.sh` builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server against the one database.
 `scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use it.
