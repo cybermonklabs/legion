@@ -815,6 +815,10 @@ end Workflow
 #guard_msgs in #print axioms Workflow.SelfCovStep.write_selfFrame
 /-- info: 'Workflow.SelfCovStep.actsN_selfFrame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.SelfCovStep.actsN_selfFrame
+/-- info: 'Workflow.SelfCovStep.factOf_selfFrame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.SelfCovStep.factOf_selfFrame
+/-- info: 'Workflow.SelfCovStep.runFacts_selfFrame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.SelfCovStep.runFacts_selfFrame
 /-- info: 'Workflow.SelfCovStep.factOf_selfCoveredInd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.SelfCovStep.factOf_selfCoveredInd
 /-- info: 'Workflow.SelfCovStep.runFacts_selfCoveredInd' depends on axioms: [propext, Classical.choice, Quot.sound] -/

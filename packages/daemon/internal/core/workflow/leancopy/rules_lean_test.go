@@ -2841,17 +2841,29 @@ func TestLean_Witnesses_MainGateRoute_go_table(t *testing.T) {
 
 var witnessesRerunUnmerged = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.RerunUnmerged",
 	"Workflow.Witnesses.RerunUnmerged.rerun_returns_input",
+	"Workflow.Witnesses.RerunUnmerged.fact4_refused",
 	"Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged",
+	"Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged_old_false",
 	"Workflow.Witnesses.RerunUnmerged.control_no_rerun",
 	"Workflow.Witnesses.RerunUnmerged.control_rerun_passes",
-	"Workflow.Witnesses.RerunUnmerged.control_no_merge")
+	"Workflow.Witnesses.RerunUnmerged.control_rerun_passes_old_false",
+	"Workflow.Witnesses.RerunUnmerged.control_no_merge",
+	"Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route")
 
 func TestLean_Witnesses_RerunUnmerged_rerun_returns_input(t *testing.T) {
 	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.rerun_returns_input")
 }
 
+func TestLean_Witnesses_RerunUnmerged_fact4_refused(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.fact4_refused")
+}
+
 func TestLean_Witnesses_RerunUnmerged_rerun_ends_unmerged(t *testing.T) {
 	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged")
+}
+
+func TestLean_Witnesses_RerunUnmerged_rerun_ends_unmerged_old_false(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged_old_false")
 }
 
 func TestLean_Witnesses_RerunUnmerged_control_no_rerun(t *testing.T) {
@@ -2862,8 +2874,16 @@ func TestLean_Witnesses_RerunUnmerged_control_rerun_passes(t *testing.T) {
 	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.control_rerun_passes")
 }
 
+func TestLean_Witnesses_RerunUnmerged_control_rerun_passes_old_false(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.control_rerun_passes_old_false")
+}
+
 func TestLean_Witnesses_RerunUnmerged_control_no_merge(t *testing.T) {
 	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.control_no_merge")
+}
+
+func TestLean_Witnesses_RerunUnmerged_unmerged_after_second_pull_route(t *testing.T) {
+	witnessesRerunUnmerged.Check(t, "Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route")
 }
 
 var witnessesReachMergeMissing = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.ReachMergeMissing",

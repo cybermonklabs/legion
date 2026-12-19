@@ -218,8 +218,10 @@ theorem before_kept : Progress.Kept before :=
   Progress.kept_empty rfl (by unfold Progress.PassedNoMerge; decide +kernel)
 
 /-- `before` keeps every invariant of the evidence and the plan (`KeptAll`): its rows sorted (none), each pass at a
-head, no wait for attestation (`Heads.HeadsKept`), and the self frame (`SelfFrame`), decided. -/
-theorem before_keptAll : Progress.KeptAll before := ⟨before_kept, by decide +kernel, by decide +kernel⟩
+head, no wait for attestation (`Heads.HeadsKept`), no started task needing an unstarted one and no wait for an agent at
+place 0 (`Heads.StartsKept`), and the self frame (`SelfFrame`), decided. -/
+theorem before_keptAll : Progress.KeptAll before :=
+  ⟨before_kept, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-- Before the fact `c` has a next move: its read is due (M4). -/
 theorem before_read (reaches : Notice → Prop) : NextMove reaches before (before.tasks.getD 1 default) :=
@@ -252,11 +254,11 @@ theorem acts_okN (stepFn : State → Event → State × List Effect)
     ⟨?_, ?_, ?_, ⟨rank, ?_⟩, ?_⟩, ?_, ?_, ?_, ?_, h1, ?_, h2⟩ <;> inv_decide
 
 /-- The fact's loads (`FactLoads`) with the plant: its acts as `FactActsN` admits them, its write narrowed
-(`Progress.ReplanOK`: no replan) with the rows sorted, no act inside its close, and its result's lines of the shape. -/
+(`Progress.WriteNarrowed`: no end of every task) with the rows sorted, no act inside its close, and its result's lines
+of the shape. -/
 theorem acts_loads : Progress.FactLoads stepWith before acts 100 [] :=
   ⟨acts_okN stepWith (by unfold IdsPositive; decide +kernel) (by unfold IdsPositive; decide +kernel),
-    ⟨Progress.writeNarrowed_of (by decide +kernel) (by decide +kernel), by decide +kernel, trivial⟩, trivial,
-    by decide +kernel⟩
+    ⟨Progress.writeNarrowed_of (by decide +kernel), by decide +kernel, trivial⟩, trivial, by decide +kernel⟩
 
 /-- With the plant, `c` is open and has no next move, whatever notices reach: passed, so neither idle nor waiting for
 its agent or a join; its head's read stands, so none is due; `a` is done and no task attests. -/

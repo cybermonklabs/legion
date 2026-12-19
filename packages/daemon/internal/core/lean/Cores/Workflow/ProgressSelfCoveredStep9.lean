@@ -82,5 +82,7 @@ end Workflow
 #guard_msgs in #print axioms Workflow.SelfCovStep.not_ownAttestationStale
 /-- info: 'Workflow.SelfCovStep.not_failedAtHead' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.SelfCovStep.not_failedAtHead
+/-- info: 'Workflow.SelfCovStep.factOf_excludes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.SelfCovStep.factOf_excludes
 /-- info: 'Workflow.SelfCovStep.runFacts_excludes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.SelfCovStep.runFacts_excludes

@@ -108,15 +108,10 @@ func TestLean_Progress_eventKeeps_settle(t *testing.T) {
 }
 
 var progressEventsFindings = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsFindings",
-	"Workflow.ProgressEventsFindings.apart_fact_iff",
-	"Workflow.ProgressEventsFindings.apart_no_progress")
+	"Workflow.ProgressEventsFindings.apart_moves")
 
-func TestLean_Progress_apart_fact_iff(t *testing.T) {
-	progressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_fact_iff")
-}
-
-func TestLean_Progress_apart_no_progress(t *testing.T) {
-	progressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_no_progress")
+func TestLean_Progress_apart_moves(t *testing.T) {
+	progressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_moves")
 }
 
 var progressCloseWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseWhole",
@@ -296,7 +291,7 @@ var progressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressH
 	"Workflow.Progress.Holds.held_control",
 	"Workflow.Progress.Holds.agent_held_moves",
 	"Workflow.Progress.Holds.agent_free_control",
-	"Workflow.Progress.Holds.stale_children_excluded",
+	"Workflow.Progress.Holds.stale_children_moves",
 	"Workflow.Progress.Holds.stale_free_control")
 
 func TestLean_Progress_lingers_cx(t *testing.T) {
@@ -351,8 +346,8 @@ func TestLean_Progress_agent_free_control(t *testing.T) {
 	progressHolds.Check(t, "Workflow.Progress.Holds.agent_free_control")
 }
 
-func TestLean_Progress_stale_children_excluded(t *testing.T) {
-	progressHolds.Check(t, "Workflow.Progress.Holds.stale_children_excluded")
+func TestLean_Progress_stale_children_moves(t *testing.T) {
+	progressHolds.Check(t, "Workflow.Progress.Holds.stale_children_moves")
 }
 
 func TestLean_Progress_stale_free_control(t *testing.T) {
@@ -790,4 +785,131 @@ var progressHoldsReview = leanlink.NewTheorems("../../lean", "Cores.Workflow.Pro
 
 func TestLean_Progress_review_holds_none(t *testing.T) {
 	progressHoldsReview.Check(t, "Workflow.Progress.Holds.review_holds_none")
+}
+
+var progressReleaseMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease",
+	"Workflow.Progress.acceptance_move",
+	"Workflow.Progress.prem_of_headRecordedAt",
+	"Workflow.Progress.mergedIntoIssueBase_reopens",
+	"Workflow.Progress.mergedIntoIssueBase_refused",
+	"Workflow.Progress.startReady_join_releases",
+	"Workflow.Progress.join_run",
+	"Workflow.Progress.owed_entry_room",
+	"Workflow.Progress.noPlan_releases")
+
+func TestLean_Progress_acceptance_move(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.acceptance_move")
+}
+
+func TestLean_Progress_prem_of_headRecordedAt(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.prem_of_headRecordedAt")
+}
+
+func TestLean_Progress_mergedIntoIssueBase_reopens(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.mergedIntoIssueBase_reopens")
+}
+
+func TestLean_Progress_mergedIntoIssueBase_refused(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.mergedIntoIssueBase_refused")
+}
+
+func TestLean_Progress_startReady_join_releases(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.startReady_join_releases")
+}
+
+func TestLean_Progress_join_run(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.join_run")
+}
+
+func TestLean_Progress_owed_entry_room(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.owed_entry_room")
+}
+
+func TestLean_Progress_noPlan_releases(t *testing.T) {
+	progressReleaseMoves.Check(t, "Workflow.Progress.noPlan_releases")
+}
+
+var progressSelfCoveredStep8 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCoveredStep8",
+	"Workflow.SelfCovStep.step_selfFrame",
+	"Workflow.SelfCovStep.reviewHandler_frame",
+	"Workflow.SelfCovStep.roundSettle_frame")
+
+func TestLean_Progress_step_selfFrame(t *testing.T) {
+	progressSelfCoveredStep8.Check(t, "Workflow.SelfCovStep.step_selfFrame")
+}
+
+func TestLean_Progress_reviewHandler_frame(t *testing.T) {
+	progressSelfCoveredStep8.Check(t, "Workflow.SelfCovStep.reviewHandler_frame")
+}
+
+func TestLean_Progress_roundSettle_frame(t *testing.T) {
+	progressSelfCoveredStep8.Check(t, "Workflow.SelfCovStep.roundSettle_frame")
+}
+
+var progressSelfCoveredStep9 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCoveredStep9",
+	"Workflow.SelfCovStep.not_ownAttestationStale",
+	"Workflow.SelfCovStep.not_failedAtHead",
+	"Workflow.SelfCovStep.factOf_excludes",
+	"Workflow.SelfCovStep.runFacts_excludes")
+
+func TestLean_Progress_not_ownAttestationStale(t *testing.T) {
+	progressSelfCoveredStep9.Check(t, "Workflow.SelfCovStep.not_ownAttestationStale")
+}
+
+func TestLean_Progress_not_failedAtHead(t *testing.T) {
+	progressSelfCoveredStep9.Check(t, "Workflow.SelfCovStep.not_failedAtHead")
+}
+
+func TestLean_Progress_factOf_excludes(t *testing.T) {
+	progressSelfCoveredStep9.Check(t, "Workflow.SelfCovStep.factOf_excludes")
+}
+
+func TestLean_Progress_runFacts_excludes(t *testing.T) {
+	progressSelfCoveredStep9.Check(t, "Workflow.SelfCovStep.runFacts_excludes")
+}
+
+var progressSelfCoveredStep10 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCoveredStep10",
+	"Workflow.Progress.selfCovered_of_ind",
+	"Workflow.Progress.runFacts_selfCovered")
+
+func TestLean_Progress_selfCovered_of_ind(t *testing.T) {
+	progressSelfCoveredStep10.Check(t, "Workflow.Progress.selfCovered_of_ind")
+}
+
+func TestLean_Progress_runFacts_selfCovered(t *testing.T) {
+	progressSelfCoveredStep10.Check(t, "Workflow.Progress.runFacts_selfCovered")
+}
+
+var progressSelfCoveredStep11 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSelfCoveredStep11",
+	"Workflow.SelfCovStep.write_selfFrame",
+	"Workflow.SelfCovStep.actsN_selfFrame",
+	"Workflow.SelfCovStep.factOf_selfFrame",
+	"Workflow.SelfCovStep.runFacts_selfFrame")
+
+func TestLean_Progress_write_selfFrame(t *testing.T) {
+	progressSelfCoveredStep11.Check(t, "Workflow.SelfCovStep.write_selfFrame")
+}
+
+func TestLean_Progress_actsN_selfFrame(t *testing.T) {
+	progressSelfCoveredStep11.Check(t, "Workflow.SelfCovStep.actsN_selfFrame")
+}
+
+func TestLean_Progress_factOf_selfFrame(t *testing.T) {
+	progressSelfCoveredStep11.Check(t, "Workflow.SelfCovStep.factOf_selfFrame")
+}
+
+func TestLean_Progress_runFacts_selfFrame(t *testing.T) {
+	progressSelfCoveredStep11.Check(t, "Workflow.SelfCovStep.runFacts_selfFrame")
+}
+
+var faultsProgressWaitingOnMain = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ProgressWaitingOnMain",
+	"Workflow.Faults.ProgressWaitingOnMain.refutes",
+	"Workflow.Faults.ProgressWaitingOnMain.control")
+
+func TestLean_Faults_ProgressWaitingOnMain_refutes(t *testing.T) {
+	faultsProgressWaitingOnMain.Check(t, "Workflow.Faults.ProgressWaitingOnMain.refutes")
+}
+
+func TestLean_Faults_ProgressWaitingOnMain_control(t *testing.T) {
+	faultsProgressWaitingOnMain.Check(t, "Workflow.Faults.ProgressWaitingOnMain.control")
 }

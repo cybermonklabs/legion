@@ -88,6 +88,8 @@
       "Cores.Workflow.ProgressSelfCovered",
       "Cores.Workflow.Faults.ProgressReadmitOwes",
       "Cores.Workflow.Faults.ProgressTreeClearStall",
+      "Cores.Workflow.ProgressSelfCoveredStep10",
+      "Cores.Workflow.Faults.ProgressWaitingOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.MergedNeverBackStep",
@@ -5861,8 +5863,7 @@
     { "name": "Workflow.ProgressEventsWhole.eventKeeps_awaitAgent", "module": "Cores.Workflow.ProgressEventsWhole", "test": "TestLean_Progress_eventKeeps_awaitAgent" },
     { "name": "Workflow.ProgressEventsWhole.eventKeeps_pullRequest", "module": "Cores.Workflow.ProgressEventsWhole", "test": "TestLean_Progress_eventKeeps_pullRequest" },
     { "name": "Workflow.ProgressEventsWhole.eventKeeps_settle", "module": "Cores.Workflow.ProgressEventsWhole", "test": "TestLean_Progress_eventKeeps_settle" },
-    { "name": "Workflow.ProgressEventsFindings.apart_fact_iff", "module": "Cores.Workflow.ProgressEventsFindings", "test": "TestLean_Progress_apart_fact_iff" },
-    { "name": "Workflow.ProgressEventsFindings.apart_no_progress", "module": "Cores.Workflow.ProgressEventsFindings", "test": "TestLean_Progress_apart_no_progress" },
+    { "name": "Workflow.ProgressEventsFindings.apart_moves", "module": "Cores.Workflow.ProgressEventsFindings", "test": "TestLean_Progress_apart_moves" },
     { "name": "Workflow.Progress.Close.close_progress", "module": "Cores.Workflow.ProgressCloseWhole", "test": "TestLean_Progress_close_progress" },
     { "name": "Workflow.Progress.Close.closeProgressExcluded_step", "module": "Cores.Workflow.ProgressCloseWhole", "test": "TestLean_Progress_closeProgressExcluded_step" },
     { "name": "Workflow.Progress.Close.ActsControl.midU_acts", "module": "Cores.Workflow.ProgressCloseActs", "test": "TestLean_Progress_midU_acts" },
@@ -5907,7 +5908,7 @@
     { "name": "Workflow.Progress.Holds.held_control", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_held_control" },
     { "name": "Workflow.Progress.Holds.agent_held_moves", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_agent_held_moves" },
     { "name": "Workflow.Progress.Holds.agent_free_control", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_agent_free_control" },
-    { "name": "Workflow.Progress.Holds.stale_children_excluded", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_stale_children_excluded" },
+    { "name": "Workflow.Progress.Holds.stale_children_moves", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_stale_children_moves" },
     { "name": "Workflow.Progress.Holds.stale_free_control", "module": "Cores.Workflow.ProgressHolds", "test": "TestLean_Progress_stale_free_control" },
     { "name": "Workflow.Progress.Close.Cx.cx_selfFail", "module": "Cores.Workflow.ProgressCloseCx3", "test": "TestLean_Progress_cx_selfFail" },
     { "name": "Workflow.Progress.Close.Cx.mainGate_control", "module": "Cores.Workflow.ProgressCloseCx3", "test": "TestLean_Progress_mainGate_control" },
@@ -5939,6 +5940,27 @@
     { "name": "Workflow.Progress.read_releases_ownHead", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_read_releases_ownHead" },
     { "name": "Workflow.Progress.headOf_putInput", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_headOf_putInput" },
     { "name": "Workflow.Progress.headOf_putInput_unsorted", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_headOf_putInput_unsorted" },
+    { "name": "Workflow.Progress.acceptance_move", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_acceptance_move" },
+    { "name": "Workflow.Progress.prem_of_headRecordedAt", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_prem_of_headRecordedAt" },
+    { "name": "Workflow.Progress.mergedIntoIssueBase_reopens", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_mergedIntoIssueBase_reopens" },
+    { "name": "Workflow.Progress.mergedIntoIssueBase_refused", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_mergedIntoIssueBase_refused" },
+    { "name": "Workflow.Progress.startReady_join_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_startReady_join_releases" },
+    { "name": "Workflow.Progress.join_run", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_join_run" },
+    { "name": "Workflow.Progress.owed_entry_room", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_owed_entry_room" },
+    { "name": "Workflow.Progress.noPlan_releases", "module": "Cores.Workflow.ProgressRelease", "test": "TestLean_Progress_noPlan_releases" },
+    { "name": "Workflow.SelfCovStep.step_selfFrame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_step_selfFrame" },
+    { "name": "Workflow.SelfCovStep.reviewHandler_frame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_reviewHandler_frame" },
+    { "name": "Workflow.SelfCovStep.roundSettle_frame", "module": "Cores.Workflow.ProgressSelfCoveredStep8", "test": "TestLean_Progress_roundSettle_frame" },
+    { "name": "Workflow.SelfCovStep.not_ownAttestationStale", "module": "Cores.Workflow.ProgressSelfCoveredStep9", "test": "TestLean_Progress_not_ownAttestationStale" },
+    { "name": "Workflow.SelfCovStep.not_failedAtHead", "module": "Cores.Workflow.ProgressSelfCoveredStep9", "test": "TestLean_Progress_not_failedAtHead" },
+    { "name": "Workflow.SelfCovStep.factOf_excludes", "module": "Cores.Workflow.ProgressSelfCoveredStep9", "test": "TestLean_Progress_factOf_excludes" },
+    { "name": "Workflow.SelfCovStep.runFacts_excludes", "module": "Cores.Workflow.ProgressSelfCoveredStep9", "test": "TestLean_Progress_runFacts_excludes" },
+    { "name": "Workflow.Progress.selfCovered_of_ind", "module": "Cores.Workflow.ProgressSelfCoveredStep10", "test": "TestLean_Progress_selfCovered_of_ind" },
+    { "name": "Workflow.Progress.runFacts_selfCovered", "module": "Cores.Workflow.ProgressSelfCoveredStep10", "test": "TestLean_Progress_runFacts_selfCovered" },
+    { "name": "Workflow.SelfCovStep.write_selfFrame", "module": "Cores.Workflow.ProgressSelfCoveredStep11", "test": "TestLean_Progress_write_selfFrame" },
+    { "name": "Workflow.SelfCovStep.actsN_selfFrame", "module": "Cores.Workflow.ProgressSelfCoveredStep11", "test": "TestLean_Progress_actsN_selfFrame" },
+    { "name": "Workflow.SelfCovStep.factOf_selfFrame", "module": "Cores.Workflow.ProgressSelfCoveredStep11", "test": "TestLean_Progress_factOf_selfFrame" },
+    { "name": "Workflow.SelfCovStep.runFacts_selfFrame", "module": "Cores.Workflow.ProgressSelfCoveredStep11", "test": "TestLean_Progress_runFacts_selfFrame" },
     { "name": "Workflow.Progress.Writes.ReviewRoutes.handoff_route_breaks", "module": "Cores.Workflow.ProgressWrites", "test": "TestLean_Progress_handoff_route_breaks" },
     { "name": "Workflow.Progress.Writes.ReviewRoutes.handoff_route_refutes", "module": "Cores.Workflow.ProgressWrites", "test": "TestLean_Progress_handoff_route_refutes" },
     { "name": "Workflow.Progress.Writes.ReviewRoutes.odd_round_breaks", "module": "Cores.Workflow.ProgressWrites", "test": "TestLean_Progress_odd_round_breaks" },
@@ -6571,6 +6593,16 @@
       "test": "TestLean_Witnesses_RerunUnmerged_rerun_ends_unmerged"
     },
     {
+      "name": "Workflow.Witnesses.RerunUnmerged.fact4_refused",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_fact4_refused"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.rerun_ends_unmerged_old_false",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_rerun_ends_unmerged_old_false"
+    },
+    {
       "name": "Workflow.Witnesses.RerunUnmerged.control_no_rerun",
       "module": "Cores.Workflow.Witnesses.RerunUnmerged",
       "test": "TestLean_Witnesses_RerunUnmerged_control_no_rerun"
@@ -6581,9 +6613,19 @@
       "test": "TestLean_Witnesses_RerunUnmerged_control_rerun_passes"
     },
     {
+      "name": "Workflow.Witnesses.RerunUnmerged.control_rerun_passes_old_false",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_control_rerun_passes_old_false"
+    },
+    {
       "name": "Workflow.Witnesses.RerunUnmerged.control_no_merge",
       "module": "Cores.Workflow.Witnesses.RerunUnmerged",
       "test": "TestLean_Witnesses_RerunUnmerged_control_no_merge"
+    },
+    {
+      "name": "Workflow.Witnesses.RerunUnmerged.unmerged_after_second_pull_route",
+      "module": "Cores.Workflow.Witnesses.RerunUnmerged",
+      "test": "TestLean_Witnesses_RerunUnmerged_unmerged_after_second_pull_route"
     },
     {
       "name": "Workflow.Witnesses.ReachMergeMissing.r2_moves",
@@ -8935,6 +8977,16 @@
       "test": "TestLean_Faults_ProgressTreeClearStall_refutes",
       "valid": "Workflow.Faults.ProgressTreeClearStall.control",
       "valid_test": "TestLean_Faults_ProgressTreeClearStall_control"
+    },
+    {
+      "id": "progress-waiting-on-main",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ProgressWaitingOnMain",
+      "refutes": "Workflow.Progress.Heads.factOf_headsKept",
+      "witness": "Workflow.Faults.ProgressWaitingOnMain.refutes",
+      "test": "TestLean_Faults_ProgressWaitingOnMain_refutes",
+      "valid": "Workflow.Faults.ProgressWaitingOnMain.control",
+      "valid_test": "TestLean_Faults_ProgressWaitingOnMain_control"
     },
     {
       "id": "finished-attester-uncovered-settle-keeps-done",
