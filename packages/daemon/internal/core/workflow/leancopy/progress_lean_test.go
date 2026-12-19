@@ -772,7 +772,9 @@ func TestLean_ProgressEvents_eventKeeps_pullRequest_of(t *testing.T) {
 
 var progressModProgressEventsFindings = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsFindings",
 	"Workflow.ProgressEventsFindings.apart_fact_iff",
-	"Workflow.ProgressEventsFindings.apart_no_progress")
+	"Workflow.ProgressEventsFindings.apart_no_progress",
+	"Workflow.ProgressEventsFindings.apart_stalls",
+	"Workflow.ProgressEventsFindings.apart_refutes")
 
 func TestLean_ProgressEventsFindings_apart_fact_iff(t *testing.T) {
 	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_fact_iff")
@@ -780,6 +782,14 @@ func TestLean_ProgressEventsFindings_apart_fact_iff(t *testing.T) {
 
 func TestLean_ProgressEventsFindings_apart_no_progress(t *testing.T) {
 	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_no_progress")
+}
+
+func TestLean_ProgressEventsFindings_apart_stalls(t *testing.T) {
+	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_stalls")
+}
+
+func TestLean_ProgressEventsFindings_apart_refutes(t *testing.T) {
+	progressModProgressEventsFindings.Check(t, "Workflow.ProgressEventsFindings.apart_refutes")
 }
 
 var progressModProgressEventsWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEventsWhole",
@@ -835,7 +845,9 @@ var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflo
 	"Workflow.Progress.Holds.agent_free_control",
 	"Workflow.Progress.Holds.agent_held_moves",
 	"Workflow.Progress.Holds.stale_free_control",
-	"Workflow.Progress.Holds.stale_children_excluded")
+	"Workflow.Progress.Holds.stale_children_excluded",
+	"Workflow.Progress.Holds.holds_stalls",
+	"Workflow.Progress.Holds.holds_refutes")
 
 func TestLean_Progress_Holds_planning_impl_control(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.planning_impl_control")
@@ -891,6 +903,14 @@ func TestLean_Progress_Holds_stale_free_control(t *testing.T) {
 
 func TestLean_Progress_Holds_stale_children_excluded(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.stale_children_excluded")
+}
+
+func TestLean_Progress_Holds_holds_stalls(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.holds_stalls")
+}
+
+func TestLean_Progress_Holds_holds_refutes(t *testing.T) {
+	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.holds_refutes")
 }
 
 var progressModProgressKept = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressKept",
@@ -1277,6 +1297,53 @@ var progressModProgressStallsReview = leanlink.NewTheorems("../../lean", "Cores.
 
 func TestLean_Progress_Stalls_reviewWrite_stalls(t *testing.T) {
 	progressModProgressStallsReview.Check(t, "Workflow.Progress.Stalls.reviewWrite_stalls")
+}
+
+var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStated",
+	"Workflow.Progress.contract_of_L",
+	"Workflow.Progress.contractL_of",
+	"Workflow.Progress.invL_of",
+	"Workflow.Progress.inv_of_L",
+	"Workflow.Progress.actsOK_of_actsL",
+	"Workflow.Progress.actsL_of_actsOK",
+	"Workflow.Progress.factActs_of_L",
+	"Workflow.Progress.factActsL_of",
+	"Workflow.Progress.factsOKL_of")
+
+func TestLean_Progress_contract_of_L(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.contract_of_L")
+}
+
+func TestLean_Progress_contractL_of(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.contractL_of")
+}
+
+func TestLean_Progress_invL_of(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.invL_of")
+}
+
+func TestLean_Progress_inv_of_L(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.inv_of_L")
+}
+
+func TestLean_Progress_actsOK_of_actsL(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.actsOK_of_actsL")
+}
+
+func TestLean_Progress_actsL_of_actsOK(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.actsL_of_actsOK")
+}
+
+func TestLean_Progress_factActs_of_L(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.factActs_of_L")
+}
+
+func TestLean_Progress_factActsL_of(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.factActsL_of")
+}
+
+func TestLean_Progress_factsOKL_of(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.factsOKL_of")
 }
 
 var progressModProgressWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressWhole",

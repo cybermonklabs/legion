@@ -6923,6 +6923,16 @@
       "test": "TestLean_ProgressEventsFindings_apart_no_progress"
     },
     {
+      "name": "Workflow.ProgressEventsFindings.apart_stalls",
+      "module": "Cores.Workflow.ProgressEventsFindings",
+      "test": "TestLean_ProgressEventsFindings_apart_stalls"
+    },
+    {
+      "name": "Workflow.ProgressEventsFindings.apart_refutes",
+      "module": "Cores.Workflow.ProgressEventsFindings",
+      "test": "TestLean_ProgressEventsFindings_apart_refutes"
+    },
+    {
       "name": "Workflow.ProgressEventsWhole.eventKeeps_agentAvailable",
       "module": "Cores.Workflow.ProgressEventsWhole",
       "test": "TestLean_ProgressEventsWhole_eventKeeps_agentAvailable"
@@ -7026,6 +7036,16 @@
       "name": "Workflow.Progress.Holds.stale_children_excluded",
       "module": "Cores.Workflow.ProgressHolds",
       "test": "TestLean_Progress_Holds_stale_children_excluded"
+    },
+    {
+      "name": "Workflow.Progress.Holds.holds_stalls",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_holds_stalls"
+    },
+    {
+      "name": "Workflow.Progress.Holds.holds_refutes",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_holds_refutes"
     },
     {
       "name": "Workflow.Progress.kept_empty",
@@ -7386,6 +7406,51 @@
       "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
       "module": "Cores.Workflow.ProgressStallsReview",
       "test": "TestLean_Progress_Stalls_reviewWrite_stalls"
+    },
+    {
+      "name": "Workflow.Progress.contract_of_L",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_contract_of_L"
+    },
+    {
+      "name": "Workflow.Progress.contractL_of",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_contractL_of"
+    },
+    {
+      "name": "Workflow.Progress.invL_of",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_invL_of"
+    },
+    {
+      "name": "Workflow.Progress.inv_of_L",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_inv_of_L"
+    },
+    {
+      "name": "Workflow.Progress.actsOK_of_actsL",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_actsOK_of_actsL"
+    },
+    {
+      "name": "Workflow.Progress.actsL_of_actsOK",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_actsL_of_actsOK"
+    },
+    {
+      "name": "Workflow.Progress.factActs_of_L",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_factActs_of_L"
+    },
+    {
+      "name": "Workflow.Progress.factActsL_of",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_factActsL_of"
+    },
+    {
+      "name": "Workflow.Progress.factsOKL_of",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_factsOKL_of"
     },
     {
       "name": "Workflow.Progress.allEventsKeep_step",

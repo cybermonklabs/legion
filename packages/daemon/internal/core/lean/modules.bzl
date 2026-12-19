@@ -1247,6 +1247,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressEventsFindings": [
         "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressStated",
     ],
     "Cores.Workflow.ProgressEventsWhole": [
         "Cores.Workflow.ProgressAttestPass",
@@ -1265,6 +1266,7 @@ MODULES = {
         "Cores.Workflow.ProgressReport",
     ],
     "Cores.Workflow.ProgressHolds": [
+        "Cores.Workflow.ProgressStated",
         "Cores.Workflow.ProgressWrites",
     ],
     "Cores.Workflow.ProgressKept": [

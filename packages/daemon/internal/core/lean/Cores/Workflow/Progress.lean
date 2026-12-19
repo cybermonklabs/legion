@@ -265,8 +265,10 @@ def OneMerge (s : State) : Prop :=
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
 `Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
 by the obligation table, whose subject holds no generation (`corerun/workflowcore/owed.go:24-60`), and a re-admission
-keeps the old generation's owes and open runs (`admit/admit.go:2234-2420`): such a state is outside this contract, and
-`ProgressEvents.lean` shows the start it withdraws. -/
+keeps the old generation's owes and open runs (`admit/admit.go:2234-2420`). The proof's invariant keeps it (`Contract`:
+every core event keeps it); the statement does not assume it (`ContractL`, `ProgressStated.lean`):
+`fact_keeps_progress_step` (`ProgressFinal.lean`) splits on it, a `sorry` naming the classification's SHARED row
+"Re-admission carrying open runs (OwesApart)", which `ProgressEventsFindings.apart_stalls` reaches. -/
 def OwesApart (s : State) : Prop :=
   ∀ o ∈ s.owed, ∀ r ∈ s.openRuns, r.task = o.task → r.role = o.role → r.entry = o.entry → 0 < r.entry →
     r.place = o.place ∧ r.generation = s.generation
@@ -286,7 +288,8 @@ def RunsApart (s : State) : Prop :=
   ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
     r.place = u.place ∧ r.generation = s.generation
 
-/-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
+/-- The proof's form of the loader's contract on every state an event reads (README, "The input's contracts"; the
+statement reads `ContractL`, `ProgressStated.lean`, which leaves out `OwesApart`): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
 plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
@@ -299,7 +302,7 @@ def Contract (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
+/-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
 
 /-- No hold the spec forbids stands, and none can start: the tree does not linger (R41), no issue beneath, resting root
 or open Dispatch child holds a retro or a start (R5, R29, R37), and no task or held start is held: `held` (R42),
@@ -311,8 +314,10 @@ write makes them. An agent held by children leaves its held start unreleased, bu
 holds the agent), so progress does not refute it: the no-obsolete-hold invariant would. A held start held by children
 that a re-admission makes its task's only current start leaves the task waiting with no held start M2 reads; the
 hand-off of its start changes nothing (its loop meets that start before the free branch), so the part
-`w.childrenHeld = false` is what excludes that fact (`ProgressHolds.lean`, `stale_children_excluded`). HoldsRemoval
-removes these holds from the copy; this exclusion then goes. -/
+`w.childrenHeld = false` is what the proof reads there (`ProgressHolds.lean`, `stale_children_excluded`). The proof's
+invariant keeps `NoHolds` (every core event keeps it); the statement does not assume it: `fact_keeps_progress_step`
+(`ProgressFinal.lean`) splits on a hold at the fact's first state or after a write, a `sorry` naming p-core-holds,
+which removes these holds from the copy after the cutover (`ProgressHolds.holds_stalls` reaches it). -/
 def NoHolds (s : State) : Prop :=
   s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
     (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
@@ -379,7 +384,8 @@ def Occupants (s : State) : Prop :=
     ∃ t ∈ s.tasks, t.id = a.task ∧
       (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
 
-/-- The invariant a fact keeps: the contract, no forbidden hold, every task's history, and the running steps. -/
+/-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
+steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/
 def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
 
 /-! ## The contract on a fact's events
@@ -418,10 +424,11 @@ def EventOK (s : State) (e : Event) : Prop :=
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
       e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
 
-/-- The contract on a list of acts, from the state `s` with the starts `P` still owed: each act meets `guard` in the
-state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of `EngineWrite`'s, after
-which the state meets the loader's contract, no hold stands and the running steps hold; at the end every start owed
-was given, and `final` holds of the state the acts leave. -/
+/-- The contract on a list of acts, from the state `s` with the starts `P` still owed, the proof's form: each act meets
+`guard` in the state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of
+`EngineWrite`'s, after which the state meets the loader's contract, no hold stands and the running steps hold; at the
+end every start owed was given, and `final` holds of the state the acts leave. The statement reads `ActsL`
+(`ProgressStated.lean`), whose write clause asks no `NoHolds` and no `OwesApart`. -/
 def ActsOK (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop) (final : State → Prop) :
     State → List (String × Int64) → List Act → Prop
   | s, P, [] => P = [] ∧ final s

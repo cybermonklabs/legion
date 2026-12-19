@@ -6,12 +6,14 @@ import Cores.Workflow.ProgressCloseWhole
 /-!
 # Guarantee 1 over every fact and every run, from its parts
 
-`fact_keeps_progress_of` puts the parts of guarantee 1 (`ProgressStated.lean`) together for any step function: every
-event keeps the invariant within a fact (`AllEventsKeep`), every write of the engine does (`WriteKeeps`), every fact
-keeps `Kept` (`FactKeepsKept`), and the close leaves a next move for each open task from a result that keeps `Kept`
-(`Close.CloseProgressKept`, `ProgressCloseWhole.lean`). A fact's acts keep the invariant (`acts_keep`), its close does
-(`close_inv`), its result keeps `Kept`, and the close's part gives the next moves. `run_keeps_progress_of` carries it
-over a run of facts: each fact keeps `Inv` and `Kept`, so the next fact starts where the guarantee reads.
+`fact_keeps_progress_of` puts the parts of guarantee 1 under the proof's invariant (`FactKeepsInv`,
+`ProgressStated.lean`) together for any step function: every event keeps the invariant within a fact
+(`AllEventsKeep`), every write of the engine does (`WriteKeeps`), every fact keeps `Kept` (`FactKeepsKept`), and the
+close leaves a next move for each open task from a result that keeps `Kept` (`Close.CloseProgressKept`,
+`ProgressCloseWhole.lean`). A fact's acts keep the invariant (`acts_keep`), its close does (`close_inv`), its result
+keeps `Kept`, and the close's part gives the next moves. `run_keeps_progress_of` carries guarantee 1 as it is stated
+(`FactKeepsProgress`) over a run of facts: each fact keeps `InvL` and `Kept`, so the next fact starts where the
+guarantee reads. `ProgressFinal.lean` gives the statement from `FactKeepsInv`.
 
 For the copy's `step` (`fact_keeps_progress_step_of`): the writes (`writeKeeps`, `ProgressWrites.lean`), `Kept` over a
 fact (`factKeepsKept_step`, from `factOf_kept`) and the close (`Close.closeProgress_step`) are cited; each
@@ -33,21 +35,21 @@ def FactKeepsKept (stepFn : State → Event → State × List Effect) : Prop :=
 /-- The copy's `step` keeps `Kept` over every fact (`factOf_kept`). -/
 theorem factKeepsKept_step : FactKeepsKept step := fun _ _ _ _ h hF => factOf_kept h hF
 
-/-- **Guarantee 1 over a fact**, from its four parts, for any step function. -/
+/-- **Guarantee 1 over a fact under the proof's invariant**, from its four parts, for any step function. -/
 theorem fact_keeps_progress_of {stepFn : State → Event → State × List Effect} (hE : AllEventsKeep stepFn)
-    (hW : WriteKeeps) (hK : FactKeepsKept stepFn) (hC : CloseProgressKept stepFn) : FactKeepsProgress stepFn := by
+    (hW : WriteKeeps) (hK : FactKeepsKept stepFn) (hC : CloseProgressKept stepFn) : FactKeepsInv stepFn := by
   intro reaches s acts «at» mid h hk hF hR
   obtain ⟨h', hc⟩ := acts_keep hE hW acts s [] h hF
   have hI := close_inv hE hW (runActs stepFn s acts) «at» mid h' hc
   have hK' := hK s acts «at» mid hk hF
   exact ⟨hI, hK', hC reaches (runActs stepFn s acts) «at» mid h' hI hc hK' hR⟩
 
-/-- **Guarantee 1 over a run**, from guarantee 1 over a fact: each fact keeps `Inv` and `Kept`, so every state the run
+/-- **Guarantee 1 over a run**, from guarantee 1 over a fact: each fact keeps `InvL` and `Kept`, so every state the run
 reaches is one the guarantee over a fact reads. -/
 theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect} (hF : FactKeepsProgress stepFn) :
     RunKeepsProgress stepFn := by
-  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), Inv s →
-      Kept s → FactsOK stepFn s facts → ∀ k, k ≤ facts.length → 0 < k →
+  have keep : ∀ (reaches : Notice → Prop) (facts : List (List Act × Core.Time × List Act)) (s : State), InvL s →
+      Kept s → FactsOKL stepFn s facts → ∀ k, k ≤ facts.length → 0 < k →
         (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
         Progressing reaches (runFacts stepFn s (facts.take k)) := by
     intro reaches facts
@@ -76,23 +78,16 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
   intro reaches s facts h hk hok k hk0 hle hR
   exact keep reaches facts s h hk hok k hle hk0 hR
 
-/-- **The copy's `step`**: guarantee 1 over a fact, from the event parts. The writes (`writeKeeps`), `Kept` over a fact
-(`factKeepsKept_step`) and the close (`closeProgress_step`) are cited; each `EventKeeps` is proved in
-`ProgressReport.lean`, `ProgressEvents.lean`, `ProgressSettle.lean` and `ProgressEventsWhole.lean`. -/
+/-- **The copy's `step`**: guarantee 1 over a fact under the proof's invariant, from the event parts. The writes
+(`writeKeeps`), `Kept` over a fact (`factKeepsKept_step`) and the close (`closeProgress_step`) are cited; each
+`EventKeeps` is proved in `ProgressReport.lean`, `ProgressEvents.lean`, `ProgressSettle.lean` and
+`ProgressEventsWhole.lean`. -/
 theorem fact_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
     (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint) :
-    FactKeepsProgress step :=
+    FactKeepsInv step :=
   fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO) writeKeeps factKeepsKept_step closeProgress_step
-
-/-- **The copy's `step`**: guarantee 1 over a run, from the event parts. -/
-theorem run_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
-    (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
-    (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
-    (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint) :
-    RunKeepsProgress step :=
-  run_keeps_progress_of (fact_keeps_progress_step_of hR hD hP hA hW hS hT hO)
 
 end Progress
 end Workflow
@@ -107,7 +102,3 @@ end Workflow
 info: 'Workflow.Progress.fact_keeps_progress_step_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms Workflow.Progress.fact_keeps_progress_step_of
-/--
-info: 'Workflow.Progress.run_keeps_progress_step_of' depends on axioms: [propext, sorryAx, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms Workflow.Progress.run_keeps_progress_step_of

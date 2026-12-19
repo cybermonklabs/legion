@@ -93,8 +93,8 @@ The workflow core has no `Limits`: its step reads none, so no theorem takes one.
 
 Guarantee 1 (LEGION 2026-12-17 22:45Z, shape A): after every fact, every open task of an issue that wants agents has a
 next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form, 2026-12-18 23:17Z):
-[ProgressStated.lean](ProgressStated.lean)'s `FactKeepsProgress` and `RunKeepsProgress` (`Inv s → Kept s → FactActs …
-→ notices reach → Inv ∧ Kept ∧ Progressing`), and 8a whole, `PlanCarriedOut` (the kept-tasks half, `step_keeps_tasks` and
+[ProgressStated.lean](ProgressStated.lean)'s `FactKeepsProgress` and `RunKeepsProgress` (`InvL s → Kept s → FactActsL
+… → notices reach → InvL ∧ Kept ∧ Progressing`), and 8a whole, `PlanCarriedOut` (the kept-tasks half, `step_keeps_tasks` and
 `run_keeps_tasks` of [DoneKept.lean](DoneKept.lean), and guarantee 1). [ProgressFinal.lean](ProgressFinal.lean) proves
 `fact_keeps_progress_step`, `run_keeps_progress_step` and `plan_carried_out_step`. The proof is b66fed97's
 (`origin/infra-6532/progress`) ported onto #10082's core: [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
@@ -104,6 +104,13 @@ writes (ProgressReport*, ProgressWrites), `Kept` ([ProgressPassHead.lean](Progre
 ([ProgressStalls.lean](ProgressStalls.lean), [ProgressStallsReview.lean](ProgressStallsReview.lean), ProgressCloseCx*,
 Faults/Progress*, Witnesses/Reach*).
 
+The premises are the loader's contract `InvL` (`ContractL`, every part of the proof's `Contract` but `OwesApart`;
+`Ledger []`; `Occupants`), `Kept`, and the contract on acts `FactActsL` (`ActsL`: a write leaves `ContractL` and
+`Occupants`). Two parts of the proof's invariant `Inv` are not premises, because the copy reaches states outside them:
+a hold (`NoHolds`) and an owe beside an open run of another place or generation (`OwesApart`). `fact_keeps_progress_step`
+reads the proof's form (`FactKeepsInv`, [ProgressFact.lean](ProgressFact.lean)) where neither stands at the fact's first
+state or after one of its writes (`AtWrites`); its other two branches are the first two rows below.
+
 Each case a SHARED stall (main has the same stall; its fix lands after the cutover, INFRA-3570's p-after-cutover) makes
 false is a `sorry` in a branch of a case split on exactly that configuration, commented with its row of
 `classification-2026-12-18-md`, its after-cutover pull request and the kernel-checked control that reaches it; each gap
@@ -112,6 +119,8 @@ three guarantee theorems are not in the entry's registered theorems (the gate's 
 
 | Where | Case split on | Row / after-cutover PR | Control |
 | --- | --- | --- | --- |
+| ProgressFinal `fact_keeps_progress_step` | `¬ AtWrites NoHolds`: a hold at the fact's first state or after one of its writes | p-core-holds (no obsolete hold, guarantee 5) / p-core-holds | `Holds.holds_stalls` (ProgressHolds) |
+| same | `¬ AtWrites OwesApart`: an owe beside an open run of its task, role and entry at another place or generation | Re-admission carrying open runs (OwesApart) / p-after-cutover's "OwesApart's owed half", with PR-9 | `ProgressEventsFindings.apart_stalls` |
 | ProgressCloseWhole `closeProgress_step` | `SettleUnfixed`: one more attestation settle pass would change a task | Settle fixpoint / settle fixpoint | `Stalls.settleFixpoint_stalls` |
 | same | `MergeAtClosedPull`: a merge task idle, its own pull request not held, report taken | merger report with no pull request (ClassifyB) / merger report with no pull request refused | `Stalls.mergeAtClosedPull_stalls` |
 | same | `ReviewRoundOpen`: idle at its review, report taken (the runner drops `round`) | Review round / the round's runner effect | `Stalls.reviewRound_stalls` |

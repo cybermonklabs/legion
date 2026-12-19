@@ -491,7 +491,8 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
     {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
     (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgress stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA (fun _ _ _ => trivial)).2.2 hout t ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid (invL_of hI) hK (factActsL_of hA) (fun _ _ _ => trivial)).2.2 hout t
+    ⟨hm, hf⟩)
 
 theorem b1_inv : Inv b1 := by inv_dec rank
 
@@ -554,8 +555,9 @@ reviewer's report, then the read's answer (`RunKeepsProgress`, `ProgressStated.l
 theorem run_refutes : ¬ RunKeepsProgress stepWith := by
   intro h
   obtain ⟨hout, hm, hf, -, -, hn⟩ := stuck (fun _ => True)
-  exact hn (h (fun _ => True) b1 [(acts1, 210, []), (acts2 planted1, 300, [])] b1_inv b1_kept
-    ⟨acts1_plant, acts2_plant, trivial⟩ 2 (by decide) (by decide) (fun _ _ _ => trivial) hout _ ⟨hm, hf⟩)
+  exact hn (h (fun _ => True) b1 [(acts1, 210, []), (acts2 planted1, 300, [])] (invL_of b1_inv) b1_kept
+    ⟨factActsL_of acts1_plant, factActsL_of acts2_plant, trivial⟩ 2 (by decide) (by decide) (fun _ _ _ => trivial)
+    hout _ ⟨hm, hf⟩)
 
 /-- The planted stall is the configuration of the SHARED stall `StaleOwnEvidence` (`ProgressClose.lean`): `c`, open,
 waiting at its gate, implements nothing and is not on main, `a` passed at a recorded head, and `c`'s own evidence for

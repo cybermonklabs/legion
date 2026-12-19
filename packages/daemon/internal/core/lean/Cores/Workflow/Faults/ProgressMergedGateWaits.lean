@@ -489,7 +489,8 @@ theorem refute_of {stepFn : State → Event → State × List Effect} {s : State
     {t : Task} (hm : t ∈ (factOf stepFn s acts at_ mid).tasks) (hf : Finished t = false)
     (hn : ¬ NextMove (fun _ => True) (factOf stepFn s acts at_ mid) t) : ¬ FactKeepsProgress stepFn := by
   intro h
-  exact hn ((h (fun _ => True) s acts at_ mid hI hK hA (fun _ _ _ => trivial)).2.2 hout t ⟨hm, hf⟩)
+  exact hn ((h (fun _ => True) s acts at_ mid (invL_of hI) hK (factActsL_of hA) (fun _ _ _ => trivial)).2.2 hout t
+    ⟨hm, hf⟩)
 
 /-! ## The fact -/
 

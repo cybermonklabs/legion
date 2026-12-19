@@ -117,8 +117,8 @@ structure Stalls (s : State) (acts : List Act) (tm : Core.Time) (mid : List Act)
 reach. -/
 theorem Stalls.refutes {s : State} {acts : List Act} {tm : Core.Time} {mid : List Act} {t : Task}
     (h : Stalls s acts tm mid t) : ¬ FactKeepsProgress step := fun hp =>
-  h.stuck (fun _ => True) ((hp (fun _ => True) s acts tm mid h.inv h.kept h.facts (fun _ _ _ => trivial)).2.2 h.wants t
-    ⟨h.mem, h.unfinished⟩)
+  h.stuck (fun _ => True) ((hp (fun _ => True) s acts tm mid (invL_of h.inv) h.kept (factActsL_of h.facts)
+    (fun _ _ _ => trivial)).2.2 h.wants t ⟨h.mem, h.unfinished⟩)
 
 /-- A control whose fact has no acts and whose close changes nothing: the state is its own result. -/
 theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step s [] tm [] = s) (hI : Inv s)
