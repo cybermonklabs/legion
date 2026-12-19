@@ -69,7 +69,7 @@ var projectRepositoriesRoutes = []string{projectRepositoriesRoute}
 func (s *server) serviceSubjectLists() [2]serviceSubjectList {
 	return [2]serviceSubjectList{
 		{entries: s.deps.ProjectRepositoryReaders, routes: projectRepositoriesRoutes},
-		{entries: s.deps.AccessAccounts, routes: accessAnswerRoutes},
+		{routes: accessAnswerRoutes},
 	}
 }
 
