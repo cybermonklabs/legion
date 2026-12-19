@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strings"
@@ -144,5 +145,47 @@ func TestTheCILaneStartReadsAgainWhenTheReadAfterACreateStillFindsNothing(t *tes
 	info, err := hub.js.StreamInfo(ciLaneStreamName, testnats.MaxWait(t))
 	if err != nil || info.Config.MaxBytes != 1<<30 {
 		t.Fatalf("the stream after the start is %+v (%v), want the held byte limit %d", info, err, 1<<30)
+	}
+}
+
+// lostDurableCreate passes every request to the hub, and answers the first create of ClickHouse's
+// durable, once the hub has answered it, with the loss of the request's connection after its send
+// (bus.ErrRequestLostWithConnection, not unsent), as a drop that cut the reply off does.
+type lostDurableCreate struct {
+	reconcile.Requester
+	lost atomic.Int32
+}
+
+func (l *lostDurableCreate) RequestWithContext(ctx context.Context, subject string, data []byte) (*natsgo.Msg, error) {
+	msg, err := l.Requester.RequestWithContext(ctx, subject, data)
+	create := "$JS.API.CONSUMER.CREATE." + ciLaneStreamName + "." + clickHouseDurable
+	if err == nil && (subject == create || strings.HasPrefix(subject, create+".")) && l.lost.Add(1) == 1 {
+		return nil, fmt.Errorf("bus: request to %q: %w", subject, bus.ErrRequestLostWithConnection)
+	}
+	return msg, err
+}
+
+// A create of ClickHouse's durable whose answer the drop of its connection lost, which the hub
+// carried out, is logged as made, once, when the next attempt finds the durable as its row declares
+// it: without that line the start, which made it, would log nothing for it.
+func TestTheCILaneStartLogsAsMadeADurableWhoseCreateAnswerWasLost(t *testing.T) {
+	t.Parallel()
+	hub := startCILaneHub(t)
+	conn := &lostDurableCreate{Requester: hub.conn}
+	var output bytes.Buffer
+	if err := ensureCIEventsStream(context.Background(), conn, 2*time.Minute, logging.NewWithWriter("test", &output)); err != nil {
+		t.Fatalf("the start whose durable create's answer was lost = %v, want the stream and the durable made", err)
+	}
+	if conn.lost.Load() != 1 {
+		t.Fatalf("the start sent %d creates of %s, want the one whose answer was lost", conn.lost.Load(), clickHouseDurable)
+	}
+	requireClickHousesDurable(t, hub.js, 3)
+	for _, line := range []string{"made stream " + ciLaneStreamName, "made consumer " + clickHouseDurable + " on stream " + ciLaneStreamName} {
+		if got := strings.Count(output.String(), "github ci lane: "+line+" as its topology row declares it"); got != 1 {
+			t.Errorf("the start logged %q %d times, want once:\n%s", line, got, output.String())
+		}
+	}
+	if !strings.Contains(output.String(), `"create_answer_lost":true`) {
+		t.Errorf("the start's line for %s names no lost create answer:\n%s", clickHouseDurable, output.String())
 	}
 }

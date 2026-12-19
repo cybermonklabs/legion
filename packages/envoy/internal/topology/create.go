@@ -2,10 +2,33 @@ package topology
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sjawhar/envoy/topology"
 )
+
+// UnansweredCreate is CreateOnly's error for a create that drew no error answer: its request got
+// no answer, or one that could not be decoded. The server may have carried the create out, so a
+// later read can find what Change names on the hub.
+type UnansweredCreate struct {
+	Change Change
+	err    error
+}
+
+func (e *UnansweredCreate) Error() string { return e.err.Error() }
+
+func (e *UnansweredCreate) Unwrap() error { return e.err }
+
+// unanswered is err, the failure of change's create, as an UnansweredCreate unless the server
+// answered it with an error answer.
+func unanswered(change Change, err error) error {
+	var answer *APIError
+	if errors.As(err, &answer) {
+		return err
+	}
+	return &UnansweredCreate{Change: change, err: err}
+}
 
 // CreateOnly makes, through conn, store's stream when the hub lacks it, and each consumer the row
 // declares that the hub lacks under its declared name, each with exactly its row's configuration,
@@ -13,9 +36,10 @@ import (
 // with its row as Check does, returns the differences, and leaves as it is: it sends no update and
 // no delete, so a store some operator changed keeps that change. It sends the info request of each,
 // and the create of each it found missing; a request the server refuses, or answers with an error,
-// ends it with that error and the changes it made so far. It takes no consumer-name mode, so a row
-// whose consumer its creator names afresh (topology.Consumer.FreshlyNamed) must not be given to it:
-// it would make that consumer under its declared name, which that creator never uses.
+// ends it with that error and the changes it made so far, and a create that draws no error answer
+// ends it with an *UnansweredCreate. It takes no consumer-name mode, so a row whose consumer its
+// creator names afresh (topology.Consumer.FreshlyNamed) must not be given to it: it would make that
+// consumer under its declared name, which that creator never uses.
 //
 // A "not found" answer is not taken as final: a member that has not applied the store's create
 // gives it for a store the hub holds (nats-server answers a create of a stream or a consumer that
@@ -39,7 +63,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 				return nil, nil, err
 			}
 		default:
-			return nil, nil, err
+			return nil, nil, unanswered(Change{Stream: name}, err)
 		}
 	}
 	var differences []Difference
@@ -70,7 +94,7 @@ func CreateOnly(ctx context.Context, conn Requester, store topology.Store) ([]Ch
 					return changes, differences, err
 				}
 			default:
-				return changes, differences, err
+				return changes, differences, unanswered(Change{Stream: name, Consumer: durable}, err)
 			}
 		}
 		compared, err := compareConsumer(consumer, held, replicas)

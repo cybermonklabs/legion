@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -202,5 +203,54 @@ func TestCreateOnlyReadsAgainAStoreACreateFindsHeld(t *testing.T) {
 	}
 	if !fields["/max_bytes"] || !fields["create-only-reader/ack_wait"] || len(differences) != 2 {
 		t.Fatalf("CreateOnly found %v, want the held stream's max_bytes and the held consumer's ack_wait", differences)
+	}
+}
+
+// answeredCreate answers the create of the row's consumer with answer, and passes every other
+// request to the hub.
+type answeredCreate struct {
+	reconcile.Requester
+	answer func(subject string) (*nats.Msg, error)
+}
+
+func (a *answeredCreate) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if subject == "$JS.API.CONSUMER.CREATE.CREATE_ONLY.create-only-reader.create-only.>" {
+		return a.answer(subject)
+	}
+	return a.Requester.RequestWithContext(ctx, subject, data)
+}
+
+// A create that draws no answer ends CreateOnly with an *UnansweredCreate naming the store it
+// asked for, with the request's own error inside it; a create the server refuses with an error
+// answer ends it with that answer, which is no UnansweredCreate.
+func TestCreateOnlyNamesACreateThatDrewNoAnswer(t *testing.T) {
+	t.Parallel()
+	lost := errors.New("the request was lost with its connection")
+	for _, row := range []struct {
+		name       string
+		answer     func(string) (*nats.Msg, error)
+		unanswered bool
+	}{
+		{"no answer", func(string) (*nats.Msg, error) { return nil, lost }, true},
+		{"an error answer", func(subject string) (*nats.Msg, error) {
+			return &nats.Msg{Subject: subject, Data: []byte(`{"error":{"code":500,"err_code":10049,"description":"insufficient resources"}}`)}, nil
+		}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, url := testnats.Start(t)
+			conn := testnats.Connect(t, url)
+			t.Cleanup(conn.Close)
+			changes, _, err := reconcile.CreateOnly(testwait.Context(t), &answeredCreate{Requester: conn, answer: row.answer}, createOnlyRow())
+			var unanswered *reconcile.UnansweredCreate
+			got := errors.As(err, &unanswered)
+			if err == nil || got != row.unanswered || len(changes) != 1 {
+				t.Fatalf("CreateOnly after a consumer create of %s made %v and ended with %v (an UnansweredCreate: %t), want the stream made and an UnansweredCreate %t", row.name, changes, err, got, row.unanswered)
+			}
+			want := reconcile.Change{Stream: "CREATE_ONLY", Consumer: "create-only-reader"}
+			if row.unanswered && (unanswered.Change != want || !errors.Is(err, lost)) {
+				t.Fatalf("the UnansweredCreate names %+v and holds %v, want %+v and the request's own error", unanswered.Change, err, want)
+			}
+		})
 	}
 }
