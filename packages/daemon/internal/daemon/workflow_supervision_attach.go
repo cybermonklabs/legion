@@ -40,9 +40,9 @@ func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, paylo
 	return w.enqueueOutboxRows(ctx, issue, "", payloads)
 }
 
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
+// enqueueOutboxOnce records the event and queues the notice, an architect's or the controller's,
+// in the same transaction. Another daemon using the same event ID cannot queue a second notice.
+func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.OutboxPayload) (bool, error) {
 	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
 }
 

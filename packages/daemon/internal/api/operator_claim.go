@@ -188,6 +188,8 @@ type DeliveryView struct {
 	// count every send that failed there, charged or not — a send lost to the transport is
 	// charged nothing and retried for ever, and that is the stall this exists to name. A prompt
 	// the agent acknowledged and then refused is charged and read in the budget instead. A send
+	// the adoption gate refused once its hold passed `worker_background_hours` counts here too,
+	// charged nothing, with an error that names the holder (supervise's refuseHeldSend). A send
 	// that reaches a turn clears all three, so a pending task no send has failed for carries
 	// none of them on the wire.
 	SendFailures      int        `json:"sendFailures,omitempty"`

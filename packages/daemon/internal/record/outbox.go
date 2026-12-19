@@ -704,9 +704,11 @@ var basisNoticeKinds = []NoticeKind{"basis-ended", "basis-changes-requested", "r
 // controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
 // after an issue closed by its checks, which the controller routes as it routes any defect
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), a request awaiting a person's merge
-// evidence (MergeUnreadNotice, workflow's tellMergeUnread), or an issue whose next changes reached
+// evidence (MergeUnreadNotice, workflow's tellMergeUnread), an issue whose next changes reached
 // a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
+// (`next-change-count`, workflow's tellChangeCount), or a phase task's send that the adoption gate
+// refuses past its bound, whose holder the controller stops, suspends or retries
+// (AdoptionRefusedNotice, the daemon's adoptionRefused). An escalation is an architect's hand-off:
 // the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
 // (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
@@ -737,6 +739,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ClosedCheckFailedNotice:   ClassWake,
 	MergeUnreadNotice:         ClassWake,
 	"next-change-count":       ClassWake,
+	AdoptionRefusedNotice:     ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
 	ClaimWriteRefusedNotice:   ClassAlert,

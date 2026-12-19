@@ -295,7 +295,9 @@ const legionClaimFailureView = z.object({
  * presence says one is held, `phase` is the issue phase it was queued for (absent for a task of
  * no phase, an operator's own or an architect's), `queuedAt` when it was queued, and
  * `sendFailures` with `lastSendError` the sends that never reached a turn, absent for a task no
- * send has failed for.
+ * send has failed for. A send the adoption gate refused once its hold passed
+ * `worker_background_hours` is one of them, and its `lastSendError` names the claim that holds the
+ * working copy and what holds it.
  *
  * The task's own text is never here, and this is the difference from `legionDeliveryView`, which
  * the operator routes answer with: what a reader of the state decides on is that a worker holds
