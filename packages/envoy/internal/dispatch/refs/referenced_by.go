@@ -474,6 +474,8 @@ type countedRows struct {
 	// ownIssue is, on the new page, the issue whose own asks, comments and messages, and their
 	// blocks, the list leaves out; "" on today's page.
 	ownIssue string
+	// diagLiteral (scratch) writes the edge kinds and the own issue as literals.
+	diagLiteral bool
 }
 
 // counted is the countedRows of query's surface.
@@ -544,12 +546,26 @@ func (c *countedRows) readableCondition(bind func(value any) string, seen, viewe
 	issue := ""
 	own := func() string {
 		if c.ownIssue != "" && issue == "" {
-			issue = bind(c.ownIssue)
+			if c.diagLiteral {
+				issue = "'" + strings.ReplaceAll(c.ownIssue, "'", "''") + "'"
+			} else {
+				issue = bind(c.ownIssue)
+			}
 		}
 		return issue
 	}
+	kinds := ""
+	if c.diagLiteral {
+		quoted := make([]string, len(c.edgeKinds))
+		for index, kind := range c.edgeKinds {
+			quoted[index] = "'" + strings.ReplaceAll(kind, "'", "''") + "'"
+		}
+		kinds = "array[" + strings.Join(quoted, ", ") + "]::text[]"
+	} else {
+		kinds = bind(c.edgeKinds)
+	}
 	var condition strings.Builder
-	condition.WriteString(`e.kind = any(` + bind(c.edgeKinds) + `) and case e.other_kind`)
+	condition.WriteString(`e.kind = any(` + kinds + `) and case e.other_kind`)
 	for _, kind := range tested {
 		test := referencedByNodeTests[kind](own, seen)
 		switch {

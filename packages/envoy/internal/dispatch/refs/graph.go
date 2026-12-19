@@ -74,6 +74,8 @@ type Query struct {
 	diagOuterOnly bool
 	// diagSeparate (scratch) writes the count's test and the access rule as two predicates.
 	diagSeparate bool
+	// diagBarrier (scratch) ends the arms with offset 0, so the count's tests stay above them.
+	diagBarrier bool
 }
 
 // inEdgeKey names one edge of a read by the columns its row answers it by, beside its time: its
@@ -758,6 +760,9 @@ func edgeRowsStatement(who model.Actor, query Query) (string, []any, error) {
 		columns = `count(*)`
 	}
 	var sql strings.Builder
+	if query.diagBarrier {
+		arms += ` offset 0`
+	}
 	sql.WriteString(`select ` + EdgesTag + ` ` + columns + ` from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
