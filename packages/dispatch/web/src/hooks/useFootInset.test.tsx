@@ -790,6 +790,59 @@ test("the pass once a scroll of the document settles gives a box the reader scro
   }
 });
 
+// A scroller nested in a held box - a code block scrolled sideways inside the margin sheet, the
+// held box - moves only its own content, so the box's own scroll is still the reader's latest move
+// of the box: the box stays held, and room it gains keeps the reader at its new end. Only a scroll
+// of what holds the box, here the document, lets it go.
+test("a scroll of a scroller nested in a held box keeps the box held, and a scroll of the document after it lets the box go", async () => {
+  boxes = { json: { bottom: window.innerHeight - 60, top: window.innerHeight - 316 } };
+  under = "json-line";
+  const view = render(
+    <>
+      <main data-testid="main" id="main-content" {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+        <pre data-testid="json" ref={sizedWithRoom(256, 320)} style={{ overflowY: "auto" }}>
+          <code
+            data-testid="code"
+            ref={sized(40, 40)}
+            style={{ display: "block", overflowX: "auto", overflowY: "auto" }}
+          >
+            <span data-testid="json-line">{'{ "needs": ["gate"] }'}</span>
+          </code>
+        </pre>
+      </main>
+      <Float />
+    </>
+  );
+  const json = screen.getByTestId("json");
+  const code = screen.getByTestId("code");
+  try {
+    await nextFrame();
+    // The float's band reaches 4px above the box's foot: 20px of room with the 1rem gap.
+    expect(json.getAttribute("style")).toContain("20px");
+    json.scrollTop = json.scrollHeight - json.clientHeight;
+    json.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    // The box's foot comes down 30px with no scroll of what holds it, and the code block in it
+    // scrolls sideways: the box needs 50px, and the reader stays at its new end.
+    boxes = { json: { bottom: window.innerHeight - 30, top: window.innerHeight - 286 } };
+    code.scrollLeft = 40;
+    code.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(json.getAttribute("style")).toContain("50px");
+    const end = json.scrollHeight - json.clientHeight;
+    expect(json.scrollTop).toBe(end);
+    // The document's scroll carries the box down to the foot of the screen: it needs 80px now,
+    // and the reader stays where they were.
+    boxes = { json: { bottom: window.innerHeight, top: window.innerHeight - 256 } };
+    document.dispatchEvent(new Event("scroll"));
+    await nextFrame();
+    expect(json.getAttribute("style")).toContain("80px");
+    expect(json.scrollTop).toBe(end);
+  } finally {
+    view.unmount();
+  }
+});
+
 /** A page element in the page's flow, not fixed, so a scroll of the document moves it, as one
  *  moves the Agents page's broadcast composer at the end of its list. */
 function FlowingPageElement() {
