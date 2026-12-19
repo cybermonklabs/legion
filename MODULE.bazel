@@ -608,21 +608,112 @@ deb_package(
     package = "postgresql",
 )
 
-# The bytes a test compares at the change base, LEGION_BASE_SHA, read in a repository keyed on it
-# (bazel/change_base.bzl), so the test reads them in the sandbox and its key holds them: the
-# clone baseline that //packages/dispatch:check_clones's ratchet holds the head's to, and the
-# Dispatch store's migrations, with which //packages/envoy/internal/dispatch/store:store_test's
-# apply-order test pairs the head's.
-change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
+# What a test reads from git, read before any action runs into a repository keyed on its bytes
+# (bazel/git_facts.bzl), so the test reads it in the sandbox, its key holds it, and no commit id
+# enters that key. The bytes compared at the change base, LEGION_BASE_SHA: the clone baseline that
+# //packages/dispatch:check_clones's ratchet holds the head's to, and the Dispatch store's
+# migrations, with which //packages/envoy/internal/dispatch/store:store_test's apply-order test
+# pairs the head's.
+git_facts = use_repo_rule("//bazel:git_facts.bzl", "git_facts")
 
-change_base(
+git_facts(
     name = "dispatch_clone_base",
     paths = ["packages/dispatch/web/scripts/jscpd-baseline.json"],
 )
 
-change_base(
+git_facts(
     name = "dispatch_migrations_base",
     paths = ["packages/envoy/internal/dispatch/store/migrations/"],
+)
+
+# The checks that ask git about the checkout (bazel/tools/defs.bzl's git_facts_test): the paths the
+# checkout's index holds, which each one's copy makes its own index of, and the change base's whole
+# listing, which the copy of each one that compares the change with its base builds the base's
+# tree from; and the same two of the envoy module alone, for the checks of its migrations, whose
+# keys then change only where that module does.
+git_facts(
+    name = "git_index",
+    index = True,
+)
+
+git_facts(
+    name = "git_base_tree",
+    tree = True,
+)
+
+git_facts(
+    name = "git_envoy",
+    index = True,
+    scope = ["packages/envoy"],
+    tree = True,
+)
+
+# The files of the base each such check reads beside that listing: the daemon API contract
+# check's (version.go's numbered entries, each entry file and fixture, the frozen records), the
+# edited-migrations check's (each store's migrations, and the broker's under the directory they had
+# before they moved), and ShellCheck's, whose row in .github/ci-tools.yaml decides whether a change
+# moved its pin.
+git_facts(
+    name = "daemon_api_contract_base",
+    paths = [
+        "packages/contracts/fixtures/daemon-api/",
+        "packages/daemon/internal/api/",
+    ],
+)
+
+git_facts(
+    name = "edited_migrations_base",
+    paths = [
+        "packages/envoy/internal/broker/store/migrations/",
+        "packages/envoy/internal/cipher/store/migrations/",
+        "packages/envoy/internal/dispatch/store/migrations/",
+    ],
+)
+
+git_facts(
+    name = "shellcheck_pin_base",
+    paths = [".github/ci-tools.yaml"],
+)
+
+# The envoy module at the base, which //packages/envoy/internal/dispatch/pmdoc/gen:differential
+# builds pmdoc from (GOWORK=off), with the modules its go.mod and go.sum name.
+git_facts(
+    name = "envoy_base",
+    archive = ["packages/envoy"],
+    modules = [
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+    ],
+)
+
+# What //packages/envoy/cmd/dispatch-readme-guard:readme_guard judges: whether the server README
+# differs from the base's, and where it does, each change to judge, with the workspace (its files of
+# go.work's modules and the envoy module's sources) at each revision a change builds Dispatch's
+# server at, and the modules it names.
+git_facts(
+    name = "readme_guard_range",
+    range_archive = [
+        "go.work",
+        "go.work.sum",
+        "packages/daemon/go.mod",
+        "packages/daemon/go.sum",
+        "packages/envoy",
+        "tools/go.mod",
+        "tools/go.sum",
+    ],
+    range_file = "//packages/envoy/cmd/dispatch:README.md",
+    range_modules = [
+        "go.work",
+        "go.work.sum",
+        "packages/daemon/go.mod",
+        "packages/daemon/go.sum",
+        "packages/envoy/go.mod",
+        "packages/envoy/go.sum",
+        "packages/envoy/infra/go.mod",
+        "packages/envoy/infra/go.sum",
+        "tools/go.mod",
+        "tools/go.sum",
+    ],
 )
 
 # tmux, Ubuntu 24.04's build that the runner images install, with the libevent and libutempter it

@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# change-base.sh <checkout> <commit> <out> <path>...: writes <out>/files/<path>, the bytes the
-# commit holds at each path it holds as a file, for the repository of the change base
-# (bazel/change_base.bzl). A path that ends in / names a directory: it writes each file the commit
-# holds below it, at any depth, so a test reads a set whose members the base alone decides. A path
-# the commit does not hold writes nothing. A file's path the commit holds as a directory, a
-# symbolic link or a submodule fails, as does a directory's path it holds as no directory or a
-# symbolic link or a submodule below one, and a commit that neither the checkout nor its origin
-# holds: a test must not compare with a base it did not read.
+# change-base.sh [--tree] [--archive=<path>]... <checkout> <commit> <out> [<path>...]: writes
+# <out>/files/<path>, the bytes the commit holds at each path it holds as a file, for the repository
+# of the change base (bazel/git_facts.bzl). A path that ends in / names a directory: it writes each
+# file the commit holds below it, at any depth, so a test reads a set whose members the base alone
+# decides. A path the commit does not hold writes nothing. A file's path the commit holds as a
+# directory, a symbolic link or a submodule fails, as does a directory's path it holds as no
+# directory or a symbolic link or a submodule below one, and a commit that neither the checkout nor
+# its origin holds: a test must not compare with a base it did not read.
+#
+# --tree also writes <out>/tree.z, the commit's whole listing (`git ls-tree -r -z --full-tree`), or
+# with each --scope=<path> only its entries below those paths, from which a test's copy builds the
+# base's tree. Each --archive=<path> also writes the commit's files at that path below
+# <out>/archive/, as `git archive` lays them out (links and modes kept), for a test that builds the
+# base; a path the commit does not hold writes nothing there either.
 #
 # It reads the checkout's own objects. Where the checkout lacks the commit (a clone one commit
 # deep), it fetches the commit alone from the checkout's origin, one commit deep and without the
@@ -18,8 +24,20 @@
 # Exit codes: 0 done, 1 a read that failed (its reason on stderr), 2 a usage error.
 set -euo pipefail
 
-if [ "$#" -lt 4 ]; then
-  echo "usage: change-base.sh <checkout> <commit> <out> <path>..." >&2
+usage="usage: change-base.sh [--tree [--scope=<path>]...] [--archive=<path>]... <checkout> <commit> <out> [<path>...]"
+tree=false
+archives=() scopes=()
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    --tree) tree=true ;;
+    --scope=*) scopes+=("${1#--scope=}") ;;
+    --archive=*) archives+=("${1#--archive=}") ;;
+    *) break ;;
+  esac
+  shift
+done
+if [ "$#" -lt 3 ] || { [ "$#" -eq 3 ] && [ "$tree" = false ] && [ "${#archives[@]}" -eq 0 ]; }; then
+  echo "$usage" >&2
   exit 2
 fi
 checkout=$1 commit=$2 out=$3
@@ -35,7 +53,7 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY G
 # A fetch that needs a credential fails by name rather than waiting on a prompt no one answers.
 export GIT_TERMINAL_PROMPT=0 LC_ALL=C
 
-for path in "$@"; do
+for path in "$@" "${archives[@]}" "${scopes[@]}"; do
   name=${path%/}
   if [[ -z $name || $name == /* || $name == */ || /$name/ == */../* || /$name/ == */./* || /$name/ == *//* ]]; then
     echo "change-base.sh: $path is not a file's or a directory's path below the repository's root" >&2
@@ -97,3 +115,25 @@ for path in "$@"; do
     write_file "${line#*$'\t'}" "$mode" "$type" "$oid"
   done < "$listing"
 done
+
+if [ "$tree" = true ]; then
+  mkdir -p "$out"
+  "${store[@]}" --literal-pathspecs ls-tree -r -z --full-tree "$commit" -- "${scopes[@]%/}" > "$out/tree.z" ||
+    fail "could not list the files of $commit"
+  [ -s "$out/tree.z" ] || fail "$commit lists no file${scopes[*]:+ below ${scopes[*]}}"
+fi
+
+if [ "${#archives[@]}" -gt 0 ]; then
+  held=()
+  for path in "${archives[@]}"; do
+    entry=$("${store[@]}" --literal-pathspecs ls-tree --full-tree "$commit" -- "${path%/}") ||
+      fail "could not list ${path%/} at $commit"
+    [ -z "$entry" ] || held+=("${path%/}")
+  done
+  mkdir -p "$out/archive"
+  if [ "${#held[@]}" -gt 0 ]; then
+    # pipefail fails the read where either side fails.
+    "${store[@]}" --literal-pathspecs archive --format=tar "$commit" -- "${held[@]}" | tar -x -C "$out/archive" ||
+      fail "could not write the files of $commit at ${held[*]}"
+  fi
+fi

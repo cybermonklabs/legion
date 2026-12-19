@@ -5,7 +5,7 @@ Each is a target of //.github/scripts: its BUILD.bazel calls tree_checks_targets
 
 load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test")
+load("//bazel/tools:defs.bzl", "git_facts_test", "tool_harness_test")
 
 # Checks that read only the files of the tree.
 _TREE_CHECKS = {
@@ -34,29 +34,32 @@ _TREE_CHECKS = {
     "check_release_credentials": ["check-release-credentials.sh"],
 }
 
-# Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
-# An argument @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh).
+# Checks that also ask git about the checkout (`git ls-files`, `git grep`, HEAD's tree): each runs
+# in the sandbox, in a copy of the tree made a git repository whose index is the checkout's
+# (git_facts_test), so its result is reused until a file or the tracked list changes. An argument
+# @<path> stands for the words of that file, as $(<path>) would (bazel/sh/checkout.sh). The value is
+# the command and the tools beside git it runs.
 _CHECKOUT_CHECKS = {
     # "Check no current file names the pre-split Oh My Pi plugin"
-    "check_plugin_names": ["check-plugin-names.sh"],
+    "check_plugin_names": (["check-plugin-names.sh"], []),
     # "Check every thing kept for one release is listed and marked"
-    "check_kept_for_one_release": ["check-kept-for-one-release.sh"],
+    "check_kept_for_one_release": (["check-kept-for-one-release.sh"], []),
     # "Check every changelog fragment belongs to a listed package", over HEAD's tree; the
     # fold-check mode is release_push_fold_check (families/release.bzl).
-    "release_push_fold_orphans": [
+    "release_push_fold_orphans": ([
         "release-push.sh",
         "fold-orphans",
         "@.github/changelog-packages",
-    ],
+    ], []),
     # "Check every tracked path has a quality class"
-    "quality_class_census": ["quality-class-census.sh"],
+    "quality_class_census": (["quality-class-census.sh"], []),
     # "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by digest", the tree
     # mode, which makes no network read; the package mode is check_ci_images_package
     # (families/images.bzl).
-    "check_ci_images_tree": [
+    "check_ci_images_tree": ([
         "check-ci-images.sh",
         "tree",
-    ],
+    ], ["pyyaml"]),
 }
 
 def tree_checks_targets():
@@ -242,14 +245,12 @@ def tree_checks_targets():
             tools = ["pyyaml"],
         )
 
-    for name, command in _CHECKOUT_CHECKS.items():
-        harness_test(
+    for name, (command, tools) in _CHECKOUT_CHECKS.items():
+        git_facts_test(
             name = name,
-            src = command[0],
-            args = command[1:],
-            checkout = True,
+            command = [".github/scripts/" + command[0]] + command[1:],
             data = ["//:tree"],
-            tags = ["no-sandbox"],
+            tools = tools,
         )
 
     # Job test-arm64: "Check the Azure CLI lock pins requirements.in's versions and records its
@@ -278,16 +279,22 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: "Check the whole tree with Biome", Biome over the whole tree with the Biome
-    # bun.lock pins, from the node_modules that the leg's bun install writes into the checkout. It
-    # stays in the checkout: Biome ignores the nested biome.json files of a tree under a directory
-    # named .cache, as a copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks
-    # packages/claude-envoy and packages/test-fixtures with the root configuration.
-    harness_test(
+    # bun.lock pins, in the sandbox: the Bun runner copies the tree the target declares and puts the
+    # install of bazel/bun/repositories.bzl in the copy's node_modules (bazel/bun/runner.sh), so the
+    # key holds the tree and the install's inputs and a result is reused until either changes.
+    # Biome ignores the nested biome.json files of a tree under a directory named .cache, as that
+    # copy under Bazel's output base (~/.cache/bazel in CI) is, and then checks packages/claude-envoy
+    # and packages/test-fixtures with the root configuration, so the script checks a copy under /tmp
+    # there (--outside-cache).
+    bun_script_test(
         name = "check_biome_tree",
-        src = "check-biome-tree.sh",
-        checkout = True,
+        command = [
+            "bash",
+            ".github/scripts/check-biome-tree.sh",
+            "--outside-cache",
+        ],
         data = ["//:tree"],
-        tags = ["no-sandbox"],
+        directory = "",
     )
 
     # Job test-arm64: "Check each image stage copies every file its Bun builds read". It runs each
@@ -324,57 +331,49 @@ def tree_checks_targets():
     # Job test-arm64: the two halves of the check "Check the daemon API contract: no numbered entry
     # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
     # every shell file the change adds or edits with ShellCheck at error severity", each a target of
-    # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands each once it has checked that the checkout holds the commit; git fetches a file of the
-    # base that the blobless checkout lacks as it reads it (requires-network). With no
-    # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
-    # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
-    harness_test(
+    # its own. Both compare the change with its base, LEGION_BASE_SHA, in the sandbox: each runs in a
+    # copy of the tree made a git repository whose index is the checkout's and whose HEAD's parent
+    # is the base, built from git facts read before the build (git_facts_test), and
+    # with-legion-base.sh hands each that commit. Each holds the base's files it reads: the daemon
+    # API contract check its entries, fixtures and frozen records (@daemon_api_contract_base), and
+    # ShellCheck .github/ci-tools.yaml, whose ShellCheck rows decide whether a change moves its pin
+    # (@shellcheck_pin_base). So each key holds the base's listing and those files, and no commit
+    # id: a result is reused until the tree or those facts change. With no LEGION_BASE_SHA each fails,
+    # naming it, but where the run carries the no-base fact CI_COMPARISON_KIND=none, which
+    # with-legion-base.sh hands the check, and which the daemon API contract check reads for its
+    # head-only rules.
+    git_facts_test(
         name = "check_daemon_api_contract",
-        src = "with-legion-base.sh",
-        args = [
+        base = ["@daemon_api_contract_base//:base"],
+        command = [
+            ".github/scripts/with-legion-base.sh",
             "DAEMON_API_CONTRACT_BASE",
             ".github/scripts/check-daemon-api-contract.sh",
         ],
-        checkout = True,
-        data = [
-            "check-daemon-api-contract.sh",
-            "//:tree",
-        ],
-        env_inherit = [
-            "CI_COMPARISON_KIND",
-            "LEGION_BASE_SHA",
-        ],
-        tags = [
-            "no-sandbox",
-            "requires-network",
-        ],
+        data = ["//:tree"],
     )
 
-    # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. The script runs one ShellCheck for
-    # each of the machine's CPUs, so the target reserves all four of a leg's runner (cpu:4): Bazel
-    # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
-    # most one running one-CPU action and starts no other until it ends. Four at once over the
-    # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
-    harness_test(
+    # ShellCheck is the release .github/ci-tools.yaml's shellcheck rows pin (the shellcheck tool),
+    # run over every shell-class file the change adds or edits (shellcheck-changed.sh says which).
+    # The script runs one ShellCheck for each of the machine's CPUs, so the target reserves all four
+    # of a leg's runner (cpu:4): Bazel 8.9.0 counts a CPU request at 0.6 to admit it
+    # (ResourceManager.java), so it starts beside at most one running one-CPU action and starts no
+    # other until it ends. Four at once over the whole tree peaked at 2.8 GB on an arm runner (run
+    # 49608249571, job 152772040538).
+    git_facts_test(
         name = "shellcheck_changed",
         timeout = "long",
-        src = "with-legion-base.sh",
-        args = [
+        base = ["@shellcheck_pin_base//:base"],
+        command = [
+            ".github/scripts/with-legion-base.sh",
             "BASE",
             ".github/scripts/shellcheck-changed.sh",
         ],
-        checkout = True,
-        data = [
-            "shellcheck-changed.sh",
-            "//:tree",
-        ],
-        env_inherit = ["LEGION_BASE_SHA"],
-        tags = [
-            "cpu:4",
-            "no-sandbox",
-            "requires-network",
+        data = ["//:tree"],
+        tags = ["cpu:4"],
+        tools = [
+            "pyyaml",
+            "shellcheck",
         ],
     )
 

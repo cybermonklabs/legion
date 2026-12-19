@@ -993,12 +993,8 @@ sh_binary(
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )
 
-# Two wrappers, which their targets in //packages/envoy run:
-# //packages/envoy:pack_envoy_binaries and //packages/envoy:squawk_migrations.
+# A wrapper, which its target in //packages/envoy runs: //packages/envoy:pack_envoy_binaries.
 exports_files(
-    [
-        "pack-envoy-binaries.sh",
-        "squawk-migrations-check.sh",
-    ],
+    ["pack-envoy-binaries.sh"],
     visibility = ["//packages/envoy:__pkg__"],
 )

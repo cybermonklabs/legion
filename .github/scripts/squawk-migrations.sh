@@ -26,9 +26,9 @@
 # Usage, in the checkout: BASE=<commit> .github/scripts/squawk-migrations.sh
 #   BASE     the commit the change lands onto, as the edited-migrations check takes it
 #            (.github/scripts/edited-migrations-base.sh).
-#   SQUAWK   the Squawk command, split on spaces (default `squawk`). CI runs the image of
-#            .github/ci-images.yaml's squawk row through `docker run`, with no network and the
-#            checkout mounted read-only at /data.
+#   SQUAWK   the Squawk command, split on spaces (default `squawk`). CI's target,
+#            //packages/envoy:squawk_migrations, runs the default: the squawk tool on its PATH,
+#            the release .github/ci-tools.yaml's squawk rows pin.
 # Exit 0: no added migration, or no finding. Exit 1: the change is at fault: a finding, with
 # Squawk's own report, which names each rule, or an added migration whose name holds a control
 # character. Exit 2: the script could not run (no BASE, no repository, or git could not list the

@@ -33,6 +33,7 @@ GOCACHE and GOPATH under the test's own $TEST_TMPDIR, so no module, toolchain or
 comes from the runner.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "deadline_test", "docker_images_check", "job_url_inherit", "test_tags")
 
 TOOLS = {
@@ -57,6 +58,14 @@ TOOLS = {
         path = ["//bazel/tools:go"],
         files = {"LEGION_GO_PROXY": "@go_module_proxy//:proxy"},
         data = ["//:go_work"],
+    ),
+    # The target's declared files as the checkout's git repository: source_tree's copy, whose index,
+    # HEAD and change base git-facts-checkout.sh makes from the facts of bazel/git_facts.bzl the
+    # target names in LEGION_GIT_INDEX, LEGION_GIT_BASE_TREE and LEGION_GIT_BASE_FILES, for a check
+    # that asks git about the checkout (git_facts_test).
+    "git_facts": struct(
+        env = {"LEGION_SOURCE_TREE": "facts"},
+        files = {"LEGION_GIT_FACTS_CHECKOUT": "//bazel/tools:git-facts-checkout.sh"},
     ),
     # The SDK's gofmt, built from the source of the SDK go.work selects (bazel/go/sdk_command.bzl).
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
@@ -278,6 +287,47 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
         tools = tools,
         args = runner_args + [package + "/" + src if package else src] + args,
         data = [src] + data + ["//:bazel_pins"],
+        env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
+        tags = tags,
+        cacheable = cacheable,
+        **kwargs
+    )
+
+def git_facts_test(name, command, data = [], base = None, index = "@git_index//:index", base_tree = "@git_base_tree//:base", tools = [], env = {}, tags = [], cacheable = False, **kwargs):
+    """A check that asks git about the checkout, run in the sandbox with git's facts as declared
+    inputs: bazel/sh/checkout.sh runs command, a script of the repository by its path from the root
+    and its arguments (checkout.sh's @<path> and ${NAME} arguments stand for what they do there),
+    in the copy of the target's declared files that the git_facts tool makes the checkout's git
+    repository (git-facts-checkout.sh). Its index is the checkout's, as index holds it (a git_facts
+    repository's :index, bazel/git_facts.bzl: the whole tree's, or that of the paths its scope
+    names), so `git ls-files`, `git grep` and `git check-attr` answer as in CI's checkout, and HEAD
+    is a commit of it. With base, a list of git_facts repositories' :base targets whose files the
+    check reads at the base, maybe none, HEAD's parent is the change base: a commit of the base's
+    tree, whose listing base_tree holds (of the same scope as index), with the bytes of each of
+    those repositories' files. The run then gets LEGION_GIT_BASE_STATE (base, none or unset) and,
+    under base, LEGION_GIT_BASE, which .github/scripts/with-legion-base.sh hands the check. The key
+    holds those facts and the declared files, and no commit id, so the result is reused until one of
+    them changes.
+
+    Each word of command reaches checkout.sh as written (step_test says why the macro quotes it).
+    data holds every file the check reads, and so every file index names; tools, any tool it runs
+    beside git (TOOLS)."""
+    test_env = dict(env)
+    test_env["LEGION_GIT_INDEX"] = "$(rlocationpath %s)" % index
+    facts = [index]
+    if base != None:
+        test_env["LEGION_GIT_BASE_TREE"] = "$(rlocationpath %s)" % base_tree
+        facts.append(base_tree)
+        if base:
+            test_env["LEGION_GIT_BASE_FILES"] = " ".join(["$(rlocationpath %s)" % label for label in base])
+            facts += base
+    with_tools_test(
+        name = name,
+        test = "//bazel/sh:checkout.sh",
+        tools = ["git_facts"] + tools,
+        args = [shell.quote(word) for word in command],
+        data = data + facts + ["//:bazel_pins"],
+        env = test_env,
         env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
         tags = tags,
         cacheable = cacheable,

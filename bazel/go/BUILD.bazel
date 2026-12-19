@@ -18,6 +18,12 @@ exports_files(
     ],
 )
 
+# The program of //:gazelle_test: the Gazelle diff of the tree the test declares.
+exports_files(
+    ["gazelle-diff.sh"],
+    visibility = ["//:__pkg__"],
+)
+
 # The gofmt check of a Go module's declared tree, the program of each module's gofmt target
 # (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt).
 exports_files(

@@ -265,6 +265,10 @@ if comparison == "none":
     )
 elif override:
     base_is = f"DAEMON_API_CONTRACT_BASE ({one_line(override)})"
+    if override == os.environ.get("LEGION_GIT_BASE"):
+        # The Bazel target's base: a commit its git facts made of the base's tree, whose id is
+        # theirs and not the checkout's (with-legion-base.sh), so the tree names it.
+        base_is = f"the change base LEGION_BASE_SHA (tree {one_line(os.environ.get('LEGION_GIT_BASE_TREE_ID', ''))})"
     base = git(
         ["rev-parse", "--verify", "--end-of-options", f"{override}^{{commit}}"],
         f"the base, {base_is}",

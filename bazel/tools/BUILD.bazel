@@ -7,9 +7,12 @@ load(":defs.bzl", "go_sdk_tool", "linux_tool", "tool_harness_test")
 # install's archive form and publisher, the bun_checkout tool's runfile, which with-tools.sh runs,
 # and the repository rule's archiver. go-module-pinned.sh: the check bazel/go/module_proxy.bzl's
 # action runs, that every module zip it keeps has an h1: line in the checked-in sums.
+# git-facts-checkout.sh: the git_facts tool's runfile, which with-tools.sh runs to make a test's
+# copy the checkout's git repository from bazel/git_facts.bzl's facts.
 exports_files(
     [
         "bun-checkout.sh",
+        "git-facts-checkout.sh",
         "go-module-pinned.sh",
         "with-tools.sh",
     ],

@@ -78,6 +78,17 @@ if [ -n "${LEGION_SOURCE_TREE:-}" ]; then
       git commit -q --no-verify -m 'the declared files'
     ) || { echo "with-tools.sh: could not make the source tree a git repository" >&2; exit 2; }
   fi
+  if [ "$LEGION_SOURCE_TREE" = facts ]; then
+    # The git_facts tool: the same tree as a git repository whose index, HEAD and change base are
+    # the checkout's, read from the facts of bazel/git_facts.bzl (git-facts-checkout.sh says how),
+    # with the variables it prints exported for the test.
+    facts_env=${TEST_TMPDIR}/git-facts.env
+    bash "${LEGION_GIT_FACTS_CHECKOUT:?the git_facts tool names its script in LEGION_GIT_FACTS_CHECKOUT}" "$tree" > "$facts_env" ||
+      { echo "with-tools.sh: could not make the source tree the checkout's git repository" >&2; exit 2; }
+    while IFS= read -r line; do
+      export "${line%%=*}=${line#*=}"
+    done < "$facts_env"
+  fi
 fi
 
 if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then

@@ -93,7 +93,14 @@ def _go_module_proxy_impl(ctx):
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
-        args.add("%s=%s" % (src.path, src.short_path))
+        # The file's path from its repository's root: a file of another repository has a
+        # short_path of ../<repository>/<path>.
+        path = src.short_path.split("/", 2)[2] if src.short_path.startswith("../") else src.short_path
+        if ctx.attr.strip_prefix:
+            if not path.startswith(ctx.attr.strip_prefix + "/"):
+                fail("go_module_proxy %s: %s is not below strip_prefix %s" % (ctx.label, path, ctx.attr.strip_prefix))
+            path = path[len(ctx.attr.strip_prefix) + 1:]
+        args.add("%s=%s" % (src.path, path))
     ctx.actions.run_shell(
         command = _SCRIPT,
         arguments = [args],
@@ -110,6 +117,7 @@ go_module_proxy = rule(
     implementation = _go_module_proxy_impl,
     attrs = {
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
+        "strip_prefix": attr.string(doc = "A directory of the srcs' repository that holds a workspace: each src's workspace path is its path below it (a git_facts archive of a revision, bazel/git_facts.bzl)."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),
     },
     toolchains = ["@rules_go//go:toolchain"],

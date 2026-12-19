@@ -5,7 +5,7 @@ load("//bazel/go:defs.bzl", "all_files", "go_code_rules_vet", "go_vet_darwin")  
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")  # keep
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//bazel/tools:defs.bzl", "git_facts_test", "with_tools_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
 all_files()
@@ -1565,57 +1565,62 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the Squawk lint of the migrations this change adds
-# (scripts/squawk-migrations-check.sh): .github/scripts/squawk-migrations.sh over the migrations
-# added since the base, the commit the change lands onto (LEGION_BASE_SHA), with Squawk's image of
-# .github/ci-images.yaml run through Docker, within a 3-minute deadline. x86_64: the image is
-# published for linux/amd64 alone.
+# Job test-arm64: the Squawk lint of the migrations this change adds:
+# .github/scripts/squawk-migrations.sh over the migrations added since the base, the commit the
+# change lands onto (LEGION_BASE_SHA), with Squawk 2.75.0, the release .github/ci-tools.yaml's
+# squawk rows pin for each CPU (the squawk tool), within a 3-minute deadline. It runs in the
+# sandbox, in a copy of this module made a git repository whose index is the checkout's and whose
+# HEAD's parent is the base, from git facts of this module alone (@git_envoy, git_facts_test), and
+# with-legion-base.sh hands the script that commit as BASE: so its key holds this module's files
+# and the base's listing of it, and no commit id, and a result is reused until either changes.
 # keep
-step_test(
+git_facts_test(
     name = "squawk_migrations",
+    base = [],
+    base_tree = "@git_envoy//:base",
     command = [
-        "bash",
-        "packages/envoy/scripts/squawk-migrations-check.sh",
-        "$${LEGION_BASE_SHA}",
+        ".github/scripts/with-legion-base.sh",
+        "BASE",
+        ".github/scripts/squawk-migrations.sh",
     ],
     data = [
         ":tree",
-        "//:.github/ci-images.yaml",
         "//:.squawk.toml",
         "//.github/scripts:squawk-migrations.sh",
-        "//packages/envoy/scripts:squawk-migrations-check.sh",
+        "//.github/scripts:with-legion-base.sh",
     ],
     deadline = 180,
-    env_inherit = ["LEGION_BASE_SHA"],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    index = "@git_envoy//:index",
+    tools = ["squawk"],
 )
 
 # Job test-x86_64: the check that no migration a database may have run is edited without its
-# replaces line, run from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# replaces line: the edited-migrations command with `--base`, the commit the change lands onto
+# (LEGION_BASE_SHA), which reads the migrations at that commit through git and in the tree. It runs
+# in the sandbox, in a copy of this module made a git repository whose HEAD's parent is the base,
+# from git facts of this module alone and of each store's migrations at the base
+# (@edited_migrations_base, git_facts_test); with-legion-base.sh hands that commit to the command,
+# which `bash -c` runs by its runfiles path (checkout.sh expands TEST_SRCDIR) with `--base` where
+# there is a base, and without it beside the no-base fact.
 # keep
-step_test(
+git_facts_test(
     name = "edited_migrations",
+    base = ["@edited_migrations_base//:base"],
+    base_tree = "@git_envoy//:base",
     command = [
-        "env",
-        "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)",
-        "--base",
-        "$${LEGION_BASE_SHA}",
+        ".github/scripts/with-legion-base.sh",
+        "EDITED_MIGRATIONS_BASE",
+        "bash",
+        "-c",
+        'exec "$${TEST_SRCDIR}/_main/$(rootpath //packages/envoy/internal/pgmigrate/cmd/edited-migrations)" $${EDITED_MIGRATIONS_BASE:+--base "$$EDITED_MIGRATIONS_BASE"}',
     ],
     data = [
         ":tree",
+        "//.github/scripts:with-legion-base.sh",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
-    tags = [
-        "no-sandbox",
-        "x86_64",
-    ],
+    index = "@git_envoy//:index",
+    tags = ["x86_64"],
 )
 
 # Job test-x86_64: "Build envoy services": the services, and the four envoy packages whose listener

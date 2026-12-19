@@ -935,9 +935,9 @@ tools:
     mirror_from: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
     mirror_member: ""
 
-  # Squawk 2.75.0, the release of the squawk image of .github/ci-images.yaml, as a binary a test
-  # runs as a declared input in place of that image (bazel/tools/defs.bzl's squawk tool): the
-  # musl build, which is statically linked, so no library of the runner's is read. ci_tools_archive
+  # Squawk 2.75.0, the PostgreSQL migration linter //packages/envoy:squawk_migrations runs, as a
+  # binary the test runs as a declared input (bazel/tools/defs.bzl's squawk tool): the musl build,
+  # which is statically linked, so no library of the runner's is read. ci_tools_archive
   # reads this row and the -aarch64 row below for the repositories squawk_linux_amd64 and
   # squawk_linux_arm64. Its own pin. The release ships bare binaries and no checksum file; the
   # digest is the one GitHub records for this release asset.
