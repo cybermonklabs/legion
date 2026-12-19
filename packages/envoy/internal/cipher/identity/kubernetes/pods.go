@@ -149,8 +149,9 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // session, so a job pod registers as a person's pod does, and none where it fixes one.
 //
 // It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
-// for an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS (entry.IssueCreate), which
-// never fixes a session and keeps its pod uid as Instance.
+// for a token bound to the one pod BROKER_EXCHANGE_ISSUE_CREATE_PODS names for the account
+// (entry.IssueCreatePod, read against the token's signed pod name), whose entry never fixes a
+// session and keeps its pod uid as Instance.
 func (p *Provider) pod(token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	account, err := exchange.ClaimString(token, "sub")
 	if err != nil {
@@ -182,7 +183,7 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 		return exchange.Claims{}, err
 	}
 	claims.LegionStatus = isLegionDaemon(entry)
-	claims.IssueCreate = entry.IssueCreate
+	claims.IssueCreate = entry.IssueCreatePod != "" && podName(token) == entry.IssueCreatePod
 	if entry.Session == "" {
 		claims.Instance = uid
 	}
@@ -297,4 +298,15 @@ func podUID(token map[string]any) string {
 	pod, _ := kubernetes["pod"].(map[string]any)
 	uid, _ := pod["uid"].(string)
 	return uid
+}
+
+// podName is the name of the pod a projected service-account token is bound to (kubernetes.io →
+// pod → name), and "" for a token bound to no pod or carrying no name. The Kubernetes API server
+// binds the name to the pod's UID and account when it mints the token, so a signed name is the
+// pod's own.
+func podName(token map[string]any) string {
+	kubernetes, _ := token["kubernetes.io"].(map[string]any)
+	pod, _ := kubernetes["pod"].(map[string]any)
+	name, _ := pod["name"].(string)
+	return name
 }

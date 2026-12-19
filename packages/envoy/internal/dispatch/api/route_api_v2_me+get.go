@@ -39,9 +39,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"list read after those scopes. " +
 			"cut is their past read time in UTC, or null when there is no cut; this route reports the cut rather than " +
 			"reading Dispatch at that time. A Legion daemon's own broker token answers [\"legion-status\"], the " +
-			"scope that proves it for its step records, its plans and its role-holder publications. A project " +
-			"controller's own broker token, whose account entry the broker's BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS " +
-			"marks, answers [\"issue-create\"]: with DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the " +
+			"scope that proves it for its step records, its plans and its role-holder publications. The broker " +
+			"token of the pod the broker's BROKER_EXCHANGE_ISSUE_CREATE_PODS names for its account, such as a project's " +
+			"controller pod, answers [\"issue-create\"]: with DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the " +
 			"one project it names. sign_in_required " +
 			"is true where Dispatch refuses " +
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
