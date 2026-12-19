@@ -3,6 +3,7 @@
 // `GET /api/v1/issues/{key}/results`, of the GitHub requests a read made, and of the credential
 // table. Everything here is pure over its arguments, so the checker's own negative controls (cell
 // 8) hand it planted answers and read what it says.
+import { sortQueryParameters } from "./lib/url-query";
 import type { Manifest } from "./results-many-heads-fixture";
 
 export type JsonValue =
@@ -55,15 +56,39 @@ export interface Normalized<T> {
   readonly times: number;
 }
 
+/** The token a recorded fake GitHub origin takes (normalizeString). */
+export const fakeGithubToken = "<fake-github>";
+
+/** `text` with each of `origins` replaced by fakeGithubToken where it stands as a whole origin:
+ *  `http://127.0.0.1:39731` in `http://127.0.0.1:39731/repos/acme/many`, never in
+ *  `http://127.0.0.1:397310` or `http://127.0.0.1:39731.example`. Each origin is a fake GitHub's
+ *  `scheme://host:port` as its stack recorded it (stack.json's `github_url`), so another host or
+ *  another port stays as it is and still compares. */
+function replaceOrigins(text: string, origins: readonly string[]): string {
+  let out = text;
+  for (const origin of origins) {
+    const escaped = origin.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    out = out.replace(new RegExp(`${escaped}(?![0-9A-Za-z.\\-])`, "g"), fakeGithubToken);
+  }
+  return out;
+}
+
 /** Replaces the generated parts of a string: each UUID with `<id:n>`, n its place among the ids
- *  `ids` has met, and each time `pattern` matches with `<time>`, or `<age> ago` for an age. */
+ *  `ids` has met, and each time `pattern` matches with `<time>`, or `<age> ago` for an age. Each
+ *  URL that has a query is put in its normalized form first (sortQueryParameters, lib/url-query.ts):
+ *  a query's order carries no meaning, and two builds may write the same request's query in either
+ *  order, as since #9595 (6261507a) githubapp builds it with net/url, whose Encode sorts the keys
+ *  (`?filter=all&page=1&per_page=100`), where the frozen baseline wrote it by hand
+ *  (`?filter=all&per_page=100&page=1`). Then each of `origins` becomes fakeGithubToken: each stack
+ *  runs its own fake GitHub on a port the kernel chose, and a CI detail names the URL it failed on. */
 function normalizeString(
   text: string,
   ids: Map<string, string>,
   count: { times: number },
-  patterns: readonly RegExp[]
+  patterns: readonly RegExp[],
+  origins: readonly string[]
 ): string {
-  let out = text;
+  let out = replaceOrigins(sortQueryParameters(text), origins);
   for (const pattern of patterns) {
     out = out.replace(pattern, (match) => {
       count.times++;
@@ -78,17 +103,25 @@ function normalizeString(
   });
 }
 
-/** An answer with its generated ids and times replaced and its object keys sorted, so two answers
- *  of one state are equal as JSON text. A string field holding a UUID anywhere (a result's id, a
- *  document's id, a reference that carries one) takes `<id:n>`; one holding a time (`created_at`,
- *  a basis's `learned_at.at`, a retraction's time) takes `<time>`. Nothing else changes: an
- *  answer, a reason, a commit, a pull request's number, an array's order and a count all compare
- *  as they are. */
-export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
+/** An answer with its generated ids and times replaced, each URL that has a query in its normal
+ *  form, and its object keys sorted, so two answers of one state are equal as JSON text. A string
+ *  field holding a UUID anywhere (a result's id, a document's id, a reference that carries one)
+ *  takes `<id:n>`; one holding a time (`created_at`, a basis's `learned_at.at`, a retraction's time)
+ *  takes `<time>`; a URL with a query takes `<url …>` with its parameters sorted by name, each value
+ *  decoded and encoded again, so two spellings of one value (`:` and `%3A`, `%20` and `+`) compare
+ *  equal and a different value still differs (a CI detail naming a failed GitHub request;
+ *  lib/url-query.ts); and each of `origins`, the fake GitHub origins the run's stacks recorded,
+ *  becomes `<fake-github>`. Nothing else changes: an answer, a reason, a commit, a pull request's
+ *  number, an array's order and a count all compare as they are. */
+export function normalizeAnswer(
+  answer: JsonValue,
+  origins: readonly string[] = []
+): Normalized<JsonValue> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
   const walk = (value: JsonValue): JsonValue => {
-    if (typeof value === "string") return normalizeString(value, ids, count, [isoTimePattern]);
+    if (typeof value === "string")
+      return normalizeString(value, ids, count, [isoTimePattern], origins);
     if (Array.isArray(value)) return value.map(walk);
     if (!isObject(value)) return value;
     const sorted: JsonObject = {};
@@ -99,12 +132,18 @@ export function normalizeAnswer(answer: JsonValue): Normalized<JsonValue> {
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
-/** What a client printed, with each UUID, each time and each age replaced as `normalizeAnswer`
- *  replaces them, so the text of two reads of one state compares equal. */
-export function normalizeText(text: string): Normalized<string> {
+/** What a client printed, with each UUID, each time, each age and each of `origins` replaced as
+ *  `normalizeAnswer` replaces them, so the text of two reads of one state compares equal. */
+export function normalizeText(text: string, origins: readonly string[] = []): Normalized<string> {
   const ids = new Map<string, string>();
   const count = { times: 0 };
-  const value = normalizeString(text, ids, count, [isoTimePattern, printedTimePattern, agePattern]);
+  const value = normalizeString(
+    text,
+    ids,
+    count,
+    [isoTimePattern, printedTimePattern, agePattern],
+    origins
+  );
   return { ids: Object.fromEntries(ids), times: count.times, value };
 }
 
