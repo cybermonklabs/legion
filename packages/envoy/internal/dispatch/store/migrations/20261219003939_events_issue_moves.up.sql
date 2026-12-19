@@ -20,7 +20,7 @@
 -- for its catalog write and reads no row. It rewrites and refuses no row, and the release before
 -- moves no issue. Rollback is an image rollback; the triggers stay.
 create function public.dispatch_events_move_lock_order() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   lock table
@@ -39,7 +39,7 @@ create trigger issues_move_lock_order_events before update of project_key on pub
 	for each statement execute function public.dispatch_events_move_lock_order();
 
 create function public.dispatch_rekey_issue_events() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   update public.events set subject_project = new.project_key where issue_key = new.key;

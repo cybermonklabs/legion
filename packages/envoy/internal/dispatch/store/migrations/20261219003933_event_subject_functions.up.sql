@@ -44,8 +44,10 @@
 --   written, for the key, the lock, the re-keys (20261219003940, 20261219003942), the indexes
 --   (20261219003944, 20261219003945) and the key census.
 --
--- Each other function runs as its owner (security definer) with search_path pinned, so it reads the
--- true rows past every policy, and revokes EXECUTE from PUBLIC and grants it to dispatch_app
+-- Each other function runs as its owner (security definer) with search_path pinned to pg_catalog,
+-- public, pg_temp, pg_temp last so a caller's temporary object is never found before a real one
+-- (plan ledger H101), so it reads the true rows past every policy, and revokes EXECUTE from PUBLIC
+-- and grants it to dispatch_app
 -- (store.TestNoOwnerRunFunctionIsOpenToTheReadLogin). None casts a payload value it has not matched
 -- first, so no payload can fail an insert.
 --
@@ -80,7 +82,7 @@ $$;
 
 create function public.dispatch_subject_of_message(message_issue_key text, message_author jsonb, message_target text,
 	message_in_reply_to uuid, out project_key text, out owner text, out parties text[])
-language plpgsql stable security definer set search_path = pg_catalog, public
+language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   root_author jsonb := message_author;
@@ -130,7 +132,7 @@ grant execute on function public.dispatch_subject_of_message(text, jsonb, text, 
 
 create function public.dispatch_subject_of_event(event_project_key text, event_issue_key text, event_artifact_id uuid,
 	event_type text, event_payload jsonb, out subject_project text, out subject_owner text, out subject_parties text[])
-language plpgsql stable security definer set search_path = pg_catalog, public
+language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   uuid_form constant text := '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
@@ -194,7 +196,7 @@ grant execute on function public.dispatch_subject_of_event(text, text, uuid, tex
 
 create function public.dispatch_lock_event_session(event_project_key text, event_issue_key text, event_artifact_id uuid,
 	event_type text, event_payload jsonb) returns void
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   document uuid;
@@ -216,7 +218,7 @@ revoke execute on function public.dispatch_lock_event_session(text, text, uuid, 
 grant execute on function public.dispatch_lock_event_session(text, text, uuid, text, jsonb) to dispatch_app;
 
 create function public.dispatch_keys_of_event() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   issue_project text;
@@ -237,7 +239,7 @@ revoke execute on function public.dispatch_keys_of_event() from public;
 grant execute on function public.dispatch_keys_of_event() to dispatch_app;
 
 create function public.dispatch_keys_from_event() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   event_project text;

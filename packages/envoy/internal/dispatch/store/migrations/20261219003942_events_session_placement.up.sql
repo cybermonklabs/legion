@@ -55,7 +55,7 @@
 -- sessions as this one does, and each placement now re-keys the session's events. Rollback is an
 -- image rollback; the triggers stay.
 create function public.dispatch_rekey_session_subject_events(session text) returns void
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   key_project text;
@@ -77,7 +77,7 @@ revoke execute on function public.dispatch_rekey_session_subject_events(text) fr
 grant execute on function public.dispatch_rekey_session_subject_events(text) to dispatch_app;
 
 create function public.dispatch_rekey_session_events() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 declare
   document record;

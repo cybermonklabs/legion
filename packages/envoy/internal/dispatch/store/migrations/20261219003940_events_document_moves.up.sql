@@ -30,7 +30,7 @@
 -- document. Rollback is an image rollback; the trigger stays.
 create function public.dispatch_rekey_document_events(document uuid, key_project text, key_owner text, key_parties text[])
 returns void
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   update public.events set subject_project = key_project, subject_owner = key_owner, subject_parties = key_parties
@@ -52,7 +52,7 @@ revoke execute on function public.dispatch_rekey_document_events(uuid, text, tex
 grant execute on function public.dispatch_rekey_document_events(uuid, text, text, text[]) to dispatch_app;
 
 create function public.dispatch_rekey_artifact_events() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 as $$
 begin
   perform public.dispatch_rekey_document_events(new.id, new.subject_project, new.owner, new.parties);
