@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"container/list"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -146,12 +148,20 @@ type repository struct {
 }
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
-// are the clone's.
+// are the clone's. via is how its remote calls reach the origin.
 type gitRunner struct {
-	repo       *repository
-	dir, token string
-	shared     bool
-	unchanged  bool
+	repo      *repository
+	dir       string
+	via       remote
+	shared    bool
+	unchanged bool
+}
+
+// remote is how one request's git reaches the origin: the token its Basic credential carries, and
+// the proxy it goes through, nil for none.
+type remote struct {
+	token string
+	proxy *Proxy
 }
 
 type memoEntry[K comparable, V any] struct {
@@ -360,9 +370,9 @@ func (h *handler) repository(repo string) (*repository, error) {
 // the clone lacks, with its history and no file contents. Where that fetch fails, it fetches each
 // group's commits on their own, so a commit the origin no longer serves fails only the groups that
 // name it. It answers one error per group, nil where the clone holds the group's commits.
-func (r *repository) prepareAll(ctx context.Context, token string, groups [][]string) []error {
+func (r *repository) prepareAll(ctx context.Context, via remote, groups [][]string) []error {
 	errs := make([]error, len(groups))
-	err := r.prepare(ctx, token, slices.Concat(groups...))
+	err := r.prepare(ctx, via, slices.Concat(groups...))
 	if err == nil {
 		return errs
 	}
@@ -371,14 +381,14 @@ func (r *repository) prepareAll(ctx context.Context, token string, groups [][]st
 		return errs
 	}
 	for i, group := range groups {
-		errs[i] = r.prepare(ctx, token, group)
+		errs[i] = r.prepare(ctx, via, group)
 	}
 	return errs
 }
 
 // prepare makes the clone on first use and fetches, in one fetch, each of shas the clone lacks.
-func (r *repository) prepare(ctx context.Context, token string, shas []string) error {
-	fetched, err := r.fetchMissing(ctx, token, shas)
+func (r *repository) prepare(ctx context.Context, via remote, shas []string) error {
+	fetched, err := r.fetchMissing(ctx, via, shas)
 	if fetched {
 		r.worked(ctx)
 	}
@@ -396,7 +406,7 @@ func (r *repository) recordHaveCommit(sha string) {
 	r.haveCommits[sha] = true
 }
 
-func (r *repository) fetchMissing(ctx context.Context, token string, shas []string) (bool, error) {
+func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string) (bool, error) {
 	r.fetch.Lock()
 	defer r.fetch.Unlock()
 	if err := r.create(ctx); err != nil {
@@ -418,7 +428,7 @@ func (r *repository) fetchMissing(ctx context.Context, token string, shas []stri
 		return false, nil
 	}
 
-	g := gitRunner{repo: r, dir: r.dir, token: token}
+	g := gitRunner{repo: r, dir: r.dir, via: via}
 	stamp := fmt.Sprintf("%s%020d/", fetchedRefs, time.Now().UnixNano())
 	var stdin bytes.Buffer
 	stdin.Grow(len(unknown) * 50)
@@ -762,7 +772,7 @@ func (r *repository) landOne(ctx context.Context, token string, key landingKey) 
 		return
 	}
 	defer r.returnComparison(dir)
-	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
 	_, _ = r.land(ctx, g, key.base, key.below, key.head)
 }
 
@@ -782,7 +792,7 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		return results
 	}
 	defer r.returnComparison(dir)
-	g := &gitRunner{repo: r, dir: dir, token: token, shared: true}
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true}
 
 	toCheck := make([]pendingStep, 0, len(questions))
 	for i, q := range questions {
@@ -944,7 +954,7 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 		return "", nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	g := &gitRunner{repo: r, dir: dir, token: token, shared: true, unchanged: true}
+	g := &gitRunner{repo: r, dir: dir, via: remote{token: token}, shared: true, unchanged: true}
 	if err := g.initBare(ctx); err != nil {
 		return "", nil, err
 	}
@@ -968,11 +978,11 @@ func (r *repository) judgeUnchanged(ctx context.Context, token, base string, q Q
 // base, and the memo keeps each re-merge's verdict by merge SHA. Moving the recorded base
 // invalidates neither, so forwardAll need not enterBase. A re-merge whose context ends answers
 // that error (execute), which the memo does not keep, so the next request re-merges it again.
-func (r *repository) forwardMergeOnly(ctx context.Context, token, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
+func (r *repository) forwardMergeOnly(ctx context.Context, via remote, base string, pair ForwardMergePair) (ForwardMergeAnswer, error) {
 	defer r.worked(ctx)
 	r.objects.RLock()
 	defer r.objects.RUnlock()
-	g := gitRunner{repo: r, dir: r.dir, token: token}
+	g := gitRunner{repo: r, dir: r.dir, via: via}
 	baseOnly, err := g.isAncestor(ctx, pair.From, pair.To)
 	if err != nil {
 		return ForwardMergeAnswer{}, err
@@ -1378,9 +1388,21 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 		env = append(env, "GIT_OBJECT_DIRECTORY="+filepath.Join(g.repo.dir, "objects"))
 	}
 	var auth string
-	if withRemote && g.token != "" {
-		auth = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.token))
+	if withRemote && g.via.token != "" {
+		auth = base64.StdEncoding.EncodeToString([]byte("x-access-token:" + g.via.token))
 		env = append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+auth)
+	}
+	var proxyPassword string
+	if withRemote && g.via.proxy != nil {
+		// The token is a placeholder only the proxy can swap, so git reaches the origin through it
+		// alone, trusting the one authority the proxy's certificate chains to, and sends the
+		// proxy's password before the proxy asks for it.
+		authority, err := g.repo.proxyAuthority(g.via.proxy.CA)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
+		proxyPassword = g.via.proxy.password()
 	}
 	cmd.Env = env
 	if stdin != nil {
@@ -1397,9 +1419,10 @@ func (g *gitRunner) execute(ctx context.Context, stdin []byte, withRemote bool, 
 			return stdout.Bytes(), ctx.Err()
 		}
 		message := strings.TrimSpace(stderr.String())
-		if auth != "" {
-			message = strings.ReplaceAll(message, g.token, "[redacted]")
-			message = strings.ReplaceAll(message, auth, "[redacted]")
+		for _, secret := range []string{g.via.token, auth, proxyPassword} {
+			if secret != "" {
+				message = strings.ReplaceAll(message, secret, "[redacted]")
+			}
 		}
 		if len(message) > 2048 {
 			message = message[:2048]
@@ -1456,4 +1479,29 @@ func (e *gitError) Unwrap() error { return e.cause }
 func exitOne(err error) bool {
 	var exit *exec.ExitError
 	return errors.As(err, &exit) && exit.ExitCode() == 1
+}
+
+// proxyAuthority is the file GIT_SSL_CAINFO names for ca, a request's proxy authority: one file
+// per certificate under the worker's git home, which every git call reads its configuration from
+// and the clones cannot meet, written whole under a name of its own before it takes its name.
+func (r *repository) proxyAuthority(ca string) (string, error) {
+	sum := sha256.Sum256([]byte(ca))
+	path := filepath.Join(r.home, "proxy-authority-"+hex.EncodeToString(sum[:16])+".pem")
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	}
+	temp, err := os.CreateTemp(r.home, ".proxy-authority-*")
+	if err != nil {
+		return "", fmt.Errorf("write the proxy's authority: %w", err)
+	}
+	_, err = temp.WriteString(ca)
+	err = errors.Join(err, temp.Close())
+	if err == nil {
+		err = os.Rename(temp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(temp.Name())
+		return "", fmt.Errorf("write the proxy's authority: %w", err)
+	}
+	return path, nil
 }

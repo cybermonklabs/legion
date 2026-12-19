@@ -8,6 +8,7 @@ go_library(
         "checkrun.go",
         "evaluator.go",
         "evaluator_state.go",
+        "head_checks.go",
         "model.go",
         "queuecap.go",
         "rank.go",
@@ -59,6 +60,7 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "harness_commit_test.go",
+        "head_checks_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
         "pass_retry_test.go",
@@ -81,6 +83,7 @@ go_test(
         "title_patch_test.go",
         "version_repair_test.go",
         "window_caller_test.go",
+        "window_lease_test.go",
         "window_test.go",
     ],
     # It skips mergewindow_check_states_test's test, which that target runs, so a run of the
@@ -109,6 +112,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
 
