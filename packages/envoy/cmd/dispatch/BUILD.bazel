@@ -656,6 +656,13 @@ go_tagged_inner(
 # no commit any release carries, so the rows still tell this tree from each release.
 _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 
+# This tree's side of the cacheable scenarios builds under the twobuild tag, as their inner
+# (dispatch_twobuild_inner) does: gotags is part of rules_go's configuration, so a server built
+# with no tag compiles every package of the server a second time beside the inner. No non-test file
+# of the server's or the broker's packages carries a twobuild constraint (`go list -deps` gives
+# the same files with and without the tag), so the tag changes only which configuration the
+# compiles share, not what the binaries do.
+#
 # This tree's envoy-dispatch stamped with _CURRENT_COMMIT: the stamped server the rows start beside
 # a release (cmdtest.BuildStamped), and the server of this tree's own build.
 # keep
@@ -663,9 +670,22 @@ go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
     embed = [":dispatch_lib"],
+    gotags = ["twobuild"],
     race = "off",
     visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
+)
+
+# This tree's envoy-dispatch unstamped, the same-source control (cmdtest.Build), in the same
+# configuration; dispatch_test_plain is the untagged one the daemon's tests read.
+# keep
+go_binary(
+    name = "dispatch_twobuild_plain",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    gotags = ["twobuild"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],  # //packages/envoy:go_tree_srcs lists it
 )
 
 # This tree's own build, laid out as build-dispatch-build.sh lays out a release's: the earlier build
@@ -691,7 +711,7 @@ _CURRENT_ENV = {
         "binaries": [
             {
                 "flags": [],
-                "path": "$(rlocationpath :dispatch_test_plain)",
+                "path": "$(rlocationpath :dispatch_twobuild_plain)",
             },
             {
                 "flags": [
@@ -707,11 +727,11 @@ _CURRENT_ENV = {
 
 _CURRENT_DATA = [
     ":dispatch_test_current",
-    ":dispatch_test_plain",
+    ":dispatch_twobuild_plain",
 ]
 
 _CURRENT_DECLARE = {
-    "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd",
+    "DISPATCH_CURRENT_BROKER": "//packages/envoy/cmd/cipherd:cipherd_twobuild",
     "DISPATCH_CURRENT_CLI": ("//packages/envoy-client:dispatch_cli_bundle", "dispatch.js"),
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
 }
