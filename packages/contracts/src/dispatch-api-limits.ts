@@ -120,6 +120,34 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
 export const HANDOFF_BODIES_MAX_BYTES = 1_048_576;
 
 /**
+ * How long after Dispatch opens a delivery attempt its session may first accept it as a turn of
+ * its own: the accept route refuses a later first accept as stale, unless the session states why
+ * it comes late. Generated into Go as `contracts.DeliveryAcceptWindow`, the window the accept
+ * route's freshness check (`acceptFresh`) reads; `@legion/pi-shared/accept-user-turn` reads it to
+ * tell whether a frame's wait behind its bridge's hold falls inside it.
+ */
+export const DELIVERY_ACCEPT_WINDOW_MS = 60 * 1000;
+
+/**
+ * How many failed deliveries of one frame a session's relay takes before it gives the frame up and
+ * shows the session its failure notice in place of it (`@legion/envoy-client/consumer-delivery`).
+ * claude-envoy gives a Send held in the Legion bridge up at that refusal of its line, and the
+ * bridge drops the line there. Generated into Go as `contracts.RelayAttemptsBeforeFailed` and, in
+ * the bridge, as `relayAttemptsBeforeFailed`.
+ */
+export const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
+
+/**
+ * The most tool names a report of a take (`DeliveryTake.tools`) carries, and the most UTF-8 bytes
+ * one name holds: Dispatch refuses a report past either. Generated into Go as
+ * `contracts.TakenToolNamesMax` and `contracts.TakenToolNameMaxBytes`, which Dispatch's
+ * write-receipt route enforces, and, in the Legion bridge that writes the report, as
+ * `takenToolNamesMax` and `takenToolNameMaxBytes`.
+ */
+export const TAKEN_TOOL_NAMES_MAX = 64;
+export const TAKEN_TOOL_NAME_MAX_BYTES = 200;
+
+/**
  * The most minutes a write may set a typed block's `minutes` attribute to, a plan task's `size`
  * among them, and it sets at least one. The plan document writes the value as a base-10 integer
  * (`size="90"`), and the document holds the number. A write that sets or changes the value is held

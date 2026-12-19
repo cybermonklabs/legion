@@ -4,7 +4,7 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   MOVED_ACCEPTED_SEND_REPLY,
 } from "@legion/contracts/agent-stream";
-import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-limits";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
   type DeliveryReplyTarget,

@@ -623,34 +623,6 @@ export const DELIVERY_DUPLICATE_WINDOW_HOURS = DELIVERY_DUPLICATE_WINDOW_MS / 3_
 export const KEPT_ROLE_WINDOW_MAX_MS = 3 * 60 * 60 * 1000;
 
 /**
- * How long after Dispatch opens a delivery attempt its session may first accept it as a turn of
- * its own: the accept route refuses a later first accept as stale, unless the session states why
- * it comes late. Generated into Go as `contracts.DeliveryAcceptWindow`, the window the accept
- * route's freshness check (`acceptFresh`) reads; `@legion/pi-shared/accept-user-turn` reads it to
- * tell whether a frame's wait behind its bridge's hold falls inside it.
- */
-export const DELIVERY_ACCEPT_WINDOW_MS = 60 * 1000;
-
-/**
- * How many failed deliveries of one frame a session's relay takes before it gives the frame up and
- * shows the session its failure notice in place of it (`@legion/envoy-client/consumer-delivery`).
- * claude-envoy gives a Send held in the Legion bridge up at that refusal of its line, and the
- * bridge drops the line there. Generated into Go as `contracts.RelayAttemptsBeforeFailed` and, in
- * the bridge, as `relayAttemptsBeforeFailed`.
- */
-export const RELAY_ATTEMPTS_BEFORE_FAILED = 3;
-
-/**
- * The most tool names a report of a take (`DeliveryTake.tools`) carries, and the most UTF-8 bytes
- * one name holds: Dispatch refuses a report past either. Generated into Go as
- * `contracts.TakenToolNamesMax` and `contracts.TakenToolNameMaxBytes`, which Dispatch's
- * write-receipt route enforces, and, in the Legion bridge that writes the report, as
- * `takenToolNamesMax` and `takenToolNameMaxBytes`.
- */
-export const TAKEN_TOOL_NAMES_MAX = 64;
-export const TAKEN_TOOL_NAME_MAX_BYTES = 200;
-
-/**
  * The cause a delivery attempt records when the listener never answered its send. The listener
  * publishes before it answers, so a send whose answer missed the window may already have reached
  * the recipient — which is what makes re-sending in another mode a genuine second delivery, and
