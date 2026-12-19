@@ -2445,7 +2445,7 @@ describe("owner-cases-run.ts", () => {
           "packages/pi-legion/scripts/skill-scenarios/label-texts.sh": [
             "#!/usr/bin/env bash",
             `cp "$2" '${seen}'`,
-            'dir=$(jq -r \'.rolesDir // empty\' "$2")',
+            "dir=$(jq -r '.rolesDir // empty' \"$2\")",
             'if [ -n "$dir" ] && grep -qx \'type: review\' "$dir/security-reviewer.md" 2>/dev/null; then',
             '  printf \'%s\\n\' \'{"status":200,"body":"{\\"taken\\":true}"}\' >"$3"',
             "else",

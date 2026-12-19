@@ -807,7 +807,8 @@ test("scored rows that disagree on the source head's record are refused", () => 
 test("a B3 set with roles present whose launch tells no role file is not run and its cell is UNKNOWN", () => {
   const fixture = planted({ on: false, declaration: true, roles: false });
   const label = readLabelFeatures(fixture.label, fixture.env);
-  const reason = "roles present, but the owner's launch tells it no role of its workspace's role files";
+  const reason =
+    "roles present, but the owner's launch tells it no role of its workspace's role files";
   expect(ownerCasesSet(label.features, "b3")).toMatchObject({
     required: true,
     outcome: "not run",
