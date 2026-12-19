@@ -278,7 +278,7 @@ const selectEarlierRankLockOrder = `
 // register after the read, or serve on with a lapsed heartbeat.
 func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 	var earlier bool
-	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
+	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, (3 * LiveWindow).Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
 	}
 	return earlier, nil
