@@ -31,15 +31,6 @@ import (
 	"github.com/sjawhar/envoy/migrationid"
 )
 
-func testDatabaseURL(t *testing.T) string {
-	t.Helper()
-	databaseURL := os.Getenv("DISPATCH_TEST_DATABASE_URL")
-	if databaseURL == "" {
-		t.Skip("DISPATCH_TEST_DATABASE_URL must be set to run Postgres store tests")
-	}
-	return databaseURL
-}
-
 // openTestStore returns a store on a database of the test's own at the newest schema, dropped
 // when the test ends: a copy of the newest template (openMigratedTestStore(t, latestVersion)). A
 // test that takes one needs no Migrate of its own, and no two stores it answers share a database
@@ -1392,7 +1383,7 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 // rather than after pgx's own two minutes or never.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
-	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
+	admin, err := url.Parse(testdb.WithConnectDeadline(t, testdb.SkipWithoutServer(t)))
 	if err != nil {
 		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
 		t.Fatal("the test database URL does not parse")
@@ -1577,7 +1568,9 @@ func TestMain(m *testing.M) {
 		panic("set this package's default -parallel: " + err.Error())
 	}
 	code := m.Run()
-	if admin, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL")); err == nil {
+	if raw, set, err := testdb.Server(); set && err == nil {
+		// testdb.Server refused a URL that does not parse.
+		admin, _ := url.Parse(raw)
 		admin.Path = "/postgres"
 		// Each template the drop failed on is a line of its own.
 		if err := migratedTemplates.dropAll(*admin); err != nil {
