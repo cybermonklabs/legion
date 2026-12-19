@@ -1034,6 +1034,8 @@ GROUPS = [
         "TestTheWriteBoundBenchmarksOpenTheirIssues",
         "TestThreadPagesWalkEveryThreadOnceNewestActivityFirst",
         "TestTwoApprovalsAtOneTimeOnTheInboxAndAVersionLeaveOneDefinition",
+        # In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.
+        "TestTwoServersAnswerAnAsksKeptCountAfterARestore",
         "TestV2BulkMarksAndTheV1InboxWritesOfOnePersonAtOnceAllLand",
         "TestV2EventPagesEqualTheIssueEventsRoute",
         "TestV2RouteTour",

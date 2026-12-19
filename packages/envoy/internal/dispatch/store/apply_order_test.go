@@ -542,8 +542,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"ask_blocks": {
-		meets: "ask_blocks_check, a block at a position and a block removed",
-		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
+		meets: "ask_blocks_check, a block at a position and a block removed; ask_blocks_node_names_its_ask, each node id its ask's and its block's",
+		rows: []map[string]string{
+			{"removed_at": "null", "ask_id": "(select id from asks order by id limit 1)", "block_id": "'seed-1'",
+				"node_id": "'ask/' || (select id from asks order by id limit 1)::text || '#seed-1'"},
+			{"removed_at": "'2026-01-03 00:00:00+00'", "ask_id": "(select id from asks order by id limit 1)", "block_id": "'seed-2'",
+				"node_id": "'ask/' || (select id from asks order by id limit 1)::text || '#seed-2'"},
+		},
 	},
 	"ask_rewrites": {
 		meets: "ask_rewrites_state_check and ask_rewrites_finished, a finished run and one still rewriting",

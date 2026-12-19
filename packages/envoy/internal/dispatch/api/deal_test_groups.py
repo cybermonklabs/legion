@@ -31,6 +31,9 @@ PINNED = {
     "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce": (2, [
         "# In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.",
     ]),
+    "TestTwoServersAnswerAnAsksKeptCountAfterARestore": (2, [
+        "# In group 2 (api_group2_test): this restore test runs the PostgreSQL 18 client.",
+    ]),
 }
 
 # The heaviest tests, one to three a group, so that no leg holds two of the long chains: the
