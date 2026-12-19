@@ -477,8 +477,8 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 		return value, nil
 	case BlockAttributeMinutes:
 		// A base-10 integer with no sign: strconv.ParseUint refuses a sign, a fraction, a unit and a
-		// space, and heldMinutesValue a count no document holds. A write's parse then refuses a
-		// count outside 1..contracts.MinutesAttributeMax the write does not keep (refuseSetMinutes).
+		// space, and heldMinutesValue a count no document holds. A markdown write reads a minutes
+		// value through parseWrittenMinutesAttribute or parseUncreatedMinutesAttribute, not here.
 		parsed, err := strconv.ParseUint(text, 10, 64)
 		minutes, ok := heldMinutesValue(float64(parsed))
 		if err != nil || !ok {
@@ -518,10 +518,12 @@ func parseTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, 
 // (heldMinutesValue), `0m` and `12000m` among them, and refuses every other value as
 // parseTypedAttributeValue does, in its words, `90mm`, `90 m` and `1h30m` among them. The
 // version-16 build that stored the form wrote a size as its total minutes followed by one `m`,
-// any whole count from 0, and the documents it stored still exist: the read of `<n>m`, and of a
-// count outside 1..contracts.MinutesAttributeMax, is theirs. A write reads a value of an attribute
-// this build cannot create yet in that build's write grammar instead (parseUncreatedMinutesAttribute),
-// and writes it back in this form (encodeTypedAttribute).
+// any whole count from 0, and so do legion-envoy-v37.0.0 and the build that bridges to it; the
+// documents they stored still exist: the read of `<n>m`, and of a count outside
+// 1..contracts.MinutesAttributeMax, is theirs. A write reads a value in the grammar of that
+// build's writes instead, whether this build creates the attribute (parseWrittenMinutesAttribute)
+// or not yet (parseUncreatedMinutesAttribute), and this build writes a value back in this form only
+// where it cannot create the attribute (encodeTypedAttribute).
 func parseStoredTypedAttributeValue(typeName, name string, attr BlockAttributeSchema, raw any) (any, error) {
 	if text, ok := raw.(string); ok && attr.Kind == BlockAttributeMinutes {
 		raw = strings.TrimSuffix(text, "m")

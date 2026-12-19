@@ -14,9 +14,9 @@ The project uses `config.Project{}`, with no experiment override.
 
 - `LEGION_E2E_SIZE_V16_BINARY`: the absolute path of Dispatch built at `6cece6d2631cdcae657df24b08c873a9acc6e08d`, the version-16 build of the release before, which creates `size` and stores it as its total minutes followed by one `m` (`size="90m"`).
 
-- `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of the ordinary Dispatch build, from the source as it is.
+- `LEGION_E2E_SIZE_READER_BINARY`: the absolute path of the ordinary Dispatch build: the build before the raise that creates `size`, Dispatch built from this source with only the embedded manifest's `version` lowered to 18, one below `size.creatable_since`.
 
-- `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of the candidate writer: Dispatch built from the same source, with only the embedded manifest's `version` raised to `size.creatable_since`, 19.
+- `LEGION_E2E_SIZE_WRITER_BINARY`: the absolute path of the candidate writer: Dispatch built from the source as it is, at 19, `size.creatable_since`.
 
 - `LEGION_E2E_SIZE_DISPATCH_CLI`: an optional absolute path of an executable `dispatch` command of the pi-envoy release Legion's pods run when the check runs, such as a wrapper that runs that release's `dist/dispatch.js` with bun.
   The driver runs it as an omp session's shell runs the CLI (`cliShell`, `internal/daemon/handoff_records_live_test.go`): its home, configuration, state and `TMPDIR` under a directory of its own, `DISPATCH_HOST=omp`, a session of its own, and `DISPATCH_URL` and `DISPATCH_TOKEN` naming the candidate's Dispatch and its agent token.
@@ -39,11 +39,11 @@ The package test harness's own NATS pool requires both `LEGION_TEST_NATS_URL` an
 The daemon's plan read (`dispatch.HTTPClient.PlanDocument`, which decodes Dispatch's answer as `versionBlockAnswer`) decodes a numeric attribute value with the decoder of cybermonklabs/legion#9125, which this head holds.
 A daemon package without it would fail the driver at its first daemon read of a size, the read of the stored `size="90m"`, and fail `register_plan` of a plan holding a size.
 
-## Candidate build
+## Builds
 
 Build outside the shared issue pod.
 Keep the source manifest unchanged and use a local Go overlay, following `packages/envoy/cmd/dispatch/older_build_test.go`.
-The overlay raises only the manifest's `version`, to `size.creatable_since` (19), the version that creates `size`.
+The overlay lowers only the manifest's `version`, to 18, one below `size.creatable_since` (19), so the ordinary build is the build before the raise that creates `size`.
 The version-16 build comes from a worktree of `6cece6d2631c`, fetched first where the checkout is shallow.
 For example, from the repository root, with `TMPDIR` already set and `jq` available:
 
@@ -55,11 +55,11 @@ git worktree add --detach "$scratch/v16" 6cece6d2631cdcae657df24b08c873a9acc6e08
 go -C "$scratch/v16/packages/envoy" build -o "$scratch/v16-dispatch" ./cmd/dispatch
 git worktree remove --force "$scratch/v16"
 manifest="$PWD/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json"
-jq '.version = (.types[] | select(.name == "plan_task") | .attributes.size.creatable_since)' "$manifest" > "$scratch/blocks.json"
+jq '.version = (.types[] | select(.name == "plan_task") | .attributes.size.creatable_since - 1)' "$manifest" > "$scratch/blocks.json"
 jq -n --arg source "$manifest" --arg replacement "$scratch/blocks.json" \
   '{Replace: {($source): $replacement}}' > "$scratch/overlay.json"
-go -C packages/envoy build -o "$scratch/reader" ./cmd/dispatch
-go -C packages/envoy build -overlay "$scratch/overlay.json" -o "$scratch/writer" ./cmd/dispatch
+go -C packages/envoy build -overlay "$scratch/overlay.json" -o "$scratch/reader" ./cmd/dispatch
+go -C packages/envoy build -o "$scratch/writer" ./cmd/dispatch
 go -C packages/daemon test -c -tags e2e -o "$scratch/size.test" ./internal/daemon
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   LEGION_E2E_SIZE_V16_BINARY="$scratch/v16-dispatch" \
@@ -73,7 +73,8 @@ To read the document with the deployed command too, add `LEGION_E2E_SIZE_DISPATC
 
 The driver first boots the version-16 build on an empty disposable store, which that build migrates, and stores plans through its document API.
 It then stops that process and starts the ordinary build on the same database, whose migrations run forward, at its own schema version, 18; from then on every read and write goes through this source's builds.
-Later it stops that process, raises the disposable store's block-type versions to 19 and starts the candidate on the same database.
+This source's migrations raise the store's block types to 19, and the ordinary build installs that schema at its own version.
+Later it stops that process, raises the disposable store's block-type versions to 19, which those migrations have already done, and starts the candidate on the same database.
 It asserts that the candidate actually serves 19: an embedded-only raise is insufficient because `pmdoc.Install` reads the store schema.
 No creation bypass, test-only production setting or mutation control is part of the driver.
 
@@ -120,12 +121,14 @@ It records the command, its exit status and its whole stdout and stderr, and req
 Where no command is named, it logs one line saying that read was not run and stays a person's record, and goes on.
 The driver then attempts each refused value on the candidate in a replacement upload of the document's text, in an edit and in the creation of another document:
 
-- `1h30m`, `90m`, `0`, `-1`, `+5`, `10001`, `1.5` and `30s`.
+- `0`, `-1`, `+5`, `10001`, `1.5` and `30s`.
 
 Each attempt must be refused 400 with a code, naming `size`.
 A replacement and a creation, and an edit giving `0` or `10001`, counts a document can hold, must say the size must be a whole number of minutes from 1 to 10000.
 An edit giving any other, a JSON string or a negative or fractional JSON number, gives a value no document can hold, which the check of each tree the edit writes refuses first: that refusal must say the size must be a non-negative safe whole number of minutes.
 Refused replacements and edits must leave the live text, its token and version, the stored version rows and every read's attributes unchanged; refused creations must leave no document.
+The candidate takes the spellings of `legion-envoy-v37.0.0`'s write grammar, `90m`, `1h30m` and `2h`, in a write's text: the creation of a document holding each is taken, its version holds the plain count, 90, 90 and 120, and every read gives that number.
+An edit gives a size as a JSON value, and each of those spellings as a JSON string is a value no document can hold: the edit must be refused with the non-negative safe whole number words and leave `size-values.md` unchanged.
 The ordinary build then reads every version the candidate stored, at its own version over the raised store.
 It cannot create `size`, so each version read writes a size the candidate stored as `size="<n>"` in the stored form `size="<n>m"`, and the version read, `/api/v2`'s version read and the daemon's plan read give the same number `<n>`.
 
@@ -147,8 +150,8 @@ Each names the first assertion that must fail.
 There are fourteen: thirteen of `c-size-document` and, last, the one of `c-size-plan`.
 The other control `c-size-document` names, which restores `main`'s two sentences on an estimate at the head of #6231, runs at that pull request's head.
 
-- Accept the unit form in a write: in `packages/envoy/internal/dispatch/pmdoc/refusals.go`, `typedDirectiveRefusal`, make the reader a write uses where this build creates the attribute (`read = parseTypedAttributeValue`) take `1h30m` and `90m` as 90.
-  The candidate's refusal of the replacement upload holding `1h30m` must fail, and that of `90m` after it.
+- Refuse `legion-envoy-v37.0.0`'s grammar in a write where this build creates the attribute: in `packages/envoy/internal/dispatch/pmdoc/schema_minutes.go`, make `parseWrittenMinutesAttribute` refuse every value but the plain count.
+  The candidate's creation of a document holding `size="90m"` must fail, refused 400 `INVALID_MARKDOWN`.
 
 - Read every unit spelling, as `6cece6d2631c`'s reader does: let `parseStoredTypedAttributeValue` in `packages/envoy/internal/dispatch/pmdoc/schema.go`, before it trims a `minutes` value's one `m`, read the grammar `^(?:([0-9]+)h)?(?:([0-9]+)m)?$` that `6cece6d2631c`'s `parseMinutesAttributeValue` reads.
   The ordinary build's refused parse of a document holding `size="1h30m"` must fail, and that of `2h` after it.
@@ -159,9 +162,10 @@ The other control `c-size-document` names, which restores `main`'s two sentences
 - Return size in the API as a string: let `BlockAttributeValue.MarshalJSON` in `packages/envoy/internal/dispatch/model/model.go` write every value as the JSON string `Value` holds, the count its producer gave (`Minutes`) aside.
   The first JSON-number assertion, in the read of `stored-plan.md`, must fail.
 
-- Make size creatable at version 16, below this build's 18: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
-  The ordinary build then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
-  The text of its edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
+- Make size creatable at version 16, below the reader's 18: set `creatable_since` of `plan_task.size` to 16 in `packages/envoy/internal/dispatch/pmdoc/schema/blocks.json` and in `packages/envoy/internal/dispatch/store/migrations/20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql`, both the node's attributes and its tuple, since the server installs the schema from the store's nodes.
+  Build this control's reader at version 18 with `jq '.version = 18'` in place of the recipe's `creatable_since - 1`: the mutation makes that 15, a manifest that still declares elements read from 16 to 18, which the build refuses at start (`validateElementVersions`), so the reader would never reach the assertion.
+  The reader then creates `size` and writes it as the count alone, which `6cece6d2631c`'s `parseMinutesAttributeValue` does not read.
+  The text of the reader's edit that adds `size` 90, which must hold `size="90m"`, must fail: it holds `size="90"`.
 
 - Put back the request for a size: add to `packages/daemon/internal/prompts/roles/architect.md` the request for a `size` that `6cece6d2631c`'s texts held, with its `size="2h"` example.
   This control is a read, not the driver: ``git grep -n -e 'size="' -e 'Use `size`' -e 'Give the block `size`' -e 'as its `size`' -- packages/daemon/internal/prompts/roles/architect.md packages/daemon/internal/prompts/roles/planner.md`` must find the request, where it finds nothing at the head.
