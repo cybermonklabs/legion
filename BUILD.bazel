@@ -810,6 +810,7 @@ filegroup(
         "//packages/envoy/cmd/spec-check:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/consumernames/pgstore:all_files",
+        "//packages/envoy/contractshape:all_files",
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
