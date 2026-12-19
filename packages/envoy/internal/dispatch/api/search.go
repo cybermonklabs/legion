@@ -3698,6 +3698,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 				return searchEndedAt(err, min(bound, s.keywordBound()))
 			}
 			read, err = countBM25(ctx, tx, parameters, read, deadline, true)
+			embedding.collect()
 			left = time.Until(deadline)
 			return searchEndedAt(err, bound)
 		})
