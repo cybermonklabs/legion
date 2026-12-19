@@ -875,7 +875,9 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- G24, W5 (replacing `readmit`). An orphan's re-admission that carries its run (`readmit` with `carry`,
   `admit/admit.go:2242-2485`, only where its old tree is unrecorded or neither live nor lingering, `:2126-2141`):
   `CarryPlan(..., true)` (`record/plan.go:1538-1602`) copies each task where it stood, its evidence and its join
-  waits, and ends a wait for an agent (`:1579-1583`); the run record is carried (`admit.go:2424`, so `attests` stays);
+  waits, and ends a wait for an agent and the start it kept (`:1579-1583`, asserted by `record/plan_held_test.go:316`):
+  the carried tasks keep no wait for an agent and the core holds no kept start (`agentWaiters := []`); the run record
+  is carried (`admit.go:2424`, so `attests` stays);
   the told marks are keyed by the new generation (`load.go:399`); its pull requests are written again unchanged but
   for their head run (`pr.Run = nil; PutPullRequest(pr)`, `admit.go:2397-2409`: state, base and merge into the issue's
   base kept, so each task's pull request state and its merge stay); it roots its own tree (`:2273`), with no children
@@ -891,7 +893,6 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   `StartPromotedWorker`, `:4751`, given by `giveStarts`, `workflow/run_end.go:331-352`): PR-9 changes that order
   (`local/progress-for-go.md`, section PR-9). -/
   | readmitCarried (s s' : State) (rs : List OpenRun) : s.lingers = false → s'.generation ≠ s.generation →
-      (∀ k < s.tasks.length, (taskAt s k).wait = WaitAgent → (taskAt s k).«at» ≠ 0) →
       s'.tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length →
         taskAt s' k = { taskAt s k with
@@ -906,7 +907,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         childrenWait := default, childrenWaitedAt := s'.childrenWaitedAt, mergerOwed := false,
         pullRequest := s'.pullRequest, linked := s'.linked, openRuns := carriedRuns s' rs,
         owed := carriedOwes s' s.owed,
-        agentWaiters := s'.agentWaiters, runningAgents := s'.runningAgents, treeWaits := s'.treeWaits,
+        agentWaiters := [], runningAgents := s'.runningAgents, treeWaits := s'.treeWaits,
         closeHeld := s'.closeHeld } →
       EngineWrite s s' (handOffs s') []
   /-- G25. A member's clear at its own generation when its root opens a new one (`ClearTreeGeneration`,
