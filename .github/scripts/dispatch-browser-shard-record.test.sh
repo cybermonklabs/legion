@@ -146,7 +146,7 @@ check "says it has no store log where the directory holds none" "$(contains "$ou
 # leg's Bazel output directory <dir>, as dispatch-browser-shard-by-name.sh leaves it: its label
 # appended to targets.txt, and one PASSED result appended to bep.json whose undeclared outputs lie
 # under source/<lane>-shard-<n>/, its blob-report/ and rows/ at their top, where the group's runner
-# writes them when no RUNNER_TEMP reaches it. A real group starts a file store, so it also leaves
+# writes them. A real group starts a file store, so it also leaves
 # weed.log and its two file-store records; a stub group leaves none.
 group_outputs() {
   local dir=$1 lane=$2 n=$3 stack=$4 kind=$5 identity label source

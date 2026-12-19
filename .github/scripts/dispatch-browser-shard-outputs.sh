@@ -17,8 +17,8 @@
 # From that result it copies:
 #   blob-report/report-<identity>.zip and rows/<identity>.txt, <identity>.seconds,
 #     <identity>.selection.jsonl and <identity>.ran.jsonl, which the group's runner writes at the
-#     top of its outputs since dispatch-browser-shard-by-name.sh passes it no RUNNER_TEMP, to the
-#     same paths under $RUNNER_TEMP/leg-report/, which the leg uploads for the merge job;
+#     top of its outputs, to the same paths under $RUNNER_TEMP/leg-report/, which the leg uploads
+#     for the merge job;
 #   dispatch-e2e-record/* to $RUNNER_TEMP/dispatch-e2e-record/<identity>/, and test-results/* to
 #     $RUNNER_TEMP/test-results/<identity>/.
 # Those five report files are required and not empty: a full-lane group selects rows, or its

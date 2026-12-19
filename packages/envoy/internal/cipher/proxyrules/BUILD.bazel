@@ -105,9 +105,8 @@ with_tools_test(
 # build, the proofs and their axioms (packages/envoy/scripts/airlock-lean-axioms.sh), the Go
 # comparison rows and FuzzAirlock's 120 s, and each mutant patch, which must break its property, in
 # copies of the tree. It needs elan on PATH (.github/actions/install-elan). Its data are the
-# comparison rows, the fuzz, the Lean sources, this package's tree (the Lean project and the
-# mutants), the manifest and the models command; exclusive, so it runs alone, with a 25-minute
-# deadline.
+# comparison rows, the fuzz, this package's tree (the Lean project and the mutants), the manifest
+# and the models command; exclusive, so it runs alone, with a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_airlock",
@@ -119,7 +118,6 @@ step_test(
         "airlock",
     ],
     data = [
-        ":lean_sources",
         ":proxyrules_airlock_test",
         ":proxyrules_fuzz_test",
         ":tree",

@@ -17,10 +17,10 @@
 # dispatch-browser-shard-outputs.sh reads; with a remote cache Bazel would write bytestream:// URIs.
 #
 # The group targets are cached, and a test's environment is in its action key, so this passes
-# them no RUNNER_ or GITHUB_ name. Without RUNNER_TEMP each group's runner writes its reports at
-# the top of its outputs, where dispatch-browser-shard-outputs.sh reads them, and the run
-# identity's reader (dispatch-browser-run-identity.sh) reads the file LEGION_BROWSER_IDENTITY_FILE
-# names, which the targets inherit, as ci-leg.sh names it for a ci.yaml leg.
+# them no RUNNER_ or GITHUB_ name. Each group's runner writes its reports at the top of its
+# outputs, where dispatch-browser-shard-outputs.sh reads them, and the run identity's reader
+# (dispatch-browser-run-identity.sh) reads the file LEGION_BROWSER_IDENTITY_FILE names, which the
+# targets inherit, as ci-leg.sh names it for a ci.yaml leg.
 set -euo pipefail
 
 if [ "$#" -ne 3 ]; then
