@@ -130,16 +130,16 @@ func jsTemplate(src string, i int) (string, int, bool) {
 // jsSkipExpr gives the index after the } that closes a template's substitution.
 func jsSkipExpr(src string, i int) int {
 	for depth := 0; i < len(src); i++ {
-		switch c := src[i]; {
-		case c == '"' || c == '\'':
+		switch src[i] {
+		case '"', '\'':
 			_, end := jsString(src, i)
 			i = end - 1
-		case c == '`':
+		case '`':
 			_, end, _ := jsTemplate(src, i)
 			i = end - 1
-		case c == '{':
+		case '{':
 			depth++
-		case c == '}':
+		case '}':
 			if depth == 0 {
 				return i + 1
 			}

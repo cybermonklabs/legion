@@ -14,8 +14,8 @@
 // names its file from the repository root, two directories above the directory; another
 // repository's workflow counts as one call.
 //
-// Exit codes: 0 no refusal, 1 a refusal, 2 a usage error. Each refusal is a line of standard
-// output that names its file.
+// Exit codes: 0 no refusal, 1 a refusal, 2 a usage error or a write to standard output or standard
+// error that fails. Each refusal is a line of standard output that names its file.
 package main
 
 import (
@@ -40,15 +40,42 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// printer writes to w until a write fails; err holds that first failure, which run turns into exit
+// status 2.
+type printer struct {
+	w   io.Writer
+	err error
+}
+
+func (p *printer) printf(format string, args ...any) {
+	if p.err != nil {
+		return
+	}
+	_, p.err = fmt.Fprintf(p.w, format, args...)
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
+	out, errs := &printer{w: stdout}, &printer{w: stderr}
+	status := limits(args, out, errs)
+	if out.err != nil {
+		errs.printf("workflow-limits: %v\n", out.err)
+		return 2
+	}
+	if errs.err != nil {
+		return 2
+	}
+	return status
+}
+
+func limits(args []string, stdout, stderr *printer) int {
 	if len(args) != 1 {
-		fmt.Fprintln(stderr, "usage: workflow-limits <directory>")
+		stderr.printf("usage: workflow-limits <directory>\n")
 		return 2
 	}
 	dir := args[0]
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		fmt.Fprintf(stderr, "workflow-limits: %v\n", err)
+		stderr.printf("workflow-limits: %v\n", err)
 		return 2
 	}
 	var paths []string
@@ -58,21 +85,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if len(paths) == 0 {
-		fmt.Fprintf(stderr, "workflow-limits: %s holds no .yaml or .yml file\n", dir)
+		stderr.printf("workflow-limits: %s holds no .yaml or .yml file\n", dir)
 		return 2
 	}
 	c := checker{root: filepath.Join(dir, "..", ".."), files: map[string]*file{}}
 	refused := false
 	for _, path := range paths {
 		for _, refusal := range c.check(path) {
-			fmt.Fprintf(stdout, "%s: %s\n", path, refusal)
+			stdout.printf("%s: %s\n", path, refusal)
 			refused = true
 		}
 	}
 	if refused {
 		return 1
 	}
-	fmt.Fprintf(stdout, "%d workflow files under %s are within %d bytes, valid YAML with no mapping key written as an alias and no two keys of a mapping equal when upper-cased, and call at most %d unique reusable workflows\n", len(paths), dir, byteLimit, callLimit)
+	stdout.printf("%d workflow files under %s are within %d bytes, valid YAML with no mapping key written as an alias and no two keys of a mapping equal when upper-cased, and call at most %d unique reusable workflows\n", len(paths), dir, byteLimit, callLimit)
 	return 0
 }
 

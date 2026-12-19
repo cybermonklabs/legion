@@ -341,7 +341,7 @@ func (w *Walk) argvRuns(argv []string, f frame, dirs []string, s *shell, depth i
 		case cmd == "go" && sub == "test":
 			w.goTest(rest[index(rest, "test")+1:], here, f, argv, "go test")
 		}
-	} else if depth < 3 && wraps(argv) && !(w.Decide && depth == 0 && len(got) > 0) {
+	} else if depth < 3 && wraps(argv) && (!w.Decide || depth != 0 || len(got) == 0) {
 		// A decided walk reads the command's own files first; argv reads these words after them.
 		got = append(got, w.wrapperRuns(args, f, dirs, s, depth)...)
 	}

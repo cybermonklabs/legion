@@ -472,7 +472,7 @@ func (rg *ruleGraph) ciOnly(ci []string, stepRun map[string]bool) map[string]boo
 			only := true
 			for _, d := range rg.dependents[name] {
 				dr := rg.rules[d]
-				if dr != nil && goRules[dr.class] && dr.class != "go_test" && !helper[d] && !(dr.class == "go_binary" && testProgram(d)) {
+				if dr != nil && goRules[dr.class] && dr.class != "go_test" && !helper[d] && (dr.class != "go_binary" || !testProgram(d)) {
 					only = false
 				}
 			}

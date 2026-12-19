@@ -159,11 +159,11 @@ func (t *gitTree) cat(blob string) ([]byte, error) {
 	return data[:size], nil
 }
 
-func (t *gitTree) close() {
-	if t.batch != nil {
-		t.in.Close()
-		_ = t.batch.Wait()
+func (t *gitTree) close() error {
+	if t.batch == nil {
+		return nil
 	}
+	return errors.Join(t.in.Close(), t.batch.Wait())
 }
 
 func treeID() (string, error) {

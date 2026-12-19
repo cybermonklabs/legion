@@ -309,7 +309,7 @@ func judgeChain(n actionlint.ExprNode, fail, review func(string)) {
 	switch {
 	case !ok && context:
 		fail("cannot resolve an index")
-	case root == "needs" && !(len(props) == 2 && props[1] == "result"):
+	case root == "needs" && (len(props) != 2 || props[1] != "result"):
 		fail("reads needs other than a job's result")
 	case (root == "inputs" || root == "env" || root == "matrix") && len(props) == 0:
 		fail("cannot resolve a whole object")

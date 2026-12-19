@@ -20,6 +20,10 @@
 // prints PARTIAL-GRAPH and exits 1. --report exits 0 on the 5,000-line and 10-job limits alone,
 // an unresolved job count among them, and on a FAIL that a key of a computed matrix causes; with
 // --leg-floor, a declared largest leg count below its floor prints FLOOR and fails.
+//
+// A write to standard output or standard error that fails exits 2 whatever the count found, as
+// does a failure to end the git process that reads the index or to remove the count's temporary
+// files.
 package main
 
 import (
@@ -46,10 +50,36 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// printer writes to w until a write fails; err holds that first failure, which run turns into exit
+// status 2.
+type printer struct {
+	w   io.Writer
+	err error
+}
+
+func (p *printer) printf(format string, args ...any) {
+	if p.err != nil {
+		return
+	}
+	_, p.err = fmt.Fprintf(p.w, format, args...)
+}
+
 func run(args []string, stdout, stderr io.Writer) int {
+	out, errs := &printer{w: stdout}, &printer{w: stderr}
+	status := measure(args, out, errs)
+	if out.err != nil {
+		return fail(errs, out.err)
+	}
+	if errs.err != nil {
+		return 2
+	}
+	return status
+}
+
+func measure(args []string, stdout, stderr *printer) (code int) {
 	flags := flag.NewFlagSet("ci-size", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	flags.Usage = func() { fmt.Fprintln(stderr, usage) }
+	flags.SetOutput(stderr.w)
+	flags.Usage = func() { stderr.printf("%s\n", usage) }
 	list := flags.Bool("list", false, "also print a row for each file")
 	conds := flags.Bool("conditions", false, "trace every if: of ci.yaml and the workflows it calls")
 	invocations := flags.Bool("invocations", false, "print each test runner's invocation")
@@ -75,21 +105,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if modes > 1 || flags.NArg() > 0 || len(floors) > 0 && !*report {
-		fmt.Fprintln(stderr, usage)
+		stderr.printf("%s\n", usage)
 		return 2
 	}
 	tree, err := openTree()
 	if err != nil {
 		return fail(stderr, err)
 	}
-	defer tree.close()
 	g := ciruns.NewGraph(tree)
-	defer g.Close()
+	defer func() {
+		if err := errors.Join(g.Close(), tree.close()); err != nil {
+			code = fail(stderr, err)
+		}
+	}()
 	if *conds {
 		status := 0
 		for _, t := range conditions(g) {
-			fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", t.tag, t.place, t.text, t.reason)
-			if t.tag == "FAIL" && !(*report && t.matrixOnly) {
+			stdout.printf("%s\t%s\t%s\t%s\n", t.tag, t.place, t.text, t.reason)
+			if t.tag == "FAIL" && (!*report || !t.matrixOnly) {
 				status = 1
 			}
 		}
@@ -111,7 +144,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	status := 0
 	partial := func() {
 		if graph != nil && graph.pattern != "//..." && graph.pattern != "none" {
-			fmt.Fprintf(stdout, "PARTIAL-GRAPH\t%s\n", graph.pattern)
+			stdout.printf("PARTIAL-GRAPH\t%s\n", graph.pattern)
 			status = 1
 		}
 	}
@@ -121,20 +154,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return status
 	}
 	lines, files := c.totals()
-	fmt.Fprintf(stdout, "lines\t%d\nfiles\t%d\n", lines, files)
+	stdout.printf("lines\t%d\nfiles\t%d\n", lines, files)
 	relLines := 0
 	for f := range c.release {
 		relLines += c.lines(f)
 	}
-	fmt.Fprintf(stdout, "release-total\t%d\t%d\nshared\t%d\n", relLines, len(c.release), len(c.shared))
+	stdout.printf("release-total\t%d\t%d\nshared\t%d\n", relLines, len(c.release), len(c.shared))
 	limits := lines > lineLimit
 	jobs, counter := countJobs(g)
 	for _, j := range jobs {
 		if len(j.unresolved) > 0 {
-			fmt.Fprintf(stdout, "jobs\t%s\tUNRESOLVED\t%s\n", j.event, strings.Join(j.unresolved, ","))
+			stdout.printf("jobs\t%s\tUNRESOLVED\t%s\n", j.event, strings.Join(j.unresolved, ","))
 			limits = true
 		} else {
-			fmt.Fprintf(stdout, "jobs\t%s\t%d\n", j.event, j.n)
+			stdout.printf("jobs\t%s\t%d\n", j.event, j.n)
 			limits = limits || j.n > jobLimit
 		}
 	}
@@ -142,17 +175,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		status = 1
 	}
 	for _, r := range counter.refused {
-		fmt.Fprintf(stdout, "REFUSED\t%s\n", r)
+		stdout.printf("REFUSED\t%s\n", r)
 		status = 1
 	}
 	if *report {
 		for _, line := range counter.floors(floors) {
-			fmt.Fprintln(stdout, line)
+			stdout.printf("%s\n", line)
 			status = 1
 		}
 	}
 	for _, f := range c.unchecked {
-		fmt.Fprintf(stdout, "RELEASE-CHECKED\t%s\tno release workflow runs it\n", f)
+		stdout.printf("RELEASE-CHECKED\t%s\tno release workflow runs it\n", f)
 		status = 1
 	}
 	for _, u := range c.unresolved() {
@@ -161,10 +194,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			tag = "UNRESOLVED"
 			status = 1
 		}
-		fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", tag, u.Path, u.Reason, u.Why)
+		stdout.printf("%s\t%s\t%s\t%s\n", tag, u.Path, u.Reason, u.Why)
 	}
 	for _, p := range c.unresolvedPrograms {
-		fmt.Fprintf(stdout, "UNRESOLVED-PROGRAM\t%s\n", p)
+		stdout.printf("UNRESOLVED-PROGRAM\t%s\n", p)
 		status = 1
 	}
 	partial()
@@ -174,16 +207,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return status
 }
 
-func fail(stderr io.Writer, err error) int {
-	fmt.Fprintln(stderr, "ci-size:", err)
-	var refused errRefused
-	if errors.As(err, &refused) {
-		return 2
-	}
+func fail(stderr *printer, err error) int {
+	stderr.printf("ci-size: %v\n", err)
 	return 2
 }
 
-func printInvocations(out io.Writer, invs []ciruns.Invocation) {
+func printInvocations(out *printer, invs []ciruns.Invocation) {
 	seen := map[string]bool{}
 	for _, inv := range invs {
 		var env []string
@@ -203,7 +232,7 @@ func printInvocations(out io.Writer, invs []ciruns.Invocation) {
 			if inv.NotFollowed {
 				tag = "not-followed"
 			}
-			fmt.Fprintf(out, "%s\t%s\t%s\n", tag, key, inv.Why)
+			out.printf("%s\t%s\t%s\n", tag, key, inv.Why)
 		}
 	}
 }
@@ -229,10 +258,10 @@ func sortRows(rows []row) {
 	})
 }
 
-func (c *counter) printRows(out io.Writer) {
+func (c *counter) printRows(out *printer) {
 	sortRows(c.rows)
 	for _, r := range c.rows {
-		fmt.Fprintf(out, "%s\t%d\t%s\t%s\n", r.kind, r.lines, r.path, r.reason)
+		out.printf("%s\t%d\t%s\t%s\n", r.kind, r.lines, r.path, r.reason)
 	}
 	var rel []row
 	for f, why := range c.release {
@@ -240,7 +269,7 @@ func (c *counter) printRows(out io.Writer) {
 	}
 	sortRows(rel)
 	for _, r := range rel {
-		fmt.Fprintf(out, "release\t%d\t%s\t%s\n", r.lines, r.path, r.reason)
+		out.printf("release\t%d\t%s\t%s\n", r.lines, r.path, r.reason)
 	}
 	var shared []row
 	for f, src := range c.shared {
@@ -248,10 +277,10 @@ func (c *counter) printRows(out io.Writer) {
 	}
 	sortRows(shared)
 	for _, r := range shared {
-		fmt.Fprintf(out, "shared-counted\t%d\t%s\t%s\n", r.lines, r.path, r.reason)
+		out.printf("shared-counted\t%d\t%s\t%s\n", r.lines, r.path, r.reason)
 	}
 	sortRows(c.notCounted)
 	for _, r := range c.notCounted {
-		fmt.Fprintf(out, "not-counted\t%d\t%s\t%s\n", r.lines, r.path, r.reason)
+		out.printf("not-counted\t%d\t%s\t%s\n", r.lines, r.path, r.reason)
 	}
 }

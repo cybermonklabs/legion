@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -124,6 +125,27 @@ func TestUsage(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			if code := run(args, &stdout, &stderr); code != 2 || stdout.Len() != 0 || stderr.Len() == 0 {
 				t.Fatalf("exit %d, stdout %q, stderr %q; want exit 2 and an error", code, &stdout, &stderr)
+			}
+		})
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("output closed") }
+
+// TestOutputFailure gives run a standard output that refuses each write, for a file within the
+// limits (exit 0 with a working output) and a refused one (exit 1).
+func TestOutputFailure(t *testing.T) {
+	for name, contents := range map[string]string{"within": sized(64_000), "refused": sized(64_001)} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "w.yaml"), []byte(contents), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			var stderr bytes.Buffer
+			if code := run([]string{dir}, failingWriter{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "output closed") {
+				t.Errorf("exit %d, stderr %q; want exit 2 and the write's error", code, &stderr)
 			}
 		})
 	}

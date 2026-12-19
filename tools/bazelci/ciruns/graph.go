@@ -138,9 +138,7 @@ func (g *Graph) Events(wf string) []string {
 			out = append(out, Str(e))
 		}
 	case map[string]any:
-		for _, key := range orderedKeys(g.Text(wf), "on", on) {
-			out = append(out, key)
-		}
+		out = append(out, orderedKeys(g.Text(wf), "on", on)...)
 	}
 	return out
 }

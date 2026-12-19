@@ -150,7 +150,7 @@ func (c *counter) count() error {
 	}
 	setB := map[string]string{}
 	for f, src := range c.prRuns {
-		if !strings.HasPrefix(f, ".github/") && !strings.Contains(f, "/node_modules/") && c.w.Runnable(f) && !(c.w.Selected[f] && c.w.Found[f] == nil) {
+		if !strings.HasPrefix(f, ".github/") && !strings.Contains(f, "/node_modules/") && c.w.Runnable(f) && (!c.w.Selected[f] || c.w.Found[f] != nil) {
 			setB[f] = "runs <- " + src
 		}
 	}

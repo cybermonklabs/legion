@@ -27,29 +27,31 @@ const (
 var ciSize string
 
 func TestMain(m *testing.M) {
-	os.Exit(func() int {
-		var cleanup func()
-		var err error
-		ciSize, cleanup, err = binary()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		defer cleanup()
-		return m.Run()
-	}())
+	var cleanup func() error
+	var err error
+	ciSize, cleanup, err = binary()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	if err := cleanup(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		code = 1
+	}
+	os.Exit(code)
 }
 
-func binary() (string, func(), error) {
+func binary() (string, func() error, error) {
 	if srcdir := os.Getenv("TEST_SRCDIR"); srcdir != "" {
 		rel := os.Getenv(binaryRunEnv)
 		if rel == "" {
 			return "", nil, fmt.Errorf("%s is unset under Bazel: the target holds //tools/bazelci/cmd/ci-size in its data and names its rlocationpath there", binaryRunEnv)
 		}
-		return filepath.Join(srcdir, rel), func() {}, nil
+		return filepath.Join(srcdir, rel), func() error { return nil }, nil
 	}
 	if given := os.Getenv(binaryEnv); given != "" {
-		return given, func() {}, nil
+		return given, func() error { return nil }, nil
 	}
 	dir, err := os.MkdirTemp("", "ci-size-test")
 	if err != nil {
@@ -59,10 +61,9 @@ func binary() (string, func(), error) {
 	build := exec.Command("go", "build", "-o", out, ".")
 	build.Stderr = os.Stderr
 	if err := build.Run(); err != nil {
-		os.RemoveAll(dir)
-		return "", nil, fmt.Errorf("go build of ci-size: %w", err)
+		return "", nil, errors.Join(fmt.Errorf("go build of ci-size: %w", err), os.RemoveAll(dir))
 	}
-	return out, func() { os.RemoveAll(dir) }, nil
+	return out, func() error { return os.RemoveAll(dir) }, nil
 }
 
 func liveInventory(t *testing.T) []byte {
@@ -190,6 +191,8 @@ func readLines(t *testing.T, path string) []string {
 //     `<tmp>` names a temporary directory of the case's own;
 //   - each `node-module` line names a package that the test makes at `<tmp>/node_modules/<name>`
 //     (a package.json and an index.js), since no case tree can hold a node_modules directory;
+//   - an `unwritable-stdout` file gives ci-size a standard output that refuses each write: a file
+//     open for reading alone;
 //   - `want` is `exit N` and then the standard output expected; the optional `stderr` file holds
 //     text that the standard error must contain, so a refusal is told by its reason and not by
 //     its exit status alone.
@@ -236,12 +239,16 @@ func runCase(t *testing.T, dir string) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			os.Remove(full)
+			if err := os.Remove(full); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Symlink(strings.TrimSpace(string(target)), full); err != nil {
 				t.Fatal(err)
 			}
 		case "160000":
-			os.Remove(full)
+			if err := os.Remove(full); err != nil {
+				t.Fatal(err)
+			}
 			submodules = append(submodules, path)
 		default:
 			t.Fatalf("modes: unknown mode %q", mode)
@@ -320,6 +327,18 @@ func runCase(t *testing.T, dir string) {
 	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if exists(filepath.Join(dir, "unwritable-stdout")) {
+		readOnly, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := readOnly.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		cmd.Stdout = readOnly
+	}
 	status := 0
 	if err := cmd.Run(); err != nil {
 		var exit *exec.ExitError

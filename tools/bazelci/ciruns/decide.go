@@ -670,11 +670,11 @@ func sedSubstitute(script, input string) (string, bool) {
 	replace := func(m string) string {
 		var b strings.Builder
 		for i := 0; i < len(repl); i++ {
-			switch {
-			case repl[i] == '\\':
+			switch repl[i] {
+			case '\\':
 				i++
 				b.WriteByte(repl[i])
-			case repl[i] == '&':
+			case '&':
 				b.WriteString(m)
 			default:
 				b.WriteByte(repl[i])

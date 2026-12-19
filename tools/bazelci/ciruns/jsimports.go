@@ -129,10 +129,11 @@ func (g *Graph) js() *jsReader {
 }
 
 // Close removes the reader's temporary copy.
-func (g *Graph) Close() {
+func (g *Graph) Close() error {
 	if g.jsr != nil && g.jsr.dir != "" {
-		os.RemoveAll(g.jsr.dir)
+		return os.RemoveAll(g.jsr.dir)
 	}
+	return nil
 }
 
 // JSImports gives a tracked JavaScript or TypeScript file's direct imports as tracked files, and
