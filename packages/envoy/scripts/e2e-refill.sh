@@ -590,11 +590,14 @@ reread_phase() {
       "${run_dir}/${name}-sessions.jsonl" "${run_dir}/${name}-interests.jsonl"
   fi
   poll_stop
+  if [[ -n "$completed" ]] && (($(date +%s%N) >= tick_deadline_ns)); then
+    tick_crossed=1
+  fi
   phase_result="$(judge reread -log "$listener_log" -offset "$offset" -registry "$registry" \
     -obs "${run_dir}/${name}-${kind}.jsonl" -before "$before" -after "$after" \
     -steady-obs "${run_dir}/${name}-${steady_list}.jsonl" -steady-sets "$steady")"
   if ((tick_crossed)) && [[ "$phase_result" != FAIL* ]]; then
-    phase_result="INVALID a self-health tick may have fallen before the recreated bucket's read completed"
+    phase_result="INVALID a self-health tick may have fallen before the observation window ended"
   fi
 }
 
@@ -633,7 +636,7 @@ run_reread() {
 # watcher begins once it runs again is the one interrupted, by SIGSTOP (mode stop) or SIGKILL and a
 # restart (mode restart) of NATS, sent the moment that read's install line appears.
 run_interrupt() {
-  local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP completed later tick_crossed=0 result
+  local mode=$1 n=$interrupt_count side=$interrupt_side_count offset line interrupted signal=STOP completed="" later tick_crossed=0 result
   fresh "interrupt-${mode}"
   start_listener
   wait_ready
@@ -705,11 +708,14 @@ run_interrupt() {
     done
   fi
   poll_stop
+  if [[ -n "$completed" ]] && (($(date +%s%N) >= tick_deadline_ns)); then
+    tick_crossed=1
+  fi
   result="$(judge interrupt -log "$listener_log" -offset "$offset" \
     -obs "${run_dir}/interrupt-sessions.jsonl" -before "old=${side}:1,both=${n}:1" \
     -after "both=${n}:2,new=${side}:2" -interrupted-ns "$interrupted" -mode "$mode")"
   if ((tick_crossed)) && [[ "$result" != FAIL* ]]; then
-    result="INVALID a self-health tick may have fallen before the interrupted read recovered"
+    result="INVALID a self-health tick may have fallen before the observation window ended"
   fi
   verdict "interrupt(${mode})" "$result"
 }
