@@ -266,6 +266,9 @@ type twoTreeHarness struct {
 	store                          *store.Store
 	viaSupport                     bool
 	issue                          string
+	// tmuxPath is the tmux the harness itself runs under its home (fixtureenv.HostTool, since a
+	// shim of tmux refuses that home), read at boot.
+	tmuxPath string
 }
 
 func newTwoTreeHarness(t *testing.T, cfg config.Config, home, profile, proxy, ca string) *twoTreeHarness {
@@ -308,7 +311,12 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	client := h.prepareProfile(helpers)
 	h.prepareLaunchers()
 	h.activateProfile(gate)
-	for _, name := range []string{"tmux", "jj", "bun"} {
+	tmuxPath, err := fixtureenv.HostTool("tmux")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	h.tmuxPath = tmuxPath
+	for _, name := range []string{"jj", "bun"} {
 		if _, err := exec.LookPath(name); err != nil {
 			h.t.Fatal(err)
 		}
@@ -518,7 +526,7 @@ func (h *twoTreeHarness) stop() {
 
 func (h *twoTreeHarness) close() {
 	h.stop()
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-server")
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "kill-server")
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	_ = cmd.Run()
 }
@@ -535,7 +543,7 @@ func (h *twoTreeHarness) pane(token claim.Token) twoTreePane {
 	if found.Session == "" || found.Locator == nil || found.Locator.Tmux == nil {
 		h.t.Fatalf("pane-identities: %s has no registered tmux pane: %+v", token, found)
 	}
-	cmd := exec.Command("tmux", "-L", "legion-"+strings.ToLower(h.cfg.Project), "display-message", "-p", "-t", found.Locator.Tmux.Pane, "#{pane_pid}")
+	cmd := exec.Command(h.tmuxPath, "-L", "legion-"+strings.ToLower(h.cfg.Project), "display-message", "-p", "-t", found.Locator.Tmux.Pane, "#{pane_pid}")
 	cmd.Env = append(fixtureenv.Isolated(h.home), "TMUX_TMPDIR="+h.cfg.StateDir)
 	out, err := cmd.Output()
 	if err != nil {

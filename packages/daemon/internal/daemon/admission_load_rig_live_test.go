@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -1239,12 +1240,16 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	tmuxPath, err := fixtureenv.HostTool("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})
