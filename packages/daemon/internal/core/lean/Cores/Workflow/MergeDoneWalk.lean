@@ -439,6 +439,13 @@ theorem KeepsMain.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.With
     KeepsMain a (mootOwed x m by_) := by
   rw [mootOwed_eq]; exact KeepsMain.mk h rfl
 
+theorem KeepsMain.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsMain a x) :
+    KeepsMain a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact KeepsMain.mootOwed h
+  · exact h
+
 theorem KeepsMain.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsMain a x) :
     KeepsMain a (closeOwed x m outcome) := by
   rw [closeOwed_eq]; exact KeepsMain.mk h rfl
@@ -1177,11 +1184,8 @@ theorem KeepsMain.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   · have hT : TaskMain a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) := by
       unfold returnedInput
       exact TaskMain.plain (h.task _) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
-    have hput : KeepsMain a
-        { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-      KeepsMain.put h rfl hT
     exact KeepsMain.markAgentWait (KeepsMain.oweFailedFrom
-      (KeepsMain.enter hput (by
+      (KeepsMain.enter (KeepsMain.put (KeepsMain.leftFrom h) rfl hT) (by
         show TaskMain a.s (taskIndex a.s.tasks (returnedInput p.s id).id).1 _
         have hid : (returnedInput p.s id).id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id := rfl
         rw [hid, ← h.index, Rows.taskIndex_getD_self]
@@ -1195,11 +1199,8 @@ theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   have hT : TaskMain a.s (taskIndex p.s.tasks id).1 (returnedInput p.s id) := by
     unfold returnedInput
     exact TaskMain.plain (h.task _) rfl rfl rfl (by kmn_dec) (by kmn_dec) (by kmn_dec)
-  have hput : KeepsMain a
-      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    KeepsMain.put h rfl hT
   exact KeepsMain.markAgentWait (KeepsMain.oweFailedFrom
-    (KeepsMain.enter hput (by
+    (KeepsMain.enter (KeepsMain.put (KeepsMain.leftFrom h) rfl hT) (by
       show TaskMain a.s (taskIndex a.s.tasks (returnedInput p.s id).id).1 _
       have hid : (returnedInput p.s id).id = (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).id := rfl
       rw [hid, ← h.index, Rows.taskIndex_getD_self]

@@ -178,6 +178,13 @@ theorem KeepsPast.mootOwed {a x : Stepping} {m : Owed → Bool} {by_ : Core.With
     KeepsPast a (mootOwed x m by_) := by
   rw [mootOwed_eq]; exact KeepsPast.mk h rfl rfl
 
+theorem KeepsPast.leftFrom {a x : Stepping} {t : Task} {d : Int64} (h : KeepsPast a x) :
+    KeepsPast a (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact KeepsPast.mootOwed h
+  · exact h
+
 theorem KeepsPast.closeOwed {a x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : KeepsPast a x) :
     KeepsPast a (closeOwed x m outcome) := by
   rw [closeOwed_eq]; exact KeepsPast.mk h rfl rfl
@@ -708,11 +715,9 @@ theorem KeepsPast.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   split
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
-    have hput : KeepsPast a
-        { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-      KeepsPast.put h rfl rfl (TaskPast.notDone (h.task _) rfl hs)
     exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
-      (KeepsPast.enter hput (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
+      (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
+        (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsPast a p) :
@@ -720,11 +725,9 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   unfold Workflow.returnMoved
   dsimp only
   have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
-  have hput : KeepsPast a
-      { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 (returnedInput p.s id) } :=
-    KeepsPast.put h rfl rfl (TaskPast.notDone (h.task _) rfl hs)
   exact KeepsPast.markAgentWait (KeepsPast.oweFailedFrom
-    (KeepsPast.enter hput (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
+    (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
+      (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
 
 /-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (returnLacking x) := by

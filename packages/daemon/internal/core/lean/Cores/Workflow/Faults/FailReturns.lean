@@ -53,9 +53,9 @@ theorem returns_here_refuted : ¬ ValidReportAdvances returnsHere := by
   rw [show returnsHere (at_ 3) (NewReport 200 (tester VerdictFail)) = _ from plant_at] at hc
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, c8, -⟩ := hc
   obtain ⟨-, hE⟩ := (c8 hv hf).1 ha
-  unfold Returns Enters EntersFrom at hE
+  unfold Returns EntersFrom at hE
   rw [hidx] at hE
-  have hat := entry_task_at hE hlen
+  have hat := entry_task_at hE (by rw [LeavesFor_tasks]; exact hlen)
   simp only [SettleFrame.getD_set_self (show 0 < (step (at_ 3) e2).1.tasks.length by decide +kernel)] at hat
   change (3 : Int64) = target (at_ 3) (tester VerdictFail) at hat
   rw [htarget] at hat

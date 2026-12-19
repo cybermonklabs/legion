@@ -96,7 +96,7 @@ open StartAgentReport
 entry owes again only a start already live, and a taken report moves at most its own task, then settles the
 attestations. -/
 theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s) : AgentInv (report s at_ r).1 := by
-  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
+  rcases report_cases s r with hc | hc | hc | hc | hc | hc | hc | hc | ⟨hJ, hRL⟩ | hc
   · rw [report_invalidReturnTo hc]; exact keeps_refuse _ _ _ _ h
   · rw [report_noRun hc]
     obtain ⟨code, w, he⟩ :=
@@ -107,6 +107,8 @@ theorem report_keeps (s : State) (at_ : Core.Time) (r : Report) (h : AgentInv s)
   · obtain ⟨code, w, hw⟩ := report_noTask (t := at_) hc
     rw [hw]; exact keeps_refuseSpent _ _ _ _ h
   · obtain ⟨w, hw⟩ := report_author (t := at_) hc
+    rw [hw]; exact keeps_refuse _ _ _ _ h
+  · obtain ⟨w, hw⟩ := report_superseded (t := at_) hc
     rw [hw]; exact keeps_refuse _ _ _ _ h
   · obtain ⟨code, w, hw⟩ := report_ahead (t := at_) hc
     rw [hw]; exact keeps_refuse _ _ _ _ h

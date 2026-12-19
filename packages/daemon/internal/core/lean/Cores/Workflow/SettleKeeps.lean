@@ -296,6 +296,12 @@ theorem Kept.mootOwed {st : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal
     Kept a (mootOwed st m by_) := by
   rw [mootOwed_eq]; exact h
 
+theorem Kept.leftFrom {st : Stepping} {t : Task} {d : Int64} (h : Kept a st) : Kept a (leftFrom st t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact Kept.mootOwed h
+  · exact h
+
 theorem Kept.forgetRunningAgent {st : Stepping} {task : String} (h : Kept a st) :
     Kept a (forgetRunningAgent st task) := by
   obtain ⟨ra, hr⟩ := forgetRunningAgent_eq st task

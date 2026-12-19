@@ -3753,6 +3753,88 @@ func stepCases() []stepCase {
 			check:  waitingRejoined(workflow.PullRequestOpen),
 		},
 		{
+			// LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3), the copy's Faults/OweLeavesPlace.lean
+			// fires_a: a stands at its testing place 3 again, the tester's start owed there at entry 2 refused, and the
+			// old tester claim reports entry 1. Rule 7a refuses it HANDOFF_RUN_SUPERSEDED, unspent: nothing changes and
+			// the owe stays with a at place 3. A Go with no rule 7a takes it, moves a to 4 and leaves the owe behind.
+			name:   "lost_role_stale_report_superseded",
+			start:  lostRoleStale(),
+			events: []workflow.Event{workflow.NewReport(200, caseReport("tester-pass", workflow.Tester, 1, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "HANDOFF_RUN_SUPERSEDED" {
+					t.Fatalf("the stale report answered %+v, want one refusal HANDOFF_RUN_SUPERSEDED", effects[0])
+				}
+				if s := states[0]; len(s.Applied) != 1 || s.Tasks[0].At != 3 || len(s.Owed) != 1 || s.Owed[0].Entry != 2 {
+					t.Fatalf("the refusal left applied %v, a at %d, owed %+v; want the key unspent, a at 3, the entry-2 owe", s.Applied,
+						s.Tasks[0].At, s.Owed)
+				}
+			},
+		},
+		{
+			// The control of lost_role_stale_report_superseded: the tester's run of entry 2 in the record, its report of
+			// entry 2 is taken as before the decision: the owe closed and a moved on to 4.
+			name:   "lost_role_current_run_taken",
+			start:  lostRoleCurrent(),
+			events: []workflow.Event{workflow.NewReport(200, caseReport("tester-pass-2", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if a := states[0].Tasks[0]; a.At != 4 {
+					t.Fatalf("the current report left a at %d, want it moved on to 4", a.At)
+				}
+			},
+		},
+		{
+			// LEGION 2026-12-19 04:37:14Z: a task that leaves a place moots each start still owed to it there, no longer
+			// wanted. a passes its testing step at entry 2 with its start of entry 1 still owed at place 3: the move on
+			// moots that owe and nothing of place 3 stays owed. A Go that moots nothing on leaving keeps it.
+			name:   "lost_role_move_moots_left_owe",
+			start:  lostRoleLeftOwe(),
+			events: []workflow.Event{workflow.NewReport(200, caseReport("tester-pass-2", workflow.Tester, 2, workflow.VerdictPass, "tests pass", caseTestBody))},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				mooted := false
+				for _, f := range effects[0] {
+					mooted = mooted || f.Kind == workflow.EffectMoot && f.Moot.By == core.NoLongerWanted && f.Moot.Episode == 8
+				}
+				if !mooted {
+					t.Errorf("the move on mooted no owe of place 3 no longer wanted: %v", kinds(effects[0]))
+				}
+				for _, o := range states[0].Owed {
+					if o.Task == "a" && o.Place == 3 {
+						t.Errorf("a left place 3 and %+v stays owed there", o)
+					}
+				}
+			},
+		},
+		{
+			// The copy's Faults/OweLeavesPlace.lean fires_b: a's checker start at place 1 refused at entry 2, b at its
+			// step x, b's checker claim reports a pass. No task runs the checker's step, so rule 10 refuses the report
+			// HANDOFF_NOT_CURRENT_PHASE, spent, as main does (main stops a, engine_transition.go:128-129 at 6ad3bb3e).
+			// A Go whose runsAt counts a moves b on from x.
+			name:   "lost_role_other_task_not_current",
+			start:  lostRolePair(1),
+			events: []workflow.Event{workflow.NewReport(200, lostRoleReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+					t.Fatalf("b's report answered %+v, want one refusal HANDOFF_NOT_CURRENT_PHASE", effects[0])
+				}
+				if s := states[0]; len(s.Applied) != 1 || s.Tasks[1].At != 2 || s.Tasks[1].State != workflow.TaskRunning || len(s.Owed) != 1 {
+					t.Fatalf("the refusal left applied %v, b %s at %d, owed %+v; want the key spent, b running at 2, a's owe",
+						s.Applied, s.Tasks[1].State, s.Tasks[1].At, s.Owed)
+				}
+			},
+		},
+		{
+			// The control of lost_role_other_task_not_current: a's run of entry 2 in the record, so a runs its checker
+			// step and b's report is current as before the decision: b moves on from x.
+			name:   "lost_role_other_task_current_control",
+			start:  lostRolePair(2),
+			events: []workflow.Event{workflow.NewReport(200, lostRoleReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if b := states[0].Tasks[1]; b.State == workflow.TaskRunning {
+					t.Fatalf("b's report left b running at %d, want it moved on from x", b.At)
+				}
+			},
+		},
+		{
 			// LEGION 2026-12-17 06:33Z, the copy's Witnesses/UnreadReturn.lean no_run_returns: c passed with its
 			// pull request open, no read of head-c, and no run of c in the current generation (a re-admission
 			// carried it): its read can never be asked, so the settle returns c to its implementation step.
@@ -4063,6 +4145,59 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 		Evidence: []workflow.Attestation{{Task: "a", Attester: "c", Position: 1, Entry: 1, Attempt: 1, SourceHead: "a1",
 			ReadHead: "c1", Verdict: workflow.VerdictFail}},
 	}
+}
+
+// lostRoleStale is Faults/OweLeavesPlace.lean's stale: a at its testing place 3 again, the tester's start owed there
+// at entry 2 refused (its role or model gone, #10082 design row 3, so no run of entry 2), the tester's run of entry 1
+// still in the record.
+func lostRoleStale() workflow.State {
+	s := caseAt(3, false)
+	s.Owed = []workflow.Owed{{Effect: 9, Claim: genClaim(workflow.Tester), Task: "a", Place: 3, Role: workflow.Tester, Entry: 2}}
+	s.LastEffect = 9
+	return s
+}
+
+// lostRoleCurrent is lostRoleStale with the tester's run of entry 2 in the record: a runs its step.
+func lostRoleCurrent() workflow.State {
+	s := lostRoleStale()
+	s.Runs = append(s.Runs, caseRun("a", 3, workflow.Tester, 2))
+	return s
+}
+
+// lostRoleLeftOwe is a at its testing place 3, the tester's run of entry 2 current and owed, and the start of entry 1
+// there still owed beside it.
+func lostRoleLeftOwe() workflow.State {
+	s := lostRoleCurrent()
+	s.Owed = []workflow.Owed{
+		{Effect: 8, Claim: genClaim(workflow.Tester), Task: "a", Place: 3, Role: workflow.Tester, Entry: 1},
+		{Effect: 9, Claim: genClaim(workflow.Tester), Task: "a", Place: 3, Role: workflow.Tester, Entry: 2}}
+	return s
+}
+
+// lostRolePair is Faults/OweLeavesPlace.lean's pair: a at its checker step, its start owed at entry 2 and its run of
+// entry aEntry in the record; b at its step x after its own checker step.
+func lostRolePair(aEntry int64) workflow.State {
+	checker := func(claim string) workflow.LineStep {
+		return workflow.LineStep{Phase: workflow.StepPhase, Role: "checker", Claim: claim}
+	}
+	x := workflow.LineStep{Phase: workflow.StepPhase, Role: "x", Claim: genIssue + "/x"}
+	return workflow.State{Issue: genIssue, Tree: genTree, Generation: 3, Owner: genOwner,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"}, MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{checker(genIssue + "/checker-a")}, At: 1, State: workflow.TaskRunning},
+			{ID: "b", Line: []workflow.LineStep{checker(genIssue + "/checker-b"), x}, At: 2, State: workflow.TaskRunning}},
+		Runs: []workflow.Run{
+			{Task: "a", Place: 1, Role: "checker", Claim: genIssue + "/checker-a", Entry: aEntry, Given: true},
+			{Task: "b", Place: 1, Role: "checker", Claim: genIssue + "/checker-b", Entry: 1, Given: true},
+			{Task: "b", Place: 2, Role: "x", Claim: genIssue + "/x", Entry: 1, Given: true}},
+		Owed:       []workflow.Owed{{Effect: 9, Claim: genIssue + "/checker-a", Task: "a", Place: 1, Role: "checker", Entry: 2}},
+		LastEffect: 9}
+}
+
+// lostRoleReport is the checker claim of b's run reporting a pass.
+func lostRoleReport() workflow.Report {
+	return workflow.Report{Key: "checker-b-1", Claim: genIssue + "/checker-b", Role: "checker", Task: "b", Generation: 3,
+		Serving: 3, Entry: 1, Commit: "h2", Verdict: workflow.VerdictPass, Record: "rec-b", Version: 1, Session: "s-b"}
 }
 
 // lateReviewReport is Faults/LateReportTaken.lean's lateReport: c's reviewer's report of that review, at c1.

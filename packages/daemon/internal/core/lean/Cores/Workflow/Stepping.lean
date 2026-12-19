@@ -122,6 +122,18 @@ def owes (owed : List Owed) (claim : String) (run : Run) : Bool := Id.run do
       return true
   return false
 
+/-- Go's `supersedingEntry`: the highest entry above `entry` that `owed` holds for `task` at `place` and `role`, else
+`entry`. A start the core owes there above the run the record holds is one whose run the record does not hold (the
+core puts the run of each entry it owes beside the owe, `enterReady`, and the engine opens it with the owe): its start
+was refused, its role or model gone (#10082 design row 3), and that start supersedes the run of `entry`. -/
+def supersedingEntry (owed : List Owed) (task : String) (place : Int64) (role : String) (entry : Int64) : Int64 :=
+  Id.run do
+  let mut high := entry
+  for o in owed do
+    if o.task == task && o.place == place && o.role == role && o.entry > high then
+      high := o.entry
+  return high
+
 /-! ## A task's line -/
 
 def handoffOf (p : Phase) : String × String :=
@@ -151,13 +163,6 @@ def standing (t : Task) : Phase :=
 def stoodAt (t : Task) : Phase :=
   let (step, ok) := stepAt t t.«at»
   if ok && t.state == TaskHeldForChildren then step.phase else standing t
-
-def runsAt (tasks : List Task) (p : Phase) (role : String) : Bool := Id.run do
-  for t in tasks do
-    let (step, ok) := stepAt t t.«at»
-    if ok && t.state == TaskRunning && step.phase == p && step.role == role then
-      return true
-  return false
 
 def workingRoles (tasks : List Task) (p : Phase) : List String := Id.run do
   let mut roles : List String := []
@@ -372,6 +377,13 @@ def mootOwed (st : Stepping) («match» : Owed → Bool) («by» : Core.Withdraw
   if kept.length != st.s.owed.length then
     st := { st with s.owed := kept }
   return st
+
+/-- What the task `t` leaves when it moves to `dest`: to another place than its own, each start still owed to it at its
+place is mooted, no longer wanted; to its own place, nothing (LEGION's decision of 2026-12-19 04:37:14Z, #10082 design
+row 3: no obligation outlives its task's standing). Go writes it inline at `returnWork` and `returnInput`; `moveOn`
+always leaves, and moots unconditionally. -/
+def leftFrom (st : Stepping) (t : Task) (dest : Int64) : Stepping :=
+  if dest != t.«at» then mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted else st
 
 def tellEnded (st : Stepping) (ended : Notice) : Stepping :=
   if ended.kind != "" then (emit st { (default : Effect) with kind := EffectNotice, notice := ended }).2

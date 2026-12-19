@@ -142,6 +142,8 @@ var r3WorkflowCaseRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.Cas
 	"Workflow.CaseRules.rowAt_rule",
 	"Workflow.CaseRules.row_rule",
 	"Workflow.CaseRules.runsAt_rule",
+	"Workflow.CaseRules.runsAt_before",
+	"Workflow.CaseRules.current_needs_run",
 	"Workflow.CaseRules.scopeTask_rule",
 	"Workflow.CaseRules.standing_rule",
 	"Workflow.CaseRules.stepAt_rule",
@@ -156,6 +158,14 @@ func TestLean_CaseRules_claimOf_rule(t *testing.T) {
 
 func TestLean_CaseRules_current_rule(t *testing.T) {
 	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.current_rule")
+}
+
+func TestLean_CaseRules_runsAt_before(t *testing.T) {
+	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.runsAt_before")
+}
+
+func TestLean_CaseRules_current_needs_run(t *testing.T) {
+	r3WorkflowCaseRules.Check(t, "Workflow.CaseRules.current_needs_run")
 }
 
 func TestLean_CaseRules_entryRun_rule(t *testing.T) {

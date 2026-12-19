@@ -12,11 +12,11 @@ lemmas both prove them with, so that each theorem module reads one copy of doc.g
 - `Case.*`: where a report stands, read through the copy's own functions (doc.go's "Where a task
   stands"); each is an `abbrev`, so a fact about one rewrites the unfolded `report`.
 - The cases, in the order `report` tests its rules: `InvalidReturnTo`, `NoRun`, `StaleAttempt`, `Serves`, `OfTask`,
-  `AnotherAuthor`, `OfTheWorker`, `StaleEntryAhead`, `StaleEntryBehind`, `Judged`, then rules 10 to 16
-  (`RefusedLater`), and `Taken`. Rules 1 and 2 (a key `applied` holds, the route's write) are gone: the runner never
-  hands the step such a report (`Workflow.report`'s docstring cites its contracts).
-- One lemma per refusal (`report_invalidReturnTo` ... `report_behind`, `report_later`) gives what
-  `report` returns in that case; `report_taken` gives the shape of every taken report's output
+  `AnotherAuthor`, `RunSuperseded` (rule 7a), `OfTheWorker`, `StaleEntryAhead`, `StaleEntryBehind`, `Judged`, then
+  rules 10 to 16 (`RefusedLater`), and `Taken`. Rules 1 and 2 (a key `applied` holds, the route's write) are gone: the
+  runner never hands the step such a report (`Workflow.report`'s docstring cites its contracts).
+- One lemma per refusal (`report_invalidReturnTo` ... `report_superseded`, ... `report_behind`, `report_later`) gives
+  what `report` returns in that case; `report_taken` gives the shape of every taken report's output
   (`Finishes`: a `Reach` chain of the step's movers, then `settleAttestations`).
 
 `report` is one `Id.run do` block whose join points `simp` would otherwise copy into every branch:
@@ -56,7 +56,7 @@ abbrev reported (s : State) (r : Report) : Phase := reportedPhase s r (stands s 
 
 /-- `current` (doc.go rule 9), as the copy tests it. -/
 abbrev current (s : State) (r : Report) : Bool :=
-  reported s r == stands s r && (stands s r != StepPhase || runsAt s.tasks StepPhase r.role)
+  reported s r == stands s r && (stands s r != StepPhase || runsAt s StepPhase r.role)
 
 /-- `lateReview` (doc.go rule 14b), as the copy tests it. -/
 abbrev late (s : State) (r : Report) : Bool := current s r && lateReviewReport s (task s r) (row s r) (entry s r) r
@@ -102,21 +102,33 @@ def OfTask : Prop :=
 def AnotherAuthor : Prop :=
   OfTask s r ∧ (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
 
+/-- Rule 7a (LEGION 2026-12-19 04:37:14Z, #10082 design row 3): `Owed` holds a start of the report's task at its place
+and role above the entry of the run the report is read against: that run is superseded. -/
+def Supersedes : Prop :=
+  supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry > (Case.entry s r).entry
+
+/-- The step's worker reports (rule 7), and the run it is read against is not superseded (rule 7a). -/
 def OfTheWorker : Prop :=
-  OfTask s r ∧ ((Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r)
+  OfTask s r ∧ ((Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r) ∧
+    ¬ Supersedes s r
+
+/-- Rule 7a refuses the report: the step's worker reports, and the run it is read against is superseded. -/
+def RunSuperseded : Prop :=
+  OfTask s r ∧ ((Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r) ∧
+    Supersedes s r
 
 def EntryDiffers : Prop :=
   OfTheWorker s r ∧ r.entry ≠ 0 ∧ (Case.entry s r).entry ≠ 0 ∧ r.entry ≠ (Case.entry s r).entry
 
 def StaleEntryAhead : Prop :=
-  EntryDiffers s r ∧ (runsAt s.tasks (Case.stands s r) r.role = false ∨ r.entry > (Case.entry s r).entry)
+  EntryDiffers s r ∧ (runsAt s (Case.stands s r) r.role = false ∨ r.entry > (Case.entry s r).entry)
 
 def Answers : Prop :=
   (handoffOf (Case.stands s r)).1 ≠ "" ∧ (Case.entry s r).movedBack = false ∧ r.commit ≠ "" ∧
   r.commit = s.pullRequest.head
 
 def StaleEntryBehind : Prop :=
-  EntryDiffers s r ∧ runsAt s.tasks (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+  EntryDiffers s r ∧ runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
   ¬ Answers s r
 
 def Judged : Prop :=
@@ -171,7 +183,9 @@ instance : Decidable (StaleAttempt s r) := by unfold StaleAttempt; infer_instanc
 instance : Decidable (Serves s r) := by unfold Serves; infer_instance
 instance : Decidable (OfTask s r) := by unfold OfTask; infer_instance
 instance : Decidable (AnotherAuthor s r) := by unfold AnotherAuthor; infer_instance
+instance : Decidable (Supersedes s r) := by unfold Supersedes; infer_instance
 instance : Decidable (OfTheWorker s r) := by unfold OfTheWorker; infer_instance
+instance : Decidable (RunSuperseded s r) := by unfold RunSuperseded; infer_instance
 instance : Decidable (EntryDiffers s r) := by unfold EntryDiffers; infer_instance
 instance : Decidable (StaleEntryAhead s r) := by unfold StaleEntryAhead; infer_instance
 instance : Decidable (Answers s r) := by unfold Answers; infer_instance
@@ -422,6 +436,26 @@ theorem mem_emitted_close {issue outcome : String} {last : Core.EffectID} {l : L
   rw [hf]
   rfl
 
+/-- What a task's leaving writes (`leftFrom`, LEGION 2026-12-19 04:37:14Z): only Owed, LastEffect and the moots it
+appends. -/
+theorem leftFrom_eq (st : Stepping) (t : Task) (d : Int64) :
+    ∃ ow L m, leftFrom st t d = { st with s := { st.s with owed := ow, lastEffect := L }, effects := st.effects ++ m } ∧
+      ∀ e ∈ m, e.kind = EffectMoot ∧ e.moot.by_ = Core.NoLongerWanted := by
+  unfold leftFrom
+  split
+  · rw [mootOwed_eq]
+    exact ⟨_, _, _, rfl, fun e he => mem_emitted_moot he⟩
+  · exact ⟨st.s.owed, st.s.lastEffect, [], by rw [List.append_nil], by simp⟩
+
+/-- A task's leaving reads and writes no task: it commutes with writing one. -/
+theorem leftFrom_put (p : Stepping) (t : Task) (d : Int64) (k : Nat) (u : Task) :
+    { leftFrom p t d with s.tasks := putTask (leftFrom p t d).s.tasks k u } =
+      leftFrom { p with s.tasks := putTask p.s.tasks k u } t d := by
+  unfold leftFrom
+  split
+  · rw [mootOwed_eq, mootOwed_eq]
+  · rfl
+
 /-! ### The step's methods -/
 
 theorem emit_eq (st : Stepping) (e : Effect) :
@@ -512,14 +546,15 @@ theorem worker_bool {i w c : String} (h : i = "" ∨ w = "" ∨ c = "" ∨ c = w
     (i != "" && w != "" && c != "" && c != w) = false := by
   rcases h with h | h | h | h <;> simp only [h, bne_self_eq_false, Bool.and_false, Bool.false_and]
 
-theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
+/-- Rule 7 passes, in the two forms the copy tests the worker in. -/
+theorem worker_disj_bools {s : State} {r : Report}
+    (hw : (Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r) :
     (((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
       ((Case.task s r).id != "" && claimOf s (Case.task s r) (Case.place s r) != "" && r.claim != "" &&
         r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
     (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
       ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
         r.claim != (Case.entry s r).claim) = false) := by
-  obtain ⟨-, hw⟩ := h
   constructor
   · intro hc
     simp only [Case.worker, hc, ↓reduceIte] at hw
@@ -528,19 +563,32 @@ theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
     simp only [Case.worker, hc, Bool.false_eq_true, ↓reduceIte] at hw
     exact worker_bool hw
 
+theorem OfTheWorker.bools {s : State} {r : Report} (h : OfTheWorker s r) :
+    (((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
+      ((Case.task s r).id != "" && claimOf s (Case.task s r) (Case.place s r) != "" && r.claim != "" &&
+        r.claim != claimOf s (Case.task s r) (Case.place s r)) = false) ∧
+    (¬ ((stepAt (Case.task s r) (Case.place s r)).snd && !(Case.entryOf s r).snd) = true →
+      ((Case.task s r).id != "" && (Case.entry s r).claim != "" && r.claim != "" &&
+        r.claim != (Case.entry s r).claim) = false) :=
+  worker_disj_bools h.2.1
+
+/-- Rules 7 and 7a pass, in the forms the copy tests: the worker's refusal and the superseded run's refusal are not
+taken. -/
 theorem OfTheWorker.bool {s : State} {r : Report} (h : OfTheWorker s r) :
-    ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) = false :=
-  worker_bool h.2
+    ((Case.task s r).id != "" && Case.worker s r != "" && r.claim != "" && r.claim != Case.worker s r) = false ∧
+      ¬ supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry >
+        (Case.entry s r).entry :=
+  ⟨worker_bool h.2.1, h.2.2⟩
 
 theorem Judged.entry_bools {s : State} {r : Report} (h : Judged s r)
     (hD : (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true) :
-    runsAt s.tasks (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
+    runsAt s (Case.stands s r) r.role = true ∧ ¬ r.entry > (Case.entry s r).entry ∧
       behindClause ((handoffOf (Case.stands s r)).fst != "") r.commit s.pullRequest.head
         (Case.entry s r).movedBack = "" := by
   obtain ⟨hw, ha, hb⟩ := h
   have hd : EntryDiffers s r := ⟨hw, by simpa only [Bool.and_eq_true, bne_iff_ne, and_assoc] using hD⟩
-  have h1 : runsAt s.tasks (Case.stands s r) r.role = true := by
-    cases hc : runsAt s.tasks (Case.stands s r) r.role
+  have h1 : runsAt s (Case.stands s r) r.role = true := by
+    cases hc : runsAt s (Case.stands s r) r.role
     · exact absurd ⟨hd, Or.inl hc⟩ ha
     · rfl
   have h2 : ¬ r.entry > (Case.entry s r).entry := fun hc => ha ⟨hd, Or.inr hc⟩
@@ -864,6 +912,20 @@ theorem report_author {s : State} {t : Core.Time} {r : Report} (h : AnotherAutho
   navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk]
   exact ⟨_, rfl⟩
 
+/-- Rule 7a: a report read against a superseded run is refused `HANDOFF_RUN_SUPERSEDED`, and changes nothing: its key
+unspent, no other effect. -/
+theorem report_superseded {s : State} {t : Core.Time} {r : Report} (h : RunSuperseded s r) :
+    ∃ w, report s t r = refuse { s, effects := [], «at» := t } 409 "HANDOFF_RUN_SUPERSEDED" w := by
+  obtain ⟨hT, hw, hsup⟩ := h
+  have f0 := Fresh.bools hT.1.1
+  obtain ⟨g1, g2, g3⟩ := OfTask.bools hT
+  have fwk := worker_bool hw
+  simp only [Case.worker] at fwk
+  have hs : supersedingEntry s.owed (Case.task s r).id (Case.place s r) r.role (Case.entry s r).entry >
+      (Case.entry s r).entry := hsup
+  navigate [↓ite_serves hT.1, f0, g1, g2, g3, fwk, hs]
+  exact ⟨_, rfl⟩
+
 theorem EntryDiffers.bool {s : State} {r : Report} (h : EntryDiffers s r) :
     (r.entry != 0 && (Case.entry s r).entry != 0 && r.entry != (Case.entry s r).entry) = true := by
   obtain ⟨-, h1, h2, h3⟩ := h
@@ -881,7 +943,7 @@ theorem report_ahead {s : State} {t : Core.Time} {r : Report} (h : StaleEntryAhe
   rcases ha with ha | ha
   · navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, ha]
     exact ⟨_, _, rfl⟩
-  · by_cases hra : runsAt s.tasks (Case.stands s r) r.role = true
+  · by_cases hra : runsAt s (Case.stands s r) r.role = true
     · navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, hra, ha]
       exact ⟨_, _, rfl⟩
     · navigate [↓ite_serves hd.1.1.1, f0, g1, g2, g3, fwk, fd, Bool.eq_false_iff.mpr hra]

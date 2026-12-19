@@ -430,6 +430,9 @@ theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks 
 theorem mootOwed_tasks (st : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
     (mootOwed st m by_).s.tasks = st.s.tasks := (SettleFrame.same_mootOwed st m by_).1
 
+theorem leftFrom_tasks (st : Stepping) (t : Task) (d : Int64) : (leftFrom st t d).s.tasks = st.s.tasks :=
+  (SettleFrame.same_leftFrom st t d).1
+
 theorem owe_tasks (st : Stepping) (k : EffectKind) (o : Owe) : (owe st k o).s.tasks = st.s.tasks :=
   (SettleFrame.same_owe st k o).1
 
@@ -613,7 +616,7 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
   · have hw := hc rfl
     simp only [Bool.false_eq_true, ↓reduceIte]
     repeat' split
-    all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks])
+    all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks, mootOwed_tasks])
     all_goals first
       | (refine waits_enter ?_ (WaitOK.of_wait (by dsimp only; rw [hw]; decide))
          dsimp only [putTask]
@@ -647,14 +650,18 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
   · exact h
   · have hw := returnedInput_wait p.s id
     generalize returnedInput p.s id = mv at hw ⊢
-    have h1 : Waits s r (enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c ""
+    have hqt := leftFrom_tasks p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+    generalize leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hqt ⊢
+    have h1 : Waits s r (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c ""
         default).s.tasks :=
-      waits_enter (h.set (WaitOK.of_wait (by rw [hw]; decide))) (WaitOK.of_wait (by rw [hw]; decide))
-    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
+      waits_enter (by rw [hqt]; exact h.set (WaitOK.of_wait (by rw [hw]; decide))) (WaitOK.of_wait (by rw [hw]; decide))
+    generalize enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
       = P at h1 ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects p.effects.length id (returnWhy p.s t row id)) }
-      p.effects.length id (returnWhy p.s t row id)
+      { P with effects := (oweFailedFrom P.effects q.effects.length id (returnWhy p.s t row id)) }
+      q.effects.length id (returnWhy p.s t row id)
     rw [hws]
     exact h1
 
@@ -710,7 +717,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
       | (intro _ _ q hq; exact hq)
       | with_reducible refine waits_enter ?_ (by waitok)
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
-      | simp only [emit_tasks, putTask])
+      | simp only [emit_tasks, putTask, leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 
@@ -773,19 +780,23 @@ theorem ids_returnInputStep (p : Stepping) (t : Task) (row : Row) (c : Handoff) 
   · have hmv := returnedInput_id p.s id
     obtain ⟨-, -, hpid⟩ := taskIndex_found hfound
     generalize returnedInput p.s id = mv at hmv ⊢
-    have h0 : ids (putTask p.s.tasks (taskIndex p.s.tasks id).1 mv) = ids p.s.tasks := by
-      simp only [ids, putTask]
+    have hqt := leftFrom_tasks p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default))
+    generalize leftFrom p (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)
+      (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hqt ⊢
+    have h0 : ids (putTask q.s.tasks (taskIndex p.s.tasks id).1 mv) = ids p.s.tasks := by
+      simp only [ids, putTask, hqt]
       exact ids_set hmv
-    have hf : (taskIndex (putTask p.s.tasks (taskIndex p.s.tasks id).1 mv) mv.id).2 = true := by
+    have hf : (taskIndex (putTask q.s.tasks (taskIndex p.s.tasks id).1 mv) mv.id).2 = true := by
       rw [taskIndex_of_ids _ h0, hmv, hpid]
       exact (taskIndex_found hfound).1
-    have hE := (SettleFrame.frame_enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv
+    have hE := (SettleFrame.frame_enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv
       true c "" default hf (by show (ids _).Nodup; rw [h0]; exact hN)).1.2.2.1
-    generalize enter { p with s.tasks := putTask p.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
+    generalize enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
       = P at hE ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
-      { P with effects := (oweFailedFrom P.effects p.effects.length id (returnWhy p.s t row id)) }
-      p.effects.length id (returnWhy p.s t row id)
+      { P with effects := (oweFailedFrom P.effects q.effects.length id (returnWhy p.s t row id)) }
+      q.effects.length id (returnWhy p.s t row id)
     rw [hws]
     exact hE.trans h0
 
@@ -879,7 +890,7 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
       | (with_reducible refine ids_put ?_ ?_; id_same)
       | (with_reducible refine found_put ?_ hti; id_same)
       | (with_reducible refine nodup_put ?_ hN; id_same)
-      | simp only [emit_tasks])
+      | simp only [emit_tasks, leftFrom_tasks])
   · simp only [↓reduceIte]
     split <;> (try simp only [emit_tasks]) <;> exact hr
 

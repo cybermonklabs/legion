@@ -112,16 +112,19 @@ theorem settled_refused {α : Type} {st A : Stepping} (hN : (st.s.tasks.map (·.
 /-! ## The relation before the restatement -/
 
 /-- `MovesFrom` before the restatement: past the last place it fixed only the output's tasks, runs, rows and owed tasks
-and its effects up to their ids, the task's state read from `B`'s Attests. -/
+and its effects up to their ids, the task's state read from `B`'s Attests. Like `MovesFrom`, it moves from the stepping
+the task's leaving of its place leaves (`Leaves`, LEGION's decision of 2026-12-19 04:37:14Z), so the old relation and
+the new compare the same move. -/
 def OldMovesFrom (B : Stepping) (i : Nat) (c : Handoff) (ended : Notice) (w : StepRecord) (s' : State)
     (effs : List Effect) : Prop :=
   let T := B.s.tasks.getD i default
+  let L := Leaves B T.id T.«at»
   let tail := [endStepOf (workedEnd w)]
   (T.«at» + 1 > Int64.ofNat T.line.length →
     s'.tasks = B.s.tasks.set i { T with state := doneState B.s T } ∧ s'.runs = B.s.runs ∧ s'.rows = B.s.rows ∧
-      s'.owed = B.s.owed ∧ Same effs (B.effects ++ told ended ++ tail)) ∧
+      s'.owed = L.s.owed ∧ Same effs (L.effects ++ told ended ++ tail)) ∧
   (¬ T.«at» + 1 > Int64.ofNat T.line.length →
-    Entry B i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
+    Entry L i { T with «at» := T.«at» + 1 } false c "" ended tail s' effs)
 
 /-- `MovedOn` before the restatement: the stepping `B` the move starts from was any that `AttestFrame` allows. -/
 def OldMovedOn (st : Stepping) (k : Nat) (outT : Task) (outEffs : List Effect) : Prop :=
@@ -281,7 +284,9 @@ theorem movesFrom_attests {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e 
   dsimp only at h
   by_cases hl : (B.s.tasks.getD i default).«at» + 1 > Int64.ofNat (B.s.tasks.getD i default).line.length
   · rw [(h.1 hl).1]
-  · exact entry_attests (h.2 hl)
+    try rfl
+  · have he := entry_attests (h.2 hl)
+    exact he
 
 /-- A task's settle keeps whether the plan attests. -/
 theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep st k X Y) :
@@ -507,15 +512,32 @@ theorem solo_frame {A : Stepping} {b : Bool} {extra : List Effect} (h : SoloShap
 
 theorem solo_movesFrom {A : Stepping} {b : Bool} {extra : List Effect} (h : SoloShape A b extra) :
     OldMovesFrom (soloB A b extra) 0 (carried0 soloCase) (ending0 soloCase).1 (ending0 soloCase).2 A.s A.effects := by
-  obtain ⟨-, -, -, -, ht, -, he⟩ := h
+  obtain ⟨-, ho, -, -, ht, -, he⟩ := h
   have hgt : ({ soloTask with wait := "" } : Task).«at» + 1 >
       Int64.ofNat ({ soloTask with wait := "" } : Task).line.length := by
     decide +kernel
   unfold OldMovesFrom
   dsimp only
-  refine ⟨fun _ => ⟨?_, rfl, rfl, rfl, he⟩, fun h => absurd hgt h⟩
-  rw [ht]
-  cases b <;> rfl
+  -- the solo task is owed nothing at its place, so its leaving withdraws nothing
+  have hlv : leavingOwed (soloB A b extra).s.owed ((soloB A b extra).s.tasks.getD 0 default).id
+      ((soloB A b extra).s.tasks.getD 0 default).«at» = [] := by
+    show leavingOwed A.s.owed ({ soloTask with wait := "" } : Task).id ({ soloTask with wait := "" } : Task).«at» = []
+    rw [ho]; decide +kernel
+  have hfl : (soloB A b extra).s.owed.filter (fun o => !(o.task == ((soloB A b extra).s.tasks.getD 0 default).id &&
+      o.place == ((soloB A b extra).s.tasks.getD 0 default).«at»)) = A.s.owed := by
+    show A.s.owed.filter (fun o => !(o.task == ({ soloTask with wait := "" } : Task).id &&
+      o.place == ({ soloTask with wait := "" } : Task).«at»)) = A.s.owed
+    rw [ho]; decide +kernel
+  refine ⟨fun _ => ⟨?_, rfl, rfl, hfl.symm, ?_⟩, fun h => absurd hgt h⟩
+  · rw [ht]
+    cases b <;> rfl
+  · show Same A.effects ((soloB A b extra).effects ++ emitted (mootOf (soloB A b extra).s.issue Core.NoLongerWanted)
+      (soloB A b extra).s.lastEffect (leavingOwed (soloB A b extra).s.owed ((soloB A b extra).s.tasks.getD 0 default).id
+        ((soloB A b extra).s.tasks.getD 0 default).«at») ++ told (ending0 soloCase).1 ++
+      [endStepOf (workedEnd (ending0 soloCase).2)])
+    rw [hlv]
+    simp only [emitted, List.append_nil]
+    exact he
 
 theorem solo_ends : EndsStep soloCase.s soloTask [endStepOf (workedEnd (ending0 soloCase).2)] := by
   decide +kernel
