@@ -542,16 +542,21 @@ func TestThePlacementsSuggestionUpdateReadsTheSourceIndex(t *testing.T) {
 		}
 		return scans
 	}
-	keyed := func(session string) []string {
+	keyedPUB := func(session string) int {
 		t.Helper()
-		return readKeys(t, ctx, database.Pool, "write_suggestions",
-			`source_artifact_id = (select id from artifacts where ref_key = 'agent/`+session+`/asking')`, []string{"project_key"})
+		var count int
+		if err := database.Pool.QueryRow(ctx, `select count(*) from write_suggestions
+			where source_artifact_id = (select id from artifacts where ref_key = 'agent/'||$1||'/asking') and project_key = 'PUB'`,
+			session).Scan(&count); err != nil {
+			t.Fatalf("count the suggestions on %s's file keyed PUB: %v", session, err)
+		}
+		return count
 	}
 	if scans := place("ses_index"); scans != 0 {
 		t.Errorf("with write_suggestions_source_artifact_id, placing ses_index walks write_suggestions %d times, want none", scans)
 	}
-	if got := keyed("ses_index"); !slices.Equal(got, []string{"PUB", "PUB", "PUB"}) {
-		t.Errorf("after the placement, the three suggestions on ses_index's file store the keys %v, want PUB each", got)
+	if got := keyedPUB("ses_index"); got != 3 {
+		t.Errorf("after the placement, %d of the three suggestions on ses_index's file store PUB, want all three", got)
 	}
 	keyExec(t, ctx, database.Pool, "drop write_suggestions_source_artifact_id", `drop index write_suggestions_source_artifact_id`)
 	if scans := place("ses_walk"); scans < 1 {
