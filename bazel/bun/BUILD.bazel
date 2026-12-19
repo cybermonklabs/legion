@@ -61,6 +61,28 @@ bun_test(
     script = None,
 )
 
+# A `git_index = True` target whose `before` commits its copy, as pi-legion's lanes do
+# (git-index-commit.test.ts): the commit holds every file the index lists, which needs the objects
+# git add writes.
+bun_test(
+    name = "git_index_commit_test",
+    srcs = ["git-index-commit.test.ts"],
+    before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
+    git_index = True,
+    install = False,
+    script = None,
+)
+
+# A `git_index = "ids"` target (git-index-ids.test.ts): its index lists the declared files with
+# their object ids, a work-tree grep reads them, and the repository holds no object.
+bun_test(
+    name = "git_index_ids_test",
+    srcs = ["git-index-ids.test.ts"],
+    git_index = "ids",
+    install = False,
+    script = None,
+)
+
 # runner.sh's copy of a target's files (runner.test.ts says what each row holds): a runfile-only
 # file stays out of the copy when its kind, which the target's rule takes from Bazel, is generated,
 # and one that is a source file, or of no known kind, is refused, link or real file.

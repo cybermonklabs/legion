@@ -38,10 +38,12 @@ runs in the sandbox under block-network. A Bun target's Postgres is postgres_bun
 client requires; the postgres and postgres_pg_stat services, at one iteration, are refused.
 
 A test with `git_index` makes its copy a git repository whose index holds the declared source
-files the copy holds, by object id and with no object written (runner.sh --git-index):
-`<name>_tracked`, a tracked_paths list of the main repository's source files among the target's
-data, is a declared input of the test, so a change to which files the target declares changes its
-key, and the run reads no checkout's own index.
+files the copy holds (runner.sh --git-index): `<name>_tracked`, a tracked_paths list of the main
+repository's source files among the target's data, is a declared input of the test, so a change to
+which files the target declares changes its key, and the run reads no checkout's own index. With
+`git_index = True` the index is git add's, which writes each file's object, so a `before` can commit
+the copy; with `git_index = "ids"` it holds object ids alone and no object is written (runner.sh
+--git-index-ids), for a target that only lists or greps a large tree.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
@@ -154,6 +156,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
         if install or "no-sandbox" not in (tags or []):
             fail("%s: a run in the checkout takes install = False and the tag no-sandbox" % name)
         options.append("--checkout")
+    if git_index not in [False, True, "ids"]:
+        fail("%s: git_index is %r: take True (git add: objects written, so a before can commit) or \"ids\" (object ids alone)" % (name, git_index))
     if git_index and checkout:
         fail("%s: a run in the checkout runs in a git repository already, so it takes no git_index" % name)
     if store_in_copy:
@@ -212,6 +216,8 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             visibility = ["//visibility:private"],
         )
         options += ["--git-index", "$(rlocationpath :%s)" % tracked]
+        if git_index == "ids":
+            options.append("--git-index-ids")
         data = data + [":" + tracked]
         # The list is read under TEST_SRCDIR; the copy does not hold it.
         env["BUN_RUNNER_RUNFILE_ONLY_GIT_INDEX"] = "$(rlocationpath :%s)" % tracked
@@ -331,7 +337,9 @@ def bun_test(
       checkout: run in the checkout, not in a copy, for tests that read git's index of the whole
         tree: their data is //:tree, and they take install = False and the tag no-sandbox.
       git_index: make the copy a git repository whose index holds the declared source files it
-        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks.
+        holds (`<name>_tracked`), for tests that ask git which files the checkout tracks: True
+        writes each file's object (git add), so a `before` can commit the copy; "ids" indexes
+        object ids alone, writing no object, for a target that only lists or greps a large tree.
       store_in_copy: put the install's store inside the copy (hard links where the filesystem
         allows them) for tests that hold what a build reads to paths inside the repository.
       env: the environment the tests read beyond the runner's.
