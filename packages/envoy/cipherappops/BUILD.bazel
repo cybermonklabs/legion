@@ -13,9 +13,14 @@ go_library(
 
 go_test(
     name = "cipherappops_test",
-    srcs = ["cipherappops_test.go"],
+    srcs = [
+        "cipherappops_test.go",
+        "holders_print_test.go",
+    ],
+    embed = [":cipherappops"],
     deps = [
-        ":cipherappops",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
     ],
 )
