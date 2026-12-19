@@ -92,6 +92,22 @@ function snapshot(storage: Storage): Record<string, string> {
   return items;
 }
 
+/** `storage` as a second tab listed it before the first tab's move removed its keys: reads answer
+ *  `listed`, and every write goes to `storage`, as both tabs' writes go to one `localStorage`. */
+function asListedBefore(listed: Record<string, string>, storage: Storage): Storage {
+  const keys = Object.keys(listed);
+  return {
+    clear: () => storage.clear(),
+    getItem: (key) => listed[key] ?? null,
+    key: (index) => keys[index] ?? null,
+    get length() {
+      return keys.length;
+    },
+    removeItem: (key) => storage.removeItem(key),
+    setItem: (key, value) => storage.setItem(key, value),
+  } as Storage;
+}
+
 /** Whether the store holds `row` as a saved row of its document, for its login. */
 async function recorded(row: UnloadRow): Promise<boolean> {
   const rows = await readKeptRows(row.artifactId, row.login);
@@ -276,6 +292,81 @@ test("a kept edit whose keys are taken through the store's own tries is recorded
   expect(outcome).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
   expect(await recorded(kept)).toBe(true);
   expect(keys.map((key) => storage.getItem(key))).toEqual([null]);
+});
+
+// Two tabs of one profile load at the same time and both move the same kept input. The second
+// listed the keys before the first removed them, and opens its store after the first tab's rows
+// are written, so no key of its own is taken and nothing refuses its writes. Every edit the going
+// page kept is one edit: the store must hold it once, whichever tab records it.
+test("a kept edit two tabs both move is stored once", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const kept = rowsTyped(artifact, 19, " one", " two", " three");
+  const [sample] = kept;
+  if (sample === undefined) throw new Error("rows");
+  writeUnloadFallback(kept, storage, "tab-a");
+  const asTheSecondTabListedThem = asListedBefore(snapshot(storage), storage);
+
+  const first = await moveUnloadFallback(storage);
+  const second = await moveUnloadFallback(asTheSecondTabListedThem);
+
+  expect(first.recorded, "the first tab moved all three").toBe(3);
+  const stored = await readKeptRows(artifact, sample.login);
+  expect(
+    stored.map((row) => Buffer.from(row.update).toString("base64")),
+    "each edit is stored once"
+  ).toEqual(kept.map((row) => Buffer.from(row.update).toString("base64")));
+  expect(second.unrecorded, "the second tab holds nothing back").toEqual([]);
+  expect(Object.keys(snapshot(storage)), "no key is left behind").toEqual([]);
+});
+
+/** Gives this process the Web Locks API, as a browser gives it to every tab of one profile: each
+ *  name's holders run one after another. */
+function withWebLocks(): void {
+  const chains = new Map<string, Promise<unknown>>();
+  const locks = {
+    request: (name: string, run: () => Promise<unknown>) => {
+      const before = chains.get(name) ?? Promise.resolve();
+      const done = before.then(run, run);
+      chains.set(
+        name,
+        done.then(
+          () => {},
+          () => {}
+        )
+      );
+      return done;
+    },
+  };
+  Object.defineProperty(globalThis.navigator, "locks", { configurable: true, value: locks });
+  cleanups.push(() => Reflect.deleteProperty(globalThis.navigator, "locks"));
+}
+
+// The Web Locks API, where the browser has it: one tab of a browser moves kept input at a time,
+// so two tabs that load together never record one edit twice, in any order of their lists, opens
+// and writes. The second tab's move waits, and lists nothing once the first has removed the keys.
+test("one tab moves kept input at a time where the browser has Web Locks", async () => {
+  const storage = profileStorage();
+  const artifact = artifactId();
+  const kept = rowsTyped(artifact, 23, " one", " two");
+  const [sample] = kept;
+  if (sample === undefined) throw new Error("rows");
+  writeUnloadFallback(kept, storage, "tab-a");
+  withWebLocks();
+
+  const [first, second] = await Promise.all([
+    moveUnloadFallback(storage),
+    moveUnloadFallback(storage),
+  ]);
+
+  expect([first.recorded, second.recorded], "one move did it all, the other found nothing").toEqual(
+    [2, 0]
+  );
+  const stored = await readKeptRows(artifact, sample.login);
+  expect(stored.map((row) => Buffer.from(row.update).toString("base64"))).toEqual(
+    kept.map((row) => Buffer.from(row.update).toString("base64"))
+  );
+  expect(Object.keys(snapshot(storage))).toEqual([]);
 });
 
 // A run whose store fails to open - a browser that refuses the read of its client's last row -

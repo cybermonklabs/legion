@@ -170,8 +170,12 @@ async function documentHolds(row: UnloadRow): Promise<boolean> {
 /**
  * Moves every edit a page kept in `storage` as it went into the store, each as a saved row of its
  * document with what the going page's store would have held, and removes the key of each it
- * recorded. It lists the keys in this task, before it waits for anything, and removes no key it
- * did not list: a key a tab writes after that stays. One tab's edits of a document are recorded in
+ * recorded. One tab of a browser moves at a time (`MOVE_LOCK`, the Web Locks API), so two tabs
+ * that load together cannot each record the same kept edit; where the browser has no Web Locks,
+ * an edit the document already holds, byte for byte, is counted as recorded and written no second
+ * time. It lists the keys in the task that holds the lock, before it waits for anything, and
+ * removes no key it did not list: a key a tab writes after that stays. One tab's edits of a
+ * document are recorded in
  * the order it made them, after the rows its store already holds; a refused record, or a store
  * that fails to open, keeps its key and every later key of that run, each of which builds on it,
  * for the next move, and answers them as unrecorded, while every other run is still moved. A
@@ -185,6 +189,17 @@ async function documentHolds(row: UnloadRow): Promise<boolean> {
 export async function moveUnloadFallback(
   storage: Storage = window.localStorage
 ): Promise<MoveOutcome> {
+  const locks = globalThis.navigator?.locks;
+  if (locks === undefined) {
+    return await moveListedKeys(storage);
+  }
+  return await locks.request(MOVE_LOCK, () => moveListedKeys(storage));
+}
+
+/** The name every tab of a browser moves kept input under, so one moves at a time. */
+const MOVE_LOCK = "legion-proof-editor-kept-input-move";
+
+async function moveListedKeys(storage: Storage): Promise<MoveOutcome> {
   const runs = new Map<string, { key: string; row: UnloadRow; time: number }[]>();
   for (let index = 0; index < storage.length; index += 1) {
     const key = storage.key(index);
@@ -228,9 +243,23 @@ export async function moveUnloadFallback(
       inMemory += run.length;
       continue;
     }
+    // What the document already holds, read once for the run: another tab that loaded at the same
+    // time may have moved these very edits, and its rows took no key of this store's
+    // (`PendingEdits.record`), so nothing would refuse a second copy of them.
+    const held = (
+      await readKeptRows(first.artifactId, first.login).catch((error: unknown) => {
+        console.error("Could not read the document's rows before moving kept edits into it", error);
+        return [];
+      })
+    ).map(({ update }) => update);
     let taken = 0;
     try {
       for (const { key, row } of run) {
+        if (held.some((update) => sameBytes(update, row.update))) {
+          recorded.push(key);
+          taken += 1;
+          continue;
+        }
         try {
           await store.record(row.update, row.at).written;
         } catch (error) {

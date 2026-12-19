@@ -696,6 +696,11 @@ test("Apply is held while its write is out, keeps the focus, and takes no second
       await writing.promise;
     });
     await waitFor(() => expect(transport.connections).toHaveLength(2));
+    // The reads the applied rows ask for land after the assertions above: they are let in here,
+    // so React applies them inside `act` and not as this row ends.
+    await act(async () => {
+      await Promise.resolve();
+    });
   } finally {
     writing.resolve();
     applyKeptRows.mockRestore();
