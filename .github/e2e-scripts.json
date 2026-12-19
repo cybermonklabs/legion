@@ -445,7 +445,7 @@
       "omp": false,
       "evidence_variable": "FIRST_MESSAGE_POD_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener and this head's worker image; it needs no external credential.",
+      "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; it needs no external credential.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
