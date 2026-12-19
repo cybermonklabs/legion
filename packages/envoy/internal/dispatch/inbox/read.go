@@ -83,6 +83,9 @@ func Read(ctx context.Context, pool *store.Pool, r Request) (Page, error) {
 	}, func(context.Context) error {
 		var err error
 		askPage, err = readHalf(exportCtx, exporter, asks)
+		if err == nil {
+			_, err = readHalf(exportCtx, exporter, asks)
+		}
 		endReadOnly(exportCtx, exporter)
 		return err
 	})
