@@ -495,10 +495,10 @@ theorem b1_report (reaches : Notice → Prop) : NextMove reaches b1 (b1.tasks.ge
   .report (by decide +kernel) (by decide +kernel)
 
 theorem acts1_plant : FactActs stepWith 210 [] [] b1 [] acts1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 theorem acts1_copy : FactActs step 210 [] [] b1 [] acts1 := by
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- s2's rule on the first fact: the report writes a fail of `a`, whose own pull request merged to main, from `c`'s
 own row's approval; `a` is not returned (`revocable`) and stands as on main (finished); `c` waits for attestation, its

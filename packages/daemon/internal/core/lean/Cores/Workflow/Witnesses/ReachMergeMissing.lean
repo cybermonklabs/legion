@@ -164,7 +164,7 @@ def acts1 : List Act := [.event (NewReport 200 tReport)]
 def r1 : State := factOf step r0 acts1 210 [] []
 
 theorem acts1_ok : FactActs step 210 [] [] r0 [] acts1 := by
-  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
+  refine ⟨trivial, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `t`'s pass of `w` at `hw`, read at `h`. -/
 def tPassW : Attestation :=
