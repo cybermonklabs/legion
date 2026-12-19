@@ -324,18 +324,22 @@ theorem phaseAt_view {t u : Task} (hv : view u = view t) : phaseAt u = phaseAt t
   rw [Rows.stepAt_congr hl, hpl]
 
 /-- The idle history in `b` of a task of `t`'s view: an owed start as given, the open run as given, and the
-acceptance, the merge into another issue's branch and the merge whose own pull request is open as `t`'s (the task's own
-pull request is in its view). -/
+acceptance, the merge into another issue's branch and the merge whose own pull request is open, closed, or on main with
+the close held as `t`'s (the task's own pull request is in its view; the close's hold is `a`'s). -/
 theorem idleCarried_of {a b : State} {t u : Task} (h : IdleCarried a t) (hv : view u = view t)
+    (hch : b.closeHeld = a.closeHeld)
     (hso : StartOwed a t → IdleCarried b u) (hor : OpenRunAt a t → IdleCarried b u) : IdleCarried b u := by
   obtain ⟨-, -, -, hpl, -, -, -, -, hps, hpb⟩ := view_eq hv
+  have hom : onMainByOwnPullRequest u = onMainByOwnPullRequest t := by
+    unfold onMainByOwnPullRequest; rw [hps, hpb]
   rcases h with h | h | h | ⟨h1, h2, h3⟩ | ⟨h1, h2⟩ | h
   · exact hso h
   · exact hor h
   · exact Or.inr (Or.inr (Or.inl (by rw [phaseAt_view hv]; exact h)))
   · exact Or.inr (Or.inr (Or.inr (Or.inl
       ⟨by rw [phaseAt_view hv]; exact h1, by rw [hps]; exact h2, by rw [hpb]; exact h3⟩)))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨by rw [phaseAt_view hv]; exact h1, by rw [hps]; exact h2⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
+      ⟨by rw [phaseAt_view hv]; exact h1, by rw [hps, hom, hch]; exact h2⟩))))
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (by rw [hpl]; exact h)))))
 
 theorem startOwed_of {a b : State} {t u : Task} (h : StartOwed a t) (hv : view u = view t)
@@ -401,7 +405,7 @@ theorem Same.l {a b : State} (h : Same a b) : SameL a b :=
 theorem carried_same {a b : State} (hS : SameL a b) {t u : Task} (hv : view u = view t) (h : Carried a t) :
     Carried b u :=
   carried_of h hv hS.attests hS.closeHeld
-    (fun _ hi => idleCarried_of hi hv
+    (fun _ hi => idleCarried_of hi hv hS.closeHeld
       (fun ho => Or.inl (startOwed_of ho hv fun o hm _ _ => hS.owed ▸ hm))
       (fun hr => Or.inr (Or.inl (openRunAt_of hr hv hS.openRuns hS.generation))))
     (fun _ _ hh => by
@@ -683,7 +687,7 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
     have hp' : (t.id, t.«at») ∉ P := by rw [hid, hat]; exact hp
     refine carried_of (Ledger.carried h.ledger t htm hp') hv.symm hS.attests hS.closeHeld ?_ ?_
     · intro hi hic
-      refine idleCarried_of hic hv.symm (fun ho => ?_) (fun hr => ?_)
+      refine idleCarried_of hic hv.symm hS.closeHeld (fun ho => ?_) (fun hr => ?_)
       · rcases hstart t htm hi hp' ho with ho | hr
         · exact Or.inl (startOwed_of ho hv.symm fun o hm _ _ => hm)
         · exact Or.inr (Or.inl (openRunAt_of hr hv.symm hS.openRuns hS.generation))
@@ -984,7 +988,7 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
     have hp' : (t.id, t.«at») ∉ P := by rw [hid, hat]; exact hp
     refine carried_of (Ledger.carried h.ledger t htm hp') hv.symm hS.attests hS.closeHeld ?_ ?_
     · intro _ hic
-      exact idleCarried_of hic hv.symm
+      exact idleCarried_of hic hv.symm hS.closeHeld
         (fun ho => Or.inl (startOwed_of ho hv.symm fun o hm _ _ => hS.owed ▸ hm))
         (fun hr => Or.inr (Or.inl (openRunAt_of hr hv.symm hS.openRuns hS.generation)))
     · intro hr hwa _
@@ -1314,7 +1318,7 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     · have hp : (v.id, v.«at») ∉ P := fun hp => hq (hPQ _ hp hne)
       refine carried_of (Ledger.carried h.ledger v hva hp) rfl hS.attests hS.closeHeld ?_ ?_
       · intro _ hic
-        exact idleCarried_of hic rfl
+        exact idleCarried_of hic rfl hS.closeHeld
           (fun ho => Or.inl (startOwed_of ho rfl fun o hm _ _ => hS.owed ▸ hm))
           (fun hr => Or.inr (Or.inl (openRunAt_of hr rfl hS.openRuns hS.generation)))
       · exact fun _ _ hhs => hwv v hva hne hhs
