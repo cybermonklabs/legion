@@ -9,8 +9,8 @@ import (
 // that hold it and the triggers that mark each write of them, so that a later reader can tell
 // whether every write since was marked. SQL hashes, as one statement runs, the oid and file node
 // of each table, the oid and xmin of each trigger with its function's oid and xmin, the oid and
-// xmin of each function, the oid and definition of each function named as a definition, and the
-// row each extra part selects. It answers the empty string where
+// xmin of each function, the oid, xmin and definition of each function named as a definition, and
+// the row each extra part selects. It answers the empty string where
 // one of them is missing or a trigger does not fire in every session (`tgenabled` other than
 // `A`): a trigger disabled, or turned back on for ordinary sessions only, as a data-only restore
 // with --disable-triggers leaves it (ENABLE TRIGGER ALL), misses writes and changes nothing the
@@ -24,9 +24,11 @@ import (
 // LOGGED, SET UNLOGGED or SET ACCESS METHOD, is not MVCC-safe, so a reader or a worker whose
 // snapshot is older than it reads the table empty and must not take it for the table it was, nor
 // store what it read under the identity the table has since. Such a snapshot gets the empty
-// identity. A function the reader's own statement runs is hashed by its definition for a like
-// reason, since a statement runs a function as it stands, whatever its snapshot: Definitions names
-// such functions.
+// identity. An unlogged table gets it too: a crash resets it to empty in the file node it had,
+// firing no trigger. A function the reader's own statement runs is hashed by its definition for a
+// like reason, since a statement runs a function as it stands, whatever its snapshot, and by its
+// row's xmin: a body replaced and then restored has its old definition again, while a count made
+// between the two ran the replaced body. Definitions names such functions.
 //
 // Each object is looked up by its name as the statement runs (to_regclass, to_regprocedure),
 // through the search path that resolves the statement's own table names: a '...'::regclass
@@ -38,7 +40,7 @@ type StorageIdentity struct {
 	Triggers  []StorageTrigger
 	Functions []string
 	// Definitions are functions the reader's own statement calls, hashed by their definition
-	// (pg_get_functiondef), which a setting or a new body changes.
+	// (pg_get_functiondef), which a setting or a new body changes, and by their row's xmin.
 	Definitions []string
 	// Parts are selects of one text column named part, each answering one row, hashed beside
 	// the catalog's rows: a value of the storage's own, such as an epoch a worker raises. A part
@@ -58,7 +60,7 @@ func (s StorageIdentity) SQL() string {
 		// The file node is compared in the select list, not the join: a condition on pg_class
 		// alone is pushed into its scan, which would run pg_relation_filenode on every row of the
 		// catalog instead of the tables named here.
-		arms = append(arms, `select case when c.relfilenode = pg_relation_filenode(c.oid)
+		arms = append(arms, `select case when c.relfilenode = pg_relation_filenode(c.oid) and c.relpersistence = 'p'
 			then concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) end as part
 		from unnest(array[`+QuoteLiterals(s.Tables)+`]) as kept(name)
 		join pg_class c on c.oid = to_regclass(kept.name)`)
@@ -79,7 +81,7 @@ func (s StorageIdentity) SQL() string {
 		join pg_proc p on p.oid = to_regprocedure(kept.signature)`)
 	}
 	if len(s.Definitions) > 0 {
-		arms = append(arms, `select concat_ws(' ', 'definition', p.proname, p.oid, md5(pg_get_functiondef(p.oid)))
+		arms = append(arms, `select concat_ws(' ', 'definition', p.proname, p.oid, p.xmin, md5(pg_get_functiondef(p.oid)))
 		from unnest(array[`+QuoteLiterals(s.Definitions)+`]) as kept(signature)
 		join pg_proc p on p.oid = to_regprocedure(kept.signature)`)
 	}

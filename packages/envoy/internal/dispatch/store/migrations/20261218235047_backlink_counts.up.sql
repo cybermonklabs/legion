@@ -42,9 +42,10 @@
 -- and no pending row that reaches it. The storage identity (refs' keptCountStorage,
 -- store.StorageIdentity) hashes the oid and file node of the twelve relations and of these four
 -- tables, every column of the twelve, the oid and xmin of each marking trigger and guard in mode A
--- with its function and of the functions the triggers call, the definition of the three functions
--- the count calls, the check ask_blocks_node_names_its_ask, and the epoch; it is empty while a
--- trigger is missing or in another mode, while one of the twelve has a child table, or where the
+-- with its function and of the functions the triggers call, the oid, xmin and definition of the
+-- three functions the count calls, the check ask_blocks_node_names_its_ask, and the epoch; it is
+-- empty while a trigger is missing or in another mode, while one of the twelve has a child table,
+-- while one of the sixteen is unlogged, which a crash would empty with no mark, or where the
 -- snapshot names a file node other than the one a table stands in, as after a TRUNCATE or a
 -- rewriting ALTER TABLE that committed after it. The worker stores nothing while the triggers'
 -- and the functions' definitions are not the build's own (refs' keptCountManifest), so a trigger

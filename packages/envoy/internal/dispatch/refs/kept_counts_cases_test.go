@@ -480,10 +480,11 @@ func TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity(t *te
 
 // A counted relation with no marking triggers, as between two of the trigger migrations, or one of
 // its triggers renamed, or a function the count calls replaced or given a setting, or the check
-// that a part's node id names its own ask dropped, which refuses a part row that names another:
-// the storage identity is empty or changed, every read is live, and the workers store nothing,
-// the identity being empty or the triggers and functions not this build's. A worker that deletes
-// every count first finds none stored after its units.
+// that a part's node id names its own ask dropped, which refuses a part row that names another, or
+// a counted relation or one of the count's own tables made unlogged, which a crash would empty
+// with no mark: the storage identity is empty or changed, every read is live, and the workers
+// store nothing, the identity being empty or the triggers and functions not this build's. A worker
+// that deletes every count first finds none stored after its units.
 func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -525,6 +526,14 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 			w.write(misnamed, w.ids.other, w.ids.ask)
 			w.settle()
 			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'cites-a-misnamed-part', 'ask_block', 'ask/' || $1 || '#bz', 'mentions')`, w.ids.ask)
+		}, true},
+		{"refs made unlogged", func(w *keptWorld) {
+			w.exec(`alter table refs set unlogged`)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
+		}, true},
+		{"backlink_marks made unlogged", func(w *keptWorld) {
+			w.exec(`alter table backlink_marks set unlogged`)
+			w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'after-unlogged', 'ask', $1, 'mentions')`, w.ids.ask)
 		}, true},
 	}
 	for _, c := range cases {
@@ -607,8 +616,8 @@ func TestACountFromAnOlderSnapshotNeverReplacesANewerOne(t *testing.T) {
 // A rewrite that is not MVCC-safe and changes no catalog row the other parts of the storage
 // identity read (SET UNLOGGED here; SET LOGGED and SET ACCESS METHOD alike) commits between a
 // unit's first statement and its count. The unit's snapshot reads the rewritten table empty, and
-// names the file node the table had, so its identity is empty and it stores nothing; the next unit
-// counts the table as it stands.
+// names the file node the table had, so its identity is empty and it stores nothing; once refs is
+// logged again, the next unit counts the table as it stands.
 func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
@@ -628,9 +637,58 @@ func TestARewriteAfterAUnitsSnapshotLeavesTheUnitNothingToStore(t *testing.T) {
 		t.Fatalf("a count whose snapshot is older than the rewrite of refs answered %v, want %v", err, errUnstored)
 	}
 	_ = tx.Rollback(w.ctx)
+	w.exec(`alter table refs set logged`)
 	w.settle()
 	w.requireAsLive("after the rewrite of refs")
 	w.requireStored(ask, "after the rewrite of refs")
+}
+
+// A function the count calls is replaced between a unit's read of the storage identity and its
+// count, and restored once the unit commits. The unit counted under the replaced body, and its
+// stored count carries the identity it read before; the restored function has its old definition
+// but another catalog row, so every read counts live. Its control hashes the definition alone: the
+// identity is the old one again, and the read answers the replaced body's count.
+func TestAFunctionReplacedAndRestoredAroundAUnitsCountLeavesItsCountUntrusted(t *testing.T) {
+	t.Parallel()
+	w := newKeptWorld(t)
+	w.pointer()
+	w.settle()
+	ask := w.ids.ask
+	var restore string
+	if err := w.pools[0].QueryRow(w.ctx, `select pg_get_functiondef('public.block_ref_listed(text[], text)'::regprocedure)`).Scan(&restore); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := w.workers[0].begin(w.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(w.ctx) }()
+	storage, err := w.workers[0].trustedStorage(w.ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.exec(`create or replace function public.block_ref_listed(to_types text[], to_id text) returns boolean language sql stable as $$ select $1 is null $$`)
+	statement, _ := backlinkCountSQL("ask", AskBacklinkExclusions, true)
+	count, keys, deltas, err := keptAskParts(w.ctx, tx, statement, ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(w.ctx, `update backlink_counts set storage = $2, count = $3, keys = $4, deltas = $5, counted_at = now()
+		where target_kind = 'ask' and target_id = $1`, ask, storage, count, keys, deltas); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.exec(restore)
+	live, err := BacklinkCounts(w.ctx, w.pools[0], model.Actor{}, "ask", []string{ask}, AskBacklinkExclusions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if int64(live[ask]) == count {
+		t.Fatalf("the replaced body counts the ask %d, as the restored one does", count)
+	}
+	w.requireAsLive("after the function was replaced and restored around a unit's count")
 }
 
 // keptTextArray and keptBigintArray are SQL literals of an array.
