@@ -374,7 +374,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
         ],
       },
     });
-    expect(tools.updated(TASK, "task", progress("running"))).toBe(true);
+    expect(tools.updated(TASK, "task", progress("running"), 5_100)).toBe(true);
     const running = {
       activity: "Printing current date",
       recentCalls: [
@@ -392,9 +392,27 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.entry(branch.find((each) => each.message?.toolCallId === TASK));
     expect(tools.subagents()[0]).toMatchObject(running);
 
-    expect(tools.updated(READ, "bash", { details: {} })).toBe(false);
-    tools.updated(TASK, "task", progress("completed"));
+    expect(tools.updated(READ, "bash", { details: {} }, 5_200)).toBe(false);
+    tools.updated(TASK, "task", progress("completed"), 5_900);
     expect(tools.subagents()[0]).toMatchObject({ endedAt: 5_900, state: "completed" });
+  });
+
+  test("a child's end holds against every record of it running written before the end, its live progress and the copy its call's journal took", () => {
+    const { tools } = session([]);
+    tools.restore([], 0);
+    tools.started(TASK, "Running parallel subagents", 5_000);
+    // The child's run began after its call's setup, so its run time counts from a later start
+    // than its call's.
+    const row = (status: string, durationMs: number) => ({
+      details: { progress: [{ assignment: "Set up first", durationMs, id: "Late", status }] },
+    });
+    tools.updated(TASK, "task", row("running", 0), 5_100);
+    tools.updated(TASK, "task", row("running", 3_000), 9_000);
+    tools.updated(TASK, "task", row("completed", 3_300), 9_400);
+    const copied = toolResult(TASK, "task", 5_050, row("running", 0).details);
+    tools.entry(journal(copied));
+    expect(tools.subagents().map(({ id, state }) => [id, state])).toEqual([["Late", "completed"]]);
+    expect(tools.describer.result(copied, copied.content)?.status).toBe("completed");
   });
 
   test("a child's cursor pages its own session file's rows, and no cursor reaches a file the session's records do not name", async () => {
@@ -494,6 +512,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
     tools.started("b1", "Sleeping for 2400 seconds", 1_100);
     publisher.record("frames", call, false, undefined, "journal");
     tools.ended("b1", "bash", result, false, 1_500);
+    // The extension takes the redraws when the call ends, before the result's frame goes out.
+    expect(tools.takeRedraws()).toEqual(["b1"]);
     tools.entry(journal(result));
     publisher.record("frames", result, false, undefined, "journal");
     const statuses = () => {
@@ -504,8 +524,8 @@ describe("Oh My Pi's tool calls in the live view", () => {
     expect(tools.takeRedraws()).toEqual([]);
 
     // Output the job streams after the call returned moves nothing.
-    expect(tools.updated("b1", "bash", { details: background("running") })).toBe(false);
-    expect(tools.updated("b1", "bash", { details: background("completed") })).toBe(true);
+    expect(tools.updated("b1", "bash", { details: background("running") }, 1_600)).toBe(false);
+    expect(tools.updated("b1", "bash", { details: background("completed") }, 1_700)).toBe(true);
     expect(tools.takeRedraws()).toEqual(["b1"]);
     expect(statuses()).toEqual(["completed", "completed"]);
     expect(tools.takeRedraws()).toEqual([]);
@@ -552,7 +572,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       { id: "Stopped", status: "aborted" },
       { id: "Done", status: "completed" },
     ];
-    tools.updated(TASK, "task", { details: { progress } });
+    tools.updated(TASK, "task", { details: { progress } }, 1_500);
     tools.ended(
       TASK,
       "task",
@@ -593,6 +613,24 @@ describe("Oh My Pi's tool calls in the live view", () => {
       3_000
     );
     expect(states()).toEqual(ended);
+  });
+
+  test("a task call whose own result is no error reads failed where a child it started failed", () => {
+    const { tools } = session([]);
+    tools.restore([], 0);
+    const statusOf = (toolCallId: string, results: readonly Record<string, unknown>[]) => {
+      tools.started(toolCallId, "Running subagents", 1_000);
+      tools.ended(toolCallId, "task", { details: { results } }, false, 2_000);
+      const result = toolResult(toolCallId, "task", 2_000, { results });
+      return tools.describer.result(result, result.content)?.status;
+    };
+    expect(
+      statusOf("t1", [
+        { exitCode: 0, id: "Fine", output: "Done." },
+        { error: "exited", exitCode: 1, id: "Broke", output: "" },
+      ])
+    ).toBe("failed");
+    expect(statusOf("t2", [{ exitCode: 0, id: "Also", output: "Done." }])).toBe("completed");
   });
 
   test("a child's last calls take their status from its own file, a backgrounded one in progress until the file records its job's end", async () => {
@@ -638,7 +676,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
         ],
       },
     });
-    tools.updated(TASK, "task", progress("running"));
+    tools.updated(TASK, "task", progress("running"), 1_000);
     await until("the child's file read", () => changes >= 1);
     expect(tools.subagents()[0]?.recentCalls).toEqual([
       {
@@ -659,7 +697,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
         type: "custom_message",
       })
     );
-    tools.updated(TASK, "task", progress("completed"));
+    tools.updated(TASK, "task", progress("completed"), 2_000);
     await until("the child's file read again", () => changes >= 2);
     expect(tools.subagents()[0]?.recentCalls).toMatchObject([
       { status: "completed", toolName: "bash" },
@@ -709,18 +747,18 @@ describe("Oh My Pi's tool calls in the live view", () => {
     });
     const statuses = () => tools.subagents()[0]?.recentCalls?.map(({ status }) => status);
 
-    tools.updated(TASK, "task", progress(1));
+    tools.updated(TASK, "task", progress(1), 1_000);
     await until("the child's file read", () => changes >= 1);
     expect(statuses()).toEqual(["in_progress"]);
 
     appendFileSync(childFile, ended.slice(40));
-    tools.updated(TASK, "task", progress(2));
+    tools.updated(TASK, "task", progress(2), 2_000);
     await until("the rest of the line read", () => changes >= 2);
     expect(statuses()).toEqual(["completed"]);
 
     const failed = { ...toolResult("k1", "bash", 30, {}), isError: true };
     appendFileSync(childFile, line({ ...journal(failed), id: "c4", parentId: "c1" }));
-    tools.updated(TASK, "task", progress(3));
+    tools.updated(TASK, "task", progress(3), 3_000);
     await until("the other branch read", () => changes >= 3);
     expect(statuses()).toEqual(["failed"]);
   });
@@ -734,7 +772,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       id: `Kid${index}`,
       status: index < 2 ? "running" : "completed",
     }));
-    tools.updated(TASK, "task", { details: { progress } });
+    tools.updated(TASK, "task", { details: { progress } }, 1_000);
     const ids = tools.subagents().map(({ id }) => id);
     expect(ids.slice(0, 2)).toEqual(["Kid0", "Kid1"]);
     expect(ids).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents);
@@ -761,15 +799,25 @@ describe("Oh My Pi's tool calls in the live view", () => {
         })),
       },
     });
-    tools.updated("first", "task", progress("first", 40));
-    tools.updated("second", "task", progress("second", AGENT_STREAM_TOOL_LIMITS.subagents - 34));
+    tools.updated("first", "task", progress("first", 40), 1_000);
+    tools.updated(
+      "second",
+      "task",
+      progress("second", AGENT_STREAM_TOOL_LIMITS.subagents - 34),
+      1_000
+    );
     const kept = tools.subagents().map(({ id }) => id);
     expect(kept).toHaveLength(AGENT_STREAM_TOOL_LIMITS.subagents);
     expect(kept.slice(0, 2)).toEqual(["first-6", "first-7"]);
     expect(tools.omittedSubagents()).toBe(6);
 
-    tools.updated("first", "task", progress("first", 40));
-    tools.updated("second", "task", progress("second", AGENT_STREAM_TOOL_LIMITS.subagents - 34));
+    tools.updated("first", "task", progress("first", 40), 2_000);
+    tools.updated(
+      "second",
+      "task",
+      progress("second", AGENT_STREAM_TOOL_LIMITS.subagents - 34),
+      2_000
+    );
     expect(tools.subagents().map(({ id }) => id)).toEqual(kept);
     expect(tools.omittedSubagents()).toBe(6);
   });
@@ -833,7 +881,7 @@ describe("Oh My Pi's tool calls in the live view", () => {
       const { tools } = session([], "");
       tools.restore([], 0);
       const statusAfter = (ended: (index: number) => boolean) => {
-        tools.updated(TASK, "task", { details: details(ended) });
+        tools.updated(TASK, "task", { details: details(ended) }, 2_000);
         const result = toolResult(TASK, "task", 3_000, details(ended));
         return tools.describer.result(result, result.content)?.status;
       };

@@ -4,7 +4,6 @@ import {
   type AgentStreamHistoryPage,
   type AgentStreamSubagent,
   type AgentStreamSubagentCall,
-  AgentStreamSubagentRoster,
   type AgentStreamSubagentState,
   type AgentStreamToolStatus,
   agentStreamFirstLine,
@@ -19,14 +18,8 @@ import type {
   AgentStreamToolDescriber,
   AgentStreamToolResultFields,
 } from "@legion/pi-shared/agent-stream";
-import {
-  branchCalls,
-  JobLedger,
-  type JobState,
-  jobStateIn,
-  jobStatus,
-  type NamedJob,
-} from "./omp-jobs";
+import { AgentWork, type AgentWorkEnd } from "@legion/pi-shared/agent-work";
+import { branchCalls, jobRecord, jobStateIn, type NamedJob, namedJob } from "./omp-jobs";
 import { childSessionFile, SessionFileCalls, sessionBranch } from "./omp-session-file";
 import {
   callView,
@@ -53,6 +46,17 @@ function isTime(value: unknown): value is number {
 
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** The run time a record gives a child: Oh My Pi writes 0 for one that has not run yet. */
+function runTime(value: unknown): number | undefined {
+  return isCount(value) && value > 0 ? value : undefined;
+}
+
+/** When the journal wrote the entry `raw`, by its own stamp. */
+function entryTime(raw: unknown): number | undefined {
+  const at = Date.parse(String(fields(raw)?.timestamp));
+  return Number.isFinite(at) ? at : undefined;
 }
 
 /** The key an image's cursor names its message by: a tool result by its call, any other message
@@ -140,25 +144,17 @@ interface CallRecord {
   endedAt?: number;
   intent?: string;
   ended?: "completed" | "failed";
-  /** The background job the call's result names: a `task` call's names its first background
-   *  child's. */
-  job?: string;
-  /** A `task` call's own `details.async` state: running until every background child settles. */
-  task?: JobState;
-  /** The status its result's frame last went out with. */
-  shown?: AgentStreamToolStatus;
 }
 
+/** What the session keeps of a child beyond the state of its work, which is `AgentWork`'s. */
 interface Child {
-  /** Oh My Pi's agent id, as its records name it. */
-  readonly id: string;
-  readonly toolCallId: string;
   readonly title: string;
   readonly agent: string | undefined;
-  state: AgentStreamSubagentState;
+  /** When its call started, else when the first record of it was written: a record that says it
+   *  runs dates its run from here, so such a record is older news than any end. */
+  readonly since: number | undefined;
+  /** What the newest record of the end it has says: its output, or what failed. */
   outcome?: string;
-  startedAt?: number;
-  endedAt?: number;
   durationMs?: number;
   toolCount?: number;
   activity?: string;
@@ -175,18 +171,6 @@ interface Child {
   file?: SessionFileCalls;
   reading?: boolean;
   readAgain?: boolean;
-}
-
-/** Gives `child` the state `state` a record says; whether the record says as much as the child's
- *  state, so the rest of what it says is no older. A child's end, once a record gives it, is
- *  final: each of Oh My Pi's records of one child's end says the same end, so a record that says
- *  another says nothing of the child. A record that says less than the child's state is older than
- *  what set it, since Oh My Pi's live progress runs ahead of what its journal writes. */
-function become(child: Child, state: AgentStreamSubagentState): boolean {
-  if (agentStreamSubagentEnded(child.state)) return state === child.state;
-  if (state === "pending" && child.state === "running") return false;
-  child.state = state;
-  return true;
 }
 
 /** A job as the host's own snapshot lists it (`getAsyncJobSnapshot`'s running and recent jobs). */
@@ -235,17 +219,23 @@ interface UnreadStarts {
  * (`takeRedraws`), and the answers to the cursors and images those carry (`answer`, `image`).
  * Everything is read from Oh My Pi's own structured records: the calls' arguments and `intent`,
  * the live `tool_execution_*` events, the journal's `tool_execution_start` entries, each result's
- * `details`, the `async-result` messages and `wait` results, and each child's session file.
+ * `details`, the `async-result` messages and `wait` results, and each child's session file. Of
+ * the work a call starts, each subagent and background job, the records give only the lifecycle
+ * events, and `AgentWork` alone derives its state: each child's, and the status of each call
+ * that started any.
  */
 export class OmpAgentStreamTools {
   readonly #host: OmpAgentStreamHost;
   readonly #calls = new Map<string, CallRecord>();
   #unread: UnreadStarts | undefined;
   #plan: PlanSnapshot = EMPTY_PLAN;
-  readonly #children = new AgentStreamSubagentRoster<Child>({ state: (child) => child.state });
-  #jobs = new JobLedger();
-  /** The calls whose result names a background job that has not ended yet. */
-  readonly #waiting = new Set<string>();
+  /** The calls whose status the work they started moved since the last `takeRedraws`. */
+  readonly #moved = new Set<string>();
+  readonly #work = new AgentWork<Child>({
+    callsMoved: (toolCallIds) => {
+      for (const toolCallId of toolCallIds) this.#moved.add(toolCallId);
+    },
+  });
   /** The child whose own rows a page is being built of, so its images name its file, and the
    *  status its own file gives each of its calls. */
   #scope:
@@ -270,26 +260,24 @@ export class OmpAgentStreamTools {
   /**
    * Reads `branch` again from its start: the call starts of its live part (from `liveStart`, the
    * part the publisher restores) now and those before it when a page asks, its newest to-do list,
-   * and every subagent and background job the live part's records report. Behind a compaction's
-   * cut Oh My Pi keeps in memory a message's role, tool name and error flag and the newest to-do
-   * snapshot whole (`entriesKeptWholeOnPath`), which the to-do walk reads, and a result's details
-   * only in its store, so a subagent or a job recorded only there is not read. A child or a job
-   * whose session process ended before any record ended it reads `incomplete`. So does one the
-   * host's `jobs` (its running and recently ended jobs) no longer lists; one it lists takes the
-   * state it lists, an end its `async-result` message has not recorded yet included.
+   * and the events of every subagent and background job the live part's records report. Behind a
+   * compaction's cut Oh My Pi keeps in memory a message's role, tool name and error flag and the
+   * newest to-do snapshot whole (`entriesKeptWholeOnPath`), which the to-do walk reads, and a
+   * result's details only in its store, so a subagent or a job recorded only there is not read.
+   * The host's `jobs` (its running and recently ended jobs) end each piece of work they list as
+   * ended, an end its `async-result` message has not recorded yet included, and each they no
+   * longer list ends `incomplete`. The events a restore maps move no call to draw again: the
+   * publisher draws a restored session from these records.
    */
   restore(branch: readonly unknown[], liveStart: number, jobs?: readonly OmpJob[]): void {
     this.#calls.clear();
-    this.#children.clear();
-    this.#jobs = new JobLedger();
-    this.#waiting.clear();
+    this.#work.clear();
     this.#plan = EMPTY_PLAN;
     for (let index = liveStart; index < branch.length; index += 1) this.#noteCall(branch[index]);
-    const first = Date.parse(String(fields(branch[liveStart])?.timestamp));
     this.#unread =
       liveStart > 0
         ? {
-            before: Number.isFinite(first) ? first : Number.POSITIVE_INFINITY,
+            before: entryTime(branch[liveStart]) ?? Number.POSITIVE_INFINITY,
             branch,
             end: liveStart,
           }
@@ -303,25 +291,24 @@ export class OmpAgentStreamTools {
     for (let index = liveStart; index < branch.length; index += 1) {
       this.#noteChildren(branch[index]);
     }
-    if (jobs === undefined) return;
-    for (const child of this.#children.values()) {
-      if (agentStreamSubagentEnded(child.state)) continue;
-      const job = jobs.find((each) => each.agentId === child.id || each.id === child.id);
-      const state = job === undefined ? "incomplete" : jobStateIn(job.status);
-      if (state === undefined || !become(child, state)) continue;
-      if (state !== "incomplete")
-        this.#ended(child, isTime(job?.endTime) ? job.endTime : undefined);
-      this.#readCalls(child);
+    if (jobs !== undefined) {
+      for (const id of this.#work.open()) {
+        const job = jobs.find((each) => each.agentId === id || each.id === id);
+        const state = job === undefined ? "incomplete" : jobStateIn(job.status);
+        const child = this.#work.facts(id);
+        if (state === "running") {
+          if (child !== undefined) this.#work.running(id, child.since);
+        } else if (job === undefined) {
+          this.#work.ended(id, { state: "incomplete" });
+        } else if (state !== undefined) {
+          this.#ended(id, state, { settledAt: isTime(job.endTime) ? job.endTime : undefined });
+        }
+        if (child !== undefined && this.#work.state(id)?.state === state) {
+          this.#readCalls(id, child);
+        }
+      }
     }
-    for (const id of this.#children.leftOutRunning()) {
-      const job = jobs.find((each) => each.agentId === id || each.id === id);
-      const state = job === undefined ? "incomplete" : jobStateIn(job.status);
-      if (state !== undefined) this.#children.leftOutEnded(id, state);
-    }
-    for (const id of this.#jobs.running()) {
-      const job = jobs.find((each) => each.id === id);
-      this.#jobs.note(id, job === undefined ? "incomplete" : (jobStateIn(job.status) ?? "running"));
-    }
+    this.#moved.clear();
   }
 
   /** One journal entry the session appended after those read. */
@@ -339,14 +326,14 @@ export class OmpAgentStreamTools {
     call.intent ??= text(intent);
   }
 
-  /** The host's `tool_execution_update`: a `task` call's progress, while it runs and after it
-   *  returned for its background children, or the state of the background job a call's result
-   *  names. Whether it was either; the host streams every other call's output through it too. */
-  updated(toolCallId: string, toolName: string, partialResult: unknown): boolean {
+  /** The host's `tool_execution_update`, at `at`: a `task` call's progress, while it runs and
+   *  after it returned for its background children, or the state of the background job a call's
+   *  result names. Whether it was either; the host streams every other call's output through it
+   *  too. */
+  updated(toolCallId: string, toolName: string, partialResult: unknown, at: number): boolean {
     const details = fields(partialResult)?.details;
-    const moved = this.#noteJob(toolCallId, toolName, this.#jobs.result(toolName, details));
-    if (toolName !== "task") return moved;
-    this.#noteTask(toolCallId, details, this.#calls.get(toolCallId)?.startedAt);
+    if (toolName !== "task") return this.#noteJob(toolCallId, namedJob(details));
+    this.#noteTask(toolCallId, details, this.#calls.get(toolCallId)?.startedAt, at);
     return true;
   }
 
@@ -356,28 +343,24 @@ export class OmpAgentStreamTools {
     call.endedAt ??= at;
     call.ended = isError ? "failed" : "completed";
     const details = fields(result)?.details;
-    this.#noteJob(toolCallId, toolName, this.#jobs.result(toolName, details));
+    if (toolName === "task") {
+      this.#noteTask(toolCallId, details, call.startedAt, at);
+      return;
+    }
+    this.#noteJob(toolCallId, namedJob(details));
     if (toolName === "todo" && !isError) {
       const plan = todoPlan(details);
       if (plan !== undefined) this.#plan = { plan, toolCallId };
-    } else if (toolName === "task") {
-      this.#noteTask(toolCallId, details, call.startedAt);
     } else if (toolName === "wait") {
-      this.#noteChildJobs(fields(details)?.jobs);
+      this.#noteJobs(fields(details)?.jobs, at);
     }
   }
 
-  /** The calls whose result a frame went out for and whose status a record has moved since, each
-   *  once: the publisher shows each again (`redrawResult`). */
+  /** The calls whose status the work they started moved since the last take (`AgentWork`'s
+   *  `callsMoved`), each once: the publisher shows the result of each again (`redrawResult`). */
   takeRedraws(): string[] {
-    const moved: string[] = [];
-    for (const toolCallId of this.#waiting) {
-      const call = this.#calls.get(toolCallId);
-      if (call?.ended === undefined) continue;
-      const status = this.#resultStatus(toolCallId, call.ended === "failed");
-      if (call.shown !== undefined && call.shown !== status) moved.push(toolCallId);
-      if (status !== "in_progress") this.#waiting.delete(toolCallId);
-    }
+    const moved = [...this.#moved];
+    this.#moved.clear();
     return moved;
   }
 
@@ -390,41 +373,43 @@ export class OmpAgentStreamTools {
    *  the session keeps its children's files. */
   subagents(): AgentStreamSubagent[] {
     const sessionFile = this.#host.sessionFile();
-    return [...this.#children.values()].map((child) => {
-      if (
-        child.transcript === undefined &&
-        sessionFile !== undefined &&
-        childSessionFile(sessionFile, child.id) !== undefined
-      ) {
-        child.transcript = this.#host.mint(JSON.stringify(["c", child.id]));
-      }
-      const { transcript } = child;
-      return {
-        id: capAgentStreamLine(child.id),
-        state: child.state,
-        title: child.title,
-        toolCallId: capAgentStreamLine(child.toolCallId),
-        ...(child.agent && { agent: child.agent }),
-        ...(child.outcome && { outcome: child.outcome }),
-        ...(child.startedAt !== undefined && { startedAt: child.startedAt }),
-        ...(child.endedAt !== undefined && { endedAt: child.endedAt }),
-        ...(child.toolCount !== undefined && { toolCount: child.toolCount }),
-        ...(child.activity && { activity: child.activity }),
-        ...(child.recentCalls !== undefined && { recentCalls: child.recentCalls }),
-        ...(transcript && { transcript }),
-      };
-    });
+    return this.#work
+      .children()
+      .map(({ endedAt, facts: child, id, startedAt, state, toolCallId }) => {
+        if (
+          child.transcript === undefined &&
+          sessionFile !== undefined &&
+          childSessionFile(sessionFile, id) !== undefined
+        ) {
+          child.transcript = this.#host.mint(JSON.stringify(["c", id]));
+        }
+        const { transcript } = child;
+        return {
+          id: capAgentStreamLine(id),
+          state,
+          title: child.title,
+          toolCallId: capAgentStreamLine(toolCallId),
+          ...(child.agent && { agent: child.agent }),
+          ...(child.outcome && { outcome: child.outcome }),
+          ...(startedAt !== undefined && { startedAt }),
+          ...(endedAt !== undefined && { endedAt }),
+          ...(child.toolCount !== undefined && { toolCount: child.toolCount }),
+          ...(child.activity && { activity: child.activity }),
+          ...(child.recentCalls !== undefined && { recentCalls: child.recentCalls }),
+          ...(transcript && { transcript }),
+        };
+      });
   }
 
   /** The children the session started that `subagents` no longer lists (`setSubagents`'s
    *  `omitted`). */
   omittedSubagents(): number {
-    return this.#children.omitted;
+    return this.#work.omitted;
   }
 
   /** Of those, the ones with no recorded end (`setSubagents`'s `runningOmitted`). */
   runningOmittedSubagents(): number {
-    return this.#children.runningOmitted;
+    return this.#work.runningOmitted;
   }
 
   /**
@@ -480,7 +465,7 @@ export class OmpAgentStreamTools {
   async #childBranch(id: string): Promise<unknown[] | undefined> {
     const sessionFile = this.#host.sessionFile();
     const file =
-      sessionFile === undefined || this.#children.get(id) === undefined
+      sessionFile === undefined || this.#work.facts(id) === undefined
         ? undefined
         : childSessionFile(sessionFile, id);
     if (file === undefined) return undefined;
@@ -551,7 +536,7 @@ export class OmpAgentStreamTools {
     const intent = text(fields(call.part)?.intent) ?? record?.intent;
     const status: AgentStreamToolStatus | undefined =
       record?.ended !== undefined
-        ? this.#resultStatus(call.id, record.ended === "failed")
+        ? this.#status(call.id, record.ended === "failed")
         : record?.startedAt !== undefined
           ? "in_progress"
           : streaming
@@ -579,11 +564,11 @@ export class OmpAgentStreamTools {
     const images = this.#images(message, content);
     const failed = message.isError === true;
     let status: AgentStreamToolStatus = failed ? "failed" : "completed";
-    if (toolCallId !== undefined && scope !== undefined) {
-      status = scope.statuses.get(toolCallId) ?? status;
-    } else if (toolCallId !== undefined && record !== undefined) {
-      status = this.#resultStatus(toolCallId, failed);
-      record.shown = status;
+    if (toolCallId !== undefined) {
+      status =
+        scope === undefined
+          ? this.#status(toolCallId, failed)
+          : (scope.statuses.get(toolCallId) ?? status);
     }
     return {
       status,
@@ -611,168 +596,183 @@ export class OmpAgentStreamTools {
     return images.length === 0 ? undefined : images;
   }
 
-  /** The status a call's result has now: failed as its error flag says, else, where the result
-   *  names a background job, the job's as the records give it, else completed. */
-  #resultStatus(toolCallId: string, failed: boolean): AgentStreamToolStatus {
-    if (failed) return "failed";
-    const call = this.#calls.get(toolCallId);
-    const state = call?.job === undefined ? undefined : this.#jobs.state(call.job);
-    if (call?.task !== undefined) return this.#taskStatus(toolCallId, call.task, state);
-    return jobStatus(state ?? "completed");
+  /** The status a call has once it returned: the work it started gives it where it started any
+   *  (`AgentWork.callStatus`), else its own error flag. */
+  #status(toolCallId: string, failed: boolean): AgentStreamToolStatus {
+    return this.#work.callStatus(toolCallId) ?? (failed ? "failed" : "completed");
   }
 
-  /** A `task` call's status by its own `details.async` state, and while that says running, by
-   *  its children's, those the session forgot included (`AgentStreamSubagentRoster.callStatus`):
-   *  in progress until each has ended, then failed where one failed, incomplete where one ended
-   *  with no record of its end, else completed, as Oh My Pi's own state turns once every child's
-   *  job settles. A call none of whose children the session holds or remembers reads the state of
-   *  the job its result names (`job`), by which Oh My Pi's own resume settles the call. */
-  #taskStatus(toolCallId: string, own: JobState, job: JobState | undefined): AgentStreamToolStatus {
-    if (own !== "running") return jobStatus(own);
-    return this.#children.callStatus(toolCallId) ?? jobStatus(job ?? "running");
-  }
-
-  /** The background job a call's result or update names (`JobLedger.result`), for the call, and a
-   *  `task` call's own state. Whether it moved the call's job or state. */
-  #noteJob(toolCallId: string, toolName: string, named: NamedJob | undefined): boolean {
+  /** The background job a call's result or update names (`namedJob`): the call started it, and
+   *  it ended where the record says so. Whether the record moved the job. No `task` call comes
+   *  here: the job its result names is its first background child, whose records `#noteTask`
+   *  reads. */
+  #noteJob(toolCallId: string, named: NamedJob | undefined): boolean {
     if (named === undefined) return false;
-    const call = this.#call(toolCallId);
-    this.#waiting.add(toolCallId);
-    call.job = named.job;
-    if (toolName !== "task") return named.moved;
-    const before = call.task;
-    if (before === undefined || before === "running") call.task = named.state;
-    return call.task !== before;
+    const started = this.#work.jobStarted(named.job, toolCallId);
+    const ended = named.state !== "running" && this.#work.ended(named.job, { state: named.state });
+    return started || ended;
   }
 
-  /** The subagents and background jobs a journal entry records (`JobLedger.entry`): a result's
-   *  job, a `task` result's children, the jobs a `wait` result or an `async-result` message
-   *  reports, and the end of the session's process. */
+  /** The events a journal entry records (`jobRecord`): a result's job, a `task` result's
+   *  children, the jobs a `wait` result or an `async-result` message reports, and the end of the
+   *  session's process. */
   #noteChildren(raw: unknown): void {
-    const record = this.#jobs.entry(raw);
+    const record = jobRecord(raw);
     if (record?.kind === "exit") {
-      for (const child of this.#children.values()) {
-        if (!agentStreamSubagentEnded(child.state)) child.state = "incomplete";
-      }
-      this.#children.endLeftOut();
+      this.#work.processGone(entryTime(raw));
       return;
     }
     if (record?.kind === "jobs") {
-      this.#noteChildJobs(record.jobs);
+      this.#noteJobs(record.jobs, entryTime(raw));
       return;
     }
     if (record?.kind !== "result") return;
     const { message, toolCallId } = record;
     const toolName = text(message.toolName) ?? "";
-    this.#noteJob(toolCallId, toolName, record.named);
-    if (toolName === "wait") {
-      this.#noteChildJobs(fields(message.details)?.jobs);
-    } else if (toolName === "task") {
+    const at = isTime(message.timestamp) ? message.timestamp : undefined;
+    if (toolName === "task") {
       const details = fields(message.details);
       const took = details?.totalDurationMs;
       const startedAt =
         this.#calls.get(toolCallId)?.startedAt ??
-        (isTime(message.timestamp) && isCount(took) ? message.timestamp - took : undefined);
-      this.#noteTask(toolCallId, details, startedAt);
+        (at !== undefined && isCount(took) ? at - took : undefined);
+      this.#noteTask(toolCallId, details, startedAt, at);
+      return;
     }
+    this.#noteJob(toolCallId, record.named);
+    if (toolName === "wait") this.#noteJobs(fields(message.details)?.jobs, at);
   }
 
-  /** A `task` call's details (`TaskToolDetails`): each child's progress, and each one's result
-   *  once it ended. A record of a child the session forgot gives the roster only its end. */
-  #noteTask(toolCallId: string, raw: unknown, startedAt: number | undefined): void {
+  /** A `task` call's details (`TaskToolDetails`), written at `at`: each child's progress, and
+   *  each one's result once it ended. A child the session forgot takes only its end from them. */
+  #noteTask(
+    toolCallId: string,
+    raw: unknown,
+    startedAt: number | undefined,
+    at: number | undefined
+  ): void {
     const details = fields(raw);
     if (details === undefined) return;
+    const since = startedAt ?? at;
     for (const item of Array.isArray(details.progress) ? details.progress : []) {
       const progress = fields(item);
-      if (progress === undefined) continue;
+      const id = text(progress?.id);
+      if (progress === undefined || id === undefined) continue;
       const { status } = progress;
       const state =
         typeof status === "string" && Object.hasOwn(PROGRESS_STATES, status)
           ? PROGRESS_STATES[status]
           : undefined;
-      const child = this.#child(toolCallId, progress, startedAt);
-      if (child === undefined) {
-        this.#leftOutEnded(progress, state);
-        continue;
+      const child = this.#child(id, toolCallId, progress, since, state);
+      if (state === undefined) continue;
+      const durationMs = runTime(progress.durationMs);
+      if (agentStreamSubagentEnded(state)) {
+        this.#ended(id, state, { at, durationMs });
+      } else if (state === "running" && child !== undefined) {
+        this.#work.running(id, child.since);
       }
-      if (state === undefined || !become(child, state)) continue;
+      if (child === undefined || this.#work.state(id)?.state !== state) continue;
       if (isCount(progress.toolCount)) child.toolCount = progress.toolCount;
-      if (isCount(progress.durationMs) && progress.durationMs > 0) {
-        child.durationMs = progress.durationMs;
-      }
+      if (durationMs !== undefined) child.durationMs = durationMs;
       child.activity = activityOf(progress) ?? child.activity;
       if (child.callsFromFile !== true) {
         child.recentCalls = recentCallsOf(progress.recentTools) ?? child.recentCalls;
       }
       child.progressKey = recentKey(progress.recentTools) ?? child.progressKey;
-      this.#ended(child, undefined);
-      this.#readCalls(child);
+      this.#readCalls(id, child);
     }
     for (const item of Array.isArray(details.results) ? details.results : []) {
       const result = fields(item);
-      if (result === undefined) continue;
+      const id = text(result?.id);
+      if (result === undefined || id === undefined) continue;
       const error = text(result.error);
       // Oh My Pi's own rule (`task/index.ts` at the pinned release): a run that exited 0 and
       // carries an error, a failed merge of its work included, needs recovery, so it failed.
       const failed = result.aborted === true || result.exitCode !== 0 || error !== undefined;
-      const child = this.#child(toolCallId, result, startedAt);
-      if (child === undefined) {
-        this.#leftOutEnded(result, failed ? "failed" : "completed");
-        continue;
-      }
-      if (!become(child, failed ? "failed" : "completed")) continue;
-      if (isCount(result.durationMs) && result.durationMs > 0) child.durationMs = result.durationMs;
-      this.#ended(child, undefined, failed ? (error ?? text(result.output)) : text(result.output));
-      this.#readCalls(child);
+      const end = failed ? "failed" : "completed";
+      const child = this.#child(id, toolCallId, result, since, end);
+      const current = this.#ended(id, end, {
+        at,
+        durationMs: runTime(result.durationMs),
+        outcome: failed ? (error ?? text(result.output)) : text(result.output),
+      });
+      if (child !== undefined && current) this.#readCalls(id, child);
     }
   }
 
-  /** The jobs a `wait` result or an `async-result` message reports (Oh My Pi's job snapshots):
-   *  each task job's state, run time and end, for the child it runs. */
-  #noteChildJobs(jobs: unknown): void {
+  /** The jobs a `wait` result or an `async-result` message written at `at` reports (Oh My Pi's
+   *  job snapshots): each task job's state, run time, end and outcome, for the child it runs, and
+   *  each other job's end. */
+  #noteJobs(jobs: unknown, at: number | undefined): void {
     if (!Array.isArray(jobs)) return;
     for (const item of jobs) {
       const job = fields(item);
-      if (job === undefined || (job.type !== undefined && job.type !== "task")) continue;
+      const state = jobStateIn(job?.status);
+      if (job === undefined || state === undefined) continue;
+      if (job.type !== undefined && job.type !== "task") {
+        const id = text(job.jobId) ?? text(job.id);
+        if (id !== undefined && state !== "running") this.#work.ended(id, { state });
+        continue;
+      }
       const id = text(job.agentId) ?? text(job.agentUrlId) ?? text(job.jobId) ?? text(job.id) ?? "";
-      const child = this.#children.get(id);
-      const state = jobStateIn(job.status);
-      if (child === undefined && state !== undefined) this.#children.leftOutEnded(id, state);
-      if (child === undefined || state === undefined || !become(child, state)) continue;
-      if (isCount(job.durationMs) && job.durationMs > 0) child.durationMs = job.durationMs;
-      const settledAt = isTime(job.settledAtMs) ? job.settledAtMs : undefined;
-      this.#ended(
-        child,
-        settledAt,
-        state === "completed" ? text(job.resultText) : (text(job.errorText) ?? text(job.resultText))
-      );
-      this.#readCalls(child);
+      const child = this.#work.facts(id);
+      if (state === "running") {
+        if (child !== undefined) this.#work.running(id, child.since);
+      } else {
+        this.#ended(id, state, {
+          at,
+          durationMs: runTime(job.durationMs),
+          outcome:
+            state === "completed"
+              ? text(job.resultText)
+              : (text(job.errorText) ?? text(job.resultText)),
+          settledAt: isTime(job.settledAtMs) ? job.settledAtMs : undefined,
+        });
+      }
+      if (child !== undefined && this.#work.state(id)?.state === state) this.#readCalls(id, child);
     }
   }
 
-  /** A child's end, once a record says it ended: when it settled where the record says, else its
-   *  run time after its start. */
-  #ended(child: Child, settledAt: number | undefined, outcome?: string): void {
-    if (!agentStreamSubagentEnded(child.state)) return;
-    if (settledAt !== undefined) {
-      child.endedAt = settledAt;
-      if (child.durationMs !== undefined) child.startedAt = settledAt - child.durationMs;
-    } else if (child.startedAt !== undefined && child.durationMs !== undefined) {
-      child.endedAt = child.startedAt + child.durationMs;
+  /**
+   * The child or job `id` ended as `end`, as a record written at `at` says: at `settledAt` where
+   * the record says when it settled, else its run time (`durationMs`, else the last its progress
+   * gave) after its start, else at `at`. A child still pending ran first, from `settledAt -
+   * durationMs` where the record gives both, else from its `since`. Whether it has that end now,
+   * so the rest of the record is no older news; the outcome a child keeps is then the record's.
+   */
+  #ended(
+    id: string,
+    end: AgentWorkEnd,
+    record: {
+      readonly at?: number;
+      readonly settledAt?: number;
+      readonly durationMs?: number;
+      readonly outcome?: string;
     }
-    if (outcome !== undefined) {
-      child.outcome = capAgentStreamText(outcome, AGENT_STREAM_TOOL_LIMITS.outcomeChars);
+  ): boolean {
+    const known = this.#work.state(id);
+    if (known === undefined) return false;
+    const child = this.#work.facts(id);
+    const { at, settledAt } = record;
+    const durationMs = record.durationMs ?? child?.durationMs;
+    const startedAt =
+      known.startedAt ??
+      (settledAt !== undefined && durationMs !== undefined ? settledAt - durationMs : child?.since);
+    if (known.state === "pending" && startedAt !== undefined) this.#work.running(id, startedAt);
+    this.#work.ended(id, {
+      at:
+        settledAt ??
+        (startedAt !== undefined && durationMs !== undefined ? startedAt + durationMs : at),
+      state: end,
+    });
+    if (this.#work.state(id)?.state !== end) return false;
+    if (child !== undefined) {
+      if (record.durationMs !== undefined) child.durationMs = record.durationMs;
+      if (record.outcome !== undefined) {
+        child.outcome = capAgentStreamText(record.outcome, AGENT_STREAM_TOOL_LIMITS.outcomeChars);
+      }
     }
-  }
-
-  /** A record of a child the session forgot says it is in `state`: the roster moves it from the
-   *  running children left out to the ended ones once it ended. */
-  #leftOutEnded(
-    record: Record<string, unknown>,
-    state: AgentStreamSubagentState | undefined
-  ): void {
-    const id = text(record.id);
-    if (id !== undefined && state !== undefined) this.#children.leftOutEnded(id, state);
+    return true;
   }
 
   /**
@@ -781,10 +781,12 @@ export class OmpAgentStreamTools {
    * keeps each result's background job and that job's end. One read runs at a time per child, and
    * a call that finishes during it reads the file again after it.
    */
-  #readCalls(child: Child): void {
-    const key = `${agentStreamSubagentEnded(child.state) ? "ended" : "runs"}:${child.progressKey ?? ""}`;
+  #readCalls(id: string, child: Child): void {
+    const state = this.#work.state(id)?.state;
+    const ended = state !== undefined && agentStreamSubagentEnded(state);
+    const key = `${ended ? "ended" : "runs"}:${child.progressKey ?? ""}`;
     const sessionFile = this.#host.sessionFile();
-    const file = sessionFile === undefined ? undefined : childSessionFile(sessionFile, child.id);
+    const file = sessionFile === undefined ? undefined : childSessionFile(sessionFile, id);
     if (key === child.readKey || file === undefined) return;
     child.readKey = key;
     if (child.reading === true) {
@@ -801,7 +803,7 @@ export class OmpAgentStreamTools {
           const read = await calls
             .read(AGENT_STREAM_TOOL_LIMITS.recentCalls)
             .catch(() => undefined);
-          if (read === undefined || this.#children.get(child.id) !== child) return;
+          if (read === undefined || this.#work.facts(id) !== child) return;
           child.recentCalls = read.map((call) => ({
             kind: ompToolKind(call.toolName),
             status: call.status,
@@ -817,28 +819,34 @@ export class OmpAgentStreamTools {
     })();
   }
 
-  /** The child a progress or result record names, made from it the first time, and none for a
-   *  child the session forgot past the most a `subagents` frame lists
-   *  (`AgentStreamSubagentRoster`). */
+  /** The child `id` a progress or result record of the call `toolCallId` names, made from it the
+   *  first time: pending where the record says nothing more, else running from `since`. None for
+   *  a child the session forgot past the most a `subagents` frame lists (`AgentWork`). */
   #child(
+    id: string,
     toolCallId: string,
     record: Record<string, unknown>,
-    startedAt: number | undefined
+    since: number | undefined,
+    state: AgentStreamSubagentState | undefined
   ): Child | undefined {
-    const id = text(record.id);
-    if (id === undefined) return undefined;
-    return this.#children.child(id, () => {
-      const words = text(record.description) ?? text(record.assignment) ?? text(record.task) ?? id;
-      const agent = text(record.agent);
-      return {
-        agent: agent === undefined ? undefined : capAgentStreamLine(agent),
-        id,
-        state: "pending",
-        title: capAgentStreamText(agentStreamFirstLine(words), AGENT_STREAM_TOOL_LIMITS.entryChars),
-        toolCallId,
-        ...(startedAt !== undefined && { startedAt }),
-      };
-    });
+    return this.#work.child(
+      id,
+      toolCallId,
+      () => {
+        const words =
+          text(record.description) ?? text(record.assignment) ?? text(record.task) ?? id;
+        const agent = text(record.agent);
+        return {
+          agent: agent === undefined ? undefined : capAgentStreamLine(agent),
+          since,
+          title: capAgentStreamText(
+            agentStreamFirstLine(words),
+            AGENT_STREAM_TOOL_LIMITS.entryChars
+          ),
+        };
+      },
+      { at: since, state: state === undefined || state === "pending" ? "pending" : "running" }
+    );
   }
 }
 

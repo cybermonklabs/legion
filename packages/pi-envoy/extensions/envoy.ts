@@ -4551,13 +4551,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const tip = transcriptEntryId(branch.at(-1));
     if (tip !== undefined) agentStreamTip.set(ring, tip);
     else agentStreamTip.delete(ring);
+    restoreAgentStreamTools(ring, context, branch, liveStart);
     ring.restore(
       projectStreamBranch(ring, branch, branch.slice(liveStart), context, session, dispatchIdOf),
       dispatchIdOf,
       whole
     );
     if (replace) ring.publishReplacement(subject);
-    restoreAgentStreamTools(ring, context, branch, liveStart);
     publishAgentStreamTools(session);
   };
 
@@ -5630,7 +5630,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   });
   pi.on("tool_execution_update", async (event, context) => {
     const found = agentStreamToolsFor(context);
-    if (found?.tools.updated(event.toolCallId, event.toolName, event.partialResult) === true) {
+    if (
+      found?.tools.updated(event.toolCallId, event.toolName, event.partialResult, Date.now()) ===
+      true
+    ) {
       publishAgentStreamUpdate(found.session);
     }
   });

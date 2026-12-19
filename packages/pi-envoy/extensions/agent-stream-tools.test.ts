@@ -400,6 +400,42 @@ describe("envoy OMP extension", () => {
     }
   });
 
+  test("a move to another branch publishes each of its calls with the status that branch's records give it", async () => {
+    globalThis.fetch = async (input, init) => responseWithRegistration(input, init, []);
+    // A fresh module reads this test's NATS fixture rather than a prior test's cached module.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?agent-stream-tools-moved"
+    );
+    const fixture = createPi();
+    const session = "ses_tools_moved";
+    const recorded = readFileSync(SESSION_FILE, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .map((line) => JSON.parse(line) as BranchEntry);
+    const running = recorded.slice(
+      0,
+      recorded.findIndex((entry) => entry["customType"] === "async-result")
+    );
+    let branch: readonly BranchEntry[] = recorded.slice(0, 1);
+    const context = managed(session, () => branch);
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      await replay(session, "inbox-tools-moved-watch");
+      const sentBefore = published(session).length;
+      branch = running;
+      await fixture.handlers.get("session_tree")?.({ newLeafId: running.at(-1)?.id }, context);
+      const result = await until("the moved branch's task result", () =>
+        published(session)
+          .slice(sentBefore)
+          .find((frame) => frame.kind === "tool-result" && frame.result.toolCallId === TASK)
+      );
+      expect(result).toMatchObject({ result: { status: "in_progress" } });
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   // More children run at once than a subagents frame lists, so the session forgets the first
   // while it runs; once the others end, the frame must still count it as running.
   test("a task's child forgotten while it runs stays counted running in the subagents frame until a record ends it", async () => {

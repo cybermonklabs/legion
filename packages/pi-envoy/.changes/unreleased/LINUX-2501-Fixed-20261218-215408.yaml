@@ -18,8 +18,10 @@ body: |-
   past the 16 a message lists that it leaves out. A subagent forgotten while it runs is counted
   as running in the frame, and keeps its `task` call in progress, until a record of its end, the
   host's list of jobs after a restart, or the end of the session's process, which ends it
-  incomplete; a forgotten subagent that failed makes its call fail. A `task` call whose every
-  subagent the session forgot, and no longer remembers, reads the end of the job its result names.
+  incomplete; a forgotten subagent that failed makes its call fail. A `task` call reads failed
+  where a subagent it started failed, though its own result is no error, and a call whose work
+  the session no longer remembers by id stays in progress until the session's process ends,
+  which ends it incomplete. A subagent waiting for its turn carries no start time until it runs.
   An `ask` call sends every question of its form, up to four, with the count of the rest, and asks
   a text field with no label by its name, as Oh My Pi's own form does.
 time: 2026-12-18T21:54:08Z

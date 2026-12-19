@@ -26,20 +26,25 @@ export function jobStateIn(status: unknown): JobState | undefined {
     : undefined;
 }
 
-export function jobStatus(state: JobState): AgentStreamToolStatus {
-  return state === "running" ? "in_progress" : state;
-}
-
-/** The background job a call's result or update names (`details.async`), and whether the record
- *  moved the job's state. */
+/** The background job a call's result or update names (`details.async`), and its state. */
 export interface NamedJob {
   readonly job: string;
   readonly state: JobState;
-  readonly moved: boolean;
 }
 
-/** What one journal entry records of background jobs, as `JobLedger.entry` reads it: the end of
- *  the session's process, the jobs an `async-result` message reports, or a call's result. */
+/** The background job a call's result or live update names (`details.async`). Oh My Pi's own
+ *  terminal and ACP mapper keep such a call in progress while that job's state is `running`, and
+ *  settle it on the job's end (`interactive-mode.ts`, `acp-event-mapper.ts` at the pinned
+ *  release). */
+export function namedJob(details: unknown): NamedJob | undefined {
+  const async = fields(fields(details)?.async);
+  const job = text(async?.jobId);
+  const state = jobStateIn(async?.state);
+  return job === undefined || state === undefined ? undefined : { job, state };
+}
+
+/** What one journal entry records of background jobs (`jobRecord`): the end of the session's
+ *  process, the jobs an `async-result` message reports, or a call's result. */
 export type JobRecord =
   | { readonly kind: "exit" }
   | { readonly kind: "jobs"; readonly jobs: unknown }
@@ -50,64 +55,53 @@ export type JobRecord =
       readonly named: NamedJob | undefined;
     };
 
+/** Reads what one journal entry records of the jobs: the end of the session's process, the jobs
+ *  an `async-result` message reports (Oh My Pi's job snapshots), and a call's result with the job
+ *  it names (`namedJob`). */
+export function jobRecord(raw: unknown): JobRecord | undefined {
+  const entry = fields(raw);
+  if (entry?.type === "custom" && entry.customType === SESSION_EXIT) return { kind: "exit" };
+  if (entry?.type === "custom_message" && entry.customType === ASYNC_RESULT) {
+    return { jobs: fields(entry.details)?.jobs, kind: "jobs" };
+  }
+  const message = entry?.type === "message" ? fields(entry.message) : undefined;
+  const toolCallId = text(message?.toolCallId);
+  if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
+  return { kind: "result", message, named: namedJob(message.details), toolCallId };
+}
+
 /** Each background job's state as a session's records say it; a job's end, once a record gives
  *  it, is final. */
-export class JobLedger {
+class JobLedger {
   readonly #states = new Map<string, JobState>();
 
-  /** Gives `job` the state `state`; whether its state moved. */
-  note(job: string, state: JobState): boolean {
-    const held = this.#states.get(job);
-    if (held !== undefined && held !== "running") return false;
-    this.#states.set(job, state);
-    return held !== state;
-  }
-
-  /** Reads what one journal entry records of the jobs: the end of the session's process, which
-   *  ends each job still running with it, the jobs an `async-result` message reports, and a call's
-   *  result (`result`). */
+  /** Reads one journal entry (`jobRecord`) and notes what it says of the jobs: the end of the
+   *  session's process ends each job still running with it, a `wait` result and an `async-result`
+   *  message report jobs (Oh My Pi's job snapshots), and a call's result names its job. */
   entry(raw: unknown): JobRecord | undefined {
-    const entry = fields(raw);
-    if (entry?.type === "custom" && entry.customType === SESSION_EXIT) {
-      for (const job of this.running()) this.#states.set(job, "incomplete");
-      return { kind: "exit" };
+    const record = jobRecord(raw);
+    if (record?.kind === "exit") {
+      for (const [job, state] of this.#states) {
+        if (state === "running") this.#states.set(job, "incomplete");
+      }
+    } else if (record?.kind === "jobs") {
+      this.#snapshots(record.jobs);
+    } else if (record?.kind === "result") {
+      if (record.message.toolName === "wait") {
+        this.#snapshots(fields(record.message.details)?.jobs);
+      }
+      if (record.named !== undefined) this.#note(record.named.job, record.named.state);
     }
-    if (entry?.type === "custom_message" && entry.customType === ASYNC_RESULT) {
-      const jobs = fields(entry.details)?.jobs;
-      this.#snapshots(jobs);
-      return { jobs, kind: "jobs" };
-    }
-    const message = entry?.type === "message" ? fields(entry.message) : undefined;
-    const toolCallId = text(message?.toolCallId);
-    if (message?.role !== "toolResult" || toolCallId === undefined) return undefined;
-    return {
-      kind: "result",
-      message,
-      named: this.result(message.toolName, message.details),
-      toolCallId,
-    };
-  }
-
-  /** Reads what a call's result or live update records of the jobs: those a `wait` result reports
-   *  (Oh My Pi's job snapshots), and the job its `details.async` names. Oh My Pi's own terminal and
-   *  ACP mapper keep such a call in progress while that job's state is `running`, and settle it on
-   *  the job's end (`interactive-mode.ts`, `acp-event-mapper.ts` at the pinned release). */
-  result(toolName: unknown, details: unknown): NamedJob | undefined {
-    if (toolName === "wait") this.#snapshots(fields(details)?.jobs);
-    const async = fields(fields(details)?.async);
-    const job = text(async?.jobId);
-    const state = jobStateIn(async?.state);
-    return job === undefined || state === undefined
-      ? undefined
-      : { job, moved: this.note(job, state), state };
+    return record;
   }
 
   state(job: string): JobState | undefined {
     return this.#states.get(job);
   }
 
-  running(): string[] {
-    return [...this.#states].flatMap(([job, state]) => (state === "running" ? [job] : []));
+  #note(job: string, state: JobState): void {
+    const held = this.#states.get(job);
+    if (held === undefined || held === "running") this.#states.set(job, state);
   }
 
   #snapshots(jobs: unknown): void {
@@ -116,7 +110,7 @@ export class JobLedger {
       const job = fields(item);
       const id = text(job?.jobId) ?? text(job?.id);
       const state = jobStateIn(job?.status);
-      if (id !== undefined && state !== undefined) this.note(id, state);
+      if (id !== undefined && state !== undefined) this.#note(id, state);
     }
   }
 }
@@ -173,11 +167,10 @@ export class BranchCalls {
     const finished = count === undefined ? this.#finished : this.#finished.slice(-count);
     return finished.map(({ failed, job, toolCallId, toolName }) => {
       const call = this.#named.get(toolCallId);
+      const state = job === undefined ? "completed" : (this.#jobs.state(job) ?? "completed");
       return {
         intent: call?.intent,
-        status: failed
-          ? "failed"
-          : jobStatus(job === undefined ? "completed" : (this.#jobs.state(job) ?? "completed")),
+        status: failed ? "failed" : state === "running" ? "in_progress" : state,
         toolCallId,
         toolName: toolName ?? call?.toolName ?? "tool",
       };
