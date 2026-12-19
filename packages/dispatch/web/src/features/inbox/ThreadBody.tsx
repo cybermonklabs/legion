@@ -59,13 +59,7 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { useE2EDrawnValue } from "../../lib/e2e-delay";
 import { useInboxOpenElementTiming } from "../../lib/inbox-open-paint";
-import { READER_ACTS } from "../../lib/reader-acts";
-import { thePageLeftItThere } from "../../lib/readers-offset";
-import {
-  INBOX_OPEN_HELD_ATTRIBUTE,
-  INBOX_OPEN_NAMING_ATTRIBUTE,
-  PRESS_LIMIT_MS,
-} from "../../lib/timing-contract";
+import { INBOX_OPEN_NAMING_ATTRIBUTE } from "../../lib/timing-contract";
 import {
   badgePrimary,
   quoteAccentBorder,
@@ -89,7 +83,7 @@ import type { ComposerOwner } from "../conversation/composer-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView, whatScrolls } from "../doc/readers-place";
+import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import {
@@ -99,7 +93,6 @@ import {
   useAgentStates,
   useRegistrySettled,
 } from "../refs/agent-registry";
-import { MERMAID_PENDING_ATTRIBUTE } from "../refs/mermaid-diagrams";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -130,7 +123,6 @@ import {
 } from "./inbox-row-reads";
 import { threadDocument, threadOwner } from "./list-row";
 import { holdTheOpeningTurn } from "./opening-turn";
-import { type InboxSelection, InboxSelectionContext } from "./pane-selection";
 import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
@@ -224,187 +216,6 @@ function ThreadTurnView({
   );
 }
 
-/** A block of a thread whose height can still change: a body still formatting, and a diagram
- *  still to be drawn (`MERMAID_PENDING_ATTRIBUTE`). */
-const UNSETTLED_BLOCKS = `[data-markdown-pending], [${MERMAID_PENDING_ATTRIBUTE}]`;
-
-/** What a thread's opening waits on: a body still formatting, and a byline or a composer the agent
- *  registry has still to name (`INBOX_OPEN_NAMING_ATTRIBUTE`). A diagram is a live update, which
- *  it does not wait on. */
-const OPENING_WAITS = `[data-markdown-pending], [${INBOX_OPEN_NAMING_ATTRIBUTE}]`;
-
-/** A message of a thread, named by its id (`ThreadTurnView`). */
-const TURN = "[data-inbox-thread-turn]";
-
-/** The threads whose opening has begun under each Inbox selection. The opening holds back only
- *  what the reader has not seen, and what a thread showed is seen for its selection, not for the
- *  elements that drew it: a host that draws the selection's thread again opens nothing. */
-const openings = new WeakMap<InboxSelection, Set<string>>();
-
-/**
- * Holds back, while `thread` opens, what its opening draws after a block still to settle: laid
- * out, not painted (`visibility: hidden`) and marked (`INBOX_OPEN_HELD_ATTRIBUTE`), until that
- * block settles, fails or reaches its own bound. A block that settles shorter moves what follows
- * it up, and Chromium times only an element's first paint: one first painted below the view and
- * then moved into it is never timed in view. Held back, it is first painted where it stands once
- * the block has settled; the mark is for the open's end rule, which cannot see what is unpainted.
- *
- * The opening draws the messages its thread held as it began, `openingTurns`, its later batches
- * included; a message that lands after is a live update, whose turn holds nothing back and is
- * never held back. The opening lasts until nothing it waits on is left (`OPENING_WAITS`), until
- * the open's own bound (`PRESS_LIMIT_MS`) has passed since `selectedAt`, when the Inbox's selection
- * became the thread, since a worker that never loads starts no block's bound and a byline may never
- * be named, or until the reader scrolls what carries it, resizes the window, or presses or types in
- * its column: then what was held back is painted at once, so a reader never scrolls onto an empty
- * place, and nothing is held back after that. A diagram still to be drawn when the opening ends
- * holds nothing back.
- *
- * Only what was never painted is held back: what was drawn before a block came to stand unsettled
- * stays painted, and what is held back, or lies inside what is, stays so while any block before it
- * is unsettled. Nothing from `openedAt`, the turn the thread opened at, on is held back for a block
- * above that turn: the turn is held where its opening put it (`holdTheOpeningTurn`, or the
- * document's placement), so a block above it moves nothing from it on. `begun` is told at the
- * opening's first check, so a dispose before it, as React's second run of a new effect in
- * development makes, counts as no opening. Returns the dispose, which paints what was held back.
- */
-function holdWhatFollowsTheUnsettled(
-  thread: HTMLElement,
-  openedAt: HTMLElement | null,
-  openingTurns: ReadonlySet<string>,
-  selectedAt: number,
-  begun: () => void
-): () => void {
-  /** The check at which each element was put in, kept on the root of what went in whole. */
-  const putIn = new WeakMap<Node, number>([[thread, 0]]);
-  /** The check since which each unsettled block has stood unsettled. */
-  let unsettledSince = new Map<Element, number>();
-  /** What is held back now, none of it painted yet. */
-  let held = new Set<HTMLElement>();
-  let checks = 0;
-  let released = false;
-  const putInAt = (element: Element): number => {
-    for (let at: Element | null = element; at !== null; at = at.parentElement) {
-      const check = putIn.get(at);
-      if (check !== undefined) return check;
-    }
-    return 0;
-  };
-  /** Whether `element` is held back, or lies inside what is. */
-  const wasHeld = (element: Element): boolean => {
-    for (let at: Element | null = element; at !== null && at !== thread; at = at.parentElement) {
-      if (at instanceof HTMLElement && held.has(at)) return true;
-    }
-    return false;
-  };
-  /** Whether `element` lies in a message the opening did not draw: one that landed since it began,
-   *  a live update. */
-  const inLiveTurn = (element: Element): boolean => {
-    const turn = element.closest(TURN);
-    return turn !== null && !openingTurns.has(turn.getAttribute("data-inbox-thread-turn") ?? "");
-  };
-  /** Whether `element` stands from the turn the thread opened at on, and `block` above that turn. */
-  const fromTheOpening = (block: Element, element: Element): boolean =>
-    openedAt !== null &&
-    (block.compareDocumentPosition(openedAt) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 &&
-    (element.contains(openedAt) ||
-      (openedAt.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
-  const show = (element: HTMLElement): void => {
-    element.removeAttribute(INBOX_OPEN_HELD_ATTRIBUTE);
-    element.style.removeProperty("visibility");
-    if (element.getAttribute("style") === "") element.removeAttribute("style");
-  };
-  const check = (records: readonly MutationRecord[]): void => {
-    if (released) return;
-    for (const record of records) {
-      for (const node of record.addedNodes) {
-        if (!putIn.has(node)) putIn.set(node, checks);
-      }
-    }
-    if (!thread.matches(OPENING_WAITS) && thread.querySelector(OPENING_WAITS) === null) {
-      release();
-      return;
-    }
-    const since = new Map<Element, number>();
-    const next = new Set<HTMLElement>();
-    /** Holds back `element`, which follows `block`, unsettled since check `from`, where it may be:
-     *  of a live message nothing, and of what holds one each part instead. */
-    const holdBack = (element: Element, block: Element, from: number): void => {
-      if (!(element instanceof HTMLElement) || inLiveTurn(element)) return;
-      if (fromTheOpening(block, element)) return;
-      if ([...element.querySelectorAll(TURN)].some(inLiveTurn)) {
-        for (const part of element.children) holdBack(part, block, from);
-        return;
-      }
-      if (wasHeld(element) || putInAt(element) >= from) next.add(element);
-    };
-    for (const block of thread.querySelectorAll(UNSETTLED_BLOCKS)) {
-      if (inLiveTurn(block)) continue;
-      const from = unsettledSince.get(block) ?? checks;
-      since.set(block, from);
-      for (let at: Element | null = block; at !== null && at !== thread; at = at.parentElement) {
-        for (let after = at.nextElementSibling; after !== null; after = after.nextElementSibling) {
-          holdBack(after, block, from);
-        }
-      }
-    }
-    for (const element of held) {
-      if (!next.has(element)) show(element);
-    }
-    for (const element of next) {
-      if (held.has(element)) continue;
-      element.style.visibility = "hidden";
-      element.setAttribute(INBOX_OPEN_HELD_ATTRIBUTE, "");
-    }
-    held = next;
-    unsettledSince = since;
-    checks += 1;
-  };
-  const mutations = new MutationObserver(check);
-  const acts: HTMLElement | Window = whatScrolls(thread) ?? window;
-  // A scroll's own event does not bubble, so it is heard on its way down; a box inside the thread
-  // that scrolls sideways moves nothing of it.
-  const scrolled = (event: Event): void => {
-    const box = event.target instanceof HTMLElement ? event.target : null;
-    if (box !== null && !box.contains(thread)) return;
-    if (!thePageLeftItThere(box)) release();
-  };
-  const release = (): void => {
-    if (released) return;
-    released = true;
-    mutations.disconnect();
-    window.clearTimeout(limit);
-    for (const type of READER_ACTS) acts.removeEventListener(type, release, true);
-    window.removeEventListener("resize", release);
-    window.removeEventListener("scroll", scrolled, true);
-    for (const element of held) show(element);
-    held = new Set();
-  };
-  const limit = window.setTimeout(
-    release,
-    Math.max(0, selectedAt + PRESS_LIMIT_MS - performance.now())
-  );
-  mutations.observe(thread, {
-    attributeFilter: [
-      "data-markdown-pending",
-      MERMAID_PENDING_ATTRIBUTE,
-      INBOX_OPEN_NAMING_ATTRIBUTE,
-    ],
-    childList: true,
-    subtree: true,
-  });
-  for (const type of READER_ACTS) {
-    acts.addEventListener(type, release, { capture: true, passive: true });
-  }
-  window.addEventListener("resize", release, { passive: true });
-  window.addEventListener("scroll", scrolled, { capture: true, passive: true });
-  // As in `holdTheOpeningTurn`: a body marks itself pending in the render after this commit.
-  queueMicrotask(() => {
-    if (!released) begun();
-    check(mutations.takeRecords());
-  });
-  return release;
-}
-
 /**
  * The thread as it is drawn: the root, the replies in the reader's order with the oldest read
  * ones folded behind **Show N earlier replies**, and the composer at the end of that order, next
@@ -485,41 +296,6 @@ function ThreadTurns({
     placeInView(unreadFrom, { block: "start" });
     return holdTheOpeningTurn(unreadFrom);
   }, [openAt, openAtFirstUnread, openedOldestFirst, placement, threadId]);
-  const threadBox = useRef<HTMLDivElement>(null);
-  const scoped = useInboxOpenElementTiming() !== undefined;
-  const selection = use(InboxSelectionContext);
-  /** How the thread stands where it is drawn: what its opening reads as it starts. */
-  const opening = useRef({ atFirstUnread: false, replies, root, scoped, selection });
-  opening.current = {
-    atFirstUnread: placement === undefined ? openAt !== undefined : openedOldestFirst,
-    replies,
-    root,
-    scoped,
-    selection,
-  };
-  // Once each time a thread is first drawn, in that commit, so nothing it holds back is painted
-  // first: a later render of the same thread opens nothing, and nor does a later draw of it under
-  // the same selection.
-  useLayoutEffect(() => {
-    const drawn = threadBox.current;
-    const stood = opening.current;
-    if (drawn === null || !stood.scoped) return;
-    const opened = stood.selection === undefined ? undefined : openings.get(stood.selection);
-    if (opened?.has(threadId) === true) return;
-    const turns = new Set(stood.replies.map((reply) => reply.id));
-    if (stood.root !== undefined) turns.add(stood.root.id);
-    return holdWhatFollowsTheUnsettled(
-      drawn,
-      stood.atFirstUnread ? firstUnread.current : null,
-      turns,
-      stood.selection?.at ?? performance.now(),
-      () => {
-        if (stood.selection === undefined) return;
-        const threads = openings.get(stood.selection) ?? new Set<string>();
-        openings.set(stood.selection, threads.add(threadId));
-      }
-    );
-  }, [threadId]);
   /** The first message of the thread, in drawn order, that the reader has not read. */
   const firstUnreadId = [...(root === undefined ? [] : [root]), ...shown].find((turn) =>
     unread.has(turn.id)
@@ -569,7 +345,6 @@ function ThreadTurns({
     <div
       className="mt-2 space-y-2"
       data-inbox-thread={threadId}
-      ref={threadBox}
       {...{ [INBOX_OPEN_NAMING_ATTRIBUTE]: composerWaits ? "" : undefined }}
     >
       {root === undefined ? null : turnView(root)}

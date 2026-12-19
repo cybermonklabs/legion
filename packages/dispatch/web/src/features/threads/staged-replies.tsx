@@ -26,9 +26,12 @@ const DRAWN_CHARACTERS = 18_000;
 /** The most replies one draw holds however short they are: one with a line of text stands about
  *  60 px tall with its head and padding, so this many fill two tall screens too. */
 const DRAWN_REPLIES = 40;
-/** The keys that move a view, select or find, beside any key with Control, Meta or Alt held:
- *  each draws every reply before the browser acts on it. A key that only moves the selection to
- *  another row (`j`, `k`) draws nothing more: the thread is about to go. */
+/** The keys that move a view, select or find: one that lands in the scroller a thread stands in,
+ *  or in the page where the thread scrolls with it, draws every reply before the browser acts on
+ *  it, as any key with Control, Meta or Alt held does wherever it lands. One that lands outside
+ *  that scroller, as the Inbox list's ArrowDown that moves the selection to another row, draws
+ *  nothing more, and nor does a key that only moves the selection (`j`, `k`): the thread is about
+ *  to go. */
 const VIEW_KEYS = new Set([
   " ",
   "ArrowDown",
@@ -81,9 +84,9 @@ function isStaging(stage: Stage, key: string, opening: string | undefined): bool
  * to draw (`LaterReplies`). Until all are drawn, every one is drawn at once, in the same task and
  * before the browser acts on it, by: a press, a wheel or a touch in the scroller that holds that
  * place, whose wheel and touch listeners block its scroll until the draw ends so the reader never
- * scrolls onto the stand-in; a key of `VIEW_KEYS`; a scroll that brings that place within two
- * screens; and `finish`. New data of the thread (`dataAt`) is drawn whole at once too, so no
- * update waits on the staging.
+ * scrolls onto the stand-in; a key of `VIEW_KEYS` in that scroller, and any key with Control, Meta
+ * or Alt held; a scroll that brings that place within two screens; and `finish`. New data of the
+ * thread (`dataAt`) is drawn whole at once too, so no update waits on the staging.
  *
  * A thread selected anew as the Inbox's result builds every body it has drawn again, tagged for
  * that open (`useInboxOpenElementTiming`), so one drawn whole beside the selected result, as a
@@ -133,11 +136,20 @@ export function useStagedReplies<Reply extends { readonly id: string; readonly b
   }, [count, key, later, opening, staged]);
   useEffect(() => {
     if (!staged) return;
-    const scroller: HTMLElement | Window =
-      later.current?.closest<HTMLElement>(THREAD_SCROLLERS) ?? window;
+    const holder = later.current?.closest<HTMLElement>(THREAD_SCROLLERS) ?? null;
+    const scroller: HTMLElement | Window = holder ?? window;
     const pressed = () => drawAll();
     const keyed = (event: KeyboardEvent) => {
-      if (VIEW_KEYS.has(event.key) || event.ctrlKey || event.metaKey || event.altKey) drawAll();
+      const inScroller =
+        holder === null || (event.target instanceof Node && holder.contains(event.target));
+      if (
+        (VIEW_KEYS.has(event.key) && inScroller) ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      ) {
+        drawAll();
+      }
     };
     const scrolled = () => {
       const place = later.current?.getBoundingClientRect();
