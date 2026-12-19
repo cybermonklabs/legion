@@ -6,7 +6,14 @@ import type {
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
 
-import { AgentWork, type AgentWorkEnd, type AgentWorkState, fitSubagents } from "./agent-work";
+import {
+  AgentWork,
+  type AgentWorkEnd,
+  type AgentWorkResult,
+  type AgentWorkState,
+  fitSubagents,
+  settledCallStatus,
+} from "./agent-work";
 
 interface Facts {
   readonly title: string;
@@ -40,8 +47,8 @@ type Step =
 interface Row {
   readonly limit?: number;
   readonly steps: readonly Step[];
-  /** Each step's answer: whether `child` kept a child, `fit`'s counts and dropped ids, else the
-   *  event's own answer. */
+  /** Each step's answer: whether `child` kept a child, `fit`'s counts, else the event's own
+   *  answer. */
   readonly returned?: readonly unknown[];
   readonly calls: Readonly<Record<string, AgentStreamToolStatus | undefined>>;
   readonly states?: Readonly<Record<string, AgentWorkState | undefined>>;
@@ -65,23 +72,19 @@ function fit(work: AgentWork<Facts>, outcomeChars: number) {
     title: child.facts.title,
     toolCallId: child.toolCallId,
   }));
-  const fitted = fitSubagents(
+  const { omitted, runningOmitted } = fitSubagents(
     subagents,
     work.omitted,
     work.runningOmitted,
-    (listed, omitted, runningOmitted) => ({
+    (listed, left, running) => ({
       kind: "subagents",
       seq: 1,
       subagents: listed,
       v: AGENT_STREAM_PROTOCOL,
-      ...(omitted === 0 ? {} : { omitted, runningOmitted }),
+      ...(left === 0 ? {} : { omitted: left, runningOmitted: running }),
     })
   );
-  return {
-    dropped: fitted.dropped,
-    omitted: fitted.omitted,
-    runningOmitted: fitted.runningOmitted,
-  };
+  return { omitted, runningOmitted };
 }
 
 function apply(work: AgentWork<Facts>, step: Step): unknown {
@@ -289,7 +292,7 @@ const ROWS: readonly (readonly [string, Row])[] = [
         { at: 3, call: "A3", child: "c3" },
         { fit: 20_000 },
       ],
-      returned: [true, true, true, { dropped: ["c1"], omitted: 1, runningOmitted: 1 }],
+      returned: [true, true, true, { omitted: 1, runningOmitted: 1 }],
       calls: { A1: "in_progress", A2: "in_progress", A3: "in_progress" },
       states: { c1: { startedAt: 1, state: "running" } },
       kept: ["c1", "c2", "c3"],
@@ -836,5 +839,61 @@ describe("the state of a session's work, from its lifecycle events", () => {
     expect(work.children()).toEqual([
       { facts: { title: "second" }, id: "c2", state: "running", toolCallId: "B" },
     ]);
+  });
+});
+
+describe("the status and end of a call's result", () => {
+  const own: AgentWorkResult = { endedAt: 5, status: "completed" };
+  // Each row reads the result of the call `A`.
+  const rows: readonly (readonly [string, readonly Step[], AgentWorkResult])[] = [
+    [
+      "a call that started work takes its work's status and end, not its own record's end",
+      [
+        { at: 1, call: "A", child: "c1" },
+        { at: 20, ended: "c1", state: "failed" },
+      ],
+      { endedAt: 20, status: "failed" },
+    ],
+    [
+      "a call whose work still runs has no end",
+      [{ at: 1, call: "A", child: "c1" }],
+      { status: "in_progress" },
+    ],
+    [
+      "a call whose work the process's end ended has no known end",
+      [{ at: 1, call: "A", child: "c1" }, "processGone"],
+      { status: "incomplete" },
+    ],
+    [
+      "a call that started no work keeps its own status and end",
+      [{ at: 1, call: "B", child: "c1" }],
+      own,
+    ],
+  ];
+
+  test.each(rows)("%s", (_name, steps, expected) => {
+    const work = new AgentWork<Facts>();
+    for (const step of steps) apply(work, step);
+    expect(work.result("A", own)).toEqual(expected);
+  });
+
+  test("a call with no result reads incomplete once its turn ended only where its own status is open", () => {
+    const statuses = [
+      undefined,
+      "pending",
+      "in_progress",
+      "completed",
+      "failed",
+      "incomplete",
+    ] as const;
+    expect(statuses.map((status) => settledCallStatus(status, true))).toEqual([
+      "incomplete",
+      "incomplete",
+      "incomplete",
+      "completed",
+      "failed",
+      "incomplete",
+    ]);
+    expect(statuses.map((status) => settledCallStatus(status, false))).toEqual([...statuses]);
   });
 });

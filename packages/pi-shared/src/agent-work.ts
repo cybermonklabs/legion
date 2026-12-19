@@ -23,6 +23,26 @@ export interface AgentWorkState {
   readonly message?: string;
 }
 
+/** The status a call's result goes out with, and its end where it has a known one. */
+export interface AgentWorkResult {
+  readonly status: AgentStreamToolStatus;
+  readonly endedAt?: number;
+}
+
+/**
+ * The status a call with no result goes out with: `incomplete` once its turn has ended
+ * (`turnEnded`) where its own status is open (none, `pending` or `in_progress`), else its own. A
+ * call's message and a child's card both read a call with no result by this rule.
+ */
+export function settledCallStatus(
+  status: AgentStreamToolStatus | undefined,
+  turnEnded: boolean
+): AgentStreamToolStatus | undefined {
+  return turnEnded && (status === undefined || status === "pending" || status === "in_progress")
+    ? "incomplete"
+    : status;
+}
+
 /** A child the session's frame lists, with what the adapter keeps of it (`facts`). */
 export interface AgentWorkChild<T> extends AgentWorkState {
   readonly id: string;
@@ -431,6 +451,18 @@ export class AgentWork<T> {
     return newest;
   }
 
+  /**
+   * The status and end the result of the call `toolCallId` goes out with: where the call started
+   * work, that work's (`callStatus`, `callEndedAt`), since the work can outlive the call's own
+   * record; else `own`, what that record says.
+   */
+  result(toolCallId: string, own: AgentWorkResult): AgentWorkResult {
+    const status = this.callStatus(toolCallId);
+    if (status === undefined) return own;
+    const endedAt = this.callEndedAt(toolCallId);
+    return endedAt === undefined ? { status } : { endedAt, status };
+  }
+
   /** What the events say of the child or job `id` now; undefined for an id the module does not
    *  know. */
   state(id: string): AgentWorkState | undefined {
@@ -600,9 +632,9 @@ function stateOf(work: Work): AgentWorkState {
 /**
  * The subagents whose frame fits `subagents` and `stateFrameBytes`, as `capAgentStreamSubagents`
  * and `agentStreamSubagentToEvict` leave children out, since the bar pins only a child that still
- * runs; the count of all left out, with `omitted` the adapter's own count, and of those that have
- * no end, with `runningOmitted` the adapter's own; and the ids of the children it dropped. A child
- * the fit drops keeps its state where the adapter holds it, so its call's status stays as it was.
+ * runs; and the count of all left out, with `omitted` the adapter's own count, and of those that
+ * have no end, with `runningOmitted` the adapter's own. A child the fit drops keeps its state
+ * where the adapter holds it, so its call's status stays as it was.
  */
 export function fitSubagents(
   subagents: readonly AgentStreamSubagent[],
@@ -617,7 +649,6 @@ export function fitSubagents(
   readonly subagents: readonly AgentStreamSubagent[];
   readonly omitted: number;
   readonly runningOmitted: number;
-  readonly dropped: readonly string[];
 } {
   const running = (children: readonly AgentStreamSubagent[]) =>
     children.filter((child) => !agentStreamSubagentEnded(child.state)).length;
@@ -634,9 +665,7 @@ export function fitSubagents(
     kept = kept.filter((child) => child !== evicted);
     left += 1;
   }
-  const shown = new Set(kept);
   return {
-    dropped: subagents.filter((child) => !shown.has(child)).map((child) => child.id),
     omitted: left,
     runningOmitted: runningLeft(),
     subagents: kept,

@@ -57,9 +57,13 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 - The live view's publisher signs every cursor it hands out, its own and those an adapter mints (`mintCursor`), with a key of its process, so a history request reaches only a page or an image the session listed, never a path or an id the request names.
   It answers each image's pieces itself from the bytes the adapter reads again (`imageData`), so no adapter keeps a piece size of its own.
 
-- A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job, a call's resume of an ended subagent and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame with the ids it dropped.
+- A runtime's adapter only maps its records to lifecycle events of work, the start, end or link of a subagent or a background job, a call's resume of an ended subagent and the end of the session's process, and pi-shared alone derives the state of work from them (`src/agent-work.ts`): the status of each call that started work, each child's state, both counts of the children left out, and the fit of the `subagents` frame.
   A resumed subagent's next run is the work of the call that resumed it, and the call that ran it before keeps the end that run had.
-  The publisher alone gives a call whose turn ended with no result the status `incomplete` (`src/agent-stream.ts`), so a viewer draws the state of work as the frames carry it.
+  A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
+
+- A call with no result whose turn has ended goes out `incomplete` by one pi-shared rule (`settledCallStatus`) on every surface, so a viewer draws each call as the frames carry it.
+  Each adapter feeds the rule the turn boundaries its runtime's records hold (`turnEnded`), each a place in the conversation order rather than a time, since a frame compares it with its row's place.
+  The publisher applies the newest boundary of the session to every frame it builds, through a clear, a replacement and a restore, and a child's page and card apply the child's end.
 
 ## Build and deploy
 
