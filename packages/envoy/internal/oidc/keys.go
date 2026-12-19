@@ -3,10 +3,8 @@ package oidc
 import (
 	"context"
 	"crypto"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -143,14 +141,16 @@ func NewKeys(ctx context.Context, issuer string, options ...LazyOption) (*Keys, 
 
 // newKeys is NewKeys with its options already parsed to an arm.
 func newKeys(ctx context.Context, issuer string, arm WaitArm) (*Keys, error) {
-	provider, err := gooidc.NewProvider(ctx, issuer)
+	s := redact.Scope[*gooidc.Provider](ctx)
+	provider, err := redact.OAuth2(s.Read(gooidc.NewProvider(s.Context(), issuer)))
 	if err != nil {
 		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
 	var discovery struct {
 		JWKSURI string `json:"jwks_uri"`
 	}
-	if err := provider.Claims(&discovery); err != nil {
+	claims := redact.Scope[struct{}](ctx)
+	if _, err := redact.OAuth2(claims.Read(struct{}{}, provider.Claims(&discovery))); err != nil {
 		return nil, fmt.Errorf("oidc: reading issuer %s discovery document: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
 	return keysAt(issuer, discovery.JWKSURI, arm)
@@ -536,10 +536,14 @@ func (k *Keys) read(ctx context.Context) ([]jose.JSONWebKey, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%w: %s answered %s", ErrKeySet, k.jwksURI, resp.Status)
+		return nil, fmt.Errorf("%w: %s answered %s", ErrKeySet, k.jwksURI, redact.StatusLine(resp.StatusCode))
+	}
+	answer, err := redact.ReadAnswer(resp, maxKeySetBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: reading %s: %w", ErrKeySet, k.jwksURI, err)
 	}
 	var set jose.JSONWebKeySet
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxKeySetBytes)).Decode(&set); err != nil {
+	if err := answer.Decode(&set); err != nil {
 		return nil, fmt.Errorf("%w: parsing %s: %w", ErrKeySet, k.jwksURI, err)
 	}
 	return set.Keys, nil

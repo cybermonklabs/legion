@@ -92,7 +92,7 @@ func (w *workflowRuntime) readLink(ctx context.Context, issue, repo string, numb
 	bounded, cancel := context.WithTimeout(ctx, issueRead)
 	defer cancel()
 	var pull githubrest.PullRequest
-	err = github.Get(bounded, fmt.Sprintf("/pulls/%d", number), &pull)
+	err = github.Get(bounded, fmt.Sprintf("/pulls/%d", number), "", &pull)
 	if githubAnswered(err, http.StatusNotFound) {
 		fact, eventID := intake.LinkNotFound(w.dispatchProject, issue, repo, number)
 		return linkRead{fact: fact, eventID: eventID}, nil

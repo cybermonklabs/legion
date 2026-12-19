@@ -80,7 +80,7 @@ func TestSetTransportCarriesEveryClientCallUntilItIsSetBack(t *testing.T) {
 		t.Fatalf("HTTPClient's transport = %v, want the one SetTransport set", HTTPClient().Transport)
 	}
 	// No server listens at github.invalid: only the set transport can answer this call.
-	if err := (Client{Token: "token", API: "http://github.invalid/repos/acme/widgets"}).Get(context.Background(), "", nil); err != nil {
+	if err := (Client{Token: "token", API: "http://github.invalid/repos/acme/widgets"}).Get(context.Background(), "", "", nil); err != nil {
 		t.Fatalf("a call through the set transport: %v", err)
 	}
 	if calls := through.calls.Load(); calls != 1 {
@@ -111,7 +111,7 @@ func TestSetTransportCarriesEveryClientCallUntilItIsSetBack(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, `{}`) }))
 	defer server.Close()
-	if err := (Client{Token: "token", API: server.URL}).Get(context.Background(), "/repos/acme/widgets", nil); err != nil {
+	if err := (Client{Token: "token", API: server.URL}).Get(context.Background(), "/repos/acme/widgets", "", nil); err != nil {
 		t.Fatalf("a call after SetTransport(nil): %v", err)
 	}
 	if calls := paged.calls.Load(); calls != 1 {

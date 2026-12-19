@@ -217,10 +217,10 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 		})
 	}
 	var refusal *dispatch.Error
-	if errors.As(err, &refusal) && refusal.Code == "ISSUE_CHANGED" {
+	if errors.As(err, &refusal) && refusal.Code.Equal("ISSUE_CHANGED") {
 		return w.settle(ctx, row, func() (bool, error) { return true, nil })
 	}
-	if errors.As(err, &refusal) && refusal.Code == dispatch.WriteIDTaken {
+	if errors.As(err, &refusal) && refusal.Code.Equal(dispatch.WriteIDTaken) {
 		outcome, readErr := w.recover(ctx, row, 0)
 		if readErr != nil {
 			return false, readErr
@@ -261,7 +261,7 @@ func markedUnlanded(err error) bool {
 		return true
 	}
 	var refusal *dispatch.Error
-	return dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused
+	return dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && !refusal.Code.Equal(dispatch.IdempotencyKeyReused)
 }
 
 // settle answers a request of the row whose outcome the events after its sequence decide (recover),

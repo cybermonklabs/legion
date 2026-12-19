@@ -19,13 +19,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -228,17 +228,21 @@ func (a *Answer) search(ctx context.Context, query string) Result {
 		return a.failed(withoutKey("Anthropic could not be reached: "+redact.RequestError(providerServer, route, err).Error(), key))
 	}
 	defer func() { _ = response.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(response.Body, maxReplyBytes+1))
+	answer, err := oauth2call.ReadAnswer(response, maxReplyBytes)
+	tooLong := errors.Is(err, oauth2call.ErrAnswerTooLarge)
 	switch {
-	case err != nil:
+	case err != nil && !tooLong:
 		return a.failed(withoutKey("its reply could not be read: "+redact.RequestError(providerServer, route, err).Error(), key))
 	case response.StatusCode != http.StatusOK:
-		return a.failed(withoutKey(statusCause(response.StatusCode, raw), key))
-	case len(raw) > maxReplyBytes:
+		return a.failed(withoutKey(statusCause(answer), key))
+	case tooLong:
 		return a.failed(fmt.Sprintf("its reply ran past %d bytes", maxReplyBytes))
 	}
+	// A Messages response is data: its text is what the model reads of the search.
+	var raw bytes.Buffer
+	_, _ = answer.StreamTo(&raw)
 	var reply messageReply
-	if err := json.Unmarshal(raw, &reply); err != nil {
+	if err := json.Unmarshal(raw.Bytes(), &reply); err != nil {
 		return a.failed("Anthropic's reply is no Messages response: " + err.Error())
 	}
 	return a.read(reply)
@@ -266,18 +270,20 @@ func withoutKey(text, key string) string {
 	return strings.ReplaceAll(text, key, "[the provider's key]")
 }
 
-// statusCause names an answer of status, with the error's type and message where its body is the
-// Messages API's error object.
-func statusCause(status int, body []byte) string {
-	var answer struct {
+// statusCause names answer, of a status other than 200, with the error's type and message where its
+// body is the Messages API's error object, each Anthropic's words, printed only as the rule reads
+// them with the record of the request (oauth2call.Answer.Said), so the key a refusal echoes prints
+// redacted.
+func statusCause(answer oauth2call.Answer) string {
+	var refusal struct {
 		Error struct {
 			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	cause := fmt.Sprintf("Anthropic answered HTTP %d", status)
-	if json.Unmarshal(body, &answer) == nil && answer.Error.Type != "" {
-		cause += ": " + answer.Error.Type + ": " + answer.Error.Message
+	cause := fmt.Sprintf("Anthropic answered HTTP %d", answer.Status())
+	if answer.Decode(&refusal) == nil && refusal.Error.Type != "" {
+		cause += fmt.Sprintf(": %s: %s", answer.Said(refusal.Error.Type), answer.Said(refusal.Error.Message))
 	}
 	return cause
 }

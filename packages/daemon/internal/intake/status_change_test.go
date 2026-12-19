@@ -45,9 +45,9 @@ const (
 	capturedDaemonOfTheIssue = "legion-daemon:ACME"
 )
 
-// readDispatchEvents is the event log a file under testdata/dispatch-events holds, one raw event
-// for each element, as dispatch.Client.EventsAfter hands the events to its caller.
-func readDispatchEvents(t *testing.T, name string) []json.RawMessage {
+// readDispatchLog is the event log a file under testdata/dispatch-events holds, one raw event for
+// each element, as Dispatch's events route answered it.
+func readDispatchLog(t *testing.T, name string) []json.RawMessage {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(dispatchEventsDir, name))
 	if err != nil {
@@ -104,20 +104,17 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 			{"issue.updated", false, session(capturedOtherArchitect), false},
 		}},
 	} {
-		events := readDispatchEvents(t, log.file)
+		events := servedLog(t, readDispatchLog(t, log.file)...)
 		if len(events) != len(log.want) {
 			t.Fatalf("%s holds %d events, want %d", log.file, len(events), len(log.want))
 		}
-		for i, raw := range events {
+		for i, event := range events {
 			want, seq := log.want[i], log.first+int64(i)
 			t.Run(fmt.Sprintf("%s #%d %s", log.file, seq, want.typ), func(t *testing.T) {
-				var envelope struct {
-					Type string `json:"type"`
+				if event.Type != want.typ {
+					t.Fatalf("the captured event #%d is %q, want %q: the table no longer describes the fixture", seq, event.Type, want.typ)
 				}
-				if err := json.Unmarshal(raw, &envelope); err != nil || envelope.Type != want.typ {
-					t.Fatalf("the captured event #%d is %q (%v), want %q: the table no longer describes the fixture", seq, envelope.Type, err, want.typ)
-				}
-				got, err := StatusChangeOf(raw)
+				got, err := StatusChangeOf(event)
 				if err != nil {
 					t.Fatalf("read the event: %v", err)
 				}
@@ -137,7 +134,7 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 	t.Run("a write of the status the issue already shows", func(t *testing.T) {
 		// Event #41 with no changed list: the event Dispatch writes for a write that moved no field.
 		var event map[string]any
-		if err := json.Unmarshal(readDispatchEvents(t, "acme-2766-after-40.json")[0], &event); err != nil {
+		if err := json.Unmarshal(readDispatchLog(t, "acme-2766-after-40.json")[0], &event); err != nil {
 			t.Fatalf("decode event #41: %v", err)
 		}
 		delete(event["payload"].(map[string]any), "changed")
@@ -145,7 +142,7 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode event #41 without changed: %v", err)
 		}
-		got, err := StatusChangeOf(raw)
+		got, err := StatusChangeOf(servedLog(t, raw)[0])
 		if err != nil {
 			t.Fatalf("read the event: %v", err)
 		}
@@ -155,22 +152,14 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 	})
 }
 
-// An event the reader cannot decode is an error, so the set-back's check never takes a log it
-// cannot read for a log with no status change in it.
+// An issue.updated whose payload the reader cannot decode is an error, so the set-back's check
+// never takes a log it cannot read for a log with no status change in it. An event that does not
+// decode at all is refused by the read itself (dispatch.Client.EventsAfter).
 func TestStatusChangeOfRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, event, want string
-	}{
-		{"an event that is not JSON", `{not json`, "decode Dispatch event"},
-		{"an issue.updated whose payload is not an issue", `{"seq":7,"type":"issue.updated","actor":{"kind":"user","id":"a"},"payload":"a string"}`,
-			"decode the issue payload of Dispatch event 7"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if _, err := StatusChangeOf(json.RawMessage(tc.event)); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("StatusChangeOf(%s) = %v, want an error naming %q", tc.event, err, tc.want)
-			}
-		})
+	event := servedLog(t, json.RawMessage(`{"seq":7,"type":"issue.updated","actor":{"kind":"user","id":"a"},"payload":"a string"}`))[0]
+	if _, err := StatusChangeOf(event); err == nil || !strings.Contains(err.Error(), "decode the issue payload of Dispatch event 7") {
+		t.Fatalf("StatusChangeOf(an issue.updated whose payload is a string) = %v, want an error naming the event", err)
 	}
 }
 
@@ -204,7 +193,7 @@ func TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor(t *testing
 		{name: "no change of another actor's in a log that moved blocked_by alone", file: "acme-2766-after-40.json"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := FirstStatusChange(readDispatchEvents(t, tc.file)[tc.from:], tc.byDaemon)
+			got, err := FirstStatusChange(servedLog(t, readDispatchLog(t, tc.file)...)[tc.from:], tc.byDaemon)
 			if err != nil {
 				t.Fatalf("read the log: %v", err)
 			}
@@ -225,17 +214,19 @@ func TestFirstStatusChangeIsTheFirstChangeOfTheDaemonOrOfAnotherActor(t *testing
 
 // An event FirstStatusChange cannot read before the change it looks for is StatusChangeOf's
 // error, for either side, so no caller takes a log it cannot read for one with no change in it.
-// A change met before such an event is answered, since the walk stops there.
+// A change met before such an event is answered, since the walk stops there. An event that does
+// not decode at all is refused by the read itself (dispatch.Client.EventsAfter), so the event read
+// here is an issue.updated whose payload is no issue.
 func TestFirstStatusChangeRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
-	unreadable := json.RawMessage(`{not json`)
+	unreadable := json.RawMessage(`{"seq":7,"type":"issue.updated","actor":{"kind":"user","id":"a"},"payload":"a string"}`)
 	for _, daemon := range []bool{true, false} {
 		t.Run(fmt.Sprintf("byDaemon %v", daemon), func(t *testing.T) {
-			events := append([]json.RawMessage{unreadable}, readDispatchEvents(t, "acme-3021-after-11.json")...)
-			if got, err := FirstStatusChange(events, daemon); got != nil || err == nil || !strings.Contains(err.Error(), "decode Dispatch event") {
+			events := storedLog(t, append([]json.RawMessage{unreadable}, readDispatchLog(t, "acme-3021-after-11.json")...)...)
+			if got, err := FirstStatusChange(events, daemon); got != nil || err == nil || !strings.Contains(err.Error(), "decode the issue payload of Dispatch event 7") {
 				t.Fatalf("FirstStatusChange over an unreadable first event = %+v, %v; want nil and StatusChangeOf's error", got, err)
 			}
-			events = append(readDispatchEvents(t, "acme-3021-after-11.json"), unreadable)
+			events = storedLog(t, append(readDispatchLog(t, "acme-3021-after-11.json"), unreadable)...)
 			if got, err := FirstStatusChange(events, daemon); err != nil || got == nil || got.DaemonActor != daemon {
 				t.Fatalf("FirstStatusChange over a log whose unreadable event comes after its changes = %+v, %v; want the first change, byDaemon %v", got, err, daemon)
 			}
@@ -336,7 +327,7 @@ func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T
 		{name: "an empty log", seq: 9},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := statusChangedAfter(tc.events, tc.seq)
+			got, err := statusChangedAfter(servedLog(t, tc.events...), tc.seq)
 			if err != nil {
 				t.Fatalf("statusChangedAfter: %v", err)
 			}
@@ -354,7 +345,7 @@ func TestStatusChangedAfterIsTheFirstLaterIssueEventOfAnotherStatus(t *testing.T
 func TestStatusChangedAfterRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
 	const want = "decode Dispatch issue payload of event 2 of 2"
-	_, err := statusChangedAfter([]json.RawMessage{approvalLogEvent(9), payloadlessLogEvent(10, "issue.updated")}, 9)
+	_, err := statusChangedAfter(storedLog(t, approvalLogEvent(9), payloadlessLogEvent(10, "issue.updated")), 9)
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("statusChangedAfter error = %v, want one containing %q", err, want)
 	}

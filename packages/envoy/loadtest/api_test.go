@@ -82,16 +82,16 @@ func TestCallReadsTheRefusalCodeAndClassifiesConnectionFailures(t *testing.T) {
 	a.client.Timeout = 300 * time.Millisecond
 	ctx := context.Background()
 
-	if res := a.call(ctx, "GET", "/overloaded", who{}, nil); res.status != 429 || res.code != "OVERLOADED" || res.connFailure != "" {
+	if res := a.call(ctx, "GET", "/overloaded", who{}, nil); res.status != 429 || !res.code.Equal("OVERLOADED") || res.connFailure != "" {
 		t.Errorf("429: status %d code %q failure %q; want 429 OVERLOADED", res.status, res.code, res.connFailure)
 	}
-	if res := a.call(ctx, "GET", "/busy", who{}, nil); res.code != "DATABASE_BUSY" {
+	if res := a.call(ctx, "GET", "/busy", who{}, nil); !res.code.Equal("DATABASE_BUSY") {
 		t.Errorf("503: code %q, want DATABASE_BUSY", res.code)
 	}
-	if res := a.call(ctx, "GET", "/plain", who{}, nil); res.status != 500 || res.code != "" {
+	if res := a.call(ctx, "GET", "/plain", who{}, nil); res.status != 500 || !res.code.IsEmpty() {
 		t.Errorf("a 500 with a text body: status %d code %q, want 500 and no code", res.status, res.code)
 	}
-	if res := a.call(ctx, "GET", "/ok", who{}, nil); !res.ok() || res.code != "" || res.connFailure != "" {
+	if res := a.call(ctx, "GET", "/ok", who{}, nil); !res.ok() || !res.code.IsEmpty() || res.connFailure != "" {
 		t.Errorf("200: %+v, want ok with no code or failure", res)
 	}
 	if res := a.call(ctx, "GET", "/reset", who{}, nil); res.err == nil || res.connFailure != connReset {
@@ -234,7 +234,7 @@ func TestUploadWhoseSpecReadIsRefusedIsARefusalOfTheWrite(t *testing.T) {
 		status int
 		code   string
 	}{{503, "DATABASE_BUSY"}, {429, "OVERLOADED"}} {
-		if w := writes[i]; w.Status != want.status || w.Code != want.code || w.TransportErr != "" || w.ConnFailure != "" || w.Arrival == 0 || w.Response < w.Arrival {
+		if w := writes[i]; w.Status != want.status || !w.Code.Equal(want.code) || w.TransportErr != "" || w.ConnFailure != "" || w.Arrival == 0 || w.Response < w.Arrival {
 			t.Errorf("upload %s whose spec read answered %d: %+v; want status %d, code %s, no transport error, and the read's times", w.Issue, want.status, w, want.status, want.code)
 		}
 	}

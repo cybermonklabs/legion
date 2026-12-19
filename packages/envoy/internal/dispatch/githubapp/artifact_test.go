@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redact/answertest"
 )
 
 // artifactPath is the download ArtifactZip asks GitHub for, of artifact 7 of acme/web.
@@ -90,8 +91,8 @@ func TestArtifactZipCarriesTheTokenToGitHubAndNoneToStorage(t *testing.T) {
 	base, client := artifactAPI(t, redirectTo(t, location))
 
 	body, status, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
-	if err != nil || status != http.StatusOK || !bytes.Equal(body, zip) {
-		t.Fatalf("ArtifactZip = %q, %d, %v; want the zip storage answered at 200", body, status, err)
+	if err != nil || status != http.StatusOK || answertest.Text(body) != string(zip) {
+		t.Fatalf("ArtifactZip = %q, %d, %v; want the zip storage answered at 200", answertest.Text(body), status, err)
 	}
 	if carried() != 0 {
 		t.Fatalf("storage was sent %d requests carrying an Authorization header, want none", carried())
@@ -141,8 +142,8 @@ func TestAClientsConnectionOutlivesAnotherServersClose(t *testing.T) {
 	download := func() {
 		t.Helper()
 		body, status, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
-		if err != nil || status != http.StatusOK || !bytes.Equal(body, zip) {
-			t.Fatalf("ArtifactZip = %q, %d, %v; want the zip storage answered at 200", body, status, err)
+		if err != nil || status != http.StatusOK || answertest.Text(body) != string(zip) {
+			t.Fatalf("ArtifactZip = %q, %d, %v; want the zip storage answered at 200", answertest.Text(body), status, err)
 		}
 	}
 
@@ -175,8 +176,8 @@ func TestArtifactZipCountsGitHubButNotStorage(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, status, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
-	if err != nil || status != http.StatusOK || string(body) != "zip" || downloads.Load() != 1 {
-		t.Fatalf("ArtifactZip = %q, %d, %v; storage downloads = %d", body, status, err, downloads.Load())
+	if err != nil || status != http.StatusOK || answertest.Text(body) != "zip" || downloads.Load() != 1 {
+		t.Fatalf("ArtifactZip = %q, %d, %v; storage downloads = %d", answertest.Text(body), status, err, downloads.Load())
 	}
 	if len(calls) != 1 || calls[0].Installation != "7" || calls[0].StatusClass != "3xx" {
 		t.Fatalf("recorded calls = %+v; want only GitHub's installation 7 redirect", calls)
@@ -197,8 +198,8 @@ func TestArtifactZipAnswersGitHubsOwnAnswerAsReadDoes(t *testing.T) {
 			w.Write([]byte(`{"message":"` + http.StatusText(status) + `"}`))
 		})
 		body, answered, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
-		if err != nil || answered != status || !strings.Contains(string(body), http.StatusText(status)) {
-			t.Errorf("GitHub answered %d: ArtifactZip = %q, %d, %v; want GitHub's answer and no error", status, body, answered, err)
+		if err != nil || answered != status || !strings.Contains(answertest.Text(body), http.StatusText(status)) {
+			t.Errorf("GitHub answered %d: ArtifactZip = %q, %d, %v; want GitHub's answer and no error", status, answertest.Text(body), answered, err)
 		}
 	}
 	if carried() != 0 {
@@ -224,8 +225,8 @@ func TestArtifactZipHoldsStoragesAnswerToTheLimit(t *testing.T) {
 		_, client := artifactAPI(t, redirectTo(t, location))
 		body, _, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, limit)
 		var tooLarge *ResponseTooLargeError
-		if row.whole && (err != nil || len(body) != row.size) {
-			t.Errorf("a zip of %d bytes at a limit of %d (chunked %v): ArtifactZip = %d bytes, %v; want it whole", row.size, limit, row.chunked, len(body), err)
+		if row.whole && (err != nil || len(answertest.Text(body)) != row.size) {
+			t.Errorf("a zip of %d bytes at a limit of %d (chunked %v): ArtifactZip = %d bytes, %v; want it whole", row.size, limit, row.chunked, len(answertest.Text(body)), err)
 		}
 		if !row.whole && !errors.As(err, &tooLarge) {
 			t.Errorf("a zip of %d bytes at a limit of %d (chunked %v): err = %v, want a *ResponseTooLargeError", row.size, limit, row.chunked, err)
@@ -269,8 +270,8 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 	} {
 		_, client := artifactAPI(t, row.github)
 		body, _, _, err := client.ArtifactZip(t.Context(), "ghs_installation", "acme", "web", 7, 1<<20)
-		if err == nil || !strings.Contains(err.Error(), row.says) || strings.Contains(err.Error(), artifactSignature) || body != nil {
-			t.Errorf("%s: ArtifactZip = %q, %v; want no body and an error saying %q that names no storage location", row.name, body, err, row.says)
+		if err == nil || !strings.Contains(err.Error(), row.says) || strings.Contains(err.Error(), artifactSignature) || answertest.Text(body) != "" {
+			t.Errorf("%s: ArtifactZip = %q, %v; want no body and an error saying %q that names no storage location", row.name, answertest.Text(body), err, row.says)
 		}
 	}
 }
@@ -284,8 +285,8 @@ func TestArtifactZipNamesNoLocationThatDoesNotParse(t *testing.T) {
 	_, client := artifactAPI(t, redirectTo(t, location))
 	ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
 	body, _, _, err := client.ArtifactZip(ctx, "ghs_installation", "acme", "web", 7, 1<<20)
-	if err == nil || body != nil {
-		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", body, err)
+	if err == nil || answertest.Text(body) != "" {
+		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", answertest.Text(body), err)
 	}
 	for _, says := range []string{"artifact 7 of acme/web", "storage location", "does not parse"} {
 		if !strings.Contains(err.Error(), says) {
@@ -316,8 +317,8 @@ func TestArtifactZipNamesNoLocationOfStoragesRedirectThatDoesNotParse(t *testing
 	_, client := artifactAPI(t, redirectTo(t, location))
 	ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
 	body, _, _, err := client.ArtifactZip(ctx, "ghs_installation", "acme", "web", 7, 1<<20)
-	if err == nil || body != nil {
-		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", body, err)
+	if err == nil || answertest.Text(body) != "" {
+		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", answertest.Text(body), err)
 	}
 	for _, says := range []string{"artifact 7 of acme/web", "storage answered status 302"} {
 		if !strings.Contains(err.Error(), says) {

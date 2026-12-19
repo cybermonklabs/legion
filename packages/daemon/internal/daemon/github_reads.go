@@ -87,17 +87,16 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) (bool, 
 // or answered null decodes to nil. batch is set on a whole GraphQL answer (graphQLPull), from
 // a base's batch or the query that replaces a REST answer. It counts review requests and reads
 // the head's rollup in that same answer, so neither is rebuilt into the REST lists.
+// The base branch is GitHub's words, read as it came and as the rule reads it (githubText): the
+// record keeps it and the base's rules are read for it as it came, and the line of that read
+// names it as the rule reads it (readBaseRules).
 type githubPullRequest struct {
-	Number  int    `json:"number"`
-	State   string `json:"state"`
-	HTMLURL string `json:"html_url"`
-	Body    string `json:"body"`
-	Base    struct {
-		Ref  string           `json:"ref"`
-		SHA  string           `json:"sha"`
-		Repo *githubrest.Repo `json:"repo"`
-	} `json:"base"`
-	Head struct {
+	Number  int             `json:"number"`
+	State   string          `json:"state"`
+	HTMLURL string          `json:"html_url"`
+	Body    string          `json:"body"`
+	Base    pullRequestBase `json:"base"`
+	Head    struct {
 		Ref string `json:"ref"`
 		SHA string `json:"sha"`
 	} `json:"head"`
@@ -145,6 +144,14 @@ func (p githubPullRequest) baseRepository() string {
 		return ""
 	}
 	return p.Base.Repo.FullName
+}
+
+// pullRequestBase is a pull request's base as GitHub answers it: the branch, GitHub's words
+// (githubText), the base commit the answer names and the base repository (baseRepository).
+type pullRequestBase struct {
+	Ref  githubText       `json:"ref"`
+	SHA  string           `json:"sha"`
+	Repo *githubrest.Repo `json:"repo"`
 }
 
 // mergeability is the pull request's `mergeable` as the mergeability fact reads it: null
@@ -211,7 +218,7 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	var pull githubPullRequest
-	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
+	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), "", &pull); err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil

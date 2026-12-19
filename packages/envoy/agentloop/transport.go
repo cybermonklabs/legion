@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -68,10 +69,11 @@ type modelTransport struct {
 	named atomic.Int64
 	// filtered is set where the last attempt's response was not a 2xx and the first
 	// filterPeek bytes of its body name the provider's content filter (contentFilterMark), and
-	// filterWords holds what those bytes say of the refusal (ContentFilterRefusal), "" where
-	// they say nothing of the shape it reads.
+	// filterWords holds what those bytes say of the refusal (ContentFilterRefusal), the
+	// provider's words and so held as a redact.RemoteText, empty where they say nothing of the
+	// shape it reads.
 	filtered    atomic.Bool
-	filterWords atomic.Pointer[string]
+	filterWords atomic.Pointer[redact.RemoteText]
 	// final is the run's Request.Final, and nil for a run with no Final and for a decision.
 	final json.RawMessage
 	// log takes the warning for a call whose schema inFinalOrder could not put back. It is
@@ -132,10 +134,11 @@ func (t *modelTransport) contentFiltered() bool {
 }
 
 // contentFilterWords is what the last attempt's refusal says of the provider's content filter
-// (ContentFilterRefusal), "" where it was no such refusal or says nothing of the shape read.
+// (ContentFilterRefusal), as the rule prints the provider's words, "" where it was no such refusal
+// or says nothing of the shape read.
 func (t *modelTransport) contentFilterWords() string {
 	if words := t.filterWords.Load(); words != nil {
-		return *words
+		return words.String()
 	}
 	return ""
 }
@@ -176,7 +179,7 @@ func (t *modelTransport) client() *http.Client {
 		// client wraps the error in a *url.Error that names the Location in full,
 		// which failure leaves out.)
 		return &ownFailure{fmt.Errorf("the %s endpoint answered %s, a redirect to %s, which is never followed",
-			t.kind, req.Response.Status, req.URL.Host)}
+			t.kind, redact.StatusLine(req.Response.StatusCode), req.URL.Host)}
 	}}
 }
 
@@ -314,8 +317,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// A 401 to the first attempt is sent again at once, with the token read again, so a token
 		// file rewritten since the first attempt read it is read. A second 401 is the caller's.
 		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
+			drained := redact.StreamAnswer(resp, answerLimit)
+			_, _ = io.Copy(io.Discard, drained)
+			_ = drained.Close()
 			unauthorized = true
 			continue
 		}
@@ -330,8 +334,10 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		if retry {
 			if resp != nil {
-				_, _ = io.Copy(io.Discard, resp.Body)
-				_ = resp.Body.Close()
+				// Drained as data no one reads, so the connection goes back to the pool.
+				drained := redact.StreamAnswer(resp, answerLimit)
+				_, _ = io.Copy(io.Discard, drained)
+				_ = drained.Close()
 			}
 			if !t.pause(ctx, wait, limited) {
 				return nil, ctx.Err()
@@ -352,12 +358,12 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 		if t.streamLimit > 0 {
-			resp.Body = &limitedBody{ReadCloser: resp.Body, left: t.streamLimit, over: &t.tooLarge}
+			resp.Body = &limitedBody{ReadCloser: redact.StreamAnswer(resp, math.MaxInt64), left: t.streamLimit, over: &t.tooLarge}
 		}
 		// Every 2xx answer a run gets on these protocols is a stream: Decide, the one request
 		// that is not, runs on SystemOne alone.
 		if anthropicKind(t.kind) && resp.StatusCode/100 == 2 {
-			resp.Body = &stopCheckedBody{ReadCloser: resp.Body}
+			resp.Body = &stopCheckedBody{ReadCloser: redact.StreamAnswer(resp, math.MaxInt64)}
 		}
 		return resp, nil
 	}
@@ -382,19 +388,22 @@ func (t *modelTransport) pause(ctx context.Context, wait time.Duration, limited 
 	}
 }
 
-// peekFilter reads the first filterPeek bytes of resp's body, a refused response's, sets filtered
-// and filterWords where they name the provider's content filter, and puts them back in front of
-// the rest, so the SDK reads the body as the provider sent it.
+// peekFilter reads the first filterPeek bytes of resp's body, a refused response's, through the
+// answer's stream (redact.StreamAnswer), sets filtered and filterWords where they name the
+// provider's content filter, and puts them back in front of the rest of that stream, so the SDK
+// reads the body as the provider sent it.
 func (t *modelTransport) peekFilter(resp *http.Response) {
-	head, _ := io.ReadAll(io.LimitReader(resp.Body, filterPeek))
+	body := redact.StreamAnswer(resp, math.MaxInt64)
+	head, _ := io.ReadAll(io.LimitReader(body, filterPeek))
 	if words, filtered := ContentFilterRefusal(head); filtered {
 		t.filtered.Store(true)
-		t.filterWords.Store(&words)
+		said := redact.StreamedWords(resp, words)
+		t.filterWords.Store(&said)
 	}
 	resp.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), resp.Body), resp.Body}
+	}{io.MultiReader(bytes.NewReader(head), body), body}
 }
 
 // ContentFilterRefusal reports whether body, or the start of it, the body of a response a

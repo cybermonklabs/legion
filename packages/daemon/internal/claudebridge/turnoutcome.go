@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -212,38 +213,36 @@ func (r *turnReports) post(request claim.TurnOutcomeRequest) {
 	}
 }
 
-// decodeTurnOutcome reads the outcome, the refusal text, and whether the answer is the
-// retired-claim refusal.
+// decodeTurnOutcome is what the daemon answered: the outcome it derived, the text to log for an
+// answer that is not one, and whether the answer is the retired-claim refusal. The text is the
+// status by its code and standard phrase (oauth2call.StatusLine), with a refusal's sentence as the
+// rule prints it (oauth2call.Answer.Words), or the status alone when the body says nothing. The
+// answer is read through oauth2call.ReadAnswer, at most maxAnswerBytes: a refusal is a sentence,
+// and nothing the bridge logs needs more. A read that failed as ctx ended names ctx's cause before
+// the read's own error.
 func decodeTurnOutcome(ctx context.Context, response *http.Response) (string, claim.TurnOutcomeResponse, bool) {
 	var decoded claim.TurnOutcomeResponse
-	body, err := readAnswer(response)
+	status := oauth2call.StatusLine(response.StatusCode)
+	answer, err := oauth2call.ReadAnswer(response, maxAnswerBytes)
 	if err != nil {
 		if cause := context.Cause(ctx); cause != nil {
 			err = fmt.Errorf("%w (%v)", cause, err)
 		}
-		return fmt.Sprintf("%s (its answer could not be read: %v)", response.Status, err), decoded, false
+		return fmt.Sprintf("%s (its answer could not be read: %v)", status, err), decoded, false
 	}
 	if response.StatusCode == http.StatusConflict {
 		var refusal struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
+			Code  oauth2call.RemoteText `json:"code"`
+			Error oauth2call.RemoteText `json:"error"`
 		}
-		if json.Unmarshal(body, &refusal) == nil && refusal.Code == claim.RetiredClaimCode && refusal.Error != "" {
+		if answer.Decode(&refusal) == nil && refusal.Code.Equal(claim.RetiredClaimCode) && !refusal.Error.IsEmpty() {
 			return "", decoded, true
 		}
 	}
-	if json.Unmarshal(body, &decoded) != nil || len(body) == 0 {
-		return fmt.Sprintf("%s %s", response.Status, strings.TrimSpace(string(body))), decoded, false
+	if answer.Words().IsEmpty() || answer.Decode(&decoded) != nil {
+		return fmt.Sprintf("%s %s", status, answer.Words()), decoded, false
 	}
-	return response.Status, decoded, false
-}
-
-// readAnswer reads at most maxAnswerBytes of the daemon's answer: a refusal is a sentence, and
-// nothing the bridge logs needs more.
-func readAnswer(response *http.Response) ([]byte, error) {
-	var buffer bytes.Buffer
-	_, err := buffer.ReadFrom(http.MaxBytesReader(nil, response.Body, maxAnswerBytes))
-	return buffer.Bytes(), err
+	return status, decoded, false
 }
 
 // maxAnswerBytes bounds what the bridge reads of the daemon's answer.

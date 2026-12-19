@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -73,7 +74,7 @@ func (d *closeReadBoard) ApprovedVersionBefore(context.Context, string, int) (in
 func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, version int) (dispatch.DocumentVersion, error) {
 	blocks, held := d.blocks[version]
 	if !held {
-		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "the document has no such version"}
+		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "the document has no such version"}
 	}
 	return dispatch.DocumentVersion{ArtifactID: artifactID, IssueKey: "LEGION-208", Version: version, Blocks: blocks}, nil
 }
@@ -153,7 +154,7 @@ func TestACloseReadCarriesTheStatesBack(t *testing.T) {
 		t.Fatalf("a check with a subject at the merge head was read at %q, carrying %#v; want no read at one commit", board.askedAt, facts)
 	}
 
-	board.resultsErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+	board.resultsErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}
 	row := mustOutboxRow(t, "LEGION-208", record.CloseRead{Generation: 2}, time.Now())
 	row.ID = 83
 	err := runner.execute(context.Background(), row)

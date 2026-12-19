@@ -161,7 +161,7 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 			}
 			rig.waitRenewed(setup)
 			rig.broker.Decide(t, *asked.RecordID, true)
-			grantID, _, live := rig.grantOf(asked.RequestID)
+			grantID, _, live := rig.grantOf(asked.RequestID.String())
 			if !live {
 				t.Fatalf("request %s made no live grant once its person approved it", asked.RequestID)
 			}
@@ -179,7 +179,7 @@ func TestAPersonApprovedGrantOutlivesTheSignInsLease(t *testing.T) {
 
 			rig.waitLeases(4)
 
-			if _, revokedBy, live := rig.grantOf(asked.RequestID); !live || !rig.enrollmentLive() {
+			if _, revokedBy, live := rig.grantOf(asked.RequestID.String()); !live || !rig.enrollmentLive() {
 				t.Fatalf("after four leases with no command: the grant %s is live %v (revoked by %q) and the enrollment is live %v; want both live (renewer log %q)",
 					grantID, live, revokedBy, rig.enrollmentLive(), rig.renewerLog())
 			}
@@ -349,7 +349,7 @@ func TestASignInsRenewerStopsWhenItsRequestOrRecordOrEnrollmentEnds(t *testing.T
 		// Once the cancel ends the pending request, nothing needs the enrollment: the row holds it
 		// live through the renewer's stop decision.
 		rig.holdLeasesLive()
-		if code, stdout, stderr := rig.machine.run("cancel", asked.RequestID); code != 0 {
+		if code, stdout, stderr := rig.machine.run("cancel", asked.RequestID.String()); code != 0 {
 			t.Fatalf("cancel: exit %d, stdout %q, stderr %q; want 0", code, stdout, stderr)
 		}
 		rig.requireRenewalEnds("stopped: nothing has used it")

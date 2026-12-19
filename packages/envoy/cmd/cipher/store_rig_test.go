@@ -77,7 +77,7 @@ func putSecret(t *testing.T, store typeStore, s memory.Secret) {
 	store.put(t, policy.DisplayName(policytest.Prefix, s.Name), s.Tags, s.Value)
 }
 
-func (b *secretBroker) answerAs(answer func(name string) Reread) {
+func (b *secretBroker) answerAs(answer func(name string) rereadReply) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.answer = answer
@@ -86,7 +86,7 @@ func (b *secretBroker) answerAs(answer func(name string) Reread) {
 type storeRig struct {
 	store    typeStore
 	settings Settings
-	answer   func(name string) Reread
+	answer   func(name string) rereadReply
 }
 
 var storeRigs = map[string]func(t *testing.T) storeRig{

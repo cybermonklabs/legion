@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -26,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/envoy/listenfd"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
@@ -756,22 +758,25 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	// The address is printed through redact.URL: LEGION_DAEMON_URL can carry userinfo, and get's
 	// refusals name it the same way.
 	address := op.base
-	body, err := get(ctx, address+"/legion/v1/state", op.bearer)
+	answer, err := get(ctx, address+"/legion/v1/state", op.bearer)
 	if err != nil {
 		fmt.Fprintf(stderr, "legion state: %v\n", err)
 		return 1
 	}
 
 	if asJSON {
-		if _, err := stdout.Write(body); err != nil {
+		if _, err := answer.StreamTo(stdout); err != nil {
 			fmt.Fprintf(stderr, "legion state: %v\n", err)
 			return 1
 		}
 		return 0
 	}
 
-	var state api.State
-	if err := json.Unmarshal(body, &state); err != nil {
+	// The state decodes through the answer (Answer.Decode, into servedState), whose error names
+	// the member that did not decode and never its value, which encoding/json's errors and
+	// time.Time's quote.
+	var state servedState
+	if err := answer.Decode(&state); err != nil {
 		fmt.Fprintf(stderr, "legion state: read the state %s served: %v\n", redact.URL(address), err)
 		return 1
 	}
@@ -846,6 +851,46 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 		fmt.Fprintln(stdout, line)
 	}
 	return 0
+}
+
+// servedState is the daemon's state (api.State) as `legion state` reads it: every member of it,
+// under the same name and of the same type, but each pending Dispatch status write's payload
+// (pendingStatusWrite). api.State holds that payload as a json.RawMessage, which would carry the
+// answer's text out of it as plain text, so the answer is decoded into this instead. A body that
+// does not decode into api.State does not decode into this either
+// (TestServedStateIsTheStateButEachPayload).
+type servedState struct {
+	Daemon               api.DaemonInfo              `json:"daemon"`
+	Contract             *api.ContractView           `json:"contract,omitempty"`
+	Admission            api.Admission               `json:"admission"`
+	Issues               map[string]api.Issue        `json:"issues"`
+	PendingStatusWrites  []pendingStatusWrite        `json:"pendingStatusWrites"`
+	HeldOutboxRows       []api.HeldOutboxRow         `json:"heldOutboxRows"`
+	StrandedClaims       []api.StrandedClaim         `json:"strandedClaims"`
+	WakesWaiting         []api.WakeWaiting           `json:"wakesWaiting"`
+	ClaimsToRefresh      int                         `json:"claimsToRefresh"`
+	Paused               *api.PausedView             `json:"paused,omitempty"`
+	LastPause            *api.PauseView              `json:"lastPause,omitempty"`
+	ControllerLocator    *api.ControllerLocator      `json:"controllerLocator,omitempty"`
+	AgentSecretsLogin    *api.AgentSecretsLoginView  `json:"agentSecretsLogin,omitempty"`
+	DispatchCredential   *api.DispatchCredentialView `json:"dispatchCredential,omitempty"`
+	Capabilities         []api.CapabilityState       `json:"capabilities"`
+	Repositories         api.RepositoriesView        `json:"repositories"`
+	Settings             api.Settings                `json:"settings"`
+	Consumers            []api.ConsumerLagView       `json:"consumers"`
+	LowestPluginContract *int                        `json:"lowestPluginContract,omitempty"`
+	IntakeGiveUps        api.IntakeGiveUpsView       `json:"intakeGiveUps"`
+}
+
+// pendingStatusWrite is a pending Dispatch status write (api.PendingStatusWrite) as `legion state`
+// reads it: every member but its payload, the workflow's own effect, which the wire carries whole
+// and no line of the command prints. The decode skips the payload, whatever JSON value it holds,
+// and `legion state --json` prints it as the daemon served it.
+type pendingStatusWrite struct {
+	Issue     string    `json:"issue"`
+	Attempts  int       `json:"attempts"`
+	NextAt    time.Time `json:"nextAt"`
+	LastError string    `json:"lastError,omitempty"`
 }
 
 // blockedSummary is the one line an operator reads for the issues Legion waits on a Dispatch
@@ -1158,7 +1203,7 @@ func awaitingSummary(issues map[string]api.Issue) string {
 // pendingSummary is the one line an operator reads for the Dispatch status writes the daemon has
 // not finished: how many wait, and why the oldest — the one its issue's later writes wait behind —
 // has not landed.
-func pendingSummary(pending []api.PendingStatusWrite) string {
+func pendingSummary(pending []pendingStatusWrite) string {
 	if len(pending) == 0 {
 		return "pending Dispatch status writes: none"
 	}
@@ -1719,10 +1764,16 @@ func strandedSuspenders(ctx context.Context, op operator, stranded []api.Strande
 	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
 	defer cancel()
 	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
-	// it; a daemon before pages answers every claim to the first request.
+	// it; a daemon before pages answers every claim to the first request. Each page is the data the
+	// daemon served (Answer.StreamTo).
 	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
-		status, answer, err := op.do(timed, http.MethodGet, path, nil)
-		return answer, err == nil && status/100 == 2
+		answer, err := op.do(timed, http.MethodGet, path, nil)
+		if err != nil || answer.Status()/100 != 2 {
+			return nil, false
+		}
+		var served bytes.Buffer
+		_, _ = answer.StreamTo(&served)
+		return served.Bytes(), true
 	}, json.Unmarshal)
 	if !ok || err != nil {
 		return nil
@@ -2061,15 +2112,17 @@ func findLegion(team string) (registry.Entry, bool, error) {
 }
 
 // get reads one route of a daemon's API, under the one budget every CLI read of it takes
-// (requestTimeout), presenting bearer as its Authorization where it is not empty. A read the
-// budget ends says so in the words a reader needs — the route, how long it took and the budget it
-// passed — rather than in the transport's own `context deadline exceeded`, which names none of the
-// three and leaves the reader to guess whether the daemon is slow, the body is large or the command
-// gave up early. The caller's own cancellation is not that case and keeps the error it has. Every
-// refusal names the route through redact.URL, and the transport's error through the URL rule: the
-// route can be LEGION_DAEMON_URL's, userinfo and all, and Go's *url.Error quotes it with only the
-// password masked.
-func get(ctx context.Context, route, bearer string) ([]byte, error) {
+// (requestTimeout), presenting bearer as its Authorization where it is not empty, and answers a
+// 200's answer, which a caller streams as data (Answer.StreamTo) or decodes (Answer.Decode). A
+// read the budget ends says so in the words a reader needs — the route, how long it took and the
+// budget it passed — rather than in the transport's own `context deadline exceeded`, which names
+// none of the three and leaves the reader to guess whether the daemon is slow, the body is large
+// or the command gave up early. The caller's own cancellation is not that case and keeps the error
+// it has. The read follows no redirect (daemonClient), so a 3xx is the daemon's answer, refused by
+// its status; a read that got no answer names its failure through daemonUnanswered; and every
+// refusal names the route through redact.URL: the route can be LEGION_DAEMON_URL's, userinfo and
+// all.
+func get(ctx context.Context, route, bearer string) (oauth2call.Answer, error) {
 	budget := programbound.Of(&requestTimeout)
 	timed, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
@@ -2080,28 +2133,28 @@ func get(ctx context.Context, route, bearer string) ([]byte, error) {
 			return fmt.Errorf("read %s: no answer in %s, past the %s this command allows one read of a daemon's API",
 				shown, time.Since(began).Round(time.Millisecond), budget)
 		}
-		return fmt.Errorf("read %w", redact.RequestError(daemonServer, route, err))
+		return fmt.Errorf("read %s: %w", shown, err)
 	}
 	request, err := http.NewRequestWithContext(timed, http.MethodGet, route, nil)
 	if err != nil {
-		return nil, refuse(err)
+		return oauth2call.Answer{}, refuse(daemonUnanswered(err, nil, route))
 	}
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	response, err := daemonClient().Do(request)
 	if err != nil {
-		return nil, refuse(err)
+		return oauth2call.Answer{}, refuse(daemonUnanswered(err, request, route))
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(response.Body)
+	answer, err := oauth2call.ReadAnswer(response, 64<<20)
 	if err != nil {
-		return nil, refuse(err)
+		return oauth2call.Answer{}, refuse(err)
 	}
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s answered %d: %s", shown, response.StatusCode, strings.TrimSpace(string(body)))
+		return oauth2call.Answer{}, fmt.Errorf("%s answered %d: %s", shown, response.StatusCode, answer.Words())
 	}
-	return body, nil
+	return answer, nil
 }
 
 // processEnvironment is this process's environment by name, the last entry for a name winning as

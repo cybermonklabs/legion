@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -2553,7 +2554,9 @@ func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) 
 
 // An operator reading plain `legion state` during a Dispatch outage is told how many status writes
 // wait and why the oldest has not landed: the count, the oldest's issue, its attempts, its next
-// attempt and its last error, on one line. With none waiting the line says so.
+// attempt and its last error, on one line. With none waiting the line says so. A write's payload is
+// the workflow's own document, which no line prints: the state is read whatever JSON value each
+// payload holds, and `legion state --json` prints every payload as the daemon served it.
 //
 // The daemon serves a pending write only beside its issue's record (projection's Project), so the
 // state carries both records, each in the phase whose status its write carries
@@ -2578,6 +2581,16 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 			pending: `[{"issue":"LEGION-209","payload":{"status":"retro"},"attempts":0,"nextAt":"2026-09-23T00:00:30Z"}]`,
 			want:    "pending Dispatch status writes: 1; the oldest, for LEGION-209, has not run yet, next at 2026-09-23T00:00:30Z\n",
 		},
+		{
+			name: "payloads of every JSON kind",
+			pending: `[{"issue":"LEGION-208","payload":"needs_review","attempts":1,"nextAt":"2026-09-23T00:01:04Z","lastError":"Dispatch unavailable"},` +
+				`{"issue":"LEGION-208","payload":["testing",{"reason":{"by":"daemon","at":"2026-09-23"}}],"attempts":0,"nextAt":"2026-09-23T00:01:05Z"},` +
+				`{"issue":"LEGION-209","payload":7,"attempts":0,"nextAt":"2026-09-23T00:01:06Z"},` +
+				`{"issue":"LEGION-210","payload":true,"attempts":0,"nextAt":"2026-09-23T00:01:07Z"},` +
+				`{"issue":"LEGION-211","payload":null,"attempts":0,"nextAt":"2026-09-23T00:01:08Z"},` +
+				`{"issue":"LEGION-212","attempts":0,"nextAt":"2026-09-23T00:01:09Z"}]`,
+			want: "pending Dispatch status writes: 6; the oldest, for LEGION-208, has failed 1 attempts, next at 2026-09-23T00:01:04Z: Dispatch unavailable\n",
+		},
 		{name: "none", pending: `[]`, want: "pending Dispatch status writes: none\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2597,7 +2610,59 @@ func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 			if !strings.Contains(out.String(), tc.want) {
 				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
 			}
+			out.Reset()
+			errb.Reset()
+			if code := run(context.Background(), []string{"legion", "state", "--json"}, &out, &errb); code != 0 {
+				t.Fatalf("legion state --json = %d, stderr %q", code, errb.String())
+			}
+			if out.String() != served {
+				t.Fatalf("legion state --json printed %q, want the state as served, every payload in it", out.String())
+			}
 		})
+	}
+}
+
+// `legion state` reads the daemon's state into servedState, which holds every member of api.State
+// — the type the daemon writes the state from — under the same name, of the same type and in the
+// same order, but each pending status write's payload (pendingStatusWrite). A member api.State
+// gained and servedState lacked would be one whose value the command no longer refuses where it
+// does not decode.
+func TestServedStateIsTheStateButEachPayload(t *testing.T) {
+	// members is each exported field of a struct type, by name, type and tag, as keep leaves it;
+	// keep may change a field's type, and drops it by answering false.
+	members := func(of reflect.Type, keep func(f *reflect.StructField) bool) []string {
+		var held []string
+		for i := range of.NumField() {
+			f := of.Field(i)
+			if f.IsExported() && (keep == nil || keep(&f)) {
+				held = append(held, fmt.Sprintf("%s %s `%s`", f.Name, f.Type, f.Tag))
+			}
+		}
+		return held
+	}
+	for _, tc := range []struct {
+		read, wire reflect.Type
+		keep       func(f *reflect.StructField) bool
+	}{
+		{
+			read: reflect.TypeFor[servedState](), wire: reflect.TypeFor[api.State](),
+			keep: func(f *reflect.StructField) bool {
+				if f.Name == "PendingStatusWrites" {
+					f.Type = reflect.TypeFor[[]pendingStatusWrite]()
+				}
+				return true
+			},
+		},
+		{
+			read: reflect.TypeFor[pendingStatusWrite](), wire: reflect.TypeFor[api.PendingStatusWrite](),
+			keep: func(f *reflect.StructField) bool { return f.Name != "Payload" },
+		},
+	} {
+		got, want := members(tc.read, nil), members(tc.wire, tc.keep)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s holds\n\t%s\nwant the members of %s it reads:\n\t%s",
+				tc.read, strings.Join(got, "\n\t"), tc.wire, strings.Join(want, "\n\t"))
+		}
 	}
 }
 
@@ -3302,7 +3367,7 @@ func TestPlainStateCountsTheMemoryBlocksArmsWithNoExperimentsKey(t *testing.T) {
 }
 
 // `legion state` in a pane names the daemon LEGION_DAEMON_URL names without its userinfo, a made-up
-// password holding a "'" included, as the URL rule writes it (redact.URL and redact.RequestError,
+// password holding a "'" included, as the URL rule writes it (redact.URL and daemonUnanswered,
 // read from the rule, never written out here), in its first line when the daemon answers and in
 // its refusal when the daemon cannot be reached.
 func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
@@ -3348,7 +3413,8 @@ func TestStateNamesTheDaemonWithoutLEGIONDAEMONURLsUserinfo(t *testing.T) {
 
 // A LEGION_DAEMON_URL whose password holds a "/" parses as a host with a port that is the
 // password's head, which url.Parse's error quotes (`invalid port ":<head>"`): `legion state` refuses
-// it in plain words, and `legion claims list`, an operator command, names an unreachable daemon
+// it naming the route through redact.URL and the failure through daemonUnanswered, never as
+// url.Parse quotes it, and `legion claims list`, an operator command, names an unreachable daemon
 // through redact.URL (read from the rule, never written out here), holding no part of a made-up
 // token written as the user.
 func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T) {
@@ -3357,10 +3423,12 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 		const head = "madeUpStateHead0123"
 		t.Chdir(t.TempDir())
 		t.Setenv("LEGION_DAEMON_URL", "http://legion:"+head+"/tail@127.0.0.1:1")
+		route := "http://legion:" + head + "/tail@127.0.0.1:1/legion/v1/state"
+		_, parseErr := http.NewRequest(http.MethodGet, route, nil)
 
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "state"}, &out, &errb)
-		if want := "legion state: read the daemon: its address does not parse as a URL\n"; code != 1 || errb.String() != want {
+		if want := "legion state: read " + redact.URL(route) + ": " + daemonUnanswered(parseErr, nil, route).Error() + "\n"; code != 1 || errb.String() != want || strings.Contains(errb.String(), head[:10]) {
 			t.Fatalf("legion state = %d, stderr %q; want 1 and %q", code, errb.String(), want)
 		}
 	})

@@ -179,7 +179,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 		return FileAtRef{}, ErrRepositoryUnreadable
 	}
 	if status != http.StatusOK {
-		return FileAtRef{}, fmt.Errorf("POST /graphql for files of %s/%s: %s", owner, repo, StatusText(status, body))
+		return FileAtRef{}, fmt.Errorf("POST /graphql for files of %s/%s: %s", owner, repo, StatusText(status, body.Words().String()))
 	}
 	// One decode: a null repository, or none, leaves Repository nil.
 	var answer struct {
@@ -192,7 +192,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 			Message string `json:"message"`
 		} `json:"errors"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	if err := json.Unmarshal(answerBytes(body), &answer); err != nil {
 		return FileAtRef{}, fmt.Errorf("decode the files of %s/%s: %w", owner, repo, ShownErr(err))
 	}
 	// With no repository, only GitHub's NOT_FOUND of the repository itself says it is absent; with

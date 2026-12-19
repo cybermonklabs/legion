@@ -4,9 +4,8 @@ package cipherclient
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -79,7 +78,7 @@ func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, erro
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := redirects.Refused(client).Do(req)
+	resp, err := redact.RefusalClient(redirects.Refused(client)).Do(req)
 	if err != nil {
 		return "", "", fmt.Errorf("%s: %w", asking, redact.Class(err))
 	}
@@ -87,14 +86,16 @@ func (g *GitHubActionsIdentity) Token(ctx context.Context) (string, string, erro
 	if resp.StatusCode/100 != 2 {
 		return "", "", fmt.Errorf("%s: the server answered HTTP %d", asking, resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
+	// The answer is read through redact.ReadAnswer; one past the limit is read as its first
+	// megabyte, which then does not decode.
+	read, err := redact.ReadAnswer(resp, 1<<20)
+	if err != nil && !errors.Is(err, redact.ErrAnswerTooLarge) {
 		return "", "", fmt.Errorf("%s: %w", asking, redact.Class(err))
 	}
 	var answer struct {
 		Value string `json:"value"`
 	}
-	if json.Unmarshal(body, &answer) != nil {
+	if read.Decode(&answer) != nil {
 		return "", "", fmt.Errorf("%s: the answer is not the JSON this call reads", asking)
 	}
 	if answer.Value == "" {

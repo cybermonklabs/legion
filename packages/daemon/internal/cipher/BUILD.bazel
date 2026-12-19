@@ -12,9 +12,11 @@ go_library(
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects",
         "//packages/daemon/internal/wakepace",
         "//packages/envoy/fileerr",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/oauth2call",
         "//packages/envoy/tlsalert",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
@@ -26,8 +28,12 @@ go_test(
     srcs = [
         "client_test.go",
         "contract_test.go",
+        "decode_echo_test.go",
+        "holders_print_test.go",
         "jws_test.go",
         "login_retry_test.go",
+        "redirect_location_test.go",
+        "refusal_as_it_came_test.go",
         "registration_pacing_test.go",
         "registration_test.go",
     ],
@@ -42,12 +48,14 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
+        "//packages/daemon/internal/redirects/redirectstest",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/ciphertest",
+        "//packages/envoy/oauth2call/oauth2calltest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
     ],
 )

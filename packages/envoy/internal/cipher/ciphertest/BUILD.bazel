@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "ciphertest",
     srcs = [
+        "answertext.go",
         "approval.go",
         "client.go",
         "dispatch_signin.go",
@@ -12,6 +13,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/cipher/ciphertest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/excerpt",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/approval",
         "//packages/envoy/internal/cipher/enroll",
@@ -38,6 +40,8 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/answertest",
         "//packages/envoy/internal/testwait",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -50,6 +54,9 @@ go_library(
 go_test(
     name = "ciphertest_test",
     srcs = [
+        "answertext_error_json_test.go",
+        "answertext_test.go",
+        "holders_print_test.go",
         "rig_test.go",
         "store_check_test.go",
     ],
@@ -68,6 +75,7 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/memory",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/redact/redacttest",
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_oauth2//:oauth2",
     ],

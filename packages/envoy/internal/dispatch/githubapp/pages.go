@@ -2,7 +2,6 @@ package githubapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,12 +12,14 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // PageRetry wraps one page request. Delivery uses it to keep its own retry clock and
 // retry policy with a fixed token. CancelClient resolves its read token inside each
 // attempt, so the hook's context covers token mints as well as the page request.
-type PageRetry func(context.Context, func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error)
+type PageRetry func(context.Context, func(context.Context) (redact.Answer, int, http.Header, error)) (redact.Answer, int, http.Header, error)
 
 type pageWalk struct {
 	perPage, maxPages int
@@ -82,7 +83,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 
 // walkPagesBackward starts at the last page, saving the first response so reaching
 // it needs no extra request. The cap counts requests, including the first.
-func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, read func(string) ([]byte, *github.Response, error), visit func([]byte) (bool, error)) error {
+func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, read func(string) (redact.Answer, *github.Response, error), visit func(redact.Answer) (bool, error)) error {
 	target, q, err := c.pageTarget(path, perPage)
 	if err != nil {
 		return err
@@ -137,15 +138,15 @@ func (c *Client) walkPagesBackward(path, what string, perPage, maxPages int, rea
 	return fmt.Errorf("%s exceed the %d-page limit", what, maxPages)
 }
 
-func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
+func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) (redact.Answer, int, http.Header, *github.Response, error) {
 	var response *github.Response
-	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
+	ask := func(ctx context.Context) (redact.Answer, int, http.Header, error) {
 		body, status, header, last, err := c.readRESTResponse(ctx, http.MethodGet, target, token, options, nil)
 		response = last
 		return body, status, header, err
 	}
 	if retry == nil {
-		retry = func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+		retry = func(ctx context.Context, ask func(context.Context) (redact.Answer, int, http.Header, error)) (redact.Answer, int, http.Header, error) {
 			return ask(ctx)
 		}
 	}
@@ -156,7 +157,7 @@ func (c *Client) readListPage(ctx context.Context, token, target string, options
 // ReadListPages visits each bounded HTTP 200 body, following GitHub's next-page links.
 // If before is non-nil, it runs before each page request. Returning true from visit
 // stops the listing.
-func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage, maxPages int, limit int64, before func() error, visit func([]byte) (bool, error)) error {
+func (c *Client) ReadListPages(ctx context.Context, token, path string, perPage, maxPages int, limit int64, before func() error, visit func(redact.Answer) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
@@ -226,9 +227,9 @@ func (c *Client) linkedPage(header http.Header, relation string, page int) (int,
 	return page, nil
 }
 
-// ActionsPageDecode keeps the items a caller reads and returns the page's count
-// and GitHub's total_count.
-type ActionsPageDecode func([]byte) (count, total int, err error)
+// ActionsPageDecode keeps the items a caller reads of a page, as GitHub answered it
+// (redact.Answer), and returns the page's count and GitHub's total_count.
+type ActionsPageDecode func(redact.Answer) (count, total int, err error)
 
 // A run can hold a 65,536-character head commit message. The largest of 300
 // runs measured on GitHub was 79,943 bytes, so ten fit in the 1 MiB bound.
@@ -319,7 +320,7 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		}
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, retry)
 		if err == nil && status != http.StatusOK {
-			err = &ActionsPageStatusError{&StatusError{Status: status, Body: string(body)}}
+			err = &ActionsPageStatusError{NewStatusError(status, body)}
 		}
 		if err != nil {
 			return nil, false, fmt.Errorf("list %s (page %d): %w", what, page, err)
@@ -350,7 +351,7 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 // GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
 // installation token, and a page GitHub refuses ends the listing with CheckRepositoryResponse's
 // error.
-func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, number, maxPages int, retry PageRetry, visit func([]byte) error) error {
+func (c *Client) ListPullRequestFiles(ctx context.Context, owner, repo string, number, maxPages int, retry PageRetry, visit func(redact.Answer) error) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
@@ -382,7 +383,7 @@ const commitPullsPerPage = 30
 // following GitHub's next-page links, and reads at most maxPages pages. Each page asks for its own
 // installation token. GitHub's 422 for a commit the repository lacks ends the listing with no page
 // visited; any other refusal ends it with CheckRepositoryResponse's error.
-func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func([]byte) error) error {
+func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha string, maxPages int, retry PageRetry, visit func(redact.Answer) error) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
@@ -443,7 +444,7 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 				Message string `json:"message"`
 			} `json:"commit"`
 		}
-		if err := json.Unmarshal(body, &commits); err != nil {
+		if err := body.Decode(&commits); err != nil {
 			return nil, false, fmt.Errorf("%w of PR #%d page %d: %w", ErrCommitPageUndecodable, number, page, ShownErr(err))
 		}
 		for _, commit := range commits {
@@ -521,7 +522,7 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 				} `json:"code_scanning_tools"`
 			}
 		}
-		if err := json.Unmarshal(body, &rules); err != nil {
+		if err := body.Decode(&rules); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
 		}
 		if rules == nil {

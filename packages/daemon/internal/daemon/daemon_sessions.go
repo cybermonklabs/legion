@@ -6,6 +6,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
+
 	"github.com/sjawhar/legion/daemon/internal/notify"
 )
 
@@ -73,7 +75,7 @@ func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credentia
 // (supervise.Deps.RoleHolder, notify.HTTPPublisher.RoleHolder), which a forget of a session its
 // claim does not hold asks before it clears anything (supervise's mayForget), presenting
 // credential. With no listener configured it is nil, and nothing is asked.
-func roleHolderLookup(envoyURL string, credential listenerCredential) func(ctx context.Context, role string) (holder, state string, err error) {
+func roleHolderLookup(envoyURL string, credential listenerCredential) func(ctx context.Context, role string) (holder oauth2call.RemoteText, state string, err error) {
 	if envoyURL == "" {
 		return nil
 	}

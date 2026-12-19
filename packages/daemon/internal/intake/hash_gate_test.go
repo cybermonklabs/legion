@@ -89,7 +89,7 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 				Mark: mark(44, "2026-11-27T18:20:01.5Z"), Actor: fill, Verdict: new(false), ContentSHA256: recordDigest}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fact, unread, err := DecodeDispatchEvent("ACME", "ACME-7", tc.event)
+			fact, unread, err := decodeStored("ACME", "ACME-7", tc.event)
 			if err != nil || len(unread) != 0 {
 				t.Fatalf("decode %s from the event log = %v, unread %v; want it decoded whole", tc.event, err, unread)
 			}
@@ -141,7 +141,7 @@ func TestHashGateDecodesDigestEvents(t *testing.T) {
 			{"no approval_current", "approval_current", map[string]json.RawMessage{"approval_current": nil}},
 			{"a null approval_current", "approval_current", map[string]json.RawMessage{"approval_current": json.RawMessage("null")}},
 		} {
-			fact, _, err := DecodeDispatchEvent("ACME", "ACME-7", withPayloadFields(t, digest, refused.set))
+			fact, _, err := decodeStored("ACME", "ACME-7", withPayloadFields(t, digest, refused.set))
 			if err == nil || fact != nil || !strings.Contains(err.Error(), refused.want) {
 				t.Errorf("a digest with %s decoded to %#v, %v; want it refused, naming %s", refused.name, fact, err, refused.want)
 			}

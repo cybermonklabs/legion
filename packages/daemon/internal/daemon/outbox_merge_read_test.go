@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -418,7 +419,7 @@ func TestAMergeReadRecoversTheSnapshot(t *testing.T) {
 	t.Run("a failed stage posts no fact and keeps the row", func(t *testing.T) {
 		t.Parallel()
 		r := newMergeReadRig(t)
-		r.board.failErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+		r.board.failErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}
 		r.queue()
 		r.turn()
 		progress, due, standing := r.pending()
@@ -579,7 +580,7 @@ func TestAMergeReadStopsAfterThreeStageFailures(t *testing.T) {
 	t.Run("three failures stop the read until new input", func(t *testing.T) {
 		t.Parallel()
 		r := newMergeReadRig(t)
-		r.board.failErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+		r.board.failErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}
 		r.queue()
 		for i, wait := range []time.Duration{0, time.Minute, 5 * time.Minute} {
 			r.at(r.clock().Add(wait - 30*time.Second))

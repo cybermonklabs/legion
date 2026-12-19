@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -268,7 +269,7 @@ func (d *tickDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 	}
 	issue, served := d.issues[key]
 	if !served {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such issue"}
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "no such issue"}
 	}
 	return issue, nil
 }
@@ -351,7 +352,7 @@ func (d *tickDispatch) ReleaseClaim(context.Context, string) error { return nil 
 func (d *tickDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+func (d *tickDispatch) EventsAfter(context.Context, string, int64) ([]dispatch.Event, error) {
 	return nil, nil
 }
 func (d *tickDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -620,7 +621,11 @@ func TestATodoReadingUsesItsNewestBoundedSourceWithoutLosingLinks(t *testing.T) 
 				reading.LinksKnown, reading.Links = true, []intake.PullRequestLink{{Repo: "acme/detail", Number: 99}}
 			}
 			w := &workflowRuntime{dispatchProject: "CAPTURE"}
-			source, err := w.todoReadingSource(reading, tc.after, tc.events)
+			served, err := servedEvents(tc.events)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source, err := w.todoReadingSource(reading, tc.after, served)
 			if tc.fails {
 				if err == nil {
 					t.Fatal("an inconclusive history supplied a todo preservation proof")
@@ -716,7 +721,7 @@ type countedTodoLog struct {
 	afters     []int64
 }
 
-func (d *countedTodoLog) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *countedTodoLog) EventsAfter(ctx context.Context, key string, after int64) ([]dispatch.Event, error) {
 	if pg.CommitScoped(ctx) {
 		return nil, errors.New("the todo history read ran inside an intake transaction")
 	}

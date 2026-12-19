@@ -531,7 +531,7 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 		original.before.open()
 		statusAnswer = testwait.Receive(t, "Dispatch to refuse the original request after the fence", original.answered)
 		var refusal *dispatch.Error
-		if !errors.As(statusAnswer.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || dispatch.VerdictOf(statusAnswer.err) != dispatch.Refused {
+		if !errors.As(statusAnswer.err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || dispatch.VerdictOf(statusAnswer.err) != dispatch.Refused {
 			t.Fatalf("the original request at its original sequence after the fence = %v, want Dispatch's keyed ISSUE_CHANGED", statusAnswer.err)
 		}
 	}

@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 )
 
@@ -60,8 +60,8 @@ func (g *Guard) daemonVisibility(ctx context.Context, slug string) (Visibility, 
 		Visibility Visibility `json:"visibility"`
 		ReadAt     string     `json:"readAt"`
 	}
-	data, err := io.ReadAll(io.LimitReader(response.Body, 4097))
-	if err != nil || len(data) > 4096 || json.Unmarshal(data, &answer) != nil {
+	answered, err := oauth2call.ReadAnswer(response, 4096)
+	if err != nil || answered.Decode(&answer) != nil {
 		return "", false
 	}
 	readAt, err := time.Parse(time.RFC3339Nano, answer.ReadAt)

@@ -112,7 +112,7 @@ func (c *Client) installationScopedToken(ctx context.Context, id int64, owner, r
 		return "", time.Time{}, fmt.Errorf("read repository for scoped mint: %w", err)
 	}
 	var intended scopedRepository
-	if err := json.Unmarshal(body, &intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
+	if err := body.Decode(&intended); err != nil || intended.ID <= 0 || !strings.EqualFold(intended.FullName, owner+"/"+repo) {
 		return "", time.Time{}, errors.New("GitHub did not confirm the configured repository's identity")
 	}
 	minted, err := c.mintScoped(ctx, id, jwt, owner+"/"+repo, map[string]any{"repository_ids": [1]int64{intended.ID}}, map[string]string{permission: access}, intended)
@@ -148,7 +148,7 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 	if status != http.StatusCreated {
 		c.grants.forget(id)
 		c.repositories.forget(repository)
-		return scopedToken{}, fmt.Errorf("mint repository token: %w", &StatusError{Status: status, Body: string(body)})
+		return scopedToken{}, fmt.Errorf("mint repository token: %w", NewStatusError(status, body))
 	}
 	var answer struct {
 		Token        string             `json:"token"`
@@ -157,7 +157,7 @@ func (c *Client) mintScoped(ctx context.Context, id int64, jwt, repository strin
 		Repositories []scopedRepository `json:"repositories"`
 		Selection    string             `json:"repository_selection"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	if err := body.Decode(&answer); err != nil {
 		return scopedToken{}, fmt.Errorf("decode repository token: %w", ShownErr(err))
 	}
 	live := answer.Token != "" && answer.Expires.After(c.now())
@@ -223,7 +223,7 @@ func (c *Client) scopedTokenRepositories(ctx context.Context, id int64, token st
 		Total        int                `json:"total_count"`
 		Repositories []scopedRepository `json:"repositories"`
 	}
-	if err := json.Unmarshal(body, &visible); err != nil || visible.Total != 1 {
+	if err := body.Decode(&visible); err != nil || visible.Total != 1 {
 		return nil, errors.New("GitHub did not confirm that the token covers one repository")
 	}
 	return visible.Repositories, nil

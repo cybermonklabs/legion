@@ -1122,7 +1122,7 @@ func (r *dispatchBrokerRig) daemonCall(name string, read bool, do func() error) 
 func refusal(err error) (int, string) {
 	var refused *dispatch.Error
 	if errors.As(err, &refused) {
-		return refused.Status, refused.Code
+		return refused.Status, refused.Code.String()
 	}
 	return 0, ""
 }
@@ -1273,22 +1273,15 @@ func (r *dispatchBrokerRig) namesP(record proxyRecord) bool {
 	return strings.HasSuffix(names, " of "+rigP) || names == "project "+rigP
 }
 
-// eventHeader is the sequence and the type of one event of an issue's event log.
-type eventHeader struct {
-	Seq  int64  `json:"seq"`
-	Type string `json:"type"`
-}
-
 // eventAt is the event of an issue's event log (dispatch.HTTPClient.EventsAfter) at sequence seq,
-// nil where the log holds none.
-func eventAt(events []json.RawMessage, seq int64) json.RawMessage {
+// and false where the log holds none.
+func eventAt(events []dispatch.Event, seq int64) (dispatch.Event, bool) {
 	for _, event := range events {
-		var header eventHeader
-		if json.Unmarshal(event, &header) == nil && header.Seq == seq {
-			return event
+		if event.Seq == seq {
+			return event, true
 		}
 	}
-	return nil
+	return dispatch.Event{}, false
 }
 
 // decodedFact says in words what intake.DecodeDispatchEvent made of an event.
@@ -1381,7 +1374,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 		writtenOnP, err = client.SetStatusAt(ctx, shownP, "in_progress")
 		return err
 	})
-	var eventsOfP, eventsOfQ []json.RawMessage
+	var eventsOfP, eventsOfQ []dispatch.Event
 	readP := r.daemonCall("EventsAfter on "+r.pDaemon, true, func() error {
 		var err error
 		eventsOfP, err = client.EventsAfter(ctx, r.pDaemon, 0)
@@ -1413,14 +1406,12 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	// The daemon's intake decodes each event as the boot catch-up decodes Dispatch's event log: the
 	// status event its write on its own issue of P made, and each event of the issue of Q, the
 	// status event of its write there among them.
-	eventOfP := eventAt(eventsOfP, writtenOnP.LastSeq)
+	eventOfP, heldOfP := eventAt(eventsOfP, writtenOnP.LastSeq)
 	factOfP, _, errOfP := intake.DecodeDispatchEvent(rigP, r.pDaemon, eventOfP)
 	var decodesOfQ, factsOfQ []string
 	for _, event := range eventsOfQ {
-		var header eventHeader
-		_ = json.Unmarshal(event, &header)
 		fact, _, err := intake.DecodeDispatchEvent(rigP, r.qIssue, event)
-		decode := fmt.Sprintf("sequence %d, %s: %s", header.Seq, header.Type, decodedFact(fact, err))
+		decode := fmt.Sprintf("sequence %d, %s: %s", event.Seq, event.Type, decodedFact(fact, err))
 		decodesOfQ = append(decodesOfQ, decode)
 		if fact != nil || err != nil {
 			factsOfQ = append(factsOfQ, decode)
@@ -1459,7 +1450,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	}
 	issueOfP, isIssue := factOfP.(intake.DispatchIssue)
 	switch {
-	case eventOfP == nil:
+	case !heldOfP:
 		t.Errorf("the event log of %s holds no event at sequence %d, the sequence the daemon's status write answered (%s)", r.pDaemon, writtenOnP.LastSeq, statusOnP.outcome)
 	case errOfP != nil || !isIssue || !issueOfP.DaemonActor || issueOfP.ActorSession != "":
 		t.Errorf("the daemon's intake decodes its status event on %s, its own issue, as %s; want a DispatchIssue with DaemonActor true and no ActorSession", r.pDaemon, decodedFact(factOfP, errOfP))
@@ -1467,7 +1458,7 @@ func TestTheDaemonWritesAsItselfOnlyInItsProject(t *testing.T) {
 	if len(eventsOfQ) == 0 {
 		t.Errorf("the event log of %s holds no event, want at least the issue's creation", r.qIssue)
 	}
-	if writtenOnQ.LastSeq != 0 && eventAt(eventsOfQ, writtenOnQ.LastSeq) == nil {
+	if _, held := eventAt(eventsOfQ, writtenOnQ.LastSeq); writtenOnQ.LastSeq != 0 && !held {
 		t.Errorf("the event log of %s holds no event at sequence %d, the sequence the daemon's status write answered", r.qIssue, writtenOnQ.LastSeq)
 	}
 	for _, decode := range factsOfQ {
@@ -1951,12 +1942,7 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		if len(events) == 0 {
 			return fmt.Errorf("the event log of %s holds no event to read back", issueKey)
 		}
-		var first struct {
-			ID int64 `json:"id"`
-		}
-		if err := json.Unmarshal(events[0], &first); err != nil {
-			return fmt.Errorf("read the id of %s's first event: %w", issueKey, err)
-		}
+		first := events[0]
 		_, found, err := client.IssueEvent(ctx, issueKey, first.ID)
 		if err != nil {
 			return fmt.Errorf("read back event %d of %s: %w", first.ID, issueKey, err)

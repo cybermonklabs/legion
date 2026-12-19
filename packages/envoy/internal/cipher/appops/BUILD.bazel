@@ -11,6 +11,7 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/redact",
     ],
 )
 

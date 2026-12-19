@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/google/pprof/profile"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -241,7 +244,9 @@ func (r *rig) readCensus(ctx context.Context) (census, error) {
 	return c, nil
 }
 
-// get reads address, refusing an answer other than 200 and one past maxReadBytes.
+// get reads address, refusing an answer other than 200 and one past maxReadBytes. The answer is
+// data the rig decodes and never prints, so it is read as a stream (redact.StreamAnswer), and a
+// refusal names only its status (redact.StatusLine).
 func (r *rig) get(ctx context.Context, address string) ([]byte, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
@@ -251,16 +256,17 @@ func (r *rig) get(ctx context.Context, address string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", address, err)
 	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxReadBytes+1))
+	stream := redact.StreamAnswer(response, maxReadBytes)
+	defer func() { _ = stream.Close() }()
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s: %s", address, redact.StatusLine(response.StatusCode))
+	}
+	body, err := io.ReadAll(stream)
+	if errors.Is(err, redact.ErrAnswerTooLarge) {
+		return nil, fmt.Errorf("GET %s: the answer passes %d bytes", address, maxReadBytes)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("GET %s: %w", address, err)
-	}
-	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s: %s", address, response.Status)
-	}
-	if len(body) > maxReadBytes {
-		return nil, fmt.Errorf("GET %s: the answer passes %d bytes", address, maxReadBytes)
 	}
 	return body, nil
 }

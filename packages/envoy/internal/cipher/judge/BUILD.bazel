@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/cipher/requests",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/redact",
     ],
 )
 
@@ -33,6 +34,7 @@ go_test(
         "model_order_test.go",
         "model_token_test.go",
         "private_project_test.go",
+        "redirect_location_test.go",
         "spec_test.go",
         "standin_test.go",
     ],
@@ -52,6 +54,7 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testwait",
     ],
 )

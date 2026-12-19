@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -10,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +25,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -268,7 +271,7 @@ func (r *StreamReport) fromBucket(ctx context.Context, run Runner, stream CacheS
 		return err
 	}
 	verifying := stream.Clock.Now()
-	if _, _, err := verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, deadline, "bucket attempt's", BucketFetchTimeout, false, ""); err != nil {
+	if _, _, err := verifyCache(ctx, run, stream.Clock, stream.Steps, gitDir, deadline, "bucket attempt's", BucketFetchTimeout, false, "", stream.Token); err != nil {
 		switch {
 		// git's own words for a history that is not whole name the objects the refs reach, which
 		// are the refs' contents: the reason names the check alone.
@@ -306,18 +309,26 @@ func askPacks(ctx context.Context, request CacheStream) (PackManifest, error) {
 	case err != nil:
 		return PackManifest{}, OutsideVolume(err)
 	case response.StatusCode != http.StatusOK:
-		return PackManifest{}, &bucketFailure{reasonUnavailable, fmt.Errorf("GET %s/packs answered %s", cache, response.Status)}
+		return PackManifest{}, &bucketFailure{reasonUnavailable, fmt.Errorf("GET %s/packs answered %s", cache, oauth2call.StatusLine(response.StatusCode))}
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, packManifestLimit+1))
-	if err != nil {
+	// The manifest is data - the refs' bytes and the signed addresses - read through the answer
+	// (oauth2call.ReadAnswer) and decoded as data (Answer.StreamTo): a ref's bytes are a byte slice,
+	// which Answer.Decode refuses. A body that is no manifest is named in fixed text
+	// (oauth2call.DecodeError), which quotes no value of it.
+	answer, err := oauth2call.ReadAnswer(response, packManifestLimit)
+	switch {
+	case errors.Is(err, oauth2call.ErrAnswerTooLarge):
+		return PackManifest{}, &bucketFailure{reasonInvalid, fmt.Errorf("GET %s/packs answered more than %d bytes", cache, packManifestLimit)}
+	case err != nil:
 		return PackManifest{}, &bucketFailure{reasonUnavailable, fmt.Errorf("read GET %s/packs: %w", cache, err)}
 	}
-	if len(body) > packManifestLimit {
-		return PackManifest{}, &bucketFailure{reasonInvalid, fmt.Errorf("GET %s/packs answered more than %d bytes", cache, packManifestLimit)}
+	var body bytes.Buffer
+	if _, err := answer.StreamTo(&body); err != nil {
+		return PackManifest{}, &bucketFailure{reasonUnavailable, fmt.Errorf("read GET %s/packs: %w", cache, err)}
 	}
 	var manifest PackManifest
-	if err := json.Unmarshal(body, &manifest); err != nil {
-		return PackManifest{}, &bucketFailure{reasonInvalid, fmt.Errorf("GET %s/packs answered no manifest: %w", cache, err)}
+	if err := json.Unmarshal(body.Bytes(), &manifest); err != nil {
+		return PackManifest{}, &bucketFailure{reasonInvalid, fmt.Errorf("GET %s/packs answered no manifest: %w", cache, oauth2call.DecodeError(err, body.Bytes(), &manifest))}
 	}
 	return manifest, nil
 }
@@ -567,7 +578,7 @@ func downloadObject(ctx context.Context, client *http.Client, object PackObject,
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return failed(reasonDownload, fmt.Errorf("the bucket answered %s%s", response.Status, refusalCode(response.Body)))
+		return failed(reasonDownload, fmt.Errorf("the bucket answered %s%s", oauth2call.StatusLine(response.StatusCode), refusalCode(response)))
 	}
 	if response.ContentLength >= 0 && response.ContentLength != object.Size {
 		return failed(reasonSize, fmt.Errorf("the bucket sends %d bytes, not the %d the manifest states", response.ContentLength, object.Size))
@@ -576,7 +587,9 @@ func downloadObject(ctx context.Context, client *http.Client, object PackObject,
 	if err != nil {
 		return failed(reasonWrite, err)
 	}
-	stream.reader = response.Body
+	// The object is data, streamed through the answer (oauth2call.StreamAnswer); the reads below
+	// bound it at its size.
+	stream.reader = oauth2call.StreamAnswer(response, math.MaxInt64)
 	free := make(chan []byte, downloadChunks)
 	for range downloadChunks {
 		free <- nil
@@ -699,18 +712,23 @@ func downloadCause(err error, address string, stream *countingReader) error {
 }
 
 // refusalCode is the code Cloud Storage's XML error answer names, " (Code)", read from at most 64
-// KiB of body, or "" where the answer holds none: AccessDenied, SignatureDoesNotMatch or
-// ExpiredToken tell an address refused from an object missing (NoSuchKey). Nothing else of the
-// answer is kept: a refusal of a signature carries the request it signed, query included.
-func refusalCode(body io.Reader) string {
-	text, err := io.ReadAll(io.LimitReader(body, 64<<10))
+// KiB of response's body (oauth2call.ReadAnswer), or "" where the answer holds none: AccessDenied,
+// SignatureDoesNotMatch or ExpiredToken tell an address refused from an object missing
+// (NoSuchKey). Nothing else of the answer is kept: a refusal of a signature carries the request it
+// signed, query included.
+func refusalCode(response *http.Response) string {
+	read, err := oauth2call.ReadAnswer(response, 64<<10)
 	if err != nil {
+		return ""
+	}
+	var text bytes.Buffer
+	if _, err := read.StreamTo(&text); err != nil {
 		return ""
 	}
 	var answer struct {
 		Code string `xml:"Code"`
 	}
-	if xml.Unmarshal(text, &answer) != nil || !errorCode.MatchString(answer.Code) {
+	if xml.Unmarshal(text.Bytes(), &answer) != nil || !errorCode.MatchString(answer.Code) {
 		return ""
 	}
 	return " (" + answer.Code + ")"

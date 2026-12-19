@@ -152,7 +152,7 @@ func decodeIssueEventNoting(t *testing.T, raw []byte) (DispatchIssue, []string) 
 	if err := json.Unmarshal(raw, &event); err != nil {
 		t.Fatalf("read the issue of %s: %v", raw, err)
 	}
-	fact, unread, err := DecodeDispatchEvent("ACME", event.IssueKey, raw)
+	fact, unread, err := decodeStored("ACME", event.IssueKey, raw)
 	if err != nil {
 		t.Fatalf("decode %s: %v", raw, err)
 	}

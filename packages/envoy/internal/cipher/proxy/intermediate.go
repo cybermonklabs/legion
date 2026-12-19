@@ -22,7 +22,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -33,6 +32,8 @@ import (
 
 	"github.com/google/uuid"
 	"golang.org/x/oauth2"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // intermediateLifetime is the life a pod asks for its intermediate, Infisical Agent Proxy's
@@ -255,7 +256,7 @@ func (p Pool) create(ctx context.Context, csr []byte) (*x509.Certificate, []*x50
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if p.Token != nil {
-		token, err := p.Token.Token()
+		token, err := redact.OAuth2(p.Token.Token())
 		if err != nil {
 			return nil, nil, fmt.Errorf("the pod's own token for the pool: %w", err)
 		}
@@ -270,21 +271,26 @@ func (p Pool) create(ctx context.Context, csr []byte) (*x509.Certificate, []*x50
 		return nil, nil, fmt.Errorf("ask the pool: %w", err)
 	}
 	defer response.Body.Close()
-	answer, err := io.ReadAll(io.LimitReader(response.Body, maxIntermediateAnswer+1))
-	if err != nil {
+	// The answer is read through redact.ReadAnswer: a refusal prints its status and a registered
+	// code alone (redact.Answered), since the pool's words can echo what the request carried, and
+	// the certificate decodes through Answer.Decode, whose error quotes no value.
+	answer, err := redact.ReadAnswer(response, maxIntermediateAnswer)
+	switch {
+	case errors.Is(err, redact.ErrAnswerTooLarge):
+		return nil, nil, fmt.Errorf("the pool's answer is past %d bytes", maxIntermediateAnswer)
+	case err != nil:
 		return nil, nil, fmt.Errorf("read the pool's answer: %w", err)
 	}
-	if len(answer) > maxIntermediateAnswer {
-		return nil, nil, fmt.Errorf("the pool's answer is past %d bytes", maxIntermediateAnswer)
-	}
 	if response.StatusCode != http.StatusOK {
-		return nil, nil, fmt.Errorf("the pool answered %s: %s", response.Status, googleError(answer))
+		var refused bytes.Buffer
+		_, _ = answer.StreamTo(&refused)
+		return nil, nil, fmt.Errorf("ask the pool: %s", redact.Answered(response.StatusCode, refused.Bytes()))
 	}
 	var issued struct {
 		PEMCertificate      string   `json:"pemCertificate"`
 		PEMCertificateChain []string `json:"pemCertificateChain"`
 	}
-	if err := json.Unmarshal(answer, &issued); err != nil {
+	if err := answer.Decode(&issued); err != nil {
 		return nil, nil, fmt.Errorf("the pool's answer is no certificate: %w", err)
 	}
 	cert, err := onePEMCertificate(issued.PEMCertificate)
@@ -307,23 +313,4 @@ func onePEMCertificate(text string) (*x509.Certificate, error) {
 		return nil, errors.New("not one PEM certificate")
 	}
 	return x509.ParseCertificate(block.Bytes)
-}
-
-// googleError is what a Google API's refusal says, {"error": {"status", "message"}}, and the
-// first bytes of a body in any other shape. It is cut short, since it goes in a log line.
-func googleError(body []byte) string {
-	var refusal struct {
-		Error struct {
-			Status  string `json:"status"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	text := strings.TrimSpace(string(body))
-	if json.Unmarshal(body, &refusal) == nil && refusal.Error.Status != "" {
-		text = refusal.Error.Status + ": " + refusal.Error.Message
-	}
-	if runes := []rune(text); len(runes) > 300 {
-		text = string(runes[:300]) + "…"
-	}
-	return text
 }

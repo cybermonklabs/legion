@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // heldDescription is the broker's description of its membership_held refusal, with the person's
@@ -37,7 +38,7 @@ const directoryHeldDescription = "Google's Workspace Directory no longer confirm
 func TestMembershipHeldIsNotPermanent(t *testing.T) {
 	t.Parallel()
 	for _, description := range []string{heldDescription, directoryHeldDescription} {
-		refused := &RefusedError{Status: 400, Code: "membership_held", Description: description}
+		refused := newRefusedError("ada@example.com's sign-in on this machine", 400, redact.NewRemoteText("membership_held"), redact.NewRemoteText(description))
 		if refused.Permanent() {
 			t.Errorf("the client reads membership_held (%q) as permanent; want a refusal it trades again on: Dispatch releases the hold, and the credential in hand is served again then", description)
 		}
@@ -59,7 +60,7 @@ func TestMembershipHeldIsNotPermanent(t *testing.T) {
 			t.Errorf("the corpus row %q answers HTTP %d and expects outcome %q, permanent=%t; want HTTP 400, refuse, permanent=false",
 				row.Name, row.Answer.Status, row.Expect.Outcome, row.Expect.Permanent)
 		}
-		if got := newRefusedError("ada@example.com's sign-in on this machine", row.Answer.Status, "membership_held", description).Permanent(); got != row.Expect.Permanent {
+		if got := newRefusedError("ada@example.com's sign-in on this machine", row.Answer.Status, redact.NewRemoteText("membership_held"), redact.NewRemoteText(description)).Permanent(); got != row.Expect.Permanent {
 			t.Errorf("the client reads the corpus row %q as permanent=%t; the row says %t", row.Name, got, row.Expect.Permanent)
 		}
 	}
@@ -93,7 +94,7 @@ func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 	for i := range 2 {
 		authority, err := rig.authority.Current(context.Background())
 		var refused *RefusedError
-		if authority != nil || !errors.As(err, &refused) || refused.Code != "membership_held" {
+		if authority != nil || !errors.As(err, &refused) || !refused.HasCode("membership_held") {
 			t.Fatalf("enrolment %d while %s is held answered %+v, %v; want no authority and the broker's membership_held refusal, so the session neither enrols under this machine nor loses the sign-in", i, person, authority, err)
 		}
 		if want := "the secrets broker refused " + person + "'s sign-in on this machine: HTTP 400 membership_held"; !strings.Contains(err.Error(), want) {

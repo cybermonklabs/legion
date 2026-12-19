@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -263,10 +264,12 @@ type openDocsArtifactResponse struct {
 	Versions []openDocsArtifactVersion `json:"versions"`
 }
 
+// openDocsArtifactVersion is one listed version. CreatedAt is Dispatch's word, held as
+// redact.RemoteText: it is read only as a time (RemoteText.Time) and prints as the rule reads it.
 type openDocsArtifactVersion struct {
-	Number    int    `json:"number"`
-	CreatedAt string `json:"created_at"`
-	Size      int64  `json:"size"`
+	Number    int               `json:"number"`
+	CreatedAt redact.RemoteText `json:"created_at"`
+	Size      int64             `json:"size"`
 }
 
 // openDocsFetchArtifactSizeAt fetches GET <baseURL>/api/v1/artifacts/{id} and returns the
@@ -289,16 +292,16 @@ func openDocsFetchArtifactSizeAt(
 	if err != nil {
 		return 0, fmt.Errorf("fetch artifact %s: %w", id, err)
 	}
-	body, readErr := io.ReadAll(resp.Body)
+	answer, readErr := redact.ReadAnswer(resp, answerLimit)
 	resp.Body.Close()
 	if readErr != nil {
 		return 0, fmt.Errorf("read artifact %s response: %w", id, readErr)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("fetch artifact %s: status %d: %s", id, resp.StatusCode, trunc(body))
+		return 0, fmt.Errorf("fetch artifact %s: status %d: %s", id, resp.StatusCode, answerWords(answer))
 	}
 	var art openDocsArtifactResponse
-	if err := json.Unmarshal(body, &art); err != nil {
+	if err := answer.Decode(&art); err != nil {
 		return 0, fmt.Errorf("decode artifact %s: %w", id, err)
 	}
 
@@ -307,9 +310,9 @@ func openDocsFetchArtifactSizeAt(
 	var bestNumber int
 	var bestSize int64
 	for _, v := range art.Versions {
-		ct, err := time.Parse(time.RFC3339Nano, v.CreatedAt)
-		if err != nil {
-			return 0, fmt.Errorf("artifact %s version %d created_at %q: %w", id, v.Number, v.CreatedAt, err)
+		ct, ok := v.CreatedAt.Time(time.RFC3339Nano)
+		if !ok {
+			return 0, fmt.Errorf("artifact %s version %d created_at %s is no RFC 3339 time", id, v.Number, v.CreatedAt)
 		}
 		ct = ct.UTC()
 		if ct.After(peakAt) {

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -143,7 +144,7 @@ func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 		})
 		t.Run(row.name+" whose write Dispatch refuses", func(t *testing.T) {
 			h, handlers, statuses := statusHarness(t)
-			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
+			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "issue not found"}
 			call := row.call(t, h, handlers, statuses)
 			want := fmt.Sprintf("Dispatch refused the status write of %s to %s: issue not found", call.issue, call.status)
 			if cause := refused(t, call.answer, http.StatusBadGateway, "NOT_FOUND"); cause != want {

@@ -14,8 +14,9 @@ import (
 // GetPage sends one GET and never another. A list of two pages answers its first page with the
 // second's URL as Next, which a later GetPage reads. A redirect is the page's Redirect, its target
 // not asked. A next page, a redirect or a continuation on another origin is refused before any
-// request goes there. GetPages, built on it, still reads every page, a deferred redirect's
-// included, and ends a redirect loop where Go's own client ends one.
+// request goes there, by an error that names the origin the token is sent to and never the URL
+// GitHub named. GetPages, built on it, still reads every page, a deferred redirect's included, and
+// ends a redirect loop where Go's own client ends one.
 func TestGetPageReturnsOnlyOnePage(t *testing.T) {
 	var elsewhere atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -109,21 +110,21 @@ func TestGetPageReturnsOnlyOnePage(t *testing.T) {
 		{"a continuation on another host", other.URL + "/repositories/42/commits/abc/pulls?per_page=100&page=2"},
 	} {
 		page, err := GetPage[string](ctx, client, tc.path)
-		if err == nil || !strings.Contains(err.Error(), other.URL) || page.Items != nil || page.Next != "" || page.Redirect != "" {
-			t.Fatalf("GetPage of %s = %+v, %v; want an error naming %s and no page", tc.name, page, err, other.URL)
+		if err == nil || !strings.Contains(err.Error(), "is not on "+server.URL+",") || page.Items != nil || page.Next != "" || page.Redirect != "" {
+			t.Fatalf("GetPage of %s = %+v, %v; want an error naming %s, the origin sent the token, and no page", tc.name, page, err, server.URL)
 		}
 	}
 	if n := elsewhere.Load(); n != 0 {
 		t.Fatalf("the other host saw %d requests, want none", n)
 	}
 
-	if got, err := GetPages[string](ctx, client, "/commits/abc/pulls"); err != nil || !slices.Equal(got, []string{"first", "second"}) {
+	if got, err := GetPages[string](ctx, client, "/commits/abc/pulls", ""); err != nil || !slices.Equal(got, []string{"first", "second"}) {
 		t.Fatalf("GetPages = %v, %v; want both pages", got, err)
 	}
-	if got, err := GetPages[string](ctx, client, "/commits/moved/pulls"); err != nil || !slices.Equal(got, []string{"moved"}) {
+	if got, err := GetPages[string](ctx, client, "/commits/moved/pulls", ""); err != nil || !slices.Equal(got, []string{"moved"}) {
 		t.Fatalf("GetPages of a redirect = %v, %v; want the redirect's target read", got, err)
 	}
-	got, err := GetPages[string](ctx, client, "/commits/loop/pulls")
+	got, err := GetPages[string](ctx, client, "/commits/loop/pulls", "")
 	if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") || got != nil {
 		t.Fatalf("GetPages of a redirect loop = %v, %v; want an error after 10 redirects and no items", got, err)
 	}

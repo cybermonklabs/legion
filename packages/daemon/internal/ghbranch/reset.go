@@ -105,7 +105,7 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		return Result{}, err
 	}
 	if !found {
-		made := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": head}, nil)
+		made := github.Post(ctx, "/git/refs", "", map[string]string{"ref": ref, "sha": head}, nil)
 		if made == nil {
 			result.Outcome = Made
 			return result, nil
@@ -114,7 +114,7 @@ func Reset(ctx context.Context, github, graphql githubrest.Client, repo ghrepo.R
 		// a ref that exists, as Create reads it (alreadyExists), and the branch is read again and
 		// judged below as any other.
 		var answer *githubrest.Answer
-		if !errors.As(made, &answer) || answer.Status != http.StatusUnprocessableEntity || !alreadyExists(answer.Body) {
+		if !errors.As(made, &answer) || answer.Status != http.StatusUnprocessableEntity || !alreadyExists(answer) {
 			return Result{}, fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, made)
 		}
 		if tip, found, err = refCommit(ctx, github, repo, branch); err != nil {
@@ -196,7 +196,7 @@ func moveFrom(ctx context.Context, github, graphql githubrest.Client, repo ghrep
 	var repository struct {
 		NodeID string `json:"node_id"`
 	}
-	if err := github.Get(ctx, "", &repository); err != nil {
+	if err := github.Get(ctx, "", "", &repository); err != nil {
 		return false, "", fmt.Errorf("read the node id of %s: %w", repo, err)
 	}
 	if repository.NodeID == "" {
@@ -250,7 +250,7 @@ func refCommit(ctx context.Context, github githubrest.Client, repo ghrepo.Reposi
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), &read)
+	err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), "", &read)
 	var answer *githubrest.Answer
 	if errors.As(err, &answer) && answer.Status == http.StatusNotFound && !answer.RateLimited {
 		return "", false, nil
@@ -271,7 +271,7 @@ func Holds(ctx context.Context, github githubrest.Client, repo ghrepo.Repository
 	var compared struct {
 		Status string `json:"status"`
 	}
-	if err := github.Get(ctx, "/compare/"+head+"..."+tip+"?per_page=1", &compared); err != nil {
+	if err := github.Get(ctx, "/compare/"+head+"..."+tip+"?per_page=1", "", &compared); err != nil {
 		return false, fmt.Errorf("compare %s with %s on %s: %w", tip, head, repo, err)
 	}
 	switch compared.Status {

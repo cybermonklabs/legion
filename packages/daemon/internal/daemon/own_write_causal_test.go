@@ -285,7 +285,7 @@ func (r *causalRig) beginCausalRoute(t *testing.T, role claim.Role, outcome caus
 			}
 		case outcome == causalRefused:
 			var refusal *dispatch.Error
-			if !errors.As(call.remote.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || stopped.answer.Code != http.StatusConflict {
+			if !errors.As(call.remote.err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || stopped.answer.Code != http.StatusConflict {
 				t.Fatalf("the remote refusal = %v, route %d %s, want Dispatch's ISSUE_CHANGED", call.remote.err, stopped.answer.Code, stopped.answer.Body)
 			}
 		case stopped.answer.Code != http.StatusBadGateway:

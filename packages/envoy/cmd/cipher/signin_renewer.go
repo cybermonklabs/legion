@@ -798,7 +798,7 @@ cycle:
 			}
 			var refused *apiError
 			if errors.As(err, &refused) && refused.Permanent() {
-				r.logf("enrollment %s permanently refused by %s: %s", id, brokerSource(r.broker.baseURL), refusalWords(refused))
+				r.logf("enrollment %s permanently refused by %s: %s", id, brokerSource(r.broker.baseURL), refused.answered())
 				r.renewal.recordRefused(id)
 				if !r.endRefused(id) {
 					return exitRenewRefused
@@ -947,7 +947,7 @@ func (r *signInRenewer) need(ctx context.Context, signer *fileSigner, s renewalS
 		status, _, err := r.broker.GetRequest(ctx, signer, id, 0)
 		var refused *apiError
 		switch {
-		case err == nil && status.State == "pending":
+		case err == nil && status.State.Equal("pending"):
 			return stillNeeded
 		case err == nil, errors.As(err, &refused) && (refused.Status == 403 || refused.Status == 404):
 			_ = os.Remove(filepath.Join(r.renewal.path(renewalPendingDir), id))

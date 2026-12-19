@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/nettimeout"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // api is a Dispatch HTTP client: agent requests use the stack's shared bearer and name a session
@@ -48,10 +49,15 @@ type who struct {
 // with receipt times and Postgres commit timestamps on the same box.
 type callResult struct {
 	status int
+	// answer is the answer as redact.ReadAnswer read it: a message prints its words through the
+	// rule (text), and a decode reads it (Decode), whose error quotes no value. body is its bytes,
+	// the data a run measures, hashes and keeps (redact.Answer.StreamTo), which no message prints.
+	answer redact.Answer
 	body   []byte
-	// code is the "code" of a failed response's JSON body (OVERLOADED, DATABASE_BUSY, ...), ""
-	// for a 2xx answer or a body without one.
-	code string
+	// code is the "code" of a failed response's JSON body (OVERLOADED, DATABASE_BUSY, ...), empty
+	// for a 2xx answer or a body without one. It is Dispatch's word, held as redact.RemoteText
+	// (bodyCode): a caller compares it through the box and prints it as it prints itself.
+	code redact.RemoteText
 	// etag is the answer's ETag header, empty when it carries none.
 	etag string
 	// replayed is whether the answer carried contracts.IdempotencyReplayedHeader: Dispatch
@@ -102,14 +108,39 @@ func (c connInfo) String() string {
 	return "a reused connection idle for " + c.idleTime.Round(time.Millisecond).String()
 }
 
+// answerLimit bounds one answer the load test reads: a seeded page is far smaller.
+const answerLimit = 64 << 20
+
 func (r callResult) ok() bool { return r.err == nil && r.status/100 == 2 }
 
-// errorCode is the code a non-2xx answer's body names; "" for a 2xx answer or a transport error.
-func (r callResult) errorCode() string {
+// text is the answer's words as a message prints them (answerWords).
+func (r callResult) text() string { return answerWords(r.answer) }
+
+// answerWords is answer's words as a message prints them: the rule's reading, with every
+// credential the request carried redacted (redact.Answer.Words), cut to 300 bytes (trunc).
+func answerWords(answer redact.Answer) string { return trunc([]byte(answer.Words().String())) }
+
+// errorCode is the code a non-2xx answer's body names (writeError writes {"error": ..., "code":
+// ...}); empty for a 2xx answer, a transport error, and a body that names none or is not JSON at
+// all. It is Dispatch's word, held as redact.RemoteText with every credential the request carried
+// redacted (redact.Answer.Decode), since whatever answers in Dispatch's place can echo the bearer
+// back: a caller compares it through the box and prints it as it prints itself.
+func (r callResult) errorCode() redact.RemoteText {
 	if r.err != nil || r.status/100 == 2 {
-		return ""
+		return redact.RemoteText{}
 	}
-	return errorCode(r.body)
+	return r.bodyCode()
+}
+
+// bodyCode is the "code" the answer's JSON body names, whatever its status; empty for a body
+// that names none or is not JSON at all. It is Dispatch's word, held as redact.RemoteText
+// (errorCode).
+func (r callResult) bodyCode() redact.RemoteText {
+	var refusal struct {
+		Code redact.RemoteText `json:"code"`
+	}
+	_ = r.answer.Decode(&refusal)
+	return refusal.Code
 }
 
 // landed says the keyed write this answers ran and Dispatch gives no copy of its answer: a 409
@@ -121,9 +152,9 @@ func (r callResult) landed() bool {
 		return false
 	}
 	if r.status == http.StatusConflict {
-		return errorCode(r.body) == contracts.IdempotencyKeyCommitted
+		return r.bodyCode().Equal(contracts.IdempotencyKeyCommitted)
 	}
-	return r.replayed && r.status/100 == 2 && errorCode(r.body) == contracts.IdempotencyAnswerNotKept
+	return r.replayed && r.status/100 == 2 && r.bodyCode().Equal(contracts.IdempotencyAnswerNotKept)
 }
 
 // transient is a failure worth retrying: a transport error or an outage status
@@ -181,16 +212,15 @@ func isTimeout(err error) bool {
 	return nettimeout.InChain(err)
 }
 
-// errorCode is the code a Dispatch error body names (writeError writes {"error": ..., "code": ...});
-// "" when the body names none or is not JSON at all.
-func errorCode(body []byte) string {
-	var e struct {
-		Code string `json:"code"`
+// refusalCode is the code of refusalCodes that code is, compared as it came
+// (redact.RemoteText.Equal); "" for any other code or none.
+func refusalCode(code redact.RemoteText) string {
+	for _, c := range refusalCodes {
+		if code.Equal(c) {
+			return c
+		}
 	}
-	if json.Unmarshal(body, &e) != nil {
-		return ""
-	}
-	return e.Code
+	return ""
 }
 
 // refusalSummary splits a generator's failed operations: the answers that carry one of
@@ -227,7 +257,8 @@ func newRefusalTally() *refusalTally {
 
 // add counts one operation: transport is set when it got no complete response (connFailure its
 // class, "" when it has none, such as an upload whose spec read answered without a token);
-// otherwise status and code are its answer's, and latencyMs its latency.
+// otherwise status is its answer's, code the answer's code where it is one of refusalCodes
+// (refusalCode), and latencyMs its latency.
 func (t *refusalTally) add(transport bool, connFailure string, status int, code string, latencyMs float64) {
 	switch {
 	case transport:
@@ -328,8 +359,11 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
 		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
-		res.body, err = io.ReadAll(resp.Body)
+		res.answer, err = redact.ReadAnswer(resp, answerLimit)
 		_ = resp.Body.Close()
+		var body bytes.Buffer
+		_, _ = res.answer.StreamTo(&body)
+		res.body = body.Bytes()
 	}
 	res.end = time.Now().UnixNano()
 	res.err = err
@@ -341,7 +375,7 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		res.connWait = time.Duration(h - g)
 	}
 	if res.status != 0 && res.status/100 != 2 {
-		res.code = errorCode(res.body)
+		res.code = res.bodyCode()
 	}
 	if err != nil {
 		var dialErr error
@@ -377,7 +411,7 @@ func (a *api) callRetryKeyed(ctx context.Context, method, path string, w who, bo
 	for attempt := 0; ; attempt++ {
 		res := a.callKeyed(ctx, method, path, w, body, key)
 		transient := res.transient() ||
-			(key != "" && res.status == http.StatusConflict && errorCode(res.body) == contracts.IdempotencyKeyInFlight)
+			(key != "" && res.status == http.StatusConflict && res.errorCode().Equal(contracts.IdempotencyKeyInFlight))
 		if res.ok() || !transient || attempt >= 6 || ctx.Err() != nil {
 			return res
 		}

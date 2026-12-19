@@ -17,16 +17,19 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
 
-// containerStored is PUT /v1/operator/containers/{name}'s answer (api.containerResponse).
+// containerStored is PUT /v1/operator/containers/{name}'s answer (api.containerResponse). Tier and
+// Reason are the broker's text, held as redact.RemoteText with the record of the write's request
+// (Answer.Decode), so a line prints each only as the broker's address lets its answer print.
 type containerStored struct {
-	Name    string `json:"name"`
-	Created bool   `json:"created"`
-	Tier    string `json:"tier"`
-	Served  bool   `json:"served"`
-	Reason  string `json:"reason"`
+	Name    string            `json:"name"`
+	Created bool              `json:"created"`
+	Tier    redact.RemoteText `json:"tier"`
+	Served  bool              `json:"served"`
+	Reason  redact.RemoteText `json:"reason"`
 }
 
 // cmdContainerSet implements "container set NAME [--tier T] [--json]". It reads the broker's
@@ -84,16 +87,16 @@ func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 		return 1
 	}
-	raw, err := c.doProof(ctx, signer, "PUT", "/v1/operator/containers/"+name, body)
+	answer, err := c.doProof(ctx, signer, "PUT", "/v1/operator/containers/"+name, body)
 	if err != nil {
 		return operatorFail(stderr, form, c.source(ctx), signer.failure, err)
 	}
 	if *asJSON {
-		writeVerbatim(stdout, raw)
+		writeVerbatim(stdout, answer)
 		return 0
 	}
 	var stored containerStored
-	if err := json.Unmarshal(raw, &stored); err != nil {
+	if err := answer.Decode(&stored); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets %s: the broker's answer is no container: %v\n", form, err)
 		return 1
 	}
@@ -101,12 +104,12 @@ func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 	if stored.Created {
 		made = "made"
 	}
-	fmt.Fprintf(stdout, "%s %s, at %s tier, at %s\n", made, name, stored.Tier, c.source(ctx))
+	fmt.Fprintf(stdout, "%s %s, at %s tier, at %s\n", made, name, c.baseURL.WordsOf(stored.Tier), c.source(ctx))
 	if stored.Served {
 		fmt.Fprintf(stdout, "the broker serves %s now\n", name)
 		return 0
 	}
-	fmt.Fprintf(stdout, "the broker does not serve %s yet: %s\n", name, settings.words(stored.Reason))
+	fmt.Fprintf(stdout, "the broker does not serve %s yet: %s\n", name, c.baseURL.WordsOf(stored.Reason))
 	return 1
 }
 

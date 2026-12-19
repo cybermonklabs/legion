@@ -61,13 +61,13 @@ func CheckClient(ctx context.Context, issuer, clientID, clientSecret string, opt
 	// One client bounds discovery and the invented-code request by TokenTimeout,
 	// or by the test's arm when WithWaitArm was supplied.
 	client := tokenClient(arm)
-	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, client), issuer, clientID, clientSecret, arm)
+	flow, err := discoverCodeFlow(gooidc.ClientContext(ctx, redact.RefusalClient(client)), issuer, clientID, clientSecret, arm)
 	if err != nil {
 		return ClientCheckIssuerUnreachable, err
 	}
 	// GenerateVerifier is PKCE's random high-entropy string, which is all this needs of it: a
 	// code no issuer has ever issued.
-	_, err = flow.config.Exchange(context.WithValue(ctx, oauth2.HTTPClient, client), oauth2.GenerateVerifier())
+	_, err = redact.OAuth2(flow.config.Exchange(context.WithValue(ctx, oauth2.HTTPClient, redact.RefusalClient(client)), oauth2.GenerateVerifier()))
 	var retrieve *oauth2.RetrieveError
 	switch {
 	case err == nil:
@@ -76,14 +76,14 @@ func CheckClient(ctx context.Context, issuer, clientID, clientSecret string, opt
 		return ClientCheckReady, nil
 	case !errors.As(err, &retrieve) || retrieve.Response == nil:
 		return ClientCheckIssuerUnreachable, fmt.Errorf("oidc: check the client at %s: %w", redact.URL(issuer), issuerError(issuer, err))
-	case oauthrefusal.Refusal(err) == "invalid_grant":
+	case oauthrefusal.Refusal(err) == redact.InvalidGrant:
 		return ClientCheckReady, nil
 	case oauthrefusal.Refuses(retrieve.Response.StatusCode):
 		return ClientCheckRejected, fmt.Errorf("oidc: issuer %s refused the client %s: HTTP %d with the OAuth error %q",
-			redact.URL(issuer), clientID, retrieve.Response.StatusCode, retrieve.ErrorCode)
+			redact.URL(issuer), clientID, retrieve.Response.StatusCode, redact.NewRemoteText(retrieve.ErrorCode))
 	case oauthrefusal.Outage(retrieve.Response.StatusCode):
 		return ClientCheckIssuerUnreachable, fmt.Errorf("oidc: issuer %s could not answer the client check: HTTP %d: %w", redact.URL(issuer), retrieve.Response.StatusCode, issuerError(issuer, err))
 	}
 	return ClientCheckIssuerUnreachable, fmt.Errorf("oidc: issuer %s answered the client check HTTP %d with the OAuth error %q and no refusal, which says nothing about the client: %w",
-		redact.URL(issuer), retrieve.Response.StatusCode, retrieve.ErrorCode, issuerError(issuer, err))
+		redact.URL(issuer), retrieve.Response.StatusCode, redact.NewRemoteText(retrieve.ErrorCode), issuerError(issuer, err))
 }

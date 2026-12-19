@@ -4,6 +4,8 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+
+	"github.com/sjawhar/envoy/oauth2call"
 )
 
 // AcceptanceWrite is one keyed acceptance write: the status the daemon writes on Issue, fenced on
@@ -52,12 +54,13 @@ const (
 
 // KeyedVerdict reads the answer to a keyed write as the agents' client reads one
 // (packages/envoy-client/src/dispatch-http.ts, answerEvent), for the answers a daemon write can
-// meet: status is the answer's HTTP status, 0 where no answer came back; code its error code;
-// echoed whether it named exactly the request's key back (IdempotencyKeyHeader); replayed whether it
-// carried IdempotencyReplayedHeader. Every answer of Dispatch's keyed layer names the request's
-// key back, so an answer that names none, or another request's, is no verdict of it, whatever its
-// status says: a layer before the claim answered it, or a build without the keyed layer.
-func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
+// meet: status is the answer's HTTP status, 0 where no answer came back; code its error code, as
+// it came (Error.Code); echoed whether it named exactly the request's key back
+// (IdempotencyKeyHeader); replayed whether it carried IdempotencyReplayedHeader. Every answer of
+// Dispatch's keyed layer names the request's key back, so an answer that names none, or another
+// request's, is no verdict of it, whatever its status says: a layer before the claim answered it,
+// or a build without the keyed layer.
+func KeyedVerdict(status int, code oauth2call.RemoteText, echoed, replayed bool) Verdict {
 	switch {
 	case status == 0:
 		return Unsettled
@@ -76,16 +79,16 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 		return Unsettled
 	case !echoed:
 		return Unsettled
-	case code == IdempotencyKeyCommitted:
+	case code.Equal(IdempotencyKeyCommitted):
 		return Committed
 	case replayed:
 		return Refused
 	case !storedKeyAnswer(status, code):
 		return Unsettled
-	case code == IdempotencyKeyReused:
+	case code.Equal(IdempotencyKeyReused):
 		return Refused
 	// The fresh-handler clause: no code of the keyed layer's own is a handler's stored answer.
-	case code == IdempotencyKeyInFlight:
+	case code.Equal(IdempotencyKeyInFlight):
 		return Unsettled
 	default:
 		return Refused
@@ -95,20 +98,20 @@ func KeyedVerdict(status int, code string, echoed, replayed bool) Verdict {
 // retriesUnderKey is the contracts' rule of the same name
 // (packages/contracts/src/dispatch-api-constants.ts): an answer Dispatch does not store, a 5xx but
 // 503 CheckStatesUnsettled, a 408 or a 429, or a key whose first request still runs.
-func retriesUnderKey(status int, code string) bool {
-	if status == http.StatusServiceUnavailable && code == CheckStatesUnsettled {
+func retriesUnderKey(status int, code oauth2call.RemoteText) bool {
+	if status == http.StatusServiceUnavailable && code.Equal(CheckStatesUnsettled) {
 		return false
 	}
 	return status >= 500 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests ||
-		status == http.StatusConflict && code == IdempotencyKeyInFlight
+		status == http.StatusConflict && code.Equal(IdempotencyKeyInFlight)
 }
 
 // storedKeyAnswer is whether the keyed layer stores an answer of this status and code as the
 // key's answer on every route: a 4xx but a 401, a 408 and a 429, and 503 CheckStatesUnsettled
 // (packages/envoy-client/src/dispatch-http.ts, isStoredKeyAnswer). A route whose run keeps its
 // failure stores its other 5xx too (storedAnswer), which no write of the daemon's is.
-func storedKeyAnswer(status int, code string) bool {
-	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code == CheckStatesUnsettled
+func storedKeyAnswer(status int, code oauth2call.RemoteText) bool {
+	return storedKeyStatus(status) || status == http.StatusServiceUnavailable && code.Equal(CheckStatesUnsettled)
 }
 
 func storedKeyStatus(status int) bool {
@@ -139,5 +142,5 @@ func VerdictOf(err error) Verdict {
 // the refusal its own first request's landing caused (ISSUE_CHANGED).
 func Unlanded(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Code != "" && storedKeyStatus(refusal.Status)
+	return errors.As(err, &refusal) && !refusal.Code.IsEmpty() && storedKeyStatus(refusal.Status)
 }

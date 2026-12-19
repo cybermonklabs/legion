@@ -210,7 +210,7 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				}
 				return
 			case readRefusedByHolder:
-				if !errors.As(err, &refused) || refused.Holder != answer.Holder || typedRefusal(err) != "ErrRefusedByHolder" {
+				if !errors.As(err, &refused) || !refused.Holder.Equal(answer.Holder) || typedRefusal(err) != "ErrRefusedByHolder" {
 					t.Fatalf("Publish answered %v, want ErrRefusedByHolder naming %q", err, answer.Holder)
 				}
 				return
@@ -220,7 +220,7 @@ func TestPublishAnswersTheHolderTheListenerForwardedTo(t *testing.T) {
 				}
 				return
 			case readNotDelivered:
-				if !errors.As(err, &notDelivered) || notDelivered.Reason != answer.Reason || notDelivered.Holder != answer.Holder {
+				if !errors.As(err, &notDelivered) || notDelivered.Reason != answer.Reason || !notDelivered.Holder.Equal(answer.Holder) {
 					t.Fatalf("Publish answered %v, want ErrNotDelivered of %q naming %q", err, answer.Reason, answer.Holder)
 				}
 			case readMessageRefused:

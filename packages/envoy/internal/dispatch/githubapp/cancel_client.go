@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-github/v93/github"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // ErrNoActionsWrite means the merge-group cancel App's installation has not granted Actions
@@ -156,12 +157,12 @@ func (c *CancelClient) ForceCancel(ctx context.Context, owner, repo string, runI
 // sends nothing. Every status is the caller's to read, as Client.Read's is: a limit GitHub answers
 // is recorded under the installation's scope, and a 401, or a 403 that is no rate limit, drops the
 // token (refused).
-func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string) ([]byte, int, http.Header, error) {
+func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string) (redact.Answer, int, http.Header, error) {
 	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
+		return redact.Answer{}, 0, nil, ErrNoAppKey
 	}
 	if err := cancelReadPath(owner, repo, path); err != nil {
-		return nil, 0, nil, err
+		return redact.Answer{}, 0, nil, err
 	}
 	body, status, header, _, err := c.read(ctx, owner, repo, c.client.base+path, etag)
 	return body, status, header, err
@@ -169,10 +170,10 @@ func (c *CancelClient) Read(ctx context.Context, owner, repo, path, etag string)
 
 // read sends one GET with the scoped read token and forgets a token GitHub refused.
 // Callers validate the repository path before constructing target.
-func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag string) ([]byte, int, http.Header, *github.Response, error) {
+func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag string) (redact.Answer, int, http.Header, *github.Response, error) {
 	token, err := c.token(ctx, owner, repo, cancelReads)
 	if err != nil {
-		return nil, 0, nil, nil, err
+		return redact.Answer{}, 0, nil, nil, err
 	}
 	body, status, header, response, err := c.client.readRESTResponse(ctx, http.MethodGet, target, token.token,
 		restOptions{scope: InstallationScope(token.installation), etag: etag, limit: responseLimit, raw: true}, nil)
@@ -189,7 +190,7 @@ func (c *CancelClient) read(ctx context.Context, owner, repo, target, etag strin
 // token and observes those calls too. A nil retry sends each page once.
 // Returning true from visit stops before following or validating another page's link,
 // so a caller can split a creation window after its first page reports too many runs.
-func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func([]byte, int) (bool, error)) error {
+func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path string, perPage int, retry PageRetry, visit func(redact.Answer, int) (bool, error)) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
@@ -198,12 +199,12 @@ func (c *CancelClient) ReadListPages(ctx context.Context, owner, repo, path stri
 	}
 	return c.client.walkPages(path, pageWalk{perPage: perPage, consecutive: true}, func(target string, page int) (*github.Response, bool, error) {
 		var response *github.Response
-		ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
+		ask := func(ctx context.Context) (redact.Answer, int, http.Header, error) {
 			body, status, header, last, err := c.read(ctx, owner, repo, target, "")
 			response = last
 			return body, status, header, err
 		}
-		var body []byte
+		var body redact.Answer
 		var status int
 		var err error
 		if retry == nil {

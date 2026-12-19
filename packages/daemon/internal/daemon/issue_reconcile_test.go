@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -84,7 +85,7 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 	}
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {
-		return dispatch.Issue{}, &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: "no issue " + key}
+		return dispatch.Issue{}, &dispatch.Error{Status: 404, Code: oauth2calltest.Said("NOT_FOUND"), Message: "no issue " + key}
 	}
 	summary := d.listed[at]
 	return dispatch.Issue{Key: summary.Key, Project: "CAPTURE", Title: summary.Title, Status: summary.Status, Parent: summary.Parent, Rank: summary.Rank,
@@ -94,7 +95,7 @@ func (d *droppingDispatch) IssueRow(_ context.Context, key string) (dispatch.Iss
 
 // EventsAfter answers the events of key's log after after, as Dispatch's events route does, or
 // fails with the error logErrs holds for key.
-func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int64) ([]dispatch.Event, error) {
 	d.mu.Lock()
 	if d.logReads == nil {
 		d.logReads = map[string]int{}
@@ -104,17 +105,15 @@ func (d *droppingDispatch) EventsAfter(_ context.Context, key string, after int6
 		d.mu.Unlock()
 		return nil, err
 	}
-	var events []json.RawMessage
-	for _, raw := range d.logs[key] {
-		var event struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
-			d.mu.Unlock()
-			return nil, err
-		}
+	served, err := servedEvents(d.logs[key])
+	if err != nil {
+		d.mu.Unlock()
+		return nil, err
+	}
+	var events []dispatch.Event
+	for _, event := range served {
 		if event.Seq > after {
-			events = append(events, raw)
+			events = append(events, event)
 		}
 	}
 	delay, hook := d.logDelay, d.onLog
@@ -187,7 +186,7 @@ func (d *droppingDispatch) moveBy(t *testing.T, key, changed string, by dispatch
 		d.logs = map[string][]json.RawMessage{}
 	}
 	d.logs[key] = append(d.logs[key], raw)
-	fact, _, err := intake.DecodeDispatchEvent("CAPTURE", key, raw)
+	fact, _, err := intake.DecodeDispatchEvent("CAPTURE", key, servedEvent(t, raw))
 	if err != nil {
 		t.Fatalf("decode the event of %s's move: %v", key, err)
 	}
@@ -722,7 +721,7 @@ func TestAnIssueTheListingLeftOutIsOwedAgain(t *testing.T) {
 			t.Parallel()
 			rig := newIssueReconcileRig(t)
 			rig.client.move(t, reconcileRunning, c.change, c.move)
-			rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}}
+			rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.Error{Status: http.StatusInternalServerError, Code: oauth2calltest.Said("INTERNAL"), Message: "internal error"}}
 
 			left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 
@@ -775,7 +774,7 @@ func TestAReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.T) {
 		repaired bool
 	}{
 		{name: "Dispatch answers nothing", err: &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}, reads: 1},
-		{name: "Dispatch refuses the read", err: &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"},
+		{name: "Dispatch refuses the read", err: &dispatch.Error{Status: http.StatusInternalServerError, Code: oauth2calltest.Said("INTERNAL"), Message: "internal error"},
 			reads: 2, repaired: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -95,6 +95,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/redact",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
@@ -113,6 +114,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "agents_test.go",
+        "answer_words_test.go",
         "apply_rows_since_test.go",
         "attribution_after_merge_test.go",
         "attribution_cited_unheld_test.go",
@@ -172,6 +174,7 @@ go_test(
         "github_runs_test.go",
         "groups_test.go",
         "held_durable_backoff_test.go",
+        "holders_print_test.go",
         "intake_burst_test.go",
         "intake_checks_test.go",
         "intake_ci_results_test.go",
@@ -324,6 +327,9 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/ordertest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/answertest",
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",

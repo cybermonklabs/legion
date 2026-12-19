@@ -25,6 +25,8 @@ go_library(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/answertest",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/listenerwire",
@@ -42,11 +44,15 @@ go_binary(
 
 go_test(
     name = "refillrig_test",
-    srcs = ["fixture_test.go"],
+    srcs = [
+        "fixture_test.go",
+        "register_test.go",
+    ],
     embed = [":refillrig_lib"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testnats",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

@@ -88,7 +88,7 @@ func (rig *taskBranchRig) pullRequestsOnGitHub(t *testing.T, closing *closingGit
 	for i, branch := range branches {
 		number := i + 1
 		head := rig.github.Commit(t, branch, map[string]string{fmt.Sprintf("pull-%d.txt", number): "work\n"}, fmt.Sprintf("work for #%d", number))
-		if err := client.Post(ctx, "/pulls", map[string]string{"title": fmt.Sprintf("LEGION-208: #%d", number), "head": branch, "base": "main"}, nil); err != nil {
+		if err := client.Post(ctx, "/pulls", "", map[string]string{"title": fmt.Sprintf("LEGION-208: #%d", number), "head": branch, "base": "main"}, nil); err != nil {
 			t.Fatalf("open the pull request of %s: %v", branch, err)
 		}
 		pr := record.PullRequest{Issue: taskBranchIssue.Key, Repo: "acme/widgets", Number: number, Branch: branch, Base: "main",

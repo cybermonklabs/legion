@@ -1035,8 +1035,8 @@ func TestAConditionalReadAnswered304LeavesTheRecordAsItWas(t *testing.T) {
 		acme := ghrepo.MustParse("acme/widgets")
 		github := githubrest.Client{Token: "outbox-token", API: githubrest.RepositoryAPI(api, acme), Scope: implementScope(acme)}
 		pr := record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, Base: "main", HeadSHA: "code"}
-		first := w.readBaseRules(context.Background(), github, pr, "main")
-		again := w.readBaseRules(context.Background(), github, pr, "main")
+		first := w.readBaseRules(context.Background(), github, pr, githubText{Name: "main"})
+		again := w.readBaseRules(context.Background(), github, pr, githubText{Name: "main"})
 		if !slices.Equal(first.Required, []string{"lint"}) || !slices.Equal(again.Required, first.Required) || again.Strict != first.Strict || again.Unread != "" {
 			t.Fatalf("the rules read %+v and then %+v, want lint required both times", first, again)
 		}

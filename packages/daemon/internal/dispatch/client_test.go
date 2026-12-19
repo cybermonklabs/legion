@@ -20,6 +20,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/oauth2call"
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 )
 
 const dispatchToken = "dispatch-test-token"
@@ -132,7 +135,7 @@ func TestDeliveryRankDistinguishesRouter404(t *testing.T) {
 			got, err := New(server.URL, nil).DeliveryRank(context.Background(), "LEGION", nil, nil, nil, nil)
 			var refusal *Error
 			if got != (DeliveryRankAnswer{}) || errors.Is(err, ErrNoDeliveryRankRoute) != tc.missingRoute ||
-				!errors.As(err, &refusal) || refusal.Code != tc.code || refusal.Message != tc.message {
+				!errors.As(err, &refusal) || !refusal.Code.Equal(tc.code) || refusal.Message != tc.message {
 				t.Fatalf("DeliveryRank = %+v, %v, want a %s refusal, missing route %t", got, err, tc.code, tc.missingRoute)
 			}
 		})
@@ -383,7 +386,7 @@ func TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt(t *testing.T) {
 	refused := func(status int, code string) func(error) bool {
 		return func(err error) bool {
 			var refusal *Error
-			return errors.As(err, &refusal) && refusal.Status == status && refusal.Code == code
+			return errors.As(err, &refusal) && refusal.Status == status && refusal.Code.Equal(code)
 		}
 	}
 	parent := "ACME-2"
@@ -783,7 +786,7 @@ func TestSetAcceptanceStatusAsksForTheOpenChildCheckAndReadsItsRefusal(t *testin
 	refuse, foreignShape = false, true
 	_, err = client.SetAcceptanceStatus(context.Background(), read)
 	var refusal *Error
-	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || refusal.Code != "ISSUE_DUPLICATE" || refusal.Message != "a near duplicate" || len(refusal.Issues) != 0 {
+	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || !refusal.Code.Equal("ISSUE_DUPLICATE") || refusal.Message != "a near duplicate" || len(refusal.Issues) != 0 {
 		t.Fatalf("another refusal carrying an issues list = %#v, want ISSUE_DUPLICATE with its message and no children", err)
 	}
 }
@@ -822,7 +825,7 @@ func TestAnAcceptanceWriteRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
 	read.Status = "retro"
 	_, err = client.SetAcceptanceStatus(context.Background(), read)
 	var refusal *Error
-	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || refusal.Code != ParentStatusConflict || len(refusal.Issues) != 0 {
+	if _, open := ForeignChildrenOpen(err); open || !errors.As(err, &refusal) || !refusal.Code.Equal(ParentStatusConflict) || len(refusal.Issues) != 0 {
 		t.Fatalf("a parent status refusal naming its parent alone = %#v, want PARENT_STATUS_CONFLICT with no children", err)
 	}
 }
@@ -873,7 +876,7 @@ func TestReleaseClaimDeletesTheClaimUnderTheDaemonSession(t *testing.T) {
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("release claim error = %T %v, want *dispatch.Error", err, err)
 	}
-	if dispatchErr.Status != http.StatusConflict || dispatchErr.Code != "ISSUE_CLAIMED" {
+	if dispatchErr.Status != http.StatusConflict || !dispatchErr.Code.Equal("ISSUE_CLAIMED") {
 		t.Fatalf("Dispatch error = %#v, want 409 ISSUE_CLAIMED", dispatchErr)
 	}
 }
@@ -1216,7 +1219,7 @@ func TestUploadArtifactSendsTheDocumentUnderTheDaemonSessionAndReadsItsSlug(t *t
 		t.Fatalf("an answer with no artifact gave slug %q, want an error", slug)
 	}
 	_, err = client.UploadArtifact(context.Background(), "LEGION-5", "rescue-pod-9d3f0c7a", content)
-	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "CAP_EXCEEDED" {
+	if refusal, permanent := PermanentRefusal(err); !permanent || !refusal.Code.Equal("CAP_EXCEEDED") {
 		t.Fatalf("a refused upload = %v, want Dispatch's permanent CAP_EXCEEDED refusal", err)
 	}
 }
@@ -1281,7 +1284,7 @@ func TestAnUploadOverATokenNamesItAndAStaleTokenAnswersTheTokenThatStands(t *tes
 	if !errors.As(err, &stale) || stale.Current != standing {
 		t.Fatalf("an upload over a token the document moved past = %v, want a StaleDocument naming %s", err, standing)
 	}
-	if refusal, permanent := PermanentRefusal(err); !permanent || refusal.Code != "PRECONDITION_FAILED" {
+	if refusal, permanent := PermanentRefusal(err); !permanent || !refusal.Code.Equal("PRECONDITION_FAILED") {
 		t.Fatalf("the stale upload's refusal = %v, want Dispatch's coded 409", err)
 	}
 	if want := []string{"", standing, "sha256:a"}; !slices.Equal(preconditions, want) {
@@ -1550,7 +1553,7 @@ func TestClientReturnsDispatchErrorForCoded4xx(t *testing.T) {
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("read handoff error = %T %v, want *dispatch.Error", err, err)
 	}
-	if dispatchErr.Status != http.StatusConflict || dispatchErr.Code != "ISSUE_CLOSED" || dispatchErr.Message != "issue is closed" {
+	if dispatchErr.Status != http.StatusConflict || !dispatchErr.Code.Equal("ISSUE_CLOSED") || dispatchErr.Message != "issue is closed" {
 		t.Fatalf("Dispatch error = %#v, want 409 ISSUE_CLOSED", dispatchErr)
 	}
 }
@@ -1566,7 +1569,7 @@ func TestClientReturnsDispatchErrorFor5xx(t *testing.T) {
 	if !errors.As(err, &dispatchErr) {
 		t.Fatalf("set status error = %T %v, want *dispatch.Error", err, err)
 	}
-	if dispatchErr.Status != http.StatusServiceUnavailable || dispatchErr.Code != "" || dispatchErr.Message != "maintenance" {
+	if dispatchErr.Status != http.StatusServiceUnavailable || !dispatchErr.Code.IsEmpty() || dispatchErr.Message != "maintenance" {
 		t.Fatalf("Dispatch error = %#v, want 503 with no code", dispatchErr)
 	}
 }
@@ -1593,8 +1596,9 @@ func TestClientBoundsEveryCall(t *testing.T) {
 }
 
 // TestTheBearerReachesNoOtherHostARedirectNames: the bearer goes on every request to Dispatch's own
-// host, a redirect there included, and on none to another host a redirect names, as when the
-// client set the header itself and Go's client dropped it on such a redirect.
+// host, a redirect there included, and a redirect to another host is never followed
+// (redirects.SameOrigin): it is Dispatch's refusal by its status, and the other host is not
+// reached, with the bearer or without it.
 func TestTheBearerReachesNoOtherHostARedirectNames(t *testing.T) {
 	var mu sync.Mutex
 	presented := map[string]string{}
@@ -1627,18 +1631,20 @@ func TestTheBearerReachesNoOtherHostARedirectNames(t *testing.T) {
 	defer base.CloseIdleConnections()
 
 	client := New(server.URL, BearerTransport(dispatchToken, base))
-	for _, key := range []string{"LEGION-12", "LEGION-13"} {
-		if _, err := client.IssueRow(context.Background(), key); err != nil {
-			t.Fatalf("read %s through its redirect: %v", key, err)
-		}
+	var refusal *Error
+	if _, err := client.IssueRow(context.Background(), "LEGION-12"); !errors.As(err, &refusal) || refusal.Status != http.StatusTemporaryRedirect {
+		t.Fatalf("read LEGION-12 through a redirect to another host = %v, want Dispatch's 307 refusal", err)
+	}
+	if _, err := client.IssueRow(context.Background(), "LEGION-13"); err != nil {
+		t.Fatalf("read LEGION-13 through its redirect: %v", err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if got := presented[strings.TrimPrefix(server.URL, "http://")+"/api/v2/issues/LEGION-14"]; got != "Bearer "+dispatchToken {
 		t.Fatalf("a redirect to Dispatch's own host carried Authorization %q, want the bearer", got)
 	}
-	if got, reached := presented["other.example/api/v2/issues/LEGION-12"]; !reached || got != "" {
-		t.Fatalf("a redirect to another host was reached=%t with Authorization %q, want it reached with none", reached, got)
+	if got, reached := presented["other.example/api/v2/issues/LEGION-12"]; reached {
+		t.Fatalf("a redirect to another host was reached with Authorization %q, want it never reached", got)
 	}
 }
 
@@ -1837,13 +1843,14 @@ func TestCarriesLegionLabelMatchesTheLabelInAnyCaseAndNothingElse(t *testing.T) 
 // two need not be deployed in a set order. Any other unknown field or malformed body stays permanent.
 func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T) {
 	for _, field := range []string{"labels_add", "expected_sequence"} {
-		unknown := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: `invalid JSON body: json: unknown field "` + field + `"`}
+		said := `invalid JSON body: json: unknown field "` + field + `"`
+		unknown := &Error{Status: http.StatusBadRequest, Code: oauth2calltest.Said("INVALID_JSON"), Message: said, Said: oauth2calltest.Said(said)}
 		if refusal, permanent := PermanentRefusal(unknown); permanent {
 			t.Fatalf("PermanentRefusal(unknown %s) = %v, permanent; want it ridden out", field, refusal)
 		}
 	}
 	for _, message := range []string{`invalid JSON body: json: unknown field "bogus"`, "invalid JSON body: unexpected EOF"} {
-		refused := &Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: message}
+		refused := &Error{Status: http.StatusBadRequest, Code: oauth2calltest.Said("INVALID_JSON"), Message: message, Said: oauth2calltest.Said(message)}
 		if _, permanent := PermanentRefusal(refused); !permanent {
 			t.Fatalf("PermanentRefusal(%q) = not permanent; want it permanent", message)
 		}
@@ -1851,8 +1858,8 @@ func TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField(t *testing.T
 }
 
 // The boot catch-up reads an issue's event log after a sequence, oldest first, page after page
-// until a short page, each event as Dispatch served it; a page that does not ascend past the last
-// sequence read is refused rather than read again.
+// until a short page, each event in the shape Dispatch serves it; a page that does not ascend past
+// the last sequence read is refused rather than read again.
 func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	var afters []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1880,11 +1887,8 @@ func TestEventsAfterPagesTheIssuesEventLogInOrder(t *testing.T) {
 	if !reflect.DeepEqual(afters, []string{"7", "207"}) || len(events) != 203 {
 		t.Fatalf("pages after %v gave %d events, want pages after 7 and 207 giving 203", afters, len(events))
 	}
-	var last struct {
-		Seq int64 `json:"seq"`
-	}
-	if err := json.Unmarshal(events[len(events)-1], &last); err != nil || last.Seq != 210 {
-		t.Fatalf("last event = %s (%v), want seq 210", events[len(events)-1], err)
+	if last := events[len(events)-1]; last.Seq != 210 || last.Type != "comment.created" || last.IssueKey != "LEGION-1" {
+		t.Fatalf("last event = %+v, want comment.created of LEGION-1 at seq 210", last)
 	}
 
 	stuck := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2162,10 +2166,13 @@ func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 }
 
 func TestEventsAfterNamesTheEventOfAPageItCannotRead(t *testing.T) {
+	// A seq that does not decode is named in fixed text (oauth2call.DecodeError), never json's
+	// error.
 	var probe struct {
 		Seq int64 `json:"seq"`
 	}
-	undecoded := json.Unmarshal([]byte(`{"seq":"210"}`), &probe)
+	undecodable := []byte(`{"seq":"210"}`)
+	undecoded := oauth2call.DecodeError(json.Unmarshal(undecodable, &probe), undecodable, &probe)
 	for _, tc := range []struct {
 		name string
 		bad  map[string]any

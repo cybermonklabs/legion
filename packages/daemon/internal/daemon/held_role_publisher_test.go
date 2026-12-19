@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -242,14 +244,18 @@ type fakeRoleListener struct {
 }
 
 // RoleHolder is the listener's answer for role, as a forget and the outbox's publisher ask it.
-func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (string, string, error) {
+func (l *fakeRoleListener) RoleHolder(_ context.Context, role string) (oauth2call.RemoteText, string, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if session, ok := l.holders[role]; ok {
-		return session, notify.StateLive, nil
+		return oauth2calltest.Said(session), notify.StateLive, nil
 	}
-	return "", "", nil
+	return oauth2call.RemoteText{}, "", nil
 }
+
+// roleLookup is the supervisor's lookup of a role's holder at the Envoy listener
+// (supervise.Deps.RoleHolder), as a test answers it.
+type roleLookup = func(ctx context.Context, role string) (oauth2call.RemoteText, string, error)
 
 // holds makes session the live holder of role, as its claim on the listener does.
 func (l *fakeRoleListener) holds(role, session string) {
@@ -274,7 +280,7 @@ func (l *fakeRoleListener) free(role string) {
 // outbox's store and names the controller role's live holder at its publisher ("" records none).
 type heldTopicsOptions struct {
 	launched          bool
-	roleHolder        func(ctx context.Context, role string) (string, string, error)
+	roleHolder        roleLookup
 	log               *slog.Logger
 	controllerSession string
 }

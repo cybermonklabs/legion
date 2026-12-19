@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact/answertest"
 )
 
 // The preceding release's own statements, which edit unread without unread_causes: a current
@@ -570,13 +571,13 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 				sentence += " and timestamp " + at + " UTC"
 			}
 			return fmt.Errorf("window GraphQL: %w", githubapp.RateLimit(http.StatusForbidden, http.Header{"Retry-After": {retry}},
-				[]byte(`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again. If you reach out to GitHub Support for help, `+sentence+`.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits","status":"403"}`)))
+				answertest.Of(http.StatusForbidden, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again. If you reach out to GitHub Support for help, `+sentence+`.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits","status":"403"}`)))
 		}
 		const secondaryStored = `the read of the merge queue failed: window GraphQL: rate-limited by GitHub (status 403): {"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits","status":"403"}`
 		spent := func(reset time.Time) error {
 			limited, _ := githubapp.GraphQLRateLimit(http.StatusOK, http.Header{
 				"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(reset.Unix(), 10)},
-			}, []byte(`{"data":{"repository":null}}`))
+			}, answertest.Of(http.StatusOK, `{"data":{"repository":null}}`))
 			return fmt.Errorf("window GraphQL: %w", limited)
 		}
 		reset := func(port int) error {

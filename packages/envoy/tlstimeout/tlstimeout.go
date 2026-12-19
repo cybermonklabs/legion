@@ -72,7 +72,7 @@ func holdsWords(err error) bool {
 			}
 			return false
 		case interface{ Unwrap() error }:
-			err = wrapped.Unwrap()
+			err = errors.Unwrap(err)
 		default:
 			return false
 		}

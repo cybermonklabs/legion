@@ -200,7 +200,7 @@ func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) er
 func (d *postingDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (d *postingDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+func (d *postingDispatch) EventsAfter(context.Context, string, int64) ([]dispatch.Event, error) {
 	return nil, nil
 }
 func (d *postingDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -305,7 +305,7 @@ func (d *laneBoard) PostMessage(context.Context, string, string, string) error {
 func (d *laneBoard) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (d *laneBoard) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+func (d *laneBoard) EventsAfter(context.Context, string, int64) ([]dispatch.Event, error) {
 	return nil, nil
 }
 func (d *laneBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {

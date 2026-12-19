@@ -1631,7 +1631,7 @@ func TestFetchScrubsTheTokenFromATransferASignalEnded(t *testing.T) {
 	if strings.Contains(err.Error(), testInstallationToken) {
 		t.Errorf("Fetch's error carries the provisioning token: %v", err)
 	}
-	if !strings.Contains(err.Error(), ": signal: killed\nfatal: unable to access 'https://x-access-token:***@github.com/acme/widgets/'") {
+	if !strings.Contains(err.Error(), ": signal: killed\nfatal: unable to access 'https://github.com/acme/widgets/'") {
 		t.Errorf("Fetch = %v, want the transfer's signal and its line with the token scrubbed", err)
 	}
 }
@@ -1921,17 +1921,18 @@ func tarOf(t *testing.T, entries ...[2]string) []byte {
 // testCacheToken is the bearer the fake cache takes and a test's cache stream presents.
 const testCacheToken = "cache-token-of-acme-widgets"
 
-// fakeCache stands in for the repository cache's server: GET /tar must carry the bearer
-// testCacheToken, or it is answered 401; GET /healthz answers any request: 503 for its first
-// notReady polls, then 200 ready without defaultBranchOnly for wide more, as a cache of an earlier
-// release that serves every branch does, and then 200 ready with defaultBranchOnly, recording the
-// Authorization each carried. An answered request names the cache's repository, acme/widgets
-// unless repo or tarRepo says otherwise, in CacheRepositoryHeader. A /tar answer names verified in
-// VerifiedHistoryHeader where it is set. It counts each.
+// fakeCache stands in for the repository cache's server: GET /tar must carry the bearer token,
+// testCacheToken unless token says otherwise, or it is answered 401; GET /healthz answers any
+// request: 503 for its first notReady polls, then 200 ready without defaultBranchOnly for wide
+// more, as a cache of an earlier release that serves every branch does, and then 200 ready with
+// defaultBranchOnly, recording the Authorization each carried. An answered request names the
+// cache's repository, acme/widgets unless repo or tarRepo says otherwise, in CacheRepositoryHeader.
+// A /tar answer names verified in VerifiedHistoryHeader where it is set. It counts each.
 type fakeCache struct {
 	body           []byte
 	notReady, wide int
 	repo, tarRepo  string
+	token          string
 	verified       string
 
 	mu                sync.Mutex
@@ -1962,7 +1963,7 @@ func (c *fakeCache) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	case r.Method == http.MethodGet && r.URL.Path == "/tar":
 		c.tarAsked++
-		if r.Header.Get("Authorization") != "Bearer "+testCacheToken {
+		if r.Header.Get("Authorization") != "Bearer "+cmp.Or(c.token, testCacheToken) {
 			http.Error(w, "the repository cache's token is required", http.StatusUnauthorized)
 			return
 		}

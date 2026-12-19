@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -83,7 +84,8 @@ func TestAPhaseEndedMessageToARelaunchParkedOverALiveProcessPublishesAtOnce(t *t
 // forward the listener's own NATS grant denies goes through once an operator changes that grant.
 // A role with no live holder is a wait while the hour after the row was made runs
 // (publishKeptToRole), since a listener that refuses to keep a publish naming no source session
-// keeps nothing for it.
+// keeps nothing for it. Each answer holds the holder's words in a box, which makes it no value
+// errors.Is can compare, so the row's error is held to the publisher's own error, which wraps it.
 func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -96,14 +98,14 @@ func TestAPhaseEndedMessageRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) 
 		name string
 		err  error
 	}{
-		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
-		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
+		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: oauth2calltest.Said("ses_t")}},
+		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: oauth2calltest.Said("ses_t")}},
+		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: oauth2calltest.Said(denial)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher.err = fmt.Errorf("publish notice to the tester's topic: %w", tc.err)
 			err := runner.execute(ctx, row)
-			if err == nil || !errors.Is(err, tc.err) {
+			if err == nil || !errors.Is(err, publisher.err) {
 				t.Fatalf("the phase-ended message answered %v = %v, want the answer as a failure, retried", tc.err, err)
 			}
 		})

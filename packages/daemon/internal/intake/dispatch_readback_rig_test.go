@@ -748,7 +748,7 @@ func decodedEnvelope(t *testing.T, subject string, envelope []byte) Fact {
 // (DecodeDispatchEvent), for project ACME.
 func decodedEvent(t *testing.T, key string, event []byte) Fact {
 	t.Helper()
-	fact, _, err := DecodeDispatchEvent("ACME", key, event)
+	fact, _, err := decodeStored("ACME", key, event)
 	if err != nil {
 		t.Fatalf("decode the feed's event of %s: %v", key, err)
 	}

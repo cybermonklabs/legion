@@ -19,11 +19,11 @@
 package gcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -100,7 +100,9 @@ func checkSettingsKMSKeyName(settings writerSettings) error {
 // it start an enterprise certificate proxy's signer. An external_account file is loaded by
 // externalAccountCredentials. A file it cannot read is the os error, one the check refuses a
 // fileRefusal, and one it cannot load errUnloadableCredentials, never a library's or
-// encoding/json's error, which quote the file's fields (credentialsFileRefusal). It is
+// encoding/json's error, which quote the file's fields (credentialsFileRefusal). The credentials'
+// token source is put behind the boundary (redact.TokenSource), since the Secret Manager client
+// and the userinfo client ask it for a token and print a refusal it answers. It is
 // Options.CredentialsFile's production default.
 func loadCredentialsFile(ctx context.Context, path string) (*google.Credentials, error) {
 	data, err := os.ReadFile(path)
@@ -119,7 +121,8 @@ func loadCredentialsFile(ctx context.Context, path string) (*google.Credentials,
 	if file.Type == string(google.ExternalAccount) {
 		return externalAccountCredentials(data)
 	}
-	creds, err := google.CredentialsFromJSONWithType(ctx, data, google.CredentialsType(file.Type), secretmanager.DefaultAuthScopes()...)
+	s := redact.Scope[*google.Credentials](ctx)
+	creds, err := redact.OAuth2(s.Read(google.CredentialsFromJSONWithType(s.Context(), data, google.CredentialsType(file.Type), secretmanager.DefaultAuthScopes()...)))
 	if err != nil {
 		return nil, errUnloadableCredentials
 	}
@@ -180,7 +183,8 @@ const metadataGenericPrincipal = "this machine's or this pod's identity"
 // (googleidentity.TokenTimeout), or an answer that is not Google's - is the absence newWriter
 // skips; any other error is a Google server that is present but could not mint a token, which
 // stops the command. It never reads the email: that is metadataPrincipal's separate, best-effort
-// job. It is Options.MetadataToken's production default: MetadataTokenOn on the wall clock.
+// job. Its token source is behind the boundary, as loadCredentialsFile's is. It is
+// Options.MetadataToken's production default: MetadataTokenOn on the wall clock.
 func metadataToken(ctx context.Context) (*google.Credentials, error) {
 	return MetadataTokenOn(clock.Real())(ctx)
 }
@@ -191,12 +195,12 @@ func metadataToken(ctx context.Context) (*google.Credentials, error) {
 // only once the test moves clk to it.
 func MetadataTokenOn(clk clock.Clock) func(context.Context) (*google.Credentials, error) {
 	return func(context.Context) (*google.Credentials, error) {
-		source := googleidentity.AccessTokenSourceOn(clk)
-		first, err := source.Token()
+		source := redact.TokenSource(googleidentity.AccessTokenSourceOn(clk))
+		first, err := redact.OAuth2(source.Token())
 		if err != nil {
 			return nil, err
 		}
-		return &google.Credentials{TokenSource: oauth2.ReuseTokenSource(first, source)}, nil
+		return &google.Credentials{TokenSource: redact.TokenSource(oauth2.ReuseTokenSource(first, source))}, nil
 	}
 }
 
@@ -233,29 +237,62 @@ const UserinfoURL = "https://www.googleapis.com/oauth2/v2/userinfo"
 // words: a Google error body has carried a token, and x/oauth2 keeps the token endpoint's body in
 // the error a refused refresh answers. It is Options.Userinfo's production default, so no form's
 // test makes a network call for it.
-func userinfo(_ context.Context, creds *google.Credentials) (string, error) {
+//
+// The email is Google's text, or the text of whatever answers in Google's place, which can echo
+// the bearer the read carried: it is held as redact.RemoteText with the read's record (the answer
+// googleUserinfo) and answered only as RemoteText.SendBack answers it, since the form prints it and
+// writes it as the secret's owner. An email the rule does not print as it came is
+// errUserinfoEmailWithheld, which names none of it.
+func userinfo(ctx context.Context, creds *google.Credentials) (string, error) {
 	// The read sends with creds' token over cipherclient's transport: the one SetTransport set,
-	// which in agent-secrets records each TLS handshake timeout, else http.DefaultTransport.
+	// which in agent-secrets records each TLS handshake timeout, else http.DefaultTransport. That
+	// transport is the scope's (CallScope.Client), beneath the one that sets the bearer, so the
+	// read's record holds the bearer each request carried.
+	s := redact.Scope[*http.Response](ctx)
 	httpClient := &http.Client{Transport: &oauth2.Transport{
-		Base: cipherclient.HTTPClient().Transport, Source: oauth2.ReuseTokenSource(nil, creds.TokenSource),
+		Base:   s.Client(cipherclient.HTTPClient()).Transport,
+		Source: redact.TokenSource(oauth2.ReuseTokenSource(nil, redact.TokenSource(creds.TokenSource))),
 	}}
-	resp, err := httpClient.Get(UserinfoURL)
+	// The client's transport asks creds.TokenSource for a token, and an OAuth error answer it
+	// gets comes back inside this call's *url.Error, so the call crosses the same boundary.
+	resp, err := redact.OAuth2(s.Read(httpClient.Get(UserinfoURL)))
 	if err != nil {
 		return "", fmt.Errorf("read the Google sign-in's email from %s: %w", UserinfoURL, redact.Class(err))
 	}
 	defer resp.Body.Close()
+	answer, err := redact.ReadAnswer(resp, 1<<20)
+	if err != nil {
+		return "", fmt.Errorf("read the Google sign-in's email from %s: %w", UserinfoURL, redact.Class(err))
+	}
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("read the Google sign-in's email from %s: %s", UserinfoURL, redact.Answered(resp.StatusCode, body))
+		var body bytes.Buffer
+		_, _ = answer.StreamTo(&body)
+		return "", fmt.Errorf("read the Google sign-in's email from %s: %s", UserinfoURL, redact.Answered(resp.StatusCode, body.Bytes()))
 	}
-	var userinfo struct {
-		Email string `json:"email"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&userinfo); err != nil {
+	var userinfo googleUserinfo
+	if err := answer.Decode(&userinfo); err != nil {
 		return "", fmt.Errorf("decode the Google sign-in's email: %w", err)
 	}
-	return userinfo.Email, nil
+	if userinfo.Email.IsEmpty() {
+		return "", nil
+	}
+	email, sent := userinfo.Email.SendBack()
+	if !sent {
+		return "", errUserinfoEmailWithheld
+	}
+	return email, nil
 }
+
+// googleUserinfo is the part of Google's userinfo answer userinfo reads: the account's email,
+// Google's text held as redact.RemoteText, which Answer.Decode holds with the read's record.
+type googleUserinfo struct {
+	Email redact.RemoteText `json:"email"`
+}
+
+// errUserinfoEmailWithheld is userinfo's answer for an email the rule does not print as it came:
+// one that echoes the bearer the read carried, or that the rule cannot read as clean. It names
+// none of it, and no form takes it as anyone's email.
+var errUserinfoEmailWithheld = errors.New("Google's userinfo endpoint answered an email the rule does not print as it came (not printed)")
 
 // dialClient builds the Secret Manager client for creds, every call it makes through
 // interceptor (storeInterceptor, which words each failure). A test arms its own (Options.ClientDial) to
@@ -316,7 +353,7 @@ func newWriter(ctx context.Context, settings writerSettings, run secretstore.Run
 	if err := b.signIn(ctx); err != nil {
 		return nil, err
 	}
-	client, err := b.opts.ClientDial(ctx, b.storeCredentials(), b.storeInterceptor)
+	client, err := b.opts.ClientDial(ctx, b.storeCredentials(ctx), b.storeInterceptor)
 	if err != nil {
 		return nil, fmt.Errorf("create the Secret Manager client: %w", err)
 	}
@@ -349,27 +386,31 @@ func newBrokerWriter(store Store, prefix string) *writer {
 // gRPC prints that error into the call's status message with %v, so by the time a form prints the
 // store's error the body is text no redaction can tell apart; the status code stays gRPC's. The
 // other sources' token sources fail in this program's own words already: gcloudToken's,
-// googleidentity's, and a lent token that never refreshes. b.creds itself is unchanged, so
-// gcpUserinfo still classifies a refused refresh by its RetrieveError.
-func (b *writer) storeCredentials() *google.Credentials {
-	tokens := b.creds.TokenSource
+// googleidentity's, and a lent token that never refreshes. Each source in the chain is behind the
+// boundary (redact.TokenSource), and the universe domain the client signs for is b.creds's, read
+// once here under a scope. b.creds itself is unchanged, so userinfo still classifies a refused
+// refresh by its RetrieveError.
+func (b *writer) storeCredentials(ctx context.Context) *google.Credentials {
+	tokens := redact.TokenSource(b.creds.TokenSource)
 	if b.source == sourceCredentialsFile || b.source == sourceWellKnownFile {
-		tokens = redactedTokens{tokens}
+		tokens = redact.TokenSource(redactedTokens{tokens})
 	}
-	b.tokens = &storeTokens{TokenSource: tokens}
+	b.tokens = &storeTokens{source: tokens}
+	s := redact.Scope[string](ctx)
+	domain, err := redact.OAuth2(s.Read(b.creds.GetUniverseDomain()))
 	return &google.Credentials{
-		ProjectID: b.creds.ProjectID, TokenSource: b.tokens, JSON: b.creds.JSON,
-		UniverseDomainProvider: b.creds.GetUniverseDomain,
+		ProjectID: b.creds.ProjectID, TokenSource: redact.TokenSource(b.tokens), JSON: b.creds.JSON,
+		UniverseDomainProvider: func() (string, error) { return domain, err },
 	}
 }
 
 // redactedTokens is a token source whose failure is its class alone (redact.Class), as text that
 // wraps nothing: an error that still wrapped the *oauth2.RetrieveError would be turned back into
 // one that prints the token endpoint's body (storeCredentials).
-type redactedTokens struct{ oauth2.TokenSource }
+type redactedTokens struct{ source *redact.BoundTokenSource }
 
 func (s redactedTokens) Token() (*oauth2.Token, error) {
-	token, err := s.TokenSource.Token()
+	token, err := s.source.Token()
 	if err != nil {
 		return nil, errors.New("fetch an access token with the credentials file: " + redact.Class(err).Error())
 	}
@@ -382,7 +423,7 @@ func (b *writer) signIn(ctx context.Context) error {
 
 	if token := os.Getenv("CLOUDSDK_AUTH_ACCESS_TOKEN"); token != "" {
 		b.source, b.sourcePhrase, b.principal = sourceLentToken, "the access token in CLOUDSDK_AUTH_ACCESS_TOKEN", principalUnknown
-		b.creds = &google.Credentials{TokenSource: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token, TokenType: "Bearer"})}
+		b.creds = &google.Credentials{TokenSource: redact.TokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token, TokenType: "Bearer"}))}
 		return nil
 	}
 	skip(sourceLentToken, "unset")
@@ -510,7 +551,7 @@ func (b *writer) signInWithGcloud(ctx context.Context, source gcpSource, phrase 
 		principal = unreadPrincipal(account)
 	}
 	b.source, b.sourcePhrase, b.principal, b.gcloudAccount = source, phrase, principal, account
-	b.creds = &google.Credentials{TokenSource: oauth2.ReuseTokenSource(first, tokens)}
+	b.creds = &google.Credentials{TokenSource: redact.TokenSource(oauth2.ReuseTokenSource(first, redact.TokenSource(tokens)))}
 	return nil
 }
 
@@ -596,11 +637,14 @@ func (b *writer) displayName(id string) string {
 // Google's userinfo endpoint (userinfo) names the account behind its token. It is the one
 // userinfo call any form makes. It refuses a token userinfo does not answer, which is any token
 // without an email scope (an access token minted for cloud-platform alone, as a lent token or a
-// machine's commonly is), and an account that is no person's (personAccount): a service account's
-// email names no person.
+// machine's commonly is), an account that is no person's (personAccount): a service account's
+// email names no person, and an email the rule does not print as it came
+// (errUserinfoEmailWithheld), which it names nowhere.
 func (b *writer) PersonEmail(ctx context.Context) (string, error) {
 	email, err := b.opts.Userinfo(ctx, b.creds)
 	switch {
+	case errors.Is(err, errUserinfoEmailWithheld):
+		return "", fmt.Errorf("Google's userinfo endpoint names %s as an account whose email is not printed: the rule does not print the email it answered as it came", b.sourcePhrase)
 	case err != nil:
 		return "", fmt.Errorf("Google's userinfo endpoint does not name the account behind %s, as it names none for a token without an email scope: %w", b.sourcePhrase, err)
 	case email == "":

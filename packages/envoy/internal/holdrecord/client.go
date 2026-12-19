@@ -49,6 +49,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -731,7 +732,7 @@ func (c *Client) exchange(ctx context.Context, method, path string, query url.Va
 		return 0, nil, nil, fmt.Errorf("holdrecord: %s %s: %w", method, path, withoutURL(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	data, err := io.ReadAll(io.LimitReader(redact.StreamAnswer(resp, math.MaxInt64), maxAnswer))
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("holdrecord: read the answer to %s %s: %w", method, path, withoutURL(err))
 	}

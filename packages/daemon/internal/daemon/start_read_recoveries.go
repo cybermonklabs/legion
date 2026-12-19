@@ -65,9 +65,9 @@ func recoveredFacts(pr record.PullRequest, pull githubPullRequest) []recoveredFa
 	if headMoved {
 		facts = append(facts, recoveredFact{field: "head", recorded: pr.HeadSHA, read: head})
 	}
-	baseMoved := pr.Base != "" && pull.Base.Ref != "" && pull.Base.Ref != pr.Base
+	baseMoved := pr.Base != "" && pull.Base.Ref.Name != "" && pull.Base.Ref.Name != pr.Base
 	if baseMoved {
-		facts = append(facts, recoveredFact{field: "base", recorded: pr.Base, read: pull.Base.Ref})
+		facts = append(facts, recoveredFact{field: "base", recorded: pr.Base, read: shownBase(pull.Base.Ref)})
 	}
 	if read := pull.mergeability(); state == string(record.PullRequestOpen) && mergeabilityComputed(pr.Mergeability) && read != pr.Mergeability &&
 		(mergeabilityComputed(read) || !headMoved && !baseMoved) {

@@ -48,31 +48,25 @@ type loggedEvent struct {
 // loggedEventsAfter is every event of key's Dispatch event log after seq, oldest first.
 func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, after int64) []loggedEvent {
 	t.Helper()
-	raw, err := client.EventsAfter(context.Background(), key, after)
+	log, err := client.EventsAfter(context.Background(), key, after)
 	if err != nil {
 		t.Fatalf("read the events of %s after %d: %v", key, after, err)
 	}
 	project := claim.ProjectOfKey(key)
-	entries, err := decodeEventLog(project, key, raw)
+	entries, err := decodeEventLog(project, key, log)
 	if err != nil {
 		t.Fatalf("decode the events of %s after %d: %v", key, after, err)
 	}
 	events := make([]loggedEvent, len(entries))
 	for i, entry := range entries {
-		var head struct {
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw[i], &head); err != nil {
-			t.Fatalf("read the type of the event %d of %s: %v", entry.seq, key, err)
-		}
-		events[i] = loggedEvent{seq: entry.seq, kind: head.Type}
+		events[i] = loggedEvent{seq: entry.seq, kind: log[i].Type}
 		if entry.issue != nil {
 			events[i].fact = *entry.issue
 			continue
 		}
-		fact, _, err := intake.DecodeDispatchEvent(project, key, raw[i])
+		fact, _, err := intake.DecodeDispatchEvent(project, key, log[i])
 		if err != nil {
-			t.Fatalf("decode the event %d of %s (%s) as the consumer does: %v", entry.seq, key, head.Type, err)
+			t.Fatalf("decode the event %d of %s (%s) as the consumer does: %v", entry.seq, key, log[i].Type, err)
 		}
 		events[i].fact = fact
 	}
@@ -227,7 +221,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	}
 	_, err = client.SetStatusAtKeyed(ctx, closed, "todo", key+"-fresh")
 	var refusal *dispatch.Error
-	if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed || dispatch.VerdictOf(err) != dispatch.Refused {
+	if !errors.As(err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || !refusal.Echoed || refusal.Replayed || dispatch.VerdictOf(err) != dispatch.Refused {
 		t.Fatalf("a fresh key at the stale reading = %#v; want ISSUE_CHANGED, naming its key back, not replayed, refused", err)
 	}
 }
@@ -623,7 +617,7 @@ func TestARefusedRouteFencesAFinishedWriteAtItsReadingAgainstScratchDispatch(t *
 			}
 			_, err = client.SetStatusAtKeyed(r.ctx, reading, "todo", operation)
 			var refusal *dispatch.Error
-			if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" || dispatch.VerdictOf(err) != dispatch.Refused {
+			if !errors.As(err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || dispatch.VerdictOf(err) != dispatch.Refused {
 				t.Fatalf("the earlier status request after the fence = %v, want ISSUE_CHANGED: it can no longer land", err)
 			}
 			if events := loggedEventsAfter(t, client, mnwChild, afterFence.LastSeq); len(events) != 0 {

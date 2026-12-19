@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"golang.org/x/net/http/httpproxy"
 	"gopkg.in/yaml.v3"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/tlstimeout"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -261,9 +263,13 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 	// unknown, which carries the 422's message: its body is read for that, then closed.
 	if write.refusedForKey(response.StatusCode) {
 		if stale, shown := write.staleKey(r, upstream); stale {
-			refusal, _ := io.ReadAll(io.LimitReader(response.Body, ghRefusalBound))
+			// The 422's body goes back to gh as data inside the relay's own answer, so it is read
+			// through the reader, up to ghRefusalBound, and relayed as it came (Answer.StreamTo).
+			answer, _ := oauth2call.ReadAnswer(response, ghRefusalBound)
 			response.Body.Close()
-			response = write.refused(r, upstream, refusal, shown)
+			var refusal bytes.Buffer
+			_, _ = answer.StreamTo(&refusal)
+			response = write.refused(r, upstream, refusal.Bytes(), shown)
 		}
 	}
 	defer response.Body.Close()
@@ -286,8 +292,9 @@ func (r *ghRelay) ServeHTTP(w http.ResponseWriter, request *http.Request) {
 		}
 	}
 	buffer := make([]byte, 32<<10)
+	body := oauth2call.StreamAnswer(response, math.MaxInt64)
 	for {
-		n, readErr := response.Body.Read(buffer)
+		n, readErr := body.Read(buffer)
 		if n > 0 {
 			written, writeErr := w.Write(buffer[:n])
 			if writeErr != nil || written != n {

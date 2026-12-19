@@ -11,13 +11,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Path is the route the client calls, under the broker's base URL.
@@ -60,17 +61,22 @@ type Answer struct {
 
 // RefusedError is the broker's own refusal of an operation, refused before it was sent or given no
 // answer, or no whole one, by GitHub: its status, its code and message, and the Retry-After it
-// asked for, "" for none.
+// asked for, "" for none. The code and the message are the broker's words, held as
+// redact.RemoteText with the record of the request (redact.Answer.Decode): Error prints them only
+// as the rule reads them, and a caller tells refusals apart by the code as it came (HasCode).
 type RefusedError struct {
 	Status     int
-	Code       string
-	Message    string
+	code       redact.RemoteText
+	message    redact.RemoteText
 	RetryAfter string
 }
 
 func (e *RefusedError) Error() string {
-	return fmt.Sprintf("the broker refused the GitHub App operation: %d %s: %s", e.Status, e.Code, e.Message)
+	return fmt.Sprintf("the broker refused the GitHub App operation: %d %s: %s", e.Status, e.code, e.message)
 }
+
+// HasCode reports whether the broker refused with code, compared as it came. It answers no text.
+func (e *RefusedError) HasCode(code string) bool { return e.code.Equal(code) }
 
 // GetApp is GET /app: the App's id, slug and owner.
 func (c *Client) GetApp(ctx context.Context) (Answer, error) {
@@ -171,20 +177,22 @@ func (c *Client) do(ctx context.Context, body wire.AppOperationRequest) (Answer,
 		return Answer{}, fmt.Errorf("cipherappops: %s: %w", body.Operation, err)
 	}
 	defer response.Body.Close()
-	answered, err := io.ReadAll(io.LimitReader(response.Body, wire.AppOperationAnswerLimit+1))
-	if err != nil {
+	answer, err := redact.ReadAnswer(response, wire.AppOperationAnswerLimit+1)
+	if err != nil && !errors.Is(err, redact.ErrAnswerTooLarge) {
 		return Answer{}, fmt.Errorf("cipherappops: read %s's answer: %w", body.Operation, err)
 	}
 	if response.Header.Get(wire.HeaderUpstream) == wire.UpstreamGitHub {
-		return Answer{Status: response.StatusCode, Header: response.Header, Body: answered}, nil
+		var answered bytes.Buffer
+		_, _ = answer.StreamTo(&answered)
+		return Answer{Status: response.StatusCode, Header: response.Header, Body: answered.Bytes()}, nil
 	}
 	refused := &RefusedError{Status: response.StatusCode, RetryAfter: response.Header.Get("Retry-After")}
 	var named struct {
-		Code  string `json:"code"`
-		Error string `json:"error"`
+		Code  redact.RemoteText `json:"code"`
+		Error redact.RemoteText `json:"error"`
 	}
-	if json.Unmarshal(answered, &named) == nil {
-		refused.Code, refused.Message = named.Code, named.Error
+	if answer.Decode(&named) == nil {
+		refused.code, refused.message = named.Code, named.Error
 	}
 	return Answer{}, refused
 }

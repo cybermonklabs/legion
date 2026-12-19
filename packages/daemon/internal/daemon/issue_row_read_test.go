@@ -89,7 +89,7 @@ func (d *catchUpOverHTTP) Approval(ctx context.Context, artifactID string) (disp
 	return d.fake.Approval(ctx, artifactID)
 }
 
-func (d *catchUpOverHTTP) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *catchUpOverHTTP) EventsAfter(ctx context.Context, key string, after int64) ([]dispatch.Event, error) {
 	return d.fake.EventsAfter(ctx, key, after)
 }
 

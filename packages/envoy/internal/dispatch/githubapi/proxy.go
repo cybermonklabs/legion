@@ -1,6 +1,7 @@
 package githubapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Prefix is the route the web app reads GitHub under: /api/github/rest/<GitHub API path>.
@@ -115,7 +117,7 @@ type kind struct {
 	// trim, when set, is what the proxy forwards and keeps of GitHub's 200: the members the web
 	// app reads, read under trimmedResponseLimit. Without it GitHub's answer passes through whole,
 	// read under proxyResponseLimit.
-	trim func(body []byte) ([]byte, error)
+	trim func(body redact.Answer) ([]byte, error)
 	// stales, when set, names by path, from the repository and the group's text, the reads a
 	// changed 200 of this one makes stale (responseCache.read).
 	stales func(owner, repo, group string) func(path string) bool
@@ -188,12 +190,12 @@ func workflowRunsOfCommit(owner, repo, commit string) func(path string) bool {
 }
 
 // trimmedTo is the trim of a read whose answer the web app reads as T: GitHub's 200 decoded as T
-// and written back, so only T's members leave the server. A body that does not decode is an
-// *undecodable naming what.
-func trimmedTo[T any](what string) func(body []byte) ([]byte, error) {
-	return func(body []byte) ([]byte, error) {
+// (redact.Answer.Decode) and written back, so only T's members leave the server. A body that does
+// not decode is an *undecodable naming what.
+func trimmedTo[T any](what string) func(body redact.Answer) ([]byte, error) {
+	return func(body redact.Answer) ([]byte, error) {
 		var answer T
-		if err := json.Unmarshal(body, &answer); err != nil {
+		if err := body.Decode(&answer); err != nil {
 			return nil, &undecodable{what: what, err: err}
 		}
 		written, err := json.Marshal(answer)
@@ -217,12 +219,26 @@ func (u *undecodable) answer() string {
 func (u *undecodable) Error() string { return u.answer() + ": " + u.err.Error() }
 func (u *undecodable) Unwrap() error { return u.err }
 
+// forwarded is what the proxy forwards and keeps of GitHub's untrimmed answer with status and
+// body. A 2xx answer is the data the caller asked for, forwarded whole (redact.Answer.StreamTo).
+// Any other is GitHub's refusal, or a stand-in's, which can echo the installation token the read
+// carried: it goes to the caller as the rule prints it, with that token redacted
+// (redact.Answer.Words).
+func forwarded(status int, body redact.Answer) []byte {
+	if status/100 != 2 {
+		return []byte(body.Words().String())
+	}
+	var data bytes.Buffer
+	_, _ = body.StreamTo(&data)
+	return data.Bytes()
+}
+
 // ProxyREST answers GET Prefix<path> with GitHub's answer to GET /<path>, read with an
 // installation token of the App installation covering the path's repository. A workflow-runs or
 // check-runs read GitHub answers 200 is trimmed to workflowRuns or checkRuns, and a body that does
 // not decode as such is 502 GITHUB_UPSTREAM. A GitHub 5xx or a read with no answer becomes 502
 // GITHUB_UPSTREAM, and a rate limit 503 GITHUB_RATE_LIMITED with Retry-After. Other GitHub
-// answers pass through.
+// answers pass through: a 2xx whole, any other as the rule prints GitHub's words (forwarded).
 // A method other than GET is 405; a path, name or query the proxy does not read is 404
 // GITHUB_PATH_REFUSED. A missing or suspended installation is 404 GITHUB_APP_NOT_INSTALLED and a
 // deployment without an App key is 503 GITHUB_TOKEN_UNAVAILABLE.
@@ -306,12 +322,13 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		}
 		contentType := header.Get("Content-Type")
 		if status == http.StatusOK && read.trim != nil {
-			if body, err = read.trim(body); err != nil {
+			trimmed, err := read.trim(body)
+			if err != nil {
 				return proxyResponse{}, err
 			}
-			contentType = "application/json"
+			return proxyResponse{body: trimmed, status: status, contentType: "application/json", etag: header.Get("ETag")}, nil
 		}
-		return proxyResponse{body: body, status: status, contentType: contentType, etag: header.Get("ETag")}, nil
+		return proxyResponse{body: forwarded(status, body), status: status, contentType: contentType, etag: header.Get("ETag")}, nil
 	})
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, target, limited)

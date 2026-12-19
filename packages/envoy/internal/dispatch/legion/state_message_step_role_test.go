@@ -23,7 +23,7 @@ func TestAStateEventsStepRoleIsObservedAsAWholeReadObservesIt(t *testing.T) {
 	if len(events) != 2 {
 		t.Fatalf("decoded %d events, want 2", len(events))
 	}
-	atStep := State{Issues: map[string]Issue{"LEGION-240": {Key: "LEGION-240", Phase: PhaseStep, StepRole: "linter"}}}
+	atStep := State{Issues: map[string]Issue{"LEGION-240": {answeredIssue: answeredIssue{Key: "LEGION-240", Phase: PhaseStep, StepRole: "linter"}}}}
 	whole := map[string]string{}
 	for _, observation := range atStep.Observations() {
 		if observation.IssueKey == "LEGION-240" {

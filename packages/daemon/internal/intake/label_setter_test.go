@@ -1,19 +1,75 @@
 package intake
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
-// logEvent is one event of an issue's Dispatch event log as dispatch.Client.EventsAfter serves it,
-// which is the shape the durable stream carries: type typ at seq, written by an actor of kind,
-// with payload as its payload.
+// logEvent is one event of an issue's Dispatch event log as its events route serves it, which is
+// the shape the durable stream carries: type typ at seq, written by an actor of kind, with payload
+// as its payload.
 func logEvent(seq int, typ, kind string, payload string) json.RawMessage {
 	return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":"LEGION-755","seq":%d,"type":%q,"actor":{"kind":%q,"id":"%s-1"},"notify":true,"created_at":"2026-10-14T17:00:%02dZ","payload":%s}`,
 		seq, seq, typ, kind, kind, seq, payload))
+}
+
+// servedLog is log as dispatch.Client.EventsAfter hands it to its caller: a stand-in for Dispatch
+// answers the read with log as one page, which the daemon's own client reads.
+func servedLog(t *testing.T, log ...json.RawMessage) []dispatch.Event {
+	t.Helper()
+	page := make([]string, len(log))
+	for i, raw := range log {
+		page[i] = string(raw)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, "["+strings.Join(page, ",")+"]")
+	}))
+	defer server.Close()
+	events, err := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil)).EventsAfter(context.Background(), "LEGION-755", 0)
+	if err != nil {
+		t.Fatalf("read the served log: %v", err)
+	}
+	return events
+}
+
+// storedLog is log as the daemon holds an issue's Dispatch event log, each event decoded as
+// Dispatch's durable stream and its event log carry it (storedEvent): a log a test builds from
+// events of any payload, the read's own checks aside.
+func storedLog(t *testing.T, log ...json.RawMessage) []dispatch.Event {
+	t.Helper()
+	events := make([]dispatch.Event, len(log))
+	for i, raw := range log {
+		events[i] = storedEvent(t, raw)
+	}
+	return events
+}
+
+// storedEvent is raw, one event of an issue's Dispatch event log, decoded as Dispatch's durable
+// stream and its event log carry it (dispatch.DecodeEvent).
+func storedEvent(t *testing.T, raw []byte) dispatch.Event {
+	t.Helper()
+	event, err := dispatch.DecodeEvent(raw)
+	if err != nil {
+		t.Fatalf("decode the stored event: %v", err)
+	}
+	return event
+}
+
+// decodeStored is DecodeDispatchEvent of raw, one event of project's issue key as Dispatch's event
+// log stores it and its durable stream carries it, read as the stream's decoder reads those bytes
+// (decodeDispatchIssueEvent): an event that does not decode is its error.
+func decodeStored(project, key string, raw []byte) (Fact, []string, error) {
+	decoded, err := decodeDispatchIssueEvent(key, project, raw)
+	return decoded.fact, decoded.unread, err
 }
 
 // payloadlessLogEvent is an event of type typ at seq, written by a person, with no payload field.
@@ -127,7 +183,7 @@ func TestLabelSetterIsTheActorOfTheEventThatAddedTheLabel(t *testing.T) {
 		{name: "an empty log", events: nil, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := LabelSetter(tc.events)
+			got, err := LabelSetter(servedLog(t, tc.events...))
 			if err != nil {
 				t.Fatalf("LabelSetter: %v", err)
 			}
@@ -160,12 +216,12 @@ func TestLabelSetterPassesOverDeletedPostsAndCorrections(t *testing.T) {
 	created := issueLogEvent(1, "issue.created", "user")
 	labelled := issueLogEvent(8, "issue.updated", "session", "legion")
 	kept := issueLogEvent(15, "issue.updated", "user", "legion", "docs")
-	bare, err := LabelSetter([]json.RawMessage{created, labelled, kept})
+	bare, err := LabelSetter(servedLog(t, created, labelled, kept))
 	if err != nil || bare != "session" {
 		t.Fatalf("LabelSetter of the issue's own events = %q, %v; want the session that labelled it", bare, err)
 	}
 	withPosts := slices.Concat([]json.RawMessage{created}, posts(2), []json.RawMessage{labelled}, posts(9), []json.RawMessage{kept})
-	got, err := LabelSetter(withPosts)
+	got, err := LabelSetter(servedLog(t, withPosts...))
 	if err != nil {
 		t.Fatalf("LabelSetter of the log with the deleted posts and corrections: %v", err)
 	}
@@ -182,14 +238,14 @@ func TestLabelSetterPassesOverDeletedPostsAndCorrections(t *testing.T) {
 func TestWalkIssueEventsPassesOverADeletedPostsEventsWithNoError(t *testing.T) {
 	t.Parallel()
 	const deleted = `"deleted_at":"2026-10-14T17:30:00Z","deleted_by":{"kind":"user","id":"user-1"}`
-	events := []json.RawMessage{
+	events := servedLog(t,
 		issueLogEvent(1, "issue.created", "user"),
 		logEvent(2, "message.created", "user", `{"id":"m-1","issue_key":"LEGION-755",`+deleted+`}`),
 		logEvent(3, "comment.created", "user", `{"id":"c-1","issue_key":"LEGION-755",`+deleted+`}`),
 		logEvent(4, "message.deleted", "user", `{"id":"m-1","issue_key":"LEGION-755","body":"",`+deleted+`}`),
 		logEvent(5, "message.edited", "user", `{"id":"m-2","issue_key":"LEGION-755","body":"Still green.","edited_at":"2026-10-14T17:30:00Z"}`),
 		issueLogEvent(6, "issue.updated", "session", "legion"),
-	}
+	)
 	var given []int64
 	for event, err := range walkIssueEvents(events) {
 		if err != nil {
@@ -203,13 +259,38 @@ func TestWalkIssueEventsPassesOverADeletedPostsEventsWithNoError(t *testing.T) {
 }
 
 // A log the daemon cannot read names no setter it can act on: LabelSetter returns the walk's error
-// (TestWalkIssueEventsRefusesAnEventItCannotDecode), here for an issue event with no payload, so
-// the consumer delivers the fact again rather than treating the label as nobody's.
+// (TestWalkIssueEventsRefusesAnEventItCannotDecode) naming the event's position, for an issue
+// event whose payload does not decode or that has no payload, so the consumer delivers the fact
+// again rather than treating the label as nobody's. An event that does not decode at all is refused
+// by the read itself (dispatch.Client.EventsAfter).
 func TestLabelSetterRefusesAnEventItCannotDecode(t *testing.T) {
 	t.Parallel()
-	const want = "decode Dispatch issue payload of event 2 of 2"
-	_, err := LabelSetter([]json.RawMessage{issueLogEvent(1, "issue.created", "user", "legion"), payloadlessLogEvent(2, "issue.updated")})
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("LabelSetter error = %v, want one containing %q", err, want)
+	for _, tc := range []struct {
+		name   string
+		events []dispatch.Event
+		want   string
+	}{
+		{
+			name:   "an issue event whose payload is not an issue",
+			events: servedLog(t, logEvent(1, "issue.created", "user", `"a string"`)),
+			want:   "decode Dispatch issue payload of event 1 of 1",
+		},
+		{
+			name:   "a later issue event whose labels are not a list",
+			events: servedLog(t, issueLogEvent(1, "issue.created", "user"), logEvent(2, "issue.updated", "user", `{"labels":"legion"}`)),
+			want:   "decode Dispatch issue payload of event 2 of 2",
+		},
+		{
+			name:   "an issue event with no payload",
+			events: storedLog(t, issueLogEvent(1, "issue.created", "user", "legion"), payloadlessLogEvent(2, "issue.updated")),
+			want:   "decode Dispatch issue payload of event 2 of 2",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LabelSetter(tc.events)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("LabelSetter error = %v, want one containing %q", err, tc.want)
+			}
+		})
 	}
 }

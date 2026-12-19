@@ -2,12 +2,13 @@ package githubapp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // IssueEvent is the part of a GitHub issue event that identifies its action, actor and time.
@@ -35,16 +36,16 @@ func (c *Client) NewestIssueCloseEventSince(ctx context.Context, token, owner, r
 	var newest IssueEvent
 	var found bool
 	var page []IssueEvent
-	err := c.walkPagesBackward(path, "issue events", 100, issueCloseEventPageLimit, func(target string) ([]byte, *github.Response, error) {
+	err := c.walkPagesBackward(path, "issue events", 100, issueCloseEventPageLimit, func(target string) (redact.Answer, *github.Response, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, options, nil)
 		if err == nil {
 			err = checkStatus(status, body)
 		}
 		return body, response, err
-	}, func(body []byte) (bool, error) {
+	}, func(body redact.Answer) (bool, error) {
 		// JSON leaves absent fields alone when it reuses elements in a slice.
 		clear(page)
-		if err := json.Unmarshal(body, &page); err != nil {
+		if err := body.Decode(&page); err != nil {
 			return false, fmt.Errorf("decode issue events: %w", ShownErr(err))
 		}
 		for i := len(page) - 1; i >= 0; i-- {

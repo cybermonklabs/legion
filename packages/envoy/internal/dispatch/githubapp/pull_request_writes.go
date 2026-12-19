@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // IssueComment is a comment on a GitHub issue or pull request.
@@ -56,7 +58,7 @@ func (c *Client) CreateIssueComment(ctx context.Context, token, owner, repo stri
 		return IssueComment{}, err
 	}
 	var comment IssueComment
-	if err := json.Unmarshal(answer, &comment); err != nil {
+	if err := answer.Decode(&comment); err != nil {
 		return IssueComment{}, fmt.Errorf("decode created issue comment: %w", ShownErr(err))
 	}
 	return comment, nil
@@ -80,7 +82,7 @@ func (c *Client) ListIssueCommentsSince(ctx context.Context, token, owner, repo 
 			return nil, false, err
 		}
 		var page []IssueComment
-		if err := json.Unmarshal(body, &page); err != nil {
+		if err := body.Decode(&page); err != nil {
 			return nil, false, fmt.Errorf("decode issue comments: %w", ShownErr(err))
 		}
 		comments = append(comments, page...)
@@ -129,14 +131,15 @@ func (c *Client) SquashMergePullRequest(ctx context.Context, token, owner, repo 
 		SHA    string `json:"sha"`
 		Merged bool   `json:"merged"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || !answer.Merged || !commitSHA.MatchString(answer.SHA) {
+	if err := body.Decode(&answer); err != nil || !answer.Merged || !commitSHA.MatchString(answer.SHA) {
 		return "", fmt.Errorf("merge of %s/%s#%d: GitHub answered 200 with no merge commit (%v)", owner, repo, number, err)
 	}
 	return answer.SHA, nil
 }
 
 // MergeRequest is an asynchronous merge request's state as GitHub answers it: pending, enqueued,
-// merged with SHA the base branch's commit, or failed with GitHub's Message.
+// merged with SHA the base branch's commit, or failed with GitHub's Message, as the rule reads it
+// (redact.RemoteText.String).
 type MergeRequest struct {
 	Status, Message, SHA string
 }
@@ -162,7 +165,7 @@ func (c *Client) MergePullRequestAsync(ctx context.Context, token, owner, repo s
 	var answer struct {
 		UUID string `json:"uuid"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.UUID == "" {
+	if err := body.Decode(&answer); err != nil || answer.UUID == "" {
 		return "", fmt.Errorf("asynchronous merge of %s/%s#%d: GitHub answered 202 with no request id (%v)", owner, repo, number, err)
 	}
 	return answer.UUID, nil
@@ -185,28 +188,29 @@ func (c *Client) MergeRequestStatus(ctx context.Context, token, owner, repo stri
 			SHA     string `json:"sha"`
 		} `json:"details"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.Status == "" {
+	if err := body.Decode(&answer); err != nil || answer.Status == "" {
 		return MergeRequest{}, fmt.Errorf("asynchronous merge %s of %s/%s#%d: GitHub answered no status (%v)", id, owner, repo, number, err)
 	}
-	return MergeRequest{Status: answer.Status, Message: answer.Details.Message, SHA: answer.Details.SHA}, nil
+	// GitHub's failure message prints as the rule reads it, with the request's record.
+	return MergeRequest{Status: answer.Status, Message: body.Said(answer.Details.Message).String(), SHA: answer.Details.SHA}, nil
 }
 
-func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) ([]byte, error) {
+func (c *Client) writeRepositoryJSON(ctx context.Context, token, method, path string, want int, payload any) (redact.Answer, error) {
 	var encoded []byte
 	if payload != nil {
 		var err error
 		if encoded, err = json.Marshal(payload); err != nil {
-			return nil, fmt.Errorf("encode %s %s: %w", method, path, err)
+			return redact.Answer{}, fmt.Errorf("encode %s %s: %w", method, path, err)
 		}
 	}
 	target := c.base + path
 	body, status, _, _, err := c.readRESTResponse(ctx, method, target, token,
 		restOptions{scope: c.TokenScope(token)}, encoded)
 	if err != nil {
-		return nil, err
+		return redact.Answer{}, err
 	}
 	if status != want {
-		return nil, fmt.Errorf("%s %s: %w", method, ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		return redact.Answer{}, fmt.Errorf("%s %s: %w", method, ShownBody(target), NewStatusError(status, body))
 	}
 	return body, nil
 }

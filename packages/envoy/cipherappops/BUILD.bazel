@@ -5,14 +5,22 @@ go_library(
     srcs = ["cipherappops.go"],
     importpath = "github.com/sjawhar/envoy/cipherappops",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/cipher/wire"],
+    deps = [
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/redact",
+    ],
 )
 
 go_test(
     name = "cipherappops_test",
-    srcs = ["cipherappops_test.go"],
+    srcs = [
+        "cipherappops_test.go",
+        "holders_print_test.go",
+    ],
+    embed = [":cipherappops"],
     deps = [
-        ":cipherappops",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
     ],
 )

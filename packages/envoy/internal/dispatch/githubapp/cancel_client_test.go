@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // The cancel App of these tests, its installation on acme/web, and the primary App beside it.
@@ -842,7 +843,7 @@ func TestCancelListingFollowsOnlyConsecutiveLinks(t *testing.T) {
 			client := fake.cancelClient(t)
 			var mu sync.Mutex
 			var observed []RequestAnswer
-			retry := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+			retry := func(ctx context.Context, ask func(context.Context) (redact.Answer, int, http.Header, error)) (redact.Answer, int, http.Header, error) {
 				return ask(WithRequestObserver(ctx, func(answer RequestAnswer) {
 					mu.Lock()
 					defer mu.Unlock()
@@ -850,7 +851,7 @@ func TestCancelListingFollowsOnlyConsecutiveLinks(t *testing.T) {
 				}))
 			}
 			items, visited := 0, 0
-			err := client.ReadListPages(t.Context(), "acme", "web", path, 10, retry, func(body []byte, page int) (bool, error) {
+			err := client.ReadListPages(t.Context(), "acme", "web", path, 10, retry, func(body redact.Answer, page int) (bool, error) {
 				visited++
 				if page != visited {
 					t.Errorf("visited page %d, want %d", page, visited)
@@ -860,7 +861,7 @@ func TestCancelListingFollowsOnlyConsecutiveLinks(t *testing.T) {
 						ID int `json:"id"`
 					} `json:"workflow_runs"`
 				}
-				if err := json.Unmarshal(body, &answer); err != nil {
+				if err := body.Decode(&answer); err != nil {
 					return false, err
 				}
 				items += len(answer.Runs)

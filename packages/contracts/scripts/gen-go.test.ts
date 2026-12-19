@@ -17,6 +17,10 @@ const blockSchemaOutput = resolve(
   "../../envoy/internal/dispatch/pmdoc/schema_generated.go"
 );
 const blockSchemaTypes = resolve(import.meta.dir, "../src/block-schema.generated.ts");
+const publicNamesOutput = resolve(
+  import.meta.dir,
+  "../../envoy/internal/redact/public_names_generated.go"
+);
 const dashboardPagesCopy = resolve(
   import.meta.dir,
   "../../envoy/internal/dispatch/text/dashboard-pages.json"
@@ -37,6 +41,7 @@ const generated = [
   envelopeOutput,
   ...dispatchToolsOutput,
   blockSchemaOutput,
+  publicNamesOutput,
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,

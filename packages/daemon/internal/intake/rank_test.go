@@ -94,7 +94,7 @@ func TestRankRevisionIsReadFromAnIssueEvent(t *testing.T) {
 		t.Fatalf("foreign event = %#v, want rank revision 4", decoded.fact)
 	}
 	own := []byte(`{"id":302,"issue_key":"CAPTURE-7","project":"CAPTURE","seq":32,"notify":false,"type":"issue.updated","payload":{"key":"CAPTURE-7","status":"todo","rank_revision":5}}`)
-	observed, _, err := DecodeDispatchEvent("CAPTURE", "CAPTURE-7", own)
+	observed, _, err := decodeStored("CAPTURE", "CAPTURE-7", own)
 	if err != nil {
 		t.Fatal(err)
 	}

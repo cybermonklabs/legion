@@ -302,7 +302,7 @@ func TestIssueChildrenReadsTheChildrenAndFallsBackOnADispatchWithoutTheRead(t *t
 				t.Errorf("IssueChildren = %v, want the error %q", err, tc.fails)
 			}
 			var refusal *Error
-			if tc.missing && (!errors.As(err, &refusal) || refusal.Code != IssueNotFound) {
+			if tc.missing && (!errors.As(err, &refusal) || !refusal.Code.Equal(IssueNotFound)) {
 				t.Errorf("IssueChildren = %#v, want Dispatch's 404 %s", err, IssueNotFound)
 			}
 			if Missing(err) != tc.missing {

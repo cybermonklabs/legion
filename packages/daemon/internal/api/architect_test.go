@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/credential"
@@ -228,7 +229,7 @@ func (r *statusRecorder) PlanDocument(_ context.Context, artifactID string, vers
 	}
 	document, ok := r.plans[planVersion(artifactID, version)]
 	if !ok {
-		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "version not found"}
+		return dispatch.DocumentVersion{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "version not found"}
 	}
 	return document, nil
 }
@@ -291,7 +292,7 @@ func (r *statusRecorder) IssueRow(ctx context.Context, key string) (dispatch.Iss
 	}
 	issue, ok := r.issues[key]
 	if !ok {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "issue not found"}
 	}
 	return issue, nil
 }
@@ -348,7 +349,7 @@ func (r *statusRecorder) SetStatusAtKeyed(_ context.Context, reading dispatch.Is
 	}
 	if r.err != nil {
 		var refusal *dispatch.Error
-		if errors.As(r.err, &refusal) && refusal.Code != "" && refusal.Status/100 == 4 {
+		if errors.As(r.err, &refusal) && !refusal.Code.IsEmpty() && refusal.Status/100 == 4 {
 			return store(dispatch.Issue{}, refusal)
 		}
 		return dispatch.Issue{}, r.err
@@ -375,7 +376,7 @@ func (r *statusRecorder) changedSince(reading dispatch.Issue) error {
 		return r.err
 	}
 	if reading.LastSeq != r.issues[reading.Key].LastSeq {
-		return &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+		return &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CHANGED"), Message: "the issue changed since the sequence you read"}
 	}
 	return nil
 }
@@ -451,7 +452,7 @@ func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.A
 		// A handler's coded 4xx is the key's stored answer, naming the key back; a 5xx and a
 		// transport failure are stored by no keyed layer, and name nothing back.
 		var refusal *dispatch.Error
-		if errors.As(r.err, &refusal) && refusal.Code != "" && refusal.Status/100 == 4 {
+		if errors.As(r.err, &refusal) && !refusal.Code.IsEmpty() && refusal.Status/100 == 4 {
 			echoed := *refusal
 			echoed.Echoed = true
 			return dispatch.Issue{}, &echoed
@@ -475,7 +476,7 @@ func (r *statusRecorder) SetAcceptanceStatus(_ context.Context, write dispatch.A
 		return store(dispatch.Issue{}, err)
 	}
 	if children := r.foreignOpen[issue.Key]; len(children) > 0 {
-		return store(dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen,
+		return store(dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.ForeignChildOpen),
 			Message: issue.Key + " has an open child of another project", Issues: children})
 	}
 	written := r.write(issue.Key, write.Status)
@@ -521,23 +522,19 @@ func (r *statusRecorder) MessageBodiesSince(context.Context, string, time.Time) 
 	return nil, nil
 }
 
-// EventsAfter answers each event of key's log after seq, in order, as Dispatch encodes one, or
-// eventsErr where it is set.
-func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+// EventsAfter answers each event of key's log after seq, in order, typed as Dispatch's durable
+// stream carries one, or eventsErr where it is set.
+func (r *statusRecorder) EventsAfter(_ context.Context, key string, after int64) ([]dispatch.Event, error) {
 	if r.eventsErr != nil {
 		return nil, r.eventsErr
 	}
-	var events []json.RawMessage
+	var events []dispatch.Event
 	for _, event := range r.events[key] {
 		if event.seq <= after {
 			continue
 		}
-		encoded, err := json.Marshal(map[string]any{"issue_key": key, "seq": event.seq, "type": "issue.updated",
-			"actor": map[string]string{"kind": event.kind, "id": event.id}, "payload": map[string]any{"changed": []string{"status"}}})
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, encoded)
+		events = append(events, dispatch.Event{IssueKey: key, Seq: event.seq, Type: "issue.updated",
+			Actor: dispatch.Actor{Kind: event.kind, ID: event.id}, Payload: json.RawMessage(`{"changed":["status"]}`)})
 	}
 	return events, nil
 }
@@ -569,7 +566,7 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 	r.reads = append(r.reads, "approval:"+artifactID)
 	issue, ok := r.documents[artifactID]
 	if !ok {
-		return dispatch.Approval{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+		return dispatch.Approval{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "artifact not found"}
 	}
 	primary := func(approval dispatch.Approval) dispatch.Approval {
 		approval.IssueKey = issue
@@ -587,7 +584,7 @@ func (r *statusRecorder) Approval(_ context.Context, artifactID string) (dispatc
 
 // Ask answers Dispatch's 404 for every ask: no route of the API reads an ask by its id.
 func (r *statusRecorder) Ask(context.Context, string) (dispatch.Ask, error) {
-	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
+	return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "ask not found"}
 }
 
 // Artifacts answers Dispatch's list of an issue's documents and files: those the case under test
@@ -603,7 +600,7 @@ func (r *statusRecorder) Artifacts(_ context.Context, key string) ([]dispatch.Ar
 // document. A document this fake does not know is Dispatch's 404, as its approval read is.
 func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispatch.Review, error) {
 	if _, ok := r.documents[artifactID]; !ok {
-		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+		return nil, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "artifact not found"}
 	}
 	return r.reviews[artifactID], nil
 }
@@ -612,11 +609,11 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 // Dispatch's 404 for a document this fake does not know or a version it holds no text for.
 func (r *statusRecorder) DocumentVersion(_ context.Context, artifactID string, version int) (string, error) {
 	if _, ok := r.documents[artifactID]; !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "artifact not found"}
+		return "", &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "artifact not found"}
 	}
 	markdown, ok := r.versions[artifactID][version]
 	if !ok {
-		return "", &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "not found"}
+		return "", &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "not found"}
 	}
 	return markdown, nil
 }
@@ -627,7 +624,7 @@ func (r *statusRecorder) Handoff(_ context.Context, id string) (dispatch.Handoff
 	}
 	handoff, ok := r.handoffs[id]
 	if !ok {
-		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: "HANDOFF_NOT_FOUND", Message: "handoff not found"}
+		return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("HANDOFF_NOT_FOUND"), Message: "handoff not found"}
 	}
 	return handoff, nil
 }
@@ -1449,7 +1446,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 	// the rerun's todo. A person moves it back to done in Dispatch, so each rerun below reads the
 	// status the record holds and reaches the write that Dispatch fails.
 	statuses.moved("LEGION-210", "done")
-	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}
 	refused(t, rerun("LEGION-210"), http.StatusBadGateway, "UNAVAILABLE")
 	statuses.err = errors.New("connection refused")
 	refused(t, rerun("LEGION-210"), http.StatusBadGateway, "DISPATCH_FAILED")

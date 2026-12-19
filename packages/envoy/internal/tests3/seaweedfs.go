@@ -31,6 +31,7 @@ import (
 
 	"github.com/docker/docker/api/types/container"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/testexec"
@@ -146,7 +147,7 @@ func Start(t testing.TB, bucket string) string {
 	if status, body := call(ctx, t, http.MethodPut, object, "ready"); status != http.StatusOK {
 		t.Fatalf("write the first object: %d %s", status, body)
 	}
-	if status, body := call(ctx, t, http.MethodGet, object, ""); status != http.StatusOK || body != "ready" {
+	if status, body := call(ctx, t, http.MethodGet, object, ""); status != http.StatusOK || !body.Equal("ready") {
 		t.Fatalf("read back the first object: %d %q, want 200 %q", status, body, "ready")
 	}
 	if status, body := call(ctx, t, http.MethodDelete, object, ""); status != http.StatusNoContent {
@@ -469,9 +470,10 @@ func runScriptWithin(ctx context.Context, c testcontainers.Container, path, step
 	return 0, "", fmt.Errorf("one-collection.sh %s did not end within %s", step, deadline)
 }
 
-// call sends one anonymous request with body and answers the status and the body of the answer;
-// a request with no answer within requestDeadline fails t.
-func call(ctx context.Context, t testing.TB, method, url, body string) (int, string) {
+// call sends one anonymous request with body and answers the status and the body of the answer,
+// as the server's words (redact.Answer.Words); a request with no answer within requestDeadline
+// fails t.
+func call(ctx context.Context, t testing.TB, method, url, body string) (int, redact.RemoteText) {
 	t.Helper()
 	status, answer, err := request(ctx, method, url, body, requestDeadline)
 	if err != nil {
@@ -480,23 +482,27 @@ func call(ctx context.Context, t testing.TB, method, url, body string) (int, str
 	return status, answer
 }
 
+// answerLimit is the most of an answer's body request reads: an object a test writes and an
+// S3 error document are each far shorter.
+const answerLimit = 1 << 20
+
 // request is call with its deadline given, which answers an error naming the request when it
-// could not be sent or had no whole answer by then.
-func request(ctx context.Context, method, url, body string, deadline time.Duration) (int, string, error) {
+// could not be sent or had no whole answer by then. The answer is read through redact.ReadAnswer.
+func request(ctx context.Context, method, url, body string, deadline time.Duration) (int, redact.RemoteText, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	sent, err := http.NewRequestWithContext(ctx, method, url, bytes.NewBufferString(body))
 	if err != nil {
-		return 0, "", fmt.Errorf("build %s %s: %w", method, url, err)
+		return 0, redact.RemoteText{}, fmt.Errorf("build %s %s: %w", method, url, err)
 	}
 	response, err := http.DefaultClient.Do(sent)
 	if err != nil {
-		return 0, "", fmt.Errorf("%s %s: %w", method, url, err)
+		return 0, redact.RemoteText{}, fmt.Errorf("%s %s: %w", method, url, err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	answer, err := io.ReadAll(response.Body)
+	answer, err := redact.ReadAnswer(response, answerLimit)
 	if err != nil {
-		return 0, "", fmt.Errorf("read the answer to %s %s: %w", method, url, err)
+		return 0, redact.RemoteText{}, fmt.Errorf("read the answer to %s %s: %w", method, url, err)
 	}
-	return response.StatusCode, string(answer), nil
+	return response.StatusCode, answer.Words(), nil
 }

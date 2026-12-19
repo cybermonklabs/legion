@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchblocks"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -335,7 +336,7 @@ type outbox struct {
 // a controller notice without asking who holds the role: a test's publisher answers it itself.
 type outboxNotices interface {
 	notify.Publisher
-	RoleHolder(ctx context.Context, role string) (holder, state string, err error)
+	RoleHolder(ctx context.Context, role string) (holder oauth2call.RemoteText, state string, err error)
 }
 
 // outboxTrees is the store's tree barrier (store.Store) as the outbox runs it: an issue close's
@@ -1241,17 +1242,17 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		// NOT_FOUND, a coded refusal that is not this one. It, a 5xx and a transport failure all
 		// end on their own, and the set is sent again when they do.
 		var refusal *dispatch.Error
-		return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound
+		return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code.Equal(dispatch.IssueNotFound)
 	case record.OutboxKindRoleHoldersPublish:
 		// The design-gates rule, and a 400 that carries Dispatch's code besides: the route refuses
 		// a set it will never store (INVALID_ROLE_HOLDER), and the set is read from the same claims
 		// on the retry, so a retry would send it for as long as the issue lives. A 400 with no code
 		// is from whatever stands in front of Dispatch, and it is retried as an outage.
 		var refusal *dispatch.Error
-		if !errors.As(err, &refusal) || refusal.Code == "" {
+		if !errors.As(err, &refusal) || refusal.Code.IsEmpty() {
 			return false
 		}
-		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code == dispatch.IssueNotFound)
+		return refusal.Status == http.StatusBadRequest || (refusal.Status == http.StatusNotFound && refusal.Code.Equal(dispatch.IssueNotFound))
 	case record.OutboxKindStateChange, record.OutboxKindStateAdmission, record.OutboxKindStateBoot:
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
@@ -1735,7 +1736,7 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		return false, nil
 	}
 	var refusal *dispatch.Error
-	if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED") {
+	if !errors.Is(err, errOwnWriteFenced) && (!errors.As(err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED")) {
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 	}
 	return true, nil
@@ -1952,7 +1953,7 @@ func (r *outbox) setBackStands(ctx context.Context, row record.OutboxRow, payloa
 // when that read shows an event after the write the row undoes (reassertRule.firstAttempt). A row
 // with no sequence, which an earlier release queued, is owed its write as that release judged it,
 // and reads no events. It answers the events it read, nil where it read none.
-func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, []json.RawMessage, error) {
+func (r *outbox) setBackOwed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite) (bool, []dispatch.Event, error) {
 	if payload.ObservedSeq == 0 {
 		return true, nil, nil
 	}
@@ -2020,7 +2021,7 @@ func (r *outbox) finishUnwrittenReading(ctx context.Context, row record.OutboxRo
 // run queues nothing. The status repair reads the queued seeds after the pending status writes, so
 // it sees one of the two rows whichever side of this commit it reads (workflow's correctStatuses,
 // rule 8).
-func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, events []json.RawMessage) error {
+func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, events []dispatch.Event) error {
 	change, err := intake.NewestStatusChangeTo(events)
 	if err != nil {
 		r.log.Warn("outbox set-back finished without writing and queued no seed: an event of the issue after the write it undoes could not be read",
@@ -2497,14 +2498,14 @@ func recordRefused(err error) bool {
 	}
 	switch refusal.Status {
 	case http.StatusNotFound:
-		return refusal.Code == dispatch.IssueNotFound
+		return refusal.Code.Equal(dispatch.IssueNotFound)
 	case http.StatusBadRequest:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
 	case http.StatusForbidden:
-		return refusal.Code == steprecord.CodeWriter
+		return refusal.Code.Equal(steprecord.CodeWriter)
 	case http.StatusConflict:
-		return refusal.Code == steprecord.CodeOtherIssue || refusal.Code == steprecord.CodePlanOtherIssue
+		return refusal.Code.Equal(steprecord.CodeOtherIssue) || refusal.Code.Equal(steprecord.CodePlanOtherIssue)
 	}
 	return false
 }
@@ -2650,7 +2651,7 @@ func (r *outbox) message(ctx context.Context, row record.OutboxRow, payload reco
 		return nil
 	case dispatch.Refused:
 		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && refusal.Code == dispatch.IdempotencyKeyReused {
+		if errors.As(err, &refusal) && refusal.Code.Equal(dispatch.IdempotencyKeyReused) {
 			// A prior attempt may have posted before an artifact refusal changed the body. Retry
 			// without wrapping the refusal so the next marker read can find that post.
 			return fmt.Errorf("post Dispatch message for %s under %s: %v", row.Issue, key, err)
@@ -3895,17 +3896,17 @@ func (r *outbox) controllerHolds(ctx context.Context, row record.OutboxRow, role
 	if err != nil {
 		return fmt.Errorf("read the holder of %s before the controller notice for %s: %w", role, row.Issue, err)
 	}
-	if holder != session || state != notify.StateLive {
+	if !holder.Equal(session) || state != notify.StateLive {
 		return wait.Errorf("the controller notice for %s waits for controller session %s to hold %s live (the listener names %s): sent before then, it reaches no live controller",
 			row.Issue, session, role, holderNamed(holder, state))
 	}
 	return nil
 }
 
-// holderNamed is how a wait names the holder the listener answered for a role: the session and
-// its state, or no holder at all.
-func holderNamed(holder, state string) string {
-	if holder == "" {
+// holderNamed is how a wait names the holder the listener answered for a role: the session, the
+// listener's words as the rule prints them, and its state, or no holder at all.
+func holderNamed(holder oauth2call.RemoteText, state string) string {
+	if holder.IsEmpty() {
 		return "no holder"
 	}
 	return fmt.Sprintf("holder %s, %s", holder, state)
@@ -8167,7 +8168,7 @@ func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repo
 		return githubPullRequest{}, ghrepo.Repository{}, fmt.Errorf("mint the implement App token for %s: %w", repo, err)
 	}
 	var pull githubPullRequest
-	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+	if err := github.Get(reading, fmt.Sprintf("/pulls/%d", number), "", &pull); err != nil {
 		return githubPullRequest{}, ghrepo.Repository{}, err
 	}
 	return pull, repo, nil

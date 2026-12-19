@@ -199,7 +199,7 @@ func TestACreateOrSetExitsOneWhileTheBrokerServesAnotherType(t *testing.T) {
 				} else {
 					args = append([]string{"create", "LOGIN_KEY", "--owner", "ada@example.com", "--tier", "agent"}, row.args...)
 				}
-				broker.answerAs(func(name string) Reread { return Reread{Name: name, Served: true, Type: row.served} })
+				broker.answerAs(func(name string) rereadReply { return rereadReply{Name: name, Served: true, Type: row.served} })
 				useStdin(t, login)
 				stdout, stderr, code := runSecretOn(t, store.stores(), args...)
 				if code != row.code {

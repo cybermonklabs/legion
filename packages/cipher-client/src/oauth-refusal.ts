@@ -14,9 +14,11 @@
 // under these reads fewer answers as an OAuth error than Go's x/oauth2 does: oauth4webapi does not
 // read the body of an answer carrying `WWW-Authenticate`, and reads only a JSON body (oauth4webapi
 // 3.8.8, build/index.js:914, :925-927), so an OAuth error in any other answer is never seen as one.
+// Every error these read crossed `callLibrary` (`@legion/contracts/remote-text`), so an answer's
+// code is the `LibraryError`'s, a `RemoteText` compared as it came.
 
 import { outage } from "@legion/contracts/http-status";
-import { ResponseBodyError } from "openid-client";
+import { LibraryError, RemoteText } from "@legion/contracts/remote-text";
 
 /** What a token endpoint answers a refresh token or a code it no longer honours (RFC 6749
  *  Section 5.2). */
@@ -24,18 +26,21 @@ const INVALID_GRANT = "invalid_grant";
 
 /**
  * The OAuth error code that `error` names where it is a token endpoint's refusal, a 4xx that is no
- * {@link outage}, and "" for every other failure, whatever error its body names: Go's
+ * {@link outage}, and an empty field for every other failure, whatever error its body names: Go's
  * `oauthrefusal.Refusal`, which the Go helper's `pollLogin` reads a device code's poll by. RFC
  * 6749 Section 5.2 has an error answer be 400 "unless specified otherwise", and the broker's OAuth
  * library (authelia.com/provider/oauth2) specifies otherwise: it answers `access_denied` 403, the
  * denial of a device code's poll among them (RFC 8628 Section 3.5). A 5xx never reaches this as an
  * OAuth error: the library (oauth4webapi, under `openid-client`) reads an error body only from a
- * 4xx answer, and fails a 5xx as an answer that is not a token response.
+ * 4xx answer, and fails a 5xx as an answer that is not a token response. The code is the broker's
+ * word, a {@link RemoteText} its caller compares through (`equals`).
  */
-export function refusalCode(error: unknown): string {
-  if (!(error instanceof ResponseBodyError)) return "";
+export function refusalCode(error: unknown): RemoteText {
+  if (!(error instanceof LibraryError) || error.name !== "ResponseBodyError") {
+    return new RemoteText("");
+  }
   const refuses = error.status >= 400 && error.status < 500 && !outage(error.status);
-  return refuses ? error.error : "";
+  return refuses ? error.code : new RemoteText("");
 }
 
 /**
@@ -51,8 +56,9 @@ export function refusalCode(error: unknown): string {
  */
 export function endsGrant(error: unknown): boolean {
   return (
-    error instanceof ResponseBodyError &&
-    error.error === INVALID_GRANT &&
+    error instanceof LibraryError &&
+    error.name === "ResponseBodyError" &&
+    error.code.equals(INVALID_GRANT) &&
     (error.status === 400 || error.status === 401)
   );
 }

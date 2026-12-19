@@ -19,6 +19,7 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/volumestat",
         "//packages/daemon/internal/workspace",
+        "//packages/envoy/oauth2call",
         "@com_google_cloud_go_compute_metadata//:metadata",
         "@com_google_cloud_go_storage//:storage",
         "@org_golang_google_api//googleapi",

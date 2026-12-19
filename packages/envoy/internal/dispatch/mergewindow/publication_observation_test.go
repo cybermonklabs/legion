@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact/answertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -259,8 +260,8 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	var filtered struct {
 		Runs []struct{ ID int64 } `json:"check_runs"`
 	}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, &filtered) != nil || len(filtered.Runs) != 1 || filtered.Runs[0].ID != successor.ID {
-		t.Fatalf("documented completion filter did not exclude the late accepted create: status=%d body=%s error=%v", status, body, err)
+	if err != nil || status != http.StatusOK || body.Decode(&filtered) != nil || len(filtered.Runs) != 1 || filtered.Runs[0].ID != successor.ID {
+		t.Fatalf("documented completion filter did not exclude the late accepted create: status=%d body=%s error=%v", status, answertest.Text(body), err)
 	}
 	h.Clock.Advance(mergewindow.PassInterval)
 	h.Pass()

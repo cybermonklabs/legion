@@ -2,7 +2,6 @@ package mergebotgithub
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -63,8 +62,10 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 		if status != http.StatusOK {
 			return mergebot.RemovalEvent{}, false, fmt.Errorf("read removal timeline of %s#%d: HTTP %d", repo, number, status)
 		}
+		// An errors entry is counted, never kept: a destination of redact.Answer.Decode holds no
+		// JSON whole.
 		var answer struct {
-			Errors []json.RawMessage `json:"errors"`
+			Errors []struct{} `json:"errors"`
 			Data   *struct {
 				Repository *struct {
 					PullRequest *struct {
@@ -73,7 +74,7 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 				} `json:"repository"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal(body, &answer); err != nil {
+		if err := body.Decode(&answer); err != nil {
 			return mergebot.RemovalEvent{}, false, fmt.Errorf("decode removal timeline of %s#%d", repo, number)
 		}
 		if len(answer.Errors) != 0 || answer.Data == nil || answer.Data.Repository == nil || answer.Data.Repository.PullRequest == nil || answer.Data.Repository.PullRequest.TimelineItems == nil {

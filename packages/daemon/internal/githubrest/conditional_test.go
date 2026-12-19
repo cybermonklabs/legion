@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/oauth2call"
 )
 
 // A client with ETags sends every GET conditional on the ETag GitHub gave the last answer for the
@@ -62,7 +64,7 @@ func TestAConditionalGetReadsA304AsTheAnswerItKept(t *testing.T) {
 		var pull struct {
 			State string `json:"mergeable_state"`
 		}
-		if err := c.Get(context.Background(), "/pulls/86", &pull); err != nil {
+		if err := c.Get(context.Background(), "/pulls/86", "", &pull); err != nil {
 			t.Fatalf("Get = %v", err)
 		}
 		return pull.State
@@ -105,7 +107,7 @@ func TestAConditionalGetReadsA304AsTheAnswerItKept(t *testing.T) {
 	}
 
 	for pass := 1; pass <= 2; pass++ {
-		got, err := GetPages[string](context.Background(), conditional, "/rules/branches/main")
+		got, err := GetPages[string](context.Background(), conditional, "/rules/branches/main", "")
 		if err != nil || !slices.Equal(got, []string{"r1", "p1"}) {
 			t.Fatalf("pass %d of GetPages = %v, %v; want both pages", pass, got, err)
 		}
@@ -120,12 +122,16 @@ func TestAConditionalGetReadsA304AsTheAnswerItKept(t *testing.T) {
 // recent one.
 func TestETagsDropsTheAnswerReadLeastRecently(t *testing.T) {
 	etags := NewETags(10)
-	etags.keep("a", `"a"`, []byte("aaaa"), "")
-	etags.keep("b", `"b"`, []byte("bbbb"), "")
+	kept := func(body string) oauth2call.Answer {
+		_, read := readBody(t, http.StatusOK, body)
+		return read
+	}
+	etags.keep("a", `"a"`, kept("aaaa"), "")
+	etags.keep("b", `"b"`, kept("bbbb"), "")
 	if _, ok := etags.lookup("a"); !ok {
 		t.Fatalf("a is not kept, want both a and b under the limit")
 	}
-	etags.keep("c", `"c"`, []byte("cccc"), "")
+	etags.keep("c", `"c"`, kept("cccc"), "")
 	if _, ok := etags.lookup("b"); ok {
 		t.Fatalf("b is kept after c went past the limit, want b, the one read least recently, dropped")
 	}
@@ -134,7 +140,7 @@ func TestETagsDropsTheAnswerReadLeastRecently(t *testing.T) {
 			t.Fatalf("%s is kept %t as %+v, want it kept", url, ok, kept)
 		}
 	}
-	etags.keep("big", `"big"`, []byte("more than ten bytes"), "")
+	etags.keep("big", `"big"`, kept("more than ten bytes"), "")
 	if _, ok := etags.lookup("big"); ok {
 		t.Fatalf("a body over the limit is kept, want it left out")
 	}
@@ -290,7 +296,7 @@ func TestTwoScopesKeepTheirConditionalAnswersApart(t *testing.T) {
 			SeenBy string `json:"seen_by"`
 		}
 		client := Client{Token: token, API: server.URL + "/repos/acme/widgets", Scope: scope}.WithETags(etags)
-		if err := client.Get(context.Background(), "/pulls/86", &answer); err != nil {
+		if err := client.Get(context.Background(), "/pulls/86", "", &answer); err != nil {
 			t.Fatalf("Get under %s = %v", scope, err)
 		}
 		return answer.SeenBy

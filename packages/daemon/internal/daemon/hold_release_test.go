@@ -543,7 +543,7 @@ func (d *pilotDispatch) ReleaseClaim(context.Context, string) error { return nil
 func (d *pilotDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (d *pilotDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+func (d *pilotDispatch) EventsAfter(context.Context, string, int64) ([]dispatch.Event, error) {
 	return nil, nil
 }
 func (d *pilotDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -637,7 +637,7 @@ func (d *filteringDispatch) ReleaseClaim(context.Context, string) error { return
 func (d *filteringDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
-func (d *filteringDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+func (d *filteringDispatch) EventsAfter(context.Context, string, int64) ([]dispatch.Event, error) {
 	return nil, nil
 }
 func (d *filteringDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {

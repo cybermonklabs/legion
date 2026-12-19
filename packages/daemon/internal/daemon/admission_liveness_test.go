@@ -171,7 +171,7 @@ func (r *livenessRig) publish(key, typ string, changed ...string) {
 		"resolved_repo": liveRepo, "changed": changed, "last_seq": issue.seq, "blocked_by": []string{}, "claim": nil,
 		"rank_revision": issue.revision,
 	}}.raw()
-	fact, _, err := intake.DecodeDispatchEvent(livenessProject, key, raw)
+	fact, _, err := intake.DecodeDispatchEvent(livenessProject, key, servedEvent(r.t, raw))
 	if err != nil || fact == nil {
 		r.fail("decode %s's %s: %v", key, typ, err)
 	}

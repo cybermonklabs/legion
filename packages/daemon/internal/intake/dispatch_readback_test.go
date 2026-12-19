@@ -141,7 +141,7 @@ func TestADispatchEnvelopeAppliesTheEventDispatchStoresUnderItsID(t *testing.T) 
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		storedEvent := editedJSON(t, pair.event, func(event map[string]any) { object(t, event, "payload")["key"] = "ACME-9" })
-		if fact, _, err := DecodeDispatchEvent("ACME", pair.key, storedEvent); err == nil {
+		if fact, _, err := decodeStored("ACME", pair.key, storedEvent); err == nil {
 			t.Fatalf("the stored event decodes to %+v, want it refused", fact)
 		}
 		r := newReadBack(t)

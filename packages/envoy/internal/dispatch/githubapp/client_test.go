@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redact/answertest"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -478,8 +479,8 @@ func TestReadRejectsAResponseLargerThanTheLimit(t *testing.T) {
 	if got, want := tooLarge.Endpoint, "GET /repos/{owner}/{repo}/pulls/{id}"; got != want {
 		t.Errorf("Read: endpoint = %q, want %q", got, want)
 	}
-	if body != nil || status != 0 || header != nil {
-		t.Fatalf("Read: body=%d status=%d header=%v, want no truncated response", len(body), status, header)
+	if answertest.Text(body) != "" || status != 0 || header != nil {
+		t.Fatalf("Read: body=%d status=%d header=%v, want no truncated response", len(answertest.Text(body)), status, header)
 	}
 }
 
@@ -501,8 +502,8 @@ func TestAReadFailureKeepsTheNonSuccessStatus(t *testing.T) {
 				_, _ = fmt.Fprint(w, strings.Repeat("x", tc.size))
 			})
 			body, status, header, err := client.Read(context.Background(), "installation-token", "/repos/acme/web/pulls/7")
-			if body != nil || status != 0 || header != nil {
-				t.Errorf("Read: body=%d status=%d header=%v, want no partial response", len(body), status, header)
+			if answertest.Text(body) != "" || status != 0 || header != nil {
+				t.Errorf("Read: body=%d status=%d header=%v, want no partial response", len(answertest.Text(body)), status, header)
 			}
 			var response *ResponseReadError
 			if !errors.As(err, &response) || response.Status != wantStatus {
@@ -538,8 +539,8 @@ func TestReadAcceptsAResponseAtTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	if status != http.StatusOK || string(body) != want {
-		t.Fatalf("Read: status=%d body length=%d, want 200 and %d bytes", status, len(body), len(want))
+	if status != http.StatusOK || answertest.Text(body) != want {
+		t.Fatalf("Read: status=%d body length=%d, want 200 and %d bytes", status, len(answertest.Text(body)), len(want))
 	}
 }
 
@@ -566,8 +567,8 @@ func TestARedirectSendsNoAuthorizationOutsideTheAPIOrigin(t *testing.T) {
 		}
 	})
 	body, status, _, err := client.Read(t.Context(), "installation-token", "/first")
-	if err != nil || status != http.StatusOK || string(body) != "answer from the other origin" {
-		t.Fatalf("Read followed the redirects: body = %q, status = %d, error = %v", body, status, err)
+	if err != nil || status != http.StatusOK || answertest.Text(body) != "answer from the other origin" {
+		t.Fatalf("Read followed the redirects: body = %q, status = %d, error = %v", answertest.Text(body), status, err)
 	}
 }
 
@@ -645,7 +646,7 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 			}
 			read := func(ctx context.Context) string {
 				body, status, _, err := client.ReadConditionalWithin(ctx, "installation-token", tc.path, tc.etag, limit)
-				return fmt.Sprintf("status %d, body %q, error %v", status, body, err)
+				return fmt.Sprintf("status %d, body %q, error %v", status, answertest.Text(body), err)
 			}
 			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
 			withAttempt := read(ctx)
@@ -1082,8 +1083,8 @@ func TestGraphQLPostsQueryAndVariablesWithAnInstallationToken(t *testing.T) {
 			OK bool `json:"ok"`
 		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &decoded); err != nil || !decoded.Data.OK {
-		t.Fatalf("GraphQL response = %s, want {\"data\":{\"ok\":true}}: %v", body, err)
+	if err := body.Decode(&decoded); err != nil || !decoded.Data.OK {
+		t.Fatalf("GraphQL response = %s, want {\"data\":{\"ok\":true}}: %v", answertest.Text(body), err)
 	}
 	if !strings.Contains(fake.lastGraphQLQuery, "search(query: $q") {
 		t.Errorf("fake received query = %q, want it to carry the search() call", fake.lastGraphQLQuery)

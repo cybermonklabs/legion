@@ -81,7 +81,7 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 		response.Body.Close()
 	}
 	var refused *RefusedError
-	if !errors.As(err, &refused) || refused.Description != "no entry lists this account" {
+	if !errors.As(err, &refused) || !refused.HasCode("invalid_grant") || !refused.DescriptionHasPrefix("no entry lists this account") {
 		t.Fatalf("the request answered %v, want the broker's refusal", err)
 	}
 	if n := sent.Load(); n != 0 {

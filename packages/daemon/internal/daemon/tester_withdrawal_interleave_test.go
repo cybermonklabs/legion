@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -220,7 +221,7 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 
 			// That row's upload is refused for good: the row finishes, and B stays.
 			versions := len(board.versions)
-			board.uploadErr = &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}
+			board.uploadErr = &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: oauth2calltest.Said("CAP_EXCEEDED"), Message: "a markdown document is at most 1 MiB"}
 			if n := drain(); n != 1 {
 				t.Fatalf("the refused drain ran %d rows, want 1", n)
 			}

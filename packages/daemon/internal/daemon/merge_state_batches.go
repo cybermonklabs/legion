@@ -712,10 +712,10 @@ func (w *workflowRuntime) readChunk(ctx context.Context, key string, repo ghrepo
 		// GitHub answered.
 		case r.owed.once || answer.State != "open" || !answerIncomplete(fact):
 			w.leaveBase(key, r.pull, r.owed.asked)
-		case answer.Base.Ref != "" && answer.Base.Ref != base:
+		case answer.Base.Ref.Name != "" && answer.Base.Ref.Name != base:
 			w.log.Info("github: GitHub holds a pull request owed a merge-state read on another base; its reads go on there",
-				"issue", r.pr.Issue, "repo", repo.String(), "base", base, "now", answer.Base.Ref)
-			w.moveBase(key, r.pull, next, repo, answer.Base.Ref)
+				"issue", r.pr.Issue, "repo", repo.String(), "base", base, "now", shownBase(answer.Base.Ref))
+			w.moveBase(key, r.pull, next, repo, answer.Base.Ref.Name)
 		default:
 			w.setOwed(key, r.pull, r.owed.asked, next)
 		}

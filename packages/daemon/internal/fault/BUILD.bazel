@@ -16,6 +16,7 @@ go_library(
     deps = [
         "//packages/envoy/httpoutage",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/oauth2call",
         "//packages/envoy/roleholder",
         "//packages/envoy/tlsalert",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -66,6 +67,7 @@ go_test(
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtypes",
+        "//packages/envoy/oauth2call/oauth2calltest",
         "//packages/envoy/testcheckout",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",

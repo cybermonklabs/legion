@@ -11,7 +11,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -373,13 +372,15 @@ func (dr *openDocsDrive) createIssue(ctx context.Context, d int, doc *openDocsDo
 	}
 	res := dr.api.callRetry(ctx, "POST", "/api/v1/issues", who{}, body)
 	if !res.ok() {
-		return fmt.Errorf("create document %d (row %d): %d %s %v", d, doc.row, res.status, trunc(res.body), res.err)
+		return fmt.Errorf("create document %d (row %d): %d %s %v", d, doc.row, res.status, res.text(), res.err)
 	}
 	var created struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}
-	if err := json.Unmarshal(res.body, &created); err != nil || created.PrimaryArtifactID == "" {
-		return fmt.Errorf("decode document %d (row %d): %v %s", d, doc.row, err, trunc(res.body))
+	// The id is Dispatch's word, which later requests send back and their errors name: it is kept
+	// only in Dispatch's shape (isDispatchID).
+	if err := res.answer.Decode(&created); err != nil || !isDispatchID(created.PrimaryArtifactID) {
+		return fmt.Errorf("decode document %d (row %d): no primary artifact id in Dispatch's shape: %v %s", d, doc.row, err, res.text())
 	}
 	doc.id = created.PrimaryArtifactID
 	return nil

@@ -8,11 +8,11 @@
 package appops
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Reads are the operations that read the App and its installations, which the daemons may name:
@@ -312,15 +313,19 @@ func (e *Executor) Do(ctx context.Context, caller string, call Call) (Answer, er
 		return Answer{}, err
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, wire.AppOperationAnswerLimit+1))
+	// GitHub's answer is relayed to the caller as data (redact.ReadAnswer, then StreamTo), and no
+	// word of it prints here.
+	read, err := redact.ReadAnswer(response, wire.AppOperationAnswerLimit)
 	switch {
+	case errors.Is(err, redact.ErrAnswerTooLarge):
+		return Answer{}, fmt.Errorf("%w: %s %s answered more than %d bytes", ErrIncomplete, call.Request.Method, call.Request.Path, wire.AppOperationAnswerLimit)
 	case err != nil:
 		return Answer{}, secrets.AppFailure(ctx, ErrIncomplete, call.Request, err)
-	case len(body) > wire.AppOperationAnswerLimit:
-		return Answer{}, fmt.Errorf("%w: %s %s answered more than %d bytes", ErrIncomplete, call.Request.Method, call.Request.Path, wire.AppOperationAnswerLimit)
 	}
+	var body bytes.Buffer
+	_, _ = read.StreamTo(&body)
 	slog.Info(OperationMessage, "caller", caller, "operation", call.Operation, "app", binding.AppID, "source", binding.Source, "status", response.StatusCode)
-	return Answer{Status: response.StatusCode, Header: kept(response.Header), Body: body}, nil
+	return Answer{Status: response.StatusCode, Header: kept(response.Header), Body: body.Bytes()}, nil
 }
 
 // Unresolved is a line for each caller whose every operation the route would refuse, in caller

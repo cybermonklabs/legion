@@ -885,7 +885,7 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 	})
 	// k1's event reached the daemon live, under the id the live consumer applies a Dispatch event
 	// under, and the first boot's catch-up took both.
-	live, unread, err := intake.DecodeDispatchEvent("ACME", "ACME-1", client.logs["ACME-1"][0])
+	live, unread, err := intake.DecodeDispatchEvent("ACME", "ACME-1", servedEvent(t, client.logs["ACME-1"][0]))
 	if err != nil || len(unread) != 0 {
 		t.Fatalf("decode k1's event: %v, unread %q", err, unread)
 	}

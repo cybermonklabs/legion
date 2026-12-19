@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -12,6 +11,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/sjawhar/envoy/oauth2call"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
@@ -75,6 +76,10 @@ type rankReaderProject struct {
 
 var dispatchRefusalCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
+// rankReadersAnswerBound caps what the check reads of Dispatch's answer (oauth2call.ReadAnswer):
+// far above the admission blocks of every project, so an answer past it is no list Dispatch makes.
+const rankReadersAnswerBound = 16 << 20
+
 func runRankReaders(ctx context.Context, endpoint, token string, since time.Time, sinceText string, stdout io.Writer) int {
 	unknown := func(why string) int {
 		fmt.Fprintln(stdout, "UNKNOWN: "+why)
@@ -95,12 +100,13 @@ func runRankReaders(ctx context.Context, endpoint, token string, since time.Time
 		return unknown("Dispatch did not answer the admission block read")
 	}
 	defer resp.Body.Close()
+	answered, readErr := oauth2call.ReadAnswer(resp, rankReadersAnswerBound)
 	if resp.StatusCode != http.StatusOK {
 		var refusal struct {
 			Code string `json:"code"`
 		}
 		why := fmt.Sprintf("Dispatch returned HTTP %d", resp.StatusCode)
-		if err := json.NewDecoder(resp.Body).Decode(&refusal); err == nil && dispatchRefusalCode.MatchString(refusal.Code) && !strings.Contains(refusal.Code, token) {
+		if err := answered.Decode(&refusal); err == nil && dispatchRefusalCode.MatchString(refusal.Code) && !strings.Contains(refusal.Code, token) {
 			why += " " + refusal.Code
 		}
 		return unknown(why)
@@ -108,7 +114,7 @@ func runRankReaders(ctx context.Context, endpoint, token string, since time.Time
 	var answer struct {
 		Projects []rankReaderProject `json:"projects"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+	if err := answered.Decode(&answer); readErr != nil || err != nil {
 		return unknown("Dispatch returned an unreadable admission block list")
 	}
 	blocks := 0

@@ -51,11 +51,9 @@ package testnats
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"slices"
@@ -68,6 +66,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/testnatsinprocess"
 
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -574,7 +573,7 @@ func connectionsAt(monitor string) ([]Connection, error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s/connz answered %s", monitor, response.Status)
+		return nil, fmt.Errorf("GET %s/connz answered %s", monitor, oauth2call.StatusLine(response.StatusCode))
 	}
 	var connz struct {
 		Connections []struct {
@@ -582,7 +581,11 @@ func connectionsAt(monitor string) ([]Connection, error) {
 			Name string `json:"name"`
 		} `json:"connections"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&connz); err != nil {
+	answer, err := oauth2call.ReadAnswer(response, 16<<20)
+	if err != nil {
+		return nil, fmt.Errorf("read %s/connz: %w", monitor, err)
+	}
+	if err := answer.Decode(&connz); err != nil {
 		return nil, fmt.Errorf("decode %s/connz: %w", monitor, err)
 	}
 	connections := make([]Connection, 0, len(connz.Connections))
@@ -638,35 +641,35 @@ func readVersionRefusal(ctx context.Context, monitor string) (refused, err error
 	return nil, nil
 }
 
-// readVarz reads the /varz body of the server whose monitoring endpoint's base URL is monitor. The
-// read ends with ctx.
-func readVarz(ctx context.Context, monitor string) ([]byte, error) {
+// readVarz reads the /varz answer of the server whose monitoring endpoint's base URL is monitor
+// (oauth2call.ReadAnswer). The read ends with ctx.
+func readVarz(ctx context.Context, monitor string) (oauth2call.Answer, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, monitor+"/varz", nil)
 	if err != nil {
-		return nil, err
+		return oauth2call.Answer{}, err
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		return nil, err
+		return oauth2call.Answer{}, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("GET %s/varz answered %s", monitor, response.Status)
+		return oauth2call.Answer{}, fmt.Errorf("GET %s/varz answered %s", monitor, oauth2call.StatusLine(response.StatusCode))
 	}
-	varz, err := io.ReadAll(response.Body)
+	varz, err := oauth2call.ReadAnswer(response, 16<<20)
 	if err != nil {
-		return nil, fmt.Errorf("read %s/varz: %w", monitor, err)
+		return oauth2call.Answer{}, fmt.Errorf("read %s/varz: %w", monitor, err)
 	}
 	return varz, nil
 }
 
-// versionRefusal answers nil for varz, a server's /varz body, when it reports nats-server
+// versionRefusal answers nil for varz, a server's /varz answer, when it reports nats-server
 // oldestServer or later, and an error naming the version it reports for any other (releaseRefusal).
-func versionRefusal(varz []byte) error {
+func versionRefusal(varz oauth2call.Answer) error {
 	var reported struct {
 		Version string `json:"version"`
 	}
-	if err := json.Unmarshal(varz, &reported); err != nil {
+	if err := varz.Decode(&reported); err != nil {
 		return fmt.Errorf("decode the NATS server's version from its /varz: %w; the package's tests need nats-server %s or later", err, oldestServer)
 	}
 	return releaseRefusal(reported.Version)

@@ -2,7 +2,6 @@ package cireconcile
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -871,7 +870,7 @@ func (r *Reconciler) readNamedPull(ctx context.Context, pull pullHead, c *counts
 			SHA string `json:"sha"`
 		} `json:"head"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return evidence, nil, fmt.Errorf("decode the named pull request: %w", githubapp.ShownErr(err))
 	}
 	evidence.number, evidence.state, evidence.sha = payload.Number, payload.State, payload.Head.SHA

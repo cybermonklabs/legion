@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -369,7 +368,7 @@ func (w *workflowRuntime) sourceTodoReadings(ctx context.Context, observed []int
 // the reading then carries no source, where the log ends before reading.Seq, where an event in
 // that range cannot be decoded or names links that cannot be read, and where the log's status at
 // reading.Seq is not the reading's status.
-func (w *workflowRuntime) todoReadingSource(reading intake.DispatchIssue, after int64, events []json.RawMessage) (*intake.TodoSource, error) {
+func (w *workflowRuntime) todoReadingSource(reading intake.DispatchIssue, after int64, events []dispatch.Event) (*intake.TodoSource, error) {
 	change, err := intake.NewestStatusChange(events, reading.Seq)
 	if err != nil {
 		return nil, err
@@ -377,30 +376,24 @@ func (w *workflowRuntime) todoReadingSource(reading intake.DispatchIssue, after 
 	detailLinks := reading.LinksKnown
 	var reached int64
 	var status string
-	for _, raw := range events {
-		var mark struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &mark); err != nil {
-			return nil, err
-		}
-		reached = mark.Seq
-		if mark.Seq > reading.Seq {
+	for _, event := range events {
+		reached = event.Seq
+		if event.Seq > reading.Seq {
 			break
 		}
-		if mark.Seq <= after && (change == nil || mark.Seq != change.Seq) {
+		if event.Seq <= after && (change == nil || event.Seq != change.Seq) {
 			continue
 		}
-		decoded, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, reading.Key, raw)
+		decoded, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, reading.Key, event)
 		if err != nil {
 			return nil, err
 		}
-		if mark.Seq > after && slices.ContainsFunc(unread, func(field string) bool { return strings.HasPrefix(field, intake.UnreadExternalLinksPrefix) }) {
-			return nil, fmt.Errorf("the event of %s at %d names unreadable links", reading.Key, mark.Seq)
+		if event.Seq > after && slices.ContainsFunc(unread, func(field string) bool { return strings.HasPrefix(field, intake.UnreadExternalLinksPrefix) }) {
+			return nil, fmt.Errorf("the event of %s at %d names unreadable links", reading.Key, event.Seq)
 		}
 		if fact, ok := decoded.(intake.DispatchIssue); ok {
 			status = fact.Status
-			if mark.Seq > after && fact.LinksKnown && !detailLinks {
+			if event.Seq > after && fact.LinksKnown && !detailLinks {
 				reading.Links, reading.LinksKnown = fact.Links, true
 			}
 		}

@@ -62,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // WindowReconcileInterval is the merge window reconcile's period: how long a lost event goes
@@ -742,11 +743,61 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	return err
 }
 
-// windowGraphQLError is one entry of a GraphQL answer's errors.
+// windowGraphQLError is one entry of a GraphQL answer's errors. Message and Type are GitHub's
+// words, or a stand-in's, held as redact.RemoteText, so windowGraphQLRefusal prints them only as
+// the rule reads them, with the credentials the query carried redacted.
 type windowGraphQLError struct {
-	Message string `json:"message"`
-	Type    string `json:"type"`
-	Path    []any  `json:"path"`
+	Message redact.RemoteText   `json:"message"`
+	Type    redact.RemoteText   `json:"type"`
+	Path    []windowPathSegment `json:"path"`
+}
+
+// windowGraphQLAnswer is a window query's answer as query reads it first: whether it holds data,
+// and its errors. query then decodes the data itself into its destination.
+type windowGraphQLAnswer struct {
+	Data   *struct{}            `json:"data"`
+	Errors []windowGraphQLError `json:"errors"`
+}
+
+// windowPathSegment is one segment of an errors entry's path: the name of a field, which GitHub
+// writes as a JSON string, or the index of a list item, which it writes as a JSON number, held as
+// the float64 encoding/json reads a JSON number as. Any other JSON value is a segment of neither
+// kind. A path is read and never printed, so a field's name is held as plain text.
+type windowPathSegment struct {
+	kind  windowSegmentKind
+	field string
+	index float64
+}
+
+// windowSegmentKind is which of the two kinds of segment a windowPathSegment is; the zero kind is
+// neither.
+type windowSegmentKind uint8
+
+const (
+	windowSegmentField windowSegmentKind = iota + 1
+	windowSegmentIndex
+)
+
+// UnmarshalJSON decodes one JSON value of a path: a string into a field's name, a number into an
+// index, and any other value into a segment of neither kind.
+func (s *windowPathSegment) UnmarshalJSON(data []byte) error {
+	*s = windowPathSegment{}
+	switch {
+	case len(data) == 0:
+		return nil
+	case data[0] == '"':
+		s.kind = windowSegmentField
+		return json.Unmarshal(data, &s.field)
+	case data[0] == '-', data[0] >= '0' && data[0] <= '9':
+		s.kind = windowSegmentIndex
+		return json.Unmarshal(data, &s.index)
+	}
+	return nil
+}
+
+// isField reports whether s is the field called name.
+func (s windowPathSegment) isField(name string) bool {
+	return s.kind == windowSegmentField && s.field == name
 }
 
 // query sends one GraphQL query for repo, decodes its data into dest, and waits its share of
@@ -773,7 +824,11 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	cost.wait += wait
 	// GitHub's received charge is evidence even when the data is refused or
 	// the following pacing sleep is canceled. Never substitute query counts.
-	if points, priced := githubrate.GraphQLCost(body); priced {
+	var points int64
+	if redact.Holds(body, func(b []byte) (priced bool) {
+		points, priced = githubrate.GraphQLCost(b)
+		return priced
+	}) {
 		cost.points += points
 	}
 	if waitErr := r.clock.Sleep(ctx, wait); waitErr != nil {
@@ -785,20 +840,21 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 	if err := githubapp.CheckResponse(status, header, body); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
 	}
-	var result struct {
-		Data   json.RawMessage      `json:"data"`
-		Errors []windowGraphQLError `json:"errors"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
+	// The answer is read in two steps, each through redact.Answer.Decode: whether it holds data,
+	// and its errors; then its data, into dest.
+	var result windowGraphQLAnswer
+	if err := body.Decode(&result); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
 	}
-	if len(result.Data) == 0 || string(result.Data) == "null" {
+	if result.Data == nil {
 		if len(result.Errors) > 0 {
 			return started, windowGraphQLRefusal(result.Errors[0])
 		}
 		return started, errors.New("window GraphQL returned no data")
 	}
-	if err := json.Unmarshal(result.Data, dest); err != nil {
+	if err := body.Decode(&struct {
+		Data any `json:"data"`
+	}{Data: dest}); err != nil {
 		return started, fmt.Errorf("window GraphQL: %w", err)
 	}
 	return started, acceptWindowErrors(dest, result.Errors)
@@ -2288,8 +2344,7 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 	for _, e := range errs {
 		part := func(i int) string {
 			if len(e.Path) > i {
-				field, _ := e.Path[i].(string)
-				return field
+				return e.Path[i].field
 			}
 			return ""
 		}
@@ -2297,10 +2352,10 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 		var refused string
 		switch data := dest.(type) {
 		case *windowOpenRead:
-			if len(e.Path) >= 4 && e.Path[0] == "repository" && e.Path[1] == "pullRequests" && e.Path[2] == "nodes" &&
+			if len(e.Path) >= 4 && e.Path[0].isField("repository") && e.Path[1].isField("pullRequests") && e.Path[2].isField("nodes") &&
 				data.Repository != nil && data.Repository.PullRequests != nil {
-				if i, ok := e.Path[3].(float64); ok && i >= 0 && int(i) < len(data.Repository.PullRequests.Nodes) {
-					pull, refused = &data.Repository.PullRequests.Nodes[int(i)], part(4)
+				if node := e.Path[3]; node.kind == windowSegmentIndex && node.index >= 0 && int(node.index) < len(data.Repository.PullRequests.Nodes) {
+					pull, refused = &data.Repository.PullRequests.Nodes[int(node.index)], part(4)
 				}
 			}
 			switch {
@@ -2313,9 +2368,9 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 				continue
 			}
 		case *windowDirectRead:
-			alias, ok := "", len(e.Path) >= 2 && e.Path[0] == "repository" && data.Repository != nil
+			alias, ok := "", len(e.Path) >= 2 && e.Path[0].isField("repository") && data.Repository != nil
 			if ok {
-				alias, ok = e.Path[1].(string)
+				alias, ok = e.Path[1].field, e.Path[1].kind == windowSegmentField
 			}
 			if !ok {
 				return windowGraphQLRefusal(e)
@@ -2331,7 +2386,7 @@ func acceptWindowErrors(dest any, errs []windowGraphQLError) error {
 				// GitHub's answer that no such pull request exists is an answer; any other
 				// refusal of the whole pull request is a failure of the read.
 				var failure error
-				if e.Type != "NOT_FOUND" {
+				if !e.Type.Equal("NOT_FOUND") {
 					failure = windowGraphQLRefusal(e)
 				}
 				data.Repository.refuse(alias, e.answer(), failure)

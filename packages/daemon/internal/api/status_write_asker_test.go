@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -138,7 +139,7 @@ func TestARefusedOwnStatusWriteLeavesNoAsker(t *testing.T) {
 		{name: "ISSUE_CHANGED", refuse: func(statuses *statusRecorder) { statuses.moved(statusChild, "backlog") },
 			status: http.StatusConflict, code: "ISSUE_CHANGED", cause: setStatusRoute.changed(reading)},
 		{name: "NOT_FOUND", refuse: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
+			statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "issue not found"}
 		}, status: http.StatusBadGateway, code: "NOT_FOUND", cause: "Dispatch refused the status write of " + statusChild + " to todo: issue not found"},
 	} {
 		t.Run("Dispatch refuses the write "+tc.name, func(t *testing.T) {
@@ -286,7 +287,7 @@ func TestAnUnsettledWriteIsSentAgainUnderItsOwnKey(t *testing.T) {
 		return remote
 	})
 	controller := h.controllerSession()
-	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+	statuses.err = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}
 	remote.err = statuses.err
 	refused(t, setStatusOfChild(h, controller, "todo", 4), http.StatusBadGateway, "UNAVAILABLE")
 	if len(statuses.statusKeys) != 1 || len(statuses.writes) != 0 {
@@ -425,7 +426,7 @@ func TestOnlyARefusalThatSettlesTheWriteDropsItsRow(t *testing.T) {
 		standingAsker(t, h, record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 2, Status: "todo", Requester: claim.RoleController,
 			Operation: "legion:set_status:" + statusChild + ":old"})
 		standingAsker(t, h, record.OwnWriteAsker{Issue: statusRoot, ReadingSeq: 3, Status: "backlog", Operation: "legion:outbox:5"})
-		statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
+		statuses.err = &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "issue not found"}
 		refused(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), http.StatusBadGateway, "NOT_FOUND")
 		if got, want := askerRowsWhole(t, h, statusChild), []string{`(2,todo,controller,"",legion:set_status:LEGION-209:old)`}; !slices.Equal(got, want) {
 			t.Fatalf("the askers of %s after the refusal = %q, want only the other operation's, %q", statusChild, got, want)
@@ -443,11 +444,11 @@ func TestOnlyARefusalThatSettlesTheWriteDropsItsRow(t *testing.T) {
 		code   string
 		kept   bool
 	}{
-		{name: "a fresh refusal of a write asked for again keeps its row", err: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
+		{name: "a fresh refusal of a write asked for again keeps its row", err: &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.ParentStatusConflict),
 			Message: "the parent's status forbids it"}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict, kept: true},
-		{name: "a refusal its key's stored answer replays drops the row", stored: &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED",
+		{name: "a refusal its key's stored answer replays drops the row", stored: &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CHANGED"),
 			Message: "the issue changed since the sequence you read", Echoed: true}, status: http.StatusConflict, code: "ISSUE_CHANGED"},
-		{name: "KEY_REUSED keeps the row", stored: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
+		{name: "KEY_REUSED keeps the row", stored: &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: oauth2calltest.Said(dispatch.IdempotencyKeyReused),
 			Message: "the key names another request", Echoed: true}, status: http.StatusBadGateway, code: dispatch.IdempotencyKeyReused, kept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -617,7 +618,7 @@ func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
 		Operation: "legion:set_status:" + statusChild + ":earlier"}
 	standingAsker(t, h, earlier)
 	before := askerRowsWhole(t, h, statusChild)
-	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
+	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.IdempotencyKeyCommitted), Message: "the request under this key already ran"}
 	want := "Dispatch answered the status write of " + statusChild + " to todo KEY_COMMITTED: an earlier request under its key committed, " +
 		"which alone does not show whether the status was written: the request under this key already ran. " +
 		"Read " + statusChild + " again before you decide again; the same set_status call at the same reading, where Dispatch still shows that reading, sends the same write again under its key."

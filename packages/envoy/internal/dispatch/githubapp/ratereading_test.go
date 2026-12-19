@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redact/answertest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -228,8 +229,8 @@ func TestAClientWithoutARateCounterReadsAndCountsNothing(t *testing.T) {
 		t.Fatalf("mint installation 7's token: %v", err)
 	}
 	body, status, _, err := client.Read(githubrate.WithCaller(ctx, "api"), token, "/repos/acme/web/pulls/1")
-	if err != nil || status != http.StatusOK || string(body) != `{"state":"open"}` {
-		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, body, err)
+	if err != nil || status != http.StatusOK || answertest.Text(body) != `{"state":"open"}` {
+		t.Fatalf("read: %d %q %v, want GitHub's 200 answer", status, answertest.Text(body), err)
 	}
 	for name, own := range map[string]*Client{"a client without a Counter": client, "a nil client": nil} {
 		core, graphql, points, bound := own.OwnCalls(7)
@@ -439,7 +440,7 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 	attempted, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
 	body, status, header, err := client.ReadPastHold(attempted, token, "/repos/acme/web/actions/workflows?per_page=1")
 	if err != nil || status != http.StatusForbidden {
-		t.Fatalf("ReadPastHold = %d %q %v, want GitHub's 403 answered", status, body, err)
+		t.Fatalf("ReadPastHold = %d %q %v, want GitHub's 403 answered", status, answertest.Text(body), err)
 	}
 	if bucket, err := githubrate.CoreBucket(header); err != nil || bucket.Used != 5000 || bucket.Limit != 5000 {
 		t.Errorf("the refusal's headers read as %+v, %v; want the core counter at 5000 of 5000", bucket, err)
@@ -452,8 +453,8 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 	}
 
 	body, status, _, err = client.ReadPastHold(ctx, token, "/rate_limit")
-	if err != nil || status != http.StatusOK || string(body) != `{"state":"open"}` {
-		t.Errorf("ReadPastHold of an answer under the limit = %d %q %v, want GitHub's 200 answer", status, body, err)
+	if err != nil || status != http.StatusOK || answertest.Text(body) != `{"state":"open"}` {
+		t.Errorf("ReadPastHold of an answer under the limit = %d %q %v, want GitHub's 200 answer", status, answertest.Text(body), err)
 	}
 	if _, _, _, err := (*Client)(nil).ReadPastHold(ctx, token, "/rate_limit"); !errors.Is(err, ErrNoAppKey) {
 		t.Errorf("a nil client's ReadPastHold: %v, want ErrNoAppKey", err)

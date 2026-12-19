@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -163,10 +162,15 @@ type azureEmbedResponse struct {
 	} `json:"data"`
 }
 
+// azureErrorResponse is a refusal's body, its code held as Azure's word with the request's record
+// (redact.Answer.Decode): a stand-in can echo the key the call carried there.
 type azureErrorResponse struct {
-	Error struct {
-		Code string `json:"code"`
-	} `json:"error"`
+	Error azureErrorBody `json:"error"`
+}
+
+// azureErrorBody is azureErrorResponse's error object.
+type azureErrorBody struct {
+	Code redact.RemoteText `json:"code"`
 }
 
 // azureInputType maps this package's InputType (Bedrock's names) to Azure's.
@@ -235,27 +239,29 @@ func (c *AzureClient) embed(ctx context.Context, texts []string, inputType Input
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		// net/http's error quotes the request URL with only a password masked. CauseAt prints the
-		// failure without that quote: its own text when the endpoint is a clean http(s) URL and the
-		// URL net/http names is this client's own (a refused dial's address, a TLS failure's x509
-		// cause), and its class alone otherwise, a redirect's target or an endpoint holding a
-		// credential among them (boot refuses one).
+		// net/http's error quotes the request URL with only a password masked, and can quote the
+		// answering party's words (a Location that does not parse, read before any redirect
+		// policy). CauseAt prints the failure without either: its own text when the endpoint is a
+		// clean http(s) URL, the URL net/http names is this client's own and the failure names no
+		// URL (a refused dial's address, a TLS failure's x509 cause), and its class alone otherwise,
+		// a redirect's target, a malformed Location or an endpoint holding a credential among them
+		// (boot refuses one).
 		return nil, fmt.Errorf("embed: azure embeddings: %w", redact.CauseAt(err, c.endpoint, c.url))
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode > 299 {
 		return nil, azureStatusError(response)
 	}
-	// One byte past the cap is read, so a body that fills the cap exactly is told apart from one
-	// that runs past it, which is refused rather than decoded as far as the cap allows.
-	limited := &io.LimitedReader{R: response.Body, N: azureResponseBodyLimit + 1}
-	var decoded azureEmbedResponse
-	decodeErr := json.NewDecoder(limited).Decode(&decoded)
-	if limited.N == 0 {
+	answer, err := redact.ReadAnswer(response, azureResponseBodyLimit)
+	if errors.Is(err, redact.ErrAnswerTooLarge) {
 		return nil, fmt.Errorf("embed: azure response exceeds %d bytes", azureResponseBodyLimit)
 	}
-	if decodeErr != nil {
-		return nil, fmt.Errorf("embed: azure decode response: %w", decodeErr)
+	if err != nil {
+		return nil, fmt.Errorf("embed: azure read response: %w", err)
+	}
+	var decoded azureEmbedResponse
+	if err := answer.Decode(&decoded); err != nil {
+		return nil, fmt.Errorf("embed: azure decode response: %w", err)
 	}
 	return placeAzureVectors(decoded, len(texts))
 }
@@ -267,11 +273,12 @@ func (c *AzureClient) embed(ctx context.Context, texts []string, inputType Input
 // canary.
 func azureStatusError(response *http.Response) error {
 	var decoded azureErrorResponse
-	body, _ := io.ReadAll(io.LimitReader(response.Body, azureErrorBodyLimit))
-	_ = json.Unmarshal(body, &decoded)
-	err := fmt.Errorf("embed: azure embeddings: HTTP %s", response.Status)
-	if decoded.Error.Code != "" {
-		err = fmt.Errorf("embed: azure embeddings: HTTP %s, error code %q", response.Status, decoded.Error.Code)
+	if answer, readErr := redact.ReadAnswer(response, azureErrorBodyLimit); readErr == nil {
+		_ = answer.Decode(&decoded)
+	}
+	err := fmt.Errorf("embed: azure embeddings: HTTP %s", redact.StatusLine(response.StatusCode))
+	if !decoded.Error.Code.IsEmpty() {
+		err = fmt.Errorf("embed: azure embeddings: HTTP %s, error code %q", redact.StatusLine(response.StatusCode), decoded.Error.Code)
 	}
 	switch {
 	case azureThrottled(response.StatusCode):

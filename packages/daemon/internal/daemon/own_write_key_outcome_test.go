@@ -279,7 +279,7 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 		sent := lost.sends()
 		var refusal *dispatch.Error
 		if answer.Code != http.StatusBadGateway || len(sent) != 1 || sent[0].reading.LastSeq != reading.LastSeq ||
-			!errors.As(sent[0].err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed {
+			!errors.As(sent[0].err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || !refusal.Echoed || refusal.Replayed {
 			t.Fatalf("the original write = %d %s, sends %+v; want 502 over Dispatch's fresh ISSUE_CHANGED at %d that the route never got",
 				answer.Code, answer.Body, sent, reading.LastSeq)
 		}
@@ -318,7 +318,7 @@ func runExpiredKeyRetry(t *testing.T, asker claim.Role, committed bool) {
 	sent := retry.sends()
 	var refusal *dispatch.Error
 	if len(sent) != 1 || sent[0].key != key || sent[0].reading.LastSeq != reading.LastSeq || sent[0].status != "todo" ||
-		!errors.As(sent[0].err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed ||
+		!errors.As(sent[0].err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || !refusal.Echoed || refusal.Replayed ||
 		dispatch.VerdictOf(sent[0].err) != dispatch.Refused {
 		t.Fatalf("the second request sent %+v, want one todo at %d under the original key %s, refused ISSUE_CHANGED afresh: named back, not replayed",
 			sent, reading.LastSeq, key)
@@ -470,7 +470,7 @@ func (d *keyCommittedClose) SetAcceptanceStatus(ctx context.Context, write dispa
 	defer d.mu.Unlock()
 	d.sent = append(d.sent, keyCommittedSend{write: write, written: written, err: err})
 	var refusal *dispatch.Error
-	if len(d.sent) != 1 || !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" {
+	if len(d.sent) != 1 || !errors.As(err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") {
 		return written, err
 	}
 	if d.kept, d.lostErr = readScratchKey(ctx, d.database, write.Key); d.lostErr != nil {
@@ -696,7 +696,7 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 		t.Fatalf("the close's requests = %+v and %+v, want done at %d and the same request again under the same key", first.write, retried.write, reading.LastSeq)
 	}
 	var refusal *dispatch.Error
-	if !errors.As(first.err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || refusal.Replayed {
+	if !errors.As(first.err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || !refusal.Echoed || refusal.Replayed {
 		t.Fatalf("Dispatch's first answer to the close = %v, want its fresh ISSUE_CHANGED", first.err)
 	}
 	if lostErr != nil || lost != 1 || kept.status != http.StatusConflict || !kept.committed || kept.expired {
@@ -704,7 +704,7 @@ func TestKeyCommittedLeavesACloseRootsStatusUncertainAgainstScratchDispatch(t *t
 			kept, lost, lostErr)
 	}
 	var committed *dispatch.Error
-	if !errors.As(retried.err, &committed) || committed.Code != dispatch.IdempotencyKeyCommitted || !committed.Echoed ||
+	if !errors.As(retried.err, &committed) || !committed.Code.Equal(dispatch.IdempotencyKeyCommitted) || !committed.Echoed ||
 		dispatch.VerdictOf(retried.err) != dispatch.Committed {
 		t.Fatalf("Dispatch's answer to the route's retry = %v, want its own KEY_COMMITTED naming the key", retried.err)
 	}

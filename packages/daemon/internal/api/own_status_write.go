@@ -228,7 +228,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		code := "DISPATCH_FAILED"
 		var answer *dispatch.Error
 		if errors.As(err, &answer) {
-			code = cmp.Or(answer.Code, code)
+			code = cmp.Or(answer.Code.String(), code)
 			s.log.Warn(msg, append(named, "code", code, "error", answer.Message)...)
 		} else {
 			s.logRequestFailure(r, err, msg, append(named, "code", code)...)
@@ -244,11 +244,11 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		code, answer := logged(statusWriteUnsettled, err)
 		httpStatus := http.StatusBadGateway
 		why := unsettledStatusWriteWhy(reading, status, err)
-		switch code {
-		case dispatch.IdempotencyKeyCommitted:
+		switch {
+		case answer != nil && answer.Code.Equal(dispatch.IdempotencyKeyCommitted):
 			why = fmt.Sprintf("Dispatch answered the status write of %s to %s %s: an earlier request under its key committed, which alone does not show whether the status was written: %s.",
 				reading.Key, status, code, strings.TrimSuffix(answer.Message, "."))
-		case "ISSUE_CHANGED":
+		case answer != nil && answer.Code.Equal("ISSUE_CHANGED"):
 			httpStatus = http.StatusConflict
 		}
 		if route.unsettled != nil {
@@ -260,10 +260,10 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 	// its row): the write never lands, so nothing was written.
 	answerRefused := func(refusal *dispatch.Error) (dispatch.Issue, bool) {
 		s.log.Warn(statusWriteNotLanded, append(named, "code", refusal.Code, "error", refusal.Message)...)
-		if refusal.Code == "ISSUE_CHANGED" {
+		if refusal.Code.Equal("ISSUE_CHANGED") {
 			return answerFailure(http.StatusConflict, "ISSUE_CHANGED", route.changed(reading))
 		}
-		return answerFailure(http.StatusBadGateway, cmp.Or(refusal.Code, "DISPATCH_FAILED"),
+		return answerFailure(http.StatusBadGateway, cmp.Or(refusal.Code.String(), "DISPATCH_FAILED"),
 			fmt.Sprintf("Dispatch refused the status write of %s to %s: %s", reading.Key, status, refusal.Message))
 	}
 	if reading.LastSeq < 1 {
@@ -383,7 +383,7 @@ func (s *server) sendOwnWrite(ctx context.Context, reading dispatch.Issue, write
 			case err == nil:
 				s.landOwnWrite(ctx, row, written.LastSeq)
 				return false, nil
-			case dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && refusal.Code != dispatch.IdempotencyKeyReused && (recorded || refusal.Replayed):
+			case dispatch.VerdictOf(err) == dispatch.Refused && errors.As(err, &refusal) && !refusal.Code.Equal(dispatch.IdempotencyKeyReused) && (recorded || refusal.Replayed):
 				return true, err
 			}
 			return false, &ownWriteUnsettled{err: err}

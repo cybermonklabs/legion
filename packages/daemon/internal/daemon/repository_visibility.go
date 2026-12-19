@@ -103,7 +103,7 @@ func (v *projectVisibility) fetch(ctx context.Context, repo ghrepo.Repository) (
 		Visibility string `json:"visibility"`
 	}
 	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(v.githubAPI, repo)}
-	if err := client.Get(ctx, "", &answer); err != nil {
+	if err := client.Get(ctx, "", "", &answer); err != nil {
 		return "", err
 	}
 	switch answer.Visibility {

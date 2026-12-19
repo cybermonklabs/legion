@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -74,7 +75,7 @@ func (d *basisDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue,
 func (d *basisDispatch) Ask(_ context.Context, id string) (dispatch.Ask, error) {
 	ask, ok := d.asks[id]
 	if !ok {
-		return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "ask not found"}
+		return dispatch.Ask{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "ask not found"}
 	}
 	return ask, nil
 }
@@ -868,10 +869,10 @@ func TestAFailedPendingBasisSeedIsRetriedOnItsBackoff(t *testing.T) {
 		// it would end the wait on, rather than the person's approval, which would open the step.
 		closed bool
 	}{
-		{"Dispatch down for the document", basisSeedDoc, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}, false},
-		{"Dispatch refusing the document", basisSeedDoc, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such artifact"}, false},
+		{"Dispatch down for the document", basisSeedDoc, &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}, false},
+		{"Dispatch refusing the document", basisSeedDoc, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "no such artifact"}, false},
 		{"no answer for the ancestor's issue", basisSeedAncestor, &dispatch.TransientError{Err: errors.New("dial tcp: connection refused")}, false},
-		{"Dispatch down for the request's close", "ask-100", &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}, true},
+		{"Dispatch down for the request's close", "ask-100", &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

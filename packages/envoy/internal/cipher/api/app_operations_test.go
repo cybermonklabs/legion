@@ -282,7 +282,7 @@ func (r *appOpsRig) post(t *testing.T, account, body string) (int, string) {
 func refusedAs(t *testing.T, what string, err error, status int, code string) {
 	t.Helper()
 	var refused *cipherappops.RefusedError
-	if !errors.As(err, &refused) || refused.Status != status || refused.Code != code {
+	if !errors.As(err, &refused) || refused.Status != status || !refused.HasCode(code) {
 		t.Fatalf("%s = %v, want the broker's %d %s", what, err, status, code)
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // cipherStandIn is the stand-in Cipher of the run form's tests of names, kinds and variables. It
@@ -973,7 +974,7 @@ func TestABrokerThatNamesNoKindsRefusesADottedName(t *testing.T) {
 		}
 		s := newCipherStandIn(t)
 		s.answerSettingsCapture(t, "settings-error-envelope.json", http.StatusInternalServerError)
-		refusal := (&apiError{Status: http.StatusInternalServerError, Code: envelope.Code, Message: envelope.Error, AnswerID: envelope.AnswerID}).Error()
+		refusal := newAPIError(http.StatusInternalServerError, redact.NewRemoteText(envelope.Code), redact.NewRemoteText(envelope.Error), redact.NewRemoteText(envelope.AnswerID), false).Error()
 		line := "agent-secrets: " + brokerSource(cipheraddr.New(s.URL())).String() +
 			" could not say which kinds it declares (GET /v1/settings), which the dotted name x.y needs: " + refusal + "; nothing was asked\n"
 		requireRefusedBeforeTheRequest(t, s, binary, keyDir, 1, line, "x.y")

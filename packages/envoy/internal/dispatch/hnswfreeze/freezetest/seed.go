@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // factsStartBound reads only complete rows using the proof's text-log convention.
@@ -64,8 +65,9 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) (legionfacts
 			Commit    *string `json:"commit"`
 			Decisions *int64  `json:"decisions_step_owed"`
 		}
-		decoded := json.NewDecoder(response.Body).Decode(&health)
-		_, _ = io.Copy(io.Discard, response.Body)
+		body := redact.StreamAnswer(response, math.MaxInt64)
+		decoded := json.NewDecoder(body).Decode(&health)
+		_, _ = io.Copy(io.Discard, body)
 		response.Body.Close()
 		if decoded != nil {
 			return identity, decoded

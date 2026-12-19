@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redact/answertest"
 )
 
 // expiringTokens makes fake mint installation tokens that live 250 ms on a fake clock, under
@@ -737,7 +738,7 @@ func TestAJobsCheckRunIsTheOneItsURLNames(t *testing.T) {
 		"https://api.github.com/repos/acme/widgets/check-runs/-3":  0,
 		"https://api.github.com/repos/acme/widgets/check-suites/9": 0,
 	} {
-		jobs, _, err := DecodeJobsPage([]byte(`{"total_count":1,"jobs":[{"id":42,"name":"build","check_run_url":"` + url + `"}]}`))
+		jobs, _, err := DecodeJobsPage(answertest.Of(http.StatusOK, `{"total_count":1,"jobs":[{"id":42,"name":"build","check_run_url":"`+url+`"}]}`))
 		if err != nil || len(jobs) != 1 || jobs[0].CheckRunID != want {
 			t.Errorf("check_run_url %q: jobs = %+v, %v; want the check run %d", url, jobs, err, want)
 		}

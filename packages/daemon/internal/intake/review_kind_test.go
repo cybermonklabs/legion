@@ -116,7 +116,7 @@ func TestTheReviewEventsKindAndCarryDecodeFromDispatchsPayload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := withPayloadKey(t, person.event, "kind", tc.kind)
-			fact, _, err := DecodeDispatchEvent("ACME", person.key, stored)
+			fact, _, err := decodeStored("ACME", person.key, stored)
 			if err != nil {
 				t.Fatalf("decode the stored approval with the kind %s: %v, want it decoded", tc.kind, err)
 			}
@@ -134,7 +134,7 @@ func TestTheReviewEventsKindAndCarryDecodeFromDispatchsPayload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			stored := withPayloadKey(t, person.event, "carries_version", tc.carries)
-			if fact, _, err := DecodeDispatchEvent("ACME", person.key, stored); err == nil || fact != nil {
+			if fact, _, err := decodeStored("ACME", person.key, stored); err == nil || fact != nil {
 				t.Errorf("the stored approval with the carries_version %s decodes to %#v, %v; want the decode refused", tc.carries, fact, err)
 			}
 		})

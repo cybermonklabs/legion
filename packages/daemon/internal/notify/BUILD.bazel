@@ -14,7 +14,9 @@ go_library(
     deps = [
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/oauth2call",
         "//packages/envoy/roleholder",
     ],
 )
@@ -25,11 +27,15 @@ go_test(
         "credential_tail_test.go",
         "cut_answer_test.go",
         "envelope_role_field_test.go",
+        "holders_print_test.go",
         "notify_test.go",
         "publish_answers_test.go",
         "publish_request_test.go",
+        "redirect_location_test.go",
+        "refusal_as_it_came_test.go",
         "role_holder_test.go",
         "session_test.go",
+        "status_line_test.go",
         "transport_test.go",
     ],
     data = glob(["testdata/**"]) + [
@@ -40,7 +46,10 @@ go_test(
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/notify/publishfixture",
+        "//packages/daemon/internal/redirects/redirectstest",
         "//packages/daemon/internal/testport",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/oauth2call",
+        "//packages/envoy/oauth2call/oauth2calltest",
     ],
 )

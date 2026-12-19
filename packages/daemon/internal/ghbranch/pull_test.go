@@ -70,7 +70,7 @@ func TestClosePullRequestCommentsThenClosesAndLeavesAClosedOneAlone(t *testing.T
 	repo := ghrepo.MustParse("acme/widgets")
 	g.Commit(t, "legion/ACME-1.e", map[string]string{"e.txt": "e\n"}, "e")
 	ctx := context.Background()
-	if err := widgets(api).Post(ctx, "/pulls", map[string]string{"title": "ACME-1: e", "head": "legion/ACME-1.e", "base": "main"}, nil); err != nil {
+	if err := widgets(api).Post(ctx, "/pulls", "", map[string]string{"title": "ACME-1: e", "head": "legion/ACME-1.e", "base": "main"}, nil); err != nil {
 		t.Fatalf("open the pull request of legion/ACME-1.e: %v", err)
 	}
 
@@ -161,7 +161,7 @@ func TestOpenPullRequestAnswersTheOneThatIsOpen(t *testing.T) {
 		t.Fatalf("the pull requests GitHub holds = %+v, want the one of legion/ACME-1.e against main", pulls)
 	}
 
-	if err := widgets(api).Post(ctx, "/git/refs", map[string]string{"ref": "refs/heads/legion/ACME-1.d", "sha": g.Head(t, "main")}, nil); err != nil {
+	if err := widgets(api).Post(ctx, "/git/refs", "", map[string]string{"ref": "refs/heads/legion/ACME-1.d", "sha": g.Head(t, "main")}, nil); err != nil {
 		t.Fatalf("make legion/ACME-1.d at main: %v", err)
 	}
 	none, err := OpenPullRequest(ctx, widgets(api), repo, "legion/ACME-1.d", "main", "ACME-1: d", "Dispatch: ACME-1", nil)

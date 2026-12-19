@@ -55,14 +55,14 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 		g.Go(func() error {
 			res := a.callRetry(gctx, http.MethodGet, "/api/v1/artifacts/"+bs.issue.ArtifactID+"/text", who{}, nil)
 			if !res.ok() {
-				return fmt.Errorf("read spec %s (%s): %d %s %v", bs.issue.Key, bs.issue.ArtifactID, res.status, trunc(res.body), res.err)
+				return fmt.Errorf("read spec %s (%s): %d %s %v", bs.issue.Key, bs.issue.ArtifactID, res.status, res.text(), res.err)
 			}
 			var doc struct {
 				Markdown string `json:"markdown"`
 				Token    string `json:"token"`
 			}
-			if err := json.Unmarshal(res.body, &doc); err != nil || doc.Token == "" {
-				return fmt.Errorf("decode spec %s text: %v %s", bs.issue.Key, err, trunc(res.body))
+			if err := res.answer.Decode(&doc); err != nil || doc.Token == "" {
+				return fmt.Errorf("decode spec %s text: %v %s", bs.issue.Key, err, res.text())
 			}
 			var content strings.Builder
 			content.WriteString(strings.TrimRight(doc.Markdown, "\n"))
@@ -80,7 +80,7 @@ func writePollsBlockSpecs(ctx context.Context, a *api, specs []pollsBlockSpecPla
 			}
 			up := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+bs.issue.Key+"/artifacts", who{}, body, "polls-spec-"+bs.issue.Key)
 			if !up.landed() && (up.err != nil || up.status != http.StatusCreated) {
-				return fmt.Errorf("upload spec with blocks on %s: %d %s %v", bs.issue.Key, up.status, trunc(up.body), up.err)
+				return fmt.Errorf("upload spec with blocks on %s: %d %s %v", bs.issue.Key, up.status, up.text(), up.err)
 			}
 			if n := done.Add(1); n%100 == 0 {
 				log.Printf("seed-polls: uploaded %d/%d block specs", n, len(specs))
@@ -109,7 +109,7 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+cp.issue.Key+"/artifacts", who{}, body, "polls-copy-"+cp.issue.Key)
 			landed := res.landed()
 			if !landed && (res.err != nil || res.status != http.StatusCreated) {
-				return fmt.Errorf("upload copy doc on %s: %d %s %v", cp.issue.Key, res.status, trunc(res.body), res.err)
+				return fmt.Errorf("upload copy doc on %s: %d %s %v", cp.issue.Key, res.status, res.text(), res.err)
 			}
 			artifactID := ""
 			if !landed {
@@ -121,8 +121,10 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 					return err
 				}
 			}
-			if artifactID == "" {
-				return fmt.Errorf("upload copy doc on %s: no artifact id in %s", cp.issue.Key, trunc(res.body))
+			// The id is Dispatch's word, which the checks send back and name: it is kept only in
+			// Dispatch's shape (isDispatchID).
+			if !isDispatchID(artifactID) {
+				return fmt.Errorf("upload copy doc on %s: no artifact id in Dispatch's shape in %s", cp.issue.Key, res.text())
 			}
 			out[i] = pollsCopyDoc{
 				IssueKey:         cp.issue.Key,
@@ -148,16 +150,16 @@ func writePollsCopyDocs(ctx context.Context, a *api, copies []pollsCopyPlan, blo
 func pollsWrittenID(ctx context.Context, a *api, res callResult, list, within, field, text string) (string, error) {
 	if !res.landed() {
 		if !res.ok() {
-			return "", fmt.Errorf("%d %s %v", res.status, trunc(res.body), res.err)
+			return "", fmt.Errorf("%d %s %v", res.status, res.text(), res.err)
 		}
 		if id := idOf(res.body); id != "" {
 			return id, nil
 		}
-		return "", fmt.Errorf("no id in %s", trunc(res.body))
+		return "", fmt.Errorf("no id in %s", res.text())
 	}
 	back := a.callRetry(ctx, http.MethodGet, list, who{}, nil)
 	if !back.ok() {
-		return "", fmt.Errorf("landed, and the read back of %s answered %d %s %v", list, back.status, trunc(back.body), back.err)
+		return "", fmt.Errorf("landed, and the read back of %s answered %d %s %v", list, back.status, back.text(), back.err)
 	}
 	var rows []map[string]json.RawMessage
 	if err := json.Unmarshal(back.body, &rows); err != nil {
@@ -303,7 +305,7 @@ func writePollsAnswerComments(ctx context.Context, a *api, windows []pollsWindow
 					who{person: w.person}, body, fmt.Sprintf("polls-ans-%03d-%02d", wi, item))
 				if !res.landed() && !res.ok() {
 					return fmt.Errorf("create person comment %d/%d on %s (%s): %d %s %v",
-						item+1, w.items, w.issue.Key, w.sessionID, res.status, trunc(res.body), res.err)
+						item+1, w.items, w.issue.Key, w.sessionID, res.status, res.text(), res.err)
 				}
 				if n := written.Add(1); n%500 == 0 {
 					log.Printf("seed-polls: wrote %d person answer comments", n)

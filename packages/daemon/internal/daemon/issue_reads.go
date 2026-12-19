@@ -121,8 +121,10 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 			}
 			// The reads below go on against the record as it stands when a comparison GitHub keeps
 			// failing stops this one following the head: the next read of the issue follows it.
+			// GitHub's head is its words, or those of whatever answers in its place, so the line names
+			// it only as a commit's sha (githubrest.ShownSHA).
 			w.log.Warn("follow the head GitHub shows for an issue's pull request; this read judges it at the recorded head",
-				"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", pull.Head.SHA, "error", err)
+				"repo", pr.Repo, "pullRequest", pr.Number, "issue", pr.Issue, "recorded", pr.HeadSHA, "head", githubrest.ShownSHA(pull.Head.SHA), "error", err)
 		}
 		pull, readAt = w.readMergeabilityAnswer(ctx, pr, pull, readAt)
 	}
@@ -133,7 +135,7 @@ func (w *workflowRuntime) readRecordedPullRequest(ctx context.Context, pr record
 	fact, err := w.applyMergeabilityAnswer(ctx, github, pr, pull, readAt, w.mergeabilityEventID(pr, answeredAt))
 	if err != nil && ctx.Err() == nil {
 		w.log.Warn("apply whether a pull request's head can be merged into its base; the issue's next read applies it again",
-			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", pull.Head.SHA, "error", err)
+			"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", githubrest.ShownSHA(pull.Head.SHA), "error", err)
 	}
 	// A merge-state apply can wait on the fact lock too. Give the review GET its own bound
 	// only after that apply returns.
@@ -210,7 +212,7 @@ func (w *workflowRuntime) issuePullRequest(ctx context.Context, key, task string
 		// arrived: a listed review names the head it read in its own Legion footer
 		// (intake.PullRequestReview), so no clock of this read is weighed against a review's.
 		w.log.Warn("workflow: GitHub holds an open pull request for an issue the daemon records none for; applying the opened its webhook would",
-			"repo", repo, "pullRequest", pull.Number, "issue", key, "branch", branch, "head", pull.Head.SHA, "updated_at", pull.UpdatedAt)
+			"repo", repo, "pullRequest", pull.Number, "issue", key, "branch", branch, "head", githubrest.ShownSHA(pull.Head.SHA), "updated_at", pull.UpdatedAt)
 		// The base the list answer names goes with it (intake.OpenedOn), so a record found this way
 		// has the base its reads of the merge state follow on (followOnBase) even when the detail
 		// read after it fails.

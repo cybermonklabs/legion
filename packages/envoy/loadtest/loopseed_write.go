@@ -48,6 +48,7 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // loopIDsDDL is the id map a run writes as it goes and a resumed run reads: one row per created
@@ -539,7 +540,7 @@ func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	}
 	var rows []map[string]json.RawMessage
 	if err := json.Unmarshal(res.body, &rows); err != nil {
-		return "", fmt.Errorf("GET %s: %w", path, err)
+		return "", fmt.Errorf("GET %s: %w", path, redact.DecodeError(err, res.body, &rows))
 	}
 	want, _ := s.body.(map[string]any)[s.match].(string)
 	for _, row := range rows {
@@ -551,14 +552,15 @@ func (w *loopWriter) readBack(ctx context.Context, s loopSend) (string, error) {
 	return "", nil
 }
 
-// loopAnswerCode names an answer the seed could not use: the error code Dispatch's body names, the
-// class of a transport error that outlived every retry, or the status alone.
+// loopAnswerCode names an answer the seed could not use: the error code Dispatch's body names, as
+// it prints itself (redact.RemoteText), the class of a transport error that outlived every retry,
+// or the status alone.
 func loopAnswerCode(res callResult) string {
 	if res.err != nil {
 		return errClass(res.err)
 	}
-	if code := res.errorCode(); code != "" {
-		return code
+	if code := res.errorCode(); !code.IsEmpty() {
+		return code.String()
 	}
 	return "NO_CODE"
 }

@@ -2,7 +2,6 @@ package githubapp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -49,7 +48,7 @@ func (c *Client) File(ctx context.Context, token, owner, repo, sha, path string)
 		Encoding string `json:"encoding"`
 		Content  string `json:"content"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	if err := body.Decode(&answer); err != nil {
 		return nil, fmt.Errorf("decode %s of %s at %s: %w", ShownBody(path), repoFull, sha, ShownErr(err))
 	}
 	if answer.Type != "file" {

@@ -208,7 +208,7 @@ func checkCloseEndpointErrors(t *testing.T, method, path, token string, call fun
 				return
 			}
 			var status *StatusError
-			if !errors.As(err, &status) || status.Status != row.status || status.Body != refusal {
+			if !errors.As(err, &status) || status.Status != row.status || status.PrintedBody() != refusal {
 				t.Fatalf("error = %v; want *StatusError with status %d and body %s", err, row.status, refusal)
 			}
 		})

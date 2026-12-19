@@ -8,14 +8,21 @@ go_library(
     deps = [
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/redact",
     ],
 )
 
 go_test(
     name = "dispatchread_test",
-    srcs = ["dispatchread_test.go"],
+    srcs = [
+        "dispatchread_test.go",
+        "holders_print_test.go",
+        "redirect_location_test.go",
+    ],
+    embed = [":dispatchread"],
     deps = [
-        ":dispatchread",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
     ],
 )

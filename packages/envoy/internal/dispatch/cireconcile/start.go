@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // RollupGraphQLTimePerMinute is the GraphQL processing time a process's first pass allows its read
@@ -467,11 +468,8 @@ func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batc
 		}
 		return took, false
 	}
-	var answer struct {
-		Data   map[string]*rollupField `json:"data"`
-		Errors []rollupError           `json:"errors"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	var answer rollupAnswer
+	if err := body.Decode(&answer); err != nil {
 		read.fail(fmt.Errorf("CI rollup query: %w", githubapp.ShownErr(err)))
 		return took, false
 	}
@@ -501,11 +499,38 @@ func (r *Reconciler) queryRollups(ctx context.Context, token, scope string, batc
 	return took, true
 }
 
+// rollupAnswer is GitHub's answer to a query of CI rollups (queryRollups): each field h<i> of
+// its data, and its errors.
+type rollupAnswer struct {
+	Data   map[string]*rollupField `json:"data"`
+	Errors []rollupError           `json:"errors"`
+}
+
 // rollupError is one entry of the errors of an answer to a query of CI rollups (queryRollups).
+// Type and Message are GitHub's words, or a stand-in's, held as redact.RemoteText, so failure
+// prints them only as the rule reads them, with the credentials the query carried redacted.
 type rollupError struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	Path    []any  `json:"path"`
+	Type    redact.RemoteText `json:"type"`
+	Message redact.RemoteText `json:"message"`
+	Path    []pathSegment     `json:"path"`
+}
+
+// pathSegment is one segment of an errors entry's path as head reads it: the name of a field,
+// which GitHub writes as a JSON string, and no name for any other JSON value, such as the index of
+// a list item. A path is read and never printed (failure names an entry by its type and message
+// alone), so a field's name is held as plain text.
+type pathSegment struct {
+	field string
+}
+
+// UnmarshalJSON decodes one JSON value of a path: a string into a field's name, and any other
+// value into a segment that names no field.
+func (s *pathSegment) UnmarshalJSON(data []byte) error {
+	*s = pathSegment{}
+	if len(data) == 0 || data[0] != '"' {
+		return nil
+	}
+	return json.Unmarshal(data, &s.field)
 }
 
 // head is the index in a batch of n heads of the head whose field h<i> (rollupQuery) the entry's
@@ -514,8 +539,7 @@ func (entry rollupError) head(n int) (int, bool) {
 	if len(entry.Path) == 0 {
 		return 0, false
 	}
-	alias, _ := entry.Path[0].(string)
-	digits, field := strings.CutPrefix(alias, "h")
+	digits, field := strings.CutPrefix(entry.Path[0].field, "h")
 	i, err := strconv.Atoi(digits)
 	if !field || err != nil || i < 0 || i >= n || strconv.Itoa(i) != digits {
 		return 0, false
@@ -523,12 +547,12 @@ func (entry rollupError) head(n int) (int, bool) {
 	return i, true
 }
 
-// failure is the entry as the rollups line names it: its type and its message, as ShownBody shows
-// GitHub's text.
+// failure is the entry as the rollups line names it: its type and its message as the rule reads
+// them, as ShownBody shows GitHub's text.
 func (entry rollupError) failure() error {
-	reason := entry.Message
-	if entry.Type != "" {
-		reason = entry.Type + ": " + reason
+	reason := entry.Message.String()
+	if !entry.Type.IsEmpty() {
+		reason = entry.Type.String() + ": " + reason
 	}
 	return errors.New("CI rollup query: " + githubapp.ShownBody(reason))
 }

@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -742,7 +743,12 @@ func TestAPendingRequestWithoutABrokerPageNamesItsApproverAlone(t *testing.T) {
 		{"a person", &person, "waiting for ada@example.com to approve it on the secrets broker"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := waitingOn(cipheraddr.New("https://broker.example"), row.approver, "", false); got != row.want {
+			var approver *redact.RemoteText
+			if row.approver != nil {
+				held := redact.NewRemoteText(*row.approver)
+				approver = &held
+			}
+			if got := waitingOn(cipheraddr.New("https://broker.example"), approver, redact.RemoteText{}, false); got != row.want {
 				t.Errorf("waitingOn = %q, want %q", got, row.want)
 			}
 		})

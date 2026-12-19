@@ -3,6 +3,8 @@ package githubrest
 import (
 	"container/list"
 	"sync"
+
+	"github.com/sjawhar/envoy/oauth2call"
 )
 
 // ETags is what a client's conditional reads keep (Client.ETags): for each URL a GET answered 200
@@ -24,11 +26,13 @@ type ETags struct {
 	order   *list.List
 }
 
-// etagEntry is one URL's kept answer.
+// etagEntry is one URL's kept answer: GitHub's answer as it came (oauth2call.Answer), which a 304
+// decodes again as a 200 would have been, and its body's size in bytes.
 type etagEntry struct {
 	url  string
 	etag string
-	body []byte
+	read oauth2call.Answer
+	size int
 	next string
 }
 
@@ -50,20 +54,25 @@ func (e *ETags) lookup(url string) (etagEntry, bool) {
 	return *element.Value.(*etagEntry), true
 }
 
-// keep records GitHub's 200 for url: its ETag, body and next page. An empty etag, or a body over
-// the limit, keeps nothing and drops what was kept for url.
-func (e *ETags) keep(url, etag string, body []byte, next string) {
+// keep records GitHub's 200 for url: its ETag, its answer as it came and its next page. An empty
+// etag, or a body over the limit, keeps nothing and drops what was kept for url.
+func (e *ETags) keep(url, etag string, read oauth2call.Answer, next string) {
+	size := 0
+	oauth2call.Holds(read, func(body []byte) bool {
+		size = len(body)
+		return false
+	})
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if element, ok := e.entries[url]; ok {
 		e.remove(element)
 	}
-	if etag == "" || len(body) > e.limit {
+	if etag == "" || size > e.limit {
 		return
 	}
-	entry := &etagEntry{url: url, etag: etag, body: append([]byte(nil), body...), next: next}
+	entry := &etagEntry{url: url, etag: etag, read: read, size: size, next: next}
 	e.entries[url] = e.order.PushFront(entry)
-	e.size += len(entry.body)
+	e.size += entry.size
 	for e.size > e.limit {
 		e.remove(e.order.Back())
 	}
@@ -74,5 +83,5 @@ func (e *ETags) remove(element *list.Element) {
 	entry := element.Value.(*etagEntry)
 	e.order.Remove(element)
 	delete(e.entries, entry.url)
-	e.size -= len(entry.body)
+	e.size -= entry.size
 }

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"iter"
 
+	"github.com/sjawhar/envoy/oauth2call"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -23,19 +25,14 @@ type issueEvent struct {
 // dispatch.Client.EventsAfter serves it from sequence 0, oldest first, in the log's order, and
 // passes over every other event (a comment, a claim, a review). The issue events are the types
 // the decoder reads an issue from (IsIssueEvent), so a type the decoder starts to read an issue
-// from is given here too. An event that does not decode as a Dispatch event, or an issue event
-// whose payload is no JSON object (missing, `null`, or not an object) or whose payload does not
-// decode, is a *dispatch.EventLogError naming its place in the log, and the walk ends there: the
-// live decoder refuses such an event too. A loop that stops early leaves the later events
-// undecoded.
-func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
+// from is given here too. An event that does not decode as a Dispatch event is refused by the read
+// itself (EventsAfter). An issue event whose payload is no JSON object (missing, `null`, or not an
+// object) or whose payload does not decode is a *dispatch.EventLogError naming its place in the
+// log in fixed text (oauth2call.DecodeError), and the walk ends there: the live decoder refuses
+// such an event too. A loop that stops early leaves the later events undecoded.
+func walkIssueEvents(events []dispatch.Event) iter.Seq2[issueEvent, error] {
 	return func(yield func(issueEvent, error) bool) {
-		for i, raw := range events {
-			var event dispatchEvent
-			if err := json.Unmarshal(raw, &event); err != nil {
-				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)})
-				return
-			}
+		for i, event := range events {
 			if !IsIssueEvent(event.Type) {
 				continue
 			}
@@ -50,7 +47,7 @@ func walkIssueEvents(events []json.RawMessage) iter.Seq2[issueEvent, error] {
 			}
 			if err := json.Unmarshal(event.Payload, &issue); err != nil {
 				yield(issueEvent{}, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq,
-					Err: fmt.Errorf("decode Dispatch issue payload of event %d of %d: %w", i+1, len(events), err)})
+					Err: fmt.Errorf("decode Dispatch issue payload of event %d of %d: %w", i+1, len(events), oauth2call.DecodeError(err, event.Payload, &issue))})
 				return
 			}
 			if !yield(issueEvent{Seq: event.Seq, Type: event.Type, ActorKind: event.Actor.Kind, Status: issue.Status, Labels: issue.Labels}, nil) {

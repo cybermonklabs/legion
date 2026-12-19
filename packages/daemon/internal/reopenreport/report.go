@@ -37,7 +37,7 @@ import (
 // and the typed blocks of that document's first version (PlanDocument).
 type Reader interface {
 	Artifacts(ctx context.Context, key string) ([]dispatch.Artifact, error)
-	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
+	EventsAfter(ctx context.Context, key string, after int64) ([]dispatch.Event, error)
 	DocumentVersion(ctx context.Context, artifactID string, version int) (string, error)
 	ArtifactChanges(ctx context.Context, artifactID string, from, to int) (dispatch.ArtifactChanges, error)
 	PlanDocument(ctx context.Context, artifactID string, version int) (dispatch.DocumentVersion, error)
@@ -204,18 +204,6 @@ func (r *Row) read(ctx context.Context, reader Reader) {
 // todoStatus is Dispatch's status word that a request for new work sets.
 const todoStatus = "todo"
 
-// logEvent is one event of the issue's Dispatch log, as far as the report reads it.
-type logEvent struct {
-	Seq   int64  `json:"seq"`
-	Type  string `json:"type"`
-	Actor struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	} `json:"actor"`
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
 // documentVersion is the event of one version of a document: the version's number, the event, and
 // who wrote it.
 type documentVersion struct {
@@ -243,19 +231,14 @@ type issueLog struct {
 // an issue a done closed. A version of close-wait.md counts only where the daemon wrote it: a
 // person's edit stands until the daemon's next version replaces it, and says nothing the daemon
 // wrote. An event the report cannot place is named as unread.
-func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) issueLog {
+func (r *Row) readLog(raw []dispatch.Event, closeWait, verification string) issueLog {
 	daemon := dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(r.Issue)}
 	var log issueLog
 	status := ""
 	var done *Mark
-	for _, message := range raw {
-		var event logEvent
-		if err := json.Unmarshal(message, &event); err != nil {
-			r.unread("an event of the issue's log: %v", err)
-			continue
-		}
+	for _, event := range raw {
 		mark := Mark{Seq: event.Seq, At: event.CreatedAt.UTC()}
-		actor := dispatch.Actor{Kind: event.Actor.Kind, ID: event.Actor.ID}
+		actor := event.Actor
 		switch {
 		case intake.IsIssueEvent(event.Type):
 			var issue struct {
@@ -303,7 +286,7 @@ func (r *Row) readLog(raw []json.RawMessage, closeWait, verification string) iss
 // both, and artifact.created names the document with its first version. It answers "" for an
 // event of another document than closeWait and verification, and refuses an event of either that
 // names no positive version, or one that names no document at all.
-func versionOf(event logEvent, closeWait, verification string) (string, int, error) {
+func versionOf(event dispatch.Event, closeWait, verification string) (string, int, error) {
 	var document string
 	var number int
 	if event.Type == "artifact.created" {

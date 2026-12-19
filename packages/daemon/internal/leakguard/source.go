@@ -5,13 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -61,9 +62,12 @@ type Source struct {
 	// API is GitHub's REST root; empty is https://api.github.com.
 	API string
 	// Client makes the read; nil is the daemon's REST client (githubrest.HTTPClient), whose calls
-	// the daemon's rate reading counts. Either way its redirect policy is Go's own, which follows
-	// GitHub's redirect to the tarball's host and drops the Authorization header on the way to
-	// another host.
+	// the daemon's rate reading counts. Unlike the daemon's other clients (redirects.Refused),
+	// either way it follows redirects, Go's own policy: GitHub answers the tarball route with a
+	// redirect to its download host, whose URL carries the download's own token, and Go drops the
+	// Authorization header on the way to that other host. A read that got no answer names its
+	// failure through redact.Unanswered, which prints none of net/http's own words for it, nor any
+	// part of a redirect's target on another host.
 	Client *http.Client
 	// ReadBound is how long one read has; zero is leakCheckReadBound.
 	ReadBound time.Duration
@@ -123,7 +127,7 @@ func (s *Source) Get(ctx context.Context, tag string) (Served, error) {
 // TransientRead reports a refusal of Get that GitHub's trouble caused, which the same read may
 // pass when it is made again: no answer at all or a body that stops arriving (the transport
 // failing), the read's bound passing, an HTTP 5xx answer, GitHub's rate limit (a 429, or a 403
-// that carries it, githubrest.RateLimited), and a 401 where the Source forgets the token (Forget),
+// that carries it, githubrest.Answer.RateLimited), and a 401 where the Source forgets the token (Forget),
 // since the next read mints a fresh one. Every other refusal of Get is GitHub's answer or the
 // daemon's own, and reading again changes nothing: a tag not of the published shape, a 404 (the
 // tag is missing), a 401 the Source cannot forget, a 403 that is no rate limit, a tarball that
@@ -210,7 +214,7 @@ func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Ser
 	target := githubrest.RepositoryAPI(s.API, s.Repository) + "/tarball/" + tag
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return Served{}, refused(Cause(fmt.Sprintf("the daemon could not ask GitHub for %s at %s", s.Repository, tag), err), err)
+		return Served{}, refused(Cause(fmt.Sprintf("the daemon could not ask GitHub for %s at %s", s.Repository, tag), redact.Unanswered(err, nil, "")), err)
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", "application/vnd.github+json")
@@ -221,7 +225,7 @@ func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Ser
 	}
 	response, err := client.Do(request)
 	if err != nil {
-		return Served{}, s.readFailure(ctx, tag, bound, err)
+		return Served{}, s.readFailure(ctx, tag, bound, redact.Unanswered(err, request, ""))
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
@@ -231,24 +235,35 @@ func (s *Source) read(ctx context.Context, tag string, bound time.Duration) (Ser
 		if forgot {
 			s.Forget()
 		}
-		// A read its bound cut, or that ended on an error, can stop inside a URL before its "@",
-		// which redact.Read drops rather than quote.
-		read, cut, _ := redact.ReadBounded(response.Body, refusalBodyBytes)
-		body := redact.Read(string(read), cut)
+		// GitHub's message, or a stand-in's words, print as the rule reads them, with the token the
+		// read carried redacted (oauth2call.Answer.Decode into oauth2call.GitHubRefusal, Words): the
+		// message alone where the answer is GitHub's JSON refusal, whose documentation URL in compact
+		// JSON the rule cannot read as clean, and the answer's words otherwise. A read its bound cut,
+		// or that ended on an error, can stop inside a URL before its "@", which redact.Read drops
+		// rather than quote. Whether the answer is GitHub's rate limit is decided on the body as it
+		// came (githubrest.AnswerOf).
+		answer, readErr := oauth2call.ReadAnswer(response, refusalBodyBytes)
+		var github oauth2call.GitHubRefusal
+		said := answer.Words()
+		if answer.Decode(&github) == nil && !github.Message.IsEmpty() {
+			said = github.Message
+		}
+		body := redact.Read(said.String(), readErr != nil)
 		what := fmt.Sprintf("GitHub answered the read of %s at %s with HTTP %d", s.Repository, tag, response.StatusCode)
 		if strings.TrimSpace(body) != "" {
 			what += ": " + firstLine(body)
 		}
-		if forgot || response.StatusCode >= http.StatusInternalServerError || githubrest.RateLimited(response, read) {
+		if forgot || response.StatusCode >= http.StatusInternalServerError || githubrest.AnswerOf(http.MethodGet, request.URL.Path, response, answer).RateLimited {
 			return Served{}, troubled(Cause(what, nil), nil)
 		}
 		return Served{}, refused(Cause(what, nil), nil)
 	}
-	// A body that stops arriving (the connection reset or cut short while it streams) is the
-	// transport failing, GitHub's trouble as a failed request is; a body that arrives whole and
-	// does not pack is GitHub's answer. Each is said as the tarball's own failure, and a read whose
-	// context ended as readFailure says it.
-	in := &bodyRead{r: response.Body}
+	// The tarball is data the daemon unpacks and serves, streamed through oauth2call.StreamAnswer;
+	// PackTarballManifest bounds what it unpacks. A body that stops arriving (the connection reset
+	// or cut short while it streams) is the transport failing, GitHub's trouble as a failed request
+	// is; a body that arrives whole and does not pack is GitHub's answer. Each is said as the
+	// tarball's own failure, and a read whose context ended as readFailure says it.
+	in := &bodyRead{r: oauth2call.StreamAnswer(response, math.MaxInt64)}
 	body, manifest, err := PackTarballManifest(in)
 	if err != nil {
 		if ctx.Err() != nil {

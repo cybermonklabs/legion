@@ -35,7 +35,7 @@ func TestCreateWritesTheProjectTag(t *testing.T) {
 	})
 	t.Run("the broker's refusal", func(t *testing.T) {
 		onEachStore(t, func(t *testing.T, store typeStore, broker *secretBroker) {
-			broker.answerAs(func(name string) Reread { return Reread{Name: name, Reason: policy.ReasonProjectUnchecked} })
+			broker.answerAs(func(name string) rereadReply { return rereadReply{Name: name, Reason: policy.ReasonProjectUnchecked} })
 			useStdin(t, "stored-value")
 			stdout, stderr, code := runSecretOn(t, store.stores(), "create", "PRIV_KEY", "--owner", "ada@example.com", "--tier", "agent", "--project", "PRIV")
 			if code != 1 || !strings.Contains(stdout, "reason="+policy.ReasonProjectUnchecked) || !strings.Contains(stderr, policy.ReasonProjectUnchecked) {

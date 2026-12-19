@@ -33,8 +33,8 @@ func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 		// says is how the command's line names the read before the transport's error.
 		says string
 	}{
-		{name: "legion state", args: []string{"state"}, route: "/legion/v1/state", says: "legion state: read "},
-		{name: "legion claims list", args: []string{"claims", "list", "--operator-token-file", tokenFile}, route: claimsRoute, says: "legion claims list: GET "},
+		{name: "legion state", args: []string{"state"}, route: "/legion/v1/state", says: "legion state: read " + redact.URL(base+"/legion/v1/state") + ": "},
+		{name: "legion claims list", args: []string{"claims", "list", "--operator-token-file", tokenFile}, route: claimsRoute, says: "legion claims list: "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -53,7 +53,7 @@ func TestLegionsDaemonAPIClientRecordsATLSHandshakeTimeout(t *testing.T) {
 			if unrecorded == nil {
 				t.Fatalf("the read through http.DefaultClient succeeded against a daemon that never answers TLS")
 			}
-			want := tc.says + redact.RequestError(daemonServer, base+tc.route, unrecorded).Error()
+			want := tc.says + daemonUnanswered(unrecorded, nil, base+tc.route).Error()
 			lines := slices.DeleteFunc(strings.Split(stderr, "\n"), func(line string) bool { return line == "" })
 			if code != 1 || len(lines) != 2 || !strings.HasPrefix(lines[0], "legion: tls handshake timeout recorded: host="+silent+" event=handshake_timeout ") || lines[1] != want {
 				t.Fatalf("%s = exit %d, stderr %q; want exit 1, one record line naming legion, host=%s and event=handshake_timeout, then %q", tc.name, code, stderr, silent, want)

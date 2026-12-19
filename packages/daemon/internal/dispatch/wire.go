@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -15,16 +17,16 @@ type issueSummaryResponse struct {
 	Parent   *string `json:"parent"`
 	Rank     string  `json:"rank"`
 	Priority *int    `json:"priority"`
-	// ResolvedPriority is raw so that an absent field, a Dispatch release that resolves no
-	// priority, reads apart from a present null (resolvedPriority).
-	ResolvedPriority json.RawMessage `json:"resolved_priority"`
-	PriorityFrom     *string         `json:"priority_from"`
-	Labels           []string        `json:"labels"`
-	LastSeq          int64           `json:"last_seq"`
-	RankRevision     *int64          `json:"rank_revision"`
-	ResolvedRepo     *string         `json:"resolved_repo"`
-	BlockedBy        []string        `json:"blocked_by"`
-	Claim            *claimResponse  `json:"claim"`
+	// ResolvedPriority is kept as it came so that an absent field, a Dispatch release that
+	// resolves no priority, reads apart from a present null (resolvedPriority).
+	ResolvedPriority rawMember      `json:"resolved_priority"`
+	PriorityFrom     *string        `json:"priority_from"`
+	Labels           []string       `json:"labels"`
+	LastSeq          int64          `json:"last_seq"`
+	RankRevision     *int64         `json:"rank_revision"`
+	ResolvedRepo     *string        `json:"resolved_repo"`
+	BlockedBy        []string       `json:"blocked_by"`
+	Claim            *claimResponse `json:"claim"`
 	// PrimaryArtifactID is the issue's spec, "" for an issue that holds none.
 	PrimaryArtifactID string `json:"primary_artifact_id"`
 }
@@ -38,7 +40,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		Parent:            r.Parent,
 		Rank:              r.Rank,
 		Priority:          r.Priority,
-		Resolved:          resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
+		Resolved:          resolvedPriority(r.ResolvedPriority.raw, r.PriorityFrom),
 		HandedOver:        CarriesLegionLabel(r.Labels),
 		Labels:            r.Labels,
 		PrimaryArtifactID: r.PrimaryArtifactID,
@@ -52,23 +54,23 @@ func (r issueSummaryResponse) summary() IssueSummary {
 }
 
 type issueResponse struct {
-	Key                    string          `json:"key"`
-	Project                string          `json:"project"`
-	Title                  string          `json:"title"`
-	Status                 string          `json:"status"`
-	Parent                 *string         `json:"parent"`
-	Rank                   string          `json:"rank"`
-	Priority               *int            `json:"priority"`
-	ResolvedPriority       json.RawMessage `json:"resolved_priority"`
-	PriorityFrom           *string         `json:"priority_from"`
-	Labels                 []string        `json:"labels"`
-	PrimaryArtifactID      string          `json:"primary_artifact_id"`
-	VerificationArtifactID string          `json:"verification_artifact_id"`
-	LastSeq                int64           `json:"last_seq"`
-	RankRevision           *int64          `json:"rank_revision"`
-	ResolvedRepo           *string         `json:"resolved_repo"`
-	BlockedBy              []string        `json:"blocked_by"`
-	Claim                  *claimResponse  `json:"claim"`
+	Key                    string         `json:"key"`
+	Project                string         `json:"project"`
+	Title                  string         `json:"title"`
+	Status                 string         `json:"status"`
+	Parent                 *string        `json:"parent"`
+	Rank                   string         `json:"rank"`
+	Priority               *int           `json:"priority"`
+	ResolvedPriority       rawMember      `json:"resolved_priority"`
+	PriorityFrom           *string        `json:"priority_from"`
+	Labels                 []string       `json:"labels"`
+	PrimaryArtifactID      string         `json:"primary_artifact_id"`
+	VerificationArtifactID string         `json:"verification_artifact_id"`
+	LastSeq                int64          `json:"last_seq"`
+	RankRevision           *int64         `json:"rank_revision"`
+	ResolvedRepo           *string        `json:"resolved_repo"`
+	BlockedBy              []string       `json:"blocked_by"`
+	Claim                  *claimResponse `json:"claim"`
 	// ExternalLinks is nil where the answer carries no `external_links`, or a null, and a slice,
 	// empty for an issue with none, where it carries a list (Issue.LinksKnown).
 	ExternalLinks []IssueLink `json:"external_links"`
@@ -86,7 +88,7 @@ func (r issueResponse) issue() Issue {
 		Parent:                 r.Parent,
 		Rank:                   r.Rank,
 		Priority:               r.Priority,
-		Resolved:               resolvedPriority(r.ResolvedPriority, r.PriorityFrom),
+		Resolved:               resolvedPriority(r.ResolvedPriority.raw, r.PriorityFrom),
 		Labels:                 r.Labels,
 		HandedOver:             CarriesLegionLabel(r.Labels),
 		PrimaryArtifactID:      r.PrimaryArtifactID,
@@ -123,6 +125,22 @@ func resolvedPriority(raw json.RawMessage, from *string) *ResolvedPriority {
 	return resolved
 }
 
+// rawMember is one member of an answer whose reader reads its JSON by a rule of its own
+// (resolvedPriority, DecodeReviewKind, DecodeCarriesVersion): raw is the JSON it came as, "null"
+// for a present null, and nil where the answer holds no such member, so an absent member reads
+// apart from a present null. Answer.Decode refuses a json.RawMessage member, whose text would
+// leave the answer as plain text; a rawMember decodes its JSON itself into a field no caller
+// outside this package reaches, and its readers read a level, a kind or a version of it and
+// print none of it.
+type rawMember struct{ raw json.RawMessage }
+
+// UnmarshalJSON keeps data, which encoding/json hands it for every member the answer holds, a null
+// among them.
+func (m *rawMember) UnmarshalJSON(data []byte) error {
+	m.raw = append(json.RawMessage(nil), data...)
+	return nil
+}
+
 // claimResponse is an issue's claim as Dispatch's issue reads serve it (null for none).
 type claimResponse struct {
 	Actor actor `json:"actor"`
@@ -143,13 +161,6 @@ func (c *claimResponse) unread() bool {
 
 func (c *claimResponse) holder() string {
 	return c.claim().Holder()
-}
-
-type issueEventResponse struct {
-	Seq       int64           `json:"seq"`
-	Type      string          `json:"type"`
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
 }
 
 type artifactResponse struct {
@@ -174,17 +185,17 @@ type issueArtifactResponse struct {
 }
 
 // reviewResponse is one review of a document's review list as Dispatch answers it, the request it
-// answered and its content digests left undecoded. Kind and CarriesVersion are each the raw value
-// of their key, nil where the review holds no such key, so an absent key reads apart from a
-// present null (DecodeReviewKind, DecodeCarriesVersion).
+// answered and its content digests left undecoded. Kind and CarriesVersion are each the value of
+// their key as it came (rawMember), nil where the review holds no such key, so an absent key reads
+// apart from a present null (DecodeReviewKind, DecodeCarriesVersion).
 type reviewResponse struct {
-	Version        int             `json:"version"`
-	State          string          `json:"state"`
-	Kind           json.RawMessage `json:"kind"`
-	CarriesVersion json.RawMessage `json:"carries_version"`
-	Actor          actor           `json:"actor"`
-	Reason         *string         `json:"reason"`
-	CreatedAt      time.Time       `json:"created_at"`
+	Version        int       `json:"version"`
+	State          string    `json:"state"`
+	Kind           rawMember `json:"kind"`
+	CarriesVersion rawMember `json:"carries_version"`
+	Actor          actor     `json:"actor"`
+	Reason         *string   `json:"reason"`
+	CreatedAt      time.Time `json:"created_at"`
 }
 
 // versionBlocksResponse is a document version as GET …/versions/{n}?blocks=true answers it: its
@@ -249,10 +260,11 @@ type approvalResponse struct {
 	// apart from false.
 	CurrentSHA256 *string `json:"current_sha256"`
 	DigestOwed    *bool   `json:"digest_owed"`
-	// Kind and CarriesVersion are the latest review's, each the raw value of its key, nil where
-	// the approval holds no such key: Dispatch leaves kind out while no review stands.
-	Kind           json.RawMessage `json:"kind"`
-	CarriesVersion json.RawMessage `json:"carries_version"`
+	// Kind and CarriesVersion are the latest review's, each the value of its key as it came
+	// (rawMember), nil where the approval holds no such key: Dispatch leaves kind out while no
+	// review stands.
+	Kind           rawMember `json:"kind"`
+	CarriesVersion rawMember `json:"carries_version"`
 }
 
 // DecodeReviewKind is a review's `kind` as Dispatch's record holds it, raw the value of the key:
@@ -281,7 +293,7 @@ func DecodeCarriesVersion(raw json.RawMessage) (version *int, known bool, err er
 		return nil, false, nil
 	}
 	if err = json.Unmarshal(raw, &version); err != nil {
-		return nil, true, fmt.Errorf("carries_version %s is no version: %w", raw, err)
+		return nil, true, fmt.Errorf("carries_version is no version (its value is not printed): %w", oauth2call.DecodeError(err, raw, &version))
 	}
 	if version != nil && *version < 1 {
 		return nil, true, fmt.Errorf("carries_version %d is no version: a version is 1 or more", *version)

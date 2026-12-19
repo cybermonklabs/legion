@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/oauth2call"
 )
 
 // Client is the Dispatch surface the daemon needs. It exposes only reads and writes the daemon owns.
@@ -117,12 +118,15 @@ type Client interface {
 	// the first write of a document does. A token the document moved past is refused with the
 	// token that stands (StaleDocument).
 	UploadArtifactOver(ctx context.Context, key, name, content, token string) (slug string, err error)
-	// EventsAfter is the issue's event log after a sequence, oldest first, each event as Dispatch
-	// serves it: the boot catch-up's read of what a root's durable stream may not have delivered.
-	EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error)
-	// EventsPage is one page of the issue's event log after a sequence, as EventsAfter reads it a
-	// page at a time: the boot's catch-up of check states reads an issue's log page by page, so each
-	// page read and the applications of its events have a deadline of their own.
+	// EventsAfter is the issue's event log after a sequence, oldest first, each event typed in the
+	// shape the durable stream carries (Event), its payload as data: the boot catch-up's read of
+	// what a root's durable stream may not have delivered, the set-back's check of later status
+	// changes, and the read of who set an issue's label.
+	EventsAfter(ctx context.Context, key string, after int64) ([]Event, error)
+	// EventsPage is one page of the issue's event log after a sequence, each event as Dispatch
+	// serves it, read as EventsAfter reads its pages: the boot's catch-up of check states reads an
+	// issue's log page by page, so each page read and the applications of its events have a
+	// deadline of their own.
 	EventsPage(ctx context.Context, key string, after int64) (EventPage, error)
 	// IssueEvent reads one event of the issue's event log by its global id (GET
 	// /api/v1/issues/{key}/events?ids={id}), as Dispatch stores it: the event and true, false where
@@ -1152,7 +1156,7 @@ func (e *StaleDocument) Unwrap() error { return e.Err }
 const ArtifactNotFound = "ARTIFACT_NOT_FOUND"
 
 func artifactNotFound(refusal *Error) bool {
-	return refusal.Status == http.StatusNotFound && refusal.Code == ArtifactNotFound
+	return refusal.Status == http.StatusNotFound && refusal.Code.Equal(ArtifactNotFound)
 }
 
 // Handoff is one phase handoff record Dispatch keeps on an issue, as a phase completion names it:
@@ -1189,17 +1193,25 @@ type Caller struct {
 	Owner   *string `json:"owner"`
 }
 
-// Error is a non-success response from Dispatch. Code is empty only when the response did not
-// carry Dispatch's normal error body. Issues is the children a refusal of an acceptance write
-// names as holding it (ForeignChildrenOpen): each open child of another project of a
-// ForeignChildOpen refusal, and each child entry of a ParentStatusConflict refusal; empty for
-// every other refusal. Echoed and Replayed are set on the answer to a keyed write alone
-// (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and whether Dispatch
-// replayed it from the key's first request (KeyedVerdict).
+// Error is a non-success response from Dispatch. Code is Dispatch's code and Said its sentence,
+// each as it came, held as Dispatch's words (oauth2call.RemoteText): what a decision on the
+// refusal reads (Claimed, Contended, NoRoute, PermanentRefusal, ForeignChildrenOpen, VerdictOf),
+// compared as it came (Equal, HasPrefix, Contains, IsEmpty), since the rule's reading of a field
+// whose URL it cannot read is WordsNotReadable and a run of a value the request carried - a
+// message that quotes the code, the token - is cut from it. Each prints only as the rule reads it.
+// Code is empty only when the response did not carry Dispatch's normal error body. Message is the
+// sentence the error prints: Said as the rule reads it, the rule's reading of a body that is not
+// Dispatch's refusal, or the status's text where neither says anything. Issues is the children a
+// refusal of an acceptance write names as holding it (ForeignChildrenOpen): each open child of
+// another project of a ForeignChildOpen refusal, and each child entry of a ParentStatusConflict
+// refusal; empty for every other refusal. Echoed and Replayed are set on the answer to a keyed
+// write alone (HTTPClient.SetAcceptanceStatus): whether it named the request's key back, and
+// whether Dispatch replayed it from the key's first request (KeyedVerdict).
 type Error struct {
 	Status   int
-	Code     string
+	Code     oauth2call.RemoteText
 	Message  string
+	Said     oauth2call.RemoteText
 	Issues   []ForeignChild
 	Echoed   bool
 	Replayed bool
@@ -1231,16 +1243,16 @@ const ParentStatusConflict = "PARENT_STATUS_CONFLICT"
 // ForeignChildrenOpen is the children that err, Dispatch's refusal of an acceptance write, names
 // as holding it, and whether err is such a refusal: a 409 ForeignChildOpen, or a 409
 // ParentStatusConflict that names at least one child (a parent entry holds no child, so one that
-// names only the parent is no such refusal).
+// names only the parent is no such refusal). The code is read as it came (Error.Code).
 func ForeignChildrenOpen(err error) ([]ForeignChild, bool) {
 	var refusal *Error
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
 		return nil, false
 	}
-	switch refusal.Code {
-	case ForeignChildOpen:
+	switch {
+	case refusal.Code.Equal(ForeignChildOpen):
 		return refusal.Issues, true
-	case ParentStatusConflict:
+	case refusal.Code.Equal(ParentStatusConflict):
 		return refusal.Issues, len(refusal.Issues) > 0
 	}
 	return nil, false
@@ -1257,14 +1269,14 @@ func Missing(err error) bool {
 // caller may not release (409 IssueClaimed).
 func Claimed(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == IssueClaimed
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code.Equal(IssueClaimed)
 }
 
 // Contended is whether err is Dispatch's answer that the claim changed twice while the request
 // ran, so nothing was applied and nobody's liveness was checked (409 ClaimContended).
 func Contended(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == ClaimContended
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code.Equal(ClaimContended)
 }
 
 // ParentContended is the code Dispatch answers an issue PATCH with when a concurrent reparent
@@ -1319,8 +1331,8 @@ const IssueNotFound = "ISSUE_NOT_FOUND"
 func NoRoute(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
-		(refusal.Code == noRouteCodeV1 || refusal.Code == noRouteCodeV2) &&
-		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
+		(refusal.Code.Equal(noRouteCodeV1) || refusal.Code.Equal(noRouteCodeV2)) &&
+		refusal.Said.HasPrefix(noRouteMessagePrefix)
 }
 
 const (
@@ -1340,7 +1352,7 @@ const (
 // module and Dispatch's, so the spellings change together.
 func NoRouteAtV2(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteAtV2Code
+	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code.Equal(noRouteAtV2Code)
 }
 
 const noRouteAtV2Code = "NO_ROUTE"
@@ -1364,14 +1376,14 @@ func PermanentRefusal(err error) (*Error, bool) {
 		return nil, false
 	}
 	switch {
-	case refusal.Code == "ISSUE_CHANGED",
-		refusal.Code == "",
+	case refusal.Code.Equal("ISSUE_CHANGED"),
+		refusal.Code.IsEmpty(),
 		refusal.Status < 400 || httpoutage.Is(refusal.Status),
 		refusal.Status == http.StatusUnauthorized,
 		refusal.Status == http.StatusForbidden,
-		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
-		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted),
-		refusal.Status == http.StatusBadRequest && refusal.Code == "INVALID_JSON" && unknownNewerField(refusal.Message):
+		refusal.Status == http.StatusConflict && refusal.Code.Equal(ParentContended),
+		refusal.Status == http.StatusConflict && (refusal.Code.Equal(IdempotencyKeyInFlight) || refusal.Code.Equal(IdempotencyKeyCommitted)),
+		refusal.Status == http.StatusBadRequest && refusal.Code.Equal("INVALID_JSON") && unknownNewerField(refusal.Said):
 		return nil, false
 	}
 	return refusal, true
@@ -1386,9 +1398,11 @@ func PermanentRefusal(err error) (*Error, bool) {
 // refusal.
 var newerFields = []string{"labels_add", "expected_sequence"}
 
-func unknownNewerField(message string) bool {
+// unknownNewerField is whether said, Dispatch's sentence as it came, refuses one of newerFields by
+// name.
+func unknownNewerField(said oauth2call.RemoteText) bool {
 	for _, field := range newerFields {
-		if strings.Contains(message, `unknown field "`+field+`"`) {
+		if said.Contains(`unknown field "` + field + `"`) {
 			return true
 		}
 	}
@@ -1436,9 +1450,11 @@ func Unreachable(err error) bool {
 	return !permanent
 }
 
+// Error is Dispatch's code and its sentence, each as the rule reads it, or the sentence alone where
+// Dispatch sent no code.
 func (e *Error) Error() string {
-	if e.Code == "" {
+	if e.Code.IsEmpty() {
 		return e.Message
 	}
-	return e.Code + ": " + e.Message
+	return e.Code.String() + ": " + e.Message
 }

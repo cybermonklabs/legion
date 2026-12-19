@@ -18,10 +18,11 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/go-github/v93/github"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // readRepositoryJSON performs one GET of path (an API path under the API origin) with an
@@ -29,13 +30,13 @@ import (
 // answer is JSON, classified by CheckRepositoryResponse: a status the caller names in handled
 // comes back as its own status for the caller to read, any other failure as the error that rule
 // names.
-func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) ([]byte, int, error) {
+func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull string, handled ...int) (redact.Answer, int, error) {
 	body, status, header, err := c.Read(ctx, token, path)
 	if err != nil {
-		return nil, status, err
+		return redact.Answer{}, status, err
 	}
 	if err := checkRepositoryResponseAt(status, header, body, repoFull, c.base+path, c.limitNow(), handled...); err != nil {
-		return nil, status, err
+		return redact.Answer{}, status, err
 	}
 	return body, status, nil
 }
@@ -62,12 +63,12 @@ const objectsPerPage = 100
 // makes, named by the target as ShownBody shows it. repoFull is the `owner/repo` the error names.
 // A rate limit's wait is read against time.Now; the client's own reads take it against its clock
 // (checkRepositoryResponseAt, limitNow).
-func CheckRepositoryResponse(status int, header http.Header, body []byte, repoFull, target string, handled ...int) error {
+func CheckRepositoryResponse(status int, header http.Header, body redact.Answer, repoFull, target string, handled ...int) error {
 	return checkRepositoryResponseAt(status, header, body, repoFull, target, time.Now(), handled...)
 }
 
 // checkRepositoryResponseAt is CheckRepositoryResponse with a rate limit's wait read against now.
-func checkRepositoryResponseAt(status int, header http.Header, body []byte, repoFull, target string, now time.Time, handled ...int) error {
+func checkRepositoryResponseAt(status int, header http.Header, body redact.Answer, repoFull, target string, now time.Time, handled ...int) error {
 	if status == http.StatusOK || slices.Contains(handled, status) {
 		return nil
 	}
@@ -80,7 +81,7 @@ func checkRepositoryResponseAt(status int, header http.Header, body []byte, repo
 	return checkRepositoryStatus(status, body, repoFull, target)
 }
 
-func checkRepositoryStatus(status int, body []byte, repoFull, target string) error {
+func checkRepositoryStatus(status int, body redact.Answer, repoFull, target string) error {
 	if status == http.StatusForbidden || status == http.StatusNotFound {
 		return fmt.Errorf("%w: %s", ErrRepositoryUnreadable, repoFull)
 	}
@@ -149,7 +150,7 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	}
 	if err := checkRepositoryResponseAt(status, header, body, owner+"/"+repo, c.base+path, c.limitNow()); err != nil {
 		if status == http.StatusNotFound && errors.Is(err, ErrRepositoryUnreadable) ||
-			status == http.StatusUnprocessableEntity && strings.HasPrefix(responseMessage(body), "No commit found") {
+			status == http.StatusUnprocessableEntity && answerMessage(body).HasPrefix("No commit found") {
 			return false, fmt.Errorf("%w: %w", ErrCompareNotFound, err)
 		}
 		if status == http.StatusUnprocessableEntity && compareNotAvailable(body) {
@@ -160,7 +161,7 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 	var comparison struct {
 		Status string `json:"status"`
 	}
-	if err := json.Unmarshal(body, &comparison); err != nil {
+	if err := body.Decode(&comparison); err != nil {
 		return false, fmt.Errorf("decode the comparison of %s/%s %s...%s: %w", owner, repo, branch, sha, ShownErr(err))
 	}
 	return comparison.Status == "behind" || comparison.Status == "identical", nil
@@ -171,14 +172,14 @@ func (c *Client) CommitOnBranch(ctx context.Context, token, owner, repo, branch,
 // GitHub sends it with a 422 and the message "Server Error: Sorry, this diff is taking too long to
 // generate." (internal/githubtest/testdata/compare-not-available.json). A body that is not JSON,
 // or whose errors name no such comparison, is not it.
-func compareNotAvailable(body []byte) bool {
+func compareNotAvailable(body redact.Answer) bool {
 	var answer struct {
 		Errors []struct {
 			Resource string `json:"resource"`
 			Code     string `json:"code"`
 		} `json:"errors"`
 	}
-	if json.Unmarshal(body, &answer) != nil {
+	if body.Decode(&answer) != nil {
 		return false
 	}
 	for _, refusal := range answer.Errors {
@@ -238,17 +239,30 @@ func (c *Client) HasCommit(ctx context.Context, token, owner, repo, sha string) 
 // which GitHub follows with the SHA that was asked about. A body that is not JSON, and a
 // message that begins with anything else — the validation failure and the spammed endpoint
 // GitHub names for the same status — is no proof of absence.
-func noCommitForSHA(body []byte) bool {
-	return strings.HasPrefix(responseMessage(body), "No commit found for SHA")
+func noCommitForSHA(body redact.Answer) bool {
+	return answerMessage(body).HasPrefix("No commit found for SHA")
 }
 
-// responseMessage is the `message` of body, the JSON object GitHub answers a refused request
-// with, and "" for a body that is not JSON or names none.
-func responseMessage(body []byte) string {
+// answerMessage is the `message` of body, the JSON object GitHub answers a refused request with,
+// held as GitHub's words with the request's record (redact.Answer.Decode), and empty for a body
+// that is not JSON or names none.
+func answerMessage(body redact.Answer) redact.RemoteText {
+	var answer struct {
+		Message redact.RemoteText `json:"message"`
+	}
+	if body.Decode(&answer) != nil {
+		return redact.RemoteText{}
+	}
+	return answer.Message
+}
+
+// responseMessage is the `message` of text, a refusal's body as the rule printed it
+// (RateLimitError.Body), and "" for text that is not JSON or names none.
+func responseMessage(text []byte) string {
 	var answer struct {
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(body, &answer) != nil {
+	if json.Unmarshal(text, &answer) != nil {
 		return ""
 	}
 	return answer.Message
@@ -270,7 +284,7 @@ func (c *Client) DefaultBranch(ctx context.Context, token, owner, repo string) (
 	var repository struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := json.Unmarshal(body, &repository); err != nil {
+	if err := body.Decode(&repository); err != nil {
 		return "", fmt.Errorf("decode %s/%s: %w", owner, repo, ShownErr(err))
 	}
 	if repository.DefaultBranch == "" {
@@ -418,7 +432,7 @@ func readCommitPage[Item any](ctx context.Context, c *Client, token, target, rep
 	if err != nil {
 		return nil, response, err
 	}
-	items, err := decode(body)
+	items, err := decode(answerBytes(body))
 	if err != nil {
 		return nil, response, fmt.Errorf("decode the %s of %s: %w", field, repoFull, ShownErr(err))
 	}

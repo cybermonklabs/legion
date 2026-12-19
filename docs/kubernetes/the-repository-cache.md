@@ -227,6 +227,7 @@ Any failure of the attempt removes everything it wrote in the clone's `.git`, an
 
 No reason names a signed address, its query, a token, or a ref's contents.
 A `/packs` that refuses the pod's token (401), and an answer that names another repository, fail the provision as a `/tar` that does so fails it, and nothing falls back.
+A redirect, of the health, of `/packs` or of the tar, fails the provision too, named by its status, and the address it names is neither asked nor printed.
 A provision whose own context ends during the attempt ends there, and does not ask `/tar`.
 
 A pod runs as the account it was created with for its whole life, so turning the pair on, turning it off, and a change of `bucket` alone or of `service_account` alone each give every cache one new pod, never a new clone, once its pod serves no stream (above).

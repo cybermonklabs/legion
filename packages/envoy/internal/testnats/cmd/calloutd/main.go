@@ -28,7 +28,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -45,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -275,7 +275,11 @@ func introspector(route string) func(context.Context, string) (oauthwire.Introsp
 			return oauthwire.Introspection{}, fmt.Errorf("the introspection route answered HTTP %d", response.StatusCode)
 		}
 		var answer oauthwire.Introspection
-		if err := json.NewDecoder(io.LimitReader(response.Body, 64<<10)).Decode(&answer); err != nil {
+		read, err := redact.ReadAnswer(response, 64<<10)
+		if err != nil {
+			return oauthwire.Introspection{}, fmt.Errorf("read the introspection answer: %w", err)
+		}
+		if err := read.Decode(&answer); err != nil {
 			return oauthwire.Introspection{}, fmt.Errorf("read the introspection answer: %w", err)
 		}
 		return answer, nil

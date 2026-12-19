@@ -2,9 +2,6 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -12,10 +9,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/redirects"
 )
 
 // probeTimeout bounds one role lookup, so a hung listener answers Unknown rather than holding the
@@ -78,16 +77,15 @@ type Prober struct {
 }
 
 // NewProber is a Prober over opts. An envoy_url that does not parse, which the loader refuses
-// (config.validURL), leaves no lookup, and every probe of it is Unknown. Its client follows no
-// redirect: the lookup carries its credential in an explicit Authorization header, which Go's
-// client copies to a redirect's target on the same host or a subdomain, and the listener answers
-// the lookup itself, so a redirect is an answer the probe reads as Unknown.
+// (config.validURL), leaves no lookup, and every probe of it is Unknown. Its lookup follows no
+// redirect (redirects.Refused): the lookup carries its credential in an explicit Authorization
+// header, which Go's client copies to a redirect's target on the same host or a subdomain, and the
+// listener answers the lookup itself, so a redirect is an answer the probe reads as Unknown.
 func NewProber(opts ProberOptions) *Prober {
-	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: &http.Client{
-		Timeout:       probeTimeout,
-		Transport:     opts.Transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	p := &Prober{token: opts.EnvoyToken, log: opts.Log, client: redirects.Refused(&http.Client{
+		Timeout:   probeTimeout,
+		Transport: opts.Transport,
+	})}
 	envoyURL := strings.TrimRight(opts.EnvoyURL, "/")
 	if parsed, err := url.Parse(envoyURL); err == nil {
 		path := "/v1/roles/" + url.PathEscape(string(claim.ControllerToken(opts.Project)))
@@ -104,32 +102,33 @@ func NewProber(opts ProberOptions) *Prober {
 	return p
 }
 
-// errorShown is err, a lookup that got no answer, as a log line prints it: *url.Error's own quote
-// of the lookup left out, and, when envoy_url carried userinfo, through redact.HostShown, since a
-// dial or a resolver's error names the host and the port (`lookup ssword: no such host`), a host
+// errorShown is err, a lookup that got no answer or whose answer could not be read, as a log line
+// prints it: through redact.Unanswered, which prints none of net/http's own words for it and
+// names the lookup as shown, and, when envoy_url carried userinfo, through redact.HostShown, since
+// a dial or a resolver's error names the host and the port (`lookup ssword: no such host`), a host
 // that is not ASCII is dialed by an ASCII form no replacement finds, and a port that is a
-// password's head is refused by the dialer in words that quote it.
-func (p *Prober) errorShown(err error) string {
-	var transport *url.Error
-	if errors.As(err, &transport) {
-		err = transport.Err
-	}
-	return redact.HostShown(p.host, p.port, err)
+// password's head is refused by the dialer in words that quote it. request is the lookup, nil
+// where none was built.
+func (p *Prober) errorShown(err error, request *http.Request) string {
+	return redact.HostShown(p.host, p.port, redact.Unanswered(err, request, p.shown))
 }
 
 // The listener's live-holder answer is listenerwire.RoleHolder (roleGetHandler,
 // packages/envoy/cmd/listener/api.go), whose `last_seen` is in unix milliseconds, and its 404 for
 // a role it will not name a holder of is listenerwire.RoleRefusal (writeRoleHolderError,
-// packages/envoy/cmd/listener/role_holder.go): `reason` is `unclaimed` when nobody holds the role
-// and `holder_lapsed` when its holder is past the live window, and `holder_state` is that
-// holder's state, `unresponsive` or `gone`. A listener of an earlier release names neither. A
-// holder the listener calls unresponsive is stalled, not dead — it keeps its role claim, nothing
-// is released for it, and it answers for itself once its heartbeats land — so a probe of one is
-// never a death verdict.
+// packages/envoy/cmd/listener/role_holder.go); the probe reads them as listenerwire.RoleHolderAs
+// and listenerwire.RoleRefusalAs, each with its words and the holder's state held as
+// oauth2call.RemoteText, which print as the rule reads them. `reason` is `unclaimed` when nobody
+// holds the role and `holder_lapsed` when its holder is past the live window, and `holder_state`
+// is that holder's state, `unresponsive` or `gone`. A listener of an earlier release names
+// neither. A holder the listener calls unresponsive is stalled, not dead — it keeps its role
+// claim, nothing is released for it, and it answers for itself once its heartbeats land — so a
+// probe of one is never a death verdict.
 
 // Probe says whether session — the one registered with the current controller capability — is
 // alive: Gone and Unknown each log why, naming the listener and, where the listener named them,
-// both sessions or the holder's state.
+// both sessions or the holder's state. A lookup that could not be made or got no answer logs its
+// failure through redact.Unanswered, which prints none of net/http's own words for it.
 func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 	if p.lookup == "" {
 		p.log.Warn("controller liveness: envoy_url does not parse as a URL, so the controller role lookup cannot be sent")
@@ -137,7 +136,7 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.lookup, nil)
 	if err != nil {
-		p.log.Warn("controller liveness: build the role lookup", "url", p.shown, "error", p.errorShown(err))
+		p.log.Warn("controller liveness: build the role lookup", "url", p.shown, "error", p.errorShown(err, nil))
 		return Unknown
 	}
 	if p.token != "" {
@@ -148,25 +147,30 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		p.log.Warn("controller liveness: the Envoy listener is unreachable", "url", p.shown, "error", p.errorShown(err))
+		p.log.Warn("controller liveness: the Envoy listener is unreachable", "url", p.shown, "error", p.errorShown(err, request))
 		return Unknown
 	}
 	defer response.Body.Close()
-	body, readErr := io.ReadAll(response.Body)
+	read, readErr := oauth2call.ReadAnswer(response, 1<<20)
 	answerKind, _ := fault.EnvoyStatus(fault.EnvoyControllerProbe, response.StatusCode)
 	if answerKind == fault.EnvoyRoleRefusal {
-		refusal, failure := fault.EnvoyRoleRefusalBody(fault.EnvoyControllerProbe, body, false, readErr)
+		// The Envoy failure policy reads the 404 (fault.EnvoyRoleRefusalBody): a body that could not
+		// be read to its end, or that is no role refusal, says nothing of the role. The error, the
+		// reason, the state and the holder are the listener's words, so they are compared as they
+		// came and logged as the rule reads them (listenerwire.RoleRefusalAs), and so is the body of
+		// a 404 that is no refusal (oauth2call.Answer.Words).
+		refusal, failure := fault.EnvoyRoleRefusalBody(fault.EnvoyControllerProbe, read, false, readErr)
 		if failure.Class == fault.Transient {
 			if readErr != nil {
 				p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup could not be read to its end",
-					"url", p.shown, "session", session, "error", p.errorShown(readErr))
+					"url", p.shown, "session", session, "error", p.errorShown(readErr, nil))
 			} else {
 				p.log.Warn("controller liveness: the Envoy listener's 404 to the controller role lookup is not its role refusal; the controller is left as it is",
-					"url", p.lookup, "session", session, "body", redact.Runes(string(body), excerptRunes))
+					"url", p.shown, "session", session, "body", read.Words())
 			}
 			return Unknown
 		}
-		if refusal.HolderState == notify.StateUnresponsive {
+		if refusal.HolderState.Equal(string(notify.StateUnresponsive)) {
 			p.log.Info("controller liveness: the controller role's holder is unresponsive, not gone; the controller is left as it is",
 				"url", p.shown, "session", session, "reason", refusal.Reason, "lastSeen", refusal.LastSeen)
 			return Unknown
@@ -186,19 +190,15 @@ func (p *Prober) Probe(ctx context.Context, session string) Liveness {
 		p.log.Warn("controller liveness: "+reason, "url", p.shown, "status", response.StatusCode)
 		return Unknown
 	}
-	var answer listenerwire.RoleHolder
-	if readErr != nil || json.Unmarshal(body, &answer) != nil || answer.Holder == "" || answer.LastSeen == nil {
+	var answer listenerwire.RoleHolderAs[oauth2call.RemoteText, oauth2call.RemoteText]
+	if readErr != nil || read.Decode(&answer) != nil || answer.Holder.IsEmpty() || answer.LastSeen == nil {
 		p.log.Warn("controller liveness: the Envoy listener answered the controller role lookup with an unreadable body", "url", p.shown)
 		return Unknown
 	}
-	if answer.Holder != session {
+	if !answer.Holder.Equal(session) {
 		p.log.Info("controller liveness: another session holds the controller role; the recorded controller is gone",
 			"holder", answer.Holder, "session", session)
 		return Gone
 	}
 	return Live
 }
-
-// excerptRunes bounds the part of a 404's body the probe's line quotes, cut and redacted as
-// redact.Runes does it.
-const excerptRunes = 200

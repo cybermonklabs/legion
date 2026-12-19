@@ -2,7 +2,6 @@ package githubapp
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,7 +19,7 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 		return Repository{}, err
 	}
 	if status != http.StatusOK {
-		return Repository{}, fmt.Errorf("repository authority: %s", StatusText(status, body))
+		return Repository{}, fmt.Errorf("repository authority: %s", StatusText(status, body.Words().String()))
 	}
 	var answer struct {
 		Data struct {
@@ -33,7 +32,7 @@ func (c *Client) RepositoryAuthority(ctx context.Context, as Credential, owner, 
 			Type string `json:"type"`
 		} `json:"errors"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	if err := body.Decode(&answer); err != nil {
 		return Repository{}, fmt.Errorf("decode repository authority: %w", ShownErr(err))
 	}
 	if answer.Data.Repository == nil {
@@ -66,13 +65,13 @@ func (c *Client) RepositoryAuthorityREST(ctx context.Context, as Credential, own
 		return Repository{}, ErrRepositoryUnreadable
 	}
 	if status != http.StatusOK {
-		return Repository{}, fmt.Errorf("repository authority: %s", StatusText(status, body))
+		return Repository{}, fmt.Errorf("repository authority: %s", StatusText(status, body.Words().String()))
 	}
 	var answer struct {
 		ID         int64  `json:"id"`
 		Visibility string `json:"visibility"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	if err := body.Decode(&answer); err != nil {
 		return Repository{}, fmt.Errorf("decode repository authority: %w", ShownErr(err))
 	}
 	return Repository{ID: answer.ID, Visibility: strings.ToUpper(answer.Visibility)}, nil

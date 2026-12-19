@@ -544,10 +544,12 @@ func writeStoreError(ctx context.Context, w http.ResponseWriter, err error, stat
 }
 
 // validateMessageBody refuses a body no envelope may be built from, naming the refusal and the
-// field it is about, and returns the body's parsed expects_reply so the envelope's message
-// (listenerMessage) takes the value this parse already read instead of parsing the same bytes
-// again. A refused body returns the unset value, which no caller reads.
-func validateMessageBody(body listenerwire.MessageBody) (string, string, listenerwire.ExpectsReply) {
+// field it is about, and returns the body's expects_reply as the request spoke it
+// (listenerwire.ExpectsAsSpoken): the route's answer writes it back where it reads as the answered
+// envelope's value (expectsReplyAnswer), and the envelope's message (listenerMessage) takes its
+// value, so nothing parses the same bytes again. A refused body returns the zero value, which no
+// caller reads.
+func validateMessageBody(body listenerwire.MessageBody) (string, string, listenerwire.ExpectsAsSpoken) {
 	for _, field := range []struct {
 		name  string
 		value *string
@@ -556,17 +558,17 @@ func validateMessageBody(body listenerwire.MessageBody) (string, string, listene
 		{"supersedes", body.Supersedes},
 	} {
 		if field.value != nil && strings.TrimSpace(*field.value) == "" {
-			return field.name + " must not be empty", field.name, listenerwire.ExpectsReplyUnset
+			return field.name + " must not be empty", field.name, listenerwire.ExpectsAsSpoken{}
 		}
 	}
 	if body.Urgency != nil {
 		if *body.Urgency == "" || (*body.Urgency != "low" && *body.Urgency != "med" && *body.Urgency != "high" && *body.Urgency != "blocking") {
-			return "urgency must be one of low, med, high, blocking", "urgency", listenerwire.ExpectsReplyUnset
+			return "urgency must be one of low, med, high, blocking", "urgency", listenerwire.ExpectsAsSpoken{}
 		}
 	}
-	expectsReply, err := listenerwire.ParseExpectsReply(body.ExpectsReply)
+	expectsReply, err := listenerwire.ParseExpectsAsSpoken(body.ExpectsReply)
 	if err != nil {
-		return "expects_reply must be one of " + listenerwire.ExpectsReplyVocabulary, "expects_reply", listenerwire.ExpectsReplyUnset
+		return "expects_reply must be one of " + listenerwire.ExpectsReplyVocabulary, "expects_reply", listenerwire.ExpectsAsSpoken{}
 	}
 	return "", "", expectsReply
 }
@@ -596,13 +598,16 @@ func listenerMessage(body listenerwire.MessageBody, expectsReply contracts.Expec
 }
 
 // expectsReplyAnswer is the expects_reply an answer to one request writes for the envelope it
-// answers, whose own value is answered: the request's own bytes where they read as that value, so
-// each sender reads back the dialect it spoke - the literal false, "optional", "required", or the
-// old string "none" - and nil where both say nothing about a reply, a request that wrote null
-// among them, whose answer omits the field as it always has. The route refuses anything else
-// (validateMessageBody) before an answer is built, and the envelope those same bytes were parsed
-// into carries the one new vocabulary whichever spelling they used, so for the envelope a route
-// built from the request the answer is always the request's own bytes.
+// answers, whose own value is answered: the request's own word (requested, as validateMessageBody
+// read it) where it reads as that value, so each sender reads back the dialect it spoke - the
+// literal false, "optional", "required", or the old string "none" - and the zero value, which the
+// answer leaves out, where both say nothing about a reply, a request that wrote null among them,
+// whose answer omits the field as it always has. The route refuses anything else
+// (validateMessageBody) before an answer is built, and the envelope the request was parsed into
+// carries the one new vocabulary whichever spelling it used, so for the envelope a route built
+// from the request the answer is always the request's own word. An answer writes the request's
+// word, not its bytes (listenerwire.ExpectsAsSpoken): a word the request wrote with escapes comes
+// back without them.
 //
 // The answered envelope is another one only where the stream or a role's kept lane already held
 // the message, and answers its stored copy (publishHeld, roleSend.kept, keepRoleSend): a repeat
@@ -619,19 +624,14 @@ func listenerMessage(body listenerwire.MessageBody, expectsReply contracts.Expec
 // envelope this listener puts on the bus carries the one new vocabulary - and it goes with the
 // leniency itself, on the same count listenerwire.ParseExpectsReply's comment names: once no
 // deployment pins a plugin build old enough to write "none".
-func expectsReplyAnswer(requested json.RawMessage, answered contracts.ExpectsReply) json.RawMessage {
+func expectsReplyAnswer(requested listenerwire.ExpectsAsSpoken, answered contracts.ExpectsReply) listenerwire.ExpectsAsSpoken {
 	if answered == contracts.ExpectsReplyUnset {
-		return nil
+		return listenerwire.ExpectsAsSpoken{}
 	}
-	if spoken, err := listenerwire.ParseExpectsReply(requested); err == nil && spoken == answered {
+	if requested.Value == answered {
 		return requested
 	}
-	written, err := json.Marshal(answered)
-	if err != nil {
-		// A value no decoded envelope carries.
-		return nil
-	}
-	return written
+	return listenerwire.ExpectsAsSpoken{Value: answered}
 }
 
 // senderStamp is the sender a send or a publish carries: the session, the machine and directory it
@@ -1095,12 +1095,12 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "message is required", "message")
 			return
 		}
-		message, field, bodyExpectsReply := validateMessageBody(body)
+		message, field, expectsReply := validateMessageBody(body)
 		if message != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
 			return
 		}
-		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, bodyExpectsReply))
+		item := contracts.AgentSendEnvelope(targetSession, body.IdempotencyKey, listenerMessage(body, expectsReply.Value))
 		item.Role = request.Role
 		record.item = &item
 		if err := item.Validate(); err != nil {
@@ -1141,7 +1141,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
-				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
+				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, expectsReply, targetSession, holder, keep)
 				return
 			}
 		}
@@ -1169,7 +1169,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			return
 		}
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
-			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, targetSession, keep)
+			result, live := resolveMarkedKeepSend(ctx, w, d, record, charge, &item, sender, request, expectsReply, targetSession, keep)
 			if !live {
 				return
 			}
@@ -1219,7 +1219,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				// A repeat whose first send was handed off is answered the hand-off the stream
 				// holds, as a repeat this route publishes is answered its stored copy
 				// (answerHandedOff, publishHeld).
-				record.accept(w, handedOffSendResponse(item, body.ExpectsReply, handed, duplicate))
+				record.accept(w, handedOffSendResponse(item, expectsReply, handed, duplicate))
 				return
 			}
 			var recorded bool
@@ -1333,7 +1333,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		record.accept(w, listenerwire.SendResponse{
 			Envelope:       item,
-			ExpectsReply:   expectsReplyAnswer(body.ExpectsReply, item.ExpectsReply),
+			ExpectsReply:   expectsReplyAnswer(expectsReply, item.ExpectsReply),
 			Recipient:      targetSession,
 			RecipientState: answered,
 			State:          state,
@@ -1838,7 +1838,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				"cannot publish to "+lane+" topics; that lane is the listener's own, holding the copies it keeps for a role's next holder with the cursors of its drains, or its record of where a deleted session consumer stopped, and the listener alone writes it", "topic")
 			return
 		}
-		message, field, bodyExpectsReply := validateMessageBody(request.MessageBody)
+		message, field, expectsReply := validateMessageBody(request.MessageBody)
 		if message != "" {
 			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, message, field)
 			return
@@ -1862,7 +1862,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		case request.IdempotencyKey != "":
 			dedupeKey = bus.PublishDedupePrefix + request.IdempotencyKey
 		}
-		item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, bodyExpectsReply), request.Topic, dedupeKey)
+		item := contracts.MessageEnvelope(listenerMessage(request.MessageBody, expectsReply.Value), request.Topic, dedupeKey)
 		if request.DispatchPost != nil {
 			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
@@ -1946,7 +1946,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
 			// kept copy the send stores, in headers, never on the envelope.
 			keep := bus.KeepFor(keepFor, item.DedupeKey)
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep)
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, expectsReply, role, arrived, warnings, keep)
 			return
 		}
 		// The send (bus.Client.PublishAckOn) and the counts take the transport's one judgement, on
@@ -1982,7 +1982,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		record.accept(w, listenerwire.PublishResponse{
 			Envelope:            item,
-			ExpectsReply:        expectsReplyAnswer(request.ExpectsReply, item.ExpectsReply),
+			ExpectsReply:        expectsReplyAnswer(expectsReply, item.ExpectsReply),
 			Recipients:          recipients,
 			RecipientsConnected: connected,
 			Duplicate:           duplicate,

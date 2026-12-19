@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -215,7 +216,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "CheckRunAnnotationMessages": true,
 		"AppID": true, "GitCommit": true, "SquashMergePullRequest": true, "MergePullRequestAsync": true, "MergeRequestStatus": true,
 	}
-	noActionsItems := func([]byte) (int, int, error) { return 0, 0, nil }
+	noActionsItems := func(redact.Answer) (int, int, error) { return 0, 0, nil }
 	minting := []struct {
 		name               string
 		permission, access string
@@ -277,10 +278,10 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return c.ListRepositoryArtifacts(ctx, "acme", "web", "main-record", 100, nil, noActionsItems)
 		}},
 		{"ListPullRequestFiles", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func([]byte) error { return nil })
+			return c.ListPullRequestFiles(ctx, "acme", "web", 1, 1, nil, func(redact.Answer) error { return nil })
 		}},
 		{"ListCommitPullRequests", "", "", func(ctx context.Context, c *Client) error {
-			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func([]byte) error { return nil })
+			return c.ListCommitPullRequests(ctx, "acme", "web", "c0ffee", 1, nil, func(redact.Answer) error { return nil })
 		}},
 	}
 	// The merge-group cancel's client mints its two repository-scoped tokens by the repository's
@@ -309,7 +310,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 			return err
 		}},
 		{"ReadListPages", cancelRead, func(ctx context.Context, c *CancelClient) error {
-			return c.ReadListPages(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", 10, nil, func([]byte, int) (bool, error) {
+			return c.ReadListPages(ctx, "acme", "web", "/repos/acme/web/actions/runs/5", 10, nil, func(redact.Answer, int) (bool, error) {
 				return false, nil
 			})
 		}},

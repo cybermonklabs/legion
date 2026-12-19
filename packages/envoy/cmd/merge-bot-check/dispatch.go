@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func (c *apiClient) dispatchGet(ctx context.Context, path, repo, day string, dst any) error {
@@ -32,8 +34,8 @@ func (c *apiClient) dispatchGet(ctx context.Context, path, repo, day string, dst
 		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
 		return fmt.Errorf("Dispatch %s: HTTP %d", path, resp.StatusCode)
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
+	b, err := io.ReadAll(redact.StreamAnswer(resp, inputLimit))
+	if err != nil {
 		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
 		return fmt.Errorf("Dispatch %s: response unreadable", path)
 	}

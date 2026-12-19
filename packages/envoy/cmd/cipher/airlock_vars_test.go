@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // fillLine is the refusal of two names whose release puts both in variable.
@@ -449,7 +450,7 @@ func decodeBoth(t *testing.T, file string) GrantValues {
 	}
 	for name, accounts := range base.GitHubLeftOut {
 		for account, cut := range accounts {
-			if !slices.Equal(now.GitHubLeftOut[name][account], cut) {
+			if !slices.EqualFunc(now.GitHubLeftOut[name][account], cut, func(got redact.RemoteText, want string) bool { return got.Equal(want) }) {
 				t.Errorf("%s: what %s left out for %s decodes otherwise with the frozen decoder (frozenRelease)", file, name, account)
 			}
 		}
@@ -576,7 +577,11 @@ func TestAnAnswerWithNoVariablesSetsTheNameAlone(t *testing.T) {
 		}
 		requireChildValue(t, child, "DEMO_GITHUB_APP", captureValue(t, "release-left-out.json", "DEMO_GITHUB_APP"))
 		for account, cut := range release.GitHubLeftOut["DEMO_GITHUB_APP"] {
-			line := "agent-secrets: the profile DEMO_GITHUB_APP left out " + strings.Join(cut, ", ") + " for " + account + ", since the installation there does not hold them\n"
+			words := make([]string, len(cut))
+			for i, entry := range cut {
+				words[i] = entry.String()
+			}
+			line := "agent-secrets: the profile DEMO_GITHUB_APP left out " + strings.Join(words, ", ") + " for " + account + ", since the installation there does not hold them\n"
 			if n := strings.Count(stderr, line); n != 1 {
 				t.Errorf("stderr %q holds the line %q %d times, want once", stderr, line, n)
 			}

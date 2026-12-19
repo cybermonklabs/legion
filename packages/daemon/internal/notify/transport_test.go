@@ -57,7 +57,7 @@ func TestNewWithTransportPresentsWhatItsTransportSets(t *testing.T) {
 		if _, err := publisher.Publish(ctx, RoleTopicPrefix+"legion-example-architect", "a notice", map[string]any{}, "dedupe-1"); err != nil {
 			t.Fatalf("Publish: %v", err)
 		}
-		if holder, _, err := publisher.RoleHolder(ctx, "legion-example-controller"); err != nil || holder != "ses-controller" {
+		if holder, _, err := publisher.RoleHolder(ctx, "legion-example-controller"); err != nil || !holder.Equal("ses-controller") {
 			t.Fatalf("RoleHolder = %q, %v", holder, err)
 		}
 		if _, err := publisher.ReadSessionRegistration(ctx, "ses-role"); err != nil {

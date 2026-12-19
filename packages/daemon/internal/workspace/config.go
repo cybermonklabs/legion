@@ -1023,7 +1023,8 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 	// The fetch takes no snapshot of the clone's working copy: a snapshot runs the working-copy
 	// filter, fsmonitor, and signing programs jj's configuration names, which a tree agent can set,
 	// and on the tmux runtime this fetch holds the one-shot credential. A failed fetch returns its
-	// own error.
+	// own error. Its error leaves the process and nothing decides on its stderr, so the error prints
+	// the stderr as the credential shows it (remote.shown).
 	fetch := []string{"git", "fetch"}
 	for _, branch := range source.branches {
 		fetch = append(fetch, "--branch", exactName(branch))
@@ -1033,7 +1034,7 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 		return err
 	}
 	result, runErr := runCommand(ctx, run, argv, source.env, cloneDir)
-	result.Stderr = source.scrub(result.Stderr)
+	result.Stderr = source.shown(result.Stderr)
 	_, err = checkedResult(argv, result, runErr)
 	return err
 }

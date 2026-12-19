@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/oauth2call"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
@@ -108,7 +111,7 @@ func TestStatusWithTheOperatorTokenFileFindsTheDaemonFromTheConfiguration(t *tes
 func TestStatusWithAWrongOperatorTokenIsRefusedAndSetsNothing(t *testing.T) {
 	t.Parallel()
 	d := newControllerDaemon(t)
-	tokenFile := writeFile(t, "operator-token", "not-the-operator-token\n")
+	tokenFile := writeFile(t, "operator-token", "wrong-9f3c27e1b04d\n")
 	code, _, errb := issueStatus(t, "LEGSMOKE-3", "backlog", "--operator-token-file", tokenFile, "--port", strconv.Itoa(d.port), "--sequence", "5")
 	if code != 1 || errb != "legion issue status: the daemon answered 403 Forbidden (INVALID_OPERATOR_TOKEN): Invalid operator token\n" {
 		t.Fatalf("legion issue status = %d, stderr %q; want the 403 refusal", code, errb)
@@ -161,7 +164,11 @@ func TestRefusalNamesTheCodeOfACodedBodyAlone(t *testing.T) {
 		{"not the coded shape", `{"code":"ISSUE_CHANGED","error":7}`, `the daemon answered 409 Conflict: {"code":"ISSUE_CHANGED","error":7}`},
 		{"empty", "", "the daemon answered 409 Conflict"},
 	} {
-		if got := refusal(http.StatusConflict, []byte(row.body)); got != row.want {
+		answer, err := oauth2call.ReadAnswer(&http.Response{StatusCode: http.StatusConflict, Body: io.NopCloser(strings.NewReader(row.body))}, 1<<10)
+		if err != nil {
+			t.Fatalf("%s: read the answer: %v", row.name, err)
+		}
+		if got := refusal(answer); got != row.want {
 			t.Errorf("%s: refusal(409, %q) = %q, want %q", row.name, row.body, got, row.want)
 		}
 	}

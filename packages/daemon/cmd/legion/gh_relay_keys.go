@@ -22,6 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/oauth2call"
+
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/xdgstate"
@@ -944,9 +946,10 @@ func (k *ghKeyedWrite) addCommentAnswer(node map[string]json.RawMessage) []byte 
 
 // ghKeyedRead sends one of a keyed write's own reads to GitHub's API through r's transport, with
 // upstream's credential and headers, counts it as the call's, and answers its body where GitHub
-// answered 200. It answers errGhKeyedRead where the read did not reach GitHub, its answer could
-// not be read or its answer is past the relay's read bound, and the status GitHub answered
-// otherwise (ghKeyedStatus).
+// answered 200: the data the read asked for, read through oauth2call.ReadAnswer (Answer.StreamTo).
+// It answers errGhKeyedRead where the read did not reach GitHub, its answer could not be read or
+// its answer is past the relay's read bound, and the status GitHub answered otherwise
+// (ghKeyedStatus).
 func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body []byte) ([]byte, error) {
 	request, err := http.NewRequestWithContext(upstream.Context(), method, "https://"+upstream.URL.Host+target, bytes.NewReader(body))
 	if err != nil {
@@ -969,12 +972,14 @@ func ghKeyedRead(r *ghRelay, upstream *http.Request, method, target string, body
 		return nil, errGhKeyedRead
 	}
 	defer response.Body.Close()
-	read, err := io.ReadAll(io.LimitReader(response.Body, ghRelayReplayBound+1))
-	if err != nil || len(read) > ghRelayReplayBound {
+	answer, err := oauth2call.ReadAnswer(response, ghRelayReplayBound)
+	if err != nil {
 		return nil, errGhKeyedRead
 	}
 	if response.StatusCode != http.StatusOK {
 		return nil, ghKeyedStatus(response.StatusCode)
 	}
-	return read, nil
+	var read bytes.Buffer
+	_, _ = answer.StreamTo(&read)
+	return read.Bytes(), nil
 }

@@ -7,6 +7,7 @@
 
 import { expect, test } from "bun:test";
 import { outage } from "@legion/contracts/http-status";
+import { LibraryError } from "@legion/contracts/remote-text";
 import { ResponseBodyError } from "openid-client";
 import { refusalCode } from "../oauth-refusal";
 import { BrokerRefusedError } from "../token-errors";
@@ -15,15 +16,17 @@ import { BrokerRefusedError } from "../token-errors";
 const STATUSES = Array.from({ length: 400 }, (_, index) => 200 + index);
 
 /** The statuses at which `refusalCode` reads the OAuth error a token endpoint's answer names, as
- *  the library throws that answer. */
+ *  the library throws that answer and `callLibrary` holds it. */
 const CODE_READ = STATUSES.filter(
   (status) =>
-    refusalCode(
-      new ResponseBodyError("the token endpoint refused the request", {
-        cause: { error: "access_denied" },
-        response: new Response(null, { status }),
-      })
-    ) !== ""
+    !refusalCode(
+      new LibraryError(
+        new ResponseBodyError("the token endpoint refused the request", {
+          cause: { error: "access_denied" },
+          response: new Response(null, { status }),
+        })
+      )
+    ).isEmpty
 );
 
 test("refusalCode reads an OAuth error only in a 4xx that is no outage, at every status", () => {

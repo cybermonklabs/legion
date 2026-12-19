@@ -508,7 +508,7 @@ func (w *writer) record(class string, res callResult) {
 	if c.Codes == nil {
 		c.Codes = map[string]int{}
 	}
-	code := strconv.Itoa(res.status) + " " + res.errorCode()
+	code := strconv.Itoa(res.status) + " " + res.errorCode().String()
 	if res.err != nil {
 		code = errClass(res.err)
 	}
@@ -579,7 +579,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 			// the write with the read's code and latency, not a transport error.
 			rec.Sent, rec.Arrival, rec.Response, rec.Status, rec.ConnWait = text.start, text.arrival(), text.end, text.status, text.connWait
 			rec.Code, rec.Conn = text.code, text.conn
-			w.lg.Printf("write %s %s: read %s before upload: %d %s", p.kind, is.Key, specName, text.status, trunc(text.body))
+			w.lg.Printf("write %s %s: read %s before upload: %d %s", p.kind, is.Key, specName, text.status, w.a.bodyText(text))
 			return rec
 		case !found || token == "":
 			rec.Sent, rec.Arrival, rec.Response, rec.Status = text.start, text.start, text.end, text.status
@@ -701,7 +701,7 @@ func (w *writer) do(ctx context.Context, p eventPlan) writeRec {
 		}
 	}
 	if !res.ok() {
-		w.lg.Printf("write %s %s: %d %s %v on %s", p.kind, is.Key, res.status, trunc(res.body), res.err, res.conn)
+		w.lg.Printf("write %s %s: %d %s %v on %s", p.kind, is.Key, res.status, w.a.bodyText(res), res.err, res.conn)
 	}
 	return rec
 }
@@ -752,7 +752,7 @@ func (w *writer) openPart(ctx context.Context, p eventPlan, id who, tag string, 
 	res := w.a.call(ctx, "POST", "/api/v1/issues/"+w.sf.Issues[p.issue].Key+"/artifacts", id, body)
 	w.record(loopClassRequirementPart, res)
 	if !res.ok() {
-		w.lg.Printf("write %s %s: open a part document: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, trunc(res.body), res.err)
+		w.lg.Printf("write %s %s: open a part document: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, w.a.bodyText(res), res.err)
 		return res, false
 	}
 	q.doc, q.rows, q.full = idOf(res.body), rows, false
@@ -787,7 +787,7 @@ func (w *writer) resolveThread(ctx context.Context, p eventPlan, id who) {
 	res := w.a.call(ctx, "POST", "/api/v1/comments/"+p.replyTo+"/resolve", id, body)
 	w.record(loopClassStatusResolve, res)
 	if !res.ok() {
-		w.lg.Printf("write %s resolve %s: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, trunc(res.body), res.err)
+		w.lg.Printf("write %s resolve %s: %d %s %v", p.kind, w.sf.Issues[p.issue].Key, res.status, w.a.bodyText(res), res.err)
 	}
 }
 
@@ -855,7 +855,7 @@ func (w *writer) readPage(ctx context.Context, pg *loopPage, p eventPlan) {
 	n, ok := loopPageGeneration(markdown)
 	if !ok {
 		w.lg.Printf("write %s %s: read review page %s for its generation: %d %s %v",
-			p.kind, w.sf.Issues[p.issue].Key, page.ArtifactID, res.status, trunc(res.body), res.err)
+			p.kind, w.sf.Issues[p.issue].Key, page.ArtifactID, res.status, w.a.bodyText(res), res.err)
 		return
 	}
 	pg.gen, pg.known = n, true

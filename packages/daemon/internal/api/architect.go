@@ -2139,7 +2139,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 		return
 	case errors.As(err, &dispatchError):
 		// Dispatch's message is one clause of the sentence, so a period closing it is dropped.
-		s.writeFailure(w, r, http.StatusBadGateway, cmp.Or(dispatchError.Code, "DISPATCH_FAILED"),
+		s.writeFailure(w, r, http.StatusBadGateway, cmp.Or(dispatchError.Code.String(), "DISPATCH_FAILED"),
 			fmt.Sprintf("Dispatch refused the %s write of %s's %s, so nothing was recorded: %s; read the issue, and make the %s again only once that cause is gone",
 				a.status, a.issue, a.act, strings.TrimSuffix(dispatchError.Message, "."), a.act))
 		return
@@ -2259,7 +2259,7 @@ func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch
 				s.retireSetBack(ctx, a, pending)
 				pending = 0
 				var refusal *dispatch.Error
-				return !errors.As(err, &refusal) || refusal.Code != dispatch.IdempotencyKeyReused, err
+				return !errors.As(err, &refusal) || !refusal.Code.Equal(dispatch.IdempotencyKeyReused), err
 			}})
 		if err != nil {
 			return dispatch.Issue{}, err
@@ -2457,7 +2457,7 @@ func (s *server) writeAtRead(ctx context.Context, read dispatch.Issue, write fun
 				return dispatch.Issue{}, read, fmt.Errorf("%w: %v", errFenceUnposted, err)
 			}
 			rereadFailed = errRereadAfterHeld
-		case errors.As(err, &unsettled), !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED":
+		case errors.As(err, &unsettled), !errors.As(err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED"):
 			return written, read, err
 		}
 		reread, err := s.dispatch.IssueRow(ctx, read.Key)
@@ -2612,7 +2612,7 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 		named[i] = fmt.Sprintf("%s (%s, %s)", child.Key, child.Project, child.Status)
 	}
 	var refusal *dispatch.Error
-	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {
+	if errors.As(cause, &refusal) && refusal.Code.Equal(dispatch.ParentStatusConflict) {
 		return fmt.Sprintf("%s is not %s while these Dispatch children of it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
 			"A parent is %s after its children; a child of another project is run by that project's daemon, and its own architect or a person moves it. "+
 			"%s once each one is done",

@@ -21,7 +21,7 @@ type Comparison struct {
 // is an *Answer, a 404 for a base or head GitHub lacks among them.
 func (c Client) Compare(ctx context.Context, base, head string) (Comparison, error) {
 	var comparison Comparison
-	err := c.Get(ctx, "/compare/"+RefPath(base)+"..."+RefPath(head)+"?per_page=1", &comparison)
+	err := c.Get(ctx, "/compare/"+RefPath(base)+"..."+RefPath(head)+"?per_page=1", "", &comparison)
 	return comparison, err
 }
 

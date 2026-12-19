@@ -2,13 +2,12 @@ package ghbranch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
@@ -43,7 +42,7 @@ func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.
 		}
 	}
 	var opened githubrest.PullRequest
-	err := github.Post(ctx, "/pulls", map[string]string{"title": title, "head": head, "base": base, "body": body}, &opened)
+	err := github.Post(ctx, "/pulls", "", map[string]string{"title": title, "head": head, "base": base, "body": body}, &opened)
 	if err == nil {
 		return opened.Number, nil
 	}
@@ -51,8 +50,8 @@ func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.
 	if !errors.As(err, &answer) || answer.Status != http.StatusUnprocessableEntity {
 		return 0, failed(err)
 	}
-	switch refusal := pullRefusal(answer.Body); {
-	case strings.HasPrefix(refusal, "A pull request already exists for "):
+	switch refusal := pullRefusal(answer); {
+	case refusal.HasPrefix("A pull request already exists for "):
 		open, err := github.OpenPullRequestsOn(ctx, repo.Owner(), head)
 		if err != nil {
 			return 0, failed(err)
@@ -62,7 +61,7 @@ func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.
 			return 0, failed(fmt.Errorf("GitHub answered that a pull request of %s exists and lists none open onto %s: %w", head, base, answer))
 		}
 		return open[at].Number, nil
-	case strings.HasPrefix(refusal, "No commits between "):
+	case refusal.HasPrefix("No commits between "):
 		return 0, failed(fmt.Errorf("GitHub holds no commit of %s that %s lacks: %w", head, base, answer))
 	default:
 		return 0, failed(err)
@@ -70,15 +69,17 @@ func OpenPullRequest(ctx context.Context, github githubrest.Client, repo ghrepo.
 }
 
 // pullRefusal is the message of the first error of GitHub's 422 to the open of a pull request
-// (errors[].message), "" where body holds none.
-func pullRefusal(body string) string {
+// (errors[].message), decoded from the answer as it came (githubrest.Answer.Decode): the rule's
+// reading of the body (Body), which the answer prints, is not readable whole beside the
+// documentation URL GitHub sends. Empty where the answer holds none.
+func pullRefusal(answer *githubrest.Answer) oauth2call.RemoteText {
 	var refused struct {
 		Errors []struct {
-			Message string `json:"message"`
+			Message oauth2call.RemoteText `json:"message"`
 		} `json:"errors"`
 	}
-	if json.Unmarshal([]byte(body), &refused) != nil || len(refused.Errors) == 0 {
-		return ""
+	if answer.Decode(&refused) != nil || len(refused.Errors) == 0 {
+		return oauth2call.RemoteText{}
 	}
 	return refused.Errors[0].Message
 }
@@ -106,13 +107,13 @@ func ClosePullRequest(ctx context.Context, github githubrest.Client, repo ghrepo
 		}
 	}
 	var pull githubrest.PullRequest
-	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), "", &pull); err != nil {
 		return false, failed(err)
 	}
 	if pull.State != "open" {
 		return false, nil
 	}
-	if err := github.Post(ctx, fmt.Sprintf("/issues/%d/comments", number), map[string]string{"body": comment}, nil); err != nil {
+	if err := github.Post(ctx, fmt.Sprintf("/issues/%d/comments", number), "", map[string]string{"body": comment}, nil); err != nil {
 		return false, failed(err)
 	}
 	if err := github.Patch(ctx, fmt.Sprintf("/pulls/%d", number), map[string]string{"state": "closed"}, nil); err != nil {

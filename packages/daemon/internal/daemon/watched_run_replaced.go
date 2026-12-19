@@ -40,7 +40,7 @@ func (w *workflowRuntime) watchedRunReplaced(ctx context.Context, run intake.Wat
 	}
 	path := fmt.Sprintf("/actions/workflows/%s/runs?branch=%s&per_page=%d", url.PathEscape(run.Workflow.File),
 		url.QueryEscape(run.Branch), watchedRunsPage)
-	if err := github.Get(ctx, path, &page); err != nil {
+	if err := github.Get(ctx, path, "", &page); err != nil {
 		return false, fmt.Errorf("read the runs of %s/%s on %s: %w", repository, run.Workflow.File, run.Branch, err)
 	}
 	for _, newer := range page.Runs {

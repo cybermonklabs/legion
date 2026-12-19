@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "holdrecordtest",
@@ -18,4 +18,11 @@ go_library(
         "//packages/envoy/testpool",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+go_test(
+    name = "holdrecordtest_test",
+    srcs = ["holders_print_test.go"],
+    embed = [":holdrecordtest"],
+    deps = ["//packages/envoy/internal/redact/redacttest"],
 )

@@ -239,7 +239,7 @@ func TestOneCollectionWithCustomPorts(t *testing.T) {
 	if status, body := call(ctx, t, http.MethodPut, object, "bytes"); status != http.StatusOK {
 		t.Fatalf("write object: %d %s", status, body)
 	}
-	if status, body := call(ctx, t, http.MethodGet, object, ""); status != http.StatusOK || body != "bytes" {
+	if status, body := call(ctx, t, http.MethodGet, object, ""); status != http.StatusOK || !body.Equal("bytes") {
 		t.Fatalf("read object: %d %q", status, body)
 	}
 	if code, output := runScript(ctx, t, server, "check"); code != 0 {

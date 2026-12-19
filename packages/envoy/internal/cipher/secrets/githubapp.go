@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const githubAPIBase = "https://" + githubname.APIHost
@@ -805,7 +806,7 @@ func (m GitHubApp) TokenLive(ctx context.Context, token string) (bool, error) {
 		return false, fmt.Errorf("ask GitHub whether an installation token works: %w", err)
 	}
 	defer answer.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(answer.Body, mintResponseLimit))
+	_, _ = io.Copy(io.Discard, redact.StreamAnswer(answer, mintResponseLimit))
 	switch answer.StatusCode {
 	case http.StatusOK:
 		return true, nil

@@ -14,11 +14,15 @@ go_library(
 
 go_test(
     name = "wake_test",
-    srcs = ["envoy_test.go"],
+    srcs = [
+        "envoy_test.go",
+        "redirect_location_test.go",
+    ],
     check = "//packages/envoy/scripts:database_skips_check",
     embed = [":wake"],
     deps = [
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testport",
         "//packages/envoy/listenerwire",
     ],

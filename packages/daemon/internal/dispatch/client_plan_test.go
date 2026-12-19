@@ -165,7 +165,7 @@ func TestPlanDocumentAnswersAnOlderBuildsRefusal(t *testing.T) {
 	}
 	_, err := New(servingVersion(t, http.StatusConflict, body).URL, BearerTransport(dispatchToken, nil)).PlanDocument(context.Background(), "plan-1", 1)
 	var refusal *Error
-	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" || refusal.Message != refused.Error {
+	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict || !refusal.Code.Equal("DOC_NEWER_CONTENT") || refusal.Message != refused.Error {
 		t.Fatalf("PlanDocument = %v, want Dispatch's 409 DOC_NEWER_CONTENT with its message %q", err, refused.Error)
 	}
 	if errors.Is(err, ErrNoBlocks) || Missing(err) {
@@ -253,8 +253,10 @@ func TestPlanDocumentReadsTheBlocksOfThatVersion(t *testing.T) {
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 4); !errors.Is(err, ErrNoBlocks) {
 		t.Fatalf("a version answered with no blocks key = %v, want ErrNoBlocks", err)
 	}
-	if _, err := client.PlanDocument(context.Background(), "plan-1", 5); err == nil || errors.Is(err, ErrNoBlocks) || !strings.Contains(err.Error(), "block a") {
-		t.Fatalf("a block outside its markdown = %v, want an error naming block a", err)
+	// A block whose range does not index the markdown it came with is refused, not sliced, and
+	// named by its place in the answer (block a is the answer's first).
+	if _, err := client.PlanDocument(context.Background(), "plan-1", 5); err == nil || errors.Is(err, ErrNoBlocks) || !strings.Contains(err.Error(), "block 1 of the answer") {
+		t.Fatalf("a block outside its markdown = %v, want an error naming block 1 of the answer", err)
 	}
 	if _, err := client.PlanDocument(context.Background(), "plan-1", 6); err == nil || !strings.Contains(err.Error(), "version 7") {
 		t.Fatalf("an answer of version 7 for version 6 = %v, want an error naming both", err)

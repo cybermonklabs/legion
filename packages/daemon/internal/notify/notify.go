@@ -6,32 +6,25 @@ package notify
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/roleholder"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/redirects"
 )
 
 const requestTimeout = 10 * time.Second
-
-// listenerServer is how a request's error names the Envoy listener when its address does not parse
-// (redact.RequestError). envoy_url can carry a user name and a password, and a dial's or a
-// resolver's error names the host, which is a password's tail when it holds an unencoded "@": every
-// request that got no answer is named through redact.RequestError, which unwraps to the request's
-// own error.
-const listenerServer = "the Envoy listener"
 
 // refusalBodyLimit bounds how much of a refused publish's body the error carries: the listener
 // answers `{"error": ...}` (packages/envoy/cmd/listener/api.go writeJSONError).
@@ -83,16 +76,19 @@ const (
 // role's holder, or tried to, and the holder's session did not confirm it within the listener's
 // delivery window (publishDeliveryWindow, packages/envoy/cmd/listener/confirmed.go). Reason is
 // ReasonReceiptTimeout or ReasonDeliveryFailed; Holder is the session the listener last resolved,
-// "" when it resolved none; EventID names the envelope it forwarded. Only a listener
-// that confirms a role message before it answers gives it. An earlier listener answers 200 once
-// the NATS server took the message and reports a forward that then fails as a role-lane exception
-// (notifications.envoy.exceptions.notifications.role.*), so a caller that acts on this answer
-// still has to hear those reports while such a listener runs. A 504 without one of the two
-// reasons is a plain refusal, never ErrNotDelivered.
+// empty when it resolved none; EventID names the envelope it forwarded. Holder and EventID are the
+// listener's words as they came (listenerwire.RoleSendFailureAs, read with its words held as
+// oauth2call.RemoteText), which a caller that decides on them compares as they came
+// (RemoteText.Equal: the re-hold's copyDueAtOnce) and which print only as the rule reads them.
+// Only a listener that confirms a role message before it answers gives it. An earlier listener
+// answers 200 once the NATS server took the message and reports a forward that then fails as a
+// role-lane exception (notifications.envoy.exceptions.notifications.role.*), so a caller that acts
+// on this answer still has to hear those reports while such a listener runs. A 504 without one of
+// the two reasons is a plain refusal, never ErrNotDelivered.
 type ErrNotDelivered struct {
 	Reason  string
-	Holder  string
-	EventID string
+	Holder  oauth2call.RemoteText
+	EventID oauth2call.RemoteText
 }
 
 func (e ErrNotDelivered) Error() string {
@@ -100,13 +96,14 @@ func (e ErrNotDelivered) Error() string {
 }
 
 // ErrRefusedByHolder is a role publish the listener answered 403 with reason "capability": the
-// role's holder, the session Holder names, does not advertise the delivery mode of the payload, or
+// role's holder, the session Holder names (the listener's words as they came), does not advertise
+// the delivery mode of the payload, or
 // the mode cannot be read unambiguously, so the listener forwarded nothing. Sending it again
 // changes nothing until another session holds the role. Only a listener that confirms a role
 // message before it answers gives it; an earlier listener's role lane drops such a message after
 // its 200 without a report.
 type ErrRefusedByHolder struct {
-	Holder string
+	Holder oauth2call.RemoteText
 }
 
 func (e ErrRefusedByHolder) Error() string {
@@ -116,7 +113,8 @@ func (e ErrRefusedByHolder) Error() string {
 // ErrPublishDenied is a role publish the listener answered 403 because the NATS server refused the
 // forward under the listener's own publish permissions, so the listener forwarded nothing: its body's
 // error opens with listenerwire.PublishDeniedPrefix.
-// Message is that error, which names the subject the grant does not cover; it is bounded by
+// Message is that error, the listener's words as they came, which name the subject the grant does
+// not cover and print only as the rule reads them; it is bounded by
 // refusalBodyLimit as the refusal is. Sending it again changes nothing until an operator changes the
 // listener's grant. Any other 403 (one whose error does not open with the prefix, or whose body is
 // not JSON, as a proxy in front of the listener could write) stays a plain refusal, retried.
@@ -126,9 +124,10 @@ type ErrPublishDenied = fault.EnvoyPublishDenied
 // ({"error": ...}, writeJSONError and writeNATSError, packages/envoy/cmd/listener/api.go): it
 // refused the message itself before it stored anything, a field or a topic it does not take (400)
 // or a message larger than NATS takes whole (413), and it answers the same message the same way
-// however often it is sent. Status is the answer's status and Message its error, bounded by
-// refusalBodyLimit as the refusal is. A 400 or 413 whose body is not such an error, as a proxy in
-// front of the listener could write, stays a plain refusal, retried.
+// however often it is sent. Status is the answer's status and Message its error, the listener's
+// words as they came, which print only as the rule reads them; it is bounded by refusalBodyLimit
+// as the refusal is. A 400 or 413 whose body is not such an error, as a proxy in front of the
+// listener could write, stays a plain refusal, retried.
 type ErrMessageRefused = fault.EnvoyMessageRefused
 
 // RoleTopicPrefix is the Envoy subject a role token is reached on (ROLE_TOPIC_PREFIX,
@@ -175,22 +174,24 @@ type HTTPPublisher struct {
 
 // New creates a publisher for one Envoy listener. token is the listener's bearer
 // (`envoy_token_file`), sent on every publish; "" sends none, for a listener that requires none.
+// It follows no redirect (redirects.Refused): the listener answers none, and a followed one would
+// hand the bearer to the host the Location names. A 3xx is the listener's answer, refused by its
+// status, and a request that got no answer names its failure through redact.Unanswered.
 func New(baseURL, token string) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: &http.Client{Timeout: requestTimeout}}
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), token: token, client: redirects.Refused(&http.Client{Timeout: requestTimeout})}
 }
 
 // NewWithTransport creates a publisher for one Envoy listener whose every request goes through
 // transport, which presents the daemon's credential: its own broker token, `Authorization: DPoP`
 // beside a proof of the request's URL (cipherclient.NewTokenTransport), where the daemon holds no
 // Envoy bearer (config.Config.ListenerPresentsBrokerToken). The publisher sets no Authorization of
-// its own. It follows no redirect: a 3xx is the listener's answer, read as every other answer that
-// is not the route's is, so the token and a proof of it are sent to the listener's URL and to no
-// URL a redirect names.
+// its own. It follows no redirect (redirects.Refused): a 3xx is the listener's answer, read as
+// every other answer that is not the route's is, so the token and a proof of it are sent to the
+// listener's URL and to no URL a redirect names.
 func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublisher {
-	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: &http.Client{
+	return &HTTPPublisher{baseURL: strings.TrimRight(baseURL, "/"), client: redirects.Refused(&http.Client{
 		Timeout: requestTimeout, Transport: transport,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	})}
 }
 
 // Publish posts the listener envelope that preserves the outbox row's idempotent delivery key.
@@ -267,7 +268,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	route := p.baseURL + "/v1/messages/publish"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.Unanswered(err, nil, ""))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if p.token != "" {
@@ -275,67 +276,94 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.RequestError(listenerServer, route, err))
+		return published{}, fmt.Errorf("publish notice to %s: %w", topic, redact.Unanswered(err, request, ""))
 	}
 	defer response.Body.Close()
 	op := fault.EnvoyPublish
 	if keep {
 		op = fault.EnvoyPublishKept
 	}
-	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
-	switch answer {
+	answerKind, _ := fault.EnvoyStatus(op, response.StatusCode)
+	switch answerKind {
 	case fault.EnvoyWithBody:
-		return published{holder: storedFor(response.Body)}, nil
+		return published{holder: storedFor(response)}, nil
 	case fault.EnvoyKept:
 		return published{kept: true}, nil
 	}
-	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+	answer, cut, readErr := listenerAnswer(response, refusalBodyLimit)
 	if readErr != nil {
 		// Part of a refusal is no refusal: which one it was, a role nobody holds among them,
 		// is unknown, so it is the failure a request that never got its answer is.
-		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
+		return published{}, unreadAnswer("publish notice to "+topic, oauth2call.StatusLine(response.StatusCode), readErr)
 	}
-	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
-	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
+	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut))
+	return published{}, publishRefusal(op, response.StatusCode, answer, refusal)
 }
 
 // storedFor is the session a publish's 200 names as the holder the listener stored the message
 // for (listenerwire.PublishResponse.Holder, the listener's roleSend.delivered), read within
-// answerBodyLimit. It is "" for an answer that names none - a topic that is no role's, and a
-// listener that does not say - and for a body that cannot be read whole or does not decode: the
-// 200 itself says the listener took the message, so only its recipient is unknown, and no caller
-// sends a message again for that.
-func storedFor(body io.Reader) string {
-	read, cut, err := redact.ReadBounded(body, answerBodyLimit)
+// answerBodyLimit through listenerAnswer and decoded as it came (Answer.Decode). It is "" for an
+// answer that names none - a topic that is no role's, and a listener that does not say - and for a
+// body that cannot be read whole or does not decode: the 200 itself says the listener took the
+// message, so only its recipient is unknown, and no caller sends a message again for that.
+func storedFor(response *http.Response) string {
+	answer, cut, err := listenerAnswer(response, answerBodyLimit)
 	if err != nil || cut {
 		return ""
 	}
-	var answer listenerwire.PublishResponse
-	if json.Unmarshal(read, &answer) != nil {
+	var stored struct {
+		Holder string `json:"holder"`
+	}
+	if answer.Decode(&stored) != nil {
 		return ""
 	}
-	return answer.Holder
+	return stored.Holder
 }
 
-// publishRefusal keeps the publisher's typed errors and the original message.
-func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
-	failure := fault.EnvoyPublishFailure(op, status, body, refusal)
-	switch failure.Class {
+// publishRefusal is the error a refused publish reads as: refusal, wrapping the typed error the
+// Envoy failure policy reads its body as (fault.EnvoyPublishFailure), which keeps the publisher's
+// typed errors and the original message. The policy decides on the body as it came (the
+// listener's own shape, read in place through oauth2call.Holds), never on the rule's reading of
+// it, which is not readable whole where an error names a URL beside the JSON quote that ends it,
+// and only its class and code are kept; what an error names of the body - a holder, an event id,
+// the listener's error - is decoded from answer as it came, each shape read through its
+// listenerwire form with its words held as oauth2call.RemoteText (RoleSendFailureAs,
+// CapabilityRefusalAs, APIErrorAs), so a caller decides on it as it came (RemoteText.Equal,
+// HasPrefix) and it prints as the rule reads it.
+func publishRefusal(op fault.Op, status int, answer oauth2call.Answer, refusal error) error {
+	var class fault.Class
+	var code string
+	oauth2call.Holds(answer, func(body []byte) bool {
+		failure := fault.EnvoyPublishFailure(op, status, body, refusal)
+		class, code = failure.Class, failure.Code
+		return false
+	})
+	switch class {
 	case fault.Gone:
 		return fmt.Errorf("%w: %w", refusal, ErrNoHolder)
 	case fault.CallerFault:
-		return fmt.Errorf("%w: %w", refusal, ErrRefusedByHolder{Holder: failure.Holder})
-	case fault.Permanent:
-		if failure.Code == fault.EnvoyPublishDeniedCode {
-			return fmt.Errorf("%w: %w", refusal, ErrPublishDenied{Message: failure.Message})
+		var capability listenerwire.CapabilityRefusalAs[oauth2call.RemoteText]
+		if answer.Decode(&capability) == nil {
+			return fmt.Errorf("%w: %w", refusal, ErrRefusedByHolder{Holder: capability.Holder})
 		}
-		return fmt.Errorf("%w: %w", refusal, ErrMessageRefused{Status: status, Message: failure.Message})
+	case fault.Permanent:
+		var refused listenerwire.APIErrorAs[oauth2call.RemoteText]
+		if answer.Decode(&refused) != nil {
+			return refusal
+		}
+		if code == fault.EnvoyPublishDeniedCode {
+			return fmt.Errorf("%w: %w", refusal, ErrPublishDenied{Message: refused.Error})
+		}
+		return fmt.Errorf("%w: %w", refusal, ErrMessageRefused{Status: status, Message: refused.Error})
 	case fault.Transient:
-		switch failure.Code {
+		switch code {
 		case fault.EnvoyHolderUnresponsive:
 			return fmt.Errorf("%w: %w", refusal, ErrHolderUnresponsive)
 		case fault.EnvoyReceiptTimeout, fault.EnvoyDeliveryFailed:
-			return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: failure.Code, Holder: failure.Holder, EventID: failure.EventID})
+			var failure listenerwire.RoleSendFailureAs[oauth2call.RemoteText]
+			if answer.Decode(&failure) == nil {
+				return fmt.Errorf("%w: %w", refusal, ErrNotDelivered{Reason: code, Holder: failure.Holder, EventID: failure.EventID})
+			}
 		}
 	}
 	return refusal
@@ -344,25 +372,28 @@ func publishRefusal(op fault.Op, status int, body []byte, refusal error) error {
 // SessionDeleted is what the listener did with a conditional clean stop: Deleted is false only
 // for a registration the listener kept because the condition the stop carried refused it, and
 // Reason is the listener's own words for why (listenerwire.DeleteSessionResponse,
-// packages/envoy/cmd/listener/api.go). A listener of an earlier release, which judges no
+// packages/envoy/cmd/listener/api.go), held as they came, which print only as the rule reads
+// them. A listener of an earlier release, which judges no
 // condition and answers 200 with no body, deleted the registration and says nothing, which reads
 // as Deleted with an empty Reason.
 type SessionDeleted struct {
 	Deleted bool
-	Reason  string
+	Reason  oauth2call.RemoteText
 }
 
 // SessionRegistration is what the listener's registry holds for one session id at the moment it
-// was read (GET /v1/registry/<session_id>?view=registration, listenerwire.SessionRegistration).
-// Registered is false for the 404 that route answers: a listener carrying that selector writes it
-// only where the session bucket holds no record at all, and one predating it writes it for a
-// record past the gone horizon as well, since the full answer it falls back to still judges the
-// record's state. ClientInstanceID names the client process whose registration it is, empty for
-// an entry a client predating that field wrote and for every answer a listener predating the
-// field gives, and LastSeen is that registration's own write in unix milliseconds.
+// was read (GET /v1/registry/<session_id>?view=registration, read as
+// listenerwire.SessionRegistrationAs). Registered is false for the 404 that route answers: a
+// listener carrying that selector writes it only where the session bucket holds no record at all,
+// and one predating it writes it for a record past the gone horizon as well, since the full answer
+// it falls back to still judges the record's state. ClientInstanceID names the client process
+// whose registration it is, empty for an entry a client predating that field wrote and for every
+// answer a listener predating the field gives: the listener's words as they came, which the delete
+// sends back (DeleteConditions) and which print only as the rule reads them. LastSeen is that
+// registration's own write in unix milliseconds.
 type SessionRegistration struct {
 	Registered       bool
-	ClientInstanceID string
+	ClientInstanceID oauth2call.RemoteText
 	LastSeen         int64
 }
 
@@ -405,27 +436,27 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 	target := fmt.Sprintf("%s/v1/registry/%s?include=unresponsive&view=registration", p.baseURL, url.PathEscape(session))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return SessionRegistration{}, fmt.Errorf("build the registration read for %s: %w", session, redact.RequestError(listenerServer, target, err))
+		return SessionRegistration{}, fmt.Errorf("build the registration read for %s: %w", session, redact.Unanswered(err, nil, ""))
 	}
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, redact.RequestError(listenerServer, target, err))
+		return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, redact.Unanswered(err, request, ""))
 	}
 	defer response.Body.Close()
-	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationGet, response.StatusCode)
-	if answer == fault.EnvoyWithBody {
-		// Read whole within answerBodyLimit and then unmarshalled, rather than decoded off the
+	answerKind, failure := fault.EnvoyStatus(fault.EnvoyRegistrationGet, response.StatusCode)
+	if answerKind == fault.EnvoyWithBody {
+		// Read whole within answerBodyLimit and then decoded, rather than decoded off the
 		// stream: the read drains the body, so this connection is reused for the delete that
 		// follows.
-		body, err := io.ReadAll(io.LimitReader(response.Body, answerBodyLimit))
+		answer, _, err := listenerAnswer(response, answerBodyLimit)
 		if err != nil {
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
 		}
-		var entry listenerwire.SessionRegistration
-		if err := json.Unmarshal(body, &entry); err != nil {
+		var entry listenerwire.SessionRegistrationAs[oauth2call.RemoteText]
+		if err := answer.Decode(&entry); err != nil {
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
 		}
 		return SessionRegistration{Registered: true, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
@@ -433,9 +464,9 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 	if failure.Class == fault.Gone {
 		return SessionRegistration{}, nil
 	}
-	body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+	answer, cut, _ := listenerAnswer(response, refusalBodyLimit)
 	return SessionRegistration{}, fmt.Errorf("read the registration of session %s: listener returned %s: %s",
-		session, response.Status, excerpt(body, cut))
+		session, oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut))
 }
 
 // RoleHolder reads the session the listener names as role's holder, with that holder's state (GET
@@ -443,8 +474,14 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // 200 the live holder, its state `live`; on the 404 of a lapsed holder, that holder and its
 // `holder_state`, `unresponsive` or `gone`, since the claim stands until the role claim reaper
 // takes it, or `lapsed` where an older listener names no state; on the 404 of a role no claim
-// names, reason roleholder.Unclaimed, no holder at all. A 200 is read within answerBodyLimit, an
-// error body within refusalBodyLimit. Every other answer is an error, which the caller reads as
+// names, reason roleholder.Unclaimed, no holder at all. The 200 is read as
+// listenerwire.RoleHolderAs and the 404 as listenerwire.RoleRefusalAs (fault.EnvoyRoleRefusalBody),
+// each with its words and the holder's state held as oauth2call.RemoteText, decoded from the
+// answer as it came: the holder is the listener's words, which a caller compares as they came
+// (RemoteText.Equal) and prints only as the rule reads them, and the state is one of the
+// listener's own words or, for any other text, the rule's reading of it (roleHolderState). A 200
+// is read within answerBodyLimit, an error body within refusalBodyLimit. Every other answer is an
+// error, which the caller reads as
 // an answer it does not have: the daemon's forget of a session its claim does not hold refuses on
 // one, and on every holder it names that is that session (supervise.Deps.RoleHolder). A 200 that
 // names no holder, a readable 404 naming no holder under a reason other than unclaimed, and a
@@ -456,18 +493,18 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 // itself. The listener answers from a direct get of its role-claim bucket, which a lagging copy of
 // the bucket can answer for the milliseconds after a claim write: the race any read of the bucket
 // has, and a forget made on such an answer is no worse than one made a moment earlier.
-func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, state string, err error) {
+func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder oauth2call.RemoteText, state string, err error) {
 	target := fmt.Sprintf("%s/v1/roles/%s", p.baseURL, url.PathEscape(role))
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return "", "", fmt.Errorf("build the role lookup for %s: %w", role, redact.RequestError(listenerServer, target, err))
+		return holder, "", fmt.Errorf("build the role lookup for %s: %w", role, redact.Unanswered(err, nil, ""))
 	}
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, redact.RequestError(listenerServer, target, err))
+		return holder, "", fmt.Errorf("look up the holder of role %s: %w", role, redact.Unanswered(err, request, ""))
 	}
 	defer response.Body.Close()
 	refused := func(reason string) error {
@@ -475,39 +512,62 @@ func (p *HTTPPublisher) RoleHolder(ctx context.Context, role string) (holder, st
 	}
 	answerKind, failure := fault.EnvoyStatus(fault.EnvoyRoleLookup, response.StatusCode)
 	if answerKind == fault.EnvoyWithBody {
-		body, cut, readErr := redact.ReadBounded(response.Body, answerBodyLimit)
+		answer, _, readErr := listenerAnswer(response, answerBodyLimit)
 		if readErr != nil {
-			return "", "", unreadAnswer("look up the holder of role "+role, response.Status, readErr)
+			return holder, "", unreadAnswer("look up the holder of role "+role, oauth2call.StatusLine(response.StatusCode), readErr)
 		}
-		var answer listenerwire.RoleHolder
-		if json.Unmarshal(body, &answer) != nil || answer.Holder == "" {
-			return "", "", refused("the listener's answer names no holder: " + excerpt(body, cut))
+		var live listenerwire.RoleHolderAs[oauth2call.RemoteText, oauth2call.RemoteText]
+		if answer.Decode(&live) != nil || live.Holder.IsEmpty() {
+			return holder, "", refused("the listener's 200 names no holder")
 		}
-		return answer.Holder, cmp.Or(string(answer.HolderState), StateLive), nil
+		return live.Holder, roleHolderState(live.HolderState, StateLive), nil
 	}
-	body, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+	answer, cut, readErr := listenerAnswer(response, refusalBodyLimit)
 	if answerKind == fault.EnvoyRoleRefusal {
-		refusal, bodyFailure := fault.EnvoyRoleRefusalBody(fault.EnvoyRoleLookup, body, cut, readErr)
+		refusal, bodyFailure := fault.EnvoyRoleRefusalBody(fault.EnvoyRoleLookup, answer, cut, readErr)
 		if bodyFailure.Class == fault.Transient {
 			if readErr != nil {
-				return "", "", unreadAnswer("look up the holder of role "+role, response.Status, &bodyFailure)
+				return holder, "", unreadAnswer("look up the holder of role "+role, oauth2call.StatusLine(response.StatusCode), &bodyFailure)
 			}
-			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(body, cut))
-			return "", "", fmt.Errorf("look up the holder of role %s: %w", role,
+			bodyFailure.Err = fmt.Errorf("the listener's 404 is unreadable: %s", excerpt(answer, cut))
+			return holder, "", fmt.Errorf("look up the holder of role %s: %w", role,
 				&UnreadableRoleLookup{Status: response.StatusCode, Err: &bodyFailure})
 		}
-		switch {
-		case refusal.Holder != "":
-			return refusal.Holder, cmp.Or(string(refusal.HolderState), "lapsed"), nil
-		case refusal.Reason == roleholder.Unclaimed:
-			return "", "", nil
+		if !refusal.Holder.IsEmpty() {
+			return refusal.Holder, roleHolderState(refusal.HolderState, StateLapsed), nil
 		}
-		return "", "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(body, cut)))
+		if refusal.Reason.Equal(string(roleholder.Unclaimed)) {
+			return holder, "", nil
+		}
+		return holder, "", refused(fmt.Sprintf("the listener's 404 names no holder and gives reason %q, not %q: %s", refusal.Reason, roleholder.Unclaimed, excerpt(answer, cut)))
 	}
 	if failure.Class == fault.Transient {
-		return "", "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: response.Status + ": " + excerpt(body, cut)})
+		return holder, "", fmt.Errorf("look up the holder of role %s: %w", role, &RoleLookupOutage{Status: response.StatusCode, Answer: oauth2call.StatusLine(response.StatusCode) + ": " + excerpt(answer, cut)})
 	}
-	return "", "", refused(fmt.Sprintf("listener returned %s: %s", response.Status, excerpt(body, cut)))
+	return holder, "", refused(fmt.Sprintf("listener returned %s: %s", oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut)))
+}
+
+// The states a role lookup names its holder in (RoleHolder): the listener's session states, live,
+// unresponsive and gone (listenerwire.SessionState), and lapsed, which an older listener's 404
+// gives by naming its lapsed holder with no state.
+const (
+	StateGone   = "gone"
+	StateLapsed = "lapsed"
+)
+
+// roleHolderState is the holder state a role lookup's answer names (said), as a message may print
+// it: the listener's word where said is one of its states, compared as it came; absent where said
+// is empty; and the rule's reading of any other text, which nothing decides on.
+func roleHolderState(said oauth2call.RemoteText, absent string) string {
+	for _, state := range []string{StateLive, StateUnresponsive, StateGone} {
+		if said.Equal(state) {
+			return state
+		}
+	}
+	if said.IsEmpty() {
+		return absent
+	}
+	return said.String()
 }
 
 // RoleLookupRefused is a role lookup that needs an operator to correct the fault, not a wait.
@@ -538,7 +598,7 @@ func (e *UnreadableRoleLookup) Unwrap() error { return e.Err }
 // row of fault.EnvoyRoleLookup matches), which asking again a little later can clear
 // (RoleHolder). Status is the answer's HTTP status, so a caller that waits out only some of those
 // statuses can tell which one it got, and Answer is the answer's status line and an excerpt of
-// its body, which the error names.
+// its body (excerpt), which the error names.
 type RoleLookupOutage struct {
 	Status int
 	Answer string
@@ -546,18 +606,34 @@ type RoleLookupOutage struct {
 
 func (e *RoleLookupOutage) Error() string { return "listener returned " + e.Answer }
 
-// excerpt is body as an error names it, where cut says whether its read was cut
-// (redact.ReadBounded): trimmed, and no longer than refusalBodyLimit. The body is the listener's,
-// so it is cut only once the URL rule has read it: redact.Read drops the run a read that was cut
-// stopped inside where it holds a "://", as a URL whose "@" was never read does, and redact.Bytes
-// cuts what the rule leaves where that is longer than refusalBodyLimit, as only a 200's body read
-// to answerBodyLimit can be.
-func excerpt(body []byte, cut bool) string {
-	text := redact.Read(string(body), cut)
+// excerpt is answer's words as an error names them, where cut says whether its read was cut
+// (listenerAnswer): as the rule prints them, with the bearer the call carried redacted, since
+// whatever answers in the listener's place can echo it, a 2xx answer's words among them; trimmed,
+// and no longer than refusalBodyLimit. They are cut only once the URL rule has read them:
+// redact.Read drops the run a read that was cut stopped inside where it holds a "://", as a URL
+// whose "@" was never read does, and redact.Bytes cuts what the rule leaves where that is longer
+// than refusalBodyLimit.
+func excerpt(answer oauth2call.Answer, cut bool) string {
+	text := redact.Read(answer.Words().String(), cut)
 	if len(text) > refusalBodyLimit {
 		text, _ = redact.Bytes(text, refusalBodyLimit)
 	}
 	return strings.TrimSpace(text)
+}
+
+// listenerAnswer is the listener's answer to response, at most limit bytes, read through
+// oauth2call.ReadAnswer, which a caller decides on and decodes as it came (Answer.Decode:
+// publishRefusal, ReadSessionRegistration, RoleHolder, DeleteSession) and quotes in an error only
+// through excerpt, and whether it was cut. A body past limit is its first limit bytes, cut; a read
+// that failed is the read's error, and cut too: it stopped where the error came, which is as
+// unknown a place as the bound's (redact.Read).
+func listenerAnswer(response *http.Response, limit int64) (answer oauth2call.Answer, cut bool, err error) {
+	answer, err = oauth2call.ReadAnswer(response, limit)
+	cut = errors.Is(err, oauth2call.ErrAnswerTooLarge)
+	if err != nil && !cut {
+		return oauth2call.Answer{}, true, err
+	}
+	return answer, cut, nil
 }
 
 // unreadAnswer is a listener answer of status whose body could not be read to its end (err), for
@@ -604,9 +680,12 @@ func unreadAnswer(what, status string, err error) error {
 //
 // An empty ClientInstanceID is left out of the request rather than sent empty: the listener
 // compares no instance for an empty value as for an absent one (session.InstanceMatches), so the
-// two are the same delete and the shorter query states only what the stop really holds.
+// two are the same delete and the shorter query states only what the stop really holds. The id is
+// the listener's words, which the delete sends back only where the rule prints them as they came
+// (RemoteText.SendBack); an id the rule would change - one sharing a run of the request's bearer -
+// is left out as an empty one is, and the moment judges alone.
 type DeleteConditions struct {
-	ClientInstanceID   string
+	ClientInstanceID   oauth2call.RemoteText
 	NotRegisteredAfter time.Time
 }
 
@@ -624,43 +703,43 @@ type DeleteConditions struct {
 func (p *HTTPPublisher) DeleteSession(ctx context.Context, session string, conditions DeleteConditions) (SessionDeleted, error) {
 	target := fmt.Sprintf("%s/v1/sessions/%s?if_not_registered_after=%d",
 		p.baseURL, url.PathEscape(session), conditions.NotRegisteredAfter.UnixMilli())
-	if conditions.ClientInstanceID != "" {
-		target += "&client_instance_id=" + url.QueryEscape(conditions.ClientInstanceID)
+	if id, named := conditions.ClientInstanceID.SendBack(); named {
+		target += "&client_instance_id=" + url.QueryEscape(id)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
 	if err != nil {
-		return SessionDeleted{}, fmt.Errorf("build the session delete for %s: %w", session, redact.RequestError(listenerServer, target, err))
+		return SessionDeleted{}, fmt.Errorf("build the session delete for %s: %w", session, redact.Unanswered(err, nil, ""))
 	}
 	if p.token != "" {
 		request.Header.Set("Authorization", "Bearer "+p.token)
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, redact.RequestError(listenerServer, target, err))
+		return SessionDeleted{}, fmt.Errorf("delete session %s: %w", session, redact.Unanswered(err, request, ""))
 	}
 	defer response.Body.Close()
-	answer, failure := fault.EnvoyStatus(fault.EnvoyRegistrationDelete, response.StatusCode)
-	if answer == fault.EnvoyWithBody {
+	answerKind, failure := fault.EnvoyStatus(fault.EnvoyRegistrationDelete, response.StatusCode)
+	if answerKind == fault.EnvoyWithBody {
 		// Only an answer that says whether it deleted is read as one: a 200 with no body at
 		// all is the unconditional delete of a listener that judges no condition, which
 		// removed the registration, and so is any other body this route never writes. A body
 		// that could not be read to its end is neither: it may have said the listener kept the
 		// registration, so what the stop did is unknown (unreadAnswer).
-		body, readErr := io.ReadAll(io.LimitReader(response.Body, refusalBodyLimit))
+		answer, _, readErr := listenerAnswer(response, refusalBodyLimit)
 		if readErr != nil {
-			return SessionDeleted{}, unreadAnswer("delete session "+session, response.Status, readErr)
+			return SessionDeleted{}, unreadAnswer("delete session "+session, oauth2call.StatusLine(response.StatusCode), readErr)
 		}
-		var kept listenerwire.DeleteSessionResponse
-		if json.Unmarshal(body, &kept) == nil && kept.Deleted != nil {
+		var kept listenerwire.DeleteSessionResponseAs[oauth2call.RemoteText]
+		if answer.Decode(&kept) == nil && kept.Deleted != nil {
 			return SessionDeleted{Deleted: *kept.Deleted, Reason: kept.Reason}, nil
 		}
 		return SessionDeleted{Deleted: true}, nil
 	}
-	if answer == fault.EnvoyNoContent || failure.Class == fault.Gone {
+	if answerKind == fault.EnvoyNoContent || failure.Class == fault.Gone {
 		return SessionDeleted{Deleted: true}, nil
 	}
-	body, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
-	return SessionDeleted{}, fmt.Errorf("delete session %s: listener returned %s: %s", session, response.Status, excerpt(body, cut))
+	answer, cut, _ := listenerAnswer(response, refusalBodyLimit)
+	return SessionDeleted{}, fmt.Errorf("delete session %s: listener returned %s: %s", session, oauth2call.StatusLine(response.StatusCode), excerpt(answer, cut))
 }
 
 // Message is a direct message sent in an agent's name: to Target's session, from SourceSession,
@@ -714,7 +793,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	route := p.baseURL + "/v1/messages/send"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("build the message to %s: %w", m.Target, redact.RequestError(listenerServer, route, err))
+		return fmt.Errorf("build the message to %s: %w", m.Target, redact.Unanswered(err, nil, ""))
 	}
 	request.Header.Set("Content-Type", "application/json")
 	if p.token != "" {
@@ -722,19 +801,20 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	}
 	response, err := p.client.Do(request)
 	if err != nil {
-		return fmt.Errorf("send the message to %s: %w", m.Target, redact.RequestError(listenerServer, route, err))
+		return fmt.Errorf("send the message to %s: %w", m.Target, redact.Unanswered(err, request, ""))
 	}
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyMessageSend, response.StatusCode)
 	if answer != fault.EnvoyWithBody {
-		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
-		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
+		refusal, cut, _ := listenerAnswer(response, refusalBodyLimit)
+		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, oauth2call.StatusLine(response.StatusCode), excerpt(refusal, cut))
 		if failure.Class == fault.Permanent {
 			return fmt.Errorf("%w: %w", err, ErrRefused)
 		}
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
+	// The answer is read within answerBodyLimit and dropped, so the connection is reused.
+	_, _, _ = listenerAnswer(response, answerBodyLimit)
 	return nil
 }
 

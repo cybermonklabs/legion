@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -383,7 +384,7 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 				`{"id":3,"issue_key":%q,"seq":3,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":"todo"}`, writeChild))},
 			reads: 1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "decode Dispatch event 2 of 2"}},
 		{name: "a refused read fails the listing", identity: openIdentity, status: "todo", seq: 3,
-			readErr: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_QUERY", Message: "invalid query"},
+			readErr: &dispatch.Error{Status: http.StatusBadRequest, Code: oauth2calltest.Said("INVALID_QUERY"), Message: "invalid query"},
 			reads:   1, matched: 0, child: untouched, fails: "invalid query"},
 		{name: "a read with no answer fails the listing", identity: openIdentity, status: "todo", seq: 3,
 			readErr: &dispatch.TransientError{Err: errors.New("dial tcp 127.0.0.1:1: connect: connection refused")},
@@ -828,7 +829,7 @@ type retryDispatch struct {
 	onRead func(key string)
 }
 
-func (d *retryDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *retryDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]dispatch.Event, error) {
 	events, err := d.eventLogDispatch.EventsAfter(ctx, key, after)
 	if d.onRead != nil {
 		d.onRead(key)
@@ -926,7 +927,7 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
-	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}
+	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: oauth2calltest.Said("INTERNAL"), Message: "internal error"}
 	untouched := func(t *testing.T, w *workflowRuntime, key string, at phase.Phase, status string) {
 		t.Helper()
 		if got := readIssue(t, w.pool, key); got == nil || got.Phase != at || got.Status != status || got.LastDispatchSeq != 1 {
@@ -939,7 +940,7 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 
 	t.Run("a 5xx on the child's log", func(t *testing.T) {
 		w, client, logs := writeBoard(t, openIdentity, write, "todo", 3, []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)},
-			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"})
+			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("DATABASE_UNAVAILABLE"), Message: "database unavailable"})
 		if err := w.reconcile(context.Background()); err != nil {
 			t.Fatalf("reconcile with a 5xx on the child's log = %v, want the boot to end", err)
 		}
@@ -1018,7 +1019,7 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 			t.Fatalf("reconcile with a 5xx on every log read = %v, want the boot to end", err)
 		}
 		untouched(t, w, writeRoot, phase.Verifying, "testing")
-		event, _, err := intake.DecodeDispatchEvent("CAPTURE", writeRoot, marked)
+		event, _, err := intake.DecodeDispatchEvent("CAPTURE", writeRoot, servedEvent(t, marked))
 		if err != nil {
 			t.Fatalf("decode the marked write's event: %v", err)
 		}
@@ -1046,7 +1047,7 @@ func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *test
 
 	t.Run("a 5xx on a closed child's log", func(t *testing.T) {
 		w, client, logs := writeBoard(t, noIdentity, write, "testing", 2, []json.RawMessage{writeEvent(2, "daemon", "testing", "")},
-			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"})
+			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("DATABASE_UNAVAILABLE"), Message: "database unavailable"})
 		putOutboxIssue(t, w.pool, w.records, closedWriteChild())
 		if err := w.reconcile(context.Background()); err != nil {
 			t.Fatalf("reconcile with a 5xx on the closed child's log = %v, want the boot to end", err)
@@ -1098,7 +1099,7 @@ func liveChildStatusEvent(seq int64, by, status, changed string) json.RawMessage
 // carries no new status change and must keep a close committed at sequence 4.
 func TestARetryListingEditDoesNotReplayAPersonsAppliedMove(t *testing.T) {
 	t.Parallel()
-	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}
+	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: oauth2calltest.Said("INTERNAL"), Message: "internal error"}
 	away := liveChildStatusEvent(3, "person", "in_progress", "status")
 	back := liveChildStatusEvent(4, "person", "testing", "status")
 	edit := liveChildStatusEvent(5, "person", "testing", "title")
@@ -1111,11 +1112,11 @@ func TestARetryListingEditDoesNotReplayAPersonsAppliedMove(t *testing.T) {
 	if err := w.reconcile(context.Background()); err != nil {
 		t.Fatalf("reconcile with a 5xx on the child's log = %v, want the boot to end", err)
 	}
-	awayEvent, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, away)
+	awayEvent, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, servedEvent(t, away))
 	if err != nil {
 		t.Fatalf("decode away event: %v", err)
 	}
-	backEvent, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, back)
+	backEvent, _, err := intake.DecodeDispatchEvent("CAPTURE", writeChild, servedEvent(t, back))
 	if err != nil {
 		t.Fatalf("decode back event: %v", err)
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // An agent-secrets built with the tag cipher_test_backoff is the exec tests' hooked build
@@ -99,7 +100,7 @@ func init() {
 			}
 			_ = response.Body.Close()
 			if response.StatusCode != http.StatusNoContent {
-				fmt.Fprintln(os.Stderr, "advancing the test clock:", response.Status)
+				fmt.Fprintln(os.Stderr, "advancing the test clock:", redact.StatusLine(response.StatusCode))
 				os.Exit(1)
 			}
 			return

@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -52,21 +53,46 @@ func (d *awaitingDispatch) IssueRow(context.Context, string) (dispatch.Issue, er
 func (d *awaitingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return d.approval, nil
 }
-func (d *awaitingDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]json.RawMessage, error) {
+func (d *awaitingDispatch) EventsAfter(_ context.Context, _ string, after int64) ([]dispatch.Event, error) {
 	d.afters = append(d.afters, after)
-	var events []json.RawMessage
-	for _, raw := range d.events {
-		var event struct {
-			Seq int64 `json:"seq"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return nil, err
-		}
+	served, err := servedEvents(d.events)
+	if err != nil {
+		return nil, err
+	}
+	var events []dispatch.Event
+	for _, event := range served {
 		if event.Seq > after {
-			events = append(events, raw)
+			events = append(events, event)
 		}
 	}
 	return events, nil
+}
+
+// servedEvents is log, an event log as Dispatch's events route serves it, as EventsAfter answers
+// it: each event decoded in the shape the durable stream carries (dispatch.DecodeEvent), and a log
+// with an event that does not decode refused.
+func servedEvents(log []json.RawMessage) ([]dispatch.Event, error) {
+	events := make([]dispatch.Event, 0, len(log))
+	for i, raw := range log {
+		event, err := dispatch.DecodeEvent(raw)
+		if err != nil {
+			return nil, fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(log), err)
+		}
+		events = append(events, event)
+	}
+	return events, nil
+}
+
+// servedEvent is raw, one event as Dispatch's events route serves it, decoded in the shape the
+// durable stream carries (dispatch.DecodeEvent), as EventsAfter answers it; an event that does not
+// decode fails t.
+func servedEvent(t testing.TB, raw json.RawMessage) dispatch.Event {
+	t.Helper()
+	event, err := dispatch.DecodeEvent(raw)
+	if err != nil {
+		t.Fatalf("decode a Dispatch event: %v", err)
+	}
+	return event
 }
 
 // IssueEvent reads the event of id on key out of the root's event log (storedEvent).
@@ -538,7 +564,7 @@ func TestCatchUpAppliesADeletedReplysTurnAndPassesOverTheCorrections(t *testing.
 
 type unreachableEvents struct{ awaitingDispatch }
 
-func (*unreachableEvents) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
+func (*unreachableEvents) EventsAfter(context.Context, string, int64) ([]dispatch.Event, error) {
 	return nil, &dispatch.TransientError{Err: context.DeadlineExceeded}
 }
 
@@ -570,7 +596,7 @@ type refusingEvents struct {
 	approval error
 }
 
-func (d *refusingEvents) EventsAfter(_ context.Context, key string, _ int64) ([]json.RawMessage, error) {
+func (d *refusingEvents) EventsAfter(_ context.Context, key string, _ int64) ([]dispatch.Event, error) {
 	return nil, fmt.Errorf("call Dispatch GET /api/v1/issues/%s/events: %w", key, d.refusal)
 }
 
@@ -656,7 +682,7 @@ type boundedCatchUpEvents struct {
 	approvalReads int
 }
 
-func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *boundedCatchUpEvents) EventsAfter(ctx context.Context, key string, after int64) ([]dispatch.Event, error) {
 	d.eventReads++
 	if d.holdCalls > 0 && d.eventReads > d.holdCalls {
 		return d.awaitingDispatch.EventsAfter(ctx, key, after)
@@ -917,7 +943,7 @@ func TestCatchUpAttemptRetriesAnAnsweredRefusalJoinedWithItsOwnBound(t *testing.
 			{name: "Dispatch transport deadline", wrapped: true},
 		} {
 			t.Run(fmt.Sprintf("%d/%s", tc.status, shape.name), func(t *testing.T) {
-				refusal := &dispatch.Error{Status: tc.status, Code: tc.code, Message: http.StatusText(tc.status)}
+				refusal := &dispatch.Error{Status: tc.status, Code: oauth2calltest.Said(tc.code), Message: http.StatusText(tc.status)}
 				if tc.code != "" {
 					if _, permanent := dispatch.PermanentRefusal(refusal); !permanent {
 						t.Fatalf("the coded refusal %v is not permanent", refusal)
@@ -1043,7 +1069,7 @@ func (d *slowFirstRoot) Approval(context.Context, string) (dispatch.Approval, er
 }
 
 // EventsAfter serves the answer only in CAPTURE-2's own log.
-func (d *slowFirstRoot) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *slowFirstRoot) EventsAfter(ctx context.Context, key string, after int64) ([]dispatch.Event, error) {
 	if key != "CAPTURE-2" {
 		return nil, nil
 	}
@@ -1660,11 +1686,15 @@ func TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent(t *testing.T)
 }
 
 // applyLive applies events as the durable Dispatch consumer delivers them after the boot's
-// catch-up: each decoded by the live decoder and applied through the live handlers under an event
-// id of its own, never the catch-up's.
+// catch-up: each decoded by the live decoder, from the bytes the stream carries, and applied
+// through the live handlers under an event id of its own, never the catch-up's.
 func applyLive(t *testing.T, w *workflowRuntime, events ...json.RawMessage) {
 	t.Helper()
-	for i, event := range events {
+	for i, raw := range events {
+		event, err := dispatch.DecodeEvent(raw)
+		if err != nil {
+			t.Fatalf("decode live event %d: %v", i, err)
+		}
 		fact, _, err := intake.DecodeDispatchEvent(w.dispatchProject, "CAPTURE-100", event)
 		if err != nil || fact == nil {
 			t.Fatalf("decode live event %d: %v (fact %v)", i, err, fact)

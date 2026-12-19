@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -319,7 +320,7 @@ func TestAnUnechoedRefusalIsNoVerdictOnTheRequest(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
-		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project",
+		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.ForeignChildOpen), Message: "LEGION-208 has an open child of another project",
 			Issues: []dispatch.ForeignChild{{Key: "OTHR-5", Project: "OTHR", Status: "triage"}}}
 	}
 	refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
@@ -339,7 +340,7 @@ func TestAKeyCommittedWithNoStatusChangeKeepsTheSetBack(t *testing.T) {
 	h, facts, statuses := newAcceptanceHarness(t, nil, nil)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.beforeAcceptance = func(dispatch.AcceptanceWrite, int) (dispatch.Issue, bool, error) {
-		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Echoed: true}
+		return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.IdempotencyKeyCommitted), Echoed: true}
 	}
 	message := refused(t, h.request(http.MethodPost, "/legion/v1/signoff", map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208"}, nil),
 		http.StatusBadGateway, "DISPATCH_FAILED")
@@ -882,7 +883,7 @@ func TestAnAcceptanceWriteRefusedWithNoCodeAnswersDispatchFailed(t *testing.T) {
 		code string
 	}{
 		{name: "a proxy's 5xx with no body", err: &dispatch.Error{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, code: "DISPATCH_FAILED"},
-		{name: "a coded refusal", err: &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED", Message: "issue is closed"}, code: "ISSUE_CLOSED"},
+		{name: "a coded refusal", err: &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CLOSED"), Message: "issue is closed"}, code: "ISSUE_CLOSED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, facts, statuses := newAcceptanceHarness(t, &acceptanceJudge{}, nil)

@@ -20,6 +20,7 @@
 package legion
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // StatePath is the daemon route a whole read (Intake.readWhole) reads a project's state from. The
@@ -162,9 +165,11 @@ func callFailure(err error) error {
 // the 187 bytes of each issue's observed members, not by the whole issue (ResponseLimit). A daemon
 // of an earlier build ignores the query and serves its whole state, which the decode reads the
 // same way. The decode is loose — encoding/json ignores a field State does not name — so a daemon
-// that grows the route's shape is still read (state.go). The call presents the Client's bearer
-// where it has one (WithBearer), and a daemon that requires a credential answers a call without
-// one, or with another, 403, which is a failed read naming the status.
+// that grows the route's shape is still read (state.go). The members State keeps as the bytes the
+// daemon sent, each issue's wait and the settings, are read from the answer as data (keptState),
+// and every other member through its Decode (answeredState). The call presents the Client's
+// bearer where it has one (WithBearer), and a daemon that requires a credential answers a call
+// without one, or with another, 403, which is a failed read naming the status.
 func (c *Client) State(ctx context.Context) (State, int64, error) {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+StatePath, nil)
 	if err != nil {
@@ -180,37 +185,77 @@ func (c *Client) State(ctx context.Context) (State, int64, error) {
 		return State{}, 0, fmt.Errorf("%w: GET %s: %v", ErrUnavailable, StatePath, callFailure(err))
 	}
 	defer response.Body.Close()
-	body, read, err := readBounded(response.Body, response.ContentLength)
+	answer, read, err := readBounded(response)
 	if err != nil {
 		return State{}, read, fmt.Errorf("%w: GET %s: %w", ErrUnavailable, StatePath, err)
 	}
 	if response.StatusCode != http.StatusOK {
 		return State{}, read, fmt.Errorf("%w: GET %s answered %d", ErrUnavailable, StatePath, response.StatusCode)
 	}
-	var state State
-	if err := json.Unmarshal(body, &state); err != nil {
+	var answered answeredState
+	if err := answer.Decode(&answered); err != nil {
 		return State{}, read, fmt.Errorf("%w: decode GET %s: %v", ErrUnavailable, StatePath, err)
 	}
-	return state, read, nil
+	var body bytes.Buffer
+	_, _ = answer.StreamTo(&body) // a bytes.Buffer's Write never fails
+	var kept keptState
+	if err := json.Unmarshal(body.Bytes(), &kept); err != nil {
+		return State{}, read, fmt.Errorf("%w: decode GET %s: %v", ErrUnavailable, StatePath, redact.DecodeError(err, body.Bytes(), &kept))
+	}
+	return answered.with(kept), read, nil
 }
 
-// readBounded reads body, whose Content-Length is length (-1 for none), and refuses an answer over
-// ResponseLimit (responseTooLarge), so the refusal is never a parse of a truncated document. A
-// length over the cap is refused with that length before anything is read. Otherwise it reads one
-// byte past the cap at the most, to tell a body exactly at the cap from one over it, and refuses a
-// body that reaches that byte, with nothing more read: the answer is then at least ResponseLimit+1
-// bytes long. The size it returns is the bytes it read, or the size the refusal names.
-func readBounded(body io.Reader, length int64) ([]byte, int64, error) {
-	if length > ResponseLimit {
-		return nil, length, responseTooLarge{size: length, declared: true}
+// answeredState is the state as a read decodes it from the daemon's answer (Answer.Decode): every
+// member State holds but those it keeps as the bytes the daemon sent (keptState).
+type answeredState struct {
+	Issues    map[string]answeredIssue `json:"issues"`
+	Admission *Admission               `json:"admission,omitempty"`
+	Daemon    *Daemon                  `json:"daemon,omitempty"`
+}
+
+// keptState is the members State keeps as the bytes the daemon sent, each issue's wait and the
+// settings, read from the answer as data (Answer.StreamTo): Dispatch stores them for the board and
+// the metrics to read, and prints neither. A member that does not decode is named in fixed text
+// (redact.DecodeError), as Decode names one of the rest.
+type keptState struct {
+	Issues map[string]struct {
+		WaitingOn json.RawMessage `json:"waitingOn"`
+	} `json:"issues"`
+	Settings map[string]json.RawMessage `json:"settings"`
+}
+
+// with is the State the two reads of one answer make: each issue's decoded members with its wait,
+// and the settings. Both read the same bytes by the same names, so they hold the same issues, and
+// an answer whose `issues` is an empty object is still an empty map rather than none.
+func (answered answeredState) with(kept keptState) State {
+	state := State{Admission: answered.Admission, Settings: kept.Settings, Daemon: answered.Daemon}
+	if answered.Issues != nil {
+		state.Issues = make(map[string]Issue, len(answered.Issues))
+		for key, issue := range answered.Issues {
+			state.Issues[key] = Issue{answeredIssue: issue, WaitingOn: kept.Issues[key].WaitingOn}
+		}
 	}
-	read, err := io.ReadAll(io.LimitReader(body, ResponseLimit+1))
-	size := int64(len(read))
-	if size > ResponseLimit {
-		return nil, size, responseTooLarge{size: size}
+	return state
+}
+
+// readBounded reads response's body through redact.ReadAnswer, and refuses an answer over
+// ResponseLimit (responseTooLarge), so the refusal is never a parse of a truncated document. A
+// Content-Length over the cap is refused with that length before anything is read. Otherwise it
+// reads one byte past the cap at the most, to tell a body exactly at the cap from one over it, and
+// refuses a body that reaches that byte, with nothing more read: the answer is then at least
+// ResponseLimit+1 bytes long. The size it returns is the bytes it read, or the size the refusal
+// names.
+func readBounded(response *http.Response) (redact.Answer, int64, error) {
+	if response.ContentLength > ResponseLimit {
+		return redact.Answer{}, response.ContentLength, responseTooLarge{size: response.ContentLength, declared: true}
+	}
+	answer, err := redact.ReadAnswer(response, ResponseLimit)
+	if errors.Is(err, redact.ErrAnswerTooLarge) {
+		return redact.Answer{}, ResponseLimit + 1, responseTooLarge{size: ResponseLimit + 1}
 	}
 	if err != nil {
-		return nil, size, fmt.Errorf("read the answer: %v", err)
+		return redact.Answer{}, 0, fmt.Errorf("read the answer: %v", err)
 	}
-	return read, size, nil
+	read, _ := answer.StreamTo(io.Discard)
+	return answer, read, nil
 }

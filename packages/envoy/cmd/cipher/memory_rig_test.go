@@ -265,18 +265,18 @@ func (r *memoryRig) calls(call string) int {
 // memoryServedBy answers a reread as the broker would from the memory secrets file at path, which
 // it follows: absent for a secret it does not hold or one scheduled for deletion, no-current-value
 // for one with no value, and otherwise what its tags answer (servedAs).
-func memoryServedBy(path string) func(name string) Reread {
-	return func(name string) Reread {
+func memoryServedBy(path string) func(name string) rereadReply {
+	return func(name string) rereadReply {
 		store, err := memory.Open(path)
 		if err != nil {
-			return Reread{Name: name, Reason: policy.ReasonAbsent}
+			return rereadReply{Name: name, Reason: policy.ReasonAbsent}
 		}
 		listing, err := store.Describe(context.Background(), policytest.ID(name), secretstore.ReadOptions{})
 		switch {
 		case err != nil:
-			return Reread{Name: name, Reason: policy.ReasonAbsent}
+			return rereadReply{Name: name, Reason: policy.ReasonAbsent}
 		case !listing.HasCurrentValue:
-			return Reread{Name: name, Reason: policy.ReasonNoCurrentValue}
+			return rereadReply{Name: name, Reason: policy.ReasonNoCurrentValue}
 		}
 		return servedAs(name, listing.Tags)
 	}

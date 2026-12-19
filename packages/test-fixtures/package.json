@@ -70,6 +70,10 @@
       "types": "./src/postgres.ts",
       "bun": "./src/postgres.ts"
     },
+    "./print-test": {
+      "types": "./src/print-test.ts",
+      "bun": "./src/print-test.ts"
+    },
     "./process-bounds": {
       "types": "./src/process-bounds.ts",
       "bun": "./src/process-bounds.ts"

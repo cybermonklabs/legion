@@ -2,7 +2,6 @@ package githubapp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -51,7 +50,7 @@ func (c *Client) CheckRun(ctx context.Context, token, owner, repo string, id int
 			ID int64 `json:"id"`
 		} `json:"app"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	if err := body.Decode(&answer); err != nil {
 		return CheckRun{}, fmt.Errorf("decode check run %d of %s: %w", id, repoFull, err)
 	}
 	if answer.ID != id || answer.Name == "" || !commitSHA.MatchString(answer.HeadSHA) {
@@ -89,7 +88,7 @@ func (c *Client) CheckRunAnnotationMessages(ctx context.Context, token, owner, r
 		var page []struct {
 			Message string `json:"message"`
 		}
-		if err := json.Unmarshal(body, &page); err != nil {
+		if err := body.Decode(&page); err != nil {
 			return nil, false, fmt.Errorf("decode check-run annotations: %w", ShownErr(err))
 		}
 		for _, annotation := range page {
@@ -145,7 +144,7 @@ func (c *Client) CreateCheckRun(ctx context.Context, token, owner, repo string, 
 	var answer struct {
 		ID int64 `json:"id"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil || answer.ID == 0 {
+	if err := body.Decode(&answer); err != nil || answer.ID == 0 {
 		return 0, fmt.Errorf("check run %q of %s/%s at %s: GitHub answered 201 with no run id (%v)", run.Name, owner, repo, run.HeadSHA, err)
 	}
 	return answer.ID, nil
@@ -206,7 +205,7 @@ func (c *Client) CheckRunsAt(ctx context.Context, token, owner, repo, sha, name 
 				} `json:"app"`
 			} `json:"check_runs"`
 		}
-		if err := json.Unmarshal(body, &answer); err != nil {
+		if err := body.Decode(&answer); err != nil {
 			return nil, false, err
 		}
 		for _, run := range answer.Runs {

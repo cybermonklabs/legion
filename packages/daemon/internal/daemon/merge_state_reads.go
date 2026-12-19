@@ -383,8 +383,8 @@ func (w *workflowRuntime) baseRepository(pr record.PullRequest) (ghrepo.Reposito
 // at, and on the base GitHub's answer pull names, which that read's apply records too - or on the
 // record's own base when GitHub named none, as a read that failed names none.
 func followed(pr record.PullRequest, pull githubPullRequest) record.PullRequest {
-	if pull.Base.Ref != "" {
-		pr.Base = pull.Base.Ref
+	if pull.Base.Ref.Name != "" {
+		pr.Base = pull.Base.Ref.Name
 	}
 	return pr
 }

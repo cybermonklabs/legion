@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -314,7 +315,8 @@ func TestAReplyYieldsItsTextAndEachSourceOnce(t *testing.T) {
 
 // A search the provider answered with an error block, an error status (529, overloaded, and 401,
 // whose message echoes the key), or a body that is no Messages response is an error result naming
-// the cause, and never the key: a key the reply echoes is put out of the result and the log.
+// the cause, and never the key: a key the reply echoes prints redacted (oauth2call.Answer.Said) in
+// the result and the log.
 func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -327,7 +329,7 @@ func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 		{"a 529", reply{status: 529, body: `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`},
 			"Anthropic answered HTTP 529: overloaded_error: Overloaded", false},
 		{"a 401 echoing the key", reply{status: 401, body: `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key ` + key + `"}}`},
-			"Anthropic answered HTTP 401: authentication_error: invalid x-api-key [the provider's key]", true},
+			"Anthropic answered HTTP 401: authentication_error: invalid x-api-key [redacted]", true},
 		{"a body that does not decode", reply{body: "<html>the gateway</html>"},
 			"Anthropic's reply is no Messages response", false},
 	} {
@@ -337,7 +339,7 @@ func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 			if strings.Contains(result.Output, key) || strings.Contains(f.logs.String(), key) {
 				t.Errorf("the result %q or the log carries the key", result.Output)
 			}
-			if tc.redacted && !strings.Contains(f.logs.String(), "[the provider's key]") {
+			if tc.redacted && !strings.Contains(f.logs.String(), "[redacted]") {
 				t.Errorf("the log %s does not put the key the reply echoes out of it", f.logs)
 			}
 			if !result.IsError || !strings.HasPrefix(result.Output, "the web search failed: ") || !strings.Contains(result.Output, tc.cause) {
@@ -351,6 +353,24 @@ func TestEachFailedSearchIsAnErrorResultNamingItsCause(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAProviderRefusalPrintsItsWordsAsTheRuleReadsThem: Anthropic, or whatever answers in its place,
+// refuses a search with 401, the error object's message words that quote a URL with made-up
+// credentials. The error result and its log line name the refusal with each credential redacted
+// (statusCause, oauth2call.Answer.Said). They printed the message as it came. Captures
+// websearch.answer-words/status.
+func TestAProviderRefusalPrintsItsWordsAsTheRuleReadsThem(t *testing.T) {
+	body, err := json.Marshal(map[string]any{"type": "error", "error": map[string]string{"type": "authentication_error", "message": oauth2calltest.Words}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFixture(t, bounds, reply{status: http.StatusUnauthorized, body: string(body)})
+	result := f.answer.Run(context.Background(), call(1, 1, "plum"))
+	if !result.IsError || !strings.Contains(result.Output, "Anthropic answered HTTP 401: authentication_error: ") {
+		t.Fatalf("the search answered %+v, want an error result naming the 401 and its type", result)
+	}
+	oauth2calltest.RequireNone(t, "websearch.answer-words/status", result.Output+"\n"+f.logs.String())
 }
 
 // An answers.providers.anthropic.base_url whose made-up password holds an unencoded "@" leaves the

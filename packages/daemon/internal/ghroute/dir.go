@@ -129,7 +129,9 @@ func ForkRepository(ownersDir, owner, name string) (repo ghrepo.Repository, ok b
 // fork <repo> routes to <dir> through its parent <full name>`, or `its source`. Where the parent
 // routes nowhere, the error names repo and the parent, why the parent did not route, and that the
 // source was not tried; otherwise it names repo, the parent and the source, and why each did not
-// answer.
+// answer. A full name that is not `owner/name` as GitHub names one (ghrepo.Parse) routes nowhere
+// and is named as no repository, never printed: it is GitHub's word, and only a name of that
+// shape prints.
 func ForkDir(ownersDir string, repo ghrepo.Repository, parent, source string) (dir, route string, err error) {
 	tried := make([]string, 0, 2)
 	for _, upstream := range []struct {
@@ -140,45 +142,41 @@ func ForkDir(ownersDir string, repo ghrepo.Repository, parent, source string) (d
 			tried = append(tried, "GitHub names no "+upstream.role)
 			continue
 		}
-		if err = upstreamOwnerServed(ownersDir, upstream.fullName); err != nil {
-			tried = append(tried, fmt.Sprintf("the %s %s, since %v", upstream.role, upstream.fullName, err))
+		named, unnamed := ghrepo.Parse("GitHub's full_name", upstream.fullName)
+		if unnamed != nil {
+			tried = append(tried, fmt.Sprintf("the %s, whose full_name names no repository GitHub could hold", upstream.role))
 			continue
 		}
-		if dir, err = upstreamDir(ownersDir, upstream.fullName); err == nil {
-			return dir, fmt.Sprintf("the fork %s routes to %s through its %s %s", repo, dir, upstream.role, upstream.fullName), nil
+		if err = upstreamOwnerServed(ownersDir, named); err != nil {
+			tried = append(tried, fmt.Sprintf("the %s %s, since %v", upstream.role, named, err))
+			continue
+		}
+		if dir, err = upstreamDir(ownersDir, named); err == nil {
+			return dir, fmt.Sprintf("the fork %s routes to %s through its %s %s", repo, dir, upstream.role, named), nil
 		}
 		if upstream.role == "parent" {
 			return "", "", fmt.Errorf("GitHub answers that %s is a fork of %s, whose owner the bundle holds a directory for, and a request for %s answers nothing, so the fork gets nothing either and its source is not tried: %v",
-				repo, upstream.fullName, upstream.fullName, err)
+				repo, named, named, err)
 		}
-		tried = append(tried, fmt.Sprintf("the %s %s, since %v", upstream.role, upstream.fullName, err))
+		tried = append(tried, fmt.Sprintf("the %s %s, since %v", upstream.role, named, err))
 	}
 	return "", "", fmt.Errorf("GitHub answers that %s is a fork, and neither repository it comes from routes to a directory of the bundle: %s",
 		repo, strings.Join(tried, "; "))
 }
 
-// upstreamDir is the gh directory DirFor routes the repository fullName to, as GitHub spells it:
+// upstreamDir is the gh directory DirFor routes the repository upstream to, as GitHub spells it:
 // its owner lowercased, as a request's owner is, and its name keyed as the bundle keys one
-// (ghconfig.RepositoryName). A fullName that ghrepo.Parse refuses routes nowhere, so no name in
-// GitHub's answer can name a path outside the bundle.
-func upstreamDir(ownersDir, fullName string) (string, error) {
-	upstream, err := ghrepo.Parse("GitHub's full_name", fullName)
-	if err != nil {
-		return "", err
-	}
+// (ghconfig.RepositoryName). upstream is a name ghrepo.Parse took, so no name in GitHub's answer
+// can name a path outside the bundle.
+func upstreamDir(ownersDir string, upstream ghrepo.Repository) (string, error) {
 	return DirFor(ownersDir, strings.ToLower(upstream.Owner()), ghconfig.RepositoryName(upstream.Name()))
 }
 
 // upstreamOwnerServed is nil where the bundle under ownersDir holds a directory for the owner of
-// the repository fullName, as GitHub spells it, keyed as upstreamDir keys it (lowercased), and
-// otherwise the error that says why not: ownerDir's refusal, in the words a request for a
-// repository of that owner is refused with, or ghrepo.Parse's refusal of a fullName, which then
-// names no owner.
-func upstreamOwnerServed(ownersDir, fullName string) error {
-	upstream, err := ghrepo.Parse("GitHub's full_name", fullName)
-	if err != nil {
-		return err
-	}
-	_, err = ownerDir(ownersDir, strings.ToLower(upstream.Owner()))
+// the repository upstream, as GitHub spells it, keyed as upstreamDir keys it (lowercased), and
+// otherwise ownerDir's refusal, in the words a request for a repository of that owner is refused
+// with. upstream is a name ghrepo.Parse took.
+func upstreamOwnerServed(ownersDir string, upstream ghrepo.Repository) error {
+	_, err := ownerDir(ownersDir, strings.ToLower(upstream.Owner()))
 	return err
 }

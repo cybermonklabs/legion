@@ -92,7 +92,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		}
 		row := seedPending(t, pool, records, pending)
 		client := &forwardMergeDispatch{
-			err: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no route for GET /api/v2/repositories/acme/widgets/forward-merge"},
+			err: dispatchRefusal(http.StatusNotFound, "NOT_FOUND", "no route for GET /api/v2/repositories/acme/widgets/forward-merge"),
 		}
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
 		runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, handlers: []intake.Handler{engine}}

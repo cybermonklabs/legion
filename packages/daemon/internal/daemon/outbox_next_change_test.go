@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -124,7 +125,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("call Dispatch POST /api/v2/issues/LEGION-208/status-writes: read tcp: connection reset by peer")
 	refused := func(status int, code string) error {
-		return &dispatch.Error{Status: status, Code: code, Message: "refused " + code, Echoed: true}
+		return &dispatch.Error{Status: status, Code: oauth2calltest.Said(code), Message: "refused " + code, Echoed: true}
 	}
 	issueChanged := refused(http.StatusConflict, "ISSUE_CHANGED")
 	keyCommitted := refused(http.StatusConflict, dispatch.IdempotencyKeyCommitted)
@@ -551,7 +552,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			refused(http.StatusForbidden, "ACTOR_SESSION_MISMATCH"),
 			refused(http.StatusConflict, dispatch.ParentContended),
 		} {
-			t.Run(refusal.(*dispatch.Error).Code, func(t *testing.T) {
+			t.Run(refusal.(*dispatch.Error).Code.String(), func(t *testing.T) {
 				t.Parallel()
 				r := newNextChangeRig(t, markedAnswer{err: refusal}, markedAnswer{landed: true})
 				r.wantRetried(r.run())
@@ -599,7 +600,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r.client.eventLog = append(r.client.eventLog, markedStatusEvent(nextChangeKey, nextChangeSeq-1, "todo", uuid.NewString()))
 			err := r.run()
 			var refusal *dispatch.Error
-			if err == nil || !permanentRefusal(r.row, err) || !errors.As(err, &refusal) || refusal.Code != dispatch.WriteIDTaken {
+			if err == nil || !permanentRefusal(r.row, err) || !errors.As(err, &refusal) || !refusal.Code.Equal(dispatch.WriteIDTaken) {
 				t.Fatalf("the run = %v, want Dispatch's WRITE_ID_TAKEN as a permanent refusal, which the outbox finishes refused", err)
 			}
 			if r.rowLeft() {

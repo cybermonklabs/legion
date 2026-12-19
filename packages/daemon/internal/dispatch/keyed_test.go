@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 )
 
 // The verdict of a keyed write's answer is the agents' client's (packages/envoy-client/src/
@@ -47,7 +49,7 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 		{name: "a 403 from a layer before the key", status: 403, code: "PROJECT_SCOPE", want: Unsettled},
 		{name: "a 403 the handler stored", status: 403, code: "PROJECT_SCOPE", echoed: true, want: Refused},
 	} {
-		if got := KeyedVerdict(tc.status, tc.code, tc.echoed, tc.replayed); got != tc.want {
+		if got := KeyedVerdict(tc.status, oauth2calltest.Said(tc.code), tc.echoed, tc.replayed); got != tc.want {
 			t.Errorf("%s: KeyedVerdict(%d, %q, echoed %v, replayed %v) = %d, want %d", tc.name, tc.status, tc.code, tc.echoed, tc.replayed, got, tc.want)
 		}
 	}
@@ -70,7 +72,7 @@ func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
 		{"other 503", http.StatusServiceUnavailable, "UNAVAILABLE", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Unlanded(&Error{Status: tc.status, Code: tc.code}); got != tc.want {
+			if got := Unlanded(&Error{Status: tc.status, Code: oauth2calltest.Said(tc.code)}); got != tc.want {
 				t.Fatalf("Unlanded(%d, %q) = %t, want %t", tc.status, tc.code, got, tc.want)
 			}
 		})
@@ -117,7 +119,7 @@ func TestSetAcceptanceStatusSendsItsKeyAndReadsItsEcho(t *testing.T) {
 	echo, replay, status = true, true, http.StatusConflict
 	_, err = client.SetAcceptanceStatus(context.Background(), write)
 	var refusal *Error
-	if !errors.As(err, &refusal) || refusal.Code != "ISSUE_CHANGED" || !refusal.Echoed || !refusal.Replayed || VerdictOf(err) != Refused {
+	if !errors.As(err, &refusal) || !refusal.Code.Equal("ISSUE_CHANGED") || !refusal.Echoed || !refusal.Replayed || VerdictOf(err) != Refused {
 		t.Fatalf("a replayed refusal = %#v; want ISSUE_CHANGED, echoed and replayed, refused", err)
 	}
 }

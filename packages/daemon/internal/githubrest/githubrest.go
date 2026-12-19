@@ -5,6 +5,7 @@ package githubrest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/redirects"
 )
 
 // RepositoryAPI is repository's REST base under endpoint, GitHub's API root; empty is
@@ -38,16 +43,27 @@ func APIRoot(endpoint string) string {
 }
 
 // clients are the HTTP clients every Client call goes through (SetTransport): follow, which
-// follows redirects Go's own way, for every call but a page read's, and paged, which follows none,
-// for page reads (GetPage, GetPages and GetListPages). Nil is http.DefaultClient and unfollowed.
-type clients struct{ follow, paged *http.Client }
+// follows redirects Go's own way, for a daemon reader that builds its own requests (HTTPClient);
+// origin, follow's transport following a redirect only on the origin its call was sent to
+// (redirects.SameOrigin), for every Client call but a page read's; and paged, which follows none,
+// for page reads (GetPage and GetPages). Nil is http.DefaultClient, withinOrigin and unfollowed.
+type clients struct{ follow, origin, paged *http.Client }
 
-// client is the clients every Client call goes through (SetTransport), nil for http.DefaultClient
-// and unfollowed.
+// client is the clients every Client call goes through (SetTransport), nil for http.DefaultClient,
+// withinOrigin and unfollowed.
 var client atomic.Pointer[clients]
 
-// unfollowed is the client page reads (GetPage, GetPages and GetListPages) send through while no
-// SetTransport set one: http.DefaultClient's transport, following no redirect.
+// withinOrigin is the client every Client call but a page read's sends through while no
+// SetTransport set one: http.DefaultClient's transport, following a redirect only to the scheme
+// and host the call was sent to (redirects.SameOrigin). GitHub answers a renamed repository's path
+// with a 301 to /repositories/<id> on its own host, which a read follows to the repository's name
+// now; a Location naming any other host is the answering party's own words, which a followed
+// redirect would make the next URL asked with the installation token, so it is the answer, refused
+// by its status (an *Answer).
+var withinOrigin = redirects.SameOrigin(http.DefaultClient)
+
+// unfollowed is the client page reads (GetPage and GetPages) send through while no SetTransport
+// set one: http.DefaultClient's transport, following no redirect.
 var unfollowed = &http.Client{CheckRedirect: stopAtRedirect}
 
 // stopAtRedirect is the redirect policy of the page-reading client: it follows none, and answers
@@ -68,14 +84,15 @@ func SetTransport(rt http.RoundTripper) {
 		client.Store(nil)
 		return
 	}
-	client.Store(&clients{follow: &http.Client{Transport: rt}, paged: &http.Client{Transport: rt, CheckRedirect: stopAtRedirect}})
+	follow := &http.Client{Transport: rt}
+	client.Store(&clients{follow: follow, origin: redirects.SameOrigin(follow), paged: &http.Client{Transport: rt, CheckRedirect: stopAtRedirect}})
 }
 
-// HTTPClient is the client every Client call but a page read's goes through now: one on the
-// transport SetTransport set, else http.DefaultClient. It is for a daemon reader of GitHub that
-// builds its own requests, such as the leak check's read of a tarball (leakguard.Source), so its
-// calls count as every Client call does. It follows redirects Go's own way, as http.DefaultClient
-// does, dropping Authorization on the way to another host.
+// HTTPClient is the client of the transport SetTransport set, else http.DefaultClient. It is for a
+// daemon reader of GitHub that builds its own requests, such as the leak check's read of a tarball
+// (leakguard.Source), so its calls count as every Client call does. It follows redirects Go's own
+// way, as http.DefaultClient does, dropping Authorization on the way to another host; a Client's
+// own calls go through its transport following a redirect only on their own origin (callClient).
 func HTTPClient() *http.Client {
 	if held := client.Load(); held != nil {
 		return held.follow
@@ -83,8 +100,17 @@ func HTTPClient() *http.Client {
 	return http.DefaultClient
 }
 
-// pagedClient is the client page reads (GetPage, GetPages and GetListPages) go through now:
-// HTTPClient's transport, following no redirect.
+// callClient is the client every Client call but a page read's goes through now: HTTPClient's
+// transport, following a redirect only on the origin the call was sent to (withinOrigin).
+func callClient() *http.Client {
+	if held := client.Load(); held != nil {
+		return held.origin
+	}
+	return withinOrigin
+}
+
+// pagedClient is the client page reads (GetPage and GetPages) go through now: HTTPClient's
+// transport, following no redirect.
 func pagedClient() *http.Client {
 	if held := client.Load(); held != nil {
 		return held.paged
@@ -93,10 +119,18 @@ func pagedClient() *http.Client {
 }
 
 // Client calls GitHub with an installation token. Its API is a REST base, which Get, GetHeaders,
-// Post, PostStatus, Patch, GetPage, GetPages and GetListPages take paths under: a repository's
-// (RepositoryAPI), or GitHub's root (APIRoot) for a call that names no repository. An empty
-// endpoint is api.github.com. A client whose API is GitHub's GraphQL endpoint (GraphQLEndpoint)
-// sends queries (GraphQL) instead.
+// Post, PostStatus, Patch, GetPage and GetPages take paths under: a repository's (RepositoryAPI),
+// or GitHub's root (APIRoot) for a call that names no repository. An empty endpoint is
+// api.github.com. A client whose API is GitHub's GraphQL endpoint (GraphQLEndpoint) sends queries
+// (GraphQL) instead. Its calls follow a redirect only on the origin they were sent to
+// (callClient), and a page read follows none (GetPage).
+//
+// Get, Post and GetPages also take shown, the name a failure of the call prints for it (call): a
+// path that holds another party's words - an account GitHub named, a branch GitHub answered -
+// holds them as they came, and GitHub's answer to it, or the error of a request that got no
+// answer, would print them so; its caller passes the path as a message may print it instead. ""
+// names the call by its path, as a path the daemon wrote is named, and so do the calls that take
+// no shown.
 //
 // ETags, when set, makes every GET the client sends conditional: it carries the ETag GitHub last
 // answered for the same URL under the same Scope (If-None-Match), and GitHub's 304, which says the
@@ -120,9 +154,10 @@ func (c Client) WithETags(etags *ETags) Client {
 	return c
 }
 
-// Get reads path under the client's REST base into into. An answer other than 2xx is an *Answer.
-func (c Client) Get(ctx context.Context, path string, into any) error {
-	_, _, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
+// Get reads path under the client's REST base into into, naming the read shown when it fails
+// (Client). An answer other than 2xx is an *Answer.
+func (c Client) Get(ctx context.Context, path, shown string, into any) error {
+	_, _, err := c.call(ctx, http.MethodGet, c.API+path, shown, nil, into)
 	return err
 }
 
@@ -132,35 +167,40 @@ func (c Client) Get(ctx context.Context, path string, into any) error {
 // into into, and from its workflows read, which an answer other than 2xx names as well. A call
 // that got no answer returns no headers.
 func (c Client) GetHeaders(ctx context.Context, path string, into any) (http.Header, error) {
-	_, headers, err := c.call(ctx, http.MethodGet, c.API+path, nil, into)
+	_, headers, err := c.call(ctx, http.MethodGet, c.API+path, "", nil, into)
 	return headers, err
 }
 
 // GetRaw reads path under the client's REST base with GitHub's raw media type (rawAccept) and
 // answers GitHub's body as it sent it, not decoded from JSON: the contents API's own bytes of a
-// file. Its GET is never conditional, whatever ETags the client holds, since what ETags keep is
-// keyed by URL alone and a raw answer is not the JSON one of the same URL. An answer other than
-// 2xx is an *Answer.
+// file, which are data and are handed on whole (oauth2call.Answer.StreamTo). Its GET is never
+// conditional, whatever ETags the client holds, since what ETags keep is keyed by URL alone and a
+// raw answer is not the JSON one of the same URL. An answer other than 2xx is an *Answer.
 func (c Client) GetRaw(ctx context.Context, path string) (string, error) {
 	c.ETags = nil
-	var body rawBody
-	if _, _, _, _, err := c.exchange(ctx, HTTPClient(), http.MethodGet, c.API+path, nil, &body, rawAccept); err != nil {
+	var read oauth2call.Answer
+	if _, _, _, _, err := c.exchange(ctx, false, http.MethodGet, c.API+path, "", nil, &read, rawAccept); err != nil {
 		return "", err
 	}
-	return string(body), nil
+	var body strings.Builder
+	if _, err := read.StreamTo(&body); err != nil {
+		return "", err
+	}
+	return body.String(), nil
 }
 
 // Post sends body, as JSON, to path under the client's API, and reads GitHub's answer into into
-// when into is not nil. An answer other than 2xx is an *Answer.
-func (c Client) Post(ctx context.Context, path string, body, into any) error {
-	_, err := c.send(ctx, http.MethodPost, path, body, into)
+// when into is not nil, naming the call shown when it fails (Client). An answer other than 2xx is
+// an *Answer.
+func (c Client) Post(ctx context.Context, path, shown string, body, into any) error {
+	_, err := c.send(ctx, http.MethodPost, path, shown, body, into)
 	return err
 }
 
 // Patch sends body, as JSON, to path under the client's API with PATCH, and reads GitHub's answer
 // into into when into is not nil. An answer other than 2xx is an *Answer.
 func (c Client) Patch(ctx context.Context, path string, body, into any) error {
-	_, err := c.send(ctx, http.MethodPatch, path, body, into)
+	_, err := c.send(ctx, http.MethodPatch, path, "", body, into)
 	return err
 }
 
@@ -169,17 +209,18 @@ func (c Client) Patch(ctx context.Context, path string, body, into any) error {
 // carries no body, when the base holds the head already. A 204 reads nothing into into. An answer
 // other than 2xx is an *Answer, and the status 0.
 func (c Client) PostStatus(ctx context.Context, path string, body, into any) (int, error) {
-	return c.send(ctx, http.MethodPost, path, body, into)
+	return c.send(ctx, http.MethodPost, path, "", body, into)
 }
 
 // send sends body, as JSON, to path under the client's API with method, reads GitHub's answer
-// into into when into is not nil, and answers GitHub's 2xx status.
-func (c Client) send(ctx context.Context, method, path string, body, into any) (int, error) {
+// into into when into is not nil, naming the call shown when it fails (Client), and answers
+// GitHub's 2xx status.
+func (c Client) send(ctx context.Context, method, path, shown string, body, into any) (int, error) {
 	encoded, err := json.Marshal(body)
 	if err != nil {
-		return 0, fmt.Errorf("encode %s %s: %w", method, path, err)
+		return 0, fmt.Errorf("encode %s %s: %w", method, cmp.Or(shown, path), err)
 	}
-	status, _, err := c.call(ctx, method, c.API+path, encoded, into)
+	status, _, err := c.call(ctx, method, c.API+path, shown, encoded, into)
 	return status, err
 }
 
@@ -203,21 +244,34 @@ func RetryAfter(err error) (time.Duration, Budget) {
 	return 0, ""
 }
 
-// spent is the budget a rate limit spent, read from its answer's headers and its body, body.
-// GitHub's secondary limit when the body names it (NamesSecondaryLimit), whatever
-// x-ratelimit-remaining says: octokit's throttling plugin, GitHub's own client, reads a message
-// saying "secondary rate" before that header, and this package reads the limit's older name,
-// "abuse detection mechanism", the same way. Else the secondary limit when the answer asks for a
-// Retry-After or leaves requests (no x-ratelimit-remaining: 0); and otherwise the primary budget
-// x-ratelimit-resource names, or the core budget, the REST API's own, when it names none.
-func spent(headers http.Header, body []byte) Budget {
-	if NamesSecondaryLimit(string(body)) || headers.Get("Retry-After") != "" || headers.Get("X-RateLimit-Remaining") != "0" {
+// spent is the budget a rate limit spent, read from its answer's headers and whether its body names
+// GitHub's secondary limit (named, namesSecondaryLimit): GitHub's secondary limit when the body
+// names it, whatever x-ratelimit-remaining says: octokit's throttling plugin, GitHub's own client,
+// reads a message saying "secondary rate" before that header, and this package reads the limit's
+// older name, "abuse detection mechanism", the same way. Else the secondary limit when the answer
+// asks for a Retry-After or leaves requests (no x-ratelimit-remaining: 0); and otherwise the
+// primary budget x-ratelimit-resource names, where it names a resource GitHub documents
+// (documentedResources), or the core budget, the REST API's own, when it names none or any other.
+// The header is the answering party's own words, which whatever answers in GitHub's place can
+// make an echo of the request's token, and a Budget is decided on and printed as it is (the
+// daemon's limitAttributes logs it), so only a name GitHub documents is kept as a Budget; the
+// header itself is kept for a log as the rule reads it (LimitHeaders.Resource).
+func spent(headers http.Header, named bool) Budget {
+	if named || headers.Get("Retry-After") != "" || headers.Get("X-RateLimit-Remaining") != "0" {
 		return BudgetSecondary
 	}
-	if resource := headers.Get("X-RateLimit-Resource"); resource != "" {
+	if resource := headers.Get("X-RateLimit-Resource"); slices.Contains(documentedResources, resource) {
 		return Budget(resource)
 	}
 	return BudgetCore
+}
+
+// documentedResources are the rate-limit resources x-ratelimit-resource names one of, the one a
+// request counted against: the objects under `resources` that GitHub's REST reference documents
+// for GET /rate_limit ("Rate limits for the REST API", "REST API endpoints for rate limits").
+var documentedResources = []string{
+	"core", "search", "code_search", "graphql", "integration_manifest", "dependency_snapshots", "dependency_sbom",
+	"code_scanning_upload", "code_scanning_autofix", "actions_runner_registration", "source_import", "scim", "copilot_usage_records",
 }
 
 // Page is one page of the JSON list GitHub answers at a path (GetPage): its items, and the next
@@ -236,7 +290,8 @@ type Page[T any] struct {
 // as a request of its own. A path, a next page or a redirect on another scheme or host than the
 // REST base's is refused before any request goes there, so the token goes nowhere but the API it
 // was configured for. A reader that keeps a budget of GETs so counts a redirect's GET as one, and
-// saves Next between its turns.
+// saves Next between its turns. A Next or Redirect is GitHub's words, which can echo the request's
+// token back, so a failure of its read names it continued, never by its URL (getPage).
 func GetPage[T any](ctx context.Context, c Client, path string) (Page[T], error) {
 	base, err := parseBase(c.API)
 	if err != nil {
@@ -246,51 +301,54 @@ func GetPage[T any](ctx context.Context, c Client, path string) (Page[T], error)
 }
 
 // GetPages reads every page of the JSON array GitHub answers at path, a hundred items to a page,
-// following the Link header's rel="next" until GitHub names none.
-func GetPages[T any](ctx context.Context, c Client, path string) ([]T, error) {
-	return getPages[T](ctx, c, path, "")
-}
-
-// GetListPages reads every page of the list GitHub answers at path as the field of a JSON object,
-// as its check-run and workflow-run lists answer ({"total_count": n, "check_runs": [...]}), paged as
-// GetPages pages an array. An answer without the field is an error, never an empty list.
-func GetListPages[T any](ctx context.Context, c Client, path, field string) ([]T, error) {
-	return getPages[T](ctx, c, path, field)
-}
-
-// maxRedirects is the most redirects in a row getPages sends the GETs of: where Go's own client
-// stops following them (http.Client's default CheckRedirect).
-const maxRedirects = 10
-
-// getPages is GetPages, one page (getPage) at a time, reading each page's items from the field of
-// the object it answers when field is not empty. It sends the GET a deferred redirect asks for
+// following the Link header's rel="next" until GitHub names none, naming the read shown when it
+// fails (Client). It reads one page (getPage) at a time, sends the GET a deferred redirect asks for
 // itself, as Go's own client follows one, and stops after maxRedirects of them in a row, where
-// Go's client stops. getPage refuses a next page or a redirect on another origin.
-func getPages[T any](ctx context.Context, c Client, path, field string) ([]T, error) {
+// Go's client stops. A next page or a redirect on another scheme or host than the REST base's is
+// refused, so the token goes nowhere but the API it was configured for.
+//
+// The next page's URL is what GitHub's Link header names (nextPage), and a redirect's what its
+// Location names: GitHub's words, or those of whatever answers in its place, which can echo the
+// request's token back. So nothing this returns names them: the refusal of one elsewhere names the
+// origin the token is sent to alone, and a later page's read is named by its number after the
+// read's own name, shown or else path, in place of the URL GitHub named for it (call). The first
+// page's read is named shown, as its caller asked.
+func GetPages[T any](ctx context.Context, c Client, path, shown string) ([]T, error) {
 	base, err := parseBase(c.API)
 	if err != nil {
 		return nil, err
 	}
+	name := cmp.Or(shown, path)
 	var all []T
-	redirects := 0
+	followed := 0
+	n := 1
 	for target := path; target != ""; {
-		page, err := getPage[T](ctx, c, base, target, field)
+		pageName := shown
+		if n > 1 {
+			pageName = fmt.Sprintf("%s (page %d)", name, n)
+		}
+		page, err := getPage[T](ctx, c, base, target, pageName)
 		if err != nil {
 			return nil, err
 		}
 		if page.Redirect != "" {
-			if redirects++; redirects == maxRedirects {
-				return nil, fmt.Errorf("GET %s: stopped after %d redirects", path, maxRedirects)
+			if followed++; followed == maxRedirects {
+				return nil, fmt.Errorf("GET %s: stopped after %d redirects", cmp.Or(pageName, path), maxRedirects)
 			}
 			target = page.Redirect
 			continue
 		}
-		redirects = 0
+		followed = 0
 		all = append(all, page.Items...)
 		target = page.Next
+		n++
 	}
 	return all, nil
 }
+
+// maxRedirects is the most redirects in a row GetPages sends the GETs of: where Go's own client
+// stops following them (http.Client's default CheckRedirect).
+const maxRedirects = 10
 
 // parseBase parses api, a Client's REST base.
 func parseBase(api string) (*url.URL, error) {
@@ -301,16 +359,22 @@ func parseBase(api string) (*url.URL, error) {
 	return base, nil
 }
 
-// getPage is GetPage, reading the page's items from the field of the object it answers when field
-// is not empty. It sends one GET, through pagedClient, which follows no redirect. A path that is
-// an absolute URL is a Next or Redirect an earlier page named, sent as it is; any other path is
-// under the REST base, asking a hundred items to a page. A path, a next page or a redirect on
-// another scheme or host than the REST base's is refused (onOrigin), the path before any request.
-func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field string) (Page[T], error) {
+// continued is what a page read names a Next or Redirect an earlier page named by, where its
+// caller gives the read no name: the URL is GitHub's words, which can echo the request's token
+// back.
+const continued = "(a page GitHub named)"
+
+// getPage is GetPage, naming the read shown when it fails. It sends one GET, through pagedClient,
+// which follows no redirect. A path that is an absolute URL is a Next or Redirect an earlier page
+// named, sent as it is and named continued where shown is ""; any other path is under the REST
+// base, asking a hundred items to a page. A path, a next page or a redirect on another scheme or
+// host than the REST base's is refused (onOrigin), the path before any request.
+func getPage[T any](ctx context.Context, c Client, base *url.URL, path, shown string) (Page[T], error) {
 	target := path
 	if continuation, err := url.Parse(path); err == nil && continuation.IsAbs() {
+		shown = cmp.Or(shown, continued)
 		if !sameOrigin(continuation, base) {
-			return Page[T]{}, offOrigin(path, "it", base)
+			return Page[T]{}, offOrigin(shown, "it", base)
 		}
 	} else {
 		separator := "?"
@@ -320,40 +384,28 @@ func getPage[T any](ctx context.Context, c Client, base *url.URL, path, field st
 		target = c.API + path + separator + "per_page=100"
 	}
 	var page []T
-	var object map[string]json.RawMessage
-	var into any = &page
-	if field != "" {
-		into = &object
-	}
-	_, next, redirect, _, err := c.exchange(ctx, pagedClient(), http.MethodGet, target, nil, into, restAccept)
+	_, next, redirect, _, err := c.exchange(ctx, true, http.MethodGet, target, shown, nil, &page, restAccept)
 	if err != nil {
 		return Page[T]{}, err
 	}
+	name := cmp.Or(shown, path)
 	if redirect != "" {
 		if !onOrigin(redirect, base) {
-			return Page[T]{}, offOrigin(path, fmt.Sprintf("GitHub's redirect to %q", redirect), base)
+			return Page[T]{}, offOrigin(name, "GitHub's redirect", base)
 		}
 		return Page[T]{Redirect: redirect}, nil
 	}
-	if field != "" {
-		list, ok := object[field]
-		if !ok {
-			return Page[T]{}, fmt.Errorf("GitHub answered GET %s with no %q list", path, field)
-		}
-		if err := json.Unmarshal(list, &page); err != nil {
-			return Page[T]{}, fmt.Errorf("decode the %q list GitHub answered GET %s with: %w", field, path, err)
-		}
-	}
 	if next != "" && !onOrigin(next, base) {
-		return Page[T]{}, offOrigin(path, fmt.Sprintf("GitHub's next page %q", next), base)
+		return Page[T]{}, offOrigin(name, "GitHub's next page", base)
 	}
 	return Page[T]{Items: page, Next: next}, nil
 }
 
 // offOrigin is the refusal of what, a continuation, redirect or next page, that is not on base's
-// origin.
-func offOrigin(path, what string, base *url.URL) error {
-	return fmt.Errorf("GET %s: %s is not on %s://%s, the only origin sent the token", path, what, base.Scheme, base.Host)
+// origin, in the read named name. It names the origin the token is sent to alone: the URL GitHub
+// named is its words, which can echo the request's token back.
+func offOrigin(name, what string, base *url.URL) error {
+	return fmt.Errorf("GET %s: %s is not on %s://%s, the only origin sent the token", name, what, base.Scheme, base.Host)
 }
 
 // onOrigin says whether raw, a URL GitHub named or a caller passed on, is on base's scheme and
@@ -376,39 +428,53 @@ const restAccept = "application/vnd.github+json"
 // API answers a file's own bytes.
 const rawAccept = "application/vnd.github.raw+json"
 
-// rawBody is the answer GetRaw reads: decode keeps GitHub's body whole in it rather than decoding
-// JSON.
-type rawBody []byte
-
-// decode reads body, an answer GitHub sent, into into: whole into a *rawBody (GetRaw), and as
-// JSON into anything else.
-func decode(body []byte, into any) error {
-	if raw, ok := into.(*rawBody); ok {
-		*raw = body
+// decode reads read, an answer GitHub sent, into into: the answer itself into an
+// *oauth2call.Answer, for a caller that reads it on its own (GetRaw, GraphQL), and as JSON into
+// anything else (oauth2call.Answer.Decode), whose error quotes no value of the answer.
+func decode(read oauth2call.Answer, into any) error {
+	if whole, ok := into.(*oauth2call.Answer); ok {
+		*whole = read
 		return nil
 	}
-	return json.Unmarshal(body, into)
+	return read.Decode(into)
 }
 
 // call sends method to target, with body as JSON when it is not nil, reads a 2xx answer into into
 // when into is not nil and the answer is not a 204, which carries no body, and returns GitHub's
-// 2xx status and response headers. An answer other than 2xx is an *Answer, and the status 0; when
+// 2xx status and response headers. The answer is read through oauth2call.ReadAnswer: an answer
+// other than 2xx is an *Answer, and the status 0, decided on as it came and printed as the rule
+// reads it, with the token the call carried redacted, and a decode's error quotes no value. When
 // it is a rate limit, it names the budget spent, the REST API's core budget when GitHub names no
 // other. A GET of a client with ETags is conditional (Client.ETags): GitHub's 304 is read as the
 // answer kept for target, with the status 200.
-func (c Client) call(ctx context.Context, method, target string, body []byte, into any) (int, http.Header, error) {
-	status, _, _, headers, err := c.exchange(ctx, HTTPClient(), method, target, body, into, restAccept)
-	return status, headers, err
+//
+// A failure names the call shown, its caller's name for it (Client), wherever it would name
+// target: GitHub's answer's path (refusal) and the error of a request that got no answer
+// (redact.Unanswered, which prints none of net/http's own words for it). With shown "" each names
+// target as it is, the latter through the URL rule.
+func (c Client) call(ctx context.Context, method, target, shown string, body []byte, into any) (int, http.Header, error) {
+	status, _, _, response, err := c.exchange(ctx, false, method, target, shown, body, into, restAccept)
+	if response == nil {
+		return status, nil, err
+	}
+	return status, response.Header, err
 }
 
-// exchange is call with accept as the request's Accept header, sent through through: HTTPClient,
-// which follows redirects Go's own way, or pagedClient, which follows none. A redirect through
-// pagedClient is returned as redirect, the URL its Location names resolved against target, with
-// the status 0 and no body read into into: the caller sends that GET itself, or refuses it. Its
-// body is never read whole: as Go's own client does with a redirect's, it is drained
-// (redirectDrain) only where its declared length is unknown or no longer than that bound, and
-// closed unread otherwise, so a connection cut in it fails nothing.
-func (c Client) exchange(ctx context.Context, through *http.Client, method, target string, body []byte, into any, accept string) (status int, next, redirect string, headers http.Header, err error) {
+// exchange is call with accept as the request's Accept header, answering GitHub's response, its
+// body closed, wherever one arrived. A page read (paged) is sent through pagedClient, which follows
+// no redirect, and every other call through callClient, which follows one only on the origin the
+// call was sent to. A redirect a page read gets is returned as redirect, the URL its Location
+// names resolved against target, with the status 0 and no body read into into: the caller sends
+// that GET itself, or refuses it. Its body is never read whole: as Go's own client does with a
+// redirect's, it is drained (redirectDrain) only where its declared length is unknown or no longer
+// than that bound, and closed unread otherwise, so a connection cut in it fails nothing. A
+// redirect any other call gets is one callClient did not follow, off the call's origin: GitHub's
+// answer, refused by its status.
+func (c Client) exchange(ctx context.Context, paged bool, method, target, shown string, body []byte, into any, accept string) (status int, next, redirect string, response *http.Response, err error) {
+	through := callClient()
+	if paged {
+		through = pagedClient()
+	}
 	var retainPrice func([]byte)
 	if accept == graphQLAccept {
 		if pricing, ok := through.Transport.(interface {
@@ -424,7 +490,7 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target, payload)
 	if err != nil {
-		return 0, "", "", nil, err
+		return 0, "", "", nil, redact.Unanswered(err, nil, shown)
 	}
 	request.Header.Set("Authorization", "Bearer "+c.Token)
 	request.Header.Set("Accept", accept)
@@ -440,47 +506,51 @@ func (c Client) exchange(ctx context.Context, through *http.Client, method, targ
 			request.Header.Set("If-None-Match", kept.etag)
 		}
 	}
-	response, err := through.Do(request)
+	response, err = through.Do(request)
 	if err != nil {
-		return 0, "", "", nil, err
+		return 0, "", "", nil, redact.Unanswered(err, request, shown)
 	}
 	defer response.Body.Close()
-	if location := response.Header.Get("Location"); location != "" && redirected(response.StatusCode) {
-		// Only a client that follows no redirect gets here: HTTPClient follows each of these.
+	if location := response.Header.Get("Location"); paged && location != "" && redirected(response.StatusCode) {
 		if response.ContentLength == -1 || response.ContentLength <= redirectDrain {
-			_, _ = io.CopyN(io.Discard, response.Body, redirectDrain)
+			// ReadAnswer reads one byte past its limit to tell a longer body: redirectDrain bytes.
+			_, _ = oauth2call.ReadAnswer(response, redirectDrain-1)
 		}
 		resolved, err := request.URL.Parse(location)
 		if err != nil {
-			return 0, "", "", response.Header, fmt.Errorf("%s %s: GitHub's redirect to %q: %w", method, c.answerPath(request.URL), location, err)
+			return 0, "", "", response, fmt.Errorf("%s %s: GitHub answered a redirect whose Location does not parse (the Location is not printed: it is GitHub's own words)",
+				method, cmp.Or(shown, c.answerPath(request.URL)))
 		}
-		return 0, "", resolved.String(), response.Header, nil
+		return 0, "", resolved.String(), response, nil
 	}
-	answer, err := io.ReadAll(response.Body)
+	read, err := oauth2call.ReadAnswer(response, 64<<20)
 	if retainPrice != nil {
-		retainPrice(answer)
+		oauth2call.Holds(read, func(answer []byte) bool {
+			retainPrice(answer)
+			return false
+		})
 	}
 	if err != nil {
-		return 0, "", "", response.Header, err
+		return 0, "", "", response, err
 	}
 	if response.StatusCode == http.StatusNotModified && kept.etag != "" {
 		// Unchanged since the answer kept for target: that answer is GitHub's answer now.
 		if into == nil {
-			return http.StatusOK, kept.next, "", response.Header, nil
+			return http.StatusOK, kept.next, "", response, nil
 		}
-		return http.StatusOK, kept.next, "", response.Header, decode(kept.body, into)
+		return http.StatusOK, kept.next, "", response, decode(kept.read, into)
 	}
 	if response.StatusCode < 200 || response.StatusCode > 299 {
-		return 0, "", "", response.Header, c.refusal(method, request.URL, response, answer)
+		return 0, "", "", response, c.refusal(method, request.URL, shown, response, read)
 	}
 	next = nextPage(response.Header.Get("Link"))
 	if conditional {
-		c.ETags.keep(cacheKey, response.Header.Get("ETag"), answer, next)
+		c.ETags.keep(cacheKey, response.Header.Get("ETag"), read, next)
 	}
 	if into == nil || response.StatusCode == http.StatusNoContent {
-		return response.StatusCode, next, "", response.Header, nil
+		return response.StatusCode, next, "", response, nil
 	}
-	return response.StatusCode, next, "", response.Header, decode(answer, into)
+	return response.StatusCode, next, "", response, decode(read, into)
 }
 
 // redirectDrain is the most of a redirect's body exchange reads, and discards, before it closes
@@ -499,22 +569,34 @@ func redirected(status int) bool {
 }
 
 // refusal is response, GitHub's answer other than 2xx to method at target, as the *Answer its
-// caller returns (AnswerOf), naming the path under the client's API (answerPath).
-func (c Client) refusal(method string, target *url.URL, response *http.Response, body []byte) *Answer {
-	return AnswerOf(method, c.answerPath(target), response, body)
+// caller returns (AnswerOf), naming the call shown, or, when shown is "", by the path under the
+// client's API (answerPath).
+func (c Client) refusal(method string, target *url.URL, shown string, response *http.Response, read oauth2call.Answer) *Answer {
+	path := shown
+	if path == "" {
+		path = c.answerPath(target)
+	}
+	return AnswerOf(method, path, response, read)
 }
 
-// AnswerOf is response, GitHub's answer other than 2xx to method at path, whose body is body, as an
-// *Answer: the status, the body as GitHub sent it, the rate-limit headers as GitHub sent them,
-// whether the answer is GitHub's rate limit (RateLimited) and, when it is, how long to wait
-// (retryAfter) and which budget it spent (spent) — the REST API's core budget when GitHub names no
-// other. Client builds every answer it returns with it, and appauth builds the one its own errors
-// carry (appauth.AnswerError), so both read GitHub's answers one way.
-func AnswerOf(method, path string, response *http.Response, body []byte) *Answer {
-	refused := &Answer{Method: method, Path: path, Status: response.StatusCode, Body: strings.TrimSpace(string(body)),
-		RateLimited: RateLimited(response, body), RetryAfter: retryAfter(response, body, time.Now()), Limit: limitHeaders(response.Header)}
-	if refused.RateLimited {
-		refused.Budget = spent(response.Header, body)
+// AnswerOf is response, GitHub's answer other than 2xx to method at path, read as read
+// (oauth2call.ReadAnswer: Client's call and appauth's refusalBody read it so), as an *Answer: the
+// status, the body as the rule prints it - GitHub's words, with the token the call carried
+// redacted - the rate-limit headers as GitHub sent them, whether the answer is GitHub's rate limit
+// (RateLimited) and, when it is, how long to wait (retryAfter) and which budget it spent (spent) —
+// the REST API's core budget when GitHub names no other. What the answer is, is decided on the body
+// as it came, never on the rule's reading of it, which is for what the answer prints: the rule
+// prints a whole body whose one URL sits beside a JSON quote as not readable, as GitHub's own
+// documentation URL does, and cuts a word that holds a run of the token the call carried. Client
+// builds every answer it returns with it, and appauth builds the one its own errors carry
+// (appauth.AnswerError), so both read GitHub's answers one way.
+func AnswerOf(method, path string, response *http.Response, read oauth2call.Answer) *Answer {
+	named := oauth2call.Holds(read, namesSecondaryLimit)
+	limited := rateLimited(response, named)
+	refused := &Answer{Method: method, Path: path, Status: response.StatusCode, Body: strings.TrimSpace(read.Words().String()),
+		RateLimited: limited, RetryAfter: retryAfter(response, limited, time.Now()), Limit: limitHeaders(response), read: read}
+	if limited {
+		refused.Budget = spent(response.Header, named)
 	}
 	return refused
 }
@@ -524,8 +606,9 @@ func (c Client) answerPath(target *url.URL) string { return PathUnder(c.API, tar
 
 // PathUnder is the path an Answer names for target, its query left out: the path under api, or
 // GitHub's whole path for a URL outside it, such as a later page GitHub names under
-// /repositories/<id>/. Client names its answers' paths so (answerPath), and appauth names those its
-// errors carry so under its own base URL (appauth.AnswerError).
+// /repositories/<id>/, which GetPages names by its number instead. Client names its answers'
+// paths so where its caller gives the call no name of its own (refusal), and appauth names those
+// its errors carry so under its own base URL (appauth.AnswerError).
 func PathUnder(api string, target *url.URL) string {
 	if base, err := url.Parse(api); err == nil {
 		if rest, found := strings.CutPrefix(target.Path, base.Path); found && strings.HasPrefix(rest, "/") {
@@ -543,53 +626,59 @@ func PathUnder(api string, target *url.URL) string {
 // guard reads no answer as a limit less often than before.
 var secondaryLimitMessages = []string{"secondary rate limit", "secondary rate-limit", "abuse detection mechanism"}
 
-// RateLimited says whether response, whose body is body, is GitHub's rate limit: a 429, or a 403
-// carrying x-ratelimit-remaining: 0 or a retry-after, or one whose body says it is the secondary
-// limit, which GitHub's REST documentation allows with neither header set. Those are the statuses
-// GitHub documents a limit on; a caller that reads another status as an answer of its own asks
-// RateLimitSignals before it does.
-func RateLimited(response *http.Response, body []byte) bool {
+// rateLimited says whether response is GitHub's rate limit, where named says whether its body, as
+// it came, says it is the secondary limit: a 429, or a 403 carrying x-ratelimit-remaining: 0 or a
+// retry-after, or naming the secondary limit, which GitHub's REST documentation allows with
+// neither header set. Those are the statuses GitHub documents a limit on; a caller that reads
+// another status as an answer of its own asks RateLimitSignals before it does.
+func rateLimited(response *http.Response, named bool) bool {
 	if response.StatusCode == http.StatusTooManyRequests {
 		return true
 	}
 	if response.StatusCode != http.StatusForbidden {
 		return false
 	}
-	return RateLimitSignals(response, body)
+	return signals(response.Header, named)
 }
 
-// RateLimitSignals says whether response's headers or its body, body, carry GitHub's rate limit,
-// whatever the status: x-ratelimit-remaining: 0, a retry-after, or a body naming the secondary
-// limit. A status GitHub does not document a limit on still means the limit and not the answer
-// when it carries one of these, so a caller reading such a status as a verdict of its own
-// (appauth's 422 for a permission set) asks this first.
-func RateLimitSignals(response *http.Response, body []byte) bool {
-	return limitSignals(response.Header, string(body))
+// RateLimitSignals says whether response's headers or its body, read as read and decided on as it
+// came, carry GitHub's rate limit, whatever the status: x-ratelimit-remaining: 0, a retry-after,
+// or a body naming the secondary limit. A status GitHub does not document a limit on still means
+// the limit and not the answer when it carries one of these, so a caller reading such a status as
+// a verdict of its own (appauth's 422 for a permission set) asks this first.
+func RateLimitSignals(response *http.Response, read oauth2call.Answer) bool {
+	return signals(response.Header, oauth2call.Holds(read, namesSecondaryLimit))
 }
 
-// limitSignals says whether headers or text, an answer's body or its errors' messages, carry
-// GitHub's rate limit (RateLimitSignals); GraphQL's 200 answers are read through it too
-// (GraphQLErrors.rateLimited).
-func limitSignals(headers http.Header, text string) bool {
-	return headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" || NamesSecondaryLimit(text)
+// signals says whether headers, or a body or errors' messages that name the secondary limit or do
+// not (named), carry GitHub's rate limit (RateLimitSignals); GraphQL's 200 answers are read through
+// it too (GraphQLErrors.rateLimited).
+func signals(headers http.Header, named bool) bool {
+	return headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" || named
 }
 
-// Limit is whether response, whose body is body, is GitHub's rate limit (RateLimited), and the
-// budget the limit spent (spent): the reading this package gives its own answers, for a caller
-// that reads GitHub's answers through another client, as the leak guard reads them through gh.
+// Limit is whether response, whose body is body as a caller read it from another client, is
+// GitHub's rate limit (rateLimited), and the budget the limit spent (spent): the reading this
+// package gives its own answers, for a caller that reads GitHub's answers through another client,
+// as the leak guard reads them through gh.
 func Limit(response *http.Response, body []byte) (bool, Budget) {
-	if !RateLimited(response, body) {
+	named := namesSecondaryLimit(body)
+	if !rateLimited(response, named) {
 		return false, ""
 	}
-	return true, spent(response.Header, body)
+	return true, spent(response.Header, named)
 }
 
-// NamesSecondaryLimit says whether text, a GitHub answer's body or error message, says it is
-// GitHub's secondary rate limit (secondaryLimitMessages).
-func NamesSecondaryLimit(text string) bool {
-	message := strings.ToLower(text)
+// NamesSecondaryLimit says whether text, a GitHub answer's body or error message as it came, says
+// it is GitHub's secondary rate limit (secondaryLimitMessages).
+func NamesSecondaryLimit(text string) bool { return namesSecondaryLimit([]byte(text)) }
+
+// namesSecondaryLimit is NamesSecondaryLimit of body's bytes, each of secondaryLimitMessages
+// matched in whatever case it is written (oauth2call.ContainsFold): the test oauth2call.Holds
+// gives an answer's body as it came.
+func namesSecondaryLimit(body []byte) bool {
 	for _, named := range secondaryLimitMessages {
-		if strings.Contains(message, named) {
+		if oauth2call.ContainsFold(body, named) {
 			return true
 		}
 	}
@@ -602,10 +691,11 @@ func NamesSecondaryLimit(text string) bool {
 const timeoutMessage = "couldn't respond to your request in time"
 
 // NamesTimeout says whether err carries GitHub's answer that a request ran out of the time it
-// gives one: an *Answer, however the caller wrapped it, whose body says so (timeoutMessage).
+// gives one: an *Answer, however the caller wrapped it, whose body, as it came, says so
+// (timeoutMessage, Answer.Says).
 func NamesTimeout(err error) bool {
 	var answer *Answer
-	return errors.As(err, &answer) && strings.Contains(strings.ToLower(answer.Body), timeoutMessage)
+	return errors.As(err, &answer) && answer.Says(timeoutMessage)
 }
 
 // Answered says whether err, the outcome of a call, is an answer GitHub gave: nil, the data it
@@ -620,12 +710,12 @@ func Answered(err error) bool {
 
 // retryAfter is how long GitHub asks a caller its rate limit answered to wait before calling
 // again, read from the answer's headers at now (LimitHeaders.WaitAt); zero for an answer that is
-// not a rate limit.
-func retryAfter(response *http.Response, body []byte, now time.Time) time.Duration {
-	if !RateLimited(response, body) {
+// not a rate limit (limited, rateLimited).
+func retryAfter(response *http.Response, limited bool, now time.Time) time.Duration {
+	if !limited {
 		return 0
 	}
-	wait, _ := limitHeaders(response.Header).WaitAt(now)
+	wait, _ := limitHeaders(response).WaitAt(now)
 	return wait
 }
 
@@ -641,10 +731,14 @@ func nextPage(link string) string {
 }
 
 // Answer is a GitHub REST answer other than 2xx: the request's method and path (its query left
-// out), GitHub's HTTP status, the body GitHub sent with it, the rate-limit headers GitHub sent with
-// it (Limit), and whether it is a rate limit, which every further call on the same token meets
-// until the limit resets, with how long GitHub asks the caller to wait before its next call
-// (retryAfter; zero when it is not one) and the budget the limit spent (empty when it is not one).
+// out), or the name its caller gave the call (Client; a later page GetPages read is named by its
+// number after that name, GetPages), GitHub's HTTP status, the body GitHub sent with it as the
+// rule prints it, the rate-limit headers GitHub sent with it (Limit), and whether it is a rate
+// limit, which every further call on the same token meets until the limit resets, with how long
+// GitHub asks the caller to wait before its next call (retryAfter; zero when it is not one) and
+// the budget the limit spent (empty when it is not one). Body is for what the answer prints - a
+// message, a log line, an error - and nothing decides on it: a caller decides on GitHub's words as
+// they came, through Says and Decode.
 type Answer struct {
 	Method      string
 	Path        string
@@ -654,14 +748,33 @@ type Answer struct {
 	RetryAfter  time.Duration
 	Budget      Budget
 	Limit       LimitHeaders
+	// read is the answer as it came (AnswerOf), which Says and Decode read.
+	read oauth2call.Answer
 }
 
-// LimitHeaders is the rate-limit headers of a GitHub answer as GitHub sent them, "" for each it did
-// not send: Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset (an epoch
-// second) and X-RateLimit-Resource. RetryAfter and Budget are what the client reads from them and
-// decides by; the headers are kept as received so that a log of a refusal names the limit that
-// refused it in GitHub's own words, including where they disagree with the body, and so that a
-// caller keeping time on a clock of its own reads GitHub's wait at its own time (WaitAt).
+// Says reports whether GitHub's body, as it came, holds phrase, which must be lower-case ASCII, in
+// whatever case it is written (oauth2call.ContainsFold): a decision on GitHub's wording, made on
+// its words and never on Body, the rule's reading of them, which can print the whole body as not
+// readable or cut a word that holds a run of the token the call carried. An Answer built without a
+// read says nothing.
+func (a *Answer) Says(phrase string) bool {
+	return oauth2call.Holds(a.read, func(body []byte) bool { return oauth2call.ContainsFold(body, phrase) })
+}
+
+// Decode fills v from GitHub's body as it came (oauth2call.Answer.Decode): the fields a caller
+// decides on, each RemoteText among them printing only as the rule reads it. Its error quotes no
+// value of the body.
+func (a *Answer) Decode(v any) error { return a.read.Decode(v) }
+
+// LimitHeaders is the rate-limit headers of a GitHub answer, "" for each it did not send:
+// Retry-After, X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Reset (an epoch second) and
+// X-RateLimit-Resource. RetryAfter and Budget are what the client reads from them and decides by;
+// these decide nothing, and are kept so that a log of a refusal names the limit that refused it as
+// GitHub sent it, including where it disagrees with the body, and so that a caller keeping time on
+// a clock of its own reads GitHub's wait at its own time (WaitAt). A header is the answering
+// party's own words, so each is kept as the number it is written back from where it parses as one
+// (an HTTP date for Retry-After), and otherwise as the rule reads it (oauth2call.Header): a
+// resource's name, and anything a stand-in wrote in GitHub's place.
 type LimitHeaders struct {
 	RetryAfter string
 	Limit      string
@@ -701,11 +814,21 @@ func (l LimitHeaders) WaitAt(now time.Time) (wait time.Duration, named bool) {
 // (rateLimitPolicy.Max).
 const maxRetryAfter = 24 * time.Hour
 
-// limitHeaders is headers' rate-limit headers as GitHub sent them.
-func limitHeaders(headers http.Header) LimitHeaders {
+// limitHeaders is response's rate-limit headers as LimitHeaders keeps them.
+func limitHeaders(response *http.Response) LimitHeaders {
+	read := func(name string) string {
+		value := strings.TrimSpace(response.Header.Get(name))
+		if n, err := strconv.ParseInt(value, 10, 64); err == nil {
+			return strconv.FormatInt(n, 10)
+		}
+		if at, err := http.ParseTime(value); err == nil && name == "Retry-After" {
+			return at.UTC().Format(http.TimeFormat)
+		}
+		return oauth2call.Header(response, name).String()
+	}
 	return LimitHeaders{
-		RetryAfter: headers.Get("Retry-After"), Limit: headers.Get("X-RateLimit-Limit"), Remaining: headers.Get("X-RateLimit-Remaining"),
-		Reset: headers.Get("X-RateLimit-Reset"), Resource: headers.Get("X-RateLimit-Resource"),
+		RetryAfter: read("Retry-After"), Limit: read("X-RateLimit-Limit"), Remaining: read("X-RateLimit-Remaining"),
+		Reset: read("X-RateLimit-Reset"), Resource: read("X-RateLimit-Resource"),
 	}
 }
 

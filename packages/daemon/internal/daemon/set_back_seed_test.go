@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -272,7 +273,7 @@ type hookedEvents struct {
 	before func()
 }
 
-func (d *hookedEvents) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (d *hookedEvents) EventsAfter(ctx context.Context, key string, after int64) ([]dispatch.Event, error) {
 	if before := d.before; before != nil {
 		d.before = nil
 		before()
@@ -294,7 +295,7 @@ func (d *movedOnWrite) SetStatusAt(_ context.Context, _ dispatch.Issue, status s
 		d.moved = nil
 		moved()
 	}
-	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
+	return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CHANGED"), Message: "issue changed"}
 }
 
 // A set-back that finishes without writing, under a person's move to an accepted status whose

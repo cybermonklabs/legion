@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "oauth2call",
+    srcs = ["oauth2call.go"],
+    importpath = "github.com/sjawhar/envoy/oauth2call",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/redact",
+        "@org_golang_x_oauth2//:oauth2",
+    ],
+)
+
+go_test(
+    name = "oauth2call_test",
+    srcs = ["holders_print_test.go"],
+    embed = [":oauth2call"],
+    deps = [
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
+    ],
+)

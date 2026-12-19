@@ -322,7 +322,7 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
 	}
 	github := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, serving)}
 	var pull githubrest.PullRequest
-	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), &pull); err != nil {
+	if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", number), "", &pull); err != nil {
 		var answer *githubrest.Answer
 		if errors.As(err, &answer) && answer.Status == http.StatusNotFound {
 			s.writeFailure(w, r, http.StatusNotFound, "PULL_REQUEST_NOT_FOUND", fmt.Sprintf(

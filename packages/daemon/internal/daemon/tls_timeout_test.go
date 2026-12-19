@@ -94,7 +94,7 @@ func TestTheDaemonsGitHubPageReadsRecordATLSHandshakeTimeout(t *testing.T) {
 	read := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		_, err := githubrest.GetPages[struct{ Number int }](ctx, github, "/pulls")
+		_, err := githubrest.GetPages[struct{ Number int }](ctx, github, "/pulls", "")
 		return err
 	}
 	// The same read through a counter's transport with no record, first.

@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze/freezetest"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -560,7 +562,7 @@ func start(ctx context.Context, binary, root, dsn, dir, which, label string, ext
 		if err != nil {
 			return false, nil
 		}
-		_, _ = io.Copy(io.Discard, response.Body)
+		_, _ = io.Copy(io.Discard, redact.StreamAnswer(response, math.MaxInt64))
 		response.Body.Close()
 		return response.StatusCode == http.StatusOK, nil
 	})

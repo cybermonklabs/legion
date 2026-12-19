@@ -2,7 +2,6 @@ package cancel
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
@@ -136,12 +136,12 @@ func (p *pass) listRuns(ctx context.Context, kind string, q runQuery) ([]mergegr
 func (p *pass) listWindow(ctx context.Context, kind string, q runQuery, since, until time.Time) ([]mergegroupcancel.Run, error) {
 	var runs []mergegroupcancel.Run
 	var total int
-	retry := func(ctx context.Context, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+	retry := func(ctx context.Context, ask func(context.Context) (redact.Answer, int, http.Header, error)) (redact.Answer, int, http.Header, error) {
 		return p.retryRead(ctx, kind, ask)
 	}
-	err := p.w.GitHub.ReadListPages(ctx, p.owner, p.name, p.runsPath(q, since, until), runsPageSize, retry, func(body []byte, page int) (bool, error) {
+	err := p.w.GitHub.ReadListPages(ctx, p.owner, p.name, p.runsPath(q, since, until), runsPageSize, retry, func(body redact.Answer, page int) (bool, error) {
 		var decoded runsPage
-		if err := json.Unmarshal(body, &decoded); err != nil {
+		if err := body.Decode(&decoded); err != nil {
 			return false, fmt.Errorf("decode the runs of %s, page %d: %w", q, page, githubapp.ShownErr(err))
 		}
 		if page == 1 {
@@ -191,7 +191,7 @@ func (p *pass) readRun(ctx context.Context, kind string, id int64) (runItem, boo
 		return runItem{}, false, fmt.Errorf("read run %d: GitHub answered %d", id, status)
 	}
 	var item runItem
-	if err := json.Unmarshal(body, &item); err != nil || item.ID != id {
+	if err := body.Decode(&item); err != nil || item.ID != id {
 		return runItem{}, false, fmt.Errorf("read run %d: GitHub's answer names another run or does not decode", id)
 	}
 	return item, true, nil
@@ -220,7 +220,7 @@ func (p *pass) readRef(ctx context.Context, kind, branch string) (string, error)
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := json.Unmarshal(body, &ref); err != nil || ref.Ref != "refs/heads/"+branch || ref.Object.SHA == "" {
+	if err := body.Decode(&ref); err != nil || ref.Ref != "refs/heads/"+branch || ref.Object.SHA == "" {
 		return "", fmt.Errorf("read refs/heads/%s: GitHub's answer names another ref or no commit", branch)
 	}
 	return ref.Object.SHA, nil
@@ -278,14 +278,14 @@ func (p *pass) merged(ctx context.Context, head, base string) (bool, error) {
 	var compared struct {
 		Status string `json:"status"`
 	}
-	if err := json.Unmarshal(body, &compared); err != nil || compared.Status == "" {
+	if err := body.Decode(&compared); err != nil || compared.Status == "" {
 		return false, fmt.Errorf("compare %s with %s: GitHub's answer names no status", head, base)
 	}
 	return compared.Status == "identical" || compared.Status == "ahead", nil
 }
 
-func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.Header, error) {
-	return p.retryRead(ctx, kind, func(ctx context.Context) ([]byte, int, http.Header, error) {
+func (p *pass) get(ctx context.Context, kind, path string) (redact.Answer, int, http.Header, error) {
+	return p.retryRead(ctx, kind, func(ctx context.Context) (redact.Answer, int, http.Header, error) {
 		return p.w.GitHub.Read(ctx, p.owner, p.name, path, "")
 	})
 }
@@ -297,25 +297,25 @@ func (p *pass) get(ctx context.Context, kind, path string) ([]byte, int, http.He
 // A rate limit, held by the limits every process shares or answered by GitHub,
 // is a *githubapp.RateLimitError. The pass's end is errStopped, errDeadline or
 // errShutdown. Every other status is the caller's.
-func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Context) ([]byte, int, http.Header, error)) ([]byte, int, http.Header, error) {
+func (p *pass) retryRead(ctx context.Context, kind string, ask func(context.Context) (redact.Answer, int, http.Header, error)) (redact.Answer, int, http.Header, error) {
 	for attempt := 1; ; attempt++ {
 		attemptCtx, cancel, err := p.request(ctx, kind)
 		if err != nil {
-			return nil, 0, nil, err
+			return redact.Answer{}, 0, nil, err
 		}
 		body, status, header, err := ask(attemptCtx)
 		cancel()
 		if err != nil {
 			if ended := p.ended(); ended != nil {
-				return nil, 0, nil, ended
+				return redact.Answer{}, 0, nil, ended
 			}
 			if _, limited := githubapp.AsRateLimit(err); limited || attempt == readAttempts || !retried(err) {
-				return nil, 0, nil, err
+				return redact.Answer{}, 0, nil, err
 			}
 			continue
 		}
 		if limited := githubapp.RateLimit(status, header, body); limited != nil {
-			return nil, status, header, limited
+			return redact.Answer{}, status, header, limited
 		}
 		if (status == http.StatusRequestTimeout || status >= 500) && attempt < readAttempts {
 			continue

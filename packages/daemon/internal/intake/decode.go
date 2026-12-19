@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cicase"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -520,37 +521,9 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 	return decoded, nil
 }
 
-type dispatchEvent struct {
-	ID       int64  `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Seq      int64  `json:"seq"`
-	Actor    struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	} `json:"actor"`
-	Notify *bool  `json:"notify"`
-	Type   string `json:"type"`
-	// CreatedAt is Dispatch's time of the event, zero when the event carries none. A review's
-	// event shares it with the review's own row, which Dispatch writes in the same transaction.
-	CreatedAt time.Time       `json:"created_at"`
-	Payload   json.RawMessage `json:"payload"`
-}
-
-// mark is the event's place in its issue's event log.
-func (e dispatchEvent) mark() record.EventMark {
-	return record.EventMark{Seq: e.Seq, At: e.CreatedAt.UTC()}
-}
-
-// daemonActor says whether the daemon made the event: its actor is the session the daemon writes
-// every Dispatch status and message of the event's issue under (dispatch.DaemonSession). It is the
-// one statement of that rule, which the decoder (DispatchIssue.DaemonActor) and the set-back's
-// check (StatusChange.DaemonActor) both read. Each reads only issues of the daemon's own project:
-// the decoder skips another project's events (decodeDispatchIssueEvent), and the outbox sets back
-// only its own project's issues. So the session of the event's issue is the session of the
-// daemon's own project, the one its writes name with dispatch_token_broker off and the one its
-// broker token proves with it on (dispatch.WritesAs).
-func (e dispatchEvent) daemonActor() bool {
-	return e.Actor.Kind == "session" && e.Actor.ID == dispatch.DaemonSession(e.IssueKey)
+// eventMark is event's place in its issue's event log.
+func eventMark(event dispatch.Event) record.EventMark {
+	return record.EventMark{Seq: event.Seq, At: event.CreatedAt.UTC()}
 }
 
 // dispatchDecoded is one Dispatch event as its matching decoder reads it: its fact (nil for none),
@@ -562,20 +535,47 @@ type dispatchDecoded struct {
 	id, seq int64
 }
 
-// decodeDispatchIssueEvent decodes one Dispatch event of issue key, for project. The stream carries
-// every project's events; one whose key is not a project issue key is another daemon's, and is
-// skipped before its payload is read, so it is never poison here. A field the mirror only records
-// (an issue's claim, an ask's kind) that cannot be read is taken as unknown and named in unread,
-// rather than making the event poison: an event the workflow acts on is never lost to a field it
-// does not act on.
+// decodeDispatchIssueEvent decodes one Dispatch event of issue key, for project, from the bytes
+// the durable stream carries, or a read back of the event log answers, into the event Dispatch's
+// event log serves too (dispatch.DecodeEvent), and that event as DecodeDispatchEvent does. The
+// stream carries every project's events; one whose key is not a project issue key is another
+// daemon's, and is skipped before its payload is read, so it is never poison here. A field the
+// mirror only records (an issue's claim, an ask's kind) that cannot be read is taken as unknown and
+// named in unread, rather than making the event poison: an event the workflow acts on is never
+// lost to a field it does not act on. An event that does not decode is poison named in fixed text,
+// which quotes no value of it.
 func decodeDispatchIssueEvent(key, project string, payload []byte) (dispatchDecoded, error) {
 	if !projectIssueKey(key, project) {
 		return dispatchDecoded{}, nil
 	}
-	var event dispatchEvent
-	if err := json.Unmarshal(payload, &event); err != nil {
+	event, err := dispatch.DecodeEvent(payload)
+	if err != nil {
 		return dispatchDecoded{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
+	return decodeEventOf(key, event)
+}
+
+// DecodeDispatchEvent decodes one event of issue key of project as Dispatch's issue event log
+// serves it (dispatch.Client.EventsAfter), the event the durable stream's decoder makes too
+// (decodeDispatchIssueEvent): the boot catch-up applies what the stream did not deliver through
+// the live decoder, so each event becomes the fact its live delivery would have been. It returns
+// the fields it took as unknown, as the live decoder logs them. An event of another project's
+// issue is no fact.
+func DecodeDispatchEvent(project, key string, event dispatch.Event) (Fact, []string, error) {
+	if !projectIssueKey(key, project) {
+		return nil, nil, nil
+	}
+	decoded, err := decodeEventOf(key, event)
+	return decoded.fact, decoded.unread, err
+}
+
+// decodeEventOf decodes event, of issue key, by its type, once it is checked to be one: an event
+// that is not, or that names another issue, is poison. A field the mirror only records (an
+// issue's claim, an ask's kind) that cannot be read is taken as unknown and named in unread,
+// rather than making the event poison: an event the workflow acts on is never lost to a field it
+// does not act on. Every refusal, and every name in unread, is fixed text that quotes nothing of
+// the event but its issue key and a type the decoder matched against its own names.
+func decodeEventOf(key string, event dispatch.Event) (dispatchDecoded, error) {
 	if event.ID <= 0 || event.Seq <= 0 || event.Notify == nil || !claim.IsIssueKey(event.IssueKey) || event.Type == "" || !isJSONObject(event.Payload) {
 		return dispatchDecoded{}, fmt.Errorf("Dispatch durable message payload is not a valid Dispatch event")
 	}
@@ -597,15 +597,6 @@ func projectIssueKey(key, project string) bool {
 	return keyProject == project && claim.IsIssueKey(key)
 }
 
-// DecodeDispatchEvent decodes one event of issue key of project as Dispatch's issue event log
-// serves it (dispatch.Client.EventsAfter), which is the shape its durable stream carries: the
-// boot catch-up applies what the stream did not deliver through the live decoder, so each event
-// becomes the fact its live delivery would have been. It returns the fields it took as unknown,
-// as the live decoder logs them.
-func DecodeDispatchEvent(project, key string, event []byte) (Fact, []string, error) {
-	decoded, err := decodeDispatchIssueEvent(key, project, event)
-	return decoded.fact, decoded.unread, err
-}
 
 // issueEventTypes is every type of Dispatch event that is an issue event: one that carries the
 // issue as the event leaves it. decodeDispatchEvent reads a DispatchIssue from each such event,
@@ -634,11 +625,11 @@ var dispatchFactTypes = slices.Concat(issueEventTypes, []string{
 	"check.state_changed",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed", "deploy.recorded",
 })
-
 // decodeDispatchEvent decodes a checked Dispatch event of the daemon's project by its type, adding
 // to unread each field it took as unknown. It reads dispatchFactTypes as IsIssueEvent reads
-// issueEventTypes: an event of a type outside the list decodes to no fact.
-func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
+// issueEventTypes: an event of a type outside the list decodes to no fact. A payload that does not
+// decode is an error in fixed text (oauth2call.DecodeError), never json's error.
+func decodeDispatchEvent(event dispatch.Event, unread *[]string) (Fact, error) {
 	if !slices.Contains(dispatchFactTypes, event.Type) {
 		return nil, nil
 	}
@@ -674,7 +665,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			WriteID string `json:"write_id"`
 		}
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
-			return nil, fmt.Errorf("decode Dispatch issue payload: %w", err)
+			return nil, fmt.Errorf("decode Dispatch issue payload: %w", oauth2call.DecodeError(err, event.Payload, &issue))
 		}
 		if issue.Key != event.IssueKey {
 			return nil, fmt.Errorf("Dispatch issue event payload key disagrees with event issue_key")
@@ -687,7 +678,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		var resolved *string
 		if !missing {
 			if err := json.Unmarshal(issue.ResolvedRepo, &resolved); err != nil {
-				return nil, fmt.Errorf("decode Dispatch issue payload resolved_repo: %w", err)
+				return nil, fmt.Errorf("decode Dispatch issue payload resolved_repo: %w", oauth2call.DecodeError(err, issue.ResolvedRepo, &resolved))
 			}
 		}
 		parent := ""
@@ -698,7 +689,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			parent = *issue.Parent
 		}
 		actorSession := ""
-		daemonActor := event.daemonActor()
+		daemonActor := event.DaemonActor()
 		if event.Actor.Kind == "session" && !daemonActor {
 			actorSession = event.Actor.ID
 		}
@@ -732,7 +723,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			CarriesVersion json.RawMessage `json:"carries_version"`
 		}
 		if err := json.Unmarshal(event.Payload, &artifact); err != nil {
-			return nil, fmt.Errorf("decode Dispatch artifact payload: %w", err)
+			return nil, fmt.Errorf("decode Dispatch artifact payload: %w", oauth2call.DecodeError(err, event.Payload, &artifact))
 		}
 		if artifact.ArtifactID == "" {
 			return nil, fmt.Errorf("Dispatch %s payload has no artifact_id", event.Type)
@@ -752,7 +743,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			kind = DispatchArtifactChangesRequested
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: kind, Version: artifact.Version, Reason: artifact.Reason,
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark(), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
+			Actor: event.Actor, Mark: eventMark(event), ReviewKind: dispatch.DecodeReviewKind(artifact.Kind), CarriesVersion: carries,
 			CarryKnown: carryKnown}, nil
 	case "artifact.version":
 		// digest_owed and content_sha256 are Dispatch's hash gate (R1 of dispatch://INFRA-6065):
@@ -767,7 +758,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ContentSHA256 string `json:"content_sha256"`
 		}
 		if err := json.Unmarshal(event.Payload, &artifact); err != nil {
-			return nil, fmt.Errorf("decode Dispatch artifact version payload: %w", err)
+			return nil, fmt.Errorf("decode Dispatch artifact version payload: %w", oauth2call.DecodeError(err, event.Payload, &artifact))
 		}
 		if artifact.ArtifactID == "" {
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no artifact_id")
@@ -776,7 +767,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.version payload has no positive integer version.number")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: artifact.ArtifactID, Kind: DispatchArtifactVersion, Version: artifact.Version.Number,
-			Mark: event.mark(), Actor: dispatch.Actor(event.Actor), DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
+			Mark: eventMark(event), Actor: event.Actor, DigestOwed: artifact.DigestOwed, ContentSHA256: artifact.ContentSHA256}, nil
 	case "artifact.digest":
 		// Dispatch's verdict on a version, which its fill writes after the version (R1 and R3 of
 		// dispatch://INFRA-6065): whether the approval of the document stands for it. Its
@@ -790,7 +781,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ApprovedSHA256  string `json:"approved_sha256"`
 		}
 		if err := json.Unmarshal(event.Payload, &digest); err != nil {
-			return nil, fmt.Errorf("decode Dispatch artifact digest payload: %w", err)
+			return nil, fmt.Errorf("decode Dispatch artifact digest payload: %w", oauth2call.DecodeError(err, event.Payload, &digest))
 		}
 		if digest.ArtifactID == "" {
 			return nil, fmt.Errorf("Dispatch artifact.digest payload has no artifact_id")
@@ -802,7 +793,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, fmt.Errorf("Dispatch artifact.digest payload has no approval_current")
 		}
 		return DispatchArtifact{Key: event.IssueKey, ArtifactID: digest.ArtifactID, Kind: DispatchArtifactDigest, Version: digest.Version,
-			Verdict: digest.ApprovalCurrent, Mark: event.mark(), Actor: dispatch.Actor(event.Actor), ContentSHA256: digest.ContentSHA256,
+			Verdict: digest.ApprovalCurrent, Mark: eventMark(event), Actor: event.Actor, ContentSHA256: digest.ContentSHA256,
 			ApprovedSHA256: digest.ApprovedSHA256}, nil
 	case "ask.opened":
 		ask, err := decodeAskPayload(event, unread)
@@ -812,7 +803,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		// Settlement restoring an ask block it retracted appends ask.opened with the block's
 		// original author: nobody asked anything, so it is the ask's state alone.
 		if ask.Restored {
-			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Open: true, Mark: event.mark()}, nil
+			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Open: true, Mark: eventMark(event)}, nil
 		}
 		// A session author with no id cannot be matched to the tree, so the ask is mirrored as one no
 		// session of the tree opened, and the author is reported, rather than the event lost.
@@ -823,7 +814,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			}
 			session = ask.Author.ID
 		}
-		return DispatchAskOpened{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), AuthorSession: session, Mark: event.mark()}, nil
+		return DispatchAskOpened{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), AuthorSession: session, Mark: eventMark(event)}, nil
 	case "ask.answered", "ask.resolved":
 		ask, err := decodeAskPayload(event, unread)
 		if err != nil {
@@ -833,7 +824,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		// given before the retraction, credited to the editor who restored the block: nobody
 		// answered anything, so it is the ask's state alone.
 		if ask.Restored {
-			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Mark: event.mark()}, nil
+			return DispatchAskRestored{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), Mark: eventMark(event)}, nil
 		}
 		// On a closed issue, Dispatch's delete of a document rewrites each ask the close withdrew to
 		// document_deleted, and its restore rewrites each such ask back to withdrawn, each with an
@@ -855,7 +846,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		closed := DispatchAskClosed{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), State: strings.TrimPrefix(event.Type, "ask."),
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}
+			Actor: event.Actor, Mark: eventMark(event)}
 		// A person's decline is the one resolution the daemon acts on: it resumes the root's
 		// architect with Dispatch's own words and the person's note (workflow's resumeTask), so
 		// both travel as data from Dispatch rather than as a copy of four sentences here. Any
@@ -872,7 +863,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, err
 		}
 		return DispatchAskReply{Key: event.IssueKey, Ask: ask.ID, Kind: ask.kind, Artifact: ask.artifact(), WaitingOn: "human",
-			Actor: dispatch.Actor(event.Actor), Mark: event.mark()}, nil
+			Actor: event.Actor, Mark: eventMark(event)}, nil
 	case "ask.edited":
 		// An edit changes an ask's turn only when it moves an approval request: Dispatch appends
 		// ask.edited in a version's own transaction for the document's open approval request
@@ -895,7 +886,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if *ask.Approval.RequestedVersion >= *ask.Approval.Version {
 			return nil, nil
 		}
-		return DispatchApprovalMoved{Key: event.IssueKey, Ask: ask.ID, Artifact: ask.Approval.ArtifactID, Mark: event.mark()}, nil
+		return DispatchApprovalMoved{Key: event.IssueKey, Ask: ask.ID, Artifact: ask.Approval.ArtifactID, Mark: eventMark(event)}, nil
 	case "comment.created", "comment.answered":
 		// comment.answered is a reply a session sends through a delivery's callback (Dispatch's
 		// comment_delivery), which joins its thread as comment.created does and carries the same
@@ -908,7 +899,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Body      string `json:"body"`
 		}
 		if err := json.Unmarshal(event.Payload, &comment); err != nil {
-			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, oauth2call.DecodeError(err, event.Payload, &comment))
 		}
 		if comment.Ask == "" {
 			return nil, nil
@@ -922,28 +913,30 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if event.Actor.Kind == "session" && strings.Contains(comment.Body, AnswerMarker) {
 			return nil, nil
 		}
-		// A turn the daemon cannot read could be either, so the reply moves nothing.
+		// A turn the daemon cannot read could be either, so the reply moves nothing. The turn and
+		// the state are named unread by their members alone: either holds whatever Dispatch, or
+		// whatever answers in its place, wrote there.
 		switch comment.WaitingOn {
 		case "", "human", "agent":
 		default:
-			*unread = append(*unread, fmt.Sprintf("ask_waiting_on %q is no turn", comment.WaitingOn))
+			*unread = append(*unread, "ask_waiting_on is no turn")
 			return nil, nil
 		}
 		// Only an open ask has a turn, so a reply with no turn is on a closed ask (DispatchAskReply).
 		// The ask's state says so outright where Dispatch sends it; a reply whose state and turn
 		// disagree could mean either, so it moves nothing.
 		if comment.State != "" && (comment.State == "open") != (comment.WaitingOn != "") {
-			*unread = append(*unread, fmt.Sprintf("ask_state %q disagrees with ask_waiting_on %q", comment.State, comment.WaitingOn))
+			*unread = append(*unread, "ask_state disagrees with ask_waiting_on")
 			return nil, nil
 		}
-		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: dispatch.Actor(event.Actor),
-			Mark: event.mark(), Comment: comment.ID}, nil
+		return DispatchAskReply{Key: event.IssueKey, Ask: comment.Ask, WaitingOn: comment.WaitingOn, Actor: event.Actor,
+			Mark: eventMark(event), Comment: comment.ID}, nil
 	case "issue.claimed", "issue.released":
 		var payload struct {
 			Claim json.RawMessage `json:"claim"`
 		}
 		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+			return nil, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, oauth2call.DecodeError(err, event.Payload, &payload))
 		}
 		// A claim event whose claim cannot be named records nothing: the next issue event, the
 		// periodic re-read or the next boot's listing carries the claim Dispatch shows.
@@ -1002,6 +995,14 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 }
 
+// eventClaim is an issue event's claim as Dispatch serves it: the actor holding the issue.
+type eventClaim struct {
+	Actor struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"actor"`
+}
+
 // commitHead is the shape of a head a check.state_changed names: a full Git commit id, 40
 // lowercase hex digits, as Dispatch stores a pull request's head.
 var commitHead = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -1020,8 +1021,10 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // a reason outside the closed list (checkStateReasons), a CI case outside the closed list
 // (cicase.Known), a field of another JSON type, a check with no state or a state of no check
 // cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
-// a fact the workflow cannot read must not pass in silence, as a nil fact would.
-func decodeCheckState(event dispatchEvent) (Fact, error) {
+// a fact the workflow cannot read must not pass in silence, as a nil fact would. Each refusal names
+// the member in fixed text (oauth2call.DecodeError for a payload that does not decode) and quotes
+// no value of the payload.
+func decodeCheckState(event dispatch.Event) (Fact, error) {
 	var payload struct {
 		Issue           string   `json:"issue"`
 		CheckArtifactID *string  `json:"check_artifact_id"`
@@ -1039,21 +1042,21 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 		Serial          int64    `json:"serial"`
 	}
 	if err := json.Unmarshal(event.Payload, &payload); err != nil {
-		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", err)
+		return nil, fmt.Errorf("decode Dispatch check.state_changed payload: %w", oauth2call.DecodeError(err, event.Payload, &payload))
 	}
 	switch {
 	case payload.Issue != event.IssueKey:
-		return nil, fmt.Errorf("Dispatch check.state_changed payload issue %q disagrees with event issue_key %s", payload.Issue, event.IssueKey)
+		return nil, fmt.Errorf("Dispatch check.state_changed payload issue disagrees with event issue_key %s", event.IssueKey)
 	case payload.Repo == "":
 		return nil, fmt.Errorf("Dispatch check.state_changed payload has no repo")
 	case !commitHead.MatchString(payload.Head):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload head %q is not 40 lowercase hex digits", payload.Head)
+		return nil, fmt.Errorf("Dispatch check.state_changed payload head is not 40 lowercase hex digits")
 	case !slices.Contains(checkStateReasons, payload.Reason):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload reason %q is no reason the event's schema accepts", payload.Reason)
+		return nil, fmt.Errorf("Dispatch check.state_changed payload reason is no reason the event's schema accepts")
 	case !cicase.Known(payload.CICase):
-		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case %q is no case the event's schema accepts", payload.CICase)
+		return nil, fmt.Errorf("Dispatch check.state_changed payload ci_case is no case the event's schema accepts")
 	}
-	fact := DispatchCheckState{Key: event.IssueKey, Mark: event.mark(), Repo: payload.Repo, Head: payload.Head,
+	fact := DispatchCheckState{Key: event.IssueKey, Mark: eventMark(event), Repo: payload.Repo, Head: payload.Head,
 		PullRequests: payload.PullRequests, Checks: payload.Checks, Reason: payload.Reason, Roles: payload.Roles,
 		Results: payload.Results, CICase: payload.CICase, Serial: payload.Serial}
 	if payload.CheckArtifactID != nil {
@@ -1064,17 +1067,17 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 	}
 	if payload.Check == nil {
 		if payload.State != nil {
-			return nil, fmt.Errorf("Dispatch check.state_changed payload has state %q of no check", *payload.State)
+			return nil, fmt.Errorf("Dispatch check.state_changed payload has a state of no check")
 		}
 		return fact, nil
 	}
 	if payload.State == nil {
-		return nil, fmt.Errorf("Dispatch check.state_changed payload has no state of check %q", *payload.Check)
+		return nil, fmt.Errorf("Dispatch check.state_changed payload has no state of its check")
 	}
 	switch *payload.State {
 	case "yes", "no", "unknown":
 	default:
-		return nil, fmt.Errorf("Dispatch check.state_changed payload state %q is not yes, no or unknown", *payload.State)
+		return nil, fmt.Errorf("Dispatch check.state_changed payload state is not yes, no or unknown")
 	}
 	fact.Check, fact.State = *payload.Check, *payload.State
 	return fact, nil
@@ -1083,26 +1086,22 @@ func decodeCheckState(event dispatchEvent) (Fact, error) {
 // issueEventClaim reads an issue event's claim, `<kind>:<id>`, "" for null, and whether the event
 // showed it at all: an absent field is unknown, and so is a claim that is no claim object or one
 // naming no actor, each of those two named in unread. The daemon's decoder reads every claim an
-// event carries by it.
+// event carries by it. A claim that does not decode is named in unread in fixed text
+// (oauth2call.DecodeError), and neither name quotes the claim.
 func issueEventClaim(raw json.RawMessage, unread *[]string) (string, bool) {
 	if raw == nil {
 		return "", false
 	}
-	var claimed *struct {
-		Actor struct {
-			Kind string `json:"kind"`
-			ID   string `json:"id"`
-		} `json:"actor"`
-	}
+	var claimed *eventClaim
 	if err := json.Unmarshal(raw, &claimed); err != nil {
-		*unread = append(*unread, fmt.Sprintf("claim %s is not a claim: %v", raw, err))
+		*unread = append(*unread, fmt.Sprintf("claim does not decode: %v", oauth2call.DecodeError(err, raw, &claimed)))
 		return "", false
 	}
 	if claimed == nil {
 		return "", true
 	}
 	if claimed.Actor.Kind == "" || claimed.Actor.ID == "" {
-		*unread = append(*unread, fmt.Sprintf("claim %s names no actor", raw))
+		*unread = append(*unread, "claim names no actor")
 		return "", false
 	}
 	return claimed.Actor.Kind + ":" + claimed.Actor.ID, true
@@ -1265,10 +1264,11 @@ type askPayload struct {
 }
 
 // decodeAskPayload reads event's ask, refusing one with no id, with its kind as askKind keeps it.
-func decodeAskPayload(event dispatchEvent, unread *[]string) (askPayload, error) {
+// A payload that does not decode is named in fixed text (oauth2call.DecodeError).
+func decodeAskPayload(event dispatch.Event, unread *[]string) (askPayload, error) {
 	var ask askPayload
 	if err := json.Unmarshal(event.Payload, &ask); err != nil {
-		return askPayload{}, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, err)
+		return askPayload{}, fmt.Errorf("decode Dispatch %s payload: %w", event.Type, oauth2call.DecodeError(err, event.Payload, &ask))
 	}
 	if ask.ID == "" {
 		return askPayload{}, fmt.Errorf("Dispatch %s payload has no id", event.Type)
@@ -1286,16 +1286,24 @@ func (a askPayload) artifact() string {
 }
 
 // askKind is an ask event's kind as the mirror keeps it: record.AskQuestion or record.AskApproval,
-// and "" for an absent kind or one this daemon does not know (an event retained from before
-// Dispatch had the two, whose kind is `action`), the latter named in unread.
+// and "" for an absent kind or one this daemon does not know, the latter named in unread. The kind
+// an event retained from before Dispatch had the two carries (legacyAskKind) is named as the
+// daemon spells it; any other kind is named by its member alone, since it holds whatever Dispatch,
+// or whatever answers in its place, wrote there.
 func askKind(kind string, unread *[]string) string {
 	switch kind {
 	case record.AskQuestion, record.AskApproval, "":
 		return kind
+	case legacyAskKind:
+		*unread = append(*unread, fmt.Sprintf("ask kind %q is not one the daemon knows", legacyAskKind))
+	default:
+		*unread = append(*unread, "ask kind is not one the daemon knows")
 	}
-	*unread = append(*unread, fmt.Sprintf("ask kind %q is not one the daemon knows", kind))
 	return ""
 }
+
+// legacyAskKind is the kind of every ask Dispatch recorded before it had questions and approvals.
+const legacyAskKind = "action"
 
 func deref(value *string) string {
 	if value == nil {

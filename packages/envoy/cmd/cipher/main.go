@@ -106,7 +106,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -798,11 +797,12 @@ func chainSessionContext(stderr io.Writer, passOver bool) (base cipheraddr.Addre
 	return base, enrollmentID, signer, nil
 }
 
-// writeVerbatim writes exactly raw, nothing more and nothing less: --json's contract is "the
-// response body verbatim ... one JSON object on stdout and nothing else", so this must never
-// append a newline the broker's own response didn't already end with.
-func writeVerbatim(w io.Writer, raw []byte) {
-	w.Write(raw)
+// writeVerbatim writes exactly the broker's 2xx answer, nothing more and nothing less: --json's
+// contract is "the response body verbatim ... one JSON object on stdout and nothing else", so this
+// must never append a newline the broker's own response didn't already end with. The answer is
+// data the person asked for whole, so it goes through redact.Answer.StreamTo.
+func writeVerbatim(w io.Writer, answer *redact.Answer) {
+	_, _ = answer.StreamTo(w)
 }
 
 // jsonFlag is --json's usage line wherever a form prints the broker's answer: the body as the
@@ -1046,10 +1046,12 @@ func renewLoop(ctx context.Context, c *client, signer Signer, enrollmentID, podT
 			var refused *apiError
 			if errors.As(err, &refused) {
 				if refused.Permanent() {
-					fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: %s\n", enrollmentID, brokerSource(c.baseURL), refusalWords(refused))
+					// The code is the one of terminalRenewal's the refusal matched, which this
+					// client wrote; the words print as the address lets them (apiError.words).
+					fmt.Fprintf(stderr, "agent-secrets renew: enrollment %s permanently refused by %s: HTTP %d %s: %s\n", enrollmentID, brokerSource(c.baseURL), refused.Status, refused.terminalCode(), refused.words(refused.said))
 					return exitRenewRefused
 				}
-				if refused.Code == issuerUnavailable {
+				if refused.hasCode(issuerUnavailable) {
 					wait = max(wait, refused.RetryAfter)
 				}
 			}
@@ -1117,20 +1119,22 @@ func cmdRequest(args []string, stdout, stderr io.Writer) int {
 		writeVerbatim(stdout, raw)
 	} else {
 		// Every value on these lines is the broker's, so each prints as the broker's address
-		// lets its answer print (cipheraddr.Address.Words): on one line beside a clean address,
-		// and not at all beside one that carries a credential, which whoever answers there can
-		// repeat in any value. It was redact.OneLine alone until the values beside a
-		// credentialed address were found to print whole; --json still prints the body as it
-		// came, since it is asked for by name.
-		fmt.Fprintf(stdout, "request_id: %s\nstate: %s\nsource: %s\n", idWords(c.baseURL, result.RequestID), c.baseURL.Words(result.State), c.source(ctx))
+		// lets its answer print (cipheraddr.Address.WordsOf): on one line beside a clean
+		// address, as the rule reads it with the credentials the request carried redacted (each
+		// is held as redact.RemoteText with the answer's record), and not at all beside one that
+		// carries a credential, which whoever answers there can repeat in any value. --json
+		// still prints the body as it came, since it is asked for by name.
+		fmt.Fprintf(stdout, "request_id: %s\nstate: %s\nsource: %s\n", idWordsOf(c.baseURL, result.RequestID), c.baseURL.WordsOf(result.State), c.source(ctx))
 		printDetail(stdout, c.baseURL, result.Detail)
-		if result.State == "pending" {
+		if result.State.Equal("pending") {
 			fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
 		}
 	}
-	switch result.State {
+	switch stateOf(result.State) {
 	case "pending":
-		keepPending(signer, result.RequestID, askedNote(sourceOf(c, signer), names, nil), stderr)
+		if id, sent := result.RequestID.SendBack(); sent {
+			keepPending(signer, id, askedNote(sourceOf(c, signer), names, nil), stderr)
+		}
 		return exitPending
 	case "denied":
 		projectHint(stderr, result.Detail)
@@ -1170,15 +1174,15 @@ func cmdStatus(args []string, stdout, stderr io.Writer) int {
 		writeVerbatim(stdout, raw)
 		return 0
 	}
-	fmt.Fprintf(stdout, "state: %s\nsource: %s\n", c.baseURL.Words(result.State), c.source(ctx))
-	if result.State == "pending" {
+	fmt.Fprintf(stdout, "state: %s\nsource: %s\n", c.baseURL.WordsOf(result.State), c.source(ctx))
+	if result.State.Equal("pending") {
 		fmt.Fprintln(stdout, waitingOn(c.baseURL, result.Approver, result.ApproveURL, result.JudgeDeciding))
 	}
 	if result.GrantID != nil {
-		fmt.Fprintf(stdout, "grant_id: %s\n", idWords(c.baseURL, *result.GrantID))
+		fmt.Fprintf(stdout, "grant_id: %s\n", idWordsOf(c.baseURL, *result.GrantID))
 	}
 	if result.Decision != nil {
-		fmt.Fprintf(stdout, "decided_by: %s\n", c.baseURL.Words(result.Decision.By))
+		fmt.Fprintf(stdout, "decided_by: %s\n", c.baseURL.WordsOf(result.Decision.By))
 	}
 	printDetail(stdout, c.baseURL, result.Detail)
 	return 0
@@ -1281,19 +1285,21 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 		writeVerbatim(stdout, raw)
 		return 0
 	}
-	operator := ""
+	// No operator prints as the empty field does, as it always has: nothing beside a clean address,
+	// and cipheraddr.WordsNotPrinted beside one that is not clean (WordsOf of the zero RemoteText).
+	var operatorField redact.RemoteText
 	if result.Operator != nil {
-		operator = *result.Operator
+		operatorField = *result.Operator
 	}
-	words := c.baseURL.Words
+	operator := c.baseURL.WordsOf(operatorField)
 	fmt.Fprintf(stdout, "enrollment_id: %s\nkind: %s\noperator: %s\nprojects: %s\nlease_expires_at: %s\nsource: %s\n",
-		idWords(c.baseURL, result.EnrollmentID), words(result.Kind), words(operator), words(orDash(oauthwire.JoinProjects(result.Projects))), result.LeaseExpiresAt.Format(time.RFC3339), c.source(ctx))
+		idWordsOf(c.baseURL, result.EnrollmentID), c.baseURL.WordsOf(result.Kind), operator, projectsWordsOf(c.baseURL, result.Projects), result.LeaseExpiresAt.Format(time.RFC3339), c.source(ctx))
 	for _, g := range result.Grants {
 		if g.ExpiresAt == nil {
-			fmt.Fprintf(stdout, "grant: %s (request %s, until this session ends)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID))
+			fmt.Fprintf(stdout, "grant: %s (request %s, until this session ends)\n", idWordsOf(c.baseURL, g.GrantID), idWordsOf(c.baseURL, g.RequestID))
 			continue
 		}
-		fmt.Fprintf(stdout, "grant: %s (request %s, expires %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), g.ExpiresAt.Format(time.RFC3339))
+		fmt.Fprintf(stdout, "grant: %s (request %s, expires %s)\n", idWordsOf(c.baseURL, g.GrantID), idWordsOf(c.baseURL, g.RequestID), g.ExpiresAt.Format(time.RFC3339))
 	}
 	return 0
 }
@@ -1404,8 +1410,9 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	}
 	// The command asks, or joins a request already pending for these names, and waits for its
 	// decision (askAndWait). requestID is the request it ended on, which the polls asked after;
-	// shownID is that id as the lines below print it (idWords); pollErr is the last poll's failure
-	// while the polls failed in a way a retry can cure (awaitDecision).
+	// shownID is that id as the lines below print it (idWordsOf); pollErr is the last poll's
+	// failure while the polls failed in a way a retry can cure (awaitDecision). The state is the
+	// broker's, told apart as it came (stateOf).
 	got, end := askAndWait(ctx, c, signer, names, locations, *reason, ttl, *wait, src, stderr)
 	switch end {
 	case askRefused:
@@ -1414,7 +1421,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitPending
 	}
 	state, grantID, requestID, detail, shownID, pollErr := got.state, got.grantID, got.requestID, got.detail, got.shownID, got.pollErr
-	switch state {
+	switch known := stateOf(state); known {
 	case "granted":
 	case "pending":
 		if pollErr != nil {
@@ -1428,18 +1435,31 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		projectHint(stderr, detail)
 		return exitDenied
 	case "cancelled", "expired":
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s\n", shownID, src(), state)
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s was %s\n", shownID, src(), known)
 		return 1
 	default:
-		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is in unexpected state %s\n", shownID, src(), c.baseURL.Words(strconv.Quote(state)))
+		// The state prints as the rule reads it, quoted beside a clean address, and as
+		// cipheraddr.WordsNotPrinted beside one that is not (WordsOf).
+		shownState := c.baseURL.WordsOf(state)
+		if c.baseURL.Clean() {
+			shownState = strconv.Quote(shownState)
+		}
+		fmt.Fprintf(stderr, "agent-secrets: request %s to %s is in unexpected state %s\n", shownID, src(), shownState)
 		return 1
 	}
 	if grantID == nil {
 		fmt.Fprintf(stderr, "agent-secrets: request %s was granted but its grant from %s is no longer live; request it again\n", shownID, src())
 		return 1
 	}
+	// The grant's id goes back to the broker in the release's path, and names the airlock's
+	// directory, only as RemoteText.SendBack answers it.
+	releaseID, sent := grantID.SendBack()
+	if !sent {
+		fmt.Fprintf(stderr, "agent-secrets: request %s was granted, but its grant %s from %s is not released: %s; nothing was run\n", shownID, idWordsOf(c.baseURL, *grantID), src(), notSentBack)
+		return 1
+	}
 
-	values, err := c.GrantValues(ctx, signer, *grantID, releaseCall{Command: record.ClipCommand(command), Reason: *reason})
+	values, err := c.GrantValues(ctx, signer, releaseID, releaseCall{Command: record.ClipCommand(command), Reason: *reason})
 	if err != nil {
 		refuse(stderr, "agent-secrets", src(), err)
 		return 1
@@ -1480,7 +1500,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 		return exitUsageError
 	}
 	// What each GitHub profile's token leaves out is said before anything runs, and never a token.
-	reportLeftOut(stderr, values.GitHubLeftOut)
+	reportLeftOut(stderr, c.baseURL, names, values)
 
 	// The airlock's files, where the command needs them (prepareProxyTrustForCommand), are written before
 	// the line that names the released secrets and before the command runs: without the trust
@@ -1490,7 +1510,7 @@ func cmdExec(args []string, stdout, stderr io.Writer) int {
 	// fills a variable the bundle is named in is refused where the command needs the bundle.
 	var files airlockFiles
 	if values.Airlock != nil {
-		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, *grantID, values.ExpiresAt, stderr); err != nil {
+		if files, err = prepareProxyTrustForCommand(environ, released, values.Airlock, releaseID, values.ExpiresAt, stderr); err != nil {
 			fmt.Fprintf(stderr, "agent-secrets: %v; nothing was run\n", err)
 			var refused *releaseRefusal
 			if errors.As(err, &refused) {
@@ -1542,14 +1562,14 @@ func (w *waitClock) deadline() time.Time {
 // nothing collects. Any other failure ends the wait as err. judging is whether the model judge
 // held the request when the command found it.
 func awaitDecision(ctx context.Context, c *client, signer Signer, requestID, shownID string, judging bool, deadline time.Time, src func() source, stderr io.Writer) (status RequestStatus, pollErr, err error) {
-	status.State, status.JudgeDeciding = "pending", judging
+	status.State, status.JudgeDeciding = redact.NewRemoteText("pending"), judging
 	// backoff is the sleep before the next read after one that came back undecided before the
 	// wait it asked had run out. The broker holds a read until the request is decided or that
 	// wait passes, so a pending answer that comes sooner is from a broker before ?wait=, which
 	// answers every read at once; a failed read that comes back sooner gets the same sleep.
 	// Without it the loop would ask such a broker as fast as it answers.
 	backoff := 2 * time.Second
-	for status.State == "pending" {
+	for status.State.Equal("pending") {
 		remaining := deadline.Sub(pollNow())
 		if remaining <= 0 {
 			break
@@ -1566,7 +1586,7 @@ func awaitDecision(ctx context.Context, c *client, signer Signer, requestID, sho
 			pollErr = nil
 			// The judge held the request and has given it up: it is its person's now, and the
 			// agent is told who that is and where they decide it, once.
-			if judging && !read.JudgeDeciding && read.State == "pending" {
+			if judging && !read.JudgeDeciding && read.State.Equal("pending") {
 				fmt.Fprintf(stderr, "agent-secrets: the model judge could not decide it; %s\n", waitingOn(c.baseURL, read.Approver, read.ApproveURL, false))
 				judging = false
 			}
@@ -1580,7 +1600,7 @@ func awaitDecision(ctx context.Context, c *client, signer Signer, requestID, sho
 		default:
 			return status, pollErr, readErr
 		}
-		if status.State == "pending" && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
+		if status.State.Equal("pending") && pollNow().Sub(sent) < time.Duration(asked)*time.Second {
 			pollBackoff(min(backoff, deadline.Sub(pollNow())))
 			backoff = nextBackoff(backoff)
 		}
@@ -1632,22 +1652,34 @@ const projectNotNamedHint = "agent-secrets: this secret belongs to a private pro
 
 // projectHint writes projectNotNamedHint after a denial whose detail carries
 // policy.ReasonProjectNotNamed, the one reason a session is told for a private project's secret
-// it does not name; any other denial adds nothing.
-func projectHint(stderr io.Writer, detail *string) {
-	if detail != nil && strings.Contains(*detail, policy.ReasonProjectNotNamed) {
+// it does not name; any other denial adds nothing. The detail is the broker's words, read as
+// they came.
+func projectHint(stderr io.Writer, detail *redact.RemoteText) {
+	if detail != nil && detail.Contains(policy.ReasonProjectNotNamed) {
 		fmt.Fprintln(stderr, projectNotNamedHint)
 	}
 }
 
 // reportLeftOut says, for each GitHub profile of a release and each account of it, in order, the
 // entries of the profile's permissions its token leaves out since the installation on that account
-// does not hold them (the values answer's github_left_out), one line each. Every word is the
-// broker's, so each prints on one line (redact.OneLine); none of them is a token.
-func reportLeftOut(stderr io.Writer, leftOut map[string]map[string][]string) {
-	for _, name := range slices.Sorted(maps.Keys(leftOut)) {
-		for _, account := range slices.Sorted(maps.Keys(leftOut[name])) {
+// does not hold them (values.GitHubLeftOut, the values answer's github_left_out), one line each;
+// none of them is a token. Every word is the broker's, or the words of whatever answers in its
+// place, which can echo the release's Proof header, so each prints as base lets the broker's words
+// print (cipheraddr.Address.WordsOf): beside a clean address on one line as the rule reads it, with
+// the credentials the release carried redacted, and beside any other not at all. An entry is held
+// as redact.RemoteText with that record (Answer.Decode), and an account, a key the decode holds in
+// no box, as values.LeftOutAccounts holds it (Answer.Said). A profile is a key too, named only
+// where this run asked for it (releasedNameWords).
+func reportLeftOut(stderr io.Writer, base cipheraddr.Address, asked []string, values GrantValues) {
+	for _, name := range slices.Sorted(maps.Keys(values.GitHubLeftOut)) {
+		accounts := values.GitHubLeftOut[name]
+		for _, account := range slices.Sorted(maps.Keys(accounts)) {
+			entries := make([]string, len(accounts[account]))
+			for i, entry := range accounts[account] {
+				entries[i] = base.WordsOf(entry)
+			}
 			fmt.Fprintf(stderr, "agent-secrets: the profile %s left out %s for %s, since the installation there does not hold them\n",
-				redact.OneLine(name), redact.OneLine(strings.Join(leftOut[name][account], ", ")), redact.OneLine(account))
+				releasedNameWords(name, asked), strings.Join(entries, ", "), base.WordsOf(values.LeftOutAccounts[account]))
 		}
 	}
 }

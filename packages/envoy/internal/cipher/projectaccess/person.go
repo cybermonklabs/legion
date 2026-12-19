@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // failureTTL is Client.FailureTTL where the broker sets none: how long a read of the person route
@@ -34,11 +35,12 @@ func (c *Client) failureTTL() time.Duration {
 }
 
 // cachedPerson is one answer of the person route: the member kind as Dispatch answered it, held
-// as Dispatch answered it (nil for an answer with no held field, from a Dispatch older than the
-// hold), the as_of it answered with (zero when it named none), the not_held_until it answered with
-// (zero when it named none), and when it was asked.
+// as redact.RemoteText with the question's record (readPerson), held as Dispatch answered it (nil
+// for an answer with no held field, from a Dispatch older than the hold), the as_of it answered
+// with (zero when it named none), the not_held_until it answered with (zero when it named none),
+// and when it was asked.
 type cachedPerson struct {
-	kind  string
+	kind  redact.RemoteText
 	held  *bool
 	asOf  time.Time
 	until time.Time
@@ -93,7 +95,10 @@ func cachedOnly(ctx context.Context) bool {
 // Dispatch older than the hold still answers it: one of MemberFull, MemberRestricted and
 // MemberNone. Any other answer, an empty one included, is ErrUnknownMemberKind naming it; such an
 // answer is read for failureTTL from when it was asked, as a failure would be, and asked again
-// after, so a Dispatch that starts answering a kind the broker knows is read soon.
+// after, so a Dispatch that starts answering a kind the broker knows is read soon. The kind is
+// Dispatch's word, or a stand-in's, held as redact.RemoteText with the question's record
+// (readPerson): it is told apart as it came (RemoteText.Equal), and an unknown one prints only as
+// the rule reads it, with the account token the question carried redacted.
 //
 // Reads of one person in flight together, MemberKind's and Person's alike, share one call to
 // Dispatch, which runs on none of their contexts, so a reader that gives up ends only its own
@@ -117,7 +122,7 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 		return "", errors.New("projectaccess: a member kind is asked of a person, and none was named")
 	}
 	answer, err := c.personAnswer(ctx, person, func(cached cachedPerson) time.Duration {
-		if !knownKind(cached.kind) {
+		if knownKind(cached.kind) == "" {
 			return c.failureTTL()
 		}
 		return CacheTTL
@@ -128,25 +133,28 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 		}
 		return "", err
 	}
-	if !knownKind(answer.kind) {
+	kind := knownKind(answer.kind)
+	if kind == "" {
 		return "", fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
 	}
-	return answer.kind, nil
+	return kind, nil
 }
 
-// knownKind reports whether kind is one of the three member kinds this broker knows.
-func knownKind(kind string) bool {
-	switch kind {
-	case MemberFull, MemberRestricted, MemberNone:
-		return true
+// knownKind is the one of MemberFull, MemberRestricted and MemberNone that kind is, compared as it
+// came, and "" for any other kind.
+func knownKind(kind redact.RemoteText) string {
+	for _, known := range []string{MemberFull, MemberRestricted, MemberNone} {
+		if kind.Equal(known) {
+			return known
+		}
 	}
-	return false
+	return ""
 }
 
 // PersonAnswer is Dispatch's answer on its person route for one person, as Person reads it.
 type PersonAnswer struct {
-	// MemberKind is the member kind Dispatch answered, passed on whatever it is: MemberKind is
-	// the check of it.
+	// MemberKind is the member kind Dispatch answered, passed on whatever it is, as the rule reads
+	// it (redact.RemoteText.String): MemberKind is the check of it.
 	MemberKind string
 	// Held is whether Dispatch holds the person's credentials until they sign in again.
 	Held bool
@@ -194,7 +202,7 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 	case answer.asOf.IsZero():
 		return PersonAnswer{}, fmt.Errorf("projectaccess: dispatch's answer for %s names held and no as_of", person)
 	}
-	read := PersonAnswer{MemberKind: answer.kind, Held: *answer.held, AsOf: answer.asOf, NotHeldUntil: answer.until, AskedAt: answer.at}
+	read := PersonAnswer{MemberKind: answer.kind.String(), Held: *answer.held, AsOf: answer.asOf, NotHeldUntil: answer.until, AskedAt: answer.at}
 	if read.Held {
 		read.Unkept = c.keepHeldAgain(ctx, person)
 	}
@@ -327,10 +335,10 @@ func (c *Client) settleLocked(person string, answer cachedPerson, err error) {
 // a person.
 func (c *Client) readPerson(ctx context.Context, person string, asked time.Time) (cachedPerson, error) {
 	var answer struct {
-		MemberKind   string    `json:"member_kind"`
-		Held         *bool     `json:"held"`
-		AsOf         time.Time `json:"as_of"`
-		NotHeldUntil time.Time `json:"not_held_until"`
+		MemberKind   redact.RemoteText `json:"member_kind"`
+		Held         *bool             `json:"held"`
+		AsOf         time.Time         `json:"as_of"`
+		NotHeldUntil time.Time         `json:"not_held_until"`
 	}
 	status, err := c.get(ctx, personPath, url.Values{"person": {person}}, &answer)
 	if err != nil {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -1259,13 +1260,13 @@ var leftArms = map[record.ClaimLeftReason][]leftArm{
 	record.ClaimLeftRefused: {
 		{name: "Dispatch refuses the read for good", set: func(r *leftRig) {
 			r.dispatch.takes(claimIssue, claimTreeSession)
-			r.dispatch.refuseReads(claimIssue, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound})
+			r.dispatch.refuseReads(claimIssue, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said(dispatch.IssueNotFound)})
 			r.queueRelease(record.ClaimRelease{})
 		}, logged: claimRefusedLine},
 		{name: "Dispatch refuses the release for good", set: func(r *leftRig) {
 			r.dispatch.takes(claimIssue, claimTreeSession)
 			r.dispatch.ends(claimTreeSession)
-			r.dispatch.answer(&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound})
+			r.dispatch.answer(&dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said(dispatch.IssueNotFound)})
 			r.queueRelease(record.ClaimRelease{})
 		}, holder: "session:" + claimTreeSession, logged: claimRefusedLine},
 	},

@@ -37,6 +37,7 @@
 
 import { holdSecret, holdUrlUserinfo, scrub } from "@legion/contracts/held-secrets";
 import { isHttpUrl, urlForText } from "@legion/contracts/log-text";
+import { callLibrary, RemoteText, refusalFetch } from "@legion/contracts/remote-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import {
   allowInsecureRequests,
@@ -47,7 +48,13 @@ import {
   None,
   type TokenEndpointResponse,
 } from "openid-client";
-import { BROKER_URL_SETTING, brokerRefusal, type DpopNonce, sendWithProof } from "./broker-request";
+import {
+  BROKER_URL_SETTING,
+  brokerRefusal,
+  type DpopNonce,
+  type KeptAnswer,
+  sendWithProof,
+} from "./broker-request";
 import type { DpopKey } from "./dpop";
 import { messageOf } from "./error-text";
 import type { SubjectToken, TokenSource } from "./source";
@@ -117,8 +124,10 @@ export interface BrokerToken {
   /** The token itself, presented as `Authorization: DPoP <token>` beside a proof of the key it is
    *  bound to. */
   readonly accessToken: string;
-  /** The answer's `token_type`, `DPoP` for every token this grant mints. */
-  readonly tokenType: string;
+  /** The answer's `token_type`, read as the closed set this grant mints: `DPoP` alone, since
+   *  `#read` refuses an answer naming any other, in whatever case. It holds none of the broker's
+   *  text. */
+  readonly tokenType: typeof TOKEN_TYPE_DPOP;
   /** When the token lapses, from the answer's `expires_in`. */
   readonly expiresAt: Date;
   /** The launcher credential the trade minted for this machine or sign-in, under which sessions
@@ -958,20 +967,25 @@ export class BrokerTokenClient {
         actor.tokenType === SUBJECT_TOKEN_TYPE_GOOGLE ? ACTOR_TOKEN_TYPE_MACHINE : actor.tokenType;
     }
     const endpoint = this.#brokerUrl + TOKEN_PATH;
-    const raw: { body: unknown } = { body: undefined };
-    const config = new Configuration(
-      { issuer: this.#brokerUrl, token_endpoint: endpoint },
-      EXCHANGE_CLIENT_ID,
-      {},
-      None()
+    const raw: KeptAnswer = {};
+    const config = callLibrary(
+      () =>
+        new Configuration(
+          { issuer: this.#brokerUrl, token_endpoint: endpoint },
+          EXCHANGE_CLIENT_ID,
+          {},
+          None()
+        )
     );
     // The broker is wherever the deployment put it, which in a cluster and on a dev stack is an
     // http origin; the client posts where it is told, as the Go client does.
-    allowInsecureRequests(config);
-    config[customFetch] = (url, options) => this.#send(url, options, signal, raw);
+    callLibrary(() => allowInsecureRequests(config));
+    config[customFetch] = refusalFetch((url, options) => this.#send(url, options, signal, raw));
     let answered: TokenEndpointResponse;
     try {
-      answered = await genericGrantRequest(config, GRANT_TYPE_TOKEN_EXCHANGE, form);
+      answered = await callLibrary(() =>
+        genericGrantRequest(config, GRANT_TYPE_TOKEN_EXCHANGE, form)
+      );
     } catch (error) {
       const failed = brokerRefusal(
         "trade",
@@ -982,7 +996,7 @@ export class BrokerTokenClient {
           ...(this.#subject.person === undefined ? {} : { person: this.#subject.person }),
           ...(this.#session === "" ? {} : { session: this.#session }),
         },
-        raw.body
+        raw
       );
       // A 503 that asks for a wait closes the gate for that long (`#outage`).
       if (failed instanceof BrokerTradeFailedError && failed.retryAfterMs > 0) {
@@ -999,13 +1013,14 @@ export class BrokerTokenClient {
    * ({@link sendWithProof}). The answer's own body is kept in `raw`, since `openid-client`
    * lowercases `token_type` (RFC 6749 makes it case-insensitive) while the corpus names the
    * spelling the broker wrote, and reads no body of a 5xx, whose `code` names the broker's outage
-   * (`brokerRefusal`).
+   * (`brokerRefusal`); so are its headers, whose `Retry-After` a 503 asks a wait by, since the
+   * error the library throws holds neither once it crossed {@link callLibrary}.
    */
   async #send(
     url: string,
     options: CustomFetchOptions,
     signal: AbortSignal | undefined,
-    raw: { body: unknown }
+    raw: KeptAnswer
   ): Promise<Response> {
     const answer = await sendWithProof(
       { key: this.#key, holderKey: this.#holderKey, fetch: this.#fetch, nonce: this.#nonce },
@@ -1013,6 +1028,7 @@ export class BrokerTokenClient {
       options,
       signal
     );
+    raw.headers = answer.headers;
     raw.body = await answer
       .clone()
       .json()
@@ -1023,20 +1039,23 @@ export class BrokerTokenClient {
   /**
    * The answer as a token, refusing one that is not this grant's: a token type that is not DPoP,
    * no usable expiry, or a refresh token — the exchange issues none, and a client that kept one
-   * would hold a credential this contract says is never minted.
+   * would hold a credential this contract says is never minted. A refusal here quotes no value the
+   * broker wrote.
    *
    * Every member but one is read from what `openid-client` validated. `token_type` is read from
    * `raw`, the answer's own body: the library lowercases it, RFC 6749 Section 7.1 making it
    * case-insensitive, while the corpus names the spelling the broker wrote and holds both clients
-   * to it.
+   * to it. `token_type` and `credential_expires_at` are the broker's text, so each is held as
+   * {@link RemoteText} and read only through it: the one compared (`equalsIgnoringCase`), the other
+   * parsed (`date`).
    */
   #read(endpoint: string, answered: TokenEndpointResponse, raw: unknown): BrokerToken {
     const written =
       typeof raw === "object" && raw !== null && "token_type" in raw ? raw.token_type : undefined;
-    const tokenType = typeof written === "string" ? written : "";
+    const tokenType = new RemoteText(typeof written === "string" ? written : "");
     // No value the broker wrote is quoted in these refusals: a peer at AGENT_SECRETS_URL can put
     // there the subject token it was sent (`KNOWN_BROKER_REFUSALS`).
-    if (tokenType.toLowerCase() !== TOKEN_TYPE_DPOP.toLowerCase()) {
+    if (!tokenType.equalsIgnoringCase(TOKEN_TYPE_DPOP)) {
       throw new BrokerTradeFailedError(
         `the broker at ${endpoint} answered a token_type that is not DPoP, and this grant mints DPoP-bound tokens alone`
       );
@@ -1052,18 +1071,18 @@ export class BrokerTokenClient {
         `the broker at ${endpoint} answered no usable expires_in (a positive number of seconds)`
       );
     }
-    const expiresAtText =
-      typeof answered["credential_expires_at"] === "string"
-        ? answered["credential_expires_at"]
-        : "";
+    const expiresAt = new RemoteText(
+      typeof answered["credential_expires_at"] === "string" ? answered["credential_expires_at"] : ""
+    );
     let credentialExpiresAt: Date | null = null;
-    if (expiresAtText !== "") {
-      credentialExpiresAt = new Date(expiresAtText);
-      if (Number.isNaN(credentialExpiresAt.getTime())) {
+    if (!expiresAt.isEmpty) {
+      const parsed = expiresAt.date();
+      if (parsed === undefined) {
         throw new BrokerTradeFailedError(
           `the broker at ${endpoint} answered a credential_expires_at that is no RFC 3339 time`
         );
       }
+      credentialExpiresAt = parsed;
     }
     const request = answered["approve_request"];
     const approveRequest =
@@ -1087,7 +1106,7 @@ export class BrokerTokenClient {
     return {
       // Lapsing on the real clock, which the held-secret registry forgets by.
       accessToken: holdSecret(answered.access_token, Date.now() + seconds * 1000),
-      tokenType,
+      tokenType: TOKEN_TYPE_DPOP,
       expiresAt: new Date(this.#now() + seconds * 1000),
       credentialId: typeof answered["credential_id"] === "string" ? answered["credential_id"] : "",
       credentialExpiresAt,

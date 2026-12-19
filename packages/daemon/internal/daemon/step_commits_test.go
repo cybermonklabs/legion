@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -280,10 +281,10 @@ func TestARecordsCommitsWaitForADispatchThatHasNoRouteForThem(t *testing.T) {
 func TestACommitsRefusalForGoodStillSendsTheVariant(t *testing.T) {
 	t.Parallel()
 	for _, refusal := range []*dispatch.Error{
-		{Status: http.StatusBadRequest, Code: steprecord.CodeInput, Message: "start_commit is not 40 lowercase hexadecimal digits"},
-		{Status: http.StatusForbidden, Code: steprecord.CodeWriter, Message: "this route takes writes from the daemon's own session alone"},
+		{Status: http.StatusBadRequest, Code: oauth2calltest.Said(steprecord.CodeInput), Message: "start_commit is not 40 lowercase hexadecimal digits"},
+		{Status: http.StatusForbidden, Code: oauth2calltest.Said(steprecord.CodeWriter), Message: "this route takes writes from the daemon's own session alone"},
 	} {
-		t.Run(refusal.Code, func(t *testing.T) {
+		t.Run(refusal.Code.String(), func(t *testing.T) {
 			t.Parallel()
 			rig, client := newCommitsRig(t, inAnExperiment(stepRecordOf()), refusal)
 			rig.run()
@@ -302,7 +303,7 @@ func TestACommitsRefusalForGoodStillSendsTheVariant(t *testing.T) {
 
 	t.Run("control: a commits failure a retry may repair keeps the row and the pair", func(t *testing.T) {
 		t.Parallel()
-		rig, client := newCommitsRig(t, inAnExperiment(stepRecordOf()), &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "come back later"})
+		rig, client := newCommitsRig(t, inAnExperiment(stepRecordOf()), &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "come back later"})
 		rig.run()
 		if left := rig.left(); left != 1 {
 			t.Fatalf("rows left after a commits failure a retry may repair = %d, want the row kept for its retry", left)
@@ -317,7 +318,7 @@ func TestACommitsRefusalForGoodStillSendsTheVariant(t *testing.T) {
 
 	t.Run("control: a record Dispatch refuses its own write of ends on the record's line", func(t *testing.T) {
 		t.Parallel()
-		refusal := &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "no such issue"}
+		refusal := &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said(dispatch.IssueNotFound), Message: "no such issue"}
 		rig := newStepRecordRigOf(t, inAnExperiment(stepRecordOf()), func(int) error { return refusal })
 		client := &commitsDispatch{stepRecordDispatch: rig.client}
 		rig.runner.dispatch = client

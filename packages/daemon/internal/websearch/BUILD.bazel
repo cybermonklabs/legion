@@ -10,6 +10,7 @@ go_library(
         "//packages/daemon/internal/ghtool",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/store",
+        "//packages/envoy/oauth2call",
     ],
 )
 
@@ -20,5 +21,6 @@ go_test(
     deps = [
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/store",
+        "//packages/envoy/oauth2call/oauth2calltest",
     ],
 )

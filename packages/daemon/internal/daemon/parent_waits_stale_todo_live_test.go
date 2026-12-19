@@ -129,7 +129,7 @@ func TestARerunChildsUnmarkedTodoReadingHoldsBeforeTheRouteAppliesLive(t *testin
 		answered <- response{status, body}
 	}()
 	rerun := testwait.Receive(t, "rerun_child's actual unmarked todo request to land before its response", written)
-	source, err := intake.StatusChangeOf(rerun.raw)
+	source, err := intake.StatusChangeOf(servedEvent(t, rerun.raw))
 	if err != nil || source.WriteID != "" || !source.DaemonActor || !source.Changed || rerun.seq <= marked.seq {
 		t.Fatalf("the route did not make a genuine daemon-authored unmarked status change after the marked write: %+v, %v", source, err)
 	}
@@ -166,7 +166,7 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 	})
 	testwait.Eventually(t, "the next change's actual marked todo request to land", func() bool { return r.board.wrote(r.child, "todo") })
 	marked := r.retainedStatus("todo", true)
-	source, err := intake.StatusChangeOf(marked.raw)
+	source, err := intake.StatusChangeOf(servedEvent(t, marked.raw))
 	if err != nil || source.WriteID == "" || !source.Changed || !source.DaemonActor {
 		t.Fatalf("the actual next-change request retained no marked status change: %+v, %v", source, err)
 	}

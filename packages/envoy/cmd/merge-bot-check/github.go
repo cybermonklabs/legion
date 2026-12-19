@@ -11,11 +11,15 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const inputLimit = 64 << 20
 
-// statusError is a GitHub answer outside 2xx, with the message GitHub sent with it.
+// statusError is a GitHub answer outside 2xx, with the message GitHub sent with it, held as the
+// rule reads it with the record of the request (redact.Answer.Said), since the record and the
+// check print it.
 type statusError struct {
 	method, path, message string
 	status                int
@@ -61,14 +65,15 @@ func (c *apiClient) request(ctx context.Context, method, path string, body any) 
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var answer struct {
+		answer, _ := redact.ReadAnswer(resp, 1<<16)
+		var refusal struct {
 			Message string `json:"message"`
 		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
-		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
+		_ = answer.Decode(&refusal)
+		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Said(refusal.Message).String()}
 	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
+	b, err := io.ReadAll(redact.StreamAnswer(resp, inputLimit))
+	if err != nil {
 		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
 	}
 	return b, resp.Header, nil

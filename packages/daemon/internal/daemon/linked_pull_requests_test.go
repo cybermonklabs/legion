@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -213,7 +214,7 @@ type linkedWebhookAnswer struct {
 }
 
 func linkedBrokerUnavailable() *dispatch.Error {
-	return &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "BROKER_UNAVAILABLE", Message: "the broker is unavailable"}
+	return &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("BROKER_UNAVAILABLE"), Message: "the broker is unavailable"}
 }
 
 // linkDetails is Dispatch's detail of each issue it holds, with its external links, and its
@@ -250,7 +251,7 @@ func newLinkDetails(t *testing.T) *linkDetails {
 			w.Header().Set("Content-Type", "application/json")
 			if answer.failure != nil {
 				w.WriteHeader(answer.failure.Status)
-				_ = json.NewEncoder(w).Encode(map[string]string{"code": answer.failure.Code, "error": answer.failure.Message})
+				_ = json.NewEncoder(w).Encode(map[string]string{"code": answer.failure.Code.String(), "error": answer.failure.Message})
 				return
 			}
 			_ = json.NewEncoder(w).Encode(map[string]bool{"installed": !answer.notInstalled})
@@ -1475,9 +1476,9 @@ func TestLinkedWebhookFailedLookupLeavesFreshLinkUnread(t *testing.T) {
 	t.Parallel()
 	for _, failure := range []*dispatch.Error{
 		linkedBrokerUnavailable(),
-		{Status: http.StatusBadGateway, Code: "GITHUB_UNREADABLE", Message: "GitHub did not answer"},
+		{Status: http.StatusBadGateway, Code: oauth2calltest.Said("GITHUB_UNREADABLE"), Message: "GitHub did not answer"},
 	} {
-		t.Run(failure.Code, func(t *testing.T) {
+		t.Run(failure.Code.String(), func(t *testing.T) {
 			t.Parallel()
 			github := newLinkedGitHub(t, linkedPull{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"})
 			rig := newLinkedRig(t, isolatedOutboxPool(t), github)
@@ -1486,7 +1487,7 @@ func TestLinkedWebhookFailedLookupLeavesFreshLinkUnread(t *testing.T) {
 			read := record.PullRequestLinkRead{Repo: linkedDeploy, Number: 86}
 			err := rig.outbox().pullRequestLinkRead(t.Context(), mustOutboxRow(t, "CAPTURE-1", read, rig.clock.Now()), read)
 			var refused *dispatch.Error
-			if !errors.As(err, &refused) || refused.Code != failure.Code || refused.Status != failure.Status {
+			if !errors.As(err, &refused) || refused.Code.String() != failure.Code.String() || refused.Status != failure.Status {
 				t.Errorf("fresh failed lookup = %v, want the semantic Dispatch failure %s", err, failure.Code)
 			}
 			links := rig.webhookLinks(t)
@@ -1552,7 +1553,7 @@ func TestLinkedWebhookDeterministicRefusalsFinishTheirReads(t *testing.T) {
 		name   string
 		answer linkedWebhookAnswer
 	}{
-		{name: "missing route", answer: linkedWebhookAnswer{failure: &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "route not found"}}},
+		{name: "missing route", answer: linkedWebhookAnswer{failure: &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "route not found"}}},
 		{name: "App not installed", answer: linkedWebhookAnswer{notInstalled: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

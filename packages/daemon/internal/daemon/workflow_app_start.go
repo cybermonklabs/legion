@@ -288,7 +288,16 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, wait
 	case oneApp:
 		return implement, nil
 	case review == "" || review == implement:
-		return "", fmt.Errorf("the review App names bot login %q and the implement App %q; the workflow needs two different Apps", review, implement)
+		// Each login is GitHub's answer to an App read, so it prints only as a login GitHub allows,
+		// and a login GitHub answered empty prints empty.
+		shown := func(login string) string {
+			if login == "" {
+				return ""
+			}
+			return githubrest.ShownLogin(login)
+		}
+		return "", fmt.Errorf("the review App names bot login %q and the implement App %q; the workflow needs two different Apps",
+			shown(review), shown(implement))
 	}
 	return review, nil
 }

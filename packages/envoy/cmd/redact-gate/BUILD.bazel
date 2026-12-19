@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "redact-gate_lib",
+    srcs = [
+        "answers.go",
+        "answers_reach.go",
+        "boundary.go",
+        "census.go",
+        "controls.go",
+        "controls_census.go",
+        "controls_judges.go",
+        "fields.go",
+        "main.go",
+        "rows.go",
+        "structural.go",
+        "tscensus.go",
+        "wholeuse.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/redact-gate",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "redact-gate",
+    embed = [":redact-gate_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "redact-gate_test",
+    srcs = [
+        "acceptance_r5_test.go",
+        "answers_whole_test.go",
+        "build_error_test.go",
+        "guarded_package_test.go",
+        "source_files_test.go",
+        "stall_test.go",
+        "untargeted_test.go",
+    ],
+    embed = [":redact-gate_lib"],
+)

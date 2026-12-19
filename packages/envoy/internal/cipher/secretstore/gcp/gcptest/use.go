@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/testexec"
 )
@@ -42,6 +43,7 @@ func Settings() secretstore.Settings {
 	return secretstore.Settings{
 		Store: gcp.Name, Prefix: SettingsPrefix,
 		Fields: map[string]string{"gcp_project": SettingsProject, "kms_key_name": settingsKMSKey},
+		Words:  func(text string) string { return text },
 	}
 }
 
@@ -87,7 +89,7 @@ func UseDialTo(o *gcp.Options, target string, opts ...grpc.DialOption) {
 type bearerOf struct{ source oauth2.TokenSource }
 
 func (b bearerOf) GetRequestMetadata(context.Context, ...string) (map[string]string, error) {
-	token, err := b.source.Token()
+	token, err := redact.OAuth2(b.source.Token())
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +119,7 @@ func UseIdentity(t *testing.T, o *gcp.Options, kind, email string) {
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
 	t.Setenv("CLOUDSDK_CORE_ACCOUNT", "")
 	useEmptyGcloudConfigDir(t)
-	token := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fake"})
+	token := redact.TokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "fake"}))
 	if kind == "" {
 		o.Userinfo = UserinfoOf(email)
 		o.MetadataToken = func(context.Context) (*google.Credentials, error) {
@@ -205,7 +207,7 @@ func UseCloudPlatformToken(t *testing.T, o *gcp.Options) {
 	t.Setenv("CLOUDSDK_AUTH_ACCESS_TOKEN", CloudPlatformToken)
 	inner := o.Userinfo
 	o.Userinfo = func(_ context.Context, creds *google.Credentials) (string, error) {
-		token, err := creds.TokenSource.Token()
+		token, err := redact.OAuth2(creds.TokenSource.Token())
 		if err != nil {
 			return "", err
 		}
@@ -220,7 +222,7 @@ func UseCloudPlatformToken(t *testing.T, o *gcp.Options) {
 // account the stub gcloud lent a token for (StubTokenPrefix), and email for any other token.
 func UserinfoOf(email string) func(context.Context, *google.Credentials) (string, error) {
 	return func(_ context.Context, creds *google.Credentials) (string, error) {
-		token, err := creds.TokenSource.Token()
+		token, err := redact.OAuth2(creds.TokenSource.Token())
 		if err != nil {
 			return "", err
 		}

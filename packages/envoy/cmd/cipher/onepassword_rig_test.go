@@ -442,11 +442,11 @@ func (s onePasswordTypeStore) afterEachWrite(f func()) {
 // servedBy answers a reread as a broker on the vault would: absent for a name no active item
 // holds, name-duplicated for one two do, no-current-value for one with no credential, and
 // otherwise what its tags answer (servedAs).
-func (s onePasswordTypeStore) servedBy(t *testing.T) func(name string) Reread {
-	return func(name string) Reread {
+func (s onePasswordTypeStore) servedBy(t *testing.T) func(name string) rereadReply {
+	return func(name string) rereadReply {
 		slug, err := policy.NameToSlug(name)
 		if err != nil {
-			return Reread{Name: name, Reason: policy.ReasonAbsent}
+			return rereadReply{Name: name, Reason: policy.ReasonAbsent}
 		}
 		var active []onepassword.Item
 		for _, item := range s.rig.fake.Items() {
@@ -456,11 +456,11 @@ func (s onePasswordTypeStore) servedBy(t *testing.T) func(name string) Reread {
 		}
 		switch {
 		case len(active) == 0:
-			return Reread{Name: name, Reason: policy.ReasonAbsent}
+			return rereadReply{Name: name, Reason: policy.ReasonAbsent}
 		case len(active) > 1:
-			return Reread{Name: name, Reason: policy.ReasonNameDuplicated}
+			return rereadReply{Name: name, Reason: policy.ReasonNameDuplicated}
 		case active[0].Credential == "":
-			return Reread{Name: name, Reason: policy.ReasonNoCurrentValue}
+			return rereadReply{Name: name, Reason: policy.ReasonNoCurrentValue}
 		}
 		return servedAs(name, s.tags(t, name))
 	}

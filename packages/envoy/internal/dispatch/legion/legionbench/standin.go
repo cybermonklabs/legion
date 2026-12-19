@@ -125,7 +125,10 @@ func StandInState(ctx context.Context, pool *store.Pool, project string, cards i
 		if one.parent != "" {
 			root = one.parent
 		}
-		issue := legion.Issue{Key: one.key, Phase: phase, Tree: new(root), Workers: map[string]legion.Worker{}}
+		// Issue's decoded members are promoted from an unexported struct (legion.answeredIssue),
+		// which no literal outside package legion can name, so they are set one by one.
+		var issue legion.Issue
+		issue.Key, issue.Phase, issue.Tree, issue.Workers = one.key, phase, new(root), map[string]legion.Worker{}
 		if slot, err := strconv.Atoi(string(observed[legion.FieldSlot])); err == nil {
 			issue.Slot = &legion.Slot{Index: slot}
 			state.Admission.Active = append(state.Admission.Active, one.key)

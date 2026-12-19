@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -133,28 +132,20 @@ type eventLogEntry struct {
 // decodeEventLog reads log, the Dispatch event log of key, an issue of project, as
 // dispatch.Client.EventsAfter serves it, into one entry for each event, oldest first. It decodes
 // each issue event as the Dispatch consumer decodes it, and reads every other event for its
-// sequence and type alone: the catch-up applies nothing of such an event, so its payload, whatever
-// it holds, stops nothing, while its sequence still counts (readOwnWriteLog). An event whose
-// sequence or type does not decode, and an issue event the consumer cannot decode, is a
-// *dispatch.EventLogError naming the event's place in log (Event, from 1) and, where it was read,
-// its sequence (Seq), as the client names an event of a page it cannot read, and no entry is
+// sequence alone: the catch-up applies nothing of such an event, so its payload, whatever it
+// holds, stops nothing, while its sequence still counts (readOwnWriteLog). An issue event the
+// consumer cannot decode is a *dispatch.EventLogError naming the event's place in log (Event, from
+// 1) and its sequence (Seq), as the client names an event of a page it cannot read, and no entry is
 // answered.
-func decodeEventLog(project, key string, log []json.RawMessage) ([]eventLogEntry, error) {
+func decodeEventLog(project, key string, log []dispatch.Event) ([]eventLogEntry, error) {
 	entries := make([]eventLogEntry, 0, len(log))
-	for i, raw := range log {
-		var head struct {
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &head); err != nil {
-			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
-		}
-		entry := eventLogEntry{seq: head.Seq}
-		if intake.IsIssueEvent(head.Type) {
-			fact, _, err := intake.DecodeDispatchEvent(project, key, raw)
+	for i, event := range log {
+		entry := eventLogEntry{seq: event.Seq}
+		if intake.IsIssueEvent(event.Type) {
+			fact, _, err := intake.DecodeDispatchEvent(project, key, event)
 			if err != nil {
-				return nil, &dispatch.EventLogError{Event: i + 1, Seq: head.Seq,
-					Err: fmt.Errorf("decode the %s event %d of %d of %s: %w", head.Type, i+1, len(log), key, err)}
+				return nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq,
+					Err: fmt.Errorf("decode the %s event %d of %d of %s: %w", event.Type, i+1, len(log), key, err)}
 			}
 			if issue, ok := fact.(intake.DispatchIssue); ok {
 				entry.issue = &issue

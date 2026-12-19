@@ -372,7 +372,7 @@ func TestAReleaseTellsTheBrokerBeforeItFreesTheNames(t *testing.T) {
 	}
 	err := r.trade()
 	var refused *cipherclient.RefusedError
-	if !errors.As(err, &refused) || refused.Code != "invalid_grant" || !strings.Contains(refused.Description, releaseSession) {
+	if !errors.As(err, &refused) || !refused.HasCode("invalid_grant") || !refused.DescriptionContains(releaseSession) {
 		t.Fatalf("after the release, the pod's trade under %s = %v, want it refused invalid_grant naming %s: the broker still honours the daemon's registration of the session it freed", releaseSession, err, releaseSession)
 	}
 	_, releases := r.proxy.seen()

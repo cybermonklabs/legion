@@ -1618,7 +1618,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			}
 			e.mu.Unlock()
 			p.stop(time.Time{})
-		case hasStatus && !c.create && status.Status == 403 && strings.HasPrefix(status.Message(), "Invalid app_id"):
+		case hasStatus && !c.create && status.Status == 403 && status.Message().HasPrefix("Invalid app_id"):
 			// A refused patch alone does not prove who owns the run.
 			run, readErr := e.GitHub.CheckRun(ctx, p.token, p.owner, p.name, id)
 			var appID int64

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // ErrRunNotFound is a 404 from GitHub reading a specific run (FetchWorkflowRun) or listing its
@@ -305,9 +305,9 @@ func workflowRunsWindows(ctx context.Context, client *githubapp.Client, askPage 
 			}
 			consumed = true
 			var runs []FetchedRun
-			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, func(body []byte) (int, int, error) {
+			total, err := client.ListWorkflowRuns(ctx, owner, repo, workflowPath, event, since, until, splitAt, beforePage, askPage, func(body redact.Answer) (int, int, error) {
 				var payload workflowRunsPayload
-				if err := json.Unmarshal(body, &payload); err != nil {
+				if err := body.Decode(&payload); err != nil {
 					return 0, 0, err
 				}
 				for _, item := range payload.WorkflowRuns {
@@ -342,7 +342,7 @@ func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Cl
 		return FetchedRun{}, fmt.Errorf("fetch %s/%s run %d: %w", owner, repo, runID, err)
 	}
 	var item workflowRunItem
-	if err := json.Unmarshal(body, &item); err != nil {
+	if err := body.Decode(&item); err != nil {
 		return FetchedRun{}, fmt.Errorf("decode %s/%s run %d: %w", owner, repo, runID, err)
 	}
 	return fetchedRunFromItem(item), nil
@@ -352,7 +352,7 @@ func FetchWorkflowRun(ctx context.Context, waits pageClock, client *githubapp.Cl
 // artifact's download: a 200 is no error; a 404 is notFound and a 403 ErrRunRefused, each beside
 // the *githubapp.StatusError CheckResponse makes of the answer; and any other answer is
 // CheckResponse's error, a rate limit's *githubapp.RateLimitError at a 403 among them.
-func checkActionsAnswer(status int, header http.Header, body []byte, notFound error) error {
+func checkActionsAnswer(status int, header http.Header, body redact.Answer, notFound error) error {
 	return classifyActionsRead(githubapp.CheckResponse(status, header, body), status, notFound)
 }
 
@@ -415,9 +415,9 @@ func ListWorkflowRunAttemptJobs(ctx context.Context, waits pageClock, client *gi
 	})
 }
 
-func readActionsItems[Item any](decode func([]byte) ([]Item, int, error), list func(githubapp.ActionsPageDecode) error) ([]Item, error) {
+func readActionsItems[Item any](decode func(redact.Answer) ([]Item, int, error), list func(githubapp.ActionsPageDecode) error) ([]Item, error) {
 	var items []Item
-	err := list(func(body []byte) (int, int, error) {
+	err := list(func(body redact.Answer) (int, int, error) {
 		page, total, err := decode(body)
 		if err != nil {
 			return 0, 0, err
@@ -436,10 +436,11 @@ func readActionsItems[Item any](decode func([]byte) ([]Item, int, error), list f
 }
 
 // DecodeJobsPage decodes one page of GET /repos/{owner}/{repo}/actions/runs/{run_id}/jobs, or of
-// one attempt's jobs: its jobs, and how many jobs the listing has in all.
-func DecodeJobsPage(body []byte) ([]FetchedJob, int, error) {
+// one attempt's jobs, as GitHub answered it (redact.Answer): its jobs, and how many jobs the
+// listing has in all.
+func DecodeJobsPage(body redact.Answer) ([]FetchedJob, int, error) {
 	var payload jobsPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return nil, 0, err
 	}
 	jobs := make([]FetchedJob, len(payload.Jobs))
@@ -515,9 +516,9 @@ func ListWorkflowRunArtifacts(ctx context.Context, waits pageClock, client *gith
 
 // decodeArtifactsPage decodes one page of a run's artifacts listing: its artifacts, and how many
 // the listing has in all.
-func decodeArtifactsPage(body []byte) ([]FetchedArtifact, int, error) {
+func decodeArtifactsPage(body redact.Answer) ([]FetchedArtifact, int, error) {
 	var payload artifactsPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return nil, 0, err
 	}
 	artifacts := make([]FetchedArtifact, len(payload.Artifacts))
@@ -576,7 +577,7 @@ func ReadArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Cl
 	if err != nil {
 		return nil, fmt.Errorf("mint installation token for %s: %w", what, err)
 	}
-	zipped, status, header, err := askGitHubPage(ctx, waits, func(asked context.Context) ([]byte, int, http.Header, error) {
+	answer, status, header, err := askGitHubPage(ctx, waits, func(asked context.Context) (redact.Answer, int, http.Header, error) {
 		return client.ArtifactZip(asked, token, owner, repo, artifact.ID, limit)
 	})
 	var tooLarge *githubapp.ResponseTooLargeError
@@ -588,13 +589,18 @@ func ReadArtifactFile(ctx context.Context, waits pageClock, client *githubapp.Cl
 	case status == http.StatusGone:
 		return nil, fmt.Errorf("download %s: %w (status %d)", what, ErrArtifactNotFound, status)
 	}
-	if err := checkActionsAnswer(status, header, zipped, ErrArtifactNotFound); err != nil {
+	if err := checkActionsAnswer(status, header, answer, ErrArtifactNotFound); err != nil {
 		return nil, fmt.Errorf("download %s: %w", what, err)
 	}
-	if sum := sha256.Sum256(zipped); sum != want {
+	// The zip is data, read as it came (redact.Answer.StreamTo), and never printed.
+	var zipped bytes.Buffer
+	if _, err := answer.StreamTo(&zipped); err != nil {
+		return nil, fmt.Errorf("download %s: %w", what, err)
+	}
+	if sum := sha256.Sum256(zipped.Bytes()); sum != want {
 		return nil, fmt.Errorf("%s: %w: its zip's sha256 is %x, GitHub names %s", what, ErrArtifactDigestMismatch, sum, artifact.Digest)
 	}
-	return zipFile(what, zipped, name, limit)
+	return zipFile(what, zipped.Bytes(), name, limit)
 }
 
 // sha256Digest is the sum a digest of GitHub's names, `sha256:<64 hex>`, and false for any other

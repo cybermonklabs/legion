@@ -20,5 +20,6 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
         "//packages/daemon/internal/record",
+        "//packages/envoy/oauth2call/oauth2calltest",
     ],
 )

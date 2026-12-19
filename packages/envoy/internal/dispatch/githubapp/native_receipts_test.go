@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact/answertest"
 )
 
 type nativeAnswerTransport struct {
@@ -104,14 +105,14 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 				as = UserCredential(token, 77)
 			}
 			body, status, header, err := client.graphQLAs(ctx, as, "query { rateLimit { cost } }", nil, responseLimit)
-			if row.transport.bodyError && (!errors.Is(err, errNativeBodyTransfer) || string(body) != row.transport.body ||
+			if row.transport.bodyError && (!errors.Is(err, errNativeBodyTransfer) || answertest.Text(body) != row.transport.body ||
 				status != max(row.transport.status, http.StatusOK) || header.Get("X-RateLimit-Resource") != "graphql") {
-				t.Fatalf("received priced body or its error was lost: body %q, status %d, header %v, error %v", body, status, header, err)
+				t.Fatalf("received priced body or its error was lost: body %q, status %d, header %v, error %v", answertest.Text(body), status, header, err)
 			}
 			if int64(len(row.transport.body)) > responseLimit {
 				var tooLarge *ResponseTooLargeError
-				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit || int64(len(body)) != responseLimit+1 {
-					t.Fatalf("oversized priced body: bytes %d, error %v", len(body), err)
+				if !errors.As(err, &tooLarge) || tooLarge.Limit != responseLimit || int64(len(answertest.Text(body))) != responseLimit {
+					t.Fatalf("oversized priced body: bytes %d, error %v", len(answertest.Text(body)), err)
 				}
 			}
 			stream.Close()
@@ -204,8 +205,8 @@ func TestNativeRESTReceiptAndObserverPrecedeBodyReads(t *testing.T) {
 			}
 			ctx := calls.Observe(githubrate.WithCaller(t.Context(), "api"), "acme/widgets")
 			body, gotStatus, _, err := client.Read(ctx, token, "/repos/acme/widgets/pulls/1")
-			if err != nil || gotStatus != status || string(body) != `{"id":1}` || !read {
-				t.Fatalf("REST answer: status %d, body %q, read %v, error %v", gotStatus, body, read, err)
+			if err != nil || gotStatus != status || answertest.Text(body) != `{"id":1}` || !read {
+				t.Fatalf("REST answer: status %d, body %q, read %v, error %v", gotStatus, answertest.Text(body), read, err)
 			}
 		})
 	}

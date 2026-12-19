@@ -5,7 +5,10 @@ go_library(
     srcs = ["listenerclient.go"],
     importpath = "github.com/sjawhar/envoy/loadtest/listenerclient",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/listenerwire"],
+    deps = [
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerwire",
+    ],
 )
 
 go_test(

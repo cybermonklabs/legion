@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -171,7 +172,9 @@ func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *tes
 // forward the listener's own NATS grant denies goes through once an operator changes that grant.
 // A role with no live holder is a wait while the hour after the row was made runs. Past that hour
 // the row ends before it publishes, a failure no retry repairs, which finishes the row with a
-// message on the issue (keptRoleMessageEnded, permanentRefusal, finishRefused).
+// message on the issue (keptRoleMessageEnded, permanentRefusal, finishRefused). Each answer holds
+// the holder's words in a box, which makes it no value errors.Is can compare, so the row's error is
+// held to the publisher's own error, which wraps it.
 func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -184,14 +187,14 @@ func TestAHookPromptRetriesEveryFailureAndWaitsOutNoHolder(t *testing.T) {
 		name string
 		err  error
 	}{
-		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_t"}},
-		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: "ses_t"}},
-		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: denial}},
+		{name: "a holder that did not confirm it", err: notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: oauth2calltest.Said("ses_t")}},
+		{name: "a holder that does not advertise the delivery mode", err: notify.ErrRefusedByHolder{Holder: oauth2calltest.Said("ses_t")}},
+		{name: "a forward the listener's grant denies", err: notify.ErrPublishDenied{Message: oauth2calltest.Said(denial)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			publisher.err = fmt.Errorf("publish to the implementer's topic: %w", tc.err)
 			err := runner.execute(ctx, row)
-			if err == nil || !errors.Is(err, tc.err) || errors.Is(err, wait.ErrWaiting) || permanentRefusal(row, err) {
+			if err == nil || !errors.Is(err, publisher.err) || errors.Is(err, wait.ErrWaiting) || permanentRefusal(row, err) {
 				t.Fatalf("the hook prompt answered %v = %v, want the answer as a failure, retried", tc.err, err)
 			}
 			t.Logf("%s: %v", tc.name, err)

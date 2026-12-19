@@ -16,13 +16,16 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/redact",
     ],
 )
 
 go_test(
     name = "projectaccess_test",
     srcs = [
+        "answer_words_test.go",
         "export_test.go",
+        "holders_print_test.go",
         "kept_project_test.go",
         "kept_test.go",
         "person_test.go",
@@ -40,8 +43,11 @@ go_test(
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testwait",
     ],
 )

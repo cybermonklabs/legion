@@ -23,6 +23,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
@@ -136,7 +137,7 @@ func (s *statusWrites) IssueRow(_ context.Context, key string) (dispatch.Issue, 
 	defer s.mu.Unlock()
 	at, ok := s.lastSeq[key]
 	if !ok {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: dispatch.IssueNotFound, Message: "issue not found"}
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said(dispatch.IssueNotFound), Message: "issue not found"}
 	}
 	return dispatch.Issue{Key: key, LastSeq: at}, nil
 }
@@ -145,7 +146,7 @@ func (s *statusWrites) SetStatusAtKeyed(_ context.Context, reading dispatch.Issu
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if at := s.lastSeq[reading.Key]; reading.LastSeq != at {
-		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CHANGED"), Message: "the issue changed since the sequence you read"}
 	}
 	s.writes = append(s.writes, reading.Key+"="+status)
 	s.sequences = append(s.sequences, reading.LastSeq)
@@ -1339,8 +1340,9 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 	for _, tc := range []struct{ body, want string }{
 		{`{"secret":"s"}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
 		{`{"secret":"s","designGateSteps":null}`, "answered no design gate steps (designGateSteps); upgrade the daemon"},
-		{`{"secret":"s","designGateSteps":["decisions","spec"]}`, `answered design gate step "decisions", not 'criteria' or 'spec'; upgrade the daemon`},
-		{`{"secret":"s","designGateSteps":["sometimes"]}`, `answered design gate step "sometimes", not 'criteria' or 'spec'; upgrade the daemon`},
+		{`{"secret":"s","designGateSteps":["decisions","spec"]}`, `answered a design gate step (designGateSteps[0]) that is not 'criteria' or 'spec'; upgrade the daemon`},
+		{`{"secret":"s","designGateSteps":["sometimes"]}`, `answered a design gate step (designGateSteps[0]) that is not 'criteria' or 'spec'; upgrade the daemon`},
+		{`{"secret":"s","designGateSteps":["criteria","sometimes"]}`, `answered a design gate step (designGateSteps[1]) that is not 'criteria' or 'spec'; upgrade the daemon`},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -1420,7 +1422,7 @@ func TestControllerStartDaemonURLOverridesTheFile(t *testing.T) {
 func TestControllerStartRefusedByTheDaemonWritesNothing(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	d := newControllerDaemon(t)
-	c := newControllerStart(t, d, controllerOptions{tokenContents: "not-the-operator-token\n"})
+	c := newControllerStart(t, d, controllerOptions{tokenContents: "wrong-9f3c27e1b04d\n"})
 	code, _, errb := c.run()
 	want := d.url + "/legion/v1/state: the daemon answered 403: {\"error\":\"Invalid state read credential: present the operator's bearer, the daemon's read-only bearer (state_token_file), or a registered session's secret as the bearer with its claim token in Legion-Claim\"}" +
 		" — the operator token does not match the daemon's operator_token_file\n"
@@ -2333,10 +2335,10 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 		return err == nil
 	})
 	// Mint a second capability, which supersedes the one this controller holds.
-	status, _, err := (operator{base: d.url, bearer: controllerOperatorToken}).do(context.Background(), http.MethodPost,
+	answer, err := (operator{base: d.url, bearer: controllerOperatorToken}).do(context.Background(), http.MethodPost,
 		"/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()})
-	if err != nil || status != http.StatusOK {
-		t.Fatalf("mint a second capability: status %d, err %v", status, err)
+	if err != nil || answer.Status() != http.StatusOK {
+		t.Fatalf("mint a second capability: status %d, err %v", answer.Status(), err)
 	}
 	logFile := filepath.Join(c.defaultDir, "github-credential.log")
 	testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, logFile+" to hold \"github credential refresh stopped\"", func() bool {

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -43,6 +45,9 @@ type restCall struct {
 	cancel  context.CancelFunc
 	request *http.Request
 
+	// read is the answer of the call's last hop, read through redact.ReadAnswer whatever its
+	// status (readRESTAnswer): what the call answers its caller.
+	read     redact.Answer
 	answer   *restAnswer // An answer go-github does not pass to its destination.
 	readErr  error
 	terminal bool
@@ -56,9 +61,7 @@ type restAnswer struct {
 	limited *RateLimitError
 }
 
-// Bytes gives the rate counter the bounded body without copying or consuming it.
-func (a *restAnswer) Bytes() []byte { return a.body }
-func (*restAnswer) Close() error    { return nil }
+func (*restAnswer) Close() error { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
 // The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
@@ -94,8 +97,8 @@ func (c *Client) buildREST() error {
 	// From the network out: the access line's count (accesslog.GitHubTransport), which counts each
 	// request the client hands to the network; the request observer and the native receipts, which
 	// each record an answer when its headers arrive, before any body read; the limit classifier and
-	// the body bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
-	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
+	// the body bound (readRESTAnswer); the rate counter, which peeks at the bounded answer they leave
+	// and puts it back; then, in shared, the attempt record, the shared hold and the App's mark
 	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
 	// access line's count, the observer, the receipts and the counter, and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
@@ -129,7 +132,7 @@ func (c *Client) buildREST() error {
 			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}
-		call.answer = nil // A redirect starts another round trip of the same call.
+		call.answer, call.read = nil, redact.Answer{} // A redirect starts another round trip of the same call.
 		bounded := call.bounded
 		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			// Mark each authenticated hop, not the whole call: a redirect outside the
@@ -161,8 +164,8 @@ func (c *Client) buildREST() error {
 		}
 		answer := call.answer
 		if answer.limited == nil && (httpoutage.Is(answer.status) || answer.status == http.StatusUnauthorized) {
-			noteFailure(call.caller, &failedAnswer[[]byte]{
-				method: call.request.Method, target: call.request.URL.String(), status: answer.status, detail: answer.body,
+			noteFailure(call.caller, &failedAnswer{
+				method: call.request.Method, target: call.request.URL.String(), status: answer.status, detail: call.read.Words().String(),
 			})
 		}
 		if call.oneTrip || followsRedirect(response) {
@@ -219,21 +222,23 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	if req.Method == http.MethodPost && isMintPath(path) {
 		limit = mintResponseLimit
 	}
-	if response.Body == nil {
-		response.Body = http.NoBody
-	}
-	response.Body = &restBody{ReadCloser: response.Body, method: req.Method, path: path, limit: limit, left: limit}
+	response.Body = &restBody{ReadCloser: redact.StreamAnswer(response, math.MaxInt64), method: req.Method, path: path, limit: limit, left: limit}
 	status := response.StatusCode
-	if status/100 == 2 && status != http.StatusAccepted && (call.wantStatus == 0 || status == call.wantStatus) {
-		return // The SDK reads the successful body into its destination.
-	}
 	if !call.oneTrip && c.http.CheckRedirect == nil && followsRedirect(response) {
 		return // net/http follows the redirect; the intermediate body is not an API answer.
 	}
-	data, err := io.ReadAll(response.Body)
+	// Whatever answers in GitHub's place can echo the request it was sent - the App's JWT, an
+	// installation token - in any word of its answer, which a caller prints (NewStatusError,
+	// RateLimitError, StatusText). So every answer, a successful one too, is read here through
+	// redact.ReadAnswer, whose words print with every credential its request carried redacted, and
+	// is what the call answers (restCall.read). go-github decodes a successful body into its
+	// destination from the bytes read here, and the rate counter peeks at them.
+	read, err := redact.ReadAnswer(response, limit)
 	_ = response.Body.Close()
-	answer := &restAnswer{body: data, status: status, header: response.Header}
-	answer.Reset(data)
+	var data bytes.Buffer
+	_, _ = read.StreamTo(&data)
+	answer := &restAnswer{body: data.Bytes(), status: status, header: response.Header}
+	answer.Reset(answer.body)
 	response.Body = answer
 	if err != nil {
 		call.readErr = err
@@ -242,9 +247,13 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 		}
 		return
 	}
+	call.read = read
+	if status/100 == 2 && status != http.StatusAccepted && (call.wantStatus == 0 || status == call.wantStatus) {
+		return // The SDK reads the successful body into its destination.
+	}
 	call.answer = answer
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
-		answer.limited = rateLimitAt(status, response.Header, data, c.limitNow())
+		answer.limited = rateLimitAt(status, response.Header, read, c.limitNow())
 	}
 }
 
@@ -375,33 +384,33 @@ func (call *restCall) close() {
 	}
 }
 
-func (c *Client) readREST(ctx context.Context, method, target, token string, options restOptions) ([]byte, int, http.Header, error) {
+func (c *Client) readREST(ctx context.Context, method, target, token string, options restOptions) (redact.Answer, int, http.Header, error) {
 	body, status, header, _, err := c.readRESTResponse(ctx, method, target, token, options, nil)
 	return body, status, header, err
 }
 
-func (c *Client) readRESTResponse(ctx context.Context, method, target, token string, options restOptions, payload []byte) ([]byte, int, http.Header, *github.Response, error) {
+func (c *Client) readRESTResponse(ctx context.Context, method, target, token string, options restOptions, payload []byte) (redact.Answer, int, http.Header, *github.Response, error) {
 	call, err := c.newRESTRequest(ctx, method, target, token, options, payload)
 	if err != nil {
-		return nil, 0, nil, nil, err
+		return redact.Answer{}, 0, nil, nil, err
 	}
 	defer call.close()
-	var buffer bytes.Buffer
-	response, err := c.rest.Do(call.request, &buffer)
+	// The transport read the answer (restCall.read); go-github's copy of its bytes is not kept.
+	response, err := c.rest.Do(call.request, io.Discard)
 	var httpResponse *http.Response
 	if response != nil {
 		httpResponse = response.Response
 	}
-	body, status, header, err := call.result(httpResponse, buffer.Bytes(), err)
+	body, status, header, err := call.result(httpResponse, err)
 	return body, status, header, response, err
 }
 
-func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
+func (call *restCall) result(response *http.Response, err error) (redact.Answer, int, http.Header, error) {
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && !call.raw {
-			return answer.body, answer.status, answer.header, answer.limited
+			return call.read, answer.status, answer.header, answer.limited
 		}
-		return answer.body, answer.status, answer.header, nil
+		return call.read, answer.status, answer.header, nil
 	}
 	if call.readErr != nil {
 		err = call.readErr
@@ -409,7 +418,7 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 	if err != nil {
 		if held, ok := AsRateLimit(err); ok && held.Held {
 			noteFailure(call.caller, held)
-			return nil, 0, nil, held
+			return redact.Answer{}, 0, nil, held
 		}
 		// go-github returns the bare context error when the caller has already ended.
 		// Keep the same URL error shape as net/http for a canceled API request.
@@ -432,7 +441,16 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 			err = fmt.Errorf("%s %s: %w", method, target, ShownErr(err))
 		}
 		noteFailure(call.caller, err)
-		return nil, 0, nil, err
+		return redact.Answer{}, 0, nil, err
 	}
-	return body, response.StatusCode, response.Header, nil
+	return call.read, response.StatusCode, response.Header, nil
+}
+
+// answerBytes is body's bytes as they came (redact.Answer.StreamTo), for a decode into a type
+// redact.Answer.Decode refuses: go-github's own objects, whose repository holds custom_properties
+// as values of any kind, and a GraphQL envelope read member by member as raw JSON.
+func answerBytes(body redact.Answer) []byte {
+	var data bytes.Buffer
+	_, _ = body.StreamTo(&data)
+	return data.Bytes()
 }

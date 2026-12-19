@@ -62,24 +62,24 @@ func gcpTestSettings() Settings {
 // create waiting for its value: the fake makes every secret now, so it is always young enough),
 // no-current-value for any other with no version, and otherwise what its annotations answer
 // (servedAs): refused for a type without the GitHub owners it needs, served as its type if not.
-func gcpServedBy(f *gcptest.FakeSecretManager, settings Settings) func(name string) Reread {
-	return func(name string) Reread {
+func gcpServedBy(f *gcptest.FakeSecretManager, settings Settings) func(name string) rereadReply {
+	return func(name string) rereadReply {
 		slug, err := policy.NameToSlug(name)
 		if err != nil {
-			return Reread{Name: name, Reason: policy.ReasonAbsent}
+			return rereadReply{Name: name, Reason: policy.ReasonAbsent}
 		}
 		f.Mu.Lock()
 		defer f.Mu.Unlock()
 		entry, ok := f.Secrets[settings.SecretsPrefix+slug]
 		switch {
 		case !ok:
-			return Reread{Name: name, Reason: policy.ReasonAbsent}
+			return rereadReply{Name: name, Reason: policy.ReasonAbsent}
 		case entry.Secret.GetExpireTime() != nil:
-			return Reread{Name: name, Reason: policy.ReasonAbsent}
+			return rereadReply{Name: name, Reason: policy.ReasonAbsent}
 		case len(entry.Versions) == 0 && entry.Secret.GetLabels()[secretstore.CreateLabel] != "":
-			return Reread{Name: name, Reason: policy.ReasonPendingValue}
+			return rereadReply{Name: name, Reason: policy.ReasonPendingValue}
 		case len(entry.Versions) == 0:
-			return Reread{Name: name, Reason: policy.ReasonNoCurrentValue}
+			return rereadReply{Name: name, Reason: policy.ReasonNoCurrentValue}
 		}
 		return servedAs(name, entry.Secret.GetAnnotations())
 	}
@@ -98,7 +98,7 @@ func refuseValueReads(t *testing.T) {
 	t.Cleanup(func() { secretStdin = restore })
 }
 
-func alwaysServed(name string) Reread { return Reread{Name: name, Served: true} }
+func alwaysServed(name string) rereadReply { return rereadReply{Name: name, Served: true} }
 
 func TestGCPSecretCreateShowSetRetagDeleteRestoreLifecycle(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (gcptest.UseIdentity, t.Setenv at use.go:116); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).

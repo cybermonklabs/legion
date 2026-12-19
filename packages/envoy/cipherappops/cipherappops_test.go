@@ -40,8 +40,8 @@ func TestABrokerOutageKeepsItsRetryAfter(t *testing.T) {
 			if !errors.As(err, &refused) {
 				t.Fatalf("GetApp = %+v, %v (%T); want *RefusedError", answered, err, err)
 			}
-			if refused.Status != http.StatusServiceUnavailable || refused.Code != "ISSUER_UNAVAILABLE" || refused.RetryAfter != row.retryAfter {
-				t.Fatalf("RefusedError = %d %q Retry-After %q, want 503 ISSUER_UNAVAILABLE Retry-After %q", refused.Status, refused.Code, refused.RetryAfter, row.retryAfter)
+			if refused.Status != http.StatusServiceUnavailable || !refused.HasCode("ISSUER_UNAVAILABLE") || refused.RetryAfter != row.retryAfter {
+				t.Fatalf("RefusedError = %v Retry-After %q, want 503 ISSUER_UNAVAILABLE Retry-After %q", refused, refused.RetryAfter, row.retryAfter)
 			}
 		})
 	}

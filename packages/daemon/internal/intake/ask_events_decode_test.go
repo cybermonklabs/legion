@@ -125,7 +125,7 @@ func TestAPersonsReplyHoldingTheLoopsMarkerIsTheirReply(t *testing.T) {
 // (DecodeDispatchEvent), which is where a deleted post's events are read masked.
 func decodeLoggedEvent(t *testing.T, eventType string, actor, payload map[string]any) decodedMessage {
 	t.Helper()
-	fact, unread, err := DecodeDispatchEvent("LEGION", "LEGION-7", dispatchEventJSON(t, eventType, actor, payload))
+	fact, unread, err := decodeStored("LEGION", "LEGION-7", dispatchEventJSON(t, eventType, actor, payload))
 	if err != nil {
 		t.Fatalf("decode %s from the event log: %v, want no refusal", eventType, err)
 	}

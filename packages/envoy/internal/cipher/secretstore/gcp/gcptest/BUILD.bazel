@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/procgroup",
+        "//packages/envoy/internal/redact",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/testexec",
         "@com_google_cloud_go_iam//apiv1/iampb",

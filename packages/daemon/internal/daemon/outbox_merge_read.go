@@ -658,7 +658,7 @@ func (m mergeReader) send(ctx context.Context, issue string, progress record.Mer
 			return mergeReadAnswer{}, fmt.Errorf("mint the implement App token for %s: %w", repository.Owner(), err)
 		}
 		var pull githubPullRequest
-		if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", candidate.Number), &pull); err != nil {
+		if err := github.Get(ctx, fmt.Sprintf("/pulls/%d", candidate.Number), "", &pull); err != nil {
 			var refused *githubrest.Answer
 			if request.stage == mergeStageMetadata && errors.As(err, &refused) && refused.Status == http.StatusNotFound {
 				return mergeReadAnswer{absent: true}, nil
@@ -768,7 +768,7 @@ func mergeAnswerOf(issue string, pull githubPullRequest) *record.MergeReadAnswer
 	if key, ok := claim.BranchIssue(pull.Head.Ref); ok {
 		names = strings.EqualFold(key, issue)
 	}
-	return &record.MergeReadAnswer{Merged: pull.Merged, Names: names, Head: pull.Head.SHA, SHA: pull.MergeCommitSHA, Base: pull.Base.Ref,
+	return &record.MergeReadAnswer{Merged: pull.Merged, Names: names, Head: pull.Head.SHA, SHA: pull.MergeCommitSHA, Base: pull.Base.Ref.Name,
 		MergedAt: pull.MergedAt.UTC()}
 }
 

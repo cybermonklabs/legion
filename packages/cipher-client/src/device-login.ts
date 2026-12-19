@@ -47,6 +47,7 @@ import {
 import { holdSecret, holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { outage } from "@legion/contracts/http-status";
 import { isHttpUrl, urlForText } from "@legion/contracts/log-text";
+import { callLibrary, refusalFetch } from "@legion/contracts/remote-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { CompactSign, calculateJwkThumbprint } from "jose";
 import {
@@ -64,7 +65,6 @@ import {
   brokerRefusal,
   type DpopNonce,
   requestInit,
-  responseOf,
   sendWithProof,
   statusOf,
 } from "./broker-request";
@@ -263,40 +263,57 @@ export async function withDeviceLoginLock<T>(
 }
 
 /**
+ * The last answer each broker client's fetch was given (`brokerConfiguration`), and none while a
+ * request is out or after one that got no answer: the error the library throws over an answer
+ * holds none of its headers once it crossed {@link callLibrary}, and a poll reads that answer's
+ * `Retry-After` ({@link retryAfterMs}).
+ */
+const lastAnswer = new WeakMap<Configuration, Response>();
+
+/**
  * The OAuth client of the broker's machine-login routes at `brokerUrl`, sending through
  * `fetchImpl`: with a proof of `proved`'s key on every request where it is given (the device code
  * poll and the refresh), and with none where it is not (the device authorization). Each request
  * waits {@link BROKER_REQUEST_MS} at most for its answer: one the broker never answers is one it
- * did not answer.
+ * did not answer. The library is reached only through {@link callLibrary}, and each request goes
+ * out through {@link refusalFetch}, so a refusal's words are the broker's, held with the record of
+ * what the request carried, and print only as the rule reads them. Each answer is kept in
+ * {@link lastAnswer} until the next request.
  */
 function brokerConfiguration(
   brokerUrl: string,
   fetchImpl: typeof fetch,
   proved?: { readonly key: DpopKey; readonly nonce: DpopNonce }
 ): Configuration {
-  const config = new Configuration(
-    {
-      issuer: brokerUrl,
-      token_endpoint: brokerUrl + TOKEN_PATH,
-      device_authorization_endpoint: brokerUrl + DEVICE_AUTHORIZATION_PATH,
-    },
-    MACHINE_LOGIN_CLIENT_ID,
-    {},
-    None()
+  const config = callLibrary(
+    () =>
+      new Configuration(
+        {
+          issuer: brokerUrl,
+          token_endpoint: brokerUrl + TOKEN_PATH,
+          device_authorization_endpoint: brokerUrl + DEVICE_AUTHORIZATION_PATH,
+        },
+        MACHINE_LOGIN_CLIENT_ID,
+        {},
+        None()
+      )
   );
   // An http broker is one on this machine's loopback, as a dev stack's is (`deviceLoginBroker`).
-  if (new URL(brokerUrl).protocol === "http:") allowInsecureRequests(config);
-  config[customFetch] = (url, options) => {
+  if (new URL(brokerUrl).protocol === "http:") callLibrary(() => allowInsecureRequests(config));
+  config[customFetch] = refusalFetch(async (url, options) => {
     const deadline = AbortSignal.timeout(BROKER_REQUEST_MS);
-    return proved === undefined
+    lastAnswer.delete(config);
+    const answer = await (proved === undefined
       ? fetchImpl(url, requestInit(options, deadline, options.headers))
       : sendWithProof(
           { key: proved.key, fetch: fetchImpl, nonce: proved.nonce },
           url,
           options,
           deadline
-        );
-  };
+        ));
+    lastAnswer.set(config, answer);
+    return answer;
+  });
   return config;
 }
 
@@ -460,11 +477,13 @@ export async function startDeviceLogin(options: {
   const config = brokerConfiguration(brokerUrl, options.fetch ?? fetch);
   let answered: DeviceAuthorizationResponse;
   try {
-    answered = await initiateDeviceAuthorization(config, {
-      scope: dispatchScopes === null ? MACHINE_LOGIN_SCOPE : DISPATCH_LOGIN_SCOPE,
-      dpop_jkt: thumbprint,
-      request,
-    });
+    answered = await callLibrary(() =>
+      initiateDeviceAuthorization(config, {
+        scope: dispatchScopes === null ? MACHINE_LOGIN_SCOPE : DISPATCH_LOGIN_SCOPE,
+        dpop_jkt: thumbprint,
+        request,
+      })
+    );
   } catch (error) {
     const refusal = brokerRefusal("ask for a code for", describe, endpoint, error);
     if (
@@ -524,13 +543,13 @@ export interface KeptDeviceLogin extends DeviceLogin {
 }
 
 /**
- * How long the answer behind `error` ({@link responseOf}) asks its client to wait before it asks
- * again, in milliseconds: its `Retry-After` (RFC 9110 Section 10.2.3), a number of seconds or an
- * HTTP date, the time until which is the wait. It is 0 where the answer names none, names a time
- * already past, or names neither form, and where there was no answer.
+ * How long `answer`, the answer behind a failed poll ({@link lastAnswer}), asks its client to wait
+ * before it asks again, in milliseconds: its `Retry-After` (RFC 9110 Section 10.2.3), a number of
+ * seconds or an HTTP date, the time until which is the wait. It is 0 where the answer names none,
+ * names a time already past, or names neither form, and where there was no answer.
  */
-function retryAfterMs(error: unknown): number {
-  const value = responseOf(error)?.headers.get("retry-after")?.trim() ?? "";
+function retryAfterMs(answer: Response | undefined): number {
+  const value = answer?.headers.get("retry-after")?.trim() ?? "";
   if (/^\d+$/.test(value)) return Number(value) * 1000;
   const at = Date.parse(value);
   return Number.isFinite(at) ? Math.max(0, at - Date.now()) : 0;
@@ -675,28 +694,31 @@ export async function finishDeviceLogin(
     holdSecret(started.deviceCode, Date.now() + lasts);
     let answered: TokenEndpointResponse;
     try {
-      answered = await genericGrantRequest(config, GRANT_TYPE_DEVICE_CODE, {
-        device_code: started.deviceCode,
-      });
+      answered = await callLibrary(() =>
+        genericGrantRequest(config, GRANT_TYPE_DEVICE_CODE, {
+          device_code: started.deviceCode,
+        })
+      );
     } catch (error) {
       // A deciding code counts only in a refusal: an answer that is an outage decides nothing.
       const code = refusalCode(error);
-      if (code === "access_denied") {
+      if (code.equals("access_denied")) {
         throw new Error(
           `${started.describe} was denied, not approved as ${started.person}; ask again with: ${again}`
         );
       }
-      if (code === "expired_token" || code === "invalid_grant") throw expired(0);
+      if (code.equals("expired_token") || code.equals("invalid_grant")) throw expired(0);
       const status = statusOf(error);
       const unanswered = status === 0 || outage(status);
       outages = unanswered ? outages + 1 : 0;
-      if (code === "slow_down" || unanswered) interval += 5;
-      const pollAgain = code === "authorization_pending" || code === "slow_down" || unanswered;
+      if (code.equals("slow_down") || unanswered) interval += 5;
+      const pollAgain =
+        code.equals("authorization_pending") || code.equals("slow_down") || unanswered;
       if (!pollAgain) {
         const refusal = brokerRefusal("poll the code of", started.describe, endpoint, error);
         throw new Error(`${refusal.message}; ask again with: ${again}`);
       }
-      const asked = unanswered ? retryAfterMs(error) : 0;
+      const asked = unanswered ? retryAfterMs(lastAnswer.get(config)) : 0;
       // The wait before the next poll is capped at the code's lifetime where it is waited.
       waitMs = Math.max(waitMillisecondsOf(interval), asked);
       continue;
@@ -947,9 +969,11 @@ export async function refreshDeviceLogin(
   for (let sent = 0; answered === undefined; sent += 1) {
     if (!(await options.held())) throw lockLost();
     try {
-      answered = await genericGrantRequest(config, GRANT_TYPE_REFRESH, {
-        refresh_token: login.refreshToken,
-      });
+      answered = await callLibrary(() =>
+        genericGrantRequest(config, GRANT_TYPE_REFRESH, {
+          refresh_token: login.refreshToken,
+        })
+      );
     } catch (error) {
       if (endsGrant(error)) {
         throw new DeviceLoginEndedError(options.describe, deviceLoginCommand(login.dispatchScopes));

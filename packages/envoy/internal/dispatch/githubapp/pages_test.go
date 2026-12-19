@@ -1,7 +1,6 @@
 package githubapp
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -13,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
@@ -23,17 +23,18 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 	const closeEventsPath = repoPath + "/issues/7/events"
 	now := time.Now().UTC().Truncate(time.Second)
 	// Each Actions page holds one item, fewer than any Actions listing's per_page.
-	actions := func(body []byte) (int, int, error) {
+	// Each item is a number: a destination of redact.Answer.Decode holds no JSON whole.
+	actions := func(body redact.Answer) (int, int, error) {
 		var answer struct {
-			Items []json.RawMessage `json:"items"`
-			Total int               `json:"total_count"`
+			Items []int `json:"items"`
+			Total int   `json:"total_count"`
 		}
-		err := json.Unmarshal(body, &answer)
+		err := body.Decode(&answer)
 		return len(answer.Items), answer.Total, err
 	}
 	countActionsItems := func(list func(ActionsPageDecode) error) (int, error) {
 		var items int
-		err := list(func(body []byte) (int, int, error) {
+		err := list(func(body redact.Answer) (int, int, error) {
 			count, total, err := actions(body)
 			items += count
 			return count, total, err
@@ -88,9 +89,9 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		}},
 		{"pull request files", repoPath + "/pulls/7/files", `[{"filename":"one"}]`, `[{"filename":"two"}]`, func(c *Client) (int, error) {
 			var items int
-			err := c.ListPullRequestFiles(ctx, "acme", "widgets", 7, 30, nil, func(body []byte) error {
-				var files []json.RawMessage
-				err := json.Unmarshal(body, &files)
+			err := c.ListPullRequestFiles(ctx, "acme", "widgets", 7, 30, nil, func(body redact.Answer) error {
+				var files []struct{}
+				err := body.Decode(&files)
 				items += len(files)
 				return err
 			})
@@ -98,9 +99,9 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		}},
 		{"commit pull requests", commitPath + "/pulls", `[{"number":1}]`, `[{"number":2}]`, func(c *Client) (int, error) {
 			var items int
-			err := c.ListCommitPullRequests(ctx, "acme", "widgets", "c0ffee", 10, nil, func(body []byte) error {
-				var pulls []json.RawMessage
-				err := json.Unmarshal(body, &pulls)
+			err := c.ListCommitPullRequests(ctx, "acme", "widgets", "c0ffee", 10, nil, func(body redact.Answer) error {
+				var pulls []struct{}
+				err := body.Decode(&pulls)
 				items += len(pulls)
 				return err
 			})
@@ -114,7 +115,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 				return 0, err
 			}
 			var items int
-			err = cancel.ReadListPages(ctx, "acme", "widgets", repoPath+"/actions/workflows/ci.yaml/runs?event=merge_group", 10, nil, func(body []byte, _ int) (bool, error) {
+			err = cancel.ReadListPages(ctx, "acme", "widgets", repoPath+"/actions/workflows/ci.yaml/runs?event=merge_group", 10, nil, func(body redact.Answer, _ int) (bool, error) {
 				count, _, err := actions(body)
 				items += count
 				return false, err
@@ -178,7 +179,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		}},
 		{"ReadListPages", commitPath + "/check-runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			var items int
-			err := c.ReadListPages(ctx, "test-installation-token", commitPath+"/check-runs?filter=all", 100, 10, PollResponseLimit, nil, func(body []byte) (bool, error) {
+			err := c.ReadListPages(ctx, "test-installation-token", commitPath+"/check-runs?filter=all", 100, 10, PollResponseLimit, nil, func(body redact.Answer) (bool, error) {
 				count, _, err := actions(body)
 				items += count
 				return false, err
@@ -361,12 +362,12 @@ func TestAnActionsListingEndsAtGitHubsCountOrAnEmptyPage(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	count := func(list func(ActionsPageDecode) error) (int, error) {
 		var items int
-		err := list(func(body []byte) (int, int, error) {
+		err := list(func(body redact.Answer) (int, int, error) {
 			var answer struct {
-				Items []json.RawMessage `json:"items"`
-				Total int               `json:"total_count"`
+				Items []int `json:"items"`
+				Total int   `json:"total_count"`
 			}
-			err := json.Unmarshal(body, &answer)
+			err := body.Decode(&answer)
 			items += len(answer.Items)
 			return len(answer.Items), answer.Total, err
 		})

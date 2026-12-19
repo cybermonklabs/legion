@@ -5,7 +5,10 @@ go_library(
     srcs = ["client.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/githuboauth",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/accesslog"],
+    deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/redact",
+    ],
 )
 
 go_test(

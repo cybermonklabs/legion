@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // maxRequestsInFlight caps the request generator: above 600 req/s times the 30 s client
@@ -567,8 +568,9 @@ type session struct {
 type reqRec struct {
 	route  string
 	status int
-	// code is the refusal code of an answer outside 2xx (callResult.code); "" for none.
-	code string
+	// code is the refusal code of an answer outside 2xx (callResult.code), empty for none. It is
+	// Dispatch's word, so the report prints it as it prints itself (redact.RemoteText).
+	code redact.RemoteText
 	// tolerated says the action expected this non-2xx answer (the CLI's own 404 on an absent
 	// optional resource): it is no failure.
 	tolerated bool
@@ -1893,7 +1895,7 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 		byRoute[r.route] = append(byRoute[r.route], ms)
 		all = append(all, ms)
 		wait = append(wait, float64(r.connWait)/1e6)
-		refusals.add(r.transport, r.connFailure, r.status, r.code, ms)
+		refusals.add(r.transport, r.connFailure, r.status, refusalCode(r.code), ms)
 		if r.status != 0 {
 			out.Answered++
 		}
@@ -1918,13 +1920,13 @@ func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedu
 			if rs.Codes == nil {
 				rs.Codes = map[string]int{}
 			}
-			rs.Codes[strings.TrimSpace(strconv.Itoa(r.status)+" "+r.code)]++
+			rs.Codes[strings.TrimSpace(strconv.Itoa(r.status)+" "+r.code.String())]++
 		}
-		if !r.transport && slices.Contains(refusalCodes, r.code) {
+		if known := refusalCode(r.code); !r.transport && known != "" {
 			if rs.Refusals == nil {
 				rs.Refusals = map[string]int{}
 			}
-			rs.Refusals[r.code]++
+			rs.Refusals[known]++
 		}
 		out.Routes[r.route] = rs
 	}

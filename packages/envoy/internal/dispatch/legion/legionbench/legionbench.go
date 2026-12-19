@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Project is the project of INFRA's size; its key is the one the measurements read.
@@ -335,7 +336,7 @@ func ServerBuild(ctx context.Context, url string) (string, error) {
 	var health struct {
 		Commit string `json:"commit"`
 	}
-	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+	if err := json.NewDecoder(redact.StreamAnswer(response, math.MaxInt64)).Decode(&health); err != nil {
 		return "", fmt.Errorf("read the server's health: %w", err)
 	}
 	if health.Commit == "" {

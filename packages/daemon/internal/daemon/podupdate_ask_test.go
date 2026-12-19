@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -167,19 +168,21 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 // written for any of them. Each attempt of the row publishes under one key, the attempt that goes
 // through among them, and a second row of the round under a key of its own: the listener takes a
 // key once, so the retried row is one delivery and the second row is not taken for its repeat.
+// Each failure holds the holder's words in a box, which makes it no value errors.Is can compare,
+// so the row's error is held to the publisher's own error, which wraps it.
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}
 	runner, logs := askRunner(t, publisher, map[claim.Role]string{claim.RoleImplementer: askedRound})
 	row := askRow(t, 77, claim.RoleImplementer)
 	for _, cause := range []error{
-		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
-		notify.ErrRefusedByHolder{Holder: "ses_i"},
-		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
+		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: oauth2calltest.Said("ses_i")},
+		notify.ErrRefusedByHolder{Holder: oauth2calltest.Said("ses_i")},
+		notify.ErrPublishDenied{Message: oauth2calltest.Said("envoy: the message bus denied the publish")},
 	} {
 		publisher.err = fmt.Errorf("publish to the implementer's topic: %w", cause)
 		err := runner.execute(context.Background(), row)
-		if err == nil || !errors.Is(err, cause) {
+		if err == nil || !errors.Is(err, publisher.err) {
 			t.Fatalf("the ask answered %v = %v, want the answer as a failure, retried", cause, err)
 		}
 		t.Logf("%T: %v", cause, err)

@@ -44,11 +44,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +57,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
@@ -128,8 +127,9 @@ type Token struct {
 	// AccessToken is the token itself, presented as `Authorization: DPoP <token>` beside a
 	// proof of the key it is bound to.
 	AccessToken string
-	// TokenType is the answer's token_type, DPoP for every token this grant mints.
-	TokenType string
+	// TokenType is the answer's token_type, TokenTypeDPoP for every token this grant mints: read
+	// refuses an answer that names any other.
+	TokenType TokenType
 	// Expiry is when the token lapses, from the answer's expires_in.
 	Expiry time.Time
 	// CredentialID is the launcher credential the trade minted for this machine or sign-in
@@ -159,37 +159,50 @@ type ApproveRequest struct {
 	VerificationURI string
 }
 
+// TokenType is a token's token_type, read as the closed set this grant mints: DPoP alone. It is
+// decided from the broker's token_type as it came (read), and holds none of the broker's text.
+type TokenType uint8
+
+// TokenTypeDPoP is a token bound to the caller's key (RFC 9449), presented as
+// `Authorization: DPoP <token>` beside a proof of that key.
+const TokenTypeDPoP TokenType = 1
+
+// String is the token type as RFC 9449 spells it, and empty for the zero TokenType.
+func (t TokenType) String() string {
+	if t == TokenTypeDPoP {
+		return "DPoP"
+	}
+	return ""
+}
+
 // RefusedError is a trade the broker refused: a plain error naming what it said. Almost every
 // one is a refusal no retry can cure — an identity no entry lists, a sign-in a person revoked,
 // a token of the wrong audience — and the renewal loop stops on those rather than asking again
 // every quarter minute. The exceptions are an outage, a 408 or a 429 from the broker or a proxy
 // before it (oauthrefusal.Outage), its two DPoP refusals, a pod session it holds no registration
 // for yet, and a person Dispatch holds (Permanent).
+//
+// The broker's code and description are its words, and they can quote a URL that carries a
+// credential, so the refusal holds them as redact.RemoteText, which prints only the rule's
+// reading of them under every verb, in JSON and in a log field. A caller that tells refusals
+// apart compares through HasCode and DescriptionHasPrefix, which answer no text.
 type RefusedError struct {
-	// Status is the HTTP status of the refusal.
-	Status int
-	// Code and Description are the OAuth error the broker answered.
-	Code, Description string
+	status            int
+	code, description redact.RemoteText
 	// Identity names the identity the broker refused (refusedIdentity): a person's sign-in on
 	// this machine names the person, and every machine source reads "this machine's identity".
 	// Empty is a refusal of an identity no Source named.
 	Identity string
 	// answer is this same refusal as x/oauth2's own token-endpoint error, which Unwrap says
-	// why it is kept.
-	answer oauth2.RetrieveError
+	// why it is kept: its status, and the broker's code and description as the rule reads them
+	// (redact.NewRetrieveError), so the answer printed whole prints nothing the rule withholds.
+	answer *oauth2.RetrieveError
 }
 
 // newRefusedError is the refusal a broker answered with an OAuth error body to a trade of
 // identity, as refusedIdentity names it.
-func newRefusedError(identity string, status int, code, description string) *RefusedError {
-	return &RefusedError{
-		Status: status, Code: code, Description: description, Identity: identity,
-		answer: oauth2.RetrieveError{
-			Response:         &http.Response{StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status))},
-			ErrorCode:        code,
-			ErrorDescription: description,
-		},
-	}
+func newRefusedError(identity string, status int, code, description redact.RemoteText) *RefusedError {
+	return &RefusedError{status: status, code: code, description: description, Identity: identity, answer: redact.NewRetrieveError(status, code, description)}
 }
 
 // refusedIdentity is how a refusal of a trade of s names the identity refused. A person's sign-in
@@ -204,44 +217,74 @@ func refusedIdentity(s Source) string {
 	return "this machine's identity"
 }
 
-// Error names the identity refused (refusedIdentity) and the broker's answer: it is PrintableText.
-func (e *RefusedError) Error() string { return e.PrintableText() }
-
-// PrintableText is this refusal's sentence, built from fixed words, the identity refused (Identity,
-// as refusedIdentity names it), and the answered OAuth error's own status, code and description
-// alone, which is what lets internal/redact print it beside a clean broker URL as it prints that
-// answer (redact.Printable). The identity is this client's own words for the source it traded,
-// held before the trade, which neither the answer nor a caller writes: a fixed phrase for every
-// machine source, and for a person's sign-in the person that sign-in's record names
-// (PersonIdentity.Describe). The code and description go in as the broker wrote them, so where
-// they, or the identity, hold a control character redact prints the answer's own quoted text
-// instead. A caller's words around this error still print nothing there.
-func (e *RefusedError) PrintableText() string {
+// Error is this refusal's sentence: fixed words, the identity refused (Identity, as
+// refusedIdentity names it, or "the identity traded" where none is named), the status, and the
+// broker's code and description each as it prints itself (redact.Field), so a URL in them prints
+// with no user information and no query or fragment value, and a field the rule cannot read
+// prints as redact.WordsNotReadable while the status and the other field still print.
+func (e *RefusedError) Error() string {
 	identity := e.Identity
 	if identity == "" {
 		identity = "the identity traded"
 	}
-	status := 0
-	if e.answer.Response != nil {
-		status = e.answer.Response.StatusCode
+	if e.description.IsEmpty() {
+		return fmt.Sprintf("the secrets broker refused %s: HTTP %d %s", identity, e.status, e.code)
 	}
-	if e.answer.ErrorDescription == "" {
-		return fmt.Sprintf("the secrets broker refused %s: HTTP %d %s", identity, status, e.answer.ErrorCode)
-	}
-	return fmt.Sprintf("the secrets broker refused %s: HTTP %d %s: %s", identity, status, e.answer.ErrorCode, e.answer.ErrorDescription)
+	return fmt.Sprintf("the secrets broker refused %s: HTTP %d %s: %s", identity, e.status, e.code, e.description)
 }
+
+// PrintableText is this refusal's sentence, Error, built from fixed words, the identity refused,
+// and the answered OAuth error's own status, code and description alone, which is what lets
+// internal/redact print it beside a clean broker URL as it prints that answer (redact.Printable).
+// The identity is this client's own words for the source it traded, held before the trade, which
+// neither the answer nor a caller writes: a fixed phrase for every machine source, and for a
+// person's sign-in the person that sign-in's record names (PersonIdentity.Describe). Where it
+// holds a control character redact prints the answer's own text instead. redact reads the text
+// again before it prints it. A caller's words around this error still print nothing there.
+func (e *RefusedError) PrintableText() string { return e.Error() }
+
+// Format prints Error under the verb, flags, width and precision it is given, as fmt prints that
+// string, so %q quotes it, %x and %X hex-encode it, and %v, %+v and %#v print it rather than this
+// refusal's fields.
+func (e *RefusedError) Format(f fmt.State, verb rune) {
+	fmt.Fprintf(f, fmt.FormatString(f, verb), e.Error())
+}
+
+// LogValue is Error, so a structured log field names the refusal only as a message may.
+func (e *RefusedError) LogValue() slog.Value { return slog.StringValue(e.Error()) }
+
+// HasCode reports whether the broker refused with code, compared as it came. It answers no text,
+// so a caller that tells refusals apart prints nothing it read.
+func (e *RefusedError) HasCode(code string) bool { return e.code.Equal(code) }
+
+// DescriptionHasPrefix reports whether the broker's description begins with prefix, compared as
+// it came. Like HasCode, it answers no text.
+func (e *RefusedError) DescriptionHasPrefix(prefix string) bool {
+	return e.description.HasPrefix(prefix)
+}
+
+// DescriptionContains reports whether the broker's description holds sub, compared as it came.
+// Like HasCode, it answers no text.
+func (e *RefusedError) DescriptionContains(sub string) bool {
+	return e.description.Contains(sub)
+}
+
+// RefusalCode is the broker's code read as an OAuth error code, decided from the code as it came,
+// which is what redact.RefusalCode answers for an error that holds this refusal: the
+// *oauth2.RetrieveError this refusal unwraps to holds the rule's reading of the code, not the code.
+func (e *RefusedError) RefusalCode() redact.OAuthCode { return e.code.OAuthCode() }
 
 // Unwrap is this refusal as the answered OAuth token-endpoint error it is, which is how every
 // caller of this package reads it. A broker failure is printed through internal/redact, whose
 // allow-list prints an error's own text only where it can prove that text carries nothing of
 // the URL the deployment configured, and an answered HTTP refusal is one of the kinds it
-// passes, with this refusal's sentence over it (PrintableText). Without this a refusal read as
-// an unplaceable failure and printed as "the request failed", losing the broker's reason — that
-// the request names no session, that no entry lists this account — which is the only part a
-// person can act on; beside a broker URL that carries a credential, whose text redact prints no
-// part of, the status on this answer is what names the refusal rather than that same "the
-// request failed".
-func (e *RefusedError) Unwrap() error { return &e.answer }
+// passes, with this refusal's sentence over it (PrintableText), read by the rule for remote
+// text. Without this a refusal read as an unplaceable failure and printed as "the request
+// failed", losing the broker's reason — that the request names no session, that no entry lists
+// this account — which is the only part a person can act on; beside a broker URL that carries a
+// credential, whose text redact prints no part of, the status on this answer is what names the
+// refusal rather than that same "the request failed".
+func (e *RefusedError) Unwrap() error { return e.answer }
 
 // Permanent reports whether this refusal is one no retry can cure, which every refusal is but
 // five.
@@ -274,8 +317,8 @@ func (e *RefusedError) Unwrap() error { return &e.answer }
 // login. A client that stopped on it would need a restart after every hold.
 func (e *RefusedError) Permanent() bool {
 	switch {
-	case oauthrefusal.Outage(e.Status), e.Code == "invalid_dpop_proof", e.Code == "use_dpop_nonce", e.PodSessionUnregistered(),
-		e.Code == oauthwire.MembershipHeld:
+	case oauthrefusal.Outage(e.status), e.HasCode("invalid_dpop_proof"), e.HasCode("use_dpop_nonce"), e.PodSessionUnregistered(),
+		e.HasCode(oauthwire.MembershipHeld):
 		return false
 	}
 	return true
@@ -286,7 +329,7 @@ func (e *RefusedError) Permanent() bool {
 // oauthwire.PodSessionNotRegistered and a colon. The same words under another code, or anywhere
 // but at the start, are some other refusal.
 func (e *RefusedError) PodSessionUnregistered() bool {
-	return e.Code == "invalid_grant" && strings.HasPrefix(e.Description, oauthwire.PodSessionNotRegistered+":")
+	return e.HasCode("invalid_grant") && e.DescriptionHasPrefix(oauthwire.PodSessionNotRegistered+":")
 }
 
 // IsFinalRefusal reports whether err ends the identity a client trades, which no retry cures: the
@@ -759,11 +802,16 @@ func (c *Client) RenewalAt(token *Token) time.Time {
 	return token.renewsAt
 }
 
-func retriedTrade(err error) (string, []any) {
+// retriedTrade is what a log line says of a trade the renewal retries, and its fields: a refusal's
+// status and its code as the broker's address lets its answer print (cipheraddr.Address.WordsOf),
+// as the trade's error prints it - the rule's reading beside a clean address, and
+// cipheraddr.WordsNotPrinted beside any other, where whoever answers can repeat the credential the
+// address carries in the code - or the failure alone.
+func (c *Client) retriedTrade(err error) (string, []any) {
 	var refused *RefusedError
 	if errors.As(err, &refused) {
 		return "the secrets broker refused a trade, which a later trade may cure",
-			[]any{"status", refused.Status, "code", refused.Code, "error", err.Error()}
+			[]any{"status", refused.status, "code", c.brokerURL.WordsOf(refused.code), "error", err.Error()}
 	}
 	return "a trade got no usable answer from the secrets broker", []any{"error", err.Error()}
 }
@@ -777,7 +825,7 @@ func retriedTrade(err error) (string, []any) {
 // enrolled under it ends one lease after it lapses unless a later trade lands first. A pod's
 // session is not held to its credential, and the line names the two that are.
 func (c *Client) logRetried(ctx context.Context, err error, held *Token, then string, extra ...any) {
-	what, attrs := retriedTrade(err)
+	what, attrs := c.retriedTrade(err)
 	attrs = append(attrs, extra...)
 	due, named := credentialDueAt(held)
 	if !named || c.now().Before(due) {
@@ -961,23 +1009,32 @@ func (c *Client) trade(ctx context.Context) (*Token, error) {
 // names is here, with the code the broker names beside a 5xx's error (UnavailableError.Code), and
 // nothing else is read: the corpus holds the client to exactly the contract's set.
 type tokenAnswer struct {
-	AccessToken         string      `json:"access_token"`
-	TokenType           string      `json:"token_type"`
-	IssuedTokenType     string      `json:"issued_token_type"`
-	ExpiresIn           json.Number `json:"expires_in"`
-	RefreshToken        string      `json:"refresh_token"`
-	CredentialID        string      `json:"credential_id"`
-	CredentialExpiresAt string      `json:"credential_expires_at"`
-	Scope               string      `json:"scope"`
-	ApproveRequest      *struct {
-		State           string          `json:"state"`
-		Code            string          `json:"code"`
-		ExpiresAt       json.RawMessage `json:"expires_at"`
-		VerificationURI string          `json:"verification_uri"`
-	} `json:"approve_request"`
-	Error            string `json:"error"`
-	ErrorDescription string `json:"error_description"`
-	Code             string `json:"code"`
+	AccessToken         string                `json:"access_token"`
+	TokenType           redact.RemoteText     `json:"token_type"`
+	IssuedTokenType     string                `json:"issued_token_type"`
+	ExpiresIn           redact.RemoteNumber   `json:"expires_in"`
+	RefreshToken        string                `json:"refresh_token"`
+	CredentialID        string                `json:"credential_id"`
+	CredentialExpiresAt redact.RemoteText     `json:"credential_expires_at"`
+	Scope               string                `json:"scope"`
+	ApproveRequest      *approveRequestAnswer `json:"approve_request"`
+	Error               redact.RemoteText     `json:"error"`
+	ErrorDescription    redact.RemoteText     `json:"error_description"`
+	Code                redact.RemoteText     `json:"code"`
+}
+
+// approveRequestAnswer is a token answer's approve_request as this client reads it. Its
+// expires_at is the broker's words, held as redact.RemoteText and read only as an RFC 3339 time
+// (read); expiresAtNamed is whether the answer names expires_at at all, null included, which the
+// box cannot tell from a member left out (post reads it through redact.Holds,
+// approveExpiresNamed).
+type approveRequestAnswer struct {
+	State           string            `json:"state"`
+	Code            string            `json:"code"`
+	ExpiresAt       redact.RemoteText `json:"expires_at"`
+	VerificationURI string            `json:"verification_uri"`
+
+	expiresAtNamed bool
 }
 
 // post sends one trade and reads the answer. A refusal the broker answered with an OAuth error
@@ -989,33 +1046,50 @@ type tokenAnswer struct {
 // request itself through the address's Error, so no error of a trade carries a user name,
 // password, query or fragment the configured address holds.
 func (c *Client) post(ctx context.Context, form url.Values) (*Token, error) {
-	body, shown, err := c.send(ctx, form)
+	answered, shown, err := c.send(ctx, form)
 	if err != nil {
 		return nil, err
 	}
 	var answer tokenAnswer
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+	if err := answered.Decode(&answer); err != nil {
+		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %w", shown, err)
+	}
+	if answer.ApproveRequest != nil {
+		answer.ApproveRequest.expiresAtNamed = redact.Holds(answered, approveExpiresNamed)
 	}
 	return c.read(shown, answer)
 }
 
-// send posts one trade and answers the body of a 2xx answer that is JSON, and the token endpoint
-// as a message may print it; every other answer is post's error, a refusal the broker answered
-// with an OAuth error a RefusedError and a 5xx an UnavailableError. While a wait a 503 asked for is
-// still running (outageLeft), it sends nothing and answers that 503's UnavailableError: every
-// trade of this client goes through here, so none reaches the broker before the wait has passed.
-func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, error) {
+// approveExpiresNamed reports whether body, a token answer, names approve_request.expires_at at
+// all, null included: redact.Holds' test, which keeps nothing of the body.
+func approveExpiresNamed(body []byte) bool {
+	var named struct {
+		ApproveRequest map[string]json.RawMessage `json:"approve_request"`
+	}
+	if json.Unmarshal(body, &named) != nil {
+		return false
+	}
+	_, ok := named.ApproveRequest["expires_at"]
+	return ok
+}
+
+// send posts one trade and answers a 2xx answer that is JSON, read through redact.ReadAnswer, and
+// the token endpoint as a message may print it; every other answer is post's error, a refusal the
+// broker answered with an OAuth error a RefusedError and a 5xx an UnavailableError. While a wait a
+// 503 asked for is still running (outageLeft), it sends nothing and answers that 503's
+// UnavailableError: every trade of this client goes through here, so none reaches the broker
+// before the wait has passed.
+func (c *Client) send(ctx context.Context, form url.Values) (redact.Answer, string, error) {
 	endpoint := c.brokerURL.Raw() + TokenPath
 	shown := c.brokerURL.Call(endpoint)
 	if _, outage := c.outageLeft(c.now()); outage != nil {
-		return nil, shown, outage
+		return redact.Answer{}, shown, outage
 	}
 	ctx, cancel := context.WithTimeout(ctx, tradeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
-		return nil, shown, c.brokerURL.Error(err)
+		return redact.Answer{}, shown, c.brokerURL.Error(err)
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	base := c.http.Transport
@@ -1025,21 +1099,19 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 	// The form carries the subject token, and the actor token on a person's trade, so a
 	// redirect is refused (redirects.Refused): a broker answering 3xx, or anyone answering for
 	// it, gets the 3xx back as the non-2xx it is, and its Location is sent nothing.
-	proofed := redirects.Refused(&http.Client{Transport: NewDPoPTransport(c.key, base), Timeout: c.http.Timeout})
+	proofed := redact.RefusalClient(redirects.Refused(&http.Client{Transport: NewDPoPTransport(c.key, base), Timeout: c.http.Timeout}))
 	resp, err := proofed.Do(req)
 	if err != nil {
-		return nil, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
+		return redact.Answer{}, shown, fmt.Errorf("trade %s at %s: %w", c.subject.Describe(), shown, c.brokerURL.Error(err))
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	read, err := redact.ReadAnswer(resp, 1<<20)
 	if err != nil {
-		return nil, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
+		return redact.Answer{}, shown, fmt.Errorf("read the broker's answer from %s: %w", shown, c.brokerURL.Error(err))
 	}
 	var answer tokenAnswer
-	if err := json.Unmarshal(body, &answer); err != nil && resp.StatusCode/100 == 2 {
-		// The decoder's error quotes the value it could not read, which is the answer's own
-		// text, so it prints as the address lets that text print (cipheraddr.Address.Words).
-		return nil, shown, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+	if err := read.Decode(&answer); err != nil && resp.StatusCode/100 == 2 {
+		return redact.Answer{}, shown, fmt.Errorf("the broker's answer from %s is not JSON: %w", shown, err)
 	}
 	if resp.StatusCode/100 != 2 {
 		// The broker's own words are its answer's text, and a caller prints what it is
@@ -1051,16 +1123,17 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 		// control character, that answer's own quoted text; on one that is not clean it
 		// prints the status alone, since a broker, or anyone answering for it, can repeat
 		// the credential the address carries in the words it answers with; any other
-		// answer prints its words as the address lets them (cipheraddr.Address.Words).
-		if resp.StatusCode/100 == 4 && answer.Error != "" {
-			return nil, shown, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, answer.Error, answer.ErrorDescription))
+		// answer prints its words as the address lets them (cipheraddr.Address.WordsOf).
+		said, described := answer.Error, answer.ErrorDescription
+		if resp.StatusCode/100 == 4 && !said.IsEmpty() {
+			return redact.Answer{}, shown, c.brokerURL.Error(newRefusedError(refusedIdentity(c.subject), resp.StatusCode, said, described))
 		}
 		if resp.StatusCode/100 == 5 {
-			return nil, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
+			return redact.Answer{}, shown, c.unavailable(shown, resp.StatusCode, resp.Header, answer)
 		}
-		return nil, shown, fmt.Errorf("the broker at %s answered HTTP %d %s", shown, resp.StatusCode, c.brokerURL.Words(answer.Error))
+		return redact.Answer{}, shown, fmt.Errorf("the broker at %s answered HTTP %d %s", shown, resp.StatusCode, c.brokerURL.WordsOf(said))
 	}
-	return body, shown, nil
+	return read, shown, nil
 }
 
 // unavailable is the broker's 5xx answer to a trade as an UnavailableError, with the wait its
@@ -1069,12 +1142,13 @@ func (c *Client) send(ctx context.Context, form url.Values) ([]byte, string, err
 // date already past or an unreadable value names none, and closes nothing. The text names the
 // outage where the answer names it (IssuerUnavailable), and the status alone for every other 5xx,
 // as for every answer that is no refusal; the answer's error prints in it as the address lets it
-// (cipheraddr.Address.Words), as every answer's words do.
+// (cipheraddr.Address.WordsOf), as every answer's words do, and its error and code are kept as
+// the rule reads them (redact.RemoteText.String).
 func (c *Client) unavailable(shown string, status int, header http.Header, answer tokenAnswer) *UnavailableError {
 	now := c.now()
 	wait, _ := serverwait.Read(header, now)
-	outage := &UnavailableError{Status: status, OAuthError: answer.Error, Code: answer.Code, RetryAfter: min(wait, maxRetryAfter)}
-	words := c.brokerURL.Words(answer.Error)
+	outage := &UnavailableError{Status: status, OAuthError: answer.Error.String(), Code: answer.Code.String(), RetryAfter: min(wait, maxRetryAfter)}
+	words := c.brokerURL.WordsOf(answer.Error)
 	if outage.IssuerUnavailable() {
 		outage.text = fmt.Sprintf("the secrets broker at %s could not check the token of %s, because its issuer's discovery document or key set could not be read: HTTP %d %s",
 			shown, refusedIdentity(c.subject), status, words)
@@ -1097,11 +1171,12 @@ type AirlockGrant struct {
 }
 
 // placeholderAnswer is the token endpoint's answer to a run asking for the proxy placeholder,
-// as this client reads it: the release under oauthwire.ExtraProxy.
+// as this client reads it: the release under oauthwire.ExtraProxy. Its expiry is the broker's
+// words, read only through the box (redact.RemoteNumber.Int64).
 type placeholderAnswer struct {
 	AccessToken     string                    `json:"access_token"`
 	IssuedTokenType string                    `json:"issued_token_type"`
-	ExpiresIn       json.Number               `json:"expires_in"`
+	ExpiresIn       redact.RemoteNumber       `json:"expires_in"`
 	GrantID         string                    `json:"grant_id"`
 	Proxy           *oauthwire.AirlockRelease `json:"proxy"`
 }
@@ -1140,23 +1215,24 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 	if c.noLauncherCredential {
 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
 	}
-	body, shown, err := c.send(ctx, form)
+	answered, shown, err := c.send(ctx, form)
 	if err != nil {
 		return nil, err
 	}
+	// A refusal here quotes no value the broker wrote, as read's quote none.
 	var answer placeholderAnswer
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %s", shown, c.brokerURL.Words(err.Error()))
+	if err := answered.Decode(&answer); err != nil {
+		return nil, fmt.Errorf("the broker's answer from %s is not JSON: %w", shown, err)
 	}
-	seconds, secondsErr := answer.ExpiresIn.Int64()
+	seconds, secondsOK := answer.ExpiresIn.Int64()
 	switch {
 	case answer.IssuedTokenType != oauthwire.TokenTypeProxyPlaceholder:
-		return nil, fmt.Errorf("the broker at %s answered issued_token_type %s, not the proxy placeholder", shown, c.brokerURL.Words(strconv.Quote(answer.IssuedTokenType)))
+		return nil, fmt.Errorf("the broker at %s answered an issued_token_type that is not the proxy placeholder", shown)
 	case answer.AccessToken == "" || answer.GrantID == "" || answer.Proxy == nil || answer.Proxy.ProxyPassword != answer.AccessToken ||
 		answer.Proxy.Names[oauthwire.AirlockResultsName].Value != answer.AccessToken:
 		return nil, fmt.Errorf("the broker at %s answered no placeholder of a result grant with its proxy release", shown)
-	case secondsErr != nil || seconds <= 0:
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, c.brokerURL.Words(strconv.Quote(answer.ExpiresIn.String())))
+	case !secondsOK || seconds <= 0:
+		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (a positive number of seconds)", shown)
 	}
 	c.logf(ctx, "traded a workflow run's identity for a proxy placeholder", "grant", answer.GrantID)
 	return &AirlockGrant{Placeholder: answer.AccessToken, GrantID: answer.GrantID, ExpiresAt: c.now().Add(time.Duration(seconds) * time.Second), Release: *answer.Proxy}, nil
@@ -1167,35 +1243,37 @@ func (c *Client) placeholder(ctx context.Context) (*AirlockGrant, error) {
 // that kept one would hold a credential this contract says is never minted. shown is the token
 // endpoint as a message may print it (cipheraddr.Address.Call), never the endpoint as built.
 //
-// The three values these messages quote are the broker's own answer, so they print as the
-// address lets them (cipheraddr.Address.Words): beside an address that is not clean, whoever
-// answers for the broker could put the credential the address carries in them.
+// A refusal here quotes no value the broker wrote, as the TypeScript client's quotes none
+// (packages/cipher-client, TokenClient's read): whatever answers for the broker can put in them the
+// subject token it was sent, and a 200's values are read through no request record. Each of the
+// three it reads is held as redact.RemoteText and read only through the box: the token type
+// compared (EqualFold), the expiry and the credential's expiry parsed (Int64, Time), and none of
+// them is kept as text.
 func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
-	quoted := func(value string) string { return c.brokerURL.Words(strconv.Quote(value)) }
 	switch {
 	case answer.AccessToken == "":
 		return nil, fmt.Errorf("the broker at %s answered no access token", shown)
-	case !strings.EqualFold(answer.TokenType, "DPoP"):
-		return nil, fmt.Errorf("the broker at %s answered token_type %s, and this grant mints DPoP-bound tokens alone", shown, quoted(answer.TokenType))
+	case !answer.TokenType.EqualFold(TokenTypeDPoP.String()):
+		return nil, fmt.Errorf("the broker at %s answered a token_type that is not DPoP, and this grant mints DPoP-bound tokens alone", shown)
 	case answer.RefreshToken != "":
 		return nil, fmt.Errorf("the broker at %s answered a refresh token, which this grant never issues; a renewal trades a fresh identity token instead", shown)
 	}
-	seconds, err := answer.ExpiresIn.Int64()
-	if err != nil || seconds <= 0 {
-		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (%s)", shown, quoted(answer.ExpiresIn.String()))
+	seconds, ok := answer.ExpiresIn.Int64()
+	if !ok || seconds <= 0 {
+		return nil, fmt.Errorf("the broker at %s answered no usable expires_in (a positive number of seconds)", shown)
 	}
 	now := c.now()
 	token := &Token{
 		AccessToken:  answer.AccessToken,
-		TokenType:    answer.TokenType,
+		TokenType:    TokenTypeDPoP,
 		Expiry:       now.Add(time.Duration(seconds) * time.Second),
 		CredentialID: answer.CredentialID,
 		Scope:        answer.Scope,
 	}
-	if answer.CredentialExpiresAt != "" {
-		expires, err := time.Parse(time.RFC3339, answer.CredentialExpiresAt)
-		if err != nil {
-			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time (%s)", shown, oauthwire.ExtraCredentialExpiresAt, quoted(answer.CredentialExpiresAt))
+	if !answer.CredentialExpiresAt.IsEmpty() {
+		expires, ok := answer.CredentialExpiresAt.Time(time.RFC3339)
+		if !ok {
+			return nil, fmt.Errorf("the broker at %s answered a %s that is no RFC 3339 time", shown, oauthwire.ExtraCredentialExpiresAt)
 		}
 		token.CredentialExpiresAt = expires.UTC()
 	}
@@ -1207,14 +1285,9 @@ func (c *Client) read(shown string, answer tokenAnswer) (*Token, error) {
 			return nil, fmt.Errorf("the broker at %s answered an invalid %s.state", shown, oauthwire.ExtraApproveRequest)
 		}
 		parsed := &ApproveRequest{State: request.State, Code: request.Code, VerificationURI: request.VerificationURI}
-		if request.ExpiresAt != nil {
-			var value string
-			var expires time.Time
-			err := json.Unmarshal(request.ExpiresAt, &value)
-			if err == nil {
-				expires, err = time.Parse(time.RFC3339, value)
-			}
-			if err != nil {
+		if request.expiresAtNamed {
+			expires, ok := request.ExpiresAt.Time(time.RFC3339)
+			if !ok {
 				return nil, fmt.Errorf("the broker at %s answered a %s.expires_at that is no RFC 3339 time", shown, oauthwire.ExtraApproveRequest)
 			}
 			parsed.ExpiresAt = expires.UTC()

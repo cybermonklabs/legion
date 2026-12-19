@@ -662,7 +662,7 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	if lease.Installation != "77" {
 		t.Errorf("acme's lease names installation %q, want 77", lease.Installation)
 	}
-	if err := (githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(github.url, ghrepo.MustParse("acme/widgets"))}).Get(outbox, "/pulls/1", nil); err != nil {
+	if err := (githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(github.url, ghrepo.MustParse("acme/widgets"))}).Get(outbox, "/pulls/1", "", nil); err != nil {
 		t.Fatalf("read acme/widgets#1: %v", err)
 	}
 	query, err := http.NewRequestWithContext(outbox, http.MethodPost, github.url+"/graphql", strings.NewReader(`{"query":"{viewer{login}}"}`))

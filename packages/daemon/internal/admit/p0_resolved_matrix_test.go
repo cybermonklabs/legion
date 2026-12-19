@@ -107,7 +107,11 @@ func echoOf(t *testing.T, stored record.Issue, seq int64, title string, own reco
 		stored.Key, stored.Status, title, parent, stored.Rank, ownLevel, resolvedPayload(resolved), labels, changed)
 	event := fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"actor":{"kind":"user","id":"human"},"notify":true,"type":"issue.updated","created_at":"2026-09-23T11:00:00Z","payload":%s}`,
 		seq, stored.Key, seq, payload)
-	fact, unread, err := intake.DecodeDispatchEvent(testProject, stored.Key, []byte(event))
+	read, err := dispatch.DecodeEvent([]byte(event))
+	if err != nil {
+		t.Fatalf("read the event of %s: %v", stored.Key, err)
+	}
+	fact, unread, err := intake.DecodeDispatchEvent(testProject, stored.Key, read)
 	if err != nil || len(unread) != 0 {
 		t.Fatalf("decode the event of %s: %v, unread %v", stored.Key, err, unread)
 	}

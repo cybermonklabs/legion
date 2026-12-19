@@ -6,6 +6,8 @@ import (
 	"math"
 	"slices"
 
+	"github.com/sjawhar/envoy/oauth2call"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -52,15 +54,11 @@ func personOf(actor dispatch.Actor) string {
 // StatusChangeOf reads one event of an issue's Dispatch event log, as dispatch.Client.EventsAfter
 // serves it. The outbox reads the events after a set-back's sequence with it, so that the set-back
 // never writes over a later status change. Only a status change counts for that check: a comment,
-// a message or the daemon's own reason post moves the sequence and changes no status. An event
-// that does not decode as a Dispatch event, or an issue.updated or issue.closed whose payload does
-// not decode, is an error, because a log the daemon cannot read tells it nothing it can act on.
-func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
-	var event dispatchEvent
-	if err := json.Unmarshal(raw, &event); err != nil {
-		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
-	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+// a message or the daemon's own reason post moves the sequence and changes no status. An
+// issue.updated or issue.closed whose payload does not decode is an error in fixed text
+// (oauth2call.DecodeError), because a log the daemon cannot read tells it nothing it can act on.
+func StatusChangeOf(event dispatch.Event) (StatusChange, error) {
+	change := StatusChange{Seq: event.Seq, Actor: event.Actor, DaemonActor: event.DaemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}
@@ -70,7 +68,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	}
 	if len(event.Payload) > 0 {
 		if err := json.Unmarshal(event.Payload, &issue); err != nil {
-			return StatusChange{}, fmt.Errorf("decode the issue payload of Dispatch event %d: %w", event.Seq, err)
+			return StatusChange{}, fmt.Errorf("decode the issue payload of Dispatch event %d: %w", event.Seq, oauth2call.DecodeError(err, event.Payload, &issue))
 		}
 	}
 	change.WriteID = issue.WriteID
@@ -98,9 +96,9 @@ func statusChanged(typ string, changed []string) bool {
 // lock no other write of the daemon's changes that issue's status. An acceptance whose record has
 // not taken the status Dispatch shows, and the outbox's set-back, ask it for a person's or a
 // session's move. An event it cannot read is StatusChangeOf's error.
-func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, error) {
-	for _, raw := range events {
-		change, err := StatusChangeOf(raw)
+func FirstStatusChange(events []dispatch.Event, byDaemon bool) (*StatusChange, error) {
+	for _, event := range events {
+		change, err := StatusChangeOf(event)
 		if err != nil {
 			return nil, err
 		}
@@ -123,19 +121,13 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 //
 // An event it cannot read (StatusChangeOf) at or below upTo is an error, since a change after it
 // is unknown: a *dispatch.EventLogError that names the event's place in the page and its sequence,
-// and wraps StatusChangeOf's error. Such an event's sequence is read alone to place it against
-// upTo.
-func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, error) {
+// and wraps StatusChangeOf's error. Such an event's sequence, which EventsAfter read, places it
+// against upTo.
+func NewestStatusChange(events []dispatch.Event, upTo int64) (*StatusChange, error) {
 	var newest *StatusChange
-	for i, raw := range events {
-		change, err := StatusChangeOf(raw)
+	for i, event := range events {
+		change, err := StatusChangeOf(event)
 		if err != nil {
-			var event struct {
-				Seq int64 `json:"seq"`
-			}
-			// EventsAfter serves no event whose seq does not decode, and one that did not would
-			// stay at sequence 0, at or below upTo, and be this error all the same.
-			_ = json.Unmarshal(raw, &event)
 			if event.Seq > upTo {
 				break
 			}
@@ -166,7 +158,7 @@ type StatusChangeTo struct {
 // outbox asks it of the events after a set-back it finishes without writing (the daemon's
 // finishUnwritten), to tell whether the newest move is a person's move to an accepted status. An
 // event either read cannot decode is that read's error.
-func NewestStatusChangeTo(events []json.RawMessage) (*StatusChangeTo, error) {
+func NewestStatusChangeTo(events []dispatch.Event) (*StatusChangeTo, error) {
 	change, err := NewestStatusChange(events, math.MaxInt64)
 	if err != nil || change == nil {
 		return nil, err
@@ -196,7 +188,7 @@ func (a DispatchArtifact) NeedsEventLog() bool {
 // first issue event after the approval (Mark.Seq) that changed the issue's status, 0 when none did
 // (statusChangedAfter). It is for a fact that needs the log (NeedsEventLog), whose Mark.Seq places
 // the approval in it. A log the daemon cannot decode is an error, with the fact unchanged.
-func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchArtifact, error) {
+func (a DispatchArtifact) WithStatusChange(events []dispatch.Event) (DispatchArtifact, error) {
 	changed, err := statusChangedAfter(events, a.Mark.Seq)
 	if err != nil {
 		return a, err
@@ -219,7 +211,7 @@ func (a DispatchArtifact) WithStatusChange(events []json.RawMessage) (DispatchAr
 // The walk reads the log from sequence 0 because an event carries the status it leaves, not the
 // one it found: no event after seq says what the status was at seq, and the walk tells a change
 // by comparing each issue event's status with the issue event before it.
-func statusChangedAfter(events []json.RawMessage, seq int64) (int64, error) {
+func statusChangedAfter(events []dispatch.Event, seq int64) (int64, error) {
 	status, known := "", false
 	for event, err := range walkIssueEvents(events) {
 		if err != nil {

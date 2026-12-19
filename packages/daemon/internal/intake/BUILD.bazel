@@ -57,6 +57,7 @@ go_library(
         "//packages/envoy/cicase",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsversion",
+        "//packages/envoy/oauth2call",
         "//packages/envoy/steprecord",
         "//packages/envoy/subjectforms",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -86,6 +87,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "ackprogress_test.go",
+        "answer_words_test.go",
         "approval_readers_test.go",
         "ask_events_decode_test.go",
         "attestation_test.go",
@@ -111,6 +113,7 @@ go_test(
         "dropped_settlement_test.go",
         "duplicate_log_test.go",
         "envelope_role_field_test.go",
+        "event_log_echo_test.go",
         "event_log_test.go",
         "fact_issue_test.go",
         "facts_test.go",
@@ -224,6 +227,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
+        "//packages/envoy/oauth2call/oauth2calltest",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
         "@com_github_jackc_pgx_v5//:pgx",

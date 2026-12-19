@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
 
@@ -162,7 +164,7 @@ func (m GitHubApp) sendAsApp(ctx context.Context, client *http.Client, request A
 		cancel()
 		return nil, err
 	}
-	response.Body = attemptBody{ReadCloser: response.Body, cancel: cancel}
+	response.Body = attemptBody{ReadCloser: redact.StreamAnswer(response, math.MaxInt64), cancel: cancel}
 	return response, nil
 }
 

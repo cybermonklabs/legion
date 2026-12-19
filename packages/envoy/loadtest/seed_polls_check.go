@@ -55,7 +55,7 @@ func awaitPollsBlockAsks(ctx context.Context, a *api, specs []pollsBlockSpecPlan
 	err := awaitPollsSettled(ctx, specs, func(bs pollsBlockSpecPlan) (bool, error) {
 		res := a.callRetry(ctx, http.MethodGet, "/api/v1/issues/"+bs.issue.Key+"/asks?state=all", who{}, nil)
 		if !res.ok() {
-			return false, fmt.Errorf("list asks on %s: %d %s %v", bs.issue.Key, res.status, trunc(res.body), res.err)
+			return false, fmt.Errorf("list asks on %s: %d %s %v", bs.issue.Key, res.status, res.text(), res.err)
 		}
 		var asks []struct {
 			ID            string  `json:"id"`
@@ -100,7 +100,7 @@ func awaitPollsCopyTuples(ctx context.Context, a *api, copyDocs []pollsCopyDoc) 
 	return awaitPollsSettled(ctx, copyDocs, func(cd pollsCopyDoc) (bool, error) {
 		res := a.callRetry(ctx, http.MethodGet, "/api/v1/references/questions?kind=artifact&id="+cd.ArtifactID, who{person: seedPerson}, nil)
 		if !res.ok() {
-			return false, fmt.Errorf("read question map of copy %s (%s): %d %s %v", cd.IssueKey, cd.ArtifactID, res.status, trunc(res.body), res.err)
+			return false, fmt.Errorf("read question map of copy %s (%s): %d %s %v", cd.IssueKey, cd.ArtifactID, res.status, res.text(), res.err)
 		}
 		var qm pollsQuestionMapAnswer
 		if err := json.Unmarshal(res.body, &qm); err != nil {
@@ -145,7 +145,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		g.Go(func() error {
 			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+bs.issue.Key+"/asks?state=all", who{}, nil)
 			if !res.ok() {
-				return fmt.Errorf("read back asks on %s: %d %s %v", bs.issue.Key, res.status, trunc(res.body), res.err)
+				return fmt.Errorf("read back asks on %s: %d %s %v", bs.issue.Key, res.status, res.text(), res.err)
 			}
 			var asks []struct {
 				BlockID       *string `json:"block_id"`
@@ -189,7 +189,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		g.Go(func() error {
 			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+ch.IssueKey+"/comments", who{}, nil)
 			if !res.ok() {
-				return fmt.Errorf("read back comments on %s: %d %s %v", ch.IssueKey, res.status, trunc(res.body), res.err)
+				return fmt.Errorf("read back comments on %s: %d %s %v", ch.IssueKey, res.status, res.text(), res.err)
 			}
 			var comments []struct {
 				ID string `json:"id"`
@@ -231,7 +231,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		g.Go(func() error {
 			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+ak.issue.Key+"/asks?state=all", who{}, nil)
 			if !res.ok() {
-				return fmt.Errorf("read back ask on %s: %d %s %v", ak.issue.Key, res.status, trunc(res.body), res.err)
+				return fmt.Errorf("read back ask on %s: %d %s %v", ak.issue.Key, res.status, res.text(), res.err)
 			}
 			var asks []struct {
 				ID string `json:"id"`
@@ -262,7 +262,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		g.Go(func() error {
 			res := a.callRetry(gctx, http.MethodGet, "/api/v1/issues/"+m.issue.Key+"/messages", who{}, nil)
 			if !res.ok() {
-				return fmt.Errorf("read back messages on %s: %d %s %v", m.issue.Key, res.status, trunc(res.body), res.err)
+				return fmt.Errorf("read back messages on %s: %d %s %v", m.issue.Key, res.status, res.text(), res.err)
 			}
 			var msgs []struct {
 				Message struct {
@@ -303,7 +303,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 				path := fmt.Sprintf("/api/v1/agents/%s/answers?max_chars=%d", w.sessionID, pollsAnswersMaxChars)
 				res := a.callRetry(gctx, http.MethodGet, path, who{}, nil)
 				if !res.ok() {
-					return fmt.Errorf("read answers for %s: %d %s %v", w.sessionID, res.status, trunc(res.body), res.err)
+					return fmt.Errorf("read answers for %s: %d %s %v", w.sessionID, res.status, res.text(), res.err)
 				}
 				var ans pollsAnswersResp
 				if err := json.Unmarshal(res.body, &ans); err != nil {
@@ -375,7 +375,7 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 			path := fmt.Sprintf("/api/v1/agents/%s/answers?max_chars=%d", sid, pollsAnswersMaxChars)
 			res := a.callRetry(gctx, http.MethodGet, path, who{}, nil)
 			if !res.ok() {
-				return fmt.Errorf("read empty answers for %s: %d %s %v", sid, res.status, trunc(res.body), res.err)
+				return fmt.Errorf("read empty answers for %s: %d %s %v", sid, res.status, res.text(), res.err)
 			}
 			var ans pollsAnswersResp
 			if err := json.Unmarshal(res.body, &ans); err != nil {

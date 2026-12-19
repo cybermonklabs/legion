@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // heldRequestID is the request heldBroker refuses the first ask over, and heldRefusal the broker's
@@ -243,7 +244,7 @@ func TestANoteNamesTheEnrollmentAndBrokerItWasAskedAt(t *testing.T) {
 func TestTheRequestAPendingRefusalNames(t *testing.T) {
 	t.Parallel()
 	refusal := func(status int, code, said string) error {
-		return &apiError{Status: status, Code: code, Message: said, said: &said}
+		return newAPIError(status, redact.NewRemoteText(code), redact.NewRemoteText(said), redact.RemoteText{}, false)
 	}
 	for _, row := range []struct {
 		name string

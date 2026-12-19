@@ -113,7 +113,7 @@ func TestAirlockPlaceholderAsksTheTokenEndpointForTheRunsPlaceholder(t *testing.
 
 	refusing, _, _ := placeholderBroker(t, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "no result entry lists this run"})
 	var refused *RefusedError
-	if _, err := placeholderClient(t, refusing.URL).AirlockPlaceholder(t.Context()); !errors.As(err, &refused) || refused.Code != "invalid_request" {
+	if _, err := placeholderClient(t, refusing.URL).AirlockPlaceholder(t.Context()); !errors.As(err, &refused) || !refused.HasCode("invalid_request") {
 		t.Fatalf("AirlockPlaceholder against a refusal = %v; want a RefusedError naming invalid_request", err)
 	}
 

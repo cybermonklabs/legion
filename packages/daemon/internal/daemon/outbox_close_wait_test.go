@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -67,7 +68,7 @@ func (d *closeWaitBoard) ArtifactToken(_ context.Context, key, slug string) (dis
 	}
 	if len(d.versions) == 0 {
 		return dispatch.DocumentToken{}, fmt.Errorf("%w: %w", dispatch.ErrDocumentNotFound,
-			&dispatch.Error{Status: http.StatusNotFound, Code: dispatch.ArtifactNotFound, Message: `document "close-wait-md" not found by slug`})
+			&dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said(dispatch.ArtifactNotFound), Message: `document "close-wait-md" not found by slug`})
 	}
 	read := dispatch.DocumentToken{Token: closeWaitToken(len(d.versions)), Version: len(d.versions)}
 	if d.editsAfterRead > 0 {
@@ -96,7 +97,7 @@ func (d *closeWaitBoard) UploadArtifactOver(_ context.Context, key, name, conten
 		d.unguarded++
 	case token != standing:
 		return "", &dispatch.StaleDocument{Current: standing,
-			Err: &dispatch.Error{Status: http.StatusConflict, Code: "PRECONDITION_FAILED", Message: "document upload precondition failed"}}
+			Err: &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("PRECONDITION_FAILED"), Message: "document upload precondition failed"}}
 	}
 	d.versions = append(d.versions, content)
 	if d.onUpload != nil {
@@ -202,8 +203,8 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 		name string
 		err  error
 	}{
-		{name: "a refusal Dispatch makes every time", err: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}},
-		{name: "a closed issue", err: &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED", Message: "issue is closed"}},
+		{name: "a refusal Dispatch makes every time", err: &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: oauth2calltest.Said("CAP_EXCEEDED"), Message: "a markdown document is at most 1 MiB"}},
+		{name: "a closed issue", err: &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CLOSED"), Message: "issue is closed"}},
 	} {
 		logs.Reset()
 		board.uploadErr = tc.err
@@ -214,13 +215,13 @@ func TestTheCloseWaitDocumentIsWrittenOverItsToken(t *testing.T) {
 			t.Fatalf("%s logged %v, want one line naming the issue:\n%s", tc.name, lines, logs.String())
 		}
 	}
-	board.uploadErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+	board.uploadErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}
 	queued.ID = 73
 	if err := runner.execute(context.Background(), queued); err == nil || permanentRefusal(queued, err) {
 		t.Fatalf("an outage = %v, want a failure the row runs again on", err)
 	}
 	board.uploadErr = nil
-	board.tokenErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is down"}
+	board.tokenErr = &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is down"}
 	uploads := len(board.uploads)
 	if err := runner.execute(context.Background(), queued); err == nil || len(board.uploads) != uploads {
 		t.Fatalf("a failed token read = %v after %d uploads, want a failure and no upload", err, len(board.uploads)-uploads)
@@ -243,7 +244,7 @@ func TestACloseWaitWriteThatRetryingCannotFixFinishesTheRow(t *testing.T) {
 	records := record.NewStore()
 	since := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
 	putOutboxIssue(t, pool, records, waitingIssue(t, since, record.StoredWait{Entered: since.Add(time.Minute)}))
-	staleNamingNone := &dispatch.StaleDocument{Err: &dispatch.Error{Status: http.StatusConflict, Code: "PRECONDITION_FAILED", Message: "document upload precondition failed"}}
+	staleNamingNone := &dispatch.StaleDocument{Err: &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("PRECONDITION_FAILED"), Message: "document upload precondition failed"}}
 	for _, tc := range []struct {
 		name     string
 		board    func() *closeWaitBoard
@@ -342,7 +343,7 @@ func TestAVersionThatShowsAWithdrawalClearsIt(t *testing.T) {
 		t.Fatalf("withdrawals in the stored wait after the first write = %v, want only %d, which no version showed yet", got, second.ID)
 	}
 
-	board.uploadErr = &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: "CAP_EXCEEDED", Message: "a markdown document is at most 1 MiB"}
+	board.uploadErr = &dispatch.Error{Status: http.StatusRequestEntityTooLarge, Code: oauth2calltest.Said("CAP_EXCEEDED"), Message: "a markdown document is at most 1 MiB"}
 	if err := run(82); err != nil {
 		t.Fatalf("a refused write = %v, want the row finished", err)
 	}

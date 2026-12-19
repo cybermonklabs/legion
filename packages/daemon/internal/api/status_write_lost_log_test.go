@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -42,27 +43,27 @@ func TestAStatusWriteThatMayHaveLandedClaimsNeitherARefusalNorNoWrite(t *testing
 			s.lostStatusAnswer = errors.New("read the status write answer: unexpected EOF")
 		}, status: http.StatusBadGateway, code: "DISPATCH_FAILED", cause: "unexpected EOF", written: true},
 		{name: "a 5xx of Dispatch", set: func(s *statusRecorder) {
-			s.err = &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}
+			s.err = &dispatch.Error{Status: http.StatusInternalServerError, Code: oauth2calltest.Said("INTERNAL"), Message: "the server failed after its commit"}
 		}, status: http.StatusBadGateway, code: "INTERNAL", cause: "the server failed after its commit"},
 		// writeBackErr is the fake's answer to every status write that is no acceptance write, given
 		// as it is: it names no key back.
 		{name: "a 4xx that names no key back", set: func(s *statusRecorder) {
-			s.writeBackErr = &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
+			s.writeBackErr = &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "issue not found"}
 		}, status: http.StatusBadGateway, code: "NOT_FOUND", cause: "issue not found"},
 		{name: "KEY_IN_FLIGHT", set: func(s *statusRecorder) {
-			s.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyInFlight, Message: "the first request under this key still runs"}
+			s.err = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.IdempotencyKeyInFlight), Message: "the first request under this key still runs"}
 		}, status: http.StatusBadGateway, code: dispatch.IdempotencyKeyInFlight, cause: "the first request under this key still runs"},
 		{name: "a 429 of Dispatch", set: func(s *statusRecorder) {
-			s.err = &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "too many requests; try again in 1s"}
+			s.err = &dispatch.Error{Status: http.StatusTooManyRequests, Code: oauth2calltest.Said("RATE_LIMITED"), Message: "too many requests; try again in 1s"}
 		}, status: http.StatusBadGateway, code: "RATE_LIMITED", cause: "too many requests; try again in 1s"},
 		{name: "an ISSUE_CHANGED that names no key back", set: func(s *statusRecorder) {
-			s.writeBackErr = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed since the sequence you read"}
+			s.writeBackErr = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CHANGED"), Message: "the issue changed since the sequence you read"}
 		}, status: http.StatusConflict, code: "ISSUE_CHANGED", cause: "the issue changed since the sequence you read"},
 		{name: "KEY_REUSED", set: func(s *statusRecorder) {
-			s.err = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused, Message: "the key names another request"}
+			s.err = &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: oauth2calltest.Said(dispatch.IdempotencyKeyReused), Message: "the key names another request"}
 		}, status: http.StatusBadGateway, code: dispatch.IdempotencyKeyReused, cause: "the key names another request"},
 		{name: "a fresh refusal of the write sent again under its standing row's key", set: func(s *statusRecorder) {
-			s.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict, Message: "the parent's status forbids it"}
+			s.err = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.ParentStatusConflict), Message: "the parent's status forbids it"}
 		}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict, cause: "the parent's status forbids it", standing: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -116,12 +117,12 @@ const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Disp
 // another status write holds names the fence of that write, or the read after it, that failed,
 // under DISPATCH_FAILED whatever code that call carries: Dispatch refused no write of it.
 func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t *testing.T) {
-	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "the server failed after its commit"}
-	starting := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
+	failedAfterCommit := &dispatch.Error{Status: http.StatusInternalServerError, Code: oauth2calltest.Said("INTERNAL"), Message: "the server failed after its commit"}
+	starting := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is starting"}
 	// heldAcceptance is another status write's row standing at the issue's reading, which the
 	// sign-off's request finds there.
 	heldAcceptance := record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 7, Status: "backlog", Operation: "legion:outbox:7"}
-	committed := &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
+	committed := &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.IdempotencyKeyCommitted), Message: "the request under this key already ran"}
 	// unsettledRoute is the named route of statusRoutes whose status write answer leaves
 	// unsettled, and the line it must leave.
 	unsettledRoute := func(route string, answer *dispatch.Error) func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
@@ -129,7 +130,7 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 			h, handlers, statuses := statusHarness(t)
 			statuses.err = answer
 			call := statusRouteNamed(t, route)(t, h, handlers, statuses)
-			return h, call.answer, call.line(answer.Code)
+			return h, call.answer, call.line(answer.Code.String())
 		}
 	}
 	for _, tc := range []struct {

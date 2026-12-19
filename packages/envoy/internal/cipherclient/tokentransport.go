@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // refusalReadLimit bounds what tokenTransport reads of a 401's body to find its code: a refusal is
@@ -77,9 +79,10 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 // oauthwire.TokenNotActiveCode, the code Dispatch and the Envoy listener answer a token the broker
 // does not know, revoked, or let expire. It
 // reads at most refusalReadLimit of the body and puts what it read back in front of the rest, so
-// whoever reads the answer reads all of it.
+// whoever reads the answer reads all of it. The body is read as data (redact.StreamAnswer), and its
+// code is compared and printed nowhere.
 func refusedAsNotActive(resp *http.Response) bool {
-	body := resp.Body
+	body := redact.StreamAnswer(resp, math.MaxInt64)
 	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit))
 	resp.Body = struct {
 		io.Reader

@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Typed access-check failures. Handlers surface these verbatim to the human
@@ -793,10 +793,10 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 		return Installation{}, fmt.Errorf("%w on %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		return Installation{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Installation{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body.Words().String()))
 	}
 	var payload installationPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return Installation{}, fmt.Errorf("decode installation: %w", ShownErr(err))
 	}
 	installation := payload.installation()
@@ -937,7 +937,7 @@ func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) 
 			return nil, false, fmt.Errorf("list installations (page %d): %w", page, err)
 		}
 		var payload []installationPayload
-		if err := json.Unmarshal(body, &payload); err != nil {
+		if err := body.Decode(&payload); err != nil {
 			return nil, false, fmt.Errorf("decode installations (page %d): %w", page, ShownErr(err))
 		}
 		if len(payload) > maxInstallationEntries-len(installations) {
@@ -985,7 +985,7 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 		ID   int64  `json:"id"`
 		Slug string `json:"slug"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return 0, "", fmt.Errorf("decode the App: %w", ShownErr(err))
 	}
 	if payload.ID <= 0 || payload.Slug == "" {
@@ -1073,7 +1073,7 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 				FullName string `json:"full_name"`
 			} `json:"repositories"`
 		}
-		if err := json.Unmarshal(body, &payload); err != nil {
+		if err := body.Decode(&payload); err != nil {
 			return nil, false, fmt.Errorf("decode installation repositories (page %d): %w", page, ShownErr(err))
 		}
 		if len(payload.Repositories) > maxInstallationEntries-len(names) {
@@ -1091,14 +1091,16 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 }
 
 // Read performs GET path (an API path with its query, under the API origin) with an
-// installation token, returning GitHub's complete answer when it fits within the response limit.
-func (c *Client) Read(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
+// installation token, returning GitHub's complete answer when it fits within the response limit,
+// as a redact.Answer: the data decodes through it, and its words print with every credential the
+// request carried redacted.
+func (c *Client) Read(ctx context.Context, token, path string) (redact.Answer, int, http.Header, error) {
 	return c.ReadWithin(ctx, token, path, responseLimit)
 }
 
 // ReadWithin is Read with the caller's own body limit, for a caller that keeps only part of a
 // large answer; a body past limit is a *ResponseTooLargeError.
-func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) ([]byte, int, http.Header, error) {
+func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64) (redact.Answer, int, http.Header, error) {
 	return c.ReadConditionalWithin(ctx, token, path, "", limit)
 }
 
@@ -1106,9 +1108,9 @@ func (c *Client) ReadWithin(ctx context.Context, token, path string, limit int64
 // answer: it sends If-None-Match, so GitHub answers 304 Not Modified when nothing changed, which
 // costs none of the rate limit. A 304 is a status the caller reads, with an empty body, never an
 // error. An empty etag sends no If-None-Match header, which is an unconditional read.
-func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) ([]byte, int, http.Header, error) {
+func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag string, limit int64) (redact.Answer, int, http.Header, error) {
 	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
+		return redact.Answer{}, 0, nil, ErrNoAppKey
 	}
 	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{scope: c.TokenScope(token), etag: etag, limit: limit, raw: true})
 }
@@ -1149,7 +1151,7 @@ func (c *Client) ReadConditionalWithin(ctx context.Context, token, path, etag st
 // caller is given carries it, however a loop wraps and notes that error. The caller is given the
 // answer's body as the first result beside the error, and reads the data there if at all.
 // A client without Limits still notes REST-shaped refusals, not GraphQL answer data.
-func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) ([]byte, int, http.Header, error) {
+func (c *Client) GraphQL(ctx context.Context, token string, query string, variables map[string]any) (redact.Answer, int, http.Header, error) {
 	return c.graphQLAs(ctx, InstallationCredential(token), query, variables, responseLimit)
 }
 
@@ -1158,13 +1160,13 @@ func (c *Client) GraphQL(ctx context.Context, token string, query string, variab
 // and RepositoryAuthority. A query made with a user access token is held by its user's two scopes
 // alone (UserScope, GraphQLUserScope), never by the App's GraphQLScope, and a limit it meets is
 // recorded under them: one user's spent budget holds neither the App nor another user.
-func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64) ([]byte, int, http.Header, error) {
+func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, variables map[string]any, limit int64) (redact.Answer, int, http.Header, error) {
 	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
+		return redact.Answer{}, 0, nil, ErrNoAppKey
 	}
 	payload, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("encode GraphQL request: %w", err)
+		return redact.Answer{}, 0, nil, fmt.Errorf("encode GraphQL request: %w", err)
 	}
 	installation := c.scopeOf(as)
 	graphQL := graphQLScope(installation)
@@ -1181,14 +1183,15 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 			case wait > 0:
 				held := &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}
 				noteFailure(ctx, held)
-				return nil, 0, nil, held
+				return redact.Answer{}, 0, nil, held
 			}
 		}
 	}
 	target := c.base + "/graphql"
 	ctx, retainPrice := c.rate.GraphQLReceipt(ctx)
 	body, status, header, err := c.send(ctx, installation, target, c.bearer(as), payload, limit)
-	retainPrice(body)
+	// The price is read from the bytes as they came and kept as a number (redact.Holds).
+	redact.Holds(body, func(b []byte) bool { retainPrice(b); return true })
 	if err != nil {
 		return body, status, header, err
 	}
@@ -1273,7 +1276,7 @@ func (c *Client) installationGrant(ctx context.Context, id int64, jwt string) (m
 			return nil, fmt.Errorf("GET %s: %w", ShownBody(target), err)
 		}
 		var payload installationPayload
-		if err := json.Unmarshal(body, &payload); err != nil {
+		if err := body.Decode(&payload); err != nil {
 			return nil, fmt.Errorf("decode installation grant: %w", ShownErr(err))
 		}
 		return payload.Permissions.granted(), nil
@@ -1349,13 +1352,13 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 			return cachedToken{}, fmt.Errorf("decode installation token: %w", ShownErr(err))
 		}
 	}
-	body, status, _, err := call.result(reply, nil, err)
+	body, status, _, err := call.result(reply, err)
 	if err != nil {
 		return cachedToken{}, err
 	}
 	if status != http.StatusCreated {
 		c.grants.forget(installationID)
-		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body))
+		return cachedToken{}, fmt.Errorf("POST %s: %s", ShownBody(target), StatusText(status, body.Words().String()))
 	}
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
@@ -1452,7 +1455,7 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 		return Source{}, fmt.Errorf("%w: its token cannot read %s/%s", ErrNoInstallation, owner, repo)
 	}
 	if status != http.StatusOK {
-		return Source{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Source{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body.Words().String()))
 	}
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
@@ -1539,9 +1542,9 @@ func (c *Client) SecondaryUntil(installationID int64) time.Time {
 // while a secondary limit holds the installation (SecondaryUntil), since GitHub may ban an
 // integration that goes on through one. The REST transport still records and notes any limit
 // GitHub answers, and the body, status and headers are returned as data, as in Read.
-func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, int, http.Header, error) {
+func (c *Client) ReadPastHold(ctx context.Context, token, path string) (redact.Answer, int, http.Header, error) {
 	if c == nil {
-		return nil, 0, nil, ErrNoAppKey
+		return redact.Answer{}, 0, nil, ErrNoAppKey
 	}
 	// Capture the scope before a concurrent mint can prune this token from installationOf.
 	return c.readREST(ctx, http.MethodGet, c.base+path, token, restOptions{
@@ -1550,20 +1553,21 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 // send sends the GraphQL query with token, reads its answer within limit, and applies the shared
-// limit on scope before starting the per-call timeout. It returns the bytes it received beside a
-// read error or a body past the bound, so GraphQL can retain the price they carry before it
-// returns the error. GraphQL reads and records limits in the answer separately.
-func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64) ([]byte, int, http.Header, error) {
+// limit on scope before starting the per-call timeout. It returns the answer it read beside a
+// read error or a body past the bound (redact.ReadAnswer: the first limit bytes of a body past
+// it), so GraphQL can retain the price they carry before it returns the error. GraphQL reads and
+// records limits in the answer separately.
+func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64) (redact.Answer, int, http.Header, error) {
 	if held := c.heldLimit(ctx, scope); held != nil {
 		noteFailure(ctx, held)
-		return nil, 0, nil, held
+		return redact.Answer{}, 0, nil, held
 	}
 	const method = http.MethodPost
 	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, method, target, bytes.NewReader(body))
 	if err != nil {
-		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
+		return redact.Answer{}, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
 	}
 	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", mediaTypeJSON)
@@ -1573,17 +1577,22 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err != nil {
 		err = fmt.Errorf("%s %s: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
-		return nil, 0, nil, err
+		return redact.Answer{}, 0, nil, err
 	}
 	defer response.Body.Close()
-	responseBody, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil {
-		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
+	// Whatever answers in GitHub's place can echo the request it was sent - the App's JWT, an
+	// installation token - in any word of its answer, which a caller prints (NewStatusError,
+	// RateLimitError, StatusText): the answer is read through redact.ReadAnswer, whose words print
+	// with every credential its request carried redacted. A 2xx body is the data the call asked
+	// for, which its caller decodes (redact.Answer.Decode).
+	responseBody, err := redact.ReadAnswer(response, limit)
+	if errors.Is(err, redact.ErrAnswerTooLarge) {
+		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: limit, Endpoint: method + " /graphql"})
 		noteFailure(ctx, err)
 		return responseBody, response.StatusCode, response.Header, err
 	}
-	if int64(len(responseBody)) > limit {
-		err := fmt.Errorf("%s %s: %w", method, ShownBody(target), &ResponseTooLargeError{Limit: limit, Endpoint: method + " /graphql"})
+	if err != nil {
+		err = fmt.Errorf("read %s %s response: %w", method, ShownBody(target), ShownErr(err))
 		noteFailure(ctx, err)
 		return responseBody, response.StatusCode, response.Header, err
 	}
@@ -1593,7 +1602,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	// at another (a 404 is a deleted repository to one caller and a wrong workflow path to the
 	// next), and only the caller can tell the two apart.
 	if status := response.StatusCode; status != http.StatusTooManyRequests && httpoutage.Is(status) || status == http.StatusUnauthorized {
-		noteFailure(ctx, &failedAnswer[[]byte]{method: method, target: target, status: status, detail: responseBody})
+		noteFailure(ctx, &failedAnswer{method: method, target: target, status: status, detail: responseBody.Words().String()})
 	}
 	return responseBody, response.StatusCode, response.Header, nil
 }
@@ -1619,25 +1628,25 @@ func noteFailure(ctx context.Context, err error) {
 // Authorization header.
 //
 // Its text carries a body only as StatusText and RateLimitError word one, never at a 2xx status:
-// for a 408, a 5xx or a 401 detail, the bytes the REST transport or send read, and for a limit
-// its Body, or at a 2xx GitHub's wording of the limit (answeredLimit) and never Body. So no
-// failedAnswer has a text that carries a 2xx answer's data.
+// for a 408, a 5xx or a 401 detail, the body the REST transport or send read as the rule prints
+// it (redact.Answer.Words), and for a limit its Body, or at a 2xx GitHub's wording of the limit
+// (answeredLimit) and never Body. So no failedAnswer has a text that carries a 2xx answer's data.
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
 // held *RateLimitError (heldLimit in the REST transport and send, or GraphQL for each of its two
 // GraphQL scopes). A loop that a limit stops notes words of its own: the CI reconcile's
 // stop.ended, and the redelivery sweep's "a GitHub rate limit stopped the webhook redelivery
 // sweep" (Sweeper.sweepAndReport).
-type failedAnswer[Detail string | []byte] struct {
+type failedAnswer struct {
 	method, target string
 	status         int
-	detail         Detail
+	detail         string
 	// limit is the limit GitHub answered, nil for a 5xx or a 401, and never a held one, which is
 	// noted as it is.
 	limit *RateLimitError
 }
 
-func (f *failedAnswer[Detail]) Error() string {
+func (f *failedAnswer) Error() string {
 	if f.limit != nil {
 		return f.method + " " + ShownBody(f.target) + ": " + f.limit.Error()
 	}
@@ -1649,8 +1658,8 @@ func (f *failedAnswer[Detail]) Error() string {
 // wording of the limit and nothing of the answer's data (RateLimitError). It notes no held limit,
 // which is noted as its own error (send, GraphQL), and none of the limits a loop words itself
 // (failedAnswer).
-func limitNoted(method, target string, limited *RateLimitError) *failedAnswer[string] {
-	return &failedAnswer[string]{method: method, target: target, limit: limited}
+func limitNoted(method, target string, limited *RateLimitError) *failedAnswer {
+	return &failedAnswer{method: method, target: target, limit: limited}
 }
 
 // Ref resolves branch to its commit SHA under an installation token
@@ -1679,11 +1688,13 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	}
 	if status != http.StatusOK {
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body.Words().String()))
 	}
-	sha := strings.TrimSpace(string(body))
+	// The SHA is GitHub's one line, sent back to GitHub in the next read: it leaves the answer
+	// only where the rule prints it as it came (RemoteText.SendBack).
+	sha, _ := body.Words().SendBack()
 	if !commitSHA.MatchString(sha) {
-		return "", fmt.Errorf("commit for %s/%s@%s: GitHub answered no commit SHA (%d bytes)", owner, repo, branch, len(body))
+		return "", fmt.Errorf("commit for %s/%s@%s: GitHub answered no commit SHA", owner, repo, branch)
 	}
 	return sha, nil
 }
@@ -1713,7 +1724,7 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	case http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
-		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return "", fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body.Words().String()))
 	}
 	var ref struct {
 		Ref    string `json:"ref"`
@@ -1721,7 +1732,7 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := json.Unmarshal(body, &ref); err != nil {
+	if err := body.Decode(&ref); err != nil {
 		return "", fmt.Errorf("decode branch %s of %s/%s: %w", branch, owner, repo, ShownErr(err))
 	}
 	if ref.Ref != "refs/heads/"+branch || !commitSHA.MatchString(ref.Object.SHA) {
@@ -1777,7 +1788,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, nil
 	}
 	if status != http.StatusOK {
-		return Dir{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body))
+		return Dir{}, fmt.Errorf("GET %s: %s", ShownBody(target), StatusText(status, body.Words().String()))
 	}
 	var tree struct {
 		SHA       string `json:"sha"`
@@ -1790,7 +1801,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 			Size int64  `json:"size"`
 		} `json:"tree"`
 	}
-	if err := json.Unmarshal(body, &tree); err != nil {
+	if err := body.Decode(&tree); err != nil {
 		return Dir{}, fmt.Errorf("decode tree %s:%s: %w", sha, dir, ShownErr(err))
 	}
 	if tree.Truncated {
@@ -1841,7 +1852,7 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 			SHA string `json:"sha"`
 		} `json:"parents"`
 	}
-	if err := json.Unmarshal(body, &commit); err != nil {
+	if err := body.Decode(&commit); err != nil {
 		return GitCommit{}, fmt.Errorf("decode commit tree: %w", err)
 	}
 	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
@@ -1908,13 +1919,13 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body))
+		return nil, fmt.Errorf("GET %s (%s): %s", ShownBody(target), ShownBody(path), StatusText(status, body.Words().String()))
 	}
 	var payload struct {
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return nil, fmt.Errorf("decode blob %s (%s): %w", ShownBody(sha), ShownBody(path), ShownErr(err))
 	}
 	return decodeContent(fmt.Sprintf("blob %s (%s)", ShownBody(sha), ShownBody(path)), path, payload.Encoding, payload.Content)
@@ -1925,9 +1936,11 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 // what names the answer in an error, written by the caller with GitHub's text as ShownBody shows
 // it, and path names the file in notes.CheckSize's, which this shows so. An encoding other than
 // base64, content that is not base64, and content that decodes past notes.MaxFileSize are errors.
+// The encoding is GitHub's word, or a stand-in's: content in any but base64 is named as one, and
+// its encoding is printed nowhere.
 func decodeContent(what, path, encoding, content string) ([]byte, error) {
 	if encoding != "base64" {
-		return nil, fmt.Errorf("%s has encoding %q, want base64", what, ShownBody(encoding))
+		return nil, fmt.Errorf("%s is in an encoding that is not base64", what)
 	}
 	decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(content, "\n", ""))
 	if err != nil {

@@ -169,7 +169,7 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 func requireDispatchRefusal(t *testing.T, what string, err error, status int, code string, version int) {
 	t.Helper()
 	var refusal *dispatch.Error
-	if !errors.As(err, &refusal) || refusal.Status != status || refusal.Code != code ||
+	if !errors.As(err, &refusal) || refusal.Status != status || !refusal.Code.Equal(code) ||
 		(version != 0 && !strings.Contains(refusal.Message, fmt.Sprintf("version %d", version))) || errors.Is(err, dispatch.ErrDocumentNotFound) {
 		t.Errorf("%s = %v; want Dispatch's %d %s naming version %d, and never ErrDocumentNotFound", what, err, status, code, version)
 	}

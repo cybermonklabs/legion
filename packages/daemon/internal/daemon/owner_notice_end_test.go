@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -303,9 +304,9 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 		refusal error
 	}{
 		{name: "403 publish_denied", refusal: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w",
-			notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish under this listener's own permissions"})},
+			notify.ErrPublishDenied{Message: oauth2calltest.Said("envoy: the message bus denied the publish under this listener's own permissions")})},
 		{name: "403 capability", refusal: fmt.Errorf(`publish notice: listener returned 403 Forbidden: {"reason":"capability","holder":"ses-owner"}: %w`,
-			notify.ErrRefusedByHolder{Holder: "ses-owner"})},
+			notify.ErrRefusedByHolder{Holder: oauth2calltest.Said("ses-owner")})},
 		{name: "504 receipt_timeout until its copies are spent", refusal: confirmedAnswer(notify.ReasonReceiptTimeout, "ses-owner")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -444,7 +445,7 @@ func (c *endCase) rehold() {
 	c.t.Helper()
 	reported := reportedNotice{issue: c.key, notice: ownerStepOf("default", 1, 0), row: 1, architect: c.architect}
 	if err := ownerRunner(c.pool, c.records, &outboxPublisher{}, c.sup, c.clock.Now).reholdNotice(context.Background(), reported,
-		notify.ReasonReceiptTimeout, "ses-owner"); err != nil {
+		notify.ReasonReceiptTimeout, reportedSession("ses-owner")); err != nil {
 		c.t.Fatalf("re-hold the owner-step: %v", err)
 	}
 	if rows := outboxRows(c.t, c.pool); rows != 0 {
@@ -472,7 +473,7 @@ func (c *endCase) rehold() {
 // bound to the run of the notice fails the stale row, because the clock of run 2 moves.
 func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 	t.Parallel()
-	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"})
+	denied := fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrPublishDenied{Message: oauth2calltest.Said("envoy: the message bus denied the publish")})
 	// endsAt delivers run 1's owner-step with publisher answering it, and answers the case's start,
 	// the moment the row finishes.
 	endsAt := func(publisher outboxNotices) func(c *endCase) time.Time {
@@ -507,7 +508,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 				return c.at
 			}},
 		{name: "(c) a holder that refuses the delivery mode", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
-			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: "ses-owner"})})},
+			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 403 Forbidden: %w", notify.ErrRefusedByHolder{Holder: oauth2calltest.Said("ses-owner")})})},
 		{name: "(d) NATS denies the listener the forward", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: denied})},
 		{name: "(e) no holder, and the architect will not hold its role again", shape: endAtOwn, state: supervise.StateFailed, starts: 1,
@@ -517,7 +518,7 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 		{name: "(h) a step that no longer runs", shape: endAtHeld, state: supervise.StateIdle, starts: 1, end: endsAt(&outboxPublisher{})},
 		{name: "(i) the listener refuses the message itself", shape: endAtOwn, state: supervise.StateIdle, starts: 1,
 			end: endsAt(&outboxPublisher{err: fmt.Errorf("publish notice: listener returned 413 Request Entity Too Large: %w",
-				notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes"})})},
+				notify.ErrMessageRefused{Status: 413, Message: oauth2calltest.Said("too large to publish whole: an envelope of 1114573 bytes against the server's max payload of 1048576 bytes")})})},
 		{name: "a stale notice of run 1 after run 2 started", shape: endAtOwn, state: supervise.StateIdle, starts: 2,
 			end: func(c *endCase) time.Time {
 				c.deliver(ownerStepOf("default", 1, 0), &outboxPublisher{err: denied})

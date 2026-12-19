@@ -99,7 +99,7 @@ func (r *Repo) fullName() string {
 // (GetPages), and filters them all as one list.
 func (c Client) OpenPullRequestsOn(ctx context.Context, owner, branch string) ([]PullRequest, error) {
 	query := url.Values{"head": {owner + ":" + branch}, "state": {"open"}}
-	listed, err := GetPages[PullRequest](ctx, c, "/pulls?"+query.Encode())
+	listed, err := GetPages[PullRequest](ctx, c, "/pulls?"+query.Encode(), "")
 	if err != nil {
 		return nil, err
 	}

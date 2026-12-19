@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -51,7 +52,7 @@ func daemonOf(key string) dispatch.Actor {
 // wrote, which the row's interval starts at, and done the sequence of the move to done that ended
 // the change, which the row's end names (End.Seq), 0 where close-wait.md says the end.
 type fakeDispatch struct {
-	events    []json.RawMessage
+	events    []dispatch.Event
 	eventsErr error
 	closeWait map[int]string
 	changes   map[int]dispatch.ArtifactChanges
@@ -67,7 +68,7 @@ func (f *fakeDispatch) Artifacts(context.Context, string) ([]dispatch.Artifact, 
 	}, nil
 }
 
-func (f *fakeDispatch) EventsAfter(_ context.Context, key string, after int64) ([]json.RawMessage, error) {
+func (f *fakeDispatch) EventsAfter(_ context.Context, key string, after int64) ([]dispatch.Event, error) {
 	if f.eventsErr != nil {
 		return nil, f.eventsErr
 	}
@@ -80,7 +81,7 @@ func (f *fakeDispatch) EventsAfter(_ context.Context, key string, after int64) (
 func (f *fakeDispatch) DocumentVersion(_ context.Context, id string, version int) (string, error) {
 	markdown, ok := f.closeWait[version]
 	if id != closeWaitID || !ok {
-		return "", &dispatch.Error{Status: 404, Code: "NOT_FOUND", Message: fmt.Sprintf("no version %d of %s", version, id)}
+		return "", &dispatch.Error{Status: 404, Code: oauth2calltest.Said("NOT_FOUND"), Message: fmt.Sprintf("no version %d of %s", version, id)}
 	}
 	return markdown, nil
 }
@@ -122,7 +123,11 @@ func (s *schedule) event(typ string, actor dispatch.Actor, at time.Time, payload
 	if err != nil {
 		s.t.Fatal(err)
 	}
-	s.fake.events = append(s.fake.events, encoded)
+	event, err := dispatch.DecodeEvent(encoded)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.fake.events = append(s.fake.events, event)
 	return s.seq
 }
 

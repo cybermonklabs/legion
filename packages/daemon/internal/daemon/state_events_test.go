@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -435,9 +436,9 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 	// after it goes out one above the gap.
 	for i, refusal := range []error{
 		fmt.Errorf("publish notice to %s: listener returned 403 Forbidden: %w", topic, notify.ErrPublishDenied{
-			Message: `envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "` + topic + `"`}),
+			Message: oauth2calltest.Said(`envoy: the message bus denied the publish under this listener's own permissions: bus: NATS denied the publish to "` + topic + `"`)}),
 		fmt.Errorf("publish notice to %s: listener returned 413 Request Entity Too Large: %w", topic, notify.ErrMessageRefused{
-			Status: http.StatusRequestEntityTooLarge, Message: "bus: the message is too large: nats: maximum payload exceeded"}),
+			Status: http.StatusRequestEntityTooLarge, Message: oauth2calltest.Said("bus: the message is too large: nats: maximum payload exceeded")}),
 	} {
 		r.publisher.refuseWith(refusal)
 		dropped := one(r.commit(t, r.records, moveTo([]phase.Phase{phase.Accepting, phase.Merging}[i])))

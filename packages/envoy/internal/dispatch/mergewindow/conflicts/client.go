@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Client calls a conflict worker's API.
@@ -86,18 +87,23 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		// Read past reasonBytes, so that a longer body reaches clip as one to cut and loses the
 		// character the cut splits, and far enough to finish any token that starts in the first
 		// reasonBytes raw bytes.
-		reason, readErr := io.ReadAll(io.LimitReader(res.Body, reasonBytes+int64(max(len(fetchToken), 1))))
-		status := scrub(res.Status)
+		answer, readErr := redact.ReadAnswer(res, reasonBytes+int64(max(len(fetchToken), 1)))
+		if errors.Is(readErr, redact.ErrAnswerTooLarge) {
+			readErr = nil // The reason is the answer's first bytes; the rest is not read.
+		}
+		status := redact.StatusLine(res.StatusCode)
 		if readErr != nil {
 			return fmt.Errorf("the conflict worker answered %s %s: its error body could not be read", req.URL.Path, status)
 		}
+		var reason bytes.Buffer
+		_, _ = answer.StreamTo(&reason)
 		if path == "/v1/staging" && res.StatusCode == http.StatusConflict {
 			var refusal stagingRefusal
-			if json.Unmarshal(reason, &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
+			if json.Unmarshal(reason.Bytes(), &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
 				return &StaleStackError{Number: refusal.Number}
 			}
 		}
-		text := string(reason)
+		text := reason.String()
 		end := min(len(text), reasonBytes)
 		if fetchToken != "" && len(text) > reasonBytes {
 			// Keep the raw prefix, extending it only to finish a token it contains. Redacting
@@ -111,9 +117,11 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 				end = max(end, start)
 			}
 		}
-		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes)))
+		// The reason is the answer's words, cut as above, printed only as the rule reads them with the
+		// record of the request (redact.Answer.Said).
+		return fmt.Errorf("the conflict worker answered %s %s: %s", req.URL.Path, status, answer.Said(strings.TrimSpace(clip(scrub(clip(text, end)), reasonBytes))))
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, maxResponseBytes)).Decode(response); err != nil {
+	if err := json.NewDecoder(redact.StreamAnswer(res, maxResponseBytes)).Decode(response); err != nil {
 		return failure("read the conflict worker's answer: ", err)
 	}
 	return nil

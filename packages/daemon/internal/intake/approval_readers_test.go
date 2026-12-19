@@ -90,7 +90,7 @@ func TestBaselineReviewEventsAcceptCarryProvenance(t *testing.T) {
 				}),
 			}
 			for name, event := range variants {
-				fact, unread, err := DecodeDispatchEvent("READER", key, event)
+				fact, unread, err := decodeStored("READER", key, event)
 				if err != nil || len(unread) != 0 {
 					t.Fatalf("%s: decode %s from the event log = %v, unread %v; want it decoded whole", name, event, err, unread)
 				}

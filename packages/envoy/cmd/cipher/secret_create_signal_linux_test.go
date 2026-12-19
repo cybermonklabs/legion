@@ -101,7 +101,7 @@ func TestCreateSignalHelper(t *testing.T) {
 	case "aws":
 		local := awstest.NewLocal()
 		served := servedBy(local)
-		startSecretBroker(t, func(name string) Reread {
+		startSecretBroker(t, func(name string) rereadReply {
 			fmt.Println("REREAD", name)
 			return served(name)
 		})
@@ -109,7 +109,7 @@ func TestCreateSignalHelper(t *testing.T) {
 	case "memory":
 		path := os.Getenv("AGENT_SECRETS_CREATE_FILE")
 		served := memoryServedBy(path)
-		startSecretBrokerWith(t, memorySettings(path), func(name string) Reread {
+		startSecretBrokerWith(t, memorySettings(path), func(name string) rereadReply {
 			fmt.Println("REREAD", name)
 			return served(name)
 		})
@@ -159,7 +159,7 @@ func TestCreateSignalHelper(t *testing.T) {
 		gcptest.UseFake(t, &stores.gcp, fake)
 		gcptest.UseIdentity(t, &stores.gcp, "authorized_user", "ada@example.com")
 		served := gcpServedBy(fake, gcpTestSettings())
-		startSecretBrokerWith(t, gcpTestSettings(), func(name string) Reread {
+		startSecretBrokerWith(t, gcpTestSettings(), func(name string) rereadReply {
 			fmt.Println("REREAD", name)
 			return served(name)
 		})

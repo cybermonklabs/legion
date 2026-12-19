@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -16,18 +15,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/httpoutage"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/tlsalert"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/redirects"
 )
 
 const requestTimeout = 10 * time.Second
 
 // unstampedUserAgent is the User-Agent of a client given no release (Release).
 const unstampedUserAgent = "legion-daemon/(devel)"
-
-const dispatchServer = "Dispatch"
 
 type HTTPClient struct {
 	baseURL    string
@@ -78,12 +77,16 @@ func Logs(log *slog.Logger) Option {
 	}
 }
 
+// New creates a client for one Dispatch server, whose requests go through transport
+// (BearerTransport carries the token). The client follows a redirect only on the origin of the
+// request it made (redirects.SameOrigin): a Location naming any other host is the answering
+// party's own words, never asked, and its 3xx is Dispatch's refusal by its status.
 func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		userAgent:  unstampedUserAgent,
 		timeout:    requestTimeout,
-		httpClient: &http.Client{Transport: transport},
+		httpClient: redirects.SameOrigin(&http.Client{Transport: transport}),
 		readBack: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
@@ -354,19 +357,19 @@ func issueReadNotServed(err error) (*Error, bool) {
 	}
 	switch {
 	case refusal.Status < http.StatusBadRequest, httpoutage.Is(refusal.Status),
-		refusal.Status == http.StatusNotFound && refusal.Code == IssueNotFound:
+		refusal.Status == http.StatusNotFound && refusal.Code.Equal(IssueNotFound):
 		return nil, false
 	}
 	return refusal, true
 }
 
 // refusalName is a refusal as the Warn line of IssueRow and IssueChildren names it: its status and
-// its code, or its status alone where Dispatch's answer carried no code.
+// its code as the rule reads it, or its status alone where Dispatch's answer carried no code.
 func refusalName(refusal *Error) string {
-	if refusal.Code == "" {
+	if refusal.Code.IsEmpty() {
 		return strconv.Itoa(refusal.Status)
 	}
-	return strconv.Itoa(refusal.Status) + " " + refusal.Code
+	return strconv.Itoa(refusal.Status) + " " + refusal.Code.String()
 }
 
 // WebhookAppInstalled reads GET /api/v1/github/app-installation/{owner}/{repo}: whether
@@ -790,22 +793,23 @@ func (c *HTTPClient) ArtifactToken(ctx context.Context, key, slug string) (Docum
 // under. An empty token names none, which is the first write of a document. A token the document
 // moved past is refused 409 PRECONDITION_FAILED, whose body names the token that stands
 // (current.document): that refusal is a *StaleDocument carrying it, so the caller can write again
-// over what stands now. Every other refusal is Dispatch's *Error, as every route's is.
+// over what stands now. Every other refusal is Dispatch's *Error, as every route's is. Each answer
+// is decoded through the answer (Answer.Decode).
 func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content, token string) (string, error) {
 	upload := artifactUpload{Name: name, Content: content, Actor: c.actor(key)}
 	if token != "" {
 		upload.Precondition = &uploadPrecondition{Document: token}
 	}
-	payload, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
+	answer, err := c.call(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/artifacts", upload)
 	var refusal *Error
-	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == preconditionFailed {
+	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code.Equal(preconditionFailed) {
 		var stale struct {
 			Current struct {
 				Document string `json:"document"`
 			} `json:"current"`
 		}
 		// A body that does not decode names no standing token, which the caller reads as such.
-		_ = json.Unmarshal(payload, &stale)
+		_ = answer.Decode(&stale)
 		return "", &StaleDocument{Current: stale.Current.Document, Err: refusal}
 	}
 	if err != nil {
@@ -816,7 +820,7 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content,
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	if err := json.Unmarshal(payload, &response); err != nil {
+	if err := answer.Decode(&response); err != nil {
 		return "", fmt.Errorf("decode Dispatch POST upload of %s of %s response: %w", name, key, err)
 	}
 	if response.Artifact.Slug == "" {
@@ -832,14 +836,19 @@ func (c *HTTPClient) UploadArtifactOver(ctx context.Context, key, name, content,
 const preconditionFailed = "PRECONDITION_FAILED"
 
 // EventsAfter reads the issue's Dispatch event log after sequence after, oldest first, every page
-// of it (EventsPage): each event as Dispatch serves it, which is the shape its durable stream
-// carries, so the boot catch-up applies each through the live decoder, with its own sequence. A
-// page that holds an event that does not decode, or whose seq is not above the sequence read before
-// it, fails the read with an *EventLogError naming that event by its place in the whole read.
-func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
-	events := []json.RawMessage{}
+// of it (readEventPage): each event in the shape its durable stream carries, so the boot catch-up
+// applies each through the live decoder, with its own sequence. A page that holds an event whose
+// seq does not decode, or is not above the sequence read before it, or whose created_at is not a
+// time, fails the read with an *EventLogError naming that event by its place in the whole read;
+// a page whose events do not decode as events is refused (answeredEvents).
+func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) ([]Event, error) {
+	events := []Event{}
 	for {
-		page, err := c.EventsPage(ctx, key, after)
+		page, err := c.readEventPage(ctx, key, after)
+		var typed []Event
+		if err == nil {
+			typed, err = answeredEvents(page.path, page.answer)
+		}
 		if err != nil {
 			var unread *EventLogError
 			if errors.As(err, &unread) {
@@ -847,26 +856,49 @@ func (c *HTTPClient) EventsAfter(ctx context.Context, key string, after int64) (
 			}
 			return nil, err
 		}
-		events = append(events, page.Events...)
-		if !page.More {
+		events = append(events, typed...)
+		if len(page.events) < eventPageLimit {
 			return events, nil
 		}
-		after = page.Last
+		after = page.last
 	}
 }
 
-// EventsPage reads one page of the issue's Dispatch event log after sequence after, through GET
-// /api/v1/issues/{key}/events?after=…&limit=…: at most eventPageLimit events, oldest first, each as
-// Dispatch serves it. A page that holds an event that does not decode, or whose seq is not above
-// the sequence read before it, fails the read with an *EventLogError naming that event by its place
-// in the page.
+// EventsPage reads one page of the issue's Dispatch event log after sequence after (readEventPage):
+// at most eventPageLimit events, oldest first, each as Dispatch serves it. A page that holds an
+// event whose seq does not decode, or is not above the sequence read before it, fails the read
+// with an *EventLogError naming that event by its place in the page.
 func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (EventPage, error) {
+	page, err := c.readEventPage(ctx, key, after)
+	if err != nil {
+		return EventPage{}, err
+	}
+	return EventPage{Events: page.events, Last: page.last, More: len(page.events) == eventPageLimit}, nil
+}
+
+// eventLogPage is one page of an issue's event log as readEventPage read it: the path it read, its
+// events as Dispatch serves them, the answer they came in, and the sequence of its last event, or
+// the sequence the page was read after where it holds none.
+type eventLogPage struct {
+	path   string
+	events []json.RawMessage
+	answer oauth2call.Answer
+	last   int64
+}
+
+// readEventPage reads one page of the issue's Dispatch event log after sequence after, through GET
+// /api/v1/issues/{key}/events?after=…&limit=… (eventList). A page that holds an event whose seq
+// does not decode, named in fixed text (oauth2call.DecodeError), or whose seq is not above the
+// sequence read before it, fails the read with an *EventLogError naming that event by its place in
+// the page.
+func (c *HTTPClient) readEventPage(ctx context.Context, key string, after int64) (eventLogPage, error) {
 	query := url.Values{}
 	query.Set("after", fmt.Sprint(after))
 	query.Set("limit", fmt.Sprint(eventPageLimit))
-	var events []json.RawMessage
-	if err := c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?"+query.Encode(), nil, &events); err != nil {
-		return EventPage{}, err
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/events?" + query.Encode()
+	events, answer, err := c.eventList(ctx, c.httpClient, path)
+	if err != nil {
+		return eventLogPage{}, err
 	}
 	last := after
 	for i, raw := range events {
@@ -874,15 +906,37 @@ func (c *HTTPClient) EventsPage(ctx context.Context, key string, after int64) (E
 			Seq int64 `json:"seq"`
 		}
 		if err := json.Unmarshal(raw, &event); err != nil {
-			return EventPage{}, &EventLogError{Event: i + 1, Err: fmt.Errorf("page issue events for %s: %w", key, err)}
+			return eventLogPage{}, &EventLogError{Event: i + 1, Err: fmt.Errorf("page issue events for %s: %w", key, oauth2call.DecodeError(err, raw, &event))}
 		}
 		if event.Seq <= last {
-			return EventPage{}, &EventLogError{Event: i + 1, Seq: event.Seq,
+			return eventLogPage{}, &EventLogError{Event: i + 1, Seq: event.Seq,
 				Err: fmt.Errorf("page issue events for %s: non-ascending sequence %d after %d", key, event.Seq, last)}
 		}
 		last = event.Seq
 	}
-	return EventPage{Events: events, Last: last, More: len(events) == eventPageLimit}, nil
+	return eventLogPage{path: path, events: events, answer: answer, last: last}, nil
+}
+
+// eventList reads path, a read Dispatch answers with a bare array of events, through client, one
+// of the HTTPClient's own, and answers each event as Dispatch serves it with the answer it came
+// in. Answer.Decode refuses a json.RawMessage, so the list is read from the answer's data
+// (Answer.StreamTo), as answeredEvents reads each event's payload, and each reader decodes an
+// event by its own rule. A null is a nil list, and a body that is no array is named in fixed text
+// (oauth2call.DecodeError).
+func (c *HTTPClient) eventList(ctx context.Context, client *http.Client, path string) ([]json.RawMessage, oauth2call.Answer, error) {
+	answer, err := c.callThrough(ctx, client, http.MethodGet, path, "", nil, true)
+	if err != nil {
+		return nil, oauth2call.Answer{}, err
+	}
+	var body bytes.Buffer
+	if _, err := answer.StreamTo(&body); err != nil {
+		return nil, oauth2call.Answer{}, fmt.Errorf("read Dispatch GET %s response: %w", path, err)
+	}
+	var events []json.RawMessage
+	if err := json.Unmarshal(body.Bytes(), &events); err != nil {
+		return nil, oauth2call.Answer{}, fmt.Errorf("decode Dispatch GET %s response: %w", path, oauth2call.DecodeError(err, body.Bytes(), &events))
+	}
+	return events, answer, nil
 }
 
 // EventPage is one page of an issue's Dispatch event log (Client.EventsPage): its events, oldest
@@ -904,13 +958,14 @@ type EventPage struct {
 // answer is an error, neither a hit nor a miss: a status that is not 2xx, a redirect among them,
 // which the read does not follow, `null`, a body that is no array, an event of another id or of
 // another issue, or more than one event. An id below 1 names no event Dispatch stores, and is
-// refused with no request.
+// refused with no request. The issue another event names prints as Dispatch's words
+// (Answer.Said).
 func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	if id < 1 {
 		return nil, false, fmt.Errorf("read Dispatch event %d of %s: an event id is 1 or more", id, key)
 	}
-	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10), "", nil, &events); err != nil {
+	events, answer, err := c.eventList(ctx, c.readBack, "/api/v1/issues/"+url.PathEscape(key)+"/events?ids="+strconv.FormatInt(id, 10))
+	if err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -926,13 +981,13 @@ func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json
 		IssueKey *string `json:"issue_key"`
 	}
 	if err := json.Unmarshal(events[0], &event); err != nil {
-		return nil, false, fmt.Errorf("read Dispatch event %d of %s: %w", id, key, err)
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: %w", id, key, oauth2call.DecodeError(err, events[0], &event))
 	}
 	switch {
 	case event.ID == nil || event.IssueKey == nil:
 		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered an event that names no id or no issue", id, key)
 	case *event.ID != id || *event.IssueKey != key:
-		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered event %d of %s", id, key, *event.ID, *event.IssueKey)
+		return nil, false, fmt.Errorf("read Dispatch event %d of %s: Dispatch answered event %d of %s", id, key, *event.ID, answer.Said(*event.IssueKey))
 	}
 	return events[0], true, nil
 }
@@ -946,13 +1001,14 @@ func (c *HTTPClient) IssueEvent(ctx context.Context, key string, id int64) (json
 // is an error, neither a hit nor a miss: a status that is not 2xx, a redirect, which the read does
 // not follow, null, a body that is no array, more than one event, an event with no id, one of a lower id,
 // or an event of the requested id that names no project or another project.
-// An id below 1 is refused with no request.
+// An id below 1 is refused with no request. The project another event names prints as
+// Dispatch's words (Answer.Said).
 func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64) (json.RawMessage, bool, error) {
 	if id < 1 {
 		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: an event id is 1 or more", id, project)
 	}
-	var events []json.RawMessage
-	if err := c.requestThrough(ctx, c.readBack, http.MethodGet, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1", "", nil, &events); err != nil {
+	events, answer, err := c.eventList(ctx, c.readBack, "/api/v1/events/log?after="+strconv.FormatInt(id-1, 10)+"&limit=1")
+	if err != nil {
 		return nil, false, err
 	}
 	switch {
@@ -968,7 +1024,7 @@ func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64)
 		Project *string `json:"project"`
 	}
 	if err := json.Unmarshal(events[0], &event); err != nil {
-		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, err)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: %w", id, project, oauth2call.DecodeError(err, events[0], &event))
 	}
 	switch {
 	case event.ID == nil:
@@ -980,7 +1036,7 @@ func (c *HTTPClient) ProjectEvent(ctx context.Context, project string, id int64)
 	case event.Project == nil:
 		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event that names no project", id, project)
 	case *event.Project != project:
-		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event of %s", id, project, *event.Project)
+		return nil, false, fmt.Errorf("read Dispatch project event %d of %s: Dispatch answered an event of %s", id, project, answer.Said(*event.Project))
 	}
 	return events[0], true, nil
 }
@@ -996,13 +1052,60 @@ func (e *EventLogError) Unwrap() error { return e.Err }
 
 const eventPageLimit = 200
 
-// MessageBodiesSince reads newest-first issue events until the bounded outbox recovery window.
-// Message bodies are carried by message.created events, which hold at most the first part of a
-// long body (contracts.DispatchEventBodyMax) and say so with body_truncated; the whole of such a
-// body is read from GET /api/v1/issues/{key}/messages/{id}, since the outbox's marker closes a
-// body and the cut would drop it. A message its author deleted keeps its message.created event,
-// whose every read carries deleted_at and no body: it is no notice the outbox posted, so the read
-// passes over it, and any other event with no body is still refused.
+// eventPage reads one page of the issue's event log, GET /api/v1/issues/{key}/events?<query>, in
+// the order query asks for, each event read from the answer as answeredEvents reads it.
+func (c *HTTPClient) eventPage(ctx context.Context, key string, query url.Values) ([]Event, error) {
+	path := "/api/v1/issues/" + url.PathEscape(key) + "/events?" + query.Encode()
+	answer, err := c.callThrough(ctx, c.httpClient, http.MethodGet, path, "", nil, true)
+	if err != nil {
+		return nil, err
+	}
+	return answeredEvents(path, answer)
+}
+
+// answeredEvents is the events of answer, the answer of the event log read path. Each event's
+// members, its created_at among them, are decoded through the answer (Answer.Decode), so a member
+// that does not decode is named in fixed text, and its created_at is Dispatch's words held with
+// the request's record, read as an RFC 3339 time: one that is not a time is refused with an
+// *EventLogError naming the event's place in the page and the member, never the value. An absent,
+// null or empty created_at is the zero time. Each event's payload is the answer's data
+// (Answer.StreamTo), which the event's reader decodes by the event's type.
+func answeredEvents(path string, answer oauth2call.Answer) ([]Event, error) {
+	var page []answeredEvent
+	if err := answer.Decode(&page); err != nil {
+		return nil, fmt.Errorf("decode Dispatch GET %s response: %w", path, err)
+	}
+	var body bytes.Buffer
+	if _, err := answer.StreamTo(&body); err != nil {
+		return nil, fmt.Errorf("read Dispatch GET %s response: %w", path, err)
+	}
+	var payloads []struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	if err := json.Unmarshal(body.Bytes(), &payloads); err != nil {
+		return nil, fmt.Errorf("decode Dispatch GET %s response's payloads: %w", path, oauth2call.DecodeError(err, body.Bytes(), &payloads))
+	}
+	events := make([]Event, len(page))
+	for i, read := range page {
+		at, ok := read.createdAt()
+		if !ok {
+			return nil, &EventLogError{Event: i + 1, Seq: read.Seq, Err: fmt.Errorf("decode Dispatch GET %s response: event %d of the page, at sequence %d, names a created_at that is not an RFC 3339 time (the value is not printed)",
+				path, i+1, read.Seq)}
+		}
+		events[i] = read.event(at, payloads[i].Payload)
+	}
+	return events, nil
+}
+
+// MessageBodiesSince reads newest-first issue events, page by page (eventPage), until the bounded
+// outbox recovery window. Message bodies are carried by message.created events, which hold at
+// most the first part of a long body (contracts.DispatchEventBodyMax) and say so with
+// body_truncated; the whole of such a body is read from GET /api/v1/issues/{key}/messages/{id},
+// since the outbox's marker closes a body and the cut would drop it. A message its author deleted
+// keeps its message.created event, whose every read carries deleted_at and no body: it is no
+// notice the outbox posted, so the read passes over it, and any other event with no body is still
+// refused. A message.created payload that does not decode is named in fixed text
+// (oauth2call.DecodeError), never json's error.
 func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since time.Time) ([]string, error) {
 	before := int64(0)
 	bodies := []string{}
@@ -1013,9 +1116,8 @@ func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since t
 		if before != 0 {
 			query.Set("before", fmt.Sprint(before))
 		}
-		var events []issueEventResponse
-		path := "/api/v1/issues/" + url.PathEscape(key) + "/events?" + query.Encode()
-		if err := c.request(ctx, http.MethodGet, path, nil, &events); err != nil {
+		events, err := c.eventPage(ctx, key, query)
+		if err != nil {
 			return nil, err
 		}
 		if len(events) == 0 {
@@ -1035,7 +1137,7 @@ func (c *HTTPClient) MessageBodiesSince(ctx context.Context, key string, since t
 				DeletedAt     json.RawMessage `json:"deleted_at"`
 			}
 			if err := json.Unmarshal(event.Payload, &message); err != nil {
-				return nil, fmt.Errorf("decode message.created event %d for %s: %w", event.Seq, key, err)
+				return nil, fmt.Errorf("decode message.created event %d for %s: %w", event.Seq, key, oauth2call.DecodeError(err, event.Payload, &message))
 			}
 			if len(message.DeletedAt) > 0 && string(message.DeletedAt) != "null" {
 				continue
@@ -1099,7 +1201,7 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 	if response.Approval == nil {
 		return Approval{}, fmt.Errorf("Dispatch artifact %q has no approval", artifactID)
 	}
-	carries, carryKnown, err := DecodeCarriesVersion(response.Approval.CarriesVersion)
+	carries, carryKnown, err := DecodeCarriesVersion(response.Approval.CarriesVersion.raw)
 	if err != nil {
 		return Approval{}, fmt.Errorf("Dispatch artifact %q approval: %w", artifactID, err)
 	}
@@ -1118,14 +1220,16 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		Slug:           response.Slug,
 		CurrentSHA256:  response.Approval.CurrentSHA256,
 		DigestOwed:     response.Approval.DigestOwed,
-		Kind:           DecodeReviewKind(response.Approval.Kind),
+		Kind:           DecodeReviewKind(response.Approval.Kind.raw),
 		CarriesVersion: carries,
 		CarryKnown:     carryKnown,
 	}
 	if response.Approval.At != nil {
+		// time.Parse's error quotes the value it could not read, which is Dispatch's words, or the
+		// words of whatever answers in its place: the refusal names the field and none of them.
 		at, err := time.Parse(time.RFC3339Nano, *response.Approval.At)
 		if err != nil {
-			return Approval{}, fmt.Errorf("Dispatch artifact %q approval has no RFC 3339 at: %w", artifactID, err)
+			return Approval{}, fmt.Errorf("Dispatch artifact %q approval names an at that is not an RFC 3339 time (the value is not printed)", artifactID)
 		}
 		approved.At = at.UTC()
 	}
@@ -1183,12 +1287,12 @@ func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, 
 func decodeReviews(artifactID string, response []reviewResponse) ([]Review, error) {
 	reviews := make([]Review, len(response))
 	for i, review := range response {
-		carries, known, err := DecodeCarriesVersion(review.CarriesVersion)
+		carries, known, err := DecodeCarriesVersion(review.CarriesVersion.raw)
 		if err != nil {
 			return nil, fmt.Errorf("Dispatch artifact %q review %d of the list: %w", artifactID, i+1, err)
 		}
 		reviews[i] = Review{Version: review.Version, State: review.State, Actor: Actor(review.Actor), At: review.CreatedAt.UTC(),
-			Reason: deref(review.Reason), Kind: DecodeReviewKind(review.Kind), CarriesVersion: carries, CarryKnown: known}
+			Reason: deref(review.Reason), Kind: DecodeReviewKind(review.Kind.raw), CarriesVersion: carries, CarryKnown: known}
 	}
 	return reviews, nil
 }
@@ -1217,6 +1321,8 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 // its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
 // and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
 // block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
+// A block is named by its place in the answer, never by its id or its text: both are Dispatch's
+// words, or the words of whatever answers in its place, which can echo the bearer the read carried.
 // A stored file's version answers ErrStoredFile, never a plan with no blocks.
 func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
 	if version < 1 {
@@ -1234,15 +1340,15 @@ func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, versio
 		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: Dispatch answered version %d", artifactID, version, response.Number)
 	}
 	document := DocumentVersion{ArtifactID: artifactID, Version: version, Blocks: make([]DocumentBlock, 0, len(*response.Blocks))}
-	for _, block := range *response.Blocks {
+	for i, block := range *response.Blocks {
 		if block.From < 0 || block.To < block.From || block.To > len(response.Markdown) {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s spans %d to %d of %d bytes", artifactID, version, block.ID, block.From, block.To, len(response.Markdown))
+			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %d of the answer spans %d to %d of %d bytes", artifactID, version, i+1, block.From, block.To, len(response.Markdown))
 		}
 		rendering := response.Markdown[block.From:block.To]
 		_, rest, opened := strings.Cut(rendering, "\n")
 		closing := strings.LastIndexByte(rest, '\n')
 		if !opened || closing < 0 {
-			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %s is %q, not a fenced block", artifactID, version, block.ID, rendering)
+			return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: block %d of the answer is not a fenced block (its text is not printed)", artifactID, version, i+1)
 		}
 		attributes := make(map[string]string, len(block.Attributes))
 		for _, attribute := range block.Attributes {
@@ -1360,6 +1466,9 @@ func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
 	return caller, nil
 }
 
+// request sends one request to Dispatch (requestKeyed, with no key) and decodes its 2xx answer into
+// into through the answer (Answer.Decode), whose error names the member that did not decode and
+// quotes no value; a nil into reads nothing of the answer.
 func (c *HTTPClient) request(ctx context.Context, method, path string, body, into any) error {
 	return c.requestKeyed(ctx, method, path, "", body, into)
 }
@@ -1374,38 +1483,41 @@ func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string,
 
 // requestThrough is requestKeyed sent through client, one of the HTTPClient's own.
 func (c *HTTPClient) requestThrough(ctx context.Context, client *http.Client, method, path, key string, body, into any) error {
-	payload, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
-	if err != nil {
+	answer, err := c.callThrough(ctx, client, method, path, key, body, into != nil)
+	if err != nil || into == nil {
 		return err
 	}
-	if into == nil {
-		return nil
-	}
-	if err := json.Unmarshal(payload, into); err != nil {
+	if err := answer.Decode(into); err != nil {
 		return fmt.Errorf("decode Dispatch %s %s response: %w", method, path, err)
 	}
 	return nil
 }
 
-// call makes one request, bounded by the client's timeout, and answers the body Dispatch sent with
-// the error: nil for a 2xx answer, Dispatch's refusal (*Error) for any other, with the refusal's
-// own body beside it for a caller that reads more of it than its code (UploadArtifactOver), or a
-// failure of the transport, with no body.
-func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([]byte, error) {
+// call makes one request, bounded by the client's timeout, and answers the answer Dispatch sent
+// with the error: nil for a 2xx answer, Dispatch's refusal (*Error) for any other, with the
+// refusal's own answer beside it for a caller that reads more of it than its code
+// (UploadArtifactOver), or a failure of the transport, with no answer.
+func (c *HTTPClient) call(ctx context.Context, method, path string, body any) (oauth2call.Answer, error) {
 	return c.callKeyed(ctx, method, path, "", body, false)
 }
 
 // callKeyed is call under key (IdempotencyKeyHeader), "" for none. A refusal of a keyed request
 // says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), beside its
-// body as call answers it, and a 2xx that names no key back is answered as an *Error with no body.
-// decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): a stored file's
-// bytes then answer ErrStoredFile. call reads every 2xx as it came.
-func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
+// answer as call answers it, and a 2xx that names no key back is answered as an *Error with no
+// answer. decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): a stored
+// file's bytes then answer ErrStoredFile. call reads every 2xx as it came.
+func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) (oauth2call.Answer, error) {
 	return c.callThrough(ctx, c.httpClient, method, path, key, body, decoded)
 }
 
-// callThrough is callKeyed sent through client, one of the HTTPClient's own.
-func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) ([]byte, error) {
+// callThrough is callKeyed sent through client, one of the HTTPClient's own, with body as its JSON
+// where body is not nil, bounded by the client's timeout: it answers Dispatch's answer, read whole
+// (oauth2call.ReadAnswer). A request that could not be made, or that got no answer, names its
+// failure through redact.Unanswered, which prints none of net/http's own words for it. One that
+// got no answer, or whose answer could not be read, is its transport's failure
+// (transportFailure), and an answer that is not a 2xx is Dispatch's refusal (dispatchError), its
+// status named by its code and the standard phrase.
+func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, method, path, key string, body any, decoded bool) (oauth2call.Answer, error) {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -1414,13 +1526,12 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	if body != nil {
 		encoded, err = json.Marshal(body)
 		if err != nil {
-			return nil, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
+			return oauth2call.Answer{}, fmt.Errorf("encode Dispatch %s %s: %w", method, path, err)
 		}
 	}
-	route := c.baseURL + path
-	request, err := http.NewRequestWithContext(bounded, method, route, bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(bounded, method, c.baseURL+path, bytes.NewReader(encoded))
 	if err != nil {
-		return nil, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.RequestError(dispatchServer, route, err))
+		return oauth2call.Answer{}, fmt.Errorf("create Dispatch %s %s: %w", method, path, redact.Unanswered(err, nil, ""))
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
@@ -1431,13 +1542,11 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 		request.Header.Set(IdempotencyKeyHeader, key)
 	}
 
-	// A request that got no answer is named through redact.RequestError, before transportFailure
-	// reads its class: dispatch_url can carry a user name and a password, and a dial's or a
-	// resolver's error names the host, which is a password's tail when it holds an unencoded "@".
-	// The error unwraps to the request's own, so TransportRefusal and TransientError read it.
+	// redact.Unanswered unwraps to the request's own error, so TransportRefusal and TransientError
+	// read it.
 	response, err := client.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+		return oauth2call.Answer{}, fmt.Errorf("call Dispatch %s %s: %w", method, path, transportFailure(redact.Unanswered(err, request, "")))
 	}
 	defer response.Body.Close()
 	echoed := key != "" && response.Header.Get(IdempotencyKeyHeader) == key
@@ -1447,21 +1556,21 @@ func (c *HTTPClient) callThrough(ctx context.Context, client *http.Client, metho
 	// saved as JSON from Dispatch's answer. A keyed 2xx that names no key back keeps its own answer
 	// below, as it is decoded by nobody.
 	if decoded && response.StatusCode/100 == 2 && (key == "" || echoed) && attachment(response.Header) {
-		return nil, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, response.Status, ErrStoredFile)
+		return oauth2call.Answer{}, fmt.Errorf("read Dispatch %s %s (%s): %w", method, path, oauth2call.StatusLine(response.StatusCode), ErrStoredFile)
 	}
-	payload, err := io.ReadAll(response.Body)
+	answer, err := oauth2call.ReadAnswer(response, 64<<20)
 	if err != nil {
-		return nil, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(redact.RequestError(dispatchServer, route, err)))
+		return oauth2call.Answer{}, fmt.Errorf("read Dispatch %s %s: %w", method, path, transportFailure(err))
 	}
 	if response.StatusCode/100 != 2 {
-		refusal := dispatchError(response.StatusCode, response.Status, payload)
+		refusal := dispatchError(response.StatusCode, oauth2call.StatusLine(response.StatusCode), answer)
 		refusal.Echoed, refusal.Replayed = echoed, replayed
-		return payload, refusal
+		return answer, refusal
 	}
 	if key != "" && !echoed {
-		return nil, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", response.Status), Replayed: replayed}
+		return oauth2call.Answer{}, &Error{Status: response.StatusCode, Message: fmt.Sprintf("Dispatch's %s answer named no key back, so it is no answer of the keyed layer", oauth2call.StatusLine(response.StatusCode)), Replayed: replayed}
 	}
-	return payload, nil
+	return answer, nil
 }
 
 // ErrStoredFile is a read of Dispatch's JSON that Dispatch answered with a stored file's bytes: a
@@ -1539,40 +1648,52 @@ func sessionActor(session string) actor {
 	return actor{Kind: "session", ID: session}
 }
 
-func dispatchError(status int, statusText string, payload []byte) *Error {
-	var response struct {
-		Code   string          `json:"code"`
-		Error  string          `json:"error"`
-		Issues json.RawMessage `json:"issues"`
+// dispatchError is Dispatch's refusal with status, read as answer, as an *Error: Dispatch's code
+// and its sentence as they came (Code, Said; oauth2call.CodedRefusal), so what the refusal is
+// (PermanentRefusal, Claimed, NoRoute, ForeignChildrenOpen) is decided on Dispatch's own words,
+// even where a value the request carried - a message that quotes the code - shares a run with
+// them; and its sentence as the rule reads it (Message), decoded field by field, so a sentence
+// naming a URL beside the JSON quote that ends it costs the refusal nothing of its code. A body
+// that is not Dispatch's refusal is codeless, its words as the rule reads them its message, or
+// statusText where it says nothing.
+func dispatchError(status int, statusText string, answer oauth2call.Answer) *Error {
+	refusal := &Error{Status: status}
+	var coded oauth2call.CodedRefusal
+	if answer.Decode(&coded) == nil {
+		refusal.Code = coded.Code
+		refusal.Said = coded.Error
+		refusal.Message = coded.Error.String()
+	} else {
+		refusal.Message = answer.Words().String()
 	}
-	if err := json.Unmarshal(payload, &response); err != nil {
-		response.Error = strings.TrimSpace(string(payload))
+	if refusal.Message == "" {
+		refusal.Message = statusText
 	}
-	if response.Error == "" {
-		response.Error = statusText
-	}
-	refusal := &Error{Status: status, Code: response.Code, Message: response.Error}
 	// Only the issues of the two refusals of an acceptance write are read: another refusal's list
 	// has a shape of its own. A list that does not decode leaves Issues empty, and the code and the
 	// message stand.
-	if len(response.Issues) == 0 {
-		return refusal
-	}
-	switch response.Code {
-	case ForeignChildOpen:
-		_ = json.Unmarshal(response.Issues, &refusal.Issues)
-	case ParentStatusConflict:
-		var holding []struct {
-			Key      string `json:"key"`
-			Status   string `json:"status"`
-			Relation string `json:"relation"`
+	switch {
+	case refusal.Code.Equal(ForeignChildOpen):
+		var named struct {
+			Issues []ForeignChild `json:"issues"`
 		}
-		if json.Unmarshal(response.Issues, &holding) != nil {
+		if answer.Decode(&named) == nil {
+			refusal.Issues = named.Issues
+		}
+	case refusal.Code.Equal(ParentStatusConflict):
+		var holding struct {
+			Issues []struct {
+				Key      string `json:"key"`
+				Status   string `json:"status"`
+				Relation string `json:"relation"`
+			} `json:"issues"`
+		}
+		if answer.Decode(&holding) != nil {
 			return refusal
 		}
 		// The rule names the parent too where it holds the rule, which holds no child: only the
 		// child entries are the children that hold the write.
-		for _, issue := range holding {
+		for _, issue := range holding.Issues {
 			if issue.Relation == "child" {
 				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
 			}

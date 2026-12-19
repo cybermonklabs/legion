@@ -30,7 +30,8 @@
 //
 // It is a package of its own, outside internal/, because the daemon (packages/daemon, module
 // github.com/sjawhar/legion/daemon) is a Go module of its own, and Go's internal rule bars it from
-// this module's internal packages. It holds standard library code only.
+// this module's internal packages. It holds standard library code and the redaction rule's
+// reader of an answer (internal/redact) only.
 package githubrate
 
 import (
@@ -43,6 +44,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -50,6 +52,8 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // Interval is how often a program reads each installation. LastMinute is the window in which a
@@ -433,17 +437,12 @@ func (c *Counter) noteSecondary(request *http.Request, response *http.Response) 
 	}
 }
 
-// peekBody uses the answer already buffered by a transport when available. Otherwise it
-// reads the first limitPeek bytes and puts them and any read error back for the caller.
+// peekBody reads the first limitPeek bytes of the answer's stream (redact.StreamAnswer) and puts
+// them and any read error back in front of the rest of that stream for the caller.
 func peekBody(response *http.Response) []byte {
-	if body, ok := response.Body.(interface{ Bytes() []byte }); ok {
-		return body.Bytes()
-	}
-	if response.Body == nil {
-		return nil
-	}
-	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
-	var rest io.Reader = response.Body
+	body := redact.StreamAnswer(response, math.MaxInt64)
+	head, err := io.ReadAll(io.LimitReader(body, limitPeek))
+	var rest io.Reader = body
 	if err != nil {
 		// Reading the prefix must not consume a transfer failure: GraphQL keeps the bytes it
 		// received and their price beside that same error.
@@ -452,7 +451,7 @@ func peekBody(response *http.Response) []byte {
 	response.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), rest), response.Body}
+	}{io.MultiReader(bytes.NewReader(head), rest), body}
 	if err != nil {
 		return nil
 	}

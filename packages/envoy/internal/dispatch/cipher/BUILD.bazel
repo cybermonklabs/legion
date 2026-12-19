@@ -9,18 +9,25 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redirects",
         "@org_golang_x_sync//singleflight",
     ],
 )
 
 go_test(
     name = "cipher_test",
-    srcs = ["client_test.go"],
+    srcs = [
+        "answer_echo_test.go",
+        "client_test.go",
+        "redirect_location_test.go",
+    ],
     embed = [":cipher"],
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/wire",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/redact/redacttest",
         "//packages/envoy/internal/testport",
     ],
 )

@@ -500,7 +500,7 @@ func (r *rateReader) readCounters(ctx context.Context, app rateApp, installation
 		return core, graphQL, err
 	}
 	var limits json.RawMessage
-	if err := (githubrest.Client{Token: lease.Token, API: githubrest.APIRoot(r.githubAPI)}).Get(ctx, "/rate_limit", &limits); err != nil {
+	if err := (githubrest.Client{Token: lease.Token, API: githubrest.APIRoot(r.githubAPI)}).Get(ctx, "/rate_limit", "", &limits); err != nil {
 		return core, graphQL, fmt.Errorf("read the GraphQL counter: GET /rate_limit: %w", err)
 	}
 	if graphQL, err = githubrate.GraphQLBucket(limits); err != nil {

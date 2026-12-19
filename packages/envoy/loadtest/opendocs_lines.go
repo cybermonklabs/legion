@@ -18,6 +18,8 @@ import (
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -270,7 +272,8 @@ func openDocsGoogleBaseAndToken(ctx context.Context, api, defaultAPI string) (st
 	if base := strings.TrimRight(api, "/"); base != "" {
 		return base, nil, nil
 	}
-	ts, err := google.DefaultTokenSource(ctx, openDocsCloudScope)
+	s := redact.Scope[oauth2.TokenSource](ctx)
+	ts, err := redact.OAuth2(s.Read(google.DefaultTokenSource(s.Context(), openDocsCloudScope)))
 	if err != nil {
 		return "", nil, fmt.Errorf("google default token source: %w", err)
 	}
@@ -294,7 +297,7 @@ func openDocsGoogleCall(
 			return err
 		}
 		if ts != nil {
-			tok, err := ts.Token()
+			tok, err := redact.OAuth2(ts.Token())
 			if err != nil {
 				return fmt.Errorf("google token: %w", err)
 			}
@@ -310,14 +313,14 @@ func openDocsGoogleCall(
 			}
 			continue
 		}
-		body, readErr := io.ReadAll(resp.Body)
+		answer, readErr := redact.ReadAnswer(resp, answerLimit)
 		resp.Body.Close()
 		if readErr != nil {
 			return fmt.Errorf("read %s response: %w", service, readErr)
 		}
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 			if attempt == maxRetries {
-				return fmt.Errorf("%s: status %d: %s", call, resp.StatusCode, trunc(body))
+				return fmt.Errorf("%s: status %d: %s", call, resp.StatusCode, answerWords(answer))
 			}
 			if !sleepUntil(ctx, time.Now().Add(openDocsRetryDelay(resp, attempt))) {
 				return ctx.Err()
@@ -325,9 +328,9 @@ func openDocsGoogleCall(
 			continue
 		}
 		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("%s: status %d: %s", call, resp.StatusCode, trunc(body))
+			return fmt.Errorf("%s: status %d: %s", call, resp.StatusCode, answerWords(answer))
 		}
-		if err := json.Unmarshal(body, out); err != nil {
+		if err := answer.Decode(out); err != nil {
 			return fmt.Errorf("decode %s page: %w", service, err)
 		}
 		return nil

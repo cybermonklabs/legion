@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // rateReadingCaller is the caller kind of every call the rate reading makes to GitHub
@@ -461,7 +461,11 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	if err != nil {
 		return core, graphql, fmt.Errorf("read the GraphQL counter: GET /rate_limit: %w", err)
 	}
-	graphql, err = githubrate.GraphQLBucket(body)
+	// The counter is read from the bytes as they came and kept as numbers (redact.Holds).
+	redact.Holds(body, func(b []byte) bool {
+		graphql, err = githubrate.GraphQLBucket(b)
+		return err == nil
+	})
 	if err != nil {
 		return core, graphql, fmt.Errorf("read the GraphQL counter: %w", err)
 	}
@@ -491,9 +495,9 @@ func (r *rateReading) held(installation int64) error {
 
 // pastHold is githubapp.Client.ReadPastHold of path with token, sent unless a secondary limit
 // holds installation (held), as one GitHub answered an earlier read of this pass with can.
-func (r *rateReading) pastHold(ctx context.Context, installation int64, token, path string) ([]byte, int, http.Header, error) {
+func (r *rateReading) pastHold(ctx context.Context, installation int64, token, path string) (redact.Answer, int, http.Header, error) {
 	if err := r.held(installation); err != nil {
-		return nil, 0, nil, err
+		return redact.Answer{}, 0, nil, err
 	}
 	return r.client.ReadPastHold(ctx, token, path)
 }
@@ -550,7 +554,7 @@ func (r *rateReading) repository(ctx context.Context, installation int64, token 
 			FullName string `json:"full_name"`
 		} `json:"repositories"`
 	}
-	if err := json.Unmarshal(body, &listed); err != nil {
+	if err := body.Decode(&listed); err != nil {
 		return repositoryName{}, header, fmt.Errorf("decode installation %d's repositories: %w", installation, err)
 	}
 	if len(listed.Repositories) == 0 {

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -170,16 +169,13 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 	if err != nil {
 		return false, fmt.Errorf("read the events of %s after %d: %w", key, progress.after, err)
 	}
-	for _, event := range page.Events {
-		var header struct {
-			Seq  int64  `json:"seq"`
-			Type string `json:"type"`
-		}
-		if err := json.Unmarshal(event, &header); err != nil {
+	for _, raw := range page.Events {
+		event, err := dispatch.DecodeEvent(raw)
+		if err != nil {
 			return false, fmt.Errorf("read the events of %s: %w", key, err)
 		}
-		if header.Type == "check.state_changed" {
-			cursor, err := w.catchUpStateEvent(ctx, key, header.Seq, event, progress)
+		if event.Type == "check.state_changed" {
+			cursor, err := w.catchUpStateEvent(ctx, key, event.Seq, event, progress)
 			if err != nil {
 				return false, err
 			}
@@ -187,7 +183,7 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 				progress.saved = cursor
 			}
 		}
-		progress.after = header.Seq
+		progress.after = event.Seq
 	}
 	end := checkStatesProgress{after: page.Last, failed: progress.failed}
 	if cursor := end.cursor(); cursor > progress.saved {
@@ -206,7 +202,7 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 // says, raising key's cursor in the event's own transaction no higher than progress lets it. It
 // answers the cursor that transaction left, 0 where the event was passed over or its fact failed,
 // and returns only the attempt's own end (ctx); a failed application lowers progress.failed to seq.
-func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq int64, event json.RawMessage, progress *checkStatesProgress) (int64, error) {
+func (w *workflowRuntime) catchUpStateEvent(ctx context.Context, key string, seq int64, event dispatch.Event, progress *checkStatesProgress) (int64, error) {
 	fact, unread, err := intake.DecodeDispatchEvent(w.dispatchProject, key, event)
 	if err != nil {
 		w.log.Warn("boot catch-up passed over a state event it could not read", "issue", key, "seq", seq, "error", err)

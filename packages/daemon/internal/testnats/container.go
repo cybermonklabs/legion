@@ -18,7 +18,6 @@ package testnats
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -142,7 +141,7 @@ func startContainer(release, config, log string) (*ContainerServer, error) {
 		Version string `json:"version"`
 	}
 	if err == nil {
-		err = json.Unmarshal(varz, &reported)
+		err = varz.Decode(&reported)
 	}
 	switch {
 	case err != nil:

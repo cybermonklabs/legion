@@ -274,7 +274,7 @@ func (h *legionHandoff) handOffForRequest(ctx context.Context, target legionHand
 // hand-off takes only a session with no entry within the gone horizon (handOffToLegion), which is
 // the session listenerwire.SendResponse.RecipientState names gone. It carries no state and no
 // last_seen: the message was stored for no session, and no session was probed.
-func handedOffSendResponse(item contracts.Envelope, expectsReply json.RawMessage, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
+func handedOffSendResponse(item contracts.Envelope, expectsReply listenerwire.ExpectsAsSpoken, handed *legionHandedOff, duplicate bool) listenerwire.SendResponse {
 	return listenerwire.SendResponse{
 		Envelope:       item,
 		ExpectsReply:   expectsReplyAnswer(expectsReply, item.ExpectsReply),

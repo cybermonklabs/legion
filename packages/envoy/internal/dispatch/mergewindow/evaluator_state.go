@@ -2,7 +2,6 @@ package mergewindow
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
@@ -613,7 +613,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 			Output     struct{ Title, Summary string }
 		} `json:"check_runs"`
 	}
-	if err := json.Unmarshal(body, &latest); err != nil {
+	if err := body.Decode(&latest); err != nil {
 		return observed, err
 	}
 	if latest.Total == nil || latest.Runs == nil || *latest.Total != len(latest.Runs) || *latest.Total > 1 {
@@ -631,7 +631,7 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	observed.ids = []int64{}
 	observed.byExternalID = map[string]int64{}
 	err = e.GitHub.ReadListPages(ctx, token, path+"&filter=all", 100, 10,
-		githubapp.PollResponseLimit, reads.take, func(body []byte) (bool, error) {
+		githubapp.PollResponseLimit, reads.take, func(body redact.Answer) (bool, error) {
 			total, runs, err := decodePublicationPage(body, head, appID)
 			if err != nil {
 				return false, err
@@ -671,12 +671,12 @@ func (e *Evaluator) latestPublication(ctx context.Context, owner, repo, token, h
 	return observed, nil
 }
 
-func decodePublicationPage(body []byte, head string, appID int64) (int, []publicationRun, error) {
+func decodePublicationPage(body redact.Answer, head string, appID int64) (int, []publicationRun, error) {
 	var answer struct {
 		Total *int             `json:"total_count"`
 		Runs  []publicationRun `json:"check_runs"`
 	}
-	if err := json.Unmarshal(body, &answer); err != nil {
+	if err := body.Decode(&answer); err != nil {
 		return 0, nil, err
 	}
 	if answer.Total == nil || answer.Runs == nil || *answer.Total < len(answer.Runs) || len(answer.Runs) > 100 {
@@ -690,18 +690,18 @@ func decodePublicationPage(body []byte, head string, appID int64) (int, []public
 	return *answer.Total, answer.Runs, nil
 }
 
-func (e *Evaluator) readPublicationPage(ctx context.Context, token, path string, reads *publicationReadBudget) ([]byte, error) {
+func (e *Evaluator) readPublicationPage(ctx context.Context, token, path string, reads *publicationReadBudget) (redact.Answer, error) {
 	if err := reads.take(); err != nil {
-		return nil, err
+		return redact.Answer{}, err
 	}
 	// Match githubapp's existing 100-run polling bound: output.summary and output.text
 	// can each carry 65,535 characters. The generic 1 MiB read rejects oversized pages.
 	body, status, _, err := e.GitHub.ReadWithin(ctx, token, path, githubapp.PollResponseLimit)
 	if err != nil {
-		return nil, err
+		return redact.Answer{}, err
 	}
 	if status != http.StatusOK {
-		return nil, &githubapp.StatusError{Status: status, Body: string(body)}
+		return redact.Answer{}, githubapp.NewStatusError(status, body)
 	}
 	return body, nil
 }

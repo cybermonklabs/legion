@@ -19,18 +19,26 @@ go_library(
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/oauth2call",
     ],
 )
 
 go_test(
     name = "controller_test",
-    srcs = ["liveness_test.go"],
+    srcs = [
+        "answer_words_test.go",
+        "liveness_test.go",
+        "redirect_location_test.go",
+    ],
     deadline = 900,  # keep
     embed = [":controller"],
     tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/redirects/redirectstest",
         "//packages/daemon/internal/testport",
+        "//packages/envoy/oauth2call/oauth2calltest",
     ],
 )

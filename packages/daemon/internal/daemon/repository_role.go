@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -497,7 +496,7 @@ func readHead(ctx context.Context, github githubrest.Client, repo ghrepo.Reposit
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), &head); err != nil {
+	if err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(branch), "", &head); err != nil {
 		return "", fmt.Errorf("read the commit branch %s of %s stands at: %w", branch, repo, err)
 	}
 	if head.Object.SHA == "" {
@@ -520,7 +519,7 @@ func roleFileNotFound(err error) (message string, notFound bool) {
 	var body struct {
 		Message string `json:"message"`
 	}
-	_ = json.Unmarshal([]byte(answer.Body), &body)
+	_ = answer.Decode(&body)
 	return body.Message, true
 }
 
@@ -586,7 +585,7 @@ func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Cli
 			path += "?recursive=1"
 		}
 		var read gitTree
-		if err := github.Get(ctx, path, &read); err != nil {
+		if err := github.Get(ctx, path, "", &read); err != nil {
 			return gitTree{}, fmt.Errorf("read the tree of %s of %s at %s: %w", what, repo, commit, err)
 		}
 		if read.Truncated {

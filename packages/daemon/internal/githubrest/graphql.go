@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/oauth2call"
 )
 
 // GraphQLEndpoint is GitHub's GraphQL endpoint under endpoint, GitHub's API root; empty is
@@ -53,7 +55,7 @@ func (e GraphQLErrors) Error() string {
 
 // rateLimited says whether e, the errors of a 200 GitHub sent with headers, is GitHub's rate
 // limit: an error of GraphQL's own type for it (RATE_LIMITED), or, whatever the errors' types, the
-// signals a REST answer's limit carries (limitSignals: a retry-after, x-ratelimit-remaining: 0, or a
+// signals a REST answer's limit carries (signals: a retry-after, x-ratelimit-remaining: 0, or a
 // message naming the secondary limit), which GitHub documents it may answer a query 200 with.
 func (e GraphQLErrors) rateLimited(headers http.Header) bool {
 	for _, entry := range e {
@@ -61,7 +63,55 @@ func (e GraphQLErrors) rateLimited(headers http.Header) bool {
 			return true
 		}
 	}
-	return len(e) > 0 && limitSignals(headers, e.Error())
+	return len(e) > 0 && signals(headers, NamesSecondaryLimit(e.Error()))
+}
+
+// graphQLRead is a GraphQL answer as GraphQL reads it first (oauth2call.Answer.Decode): whether it
+// carries data, a JSON object, and its errors. The data is read into the caller's value apart.
+type graphQLRead struct {
+	Data   *struct{}          `json:"data"`
+	Errors []graphQLErrorRead `json:"errors"`
+}
+
+// graphQLErrorRead is an entry of a GraphQL answer's `errors` as GraphQL reads it: Decode refuses
+// an interface value it would fill with the answer's text, so each step of its path is read as a
+// field name or alias, or an index (graphQLStep), and handed to GraphQLError.Path as the value
+// encoding/json fills an interface value with.
+type graphQLErrorRead struct {
+	Type    string        `json:"type"`
+	Message string        `json:"message"`
+	Path    []graphQLStep `json:"path"`
+}
+
+// graphQLStep is one step of a GraphQL error's path: a field name or alias, a JSON string read as a
+// string, or an index, a JSON number read as a float64, as encoding/json fills an interface value.
+type graphQLStep struct{ step any }
+
+func (s *graphQLStep) UnmarshalJSON(data []byte) error {
+	var name string
+	if json.Unmarshal(data, &name) == nil {
+		s.step = name
+		return nil
+	}
+	var index float64
+	if err := json.Unmarshal(data, &index); err != nil {
+		return err
+	}
+	s.step = index
+	return nil
+}
+
+// graphQLErrors is the read's errors as GraphQLErrors, nil for none.
+func (r graphQLRead) graphQLErrors() GraphQLErrors {
+	var all GraphQLErrors
+	for _, entry := range r.Errors {
+		var path []any
+		for _, step := range entry.Path {
+			path = append(path, step.step)
+		}
+		all = append(all, GraphQLError{Type: entry.Type, Message: entry.Message, Path: path})
+	}
+	return all
 }
 
 // BudgetGraphQL is the GraphQL API's own primary budget, the points of the token's queries, which
@@ -77,48 +127,52 @@ const BudgetGraphQL Budget = "graphql"
 // with the wait its headers ask, or a minute (LimitHeaders.WaitAt). A 2xx whose `errors` list is
 // not empty is GraphQLErrors after the data it carries is read, so a caller that asked for several
 // things takes those GitHub answered and reads each error's Path for the rest; one with no `data`
-// and no errors is an error too. It is not named Query: the daemon's transaction guard
-// (internal/textcheck) reads every method of that name that takes a context first as a database
-// statement.
+// and no errors is an error too. The answer is read through oauth2call.ReadAnswer, and the data
+// into into through its Decode, as every answer a Client reads is (call). It is not named Query:
+// the daemon's transaction guard (internal/textcheck) reads every method of that name that takes a
+// context first as a database statement.
 func (c Client) GraphQL(ctx context.Context, query string, variables map[string]any, into any) error {
 	encoded, err := json.Marshal(map[string]any{"query": query, "variables": variables})
 	if err != nil {
 		return fmt.Errorf("encode the GraphQL query: %w", err)
 	}
-	var answer struct {
-		Data   json.RawMessage `json:"data"`
-		Errors GraphQLErrors   `json:"errors"`
-	}
-	_, _, _, headers, err := c.exchange(ctx, HTTPClient(), http.MethodPost, c.API, encoded, &answer, graphQLAccept)
+	var read oauth2call.Answer
+	_, _, _, response, err := c.exchange(ctx, false, http.MethodPost, c.API, "", encoded, &read, graphQLAccept)
 	if err != nil {
 		return err
 	}
-	if answer.Errors.rateLimited(headers) {
+	var answer graphQLRead
+	if err := read.Decode(&answer); err != nil {
+		return err
+	}
+	answered := answer.graphQLErrors()
+	if answered.rateLimited(response.Header) {
 		path := "/graphql"
 		if target, err := url.Parse(c.API); err == nil {
 			path = c.answerPath(target)
 		}
 		// A primary limit of a query is GraphQL's own budget, which GitHub names in
 		// x-ratelimit-resource; spent reads a budget named nowhere as the REST API's core one.
-		body, budget := answer.Errors.Error(), spent(headers, []byte(answer.Errors.Error()))
+		budget := spent(response.Header, NamesSecondaryLimit(answered.Error()))
 		if budget == BudgetCore {
 			budget = BudgetGraphQL
 		}
-		limit := limitHeaders(headers)
+		limit := limitHeaders(response)
 		wait, _ := limit.WaitAt(time.Now())
-		return &Answer{Method: http.MethodPost, Path: path, Status: http.StatusOK, Body: body, RateLimited: true,
-			RetryAfter: wait, Budget: budget, Limit: limit}
+		return &Answer{Method: http.MethodPost, Path: path, Status: http.StatusOK, Body: strings.TrimSpace(read.Words().String()), RateLimited: true,
+			RetryAfter: wait, Budget: budget, Limit: limit, read: read}
 	}
-	data := len(answer.Data) > 0 && string(answer.Data) != "null"
-	if data {
-		if err := json.Unmarshal(answer.Data, into); err != nil {
+	if answer.Data != nil {
+		if err := read.Decode(&struct {
+			Data any `json:"data"`
+		}{Data: into}); err != nil {
 			return err
 		}
 	}
-	if len(answer.Errors) > 0 {
-		return answer.Errors
+	if len(answered) > 0 {
+		return answered
 	}
-	if !data {
+	if answer.Data == nil {
 		return errors.New("GitHub answered the GraphQL query with no data")
 	}
 	return nil

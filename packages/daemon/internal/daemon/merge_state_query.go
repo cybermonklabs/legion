@@ -88,19 +88,20 @@ func pullAlias(number int) string {
 // graphQLPull is one pull request as chunkQuery answers it, including the lifecycle, head-follow
 // and merged metadata in pullRequestFields. ReviewRequests and a commit's StatusCheckRollup are
 // pointers because GitHub's schema makes both nullable: a null count is no count, and a null
-// rollup is a commit with no check and no status at all.
+// rollup is a commit with no check and no status at all. The base branch is GitHub's words, read
+// as it came and as the rule reads it (githubText), as the REST read reads it (pullRequestBase).
 type graphQLPull struct {
-	Number         int       `json:"number"`
-	State          string    `json:"state"`
-	HeadRefOid     string    `json:"headRefOid"`
-	HeadRefName    string    `json:"headRefName"`
-	BaseRefName    string    `json:"baseRefName"`
-	BaseRefOid     string    `json:"baseRefOid"`
-	Mergeable      string    `json:"mergeable"`
-	UpdatedAt      time.Time `json:"updatedAt"`
-	ClosedAt       time.Time `json:"closedAt"`
-	Body           string    `json:"body"`
-	MergedAt       time.Time `json:"mergedAt"`
+	Number         int        `json:"number"`
+	State          string     `json:"state"`
+	HeadRefOid     string     `json:"headRefOid"`
+	HeadRefName    string     `json:"headRefName"`
+	BaseRefName    githubText `json:"baseRefName"`
+	BaseRefOid     string     `json:"baseRefOid"`
+	Mergeable      string     `json:"mergeable"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+	ClosedAt       time.Time  `json:"closedAt"`
+	Body           string     `json:"body"`
+	MergedAt       time.Time  `json:"mergedAt"`
 	BaseRepository struct {
 		NameWithOwner string `json:"nameWithOwner"`
 	} `json:"baseRepository"`

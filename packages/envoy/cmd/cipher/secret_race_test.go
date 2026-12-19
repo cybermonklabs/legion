@@ -177,7 +177,7 @@ func TestARetagExitsOneWhileTheBrokerServesTheOldType(t *testing.T) {
 					held = policytest.TypeSecret("LOGIN_KEY", "ada@example.com", policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin))
 				}
 				putSecret(t, store, held)
-				broker.answerAs(func(name string) Reread { return Reread{Name: name, Served: true, Type: row.served} })
+				broker.answerAs(func(name string) rereadReply { return rereadReply{Name: name, Served: true, Type: row.served} })
 				stdout, stderr, code := runSecretOn(t, store.stores(), append([]string{"retag", "LOGIN_KEY"}, row.args...)...)
 				if code != row.code {
 					t.Fatalf("retag %v with the broker serving type %q: exit %d, stdout %q, stderr %q; want %d", row.args, row.served, code, stdout, stderr, row.code)

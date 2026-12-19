@@ -65,12 +65,14 @@ go_test(
         "client_errors_test.go",
         "export_test.go",
         "gcloud_linux_test.go",
+        "holders_print_test.go",
         "live_test.go",
         "open_writer_test.go",
         "options_internal_test.go",
         "permission_calls_test.go",
         "person_email_test.go",
         "printed_test.go",
+        "remote_boundary_test.go",
         "signin_gcloud_test.go",
         "signin_order_test.go",
         "signin_sources_test.go",
@@ -103,6 +105,9 @@ go_test(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/redact/redacttest",
+        "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testexec",
@@ -121,21 +126,7 @@ go_test(
         "@org_golang_google_protobuf//types/known/timestamppb",
         "@org_golang_x_oauth2//:oauth2",
         "@org_golang_x_oauth2//google",
-    ] + select({
-        "@rules_go//go/platform:android_amd64": [
-            "//packages/envoy/internal/shellword",
-        ],
-        "@rules_go//go/platform:android_arm64": [
-            "//packages/envoy/internal/shellword",
-        ],
-        "@rules_go//go/platform:linux_amd64": [
-            "//packages/envoy/internal/shellword",
-        ],
-        "@rules_go//go/platform:linux_arm64": [
-            "//packages/envoy/internal/shellword",
-        ],
-        "//conditions:default": [],
-    }),
+    ],
 )
 
 # keep

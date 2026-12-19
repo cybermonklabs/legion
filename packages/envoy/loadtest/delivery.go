@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // writeRec is one write the event generator sent. Times are wall-clock Unix nanoseconds.
@@ -34,9 +36,11 @@ type writeRec struct {
 	Conn         connInfo
 	Status       int
 	TransportErr string
-	// Code is the refusal code of an answer outside 2xx (callResult.code); ConnFailure the class
-	// of a write that got no complete response (connFailureOf), "" when it has none.
-	Code, ConnFailure string
+	// Code is the refusal code of an answer outside 2xx (callResult.code), empty for none:
+	// Dispatch's word, held as redact.RemoteText. ConnFailure is the class of a write that got no
+	// complete response (connFailureOf), "" when it has none.
+	Code        redact.RemoteText
+	ConnFailure string
 	// Scheduled is the arrival the open-loop schedule drew for the write, Unix ns; InWindow is set
 	// when it is in the measured window.
 	Scheduled int64
@@ -280,7 +284,7 @@ func (j deliveryJoin) join() (eventsSummary, *lostPairsFile) {
 		out.Offered++
 		connWait = append(connWait, float64(w.ConnWait)/1e6)
 		writeLatency := float64(w.Response-w.Arrival) / 1e6
-		refusals.add(w.TransportErr != "", w.ConnFailure, w.Status, w.Code, writeLatency)
+		refusals.add(w.TransportErr != "", w.ConnFailure, w.Status, refusalCode(w.Code), writeLatency)
 		if w.Status != 0 {
 			out.Answered++
 		}

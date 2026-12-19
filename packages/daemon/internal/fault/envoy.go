@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/oauth2call"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -67,16 +68,19 @@ func EnvoyStatus(op Op, status int) (EnvoyAnswer, Error) {
 	return answer, classifyRuleValue(EnvoyBoundary, op, nil, r, status)
 }
 
-// EnvoyRoleRefusalBody reads a role lookup's 404. A complete JSON object with
-// a non-empty error is a readable refusal, even if an older listener omits the
-// reason. Any other body tells neither caller whether the role has a holder.
-func EnvoyRoleRefusalBody(op Op, body []byte, cut bool, readErr error) (listenerwire.RoleRefusal, Error) {
+// EnvoyRoleRefusalBody reads a role lookup's 404, answer, read through oauth2call.ReadAnswer. A
+// complete JSON object with a non-empty error is a readable refusal, even if an older listener
+// omits the reason. Any other body tells neither caller whether the role has a holder. The
+// refusal is decoded from the body as it came (oauth2call.Answer.Decode), each of its words and
+// the holder's state held as oauth2call.RemoteText, which a caller compares as it came and which
+// print only as the rule reads them.
+func EnvoyRoleRefusalBody(op Op, answer oauth2call.Answer, cut bool, readErr error) (listenerwire.RoleRefusalAs[oauth2call.RemoteText, oauth2call.RemoteText, oauth2call.RemoteText], Error) {
+	var refusal, none listenerwire.RoleRefusalAs[oauth2call.RemoteText, oauth2call.RemoteText, oauth2call.RemoteText]
 	if readErr != nil || cut {
-		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, readErr)
+		return none, *Unknown(EnvoyBoundary, op, readErr)
 	}
-	var refusal listenerwire.RoleRefusal
-	if json.Unmarshal(body, &refusal) != nil || refusal.Error == "" {
-		return listenerwire.RoleRefusal{}, *Unknown(EnvoyBoundary, op, nil)
+	if answer.Decode(&refusal) != nil || refusal.Error.IsEmpty() {
+		return none, *Unknown(EnvoyBoundary, op, nil)
 	}
 	return refusal, Error{Boundary: EnvoyBoundary, Op: op}
 }
@@ -164,17 +168,20 @@ func envoyCapabilityRefused(input envoyPublishInput) bool {
 }
 
 // EnvoyPublishDenied is the listener's own NATS grant denial, not a refusal
-// of the caller's bearer or of the holder's delivery capability.
-type EnvoyPublishDenied struct{ Message string }
+// of the caller's bearer or of the holder's delivery capability. Message is
+// the listener's words as they came, which print only as the rule reads them.
+type EnvoyPublishDenied struct{ Message oauth2call.RemoteText }
 
 func (e EnvoyPublishDenied) Error() string {
 	return fmt.Sprintf("the listener's NATS grant denied the forward (%s)", e.Message)
 }
 
 // EnvoyMessageRefused is a message, subject or size the listener will not take.
+// Message is the listener's words as they came, which print only as the rule
+// reads them.
 type EnvoyMessageRefused struct {
 	Status  int
-	Message string
+	Message oauth2call.RemoteText
 }
 
 func (e EnvoyMessageRefused) Error() string {

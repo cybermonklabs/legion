@@ -7,12 +7,12 @@ package delivery
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/url"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // ListMergeGroupRuns lists the latest attempt of the required ci.yaml workflow's
@@ -38,7 +38,7 @@ func ListMainRecordArtifacts(ctx context.Context, waits pageClock, client *githu
 	})
 }
 
-func decodeMainRecordArtifactsPage(body []byte) ([]MainRecordArtifact, int, error) {
+func decodeMainRecordArtifactsPage(body redact.Answer) ([]MainRecordArtifact, int, error) {
 	var payload struct {
 		Total     int `json:"total_count"`
 		Artifacts []struct {
@@ -53,7 +53,7 @@ func decodeMainRecordArtifactsPage(body []byte) ([]MainRecordArtifact, int, erro
 			} `json:"workflow_run"`
 		} `json:"artifacts"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return nil, 0, err
 	}
 	artifacts := make([]MainRecordArtifact, len(payload.Artifacts))
@@ -91,7 +91,7 @@ func FetchRecordProducer(ctx context.Context, waits pageClock, client *githubapp
 			FullName string `json:"full_name"`
 		} `json:"head_repository"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return RecordProducer{}, err
 	}
 	if payload.ID != run {
@@ -123,7 +123,7 @@ func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *github
 		return FetchedRun{}, fmt.Errorf("fetch run %d attempt %d: %w", run, attempt, err)
 	}
 	var item workflowRunItem
-	if err := json.Unmarshal(body, &item); err != nil {
+	if err := body.Decode(&item); err != nil {
 		return FetchedRun{}, err
 	}
 	if item.ID != run || item.RunAttempt == nil || *item.RunAttempt != attempt {
@@ -134,9 +134,9 @@ func FetchMergeGroupAttempt(ctx context.Context, waits pageClock, client *github
 
 // decodeWorkflowRunsPage decodes one page of a run listing: its runs, and how many the listing has
 // in all.
-func decodeWorkflowRunsPage(body []byte) ([]FetchedRun, int, error) {
+func decodeWorkflowRunsPage(body redact.Answer) ([]FetchedRun, int, error) {
 	var payload workflowRunsPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := body.Decode(&payload); err != nil {
 		return nil, 0, err
 	}
 	runs := make([]FetchedRun, len(payload.WorkflowRuns))
@@ -202,9 +202,9 @@ const (
 // a list GitHub cut short from the pull request's ChangedFiles.
 func ListPullRequestFiles(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]PullRequestFile, error) {
 	var files []PullRequestFile
-	err := client.ListPullRequestFiles(ctx, owner, repo, number, PullRequestFilesMost/pullRequestFilesPage, pageRetry(waits), func(body []byte) error {
+	err := client.ListPullRequestFiles(ctx, owner, repo, number, PullRequestFilesMost/pullRequestFilesPage, pageRetry(waits), func(body redact.Answer) error {
 		var listed []PullRequestFile
-		if err := json.Unmarshal(body, &listed); err != nil {
+		if err := body.Decode(&listed); err != nil {
 			return err
 		}
 		files = append(files, listed...)

@@ -24,6 +24,7 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/redact",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -56,6 +57,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub",
+        "//packages/envoy/internal/redact/redacttest",
     ],
 )
 

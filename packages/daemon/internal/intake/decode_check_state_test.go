@@ -145,7 +145,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(live.Fact, tc.want) || len(live.Unread) != 0 {
 				t.Fatalf("the live consumer decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, live.Fact, live.Unread, err, tc.want)
 			}
-			caught, unread, err := DecodeDispatchEvent("ACME", tc.key, event)
+			caught, unread, err := decodeStored("ACME", tc.key, event)
 			if err != nil || !reflect.DeepEqual(caught, tc.want) || len(unread) != 0 {
 				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, unread %q, %v; want %#v and nothing unread", tc.form, caught, unread, err, tc.want)
 			}
@@ -153,7 +153,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			if err != nil || other.Fact != nil {
 				t.Fatalf("a LEGION daemon's consumer decoded ACME's %s to %#v, %v; want no fact", tc.form, other.Fact, err)
 			}
-			if fact, _, err := DecodeDispatchEvent("LEGION", tc.key, event); err != nil || fact != nil {
+			if fact, _, err := decodeStored("LEGION", tc.key, event); err != nil || fact != nil {
 				t.Fatalf("a LEGION daemon's DecodeDispatchEvent decoded ACME's %s to %#v, %v; want no fact", tc.form, fact, err)
 			}
 		})
@@ -161,7 +161,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 
 	for _, reason := range []string{"", "fail", "no_result", "pass_and_fail", "read_failed"} {
 		event := checkStateEvent(t, fixture, "ACME-1", 46, withPayloadField(t, fixture.CheckForm, "reason", reason))
-		fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+		fact, _, err := decodeStored("ACME", "ACME-1", event)
 		if state, ok := fact.(DispatchCheckState); err != nil || !ok || state.Reason != reason {
 			t.Fatalf("DecodeDispatchEvent decoded the reason %q to %#v, %v; want the state with that reason", reason, fact, err)
 		}
@@ -172,17 +172,17 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		payload json.RawMessage
 		names   string
 	}{
-		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), `head "abc"`},
+		{"a head that is no commit", withPayloadField(t, fixture.CheckForm, "head", "abc"), "head is not 40 lowercase hex digits"},
 		{"a head in capitals", withPayloadField(t, fixture.CheckForm, "head", strings.Repeat("A", 40)), "head"},
 		{"no repo", withPayloadField(t, fixture.CheckForm, "repo", nil), "repo"},
 		{"an empty repo", withPayloadField(t, fixture.CheckForm, "repo", ""), "repo"},
-		{"a state outside the three words", withPayloadField(t, fixture.CheckForm, "state", "pass"), `state "pass"`},
+		{"a state outside the three words", withPayloadField(t, fixture.CheckForm, "state", "pass"), "state is not yes, no or unknown"},
 		{"a check with no state", withPayloadField(t, fixture.CheckForm, "state", nil), "state"},
 		{"a state of no check", withPayloadField(t, fixture.SetForm, "state", "yes"), "state"},
-		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "ACME-9"},
+		{"another issue's payload", withPayloadField(t, fixture.CheckForm, "issue", "ACME-9"), "payload issue disagrees"},
 		// The reason is one of the event schema's closed list; a reason Dispatch gives a pass of a
 		// check, such as not_placed, is no reason of a state.
-		{"a reason outside the list", withPayloadField(t, fixture.CheckForm, "reason", "not_placed"), `reason "not_placed"`},
+		{"a reason outside the list", withPayloadField(t, fixture.CheckForm, "reason", "not_placed"), "reason is no reason"},
 		// The case is one of contracts' closed list (github.com/sjawhar/envoy/cicase), the list the
 		// event's schema accepts; a case outside it says nothing the workflow can keep.
 		{"a CI case outside the list", withPayloadField(t, fixture.CheckForm, "ci_case", "a_case_no_dispatch_writes"), "ci_case"},
@@ -194,7 +194,7 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 			if err == nil || live.Fact != nil || !strings.Contains(err.Error(), poison.names) {
 				t.Fatalf("the live consumer decoded %s to %#v, %v; want an error naming %s", poison.shape, live.Fact, err, poison.names)
 			}
-			if fact, _, err := DecodeDispatchEvent("ACME", "ACME-1", event); err == nil || fact != nil || !strings.Contains(err.Error(), poison.names) {
+			if fact, _, err := decodeStored("ACME", "ACME-1", event); err == nil || fact != nil || !strings.Contains(err.Error(), poison.names) {
 				t.Fatalf("DecodeDispatchEvent decoded %s to %#v, %v; want an error naming %s", poison.shape, fact, err, poison.names)
 			}
 		})

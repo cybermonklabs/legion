@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 const (
@@ -432,7 +434,7 @@ func (t *githubConditionalTransport) RoundTrip(r *http.Request) (*http.Response,
 		return answer, nil
 	}
 	held.uncompressed = answer.Uncompressed
-	answer.Body = &githubStoreBody{ReadCloser: answer.Body, cache: t.cache, clock: t.clock, result: t.result, entry: held, credentials: credentials, buffer: buffer}
+	answer.Body = &githubStoreBody{ReadCloser: redact.StreamAnswer(answer, math.MaxInt64), cache: t.cache, clock: t.clock, result: t.result, entry: held, credentials: credentials, buffer: buffer}
 	return answer, nil
 }
 

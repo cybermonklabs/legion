@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
@@ -145,8 +146,8 @@ func TestTheEnvoyPolicySortsEachListenerAnswer(t *testing.T) {
 		class fault.Class
 		code  string
 	}{
-		{fault.EnvoyPublishDenied{Message: "topic"}, fault.Permanent, "publish_denied"},
-		{fault.EnvoyMessageRefused{Status: 413, Message: "size"}, fault.Permanent, "message_refused"},
+		{fault.EnvoyPublishDenied{Message: oauth2calltest.Said("topic")}, fault.Permanent, "publish_denied"},
+		{fault.EnvoyMessageRefused{Status: 413, Message: oauth2calltest.Said("size")}, fault.Permanent, "message_refused"},
 		{errors.New("listener could not be reached"), fault.Transient, "unknown"},
 	} {
 		cause := fmt.Errorf("publish state: %w", row.err)

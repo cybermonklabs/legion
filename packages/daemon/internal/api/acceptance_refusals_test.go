@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/oauth2call/oauth2calltest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -61,8 +62,8 @@ func (s setBackUnqueued) EnqueueID(context.Context, pgx.Tx, record.OutboxRow) (i
 // its cause still has its step checked, so a row reports each one it lost.
 func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 	refusedConnection := errors.New("dial tcp 127.0.0.1:8080: connect: connection refused")
-	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "UNAVAILABLE", Message: "Dispatch is starting"}
-	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
+	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Code: oauth2calltest.Said("UNAVAILABLE"), Message: "Dispatch is starting"}
+	notFound := &dispatch.Error{Status: http.StatusNotFound, Code: oauth2calltest.Said("NOT_FOUND"), Message: "issue not found"}
 	// movedUntaken is a person's move of LEGION-208 to backlog at sequence 8, which the record has
 	// not taken.
 	movedUntaken := func(statuses *statusRecorder) {
@@ -86,7 +87,7 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			if then != nil {
 				then()
 			}
-			return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Echoed: true}
+			return dispatch.Issue{}, true, &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.IdempotencyKeyCommitted), Echoed: true}
 		}
 	}
 	const dispatchRefusedStep = "read the issue, and make the {act} again only once that cause is gone"
@@ -179,12 +180,12 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			step:  dispatchRefusedStep},
 
 		{name: "Dispatch refuses the write ISSUE_CLOSED", arrange: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CLOSED", Message: "issue is closed"}
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said("ISSUE_CLOSED"), Message: "issue is closed"}
 		}, status: http.StatusBadGateway, code: "ISSUE_CLOSED",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: issue is closed",
 			step:  dispatchRefusedStep},
 		{name: "Dispatch's parent status rule refuses the close naming no child", only: "close_root", arrange: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.ParentStatusConflict),
 				Message: "this change would leave a parent's status out of line with its children's."}
 		}, status: http.StatusBadGateway, code: dispatch.ParentStatusConflict,
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act}, so nothing was recorded: this change would leave a parent's status out of line with its children's",
@@ -196,12 +197,12 @@ func TestEachAcceptanceRefusalNamesItsCauseAndItsNextStep(t *testing.T) {
 			cause: "these Dispatch children of it in other projects are open: OTHR-5 (OTHR, triage)",
 			step:  "{again} once each one is done or in icebox"},
 		{name: "Dispatch names no open child of another project", arrange: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ForeignChildOpen, Message: "LEGION-208 has an open child of another project"}
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.ForeignChildOpen), Message: "LEGION-208 has an open child of another project"}
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",
 			cause: "Dispatch refused the {writes} write of LEGION-208's {act} while a child of another project is open",
 			step:  "{again} once each open child of another project is done or in icebox"},
 		{name: "Dispatch's parent status rule names a child", only: "close_root", arrange: func(statuses *statusRecorder) {
-			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ParentStatusConflict,
+			statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: oauth2calltest.Said(dispatch.ParentStatusConflict),
 				Message: "this change would leave a parent's status out of line with its children's.",
 				Issues:  []dispatch.ForeignChild{{Key: "LEGION-209", Project: "LEGION", Status: "in_progress"}}}
 		}, status: http.StatusConflict, code: "SIGNOFF_CHILD_OPEN",

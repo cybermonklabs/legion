@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -69,7 +70,7 @@ func (t tokenTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, err
 		return nil, err
 	}
 	// Keep the timeout active while oauth2 reads the response body.
-	response.Body = &tokenResponseBody{ReadCloser: response.Body, cancel: cancel}
+	response.Body = &tokenResponseBody{ReadCloser: redact.StreamAnswer(response, math.MaxInt64), cancel: cancel}
 	return response, nil
 }
 
@@ -188,7 +189,8 @@ func (f *CodeFlow) SpaceFailuresOn(c clock.Clock) { f.discovery.now = c.Now }
 // name the issuer through redact.URL and a failure as issuerError prints it.
 // arm replaces the key-read bound when a test supplied WithWaitArm.
 func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string, arm WaitArm) (*codeFlowIssuer, error) {
-	provider, err := gooidc.NewProvider(ctx, issuer)
+	s := redact.Scope[*gooidc.Provider](ctx)
+	provider, err := redact.OAuth2(s.Read(gooidc.NewProvider(s.Context(), issuer)))
 	if err != nil {
 		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
@@ -201,7 +203,8 @@ func discoverCodeFlow(ctx context.Context, issuer, clientID, clientSecret string
 		RevocationEndpoint endpointString `json:"revocation_endpoint"`
 		TokenAuthMethods   authMethods    `json:"token_endpoint_auth_methods_supported"`
 	}
-	if err := provider.Claims(&metadata); err != nil {
+	claims := redact.Scope[struct{}](ctx)
+	if _, err := redact.OAuth2(claims.Read(struct{}{}, provider.Claims(&metadata))); err != nil {
 		return nil, fmt.Errorf("oidc: read issuer %s's jwks_uri, revocation_endpoint and token_endpoint_auth_methods_supported: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
 	keys, err := keysAt(issuer, metadata.JWKSURI, arm)
@@ -383,7 +386,7 @@ func (f *CodeFlow) exchange(ctx context.Context, redirectURL, code, nonce string
 		return Session{}, err
 	}
 	answered := &oauthrefusal.Recorder{}
-	token, err := issuer.config.Exchange(oauthrefusal.Record(f.tokenContext(ctx), answered), code, append(redirectTo(redirectURL), options...)...)
+	token, err := redact.OAuth2(issuer.config.Exchange(oauthrefusal.Record(f.tokenContext(ctx), answered), code, append(redirectTo(redirectURL), options...)...))
 	if err != nil {
 		// The recorder reads the status of the answer an error came from, an answer x/oauth2
 		// reports in no *oauth2.RetrieveError among them (a 2xx with no token), and whether its
@@ -503,8 +506,8 @@ func (f *CodeFlow) Refresh(ctx context.Context, refreshToken string) (Session, e
 	if err != nil {
 		return Session{}, err
 	}
-	requestCtx := context.WithValue(ctx, oauth2.HTTPClient, f.refreshClient)
-	token, err := issuer.config.TokenSource(requestCtx, &oauth2.Token{RefreshToken: refreshToken}).Token()
+	requestCtx := context.WithValue(ctx, oauth2.HTTPClient, redact.RefusalClient(f.refreshClient))
+	token, err := redact.OAuth2(issuer.config.TokenSource(requestCtx, &oauth2.Token{RefreshToken: refreshToken}).Token())
 	if err != nil {
 		if oauthrefusal.EndsGrant(err) {
 			return Session{}, fmt.Errorf("oidc: refresh: %w: %w", ErrGrantRefused, err)
@@ -522,9 +525,12 @@ func (f *CodeFlow) Refresh(ctx context.Context, refreshToken string) (Session, e
 // (RFC 7009), as the client with HTTP Basic, as Cognito's /oauth2/revoke requires of a client with
 // a secret; the issuer ends every token it issued from it. An issuer answers 200 for a token it
 // has revoked already or does not know, so that is success too. Any other answer, a redirect
-// included, is an error naming the HTTP status and the OAuth error code the body names, if any;
-// the error never carries the token. The request and the read of its answer are bounded by
-// TokenTimeout on the code flow's clock (NewCodeFlowOn), or a test's arm (WithWaitArm).
+// included, is an error naming the HTTP status and the OAuth error code the body names, if any, as
+// it prints itself (redact.RemoteText), since the code is the issuer's word, held with every
+// credential the request carried redacted (redact.Carried), since whatever answers for the
+// endpoint can echo the token or the client's secret back in it; the error never carries the
+// token. The request and the read of its answer are bounded by TokenTimeout on the code flow's
+// clock (NewCodeFlowOn), or a test's arm (WithWaitArm).
 func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	issuer, err := f.discovery.discover(ctx)
 	if err != nil {
@@ -544,17 +550,23 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	request.SetBasicAuth(url.QueryEscape(issuer.config.ClientID), url.QueryEscape(issuer.config.ClientSecret))
 	response, err := f.revokeClient.Do(request)
 	if err != nil {
-		return fmt.Errorf("oidc: revoke: %w", err)
+		// net/http's error can quote the answering party's words (a Location that does not parse,
+		// read before the client's redirect policy), so it is named by its class alone
+		// (redact.Class).
+		return fmt.Errorf("oidc: revoke: %w", redact.Class(err))
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
 		return nil
 	}
 	var body struct {
-		Error string `json:"error"`
+		Error redact.RemoteText `json:"error"`
 	}
 	// A body that is not an OAuth error (a proxy's page) names no code; the status still stands.
-	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) != nil || body.Error == "" {
+	// The code is read through redact.ReadAnswer, so it holds the request's record: an answer in
+	// the issuer's place can echo the refresh token or the client's secret there.
+	answer, err := redact.ReadAnswer(response, 4096)
+	if (err != nil && !errors.Is(err, redact.ErrAnswerTooLarge)) || answer.Decode(&body) != nil || body.Error.IsEmpty() {
 		return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d", response.StatusCode)
 	}
 	return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d %s", response.StatusCode, body.Error)
@@ -576,7 +588,8 @@ func (f *CodeFlow) session(ctx context.Context, issuer *codeFlowIssuer, token *o
 	var profile struct {
 		Name json.RawMessage `json:"name"`
 	}
-	if err := verified.Claims(&profile); err != nil {
+	s := redact.Scope[struct{}](ctx)
+	if _, err := redact.OAuth2(s.Read(struct{}{}, verified.Claims(&profile))); err != nil {
 		return Session{}, fmt.Errorf("oidc: ID token rejected (malformed): %w", err)
 	}
 	claims.Name = jsonString(profile.Name)
@@ -603,7 +616,8 @@ type workspaceClaims struct {
 // which is the only place a claim a person or a caller is admitted on may come from.
 func readWorkspaceClaims(token *gooidc.IDToken, claims *Claims) error {
 	var workspace workspaceClaims
-	if err := token.Claims(&workspace); err != nil {
+	s := redact.Scope[struct{}](context.Background())
+	if _, err := redact.OAuth2(s.Read(struct{}{}, token.Claims(&workspace))); err != nil {
 		return fmt.Errorf("payload is not a claim set: %w", err)
 	}
 	claims.Email = jsonString(workspace.Email)
@@ -625,5 +639,5 @@ func jsonString(value json.RawMessage) string {
 // on the wall clock; armed calls use the arm through response-body consumption.
 // The default HTTP client has no timeout.
 func (f *CodeFlow) tokenContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, oauth2.HTTPClient, f.http)
+	return context.WithValue(ctx, oauth2.HTTPClient, redact.RefusalClient(f.http))
 }

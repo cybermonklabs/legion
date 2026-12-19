@@ -3,7 +3,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -190,11 +189,11 @@ type roleSend struct {
 	// holders this send's answers may name (edgeScope.holderConfirmed).
 	scope *edgeScope
 	item  contracts.Envelope
-	// expectsReply is the request's own expects_reply bytes, whichever of the field's spellings
-	// it wrote, which each answer writes back for the envelope it answers (expectsReplyAnswer,
+	// expectsReply is the request's own expects_reply, as validateMessageBody read it
+	// (api.go), which each answer writes back for the envelope it answers (expectsReplyAnswer,
 	// api.go): the forwarded envelope's, or the kept copy's for a repeat a keep answers (kept). The
 	// envelope the holder is forwarded is untouched by it, and carries the parsed value.
-	expectsReply json.RawMessage
+	expectsReply listenerwire.ExpectsAsSpoken
 	role         string
 	// keep is the request's keep field as the route read it, true when it set none: whether
 	// this send's give-up keeps the message for the role's next holder (noHolder). It is the
@@ -862,9 +861,10 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 }
 
 // sendToRole delivers a role message through the publish route, answering through record. request
-// is the body the route read, and its keep, connected_only, handoff and expects_reply fields,
-// which are this send's own and travel on no copy the listener forwards or keeps, are read
-// here. retention is the request's verified keep time and original key, which the kept copy and
+// is the body the route read, and its keep, connected_only and handoff fields, which are this
+// send's own and travel on no copy the listener forwards or keeps, are read here, as is
+// expectsReply, the request's own expects_reply as validateMessageBody read it (api.go). retention
+// is the request's verified keep time and original key, which the kept copy and
 // stored forwards carry in headers. The first resolution reads the holder within
 // sendRequestBudget of arrived (resolve). A publish that asks to be kept but names no source
 // session, delivers no Dispatch post and asks for no keep time reads from the buckets' leaders.
@@ -894,17 +894,17 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // can have marked (frameStoredLate), and for a late one once the stream answers that no mark
 // stands for it (standing, lateFrameWithdrawn). A withdrawn one is forwarded again past it
 // (pastWithdrawn), and the next pass answers that forward. A late frame whose mark cannot be
-// settled is the 503 maybe_stored (maybeStored), never 200. The request's own expects_reply bytes
-// are what each answer writes back for the envelope it answers (expectsReplyAnswer, api.go); the
-// envelope this send forwards and keeps carries the envelope's own value. scope is the edge's
-// scope of the request, nil on every other listener: an answer names only a holder it shows
+// settled is the 503 maybe_stored (maybeStored), never 200. expectsReply is what each answer
+// writes back for the envelope it answers (expectsReplyAnswer, api.go); the envelope this send
+// forwards and keeps carries the envelope's own value. scope is the edge's scope of the request,
+// nil on every other listener: an answer names only a holder it shows
 // (edgeScope.holderConfirmed), and the send forwards to the holder whatever it names. sender is
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep) {
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, expectsReply listenerwire.ExpectsAsSpoken, role string, arrived time.Time, warnings []string, retention bus.Keep) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
-		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
+		expectsReply: expectsReply, role: role, keep: request.Keep == nil || *request.Keep,
 		retention: retention, connectedOnly: request.ConnectedOnly,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the

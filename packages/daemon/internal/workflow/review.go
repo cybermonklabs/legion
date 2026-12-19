@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -272,12 +273,16 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if fact.Base != "" {
 		base = fact.Base
 	}
+	// GitHub's answer names the head and the base commit, and the record's head came from one too:
+	// the line names each only in a commit's shape (githubrest.ShownSHA).
 	e.logOnCommit(ctx, MergeStateReadLine,
-		"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", fact.HeadSHA, "recordedHead", pr.HeadSHA,
-		"base", base, "baseSha", fact.BaseSHA, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState), "readAt", fact.ReadAt)
+		"issue", pr.Issue, "repo", pr.Repo, "pullRequest", pr.Number, "head", githubrest.ShownSHA(fact.HeadSHA), "recordedHead", githubrest.ShownSHA(pr.HeadSHA),
+		"base", base, "baseSha", githubrest.ShownSHA(fact.BaseSHA), "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState), "readAt", fact.ReadAt)
 	if fact.HeadSHA != pr.HeadSHA {
+		// The head GitHub answered for is GitHub's words, which the record never takes: the line
+		// names it only in a commit's shape (githubrest.ShownSHA).
 		e.logOnCommit(ctx, "workflow: GitHub's merge state answered for a head the record does not hold; the read is dropped",
-			"issue", pr.Issue, "pullRequest", pr.Number, "answered", fact.HeadSHA, "head", pr.HeadSHA,
+			"issue", pr.Issue, "pullRequest", pr.Number, "answered", githubrest.ShownSHA(fact.HeadSHA), "head", pr.HeadSHA,
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}

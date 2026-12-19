@@ -42,7 +42,7 @@ func TestAnUnreadableEnvoy404GivesNeitherCallerARoleVerdict(t *testing.T) {
 			holder, state, err := notify.New(listener.URL, "").RoleHolder(t.Context(), role)
 			var refused *notify.RoleLookupRefused
 			var failure *fault.Error
-			if holder != "" || state != "" || errors.As(err, &refused) || !errors.As(err, &failure) ||
+			if !holder.IsEmpty() || state != "" || errors.As(err, &refused) || !errors.As(err, &failure) ||
 				failure.Class != fault.Transient || failure.Code != fault.UnknownCode {
 				t.Errorf("RoleHolder = (%q, %q, %v), want no holder verdict and a retryable transient (unknown) error", holder, state, err)
 			}

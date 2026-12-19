@@ -248,6 +248,9 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 	t.Parallel()
 	const base = "http://broker.example"
 	reset := unreachable(cipheraddr.New(base), http.MethodGet, base+"/v1/requests/"+flakyRequestID, &net.OpError{Op: "read", Net: "tcp", Err: os.NewSyscallError("read", syscall.ECONNRESET)})
+	refusal := func(status int, code, words string) *apiError {
+		return newAPIError(status, redact.NewRemoteText(code), redact.NewRemoteText(words), redact.RemoteText{}, false)
+	}
 	for _, row := range []struct {
 		err  error
 		want bool
@@ -260,17 +263,17 @@ func TestOnlyAFailureARetryCanCureIsRetried(t *testing.T) {
 		// failure, not a poll that did not reach the broker: it ends the wait, as before.
 		{fmt.Errorf("sign proof: %w", &net.OpError{Op: "read", Net: "unix", Err: os.NewSyscallError("read", syscall.ECONNRESET)}), false},
 		{&unreachableError{"the broker's address is not a valid URL", cipheraddr.New(base), http.MethodGet, base, errNothingSent, ""}, false},
-		{&apiError{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED", Message: "slow down"}, true},
-		{&apiError{Status: http.StatusBadGateway, Message: "<html>502 Bad Gateway</html>"}, true},
-		{&apiError{Status: http.StatusServiceUnavailable, Code: "SHUTTING_DOWN", Message: "shutting down"}, true},
-		{&apiError{Status: http.StatusGatewayTimeout, Message: "upstream timed out"}, true},
-		{&apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no such request"}, false},
-		{&apiError{Status: http.StatusUnauthorized, Code: "PROOF_INVALID", Message: "proof invalid"}, false},
-		{&apiError{Status: http.StatusInternalServerError, Message: "internal"}, true},
-		{&apiError{Status: http.StatusNotImplemented, Message: "<html>501 Not Implemented</html>"}, true},
-		{&apiError{Status: http.StatusHTTPVersionNotSupported, Message: "<html>505</html>"}, true},
-		{&apiError{Status: http.StatusRequestTimeout, Message: "<html>408 Request Timeout</html>"}, true},
-		{&apiError{Status: http.StatusConflict, Code: "CONFLICT", Message: "conflict"}, false},
+		{refusal(http.StatusTooManyRequests, "RATE_LIMITED", "slow down"), true},
+		{refusal(http.StatusBadGateway, "", "<html>502 Bad Gateway</html>"), true},
+		{refusal(http.StatusServiceUnavailable, "SHUTTING_DOWN", "shutting down"), true},
+		{refusal(http.StatusGatewayTimeout, "", "upstream timed out"), true},
+		{refusal(http.StatusNotFound, "NOT_FOUND", "no such request"), false},
+		{refusal(http.StatusUnauthorized, "PROOF_INVALID", "proof invalid"), false},
+		{refusal(http.StatusInternalServerError, "", "internal"), true},
+		{refusal(http.StatusNotImplemented, "", "<html>501 Not Implemented</html>"), true},
+		{refusal(http.StatusHTTPVersionNotSupported, "", "<html>505</html>"), true},
+		{refusal(http.StatusRequestTimeout, "", "<html>408 Request Timeout</html>"), true},
+		{refusal(http.StatusConflict, "CONFLICT", "conflict"), false},
 		{&refusedBeforeCall{"a request id must name one path segment"}, false},
 		{errors.New("decode request status: unexpected end of JSON input"), false},
 	} {

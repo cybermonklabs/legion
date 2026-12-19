@@ -40,7 +40,7 @@ func capturedIssueEvents(t *testing.T, name string) ([]capturedIssueEvent, int) 
 	t.Helper()
 	var events []capturedIssueEvent
 	others := 0
-	for _, raw := range readDispatchEvents(t, name) {
+	for _, raw := range readDispatchLog(t, name) {
 		var event struct {
 			IssueKey string `json:"issue_key"`
 			Type     string `json:"type"`
@@ -97,7 +97,7 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 	seen := map[string]bool{}
 	for _, event := range events {
 		project, _, _ := strings.Cut(event.key, "-")
-		fact, _, err := DecodeDispatchEvent(project, event.key, event.raw)
+		fact, _, err := decodeStored(project, event.key, event.raw)
 		if err != nil {
 			t.Fatalf("decode event %d (%s): %v", event.seq, event.typ, err)
 		}
@@ -105,7 +105,7 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 		if !ok {
 			t.Fatalf("event %d (%s) decodes to %#v, want an issue fact", event.seq, event.typ, fact)
 		}
-		change, err := StatusChangeOf(event.raw)
+		change, err := StatusChangeOf(storedEvent(t, event.raw))
 		if err != nil {
 			t.Fatalf("read event %d (%s): %v", event.seq, event.typ, err)
 		}
@@ -180,7 +180,7 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 			if !ok {
 				t.Fatalf("%s decodes to %#v, want an issue fact", file, decoded.Fact)
 			}
-			change, err := StatusChangeOf(json.RawMessage(envelope.Payload))
+			change, err := StatusChangeOf(storedEvent(t, []byte(envelope.Payload)))
 			if err != nil {
 				t.Fatalf("read %s: %v", file, err)
 			}
@@ -201,7 +201,7 @@ func TestADispatchIssueSaysWhetherItsEventChangedTheStatus(t *testing.T) {
 // person's retro and one on the person's done.
 func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 	t.Parallel()
-	raw := readDispatchEvents(t, scratchStatusWalk)
+	raw := readDispatchLog(t, scratchStatusWalk)
 	events, _ := capturedIssueEvents(t, scratchStatusWalk)
 	var sessionRetro int64
 	for _, event := range events {
@@ -236,7 +236,7 @@ func TestTheNewestStatusChangeNamesItsStatusAndItsActorsKind(t *testing.T) {
 				want = &events[i]
 			}
 		}
-		got, err := NewestStatusChangeTo(page)
+		got, err := NewestStatusChangeTo(storedLog(t, page...))
 		if err != nil {
 			t.Fatalf("the page after %d through %d: %v", sessionRetro, seqOf(raw[end]), err)
 		}
