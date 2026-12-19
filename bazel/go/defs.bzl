@@ -277,8 +277,8 @@ _TAGGED_TESTS = "//tools/bazelci/cmd/tagged-tests"
 def _external_inherit(env, env_inherit):
     """The env_inherit of an external Go test that starts no services: its own, less each variable
     its env fixes, since an inherited value would win over the fixed one, and the job's PATH, which
-    holds the job's tools, unless its env fixes PATH. It takes none of JOB_URLS: a Go test takes its
-    servers from its own services, never a job's."""
+    holds the job's tools, unless its env fixes PATH. It takes none of JOB_URLS: a Go test starts its
+    servers inside its target, never takes a job's."""
     kept = [key for key in env_inherit if key not in env]
     return kept + [key for key in ["PATH"] if key not in env and key not in kept]
 

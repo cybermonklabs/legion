@@ -244,10 +244,13 @@ measurement noise.
 
 Envoy's Go tests run NATS inside the test process (`packages/envoy/internal/testnats`, the
 nats-server the binary links in), and only a test whose subject is a NATS release image starts that
-image. Under `bazel test`, a Go test target that needs a Postgres starts its own: it names
-`services = ["postgres"]`, `//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded),
-which gives its tests `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and
-`BROKER_TEST_DATABASE_URL`, and no Go test target receives the URL of a server a CI job runs, as
+image. Under `bazel test`, a Go test target that needs a Postgres starts its own, and no Go test
+target receives the URL of a server a CI job runs. Most name `services = ["postgres"]`,
+`//bazel/postgres:server` (PostgreSQL 18 with `pg_textsearch` preloaded), which gives their tests
+`LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL`;
+`listener_natslive_test` and `core_natslive_test` start the pinned pgvector-textsearch image Bazel
+loads into the closed test Docker; and a test whose subject is the server starts it from the
+pinned binaries in its runfiles, as
 [docs/testing/the-server-legion_test_pg_dsn-names.md](docs/testing/the-server-legion_test_pg_dsn-names.md#the-server-legion_test_pg_dsn-names)
 says. CI's own Postgres, the pgvector-textsearch row of `.github/ci-images.yaml` (PostgreSQL 18.6
 with pgvector and `pg_textsearch` 1.5.1 preloaded), serves only the external non-Go tests that

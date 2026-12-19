@@ -21,9 +21,10 @@ timed_service_test around `<name>_service` when a deadline is set. The deadline 
 startup and cleanup too. The service_test owns the caller's env and the public test forwards args.
 service_runner_test builds that wrapping around any shell runner and its args; bazel/bun/defs.bzl's
 bun_test builds its service owners with it too.
-An external harness inherits the job's PATH and the URLs of the job's servers (job_url_inherit).
-One whose program is a Go test (a Go test binary, or `go test`) sets go_program and inherits the
-PATH alone: a Go test takes its servers from its own services (go_program_inherit).
+An external harness or step inherits the job's PATH and the URLs of the job's servers
+(job_url_inherit). One whose program is a Go test (a Go test binary, or `go test`) sets go_program
+and inherits the PATH alone: a Go test starts its servers inside its target, never takes a job's
+(go_program_inherit).
 
 step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
 image build, the Lean build): its command, from its working directory of the checkout
@@ -308,7 +309,7 @@ def job_url_inherit(env_inherit, tags):
 def go_program_inherit(target, env_inherit, external):
     """The env_inherit of target (its macro and label), a test whose program is a Go test: its own,
     with the job's PATH, which holds the job's tools, where the test is external. It takes none of
-    JOB_URLS: a Go test takes its servers from its own services, never a job's, so env_inherit that
+    JOB_URLS: a Go test starts its servers inside its target, never takes a job's, so env_inherit that
     names one is refused (job_url_refusal). A service owner passes external = False: one in the
     sandbox inherits no PATH, and service_runner_test gives one outside it the PATH itself."""
     env_inherit = list(env_inherit or [])

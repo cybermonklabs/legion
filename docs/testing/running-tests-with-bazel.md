@@ -46,7 +46,8 @@ In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx15
 ## Optional servers for a target
 
 `go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
-A Go test target (a `go_test` with its parts and wrappers, a `dispatch_build_test`, and a `harness_test` or `tool_harness_test` that sets `go_program`, whose program is a Go test) takes its servers from its own services, never a job's: no macro gives it one of the job's server URLs (`bazel/go/services.bzl#JOB_URLS`), and each refuses one it names in `env_inherit` (`job_url_refusal`).
+A Go test target (a `go_test` with its parts and wrappers, a `dispatch_build_test`, and a `harness_test`, `tool_harness_test` or `step_test` that sets `go_program`, whose program is a Go test) starts each server it needs inside itself, never takes a job's: from its own services, from a pinned image Bazel loads into the closed test Docker (`requires-docker`, as `listener_natslive_test` and `core_natslive_test` start their Postgres through `packages/envoy/internal/testpg`), or from pinned binaries in its runfiles (as `ompsessions_left_settings_test` starts its PostgreSQL and PgBouncers, and `tests3_containers_test` its `weed`).
+No macro gives it one of the job's server URLs (`bazel/go/services.bzl#JOB_URLS`), and each refuses one it names in `env_inherit` (`job_url_refusal`).
 `bazel/go/services.bzl` maps each name to its server and the environment variables its tests read.
 The macros wrap an opted-in target in a `rules_itest` `service_test`.
 They wait for its health checks before the test starts and stop its servers when the target ends.
@@ -204,7 +205,7 @@ The Go macros, shell `harness_test` and `step_test`, and `with_tools_test` accep
 The full-lane and pull-request browser shards and the machine watch's harness (`//.github/scripts:disk_watch_test`) use it; it never lifts the `external` of a target tagged `requires-network`.
 An opt-out requires declared inputs and target-owned services where the test uses services.
 The job's server URLs (`bazel/go/services.bzl#JOB_URLS`) reach only an `external` target that runs no Go test program, which inherits all of them: `harness_test`, `tool_harness_test`, `step_test`, `bun_test` and `bun_script_test` add them to its `env_inherit` (`bazel/sh/defs.bzl#job_url_inherit`) and add none to a service owner's, and neither `.bazelrc` nor a configuration's flags pass them to a test.
-A Go test target never receives them: an external one inherits the job's `PATH` alone, and the Go macros, `dispatch_build_test` and a `go_program` harness refuse a job server's URL named in its `env_inherit`.
+A Go test target never receives them: an external one inherits the job's `PATH` alone, and the Go macros, `dispatch_build_test`, and a `go_program` harness or step refuse a job server's URL named in its `env_inherit`.
 Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
 
