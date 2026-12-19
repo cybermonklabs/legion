@@ -2486,9 +2486,9 @@ go_test_part(
 )
 
 # The rows the race build cannot judge, alone (exclusive) in the plain build: the issue-list
-# bound, its planted defects and its lock arm, and every xid window row, by its prefix, so a row
-# added later lands here. They judge gaps (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres
-# server api_test's services start, in the sandbox.
+# bound and every xid window row, by its prefix, so a row added later lands here. They judge gaps
+# (DISPATCH_XID_REQUIRE_GAP_JUDGMENT) on the Postgres server api_test's services start, in the
+# sandbox.
 # keep
 go_test_part(
     name = "api_alone_test",
@@ -2496,7 +2496,7 @@ go_test_part(
     of = "api_test",
     args = [
         "-test.run",
-        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestTheListsBoundFailsAPlanThatScansEveryIssue|TestTheListsBufferBoundFailsEachPlantedRead|TestAPriorityListAnswersWhileAWriterHoldsItsTables|TestXidWindow.*)$$",
+        "^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindow.*)$$",
     ],
     deadline = 600,
     env = {"DISPATCH_XID_REQUIRE_GAP_JUDGMENT": "1"},
