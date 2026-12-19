@@ -22,11 +22,12 @@
 #
 # Env: NEEDS (toJSON(needs)), MERGE_BOT_STAGING, UNTOUCHED (the untouched step's verdict, empty
 # where it did not run), DECISION, CHECK and WHY (the gate's outputs, empty off a pull request) and
-# GITHUB_EVENT_NAME. A NEEDS that is not a non-empty JSON object fails before anything is judged:
-# it would judge no job and pass.
+# GITHUB_EVENT_NAME. A NEEDS that is not one non-empty JSON object fails before anything is judged:
+# an empty NEEDS or an empty object would judge no job and pass, and any other such NEEDS gets the
+# same named error rather than a bare jq error.
 set -euo pipefail
 
-if ! jq -e 'type == "object" and length > 0' <<< "${NEEDS:-}" > /dev/null 2>&1; then
+if ! jq -se 'length == 1 and (.[0] | type == "object" and length > 0)' <<< "${NEEDS:-}" > /dev/null 2>&1; then
   echo "::error::ci-ok fails: NEEDS, the results of the jobs ci-ok needs, is not a non-empty JSON object"
   exit 1
 fi

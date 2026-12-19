@@ -12,7 +12,8 @@
 # refusal of a merge group's re-run attempt (the queue's or the merge bot's) is evaluated over
 # every case, ci-ok's own `if:` and each leg's evidence, upload and verdict steps run after a
 # failure and on no cancelled run, every job of ci.yaml is in ci-ok's needs or exempt by name,
-# with why, and no job of any workflow but ci.yaml's ci-ok names the verdict in its name. The same
+# with why, and no job of any workflow but ci.yaml's ci-ok has a plain name `ci-ok` or `ci-ok (…`,
+# the job id `ci-ok` with no name, or a name expression that holds `ci-ok`. The same
 # fixtures prove exactly one graph-check invocation per admitted route with targets: test-arm64
 # leg 1 on pull_request, group, full and named test-arm64, and targets on release and other named
 # jobs. Drafts and refused routes invoke none. Each test job's matrix is the legs targets writes
@@ -1575,15 +1576,15 @@ class Verdict(unittest.TestCase):
     NEEDS_REFUSED = "::error::ci-ok fails: NEEDS, the results of the jobs ci-ok needs, is not a non-empty JSON object"
 
     def test_a_needs_that_is_no_non_empty_object_fails_before_any_job_is_judged(self):
-        # An empty NEEDS would judge no job and pass, so a step whose NEEDS evaluated to nothing would pass
-        # every run.
-        for needs in ("", "{}", "null", "[]", None):
+        # An empty NEEDS or an empty object would judge no job and pass, so a step whose NEEDS evaluated to
+        # nothing would pass every run; every other NEEDS that is not one non-empty object gets the same error.
+        for needs in ("", "{}", "null", "[]", None, '{} {"targets": {"result": "success"}}'):
             with self.subTest(needs=needs):
                 ran = self.judged(needs)
                 self.assertNotEqual(ran.returncode, 0)
                 self.assertIn(self.NEEDS_REFUSED, ran.stdout)
         # The control: the judge without its refusal passes an empty NEEDS and an empty object.
-        broken = self.broken("""if ! jq -e 'type == "object" and length > 0'""", "if false && ! jq -e '.'")
+        broken = self.broken("""if ! jq -se 'length == 1""", "if false && ! jq -se '.")
         for needs in ("", "{}"):
             with self.subTest(control=needs):
                 self.assertEqual(self.judged(needs, broken).returncode, 0)
@@ -1593,8 +1594,9 @@ class Verdict(unittest.TestCase):
         # The control: a copy of ci.yaml whose step hands the judge anything but toJSON(needs) is refused.
         for changed in ("${{ toJSON(needs.targets) }}", "${{ toJSON(steps) }}", "''"):
             with self.subTest(needs=changed):
+                document = mutate(("NEEDS: ${{ toJSON(needs) }}", f"NEEDS: {changed}"))
                 with self.assertRaises(AssertionError):
-                    self.script(mutate(("NEEDS: ${{ toJSON(needs) }}", f"NEEDS: {changed}")))
+                    self.script(document)
 
     def test_a_failed_private_names_fails_the_verdict_wherever_it_ran(self):
         # main's ruleset requires ci-ok, not the scan's own check run, so ci-ok fails wherever the scan
