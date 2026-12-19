@@ -1259,6 +1259,22 @@ func (s *server) retryRecord(request context.Context, err error, write func(cont
 	})
 }
 
+// execRecord runs statement, a record's write, in a transaction of its own taken
+// store.WithoutBeforeCommit: it runs after the request's own transactions marked its key, and it
+// keeps the request's Legion fence step, so the record of a daemon's write is refused when a raise
+// returned before it commits (going_request_posts, search_records).
+func (s *server) execRecord(ctx context.Context, statement string, args ...any) error {
+	tx, err := s.deps.Store.Pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // insertRelatedChecks writes inserts' related_checks rows in a transaction of its own, in one
 // round trip between its BEGIN and its COMMIT. A batch is built for each attempt: pgx keeps what it
 // learned of a statement on the batch's queued queries, which belongs to the connection that sent

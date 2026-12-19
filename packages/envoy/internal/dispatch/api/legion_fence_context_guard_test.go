@@ -8,6 +8,7 @@ package api
 import (
 	"go/ast"
 	"go/types"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -38,10 +39,10 @@ type fenceContexts struct {
 	values  map[*types.Var][]*lockFunction
 	returns map[*lockFunction][]*ast.ReturnStmt
 	// notRequest is each context parameter of a reached function that some reached call hands a
-	// context that is not the request's, with where that context was made; mark decides it.
-	// visiting is each variable origin is reading, so one written from itself
+	// context that is not the request's, with each such context by the function it was made in;
+	// mark decides it. visiting is each variable origin is reading, so one written from itself
 	// (ctx = context.WithValue(ctx, ...)) ends the read.
-	notRequest map[*types.Var]*contextRoot
+	notRequest map[*types.Var]map[string]*contextRoot
 	visiting   map[*types.Var]bool
 }
 
@@ -61,7 +62,7 @@ func newFenceContexts(guard *keyedWriteGuard) *fenceContexts {
 	c := &fenceContexts{
 		guard: guard, info: guard.graph.info, params: map[*lockFunction][]*types.Var{}, param: map[*types.Var]bool{},
 		defs: map[*types.Var][]ast.Expr{}, fields: map[*types.Var][]fieldValue{}, values: map[*types.Var][]*lockFunction{},
-		returns: map[*lockFunction][]*ast.ReturnStmt{}, notRequest: map[*types.Var]*contextRoot{}, visiting: map[*types.Var]bool{},
+		returns: map[*lockFunction][]*ast.ReturnStmt{}, notRequest: map[*types.Var]map[string]*contextRoot{}, visiting: map[*types.Var]bool{},
 	}
 	for _, source := range guard.graph.sources {
 		ast.Inspect(source.file, func(node ast.Node) bool {
@@ -105,7 +106,7 @@ func newFenceContexts(guard *keyedWriteGuard) *fenceContexts {
 			for _, target := range bodies {
 				for index, argument := range call.Args {
 					if p := c.paramAt(target, index); p != nil && isFunctionType(p.Type()) {
-						c.values[p] = append(c.values[p], guard.graph.functionValue(argument)...)
+						c.values[p] = append(c.values[p], c.handed(argument)...)
 					}
 				}
 			}
@@ -166,6 +167,17 @@ func (c *fenceContexts) assign(fn *lockFunction, lhs, rhs []ast.Expr) {
 	}
 }
 
+// handed is the functions argument hands a parameter of a function type: one written in place or
+// named, one a variable or a struct field holds (lockGraph.stored), or one a call returns
+// (lockGraph.returnedBy).
+func (c *fenceContexts) handed(argument ast.Expr) []*lockFunction {
+	if call, ok := ast.Unparen(argument).(*ast.CallExpr); ok {
+		return c.guard.graph.returnedBy(call)
+	}
+	functions, _ := c.guard.graph.resolve(argument)
+	return functions
+}
+
 func (c *fenceContexts) paramAt(fn *lockFunction, index int) *types.Var {
 	if index < len(c.params[fn]) {
 		return c.params[fn][index]
@@ -200,8 +212,16 @@ func (c *fenceContexts) mark() {
 						continue
 					}
 					for _, target := range c.targets(call) {
-						if p := c.paramAt(target, index); p != nil && c.notRequest[p] == nil {
-							c.notRequest[p] = &contextRoot{c.place(call, fn.name+"'s call") + ", which hands it " + root.what, root.in}
+						p := c.paramAt(target, index)
+						if p == nil {
+							continue
+						}
+						made := declaredIn(root.in)
+						if c.notRequest[p] == nil {
+							c.notRequest[p] = map[string]*contextRoot{}
+						}
+						if c.notRequest[p][made] == nil {
+							c.notRequest[p][made] = &contextRoot{c.place(call, fn.name+"'s call") + ", which hands it " + root.what, root.in}
 							changed = true
 						}
 					}
@@ -259,8 +279,11 @@ func (c *fenceContexts) callOrigin(call *ast.CallExpr, env map[*types.Var]*conte
 			break
 		}
 	}
-	if fn != nil && fn.FullName() == "github.com/sjawhar/envoy/internal/dispatch/store.WithFenceStep" && len(call.Args) == 2 && c.requestStep(call.Args[1], env, depth) {
-		return nil
+	if fn != nil && fn.FullName() == "github.com/sjawhar/envoy/internal/dispatch/store.WithFenceStep" {
+		if len(call.Args) == 2 && c.requestStep(call.Args[1], env, depth) {
+			return nil
+		}
+		return c.at(call, "store.WithFenceStep with a step that is not the request's")
 	}
 	var bodies []*lockFunction
 	if fn != nil && (fn.Pkg() == nil || fn.Pkg().Path() != "context") {
@@ -315,7 +338,7 @@ func (c *fenceContexts) identOrigin(e *ast.Ident, env map[*types.Var]*contextRoo
 			return root
 		}
 	} else if c.param[v] {
-		if root := c.notRequest[v]; root != nil {
+		if root := c.pick(c.notRequest[v]); root != nil {
 			return &contextRoot{"the parameter " + v.Name() + ", which " + root.what, root.in}
 		}
 	} else if v.Pkg() != nil && v.Parent() == v.Pkg().Scope() {
@@ -349,6 +372,23 @@ func (c *fenceContexts) requestStep(step ast.Expr, env map[*types.Var]*contextRo
 		return c.origin(call.Args[0], env, depth+1) == nil
 	}
 	return false
+}
+
+// pick is the context, among roots, that a parameter is judged by: one made in a function that
+// fenceGuardAllowed does not name, where there is one, so that an allowed context handed to the
+// parameter hides no other; else the first in a fixed order.
+func (c *fenceContexts) pick(roots map[string]*contextRoot) *contextRoot {
+	var picked *contextRoot
+	for _, made := range slices.Sorted(maps.Keys(roots)) {
+		root := roots[made]
+		if _, allowed := c.guard.allowed[made]; !allowed {
+			return root
+		}
+		if picked == nil {
+			picked = root
+		}
+	}
+	return picked
 }
 
 // contextResults is each expression body's return statements give for a context result of fn: by
@@ -400,19 +440,10 @@ func (c *fenceContexts) typeOf(expr ast.Expr) types.Type {
 	return c.info.TypeOf(expr)
 }
 
-// function is the declared function or method call names, nil for any other callee.
+// function is the declared function or method call names, a generic one's instance included, nil
+// for any other callee.
 func (c *fenceContexts) function(call *ast.CallExpr) *types.Func {
-	var object types.Object
-	switch fun := ast.Unparen(call.Fun).(type) {
-	case *ast.Ident:
-		object = c.info.Uses[fun]
-	case *ast.SelectorExpr:
-		if selection, ok := c.info.Selections[fun]; ok {
-			object = selection.Obj()
-		} else {
-			object = c.info.Uses[fun.Sel]
-		}
-	}
+	_, object := c.guard.graph.resolve(call.Fun)
 	fn, _ := object.(*types.Func)
 	return fn
 }
@@ -457,8 +488,7 @@ func (c *fenceContexts) offences() []keyedWriteOffence {
 	var offences []keyedWriteOffence
 	for fn := range c.guard.reached {
 		for _, call := range ownCalls(fn) {
-			receiver, method := c.guard.poolMethod(call)
-			if receiver != sharedPool || len(call.Args) == 0 || (method != "Begin" && method != "BeginTx" && method != "BeginFunc") {
+			if !c.beginsOnSharedPool(call) {
 				continue
 			}
 			root := c.origin(call.Args[0], nil, 0)
@@ -475,6 +505,23 @@ func (c *fenceContexts) offences() []keyedWriteOffence {
 		}
 	}
 	return offences
+}
+
+// beginsOnSharedPool reports whether call begins a transaction of the shared pool, its context its
+// first argument: a Begin, BeginTx or BeginFunc of the pool, or pgx's BeginFunc or BeginTxFunc
+// handed the pool.
+func (c *fenceContexts) beginsOnSharedPool(call *ast.CallExpr) bool {
+	if len(call.Args) == 0 {
+		return false
+	}
+	if receiver, method := c.guard.poolMethod(call); receiver == sharedPool {
+		return method == "Begin" || method == "BeginTx" || method == "BeginFunc" || method == "BeginTxFunc"
+	}
+	fn := c.function(call)
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/jackc/pgx/v5" || (fn.Name() != "BeginFunc" && fn.Name() != "BeginTxFunc") {
+		return false
+	}
+	return len(call.Args) > 1 && strings.TrimPrefix(types.TypeString(c.typeOf(call.Args[1]), nil), "*") == sharedPool
 }
 
 // declaredIn is the declared function name is, or holds where name is a function literal's

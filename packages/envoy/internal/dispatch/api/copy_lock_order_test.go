@@ -503,14 +503,19 @@ func functionName(fn *types.Func) string {
 }
 
 // addStored records the functions source stores in a variable or a struct field: assigned,
-// declared with one, or written into a struct literal.
+// declared with one, or written into a struct literal, the functions a call returns included
+// (returnedBy), as going.Request's Search and Bodies are filled.
 func (g *lockGraph) addStored(source moduleSource) {
 	store := func(target types.Object, value ast.Expr) {
 		variable, ok := target.(*types.Var)
 		if !ok {
 			return
 		}
-		if functions := g.functionValue(value); len(functions) > 0 {
+		functions := g.functionValue(value)
+		if call, ok := ast.Unparen(value).(*ast.CallExpr); ok && len(functions) == 0 {
+			functions = g.returnedBy(call)
+		}
+		if len(functions) > 0 {
 			variable = variable.Origin()
 			g.stored[variable] = append(g.stored[variable], functions...)
 		}
@@ -583,6 +588,37 @@ func (g *lockGraph) resolve(expr ast.Expr) ([]*lockFunction, types.Object) {
 		return g.stored[named.Origin()], named
 	}
 	return nil, nil
+}
+
+// returnedBy is the module's functions a call of call.Fun returns: each function value a return of
+// its bodies gives, written in place or the value a call there returns in turn, a few calls deep.
+func (g *lockGraph) returnedBy(call *ast.CallExpr) []*lockFunction {
+	bodies, _ := g.resolve(call.Fun)
+	return g.returnedFrom(bodies, 3)
+}
+
+// returnedFrom is the functions bodies return, following a returned call depth calls deep.
+func (g *lockGraph) returnedFrom(bodies []*lockFunction, depth int) []*lockFunction {
+	var returned []*lockFunction
+	for _, body := range bodies {
+		ast.Inspect(body.body, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.FuncLit:
+				return false
+			case *ast.ReturnStmt:
+				for _, result := range n.Results {
+					if functions := g.functionValue(result); len(functions) > 0 {
+						returned = append(returned, functions...)
+					} else if inner, ok := ast.Unparen(result).(*ast.CallExpr); ok && depth > 0 {
+						next, _ := g.resolve(inner.Fun)
+						returned = append(returned, g.returnedFrom(next, depth-1)...)
+					}
+				}
+			}
+			return true
+		})
+	}
+	return returned
 }
 
 // A route table names its handler, and lockGraph.callees counts a function passed to a call, only

@@ -122,10 +122,10 @@ func statementSite(located locatedStatement) string {
 }
 
 // fenceGuardStops are the functions TestNoDaemonRouteWritesOutsideAFencedTransaction does not
-// follow from a daemon route's handler, each with the reason what it runs is no write of the
-// daemon's that the fence must check; beside them the guard leaves the shared pool's own statement
-// methods, which it judges at their call sites as the keyed layer's guard does
-// (keyedWriteGuardStops' store.Pool entries).
+// follow from a daemon route's handler, Replay or inner layer, each with the reason what it runs
+// is no write of the daemon's that the fence must check; beside them the guard leaves the shared
+// pool's own statement methods, which it judges at their call sites as the keyed layer's guard
+// does (keyedWriteGuardStops' store.Pool entries).
 var fenceGuardStops = map[string]string{
 	// Resolving the caller writes the credential's and the person's own bookkeeping (a personal
 	// token's last use, a sign-in's person and session rows). A daemon's broker token is resolved
@@ -140,6 +140,9 @@ var fenceGuardStops = map[string]string{
 	// (attributionCandidatesQuery, headAttributedQuery): each is a select.
 	"delivery.Attributor.resolveAttributionCandidates": "reads a pull request's attribution candidates with a select",
 	"delivery.Attributor.HeadAttributedTo":             "reads whether a head is the issue's pull request's with a select",
+	// The blocks the replies a replay answers with name, read with one select whose tables the item
+	// kind names (refs.ReplyBlocks builds it from kind.tables()).
+	"refs.ReplyBlocks": "reads the blocks replies name with a select built from the item kind's tables",
 }
 
 // fenceGuardAllowed are the functions whose bare writes of the store's pool a daemon route may
@@ -174,6 +177,18 @@ var fenceGuardAllowed = map[string]string{
 	// committed by a transaction of its own write, a daemon's under the fence's step, so it adds no
 	// change of a daemon's write that its fence check did not pass.
 	"docs.Service.settleRoom": "a timer's settlement: each update it saves was committed by a fenced write of its own",
+	// The claim of a comment's queued mention delivery, which a keyed repeat of a comment POST makes
+	// in its Replay (replayComment): delivery bookkeeping that completes a write that was fenced and
+	// committed, by a repeat that passed the fence's first check itself.
+	"api.server.claimQueuedMention": "delivery bookkeeping completing a comment a fenced write committed, on a repeat that passed the first check",
+	// The keyed layer's own record of a request's key, a layer inside the fence's check: claimed
+	// before the handler, renewed while it runs, settled or released once it has answered. The
+	// write's own change and the key's commit mark commit in the handler's fenced transaction; a
+	// write refused there must still settle or release its key, or the key would stay leased.
+	"api.server.claimRequestKey":   "the keyed layer's claim of the request's key, before the handler's fenced transaction",
+	"api.server.renewRequestKey":   "the keyed layer's renewal of the request's key's lease while the handler runs",
+	"api.server.settleRequestKey":  "the keyed layer's stored answer of the request's key, after the handler answered",
+	"api.server.releaseRequestKey": "the keyed layer's release of the request's key, which a refused write must still make",
 }
 
 // daemonWriteRoutes is every write route of routes that a Legion daemon's write reaches the fence's
@@ -199,12 +214,14 @@ func daemonWriteRoutes(routes []apiRoute) map[string]bool {
 // write route a daemon's credential reaches the fence's wrapper on (daemonWriteRoutes), the routes
 // the daemon's client calls among them, keyed or not, with the keyed layer's walker (newWriteGuard:
 // TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks says how it follows a handler and what
-// it refuses) and into the work a handler hands the server's background tracker, which runs on for
-// the same write. It refuses every bare write it reaches, of the shared pool or of any other pool
-// or connection (a batch or a copy whatever it holds), every transaction of another pool, and every
-// transaction of the shared pool begun on a context that is not the request's (fenceContexts), but
-// those fenceGuardStops and fenceGuardAllowed name with their reasons. It must see each route's
-// handler and the writes behind them, or it would pass by seeing nothing.
+// it refuses), into the work a handler hands the server's background tracker, which runs on for
+// the same write, into each route's Replay, which answers a repeat that passed the first check,
+// and into each layer routeLayers puts inside the fence's check (fenceInnerLayers). It refuses
+// every bare write it reaches, of the shared pool or of any other pool or connection (a batch or a
+// copy whatever it holds), every transaction of another pool, and every transaction of the shared
+// pool begun on a context that is not the request's (fenceContexts), but those fenceGuardStops and
+// fenceGuardAllowed name with their reasons. It must see each route's handler and the writes
+// behind them, or it would pass by seeing nothing.
 func TestNoDaemonRouteWritesOutsideAFencedTransaction(t *testing.T) {
 	t.Parallel()
 	routes := (&server{deps: Deps{}}).routes()

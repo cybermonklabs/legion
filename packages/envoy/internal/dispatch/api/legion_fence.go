@@ -444,7 +444,7 @@ func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, legion.ErrFenceBusy):
 		s.judgedRaise(project, raiseOutcomeBusy, "epoch", epoch, "fence", fence.Epoch, "error", err)
 		refusal := errorf(apicode.FenceBusy,
-			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a transaction of an older epoch holding the fence's gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
+			"the raise of the Legion fence of %s to %d waited longer than %s for a lock (a daemon write's transaction holding the fence's gate, of an older epoch or of another project whose key shares the gate, or a server process's registration holding its activation lock), and changed nothing; send it again",
 			project, epoch, legion.RaiseLockTimeout)
 		refusal.retryAfter = fenceBusyRetryAfter
 		s.writeHandlerError(w, r, refusal)
