@@ -1,4 +1,5 @@
 import { type RefObject, useLayoutEffect } from "react";
+import { putTheBoxAt } from "../features/doc/readers-place";
 
 /**
  * The layers of the foot of the screen, from the bottom up. Everything fixed or stuck at the foot
@@ -1048,7 +1049,8 @@ function giveRoom(
     if (!next.has(scroller) && !kept.has(scroller)) unmark(scroller);
   }
   for (const [scroller, taken] of next) if (!kept.has(scroller)) mark(scroller, taken);
-  for (const scroller of toEnd) scroller.scrollTop = scroller.scrollHeight - scroller.clientHeight;
+  for (const scroller of toEnd)
+    putTheBoxAt(scroller, scroller.scrollHeight - scroller.clientHeight);
 }
 
 /**
