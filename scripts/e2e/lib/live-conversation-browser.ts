@@ -52,10 +52,16 @@ function historyPageSession(url: URL, origin: string): string | undefined {
 export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
 /**
  * A history page the thread read: its HTTP status, its frames, and whether it names an older one.
- * `bodyRead` is false where the driver could not read the page's body as JSON, which then names
- * no frame and no older page.
+ * `bodyRead` is false where the driver could not read the page's body as a history page, which
+ * then names no frame and no older page.
  */
 export type HistoryRead = { status: number; frames: number; earlier: boolean; bodyRead: boolean };
+
+/** Whether `value` has a history page's shape: `kind` `history` and a list of frames. */
+function isHistoryPage(value: unknown): value is Fields {
+  const page = fields(value);
+  return page.kind === "history" && Array.isArray(page.frames);
+}
 /**
  * An answer to the page's history support probe: its address, its HTTP status, and whether the
  * probe's request sent `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as exactly `true`, the header that
@@ -413,7 +419,8 @@ export class ConversationPage {
     const body = await response.body().catch(() => undefined);
     let page: Fields | undefined;
     try {
-      page = body === undefined ? undefined : fields(JSON.parse(body.toString("utf8")));
+      const read: unknown = body === undefined ? undefined : JSON.parse(body.toString("utf8"));
+      page = isHistoryPage(read) ? read : undefined;
     } catch {
       page = undefined;
     }
@@ -431,7 +438,7 @@ export class ConversationPage {
   }
 
   /** Records a history page of `session` that `document` read, its body `body`, or undefined
-   *  where the driver could not read that as JSON. */
+   *  where the driver could not read that as a history page. */
   private capturePage(
     document: number,
     session: string,

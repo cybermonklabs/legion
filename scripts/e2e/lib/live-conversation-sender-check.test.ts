@@ -2309,6 +2309,17 @@ test("A history page whose body the driver cannot read fails the press of Load e
     "Load earlier turns: the page's body could not be read"
   );
   expect(garbled.view.pages).toEqual([{ bodyRead: false, earlier: false, frames: 0, status: 200 }]);
+  // A 200 body of JSON that is no page names no start either.
+  for (const text of ["null", "[]", '{"frames":[]}']) {
+    const empty = pagedView(session, "1797712199929:tie.sig", {
+      body: async () => Buffer.from(text),
+      headers: { "content-type": "application/json" },
+    });
+    await empty.view.routeHistoryPages();
+    await expect(empty.view.loadEarlier()).rejects.toThrow(
+      "Load earlier turns: the page's body could not be read"
+    );
+  }
 });
 
 test("The driver captures each history page from the bytes Dispatch sent before the thread gets them, though the page's own response keeps no body, and routes no other request", async () => {
