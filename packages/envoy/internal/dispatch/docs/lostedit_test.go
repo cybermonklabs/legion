@@ -377,7 +377,7 @@ func TestAnAcceptedSuggestionIsRefusedWhenAConcurrentChangeRemovesItsText(t *tes
 			joined, ledger := service.Join(ctx, tx)
 			defer ledger.Discard()
 			human := model.Actor{Kind: "user", ID: "alice"}
-			if err := service.AcceptSuggestion(joined, artifactID, "s1", "Omega", human); err != nil {
+			if _, err := service.AcceptSuggestion(joined, artifactID, "s1", "Omega", human); err != nil {
 				t.Fatalf("accept the suggestion: %v", err)
 			}
 			deleteTheParagraph := func() {
@@ -458,7 +458,7 @@ func TestARejectThatJoinsBlocksAnswersForTheTextItWroteAgain(t *testing.T) {
 			}
 			joined, ledger := service.Join(ctx, tx)
 			testcleanup.Add(t, ledger.Discard)
-			if err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, nil); err != nil {
+			if _, err := service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, nil); err != nil {
 				t.Fatalf("reject the suggestion: %v", err)
 			}
 			if text, err := service.Text(joined, artifactID); err != nil || text != "Intro paragraph.\n\nHello world.\n" {
@@ -554,7 +554,7 @@ func TestARejectHeldToItsBlocksTokenIsJudgedOnTheTreeItWritesAndSettlesAnswerabl
 			}
 			joined, ledger := service.Join(ctx, tx)
 			testcleanup.Add(t, ledger.Discard)
-			err = service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, precondition)
+			_, err = service.RejectSuggestion(joined, artifactID, "ins", lostEditAgent, precondition)
 			if test.stale {
 				var failed *ErrPreconditionFailed
 				if !errors.As(err, &failed) || len(failed.Mismatches) != 1 || failed.Mismatches[0].BlockID != hello ||

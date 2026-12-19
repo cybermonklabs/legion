@@ -5,31 +5,34 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
-  isPreconditionFailed,
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
 import { artifactBlocksQuery, liveTextQueryOptions } from "../../api/queries";
 import type { ReadHold } from "../../api/query-client";
-import type { Anchor, EditPrecondition } from "../../api/types";
+import type { Anchor, EditPrecondition, WriteTokens } from "../../api/types";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
 export type CommentAction = "accept" | "reject" | "resolve" | "reopen";
 
-export interface CommentActionInput {
-  id: string;
-  kind: CommentAction;
-  /** A reject's: the suggestion's anchor, whose document the queue holds the reject to
-   *  (`heldPrecondition`). A reject of an anchored suggestion is always held. */
-  anchor?: Anchor | null;
-  /** A reject's, where the view's editor names them from the suggestion's mark
-   *  (`markPlacements`): the ids of the document-level blocks the suggestion spans. */
-  blocks?: readonly string[];
-  /** What the queue held the reject to as it started (`heldPrecondition`), so a Retry sends what
-   *  its key covers. */
-  precondition?: EditPrecondition;
-}
+/** A press of a comment action on comment `id`. A reject names its suggestion's anchor - null
+ *  for an unanchored suggestion, whose reject writes no document - so every reject of an
+ *  anchored suggestion is held (`heldPrecondition`), and `blocks`, where the view's editor names
+ *  them from the mark (`markPlacements`): the ids of the document-level blocks it spans. */
+export type CommentActionInput =
+  | { readonly id: string; readonly kind: Exclude<CommentAction, "reject"> }
+  | {
+      readonly id: string;
+      readonly kind: "reject";
+      readonly anchor: Anchor | null;
+      readonly blocks?: readonly string[];
+    };
+
+/** An action as the queue sends it: a held reject with what the queue held it to at the press
+ *  (`heldPrecondition`), rebased on the reader's own earlier writes (`rebased`), so a Retry sends
+ *  what its key covers. */
+type SentCommentAction = CommentActionInput & { readonly precondition?: EditPrecondition };
 
 /** The comment action that last failed, as the card that offered it shows it. */
 export interface CommentActionFailure {
@@ -40,15 +43,25 @@ export interface CommentActionFailure {
 }
 
 /** Refusals the same request never gets past: of the document an accept would write, where the
- *  suggestion itself has to change, and of a reject held to blocks that changed after the view
- *  read them, where a new press reads their tokens again and a Retry would send the old ones. */
+ *  suggestion itself has to change, and of a reject held to a document that changed after the
+ *  view read it, or to blocks that no longer cover the suggestion, where a new press holds it to
+ *  the reads fetched again since (`readHeldAgain`) and a Retry would send the old ones. */
 const permanentRefusals = new Set([
   "CAP_EXCEEDED",
   "INVALID_ASK_BLOCK",
   "INVALID_MARKDOWN",
   "INVALID_OP",
+  "INVALID_PRECONDITION",
   "PRECONDITION_FAILED",
 ]);
+
+/** The refusals of a held reject that say the reads it was held to are behind the document. */
+const heldRefusals = new Set(["INVALID_PRECONDITION", "PRECONDITION_FAILED"]);
+
+/** What the card says of a reject the view cannot hold yet: the read it holds it to has not
+ *  answered. Its Retry holds it to that read once it has. */
+export const DOCUMENT_STILL_READ =
+  "The document is still being read, so this reject cannot be held to it yet. Try again.";
 
 /** What the card says of `action`'s failed press, of the comment `id`. One the reader stopped may
  *  have been saved, and the card's Retry makes it again under its key (`retryItem`). */
@@ -85,63 +98,108 @@ const ACTION_LABELS: Record<CommentAction, string> = {
   resolve: "Comment resolved",
 };
 
-/** The anchor of `input` where it is a reject the queue holds (`heldPrecondition`): the reject of
- *  an anchored suggestion. Every other action, and the reject of an unanchored suggestion, which
- *  writes no document, goes out as it was pressed. */
-function heldAnchor({ anchor, kind }: CommentActionInput): Anchor | undefined {
-  return kind === "reject" && anchor !== null && anchor !== undefined ? anchor : undefined;
-}
-
-/** What the reject of the suggestion at `anchor` is held to, read as it starts: every block the
- *  suggestion spans - `blocks`, which the view's editor names from the mark, or, with no editor,
- *  the anchor's own block - at the token the document's blocks read gives it; or, where that read
- *  gives no token for one of them (a suggestion across blocks no editor names, an anchor's block a
- *  split has moved), the whole document's token from its text read. `staleTime` is how old a kept
- *  read may be: a press takes the reads the view keeps unless they were marked stale, and a reject
- *  that waited behind another action reads them again, since that action changed their tokens. */
-async function heldPrecondition(
+/** What the reject of the suggestion at `anchor` is held to, from the reads the view already
+ *  holds and never from a read made at the press, which would take in a change made since the
+ *  reader saw the suggestion and undo it unseen: every block `blocks` names - the view's editor
+ *  names them from the mark - at the token the cached blocks read gives it; or, where no editor
+ *  names them (none is mounted, or the mark is not drawn) or that read gives no token for one of
+ *  them, the whole document's token from the cached text read, which the view made when it drew
+ *  the suggestion. The anchor's own block is never named: it is fixed when the comment is made,
+ *  and after a split it is a block the suggestion no longer stands in. Undefined where the read it
+ *  needs has not answered yet. */
+function heldPrecondition(
   queryClient: QueryClient,
   anchor: Anchor,
-  blocks: readonly string[] | undefined,
-  staleTime: number
-): Promise<EditPrecondition> {
+  blocks: readonly string[] | undefined
+): EditPrecondition | undefined {
   const document = anchor.artifact_id;
-  const own = anchor.block_id;
-  const spanned = blocks ?? (own === null || own === undefined ? [] : [own]);
-  if (spanned.length > 0) {
-    const read = await queryClient.fetchQuery({ ...artifactBlocksQuery(document), staleTime });
-    const held = spanned.map((id) => ({
+  if (blocks !== undefined && blocks.length > 0) {
+    const read = queryClient.getQueryData(artifactBlocksQuery(document).queryKey);
+    const held = blocks.map((id) => ({
       id,
-      token: read.find((block) => block.id === id)?.token ?? "",
+      token: read?.find((block) => block.id === id)?.token ?? "",
     }));
     if (held.every(({ token }) => token !== "")) return { blocks: held };
   }
-  const text = await queryClient.fetchQuery({ ...liveTextQueryOptions(document), staleTime });
-  return { document: text.token };
+  const token = queryClient.getQueryData(liveTextQueryOptions(document).queryKey)?.token;
+  return token === undefined || token === "" ? undefined : { document: token };
 }
 
-/** Reads again what Dispatch refused `input` against, after it refused the reject for a document
- *  that changed where it was held, so the reader's next press sends the tokens as they stand now:
- *  a fetch, which needs no view watching the read. */
-function readHeldAgain(queryClient: QueryClient, { anchor, precondition }: CommentActionInput) {
-  if (anchor === null || anchor === undefined || precondition === undefined) return;
-  const document = anchor.artifact_id;
+/** `precondition` with each token that equals `tokens`' `before` for the same block, or for the
+ *  document, swapped for its `after`, and every other token kept: what a write held to reads made
+ *  before the reader's own earlier write is held to once that write lands. A token another writer
+ *  changed first equals no `before` here, so the write stays held to it and is refused. */
+function rebased(precondition: EditPrecondition, tokens: WriteTokens): EditPrecondition {
+  const { blocks, document } = precondition;
+  if (document !== undefined && document !== "") {
+    return { document: document === tokens.document.before ? tokens.document.after : document };
+  }
+  return {
+    blocks: (blocks ?? []).map((block) => {
+      const change = tokens.blocks?.find((changed) => changed.id === block.id);
+      return change !== undefined && change.before === block.token
+        ? { id: block.id, token: change.after }
+        : block;
+    }),
+  };
+}
+
+/** The document a landed action wrote and what its write did to the document's tokens, from its
+ *  answer: an accept's or a held reject's (`AcceptSuggestionResponse`, `HeldRejectionResponse`).
+ *  None for every other answer, and for the answer of a Dispatch older than `tokens`, after which
+ *  a queued reject goes held to the tokens of its press and may be refused, which is safe. */
+function writtenTokens(
+  answer: unknown
+): { readonly document: string; readonly tokens: WriteTokens } | undefined {
+  if (typeof answer !== "object" || answer === null) return undefined;
+  const { anchor, tokens } = answer as { anchor?: Anchor | null; tokens?: WriteTokens };
+  if (anchor === null || anchor === undefined || tokens === undefined) return undefined;
+  return { document: anchor.artifact_id, tokens };
+}
+
+/** Swaps, in the cached blocks read and text read of `document`, each token equal to a `before`
+ *  of `tokens` for its `after`, so a press made right after the reader's own write holds the
+ *  tokens that write left rather than being refused for it. A read fetched again since holds
+ *  neither token, and stays as it is. */
+function rebaseCachedReads(queryClient: QueryClient, document: string, tokens: WriteTokens) {
+  queryClient.setQueryData(artifactBlocksQuery(document).queryKey, (read) =>
+    read?.map((block) => {
+      const change = tokens.blocks?.find((changed) => changed.id === block.id);
+      return change !== undefined && change.before === block.token
+        ? { ...block, token: change.after }
+        : block;
+    })
+  );
+  queryClient.setQueryData(liveTextQueryOptions(document).queryKey, (read) =>
+    read === undefined || read.token !== tokens.document.before
+      ? read
+      : { ...read, token: tokens.document.after }
+  );
+}
+
+/** Fetches again what a held reject Dispatch refused was held to, so the view shows, and the next
+ *  press holds, the document as it stands now: a fetch, which needs no view watching the read. */
+function readHeldAgain(queryClient: QueryClient, input: SentCommentAction) {
+  if (input.kind !== "reject" || input.anchor === null || input.precondition === undefined) return;
+  const document = input.anchor.artifact_id;
+  const { precondition } = input;
   const read =
     typeof precondition.document === "string" && precondition.document !== ""
       ? queryClient.fetchQuery({ ...liveTextQueryOptions(document), staleTime: 0 })
       : queryClient.fetchQuery({ ...artifactBlocksQuery(document), staleTime: 0 });
-  // A read that fails leaves the next press to read again itself.
+  // A read that fails leaves the view's own watch of it to read again.
   void read.catch(() => undefined);
 }
 
-function submitCommentAction({ id, kind, precondition }: CommentActionInput, bounds: WriteBounds) {
-  if (kind === "accept") return api.acceptComment(id, bounds);
-  if (kind === "reject") {
-    return precondition === undefined
+function submitCommentAction(input: SentCommentAction, bounds: WriteBounds) {
+  const { id } = input;
+  if (input.kind === "accept") return api.acceptComment(id, bounds);
+  if (input.kind === "reject") {
+    return input.precondition === undefined
       ? api.rejectComment(id, bounds)
-      : api.rejectCommentHeld(id, precondition, bounds);
+      : api.rejectCommentHeld(id, input.precondition, bounds);
   }
-  if (kind === "reopen") return api.reopenComment(id, bounds);
+  if (input.kind === "reopen") return api.reopenComment(id, bounds);
   return api.resolveComment(id, bounds);
 }
 
@@ -150,10 +208,11 @@ function submitCommentAction({ id, kind, precondition }: CommentActionInput, bou
  * is ignored; a click on another thread is retained until the current request settles. A failure
  * clears that pending work so the reader can correct or retry the failed action explicitly.
  *
- * A reject is held to what the reader's view read of the document (`heldPrecondition`), read as
- * the action starts: a press reads what the view keeps, and a reject that waited reads it again
- * once the action before it lands, since that action changed the tokens, so the reader's own
- * queued actions never refuse each other while another writer's change still refuses the reject.
+ * A reject is held at its press to what the reader's view read of the document
+ * (`heldPrecondition`). A reject that waited behind the reader's own accept or reject of the same
+ * document is rebased on that write's tokens as it starts (`rebased`), and so are the view's
+ * cached reads (`rebaseCachedReads`), so the reader's own actions never refuse each other while
+ * another writer's change, made before the reject starts, still refuses it.
  */
 export function useCommentActionQueue<TContext = undefined>({
   holds,
@@ -164,32 +223,13 @@ export function useCommentActionQueue<TContext = undefined>({
 }: CommentActionQueueOptions<TContext>) {
   const queryClient = useQueryClient();
   const actionGuard = useSubmitGuard();
-  const inFlight = useRef<CommentActionInput | undefined>(undefined);
-  const queued = useRef(new Map<string, CommentActionInput>());
+  const inFlight = useRef<SentCommentAction | undefined>(undefined);
+  const queued = useRef(new Map<string, SentCommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
-  /** The action whose reads `heldPrecondition` is making, before its request goes out. */
-  const [preparing, setPreparing] = useState<string | undefined>(undefined);
-  /** A failed read of what a reject is held to, which no request followed. */
-  const [readFailure, setReadFailure] = useState<
-    { readonly error: Error; readonly input: CommentActionInput } | undefined
-  >(undefined);
+  /** A reject pressed before the read it is held to answered, which sent nothing. */
+  const [unheld, setUnheld] = useState<CommentActionInput | undefined>(undefined);
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
-  const settle = (error: Error | null) => {
-    actionGuard.release();
-    inFlight.current = undefined;
-    if (error !== null) {
-      queued.current.clear();
-      syncQueuedIds();
-      return;
-    }
-    const next = queued.current.entries().next();
-    if (next.done) return;
-    const [id, queuedInput] = next.value;
-    queued.current.delete(id);
-    syncQueuedIds();
-    start(queuedInput, 0);
-  };
-  const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
+  const action = useKeyedWrite<unknown, SentCommentAction, TContext>({
     // The card that offered the action shows its refusal (`CommentActionFailure`).
     inline: true,
     issue,
@@ -199,77 +239,96 @@ export function useCommentActionQueue<TContext = undefined>({
     method: "POST",
     write: submitCommentAction,
     onError: (error, input, context) => {
-      if (isPreconditionFailed(error)) readHeldAgain(queryClient, input);
+      if (apiErrorCodeIn(error, heldRefusals)) readHeldAgain(queryClient, input);
       onError?.(error, input, context);
     },
     onMutate,
-    onSettled: (_data, error, input) => {
-      if (error === null) onSuccess?.(input);
-      settle(error);
-    },
-  });
-  /** Starts `input` under the guard, as the action in flight: at once, or, for a reject the queue
-   *  holds, once its precondition is read (`heldPrecondition`, from reads no older than
-   *  `staleTime`). */
-  function start(input: CommentActionInput, staleTime: number): boolean {
-    return actionGuard.guard(() => {
-      inFlight.current = input;
-      setReadFailure(undefined);
-      const anchor = heldAnchor(input);
-      if (anchor === undefined) {
-        action.mutate(input);
+    onSettled: (data, error, input) => {
+      actionGuard.release();
+      inFlight.current = undefined;
+      if (error !== null) {
+        queued.current.clear();
+        syncQueuedIds();
         return;
       }
-      setPreparing(input.id);
-      void heldPrecondition(queryClient, anchor, input.blocks, staleTime).then(
-        (precondition) => {
-          setPreparing(undefined);
-          action.mutate({ ...input, precondition });
-        },
-        (cause: unknown) => {
-          const error = cause instanceof Error ? cause : new Error(String(cause));
-          setPreparing(undefined);
-          setReadFailure({ error, input });
-          settle(error);
+      onSuccess?.(input);
+      const written = writtenTokens(data);
+      if (written !== undefined) {
+        rebaseCachedReads(queryClient, written.document, written.tokens);
+        for (const [id, waiting] of queued.current) {
+          if (
+            waiting.kind === "reject" &&
+            waiting.anchor?.artifact_id === written.document &&
+            waiting.precondition !== undefined
+          ) {
+            queued.current.set(id, {
+              ...waiting,
+              precondition: rebased(waiting.precondition, written.tokens),
+            });
+          }
         }
-      );
+      }
+      const next = queued.current.entries().next();
+      if (next.done) return;
+      const [id, queuedInput] = next.value;
+      queued.current.delete(id);
+      syncQueuedIds();
+      start(queuedInput);
+    },
+  });
+  /** Makes `press` under the guard, with `input` the action in flight: a new press of `input`, or
+   *  the card's Retry of the newest press (`retry`), which goes under that press's key where the
+   *  reader stopped it. */
+  function start(input: SentCommentAction, press = () => action.mutate(input)): boolean {
+    return actionGuard.guard(() => {
+      inFlight.current = input;
+      press();
     });
   }
-  /** Makes the card's Retry of the newest press under its own key, with its own precondition. */
-  function retry(input: CommentActionInput): void {
-    actionGuard.guard(() => {
-      inFlight.current = input;
-      action.retry();
-    });
+  /** `input` as the queue sends it: a reject of an anchored suggestion held to the view's reads
+   *  (`heldPrecondition`), every other action as pressed; undefined where the read a reject is
+   *  held to has not answered yet. */
+  function sent(input: CommentActionInput): SentCommentAction | undefined {
+    if (input.kind !== "reject" || input.anchor === null) return input;
+    const precondition = heldPrecondition(queryClient, input.anchor, input.blocks);
+    return precondition === undefined ? undefined : { ...input, precondition };
+  }
+  /** A press of `input`: started, queued behind the action in flight, or, for a reject whose read
+   *  has not answered, refused with a Retry that holds it to that read once it has. */
+  function press(input: CommentActionInput): void {
+    const held = sent(input);
+    if (held === undefined) {
+      setUnheld(input);
+      return;
+    }
+    setUnheld(undefined);
+    if (start(held)) return;
+    const current = inFlight.current;
+    if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
+    queued.current.set(input.id, held);
+    syncQueuedIds();
   }
 
-  const activeId = action.isPending ? action.variables?.id : preparing;
+  const activeId = action.isPending ? action.variables?.id : undefined;
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
   let failure: CommentActionFailure | undefined;
-  if (readFailure !== undefined) {
-    failure = actionFailure(readFailure.input.id, { error: readFailure.error, method: undefined });
+  if (unheld !== undefined) {
+    failure = { id: unheld.id, message: DOCUMENT_STILL_READ, retryable: true };
   } else if (action.isError && action.variables !== undefined) {
     failure = actionFailure(action.variables.id, action);
   }
 
   return {
     actionFailure: failure,
-    mutateItem: (input: CommentActionInput) => {
-      if (start(input, Number.POSITIVE_INFINITY)) return;
-      const current = inFlight.current;
-      if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
-      queued.current.set(input.id, input);
-      syncQueuedIds();
-    },
+    mutateItem: press,
     pendingActionIds,
     retryItem: () => {
-      // A failed read sent no request, so its Retry is a press made again.
-      if (readFailure !== undefined) {
-        start(readFailure.input, Number.POSITIVE_INFINITY);
+      if (unheld !== undefined) {
+        press(unheld);
         return;
       }
-      if (action.variables !== undefined) retry(action.variables);
+      if (action.variables !== undefined) start(action.variables, action.retry);
     },
   };
 }

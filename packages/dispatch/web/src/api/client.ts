@@ -40,7 +40,11 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CommentBodyInput,
+  CommentBodyV2,
+  HeldRejectionResponse,
+} from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -1037,7 +1041,7 @@ export function commentBodyRequest(
 export function commentRejectionRequest(
   id: string,
   precondition: EditPrecondition
-): WriteRequest<CommentWithTrees> {
+): WriteRequest<HeldRejectionResponse> {
   return {
     body: { precondition },
     method: "POST",

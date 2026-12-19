@@ -1153,23 +1153,32 @@ func refuseUnnamedBlocks(required, covered map[string]struct{}) error {
 // requireRejectCoverage refuses a block guard on a reject that leaves out a block the suggestion
 // spans, judged on valid, the tree the reject is computed from, by the rule an edit's guard is
 // held to (refuseUnnamedBlocks): a guard written from a stale list of blocks - one read before a
-// paragraph split - is refused rather than taken as covering the reject. A suggestion inside one
+// paragraph split - is refused rather than taken as covering the reject. The reject takes out
+// every span of the mark (pmdoc.MarkSpans), so the blocks it spans are those of every span: the
+// document-level blocks each span starts in, ends in and runs across. A suggestion inside one
 // document-level block is covered by a guard naming that block or the innermost block holding the
 // whole suggestion (pmdoc.BlockIDForRange), the block its anchor names; one across several is
 // covered only by a guard naming every one of them. A block the guard would have to name that
 // carries no id cannot be named, so such a reject takes the document's token instead.
-func requireRejectCoverage(valid pmdoc.ValidDocument, suggestion pmdoc.Range, precondition model.EditPrecondition) error {
-	if precondition.Document != "" {
+func requireRejectCoverage(valid pmdoc.ValidDocument, spans []pmdoc.Range, precondition model.EditPrecondition) error {
+	if precondition.Document != "" || len(spans) == 0 {
 		return nil
 	}
-	first, last, err := valid.BlockIndexes(suggestion)
-	if err != nil {
-		return err
+	children := valid.Node().Children
+	indexes := make(map[int]struct{}, len(spans))
+	for _, span := range spans {
+		first, last, err := valid.BlockIndexes(span)
+		if err != nil {
+			return err
+		}
+		for index := first; index <= last; index++ {
+			indexes[index] = struct{}{}
+		}
 	}
 	covered := guardedBlocks(precondition)
-	spanned := valid.Node().Children[first : last+1]
-	if first == last {
-		inner, err := pmdoc.BlockIDForRange(valid.Node(), suggestion)
+	if len(indexes) == 1 {
+		whole := pmdoc.Range{From: spans[0].From, To: spans[len(spans)-1].To}
+		inner, err := pmdoc.BlockIDForRange(valid.Node(), whole)
 		if err != nil {
 			return err
 		}
@@ -1177,14 +1186,38 @@ func requireRejectCoverage(valid pmdoc.ValidDocument, suggestion pmdoc.Range, pr
 			return nil
 		}
 	}
-	required := make(map[string]struct{}, len(spanned))
-	for _, block := range spanned {
+	required := make(map[string]struct{}, len(indexes))
+	for index := range indexes {
+		block := children[index]
 		if block.ID() == "" {
 			return &ErrInvalidPrecondition{Reason: "the suggestion spans a block with no id, which no block guard can name: hold the reject to the document's token"}
 		}
 		required[block.ID()] = struct{}{}
 	}
 	return refuseUnnamedBlocks(required, covered)
+}
+
+// writeTokens is what a write did to the tokens of before, the tree it was judged on, leaving
+// after (model.WriteTokens): the document's token on each, and each top-level block of after that
+// before holds too and whose token changed, in after's order. A block the write added or removed
+// has no token on one side, so none is listed for it, and a tree that cannot be encoded gives no
+// token (documentTokens).
+func writeTokens(before, after pmdoc.ValidDocument) model.WriteTokens {
+	was, now := documentTokens(before), documentTokens(after)
+	tokens := model.WriteTokens{
+		Document: model.TokenChange{Before: was.document, After: now.document},
+		Blocks:   []model.BlockTokenChange{},
+	}
+	for _, block := range after.Node().Children {
+		id := block.ID()
+		old, held := was.blocks[id]
+		current, holds := now.blocks[id]
+		if id == "" || !held || !holds || old == current {
+			continue
+		}
+		tokens.Blocks = append(tokens.Blocks, model.BlockTokenChange{ID: id, Before: old, After: current})
+	}
+	return tokens
 }
 
 // unnamedBlocks is the ids of blocks that a guard naming covered leaves out, sorted.

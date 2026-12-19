@@ -38,11 +38,7 @@ import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { useNewIssuePageFreshness } from "../refs/reference-target";
 import { useAnsweredAsks } from "./useAnsweredAsks";
-import {
-  type CommentAction,
-  type CommentActionInput,
-  useCommentActionQueue,
-} from "./useCommentActionQueue";
+import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
 export type MarginTab = "comments" | "pinned";
 
@@ -704,19 +700,17 @@ export function useMarginItems(
       }
     },
   });
-  /** A press of `input`. A reject carries its suggestion's anchor, and the document-level blocks
-   *  the editor names from its mark (`MarkPlacement.blocks`), which the queue holds it to. */
-  const mutateItem = (input: CommentActionInput) => {
-    if (input.kind !== "reject") {
-      pressAction(input);
+  /** A press of `kind` on comment `id`. A reject names its suggestion's anchor and the
+   *  document-level blocks the editor names from its mark (`MarkPlacement.blocks`), which the
+   *  queue holds it to; a mark the editor has not drawn names none. */
+  const mutateItem = ({ id, kind }: { id: string; kind: CommentAction }) => {
+    if (kind !== "reject") {
+      pressAction({ id, kind });
       return;
     }
-    const anchor = comments.data?.find((candidate) => candidate.id === input.id)?.anchor;
-    const blocks =
-      anchor === null || anchor === undefined
-        ? undefined
-        : markPlacements.get(anchor.mark_id)?.blocks;
-    pressAction({ ...input, anchor, blocks });
+    const anchor = comments.data?.find((candidate) => candidate.id === id)?.anchor ?? null;
+    const blocks = anchor === null ? undefined : markPlacements.get(anchor.mark_id)?.blocks;
+    pressAction({ anchor, blocks, id, kind });
   };
 
   const answeredAskError = answeredAsks.error;

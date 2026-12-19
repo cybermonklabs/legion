@@ -2360,7 +2360,11 @@ export const dispatchToolSpecs = [
     description:
       "Reject a suggestion made with dispatch suggest: Dispatch takes it out of the document, " +
       "which keeps the text the suggestion would have replaced, and resolves its thread, as this " +
-      `session's write. ${SUGGESTION_DECISION_RULE}`,
+      `session's write. ${SUGGESTION_DECISION_RULE} A suggestion tied to text is held to the ` +
+      "document as the command reads it just before the write, so a change in that gap is " +
+      "refused 409 PRECONDITION_FAILED, and kept text a concurrent change removed is refused 409 " +
+      "EDIT_LOST_TO_CONCURRENT_CHANGE; both write nothing: read again and run the same command " +
+      "again.",
     arguments: (z) => ({
       comment: z.string().describe(COMMENT_ARGUMENT),
     }),

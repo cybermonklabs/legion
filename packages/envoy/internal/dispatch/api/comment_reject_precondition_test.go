@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -169,6 +170,59 @@ func TestAHeldRejectIsRefusedOnAChangeInsideTheBlockItsSuggestionStandsIn(t *tes
 	})
 }
 
+// The held reject's answer and the accept's answer say what each did to the document's tokens:
+// the paragraph the suggestion stands in at the token it carried before the write, the one the
+// reader read, and at the token it carries after, as the blocks read answers it then; and the
+// document's token before and after.
+//
+// Control: commentActionAs answering without the write's tokens (`Tokens` left nil in
+// `heldRejection` and `acceptedComment`) fails at "want the paragraph's tokens before and after".
+func TestAHeldRejectAndAnAcceptAnswerTheTokensTheirWriteChanged(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		decide func(t *testing.T, f suggestionToReject) *httptest.ResponseRecorder
+	}{
+		{
+			name: "POST /api/v2/comments/{id}/rejections",
+			decide: func(t *testing.T, f suggestionToReject) *httptest.ResponseRecorder {
+				return rejectHeld(t, f.handler, f.comment.ID, heldBody(f.heldToRead()))
+			},
+		},
+		{
+			name: "POST /api/v1/comments/{id}/accept",
+			decide: func(t *testing.T, f suggestionToReject) *httptest.ResponseRecorder {
+				return dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/comments/"+f.comment.ID+"/accept", map[string]any{}, "alice")
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			f := newSuggestionToReject(t)
+
+			response := test.decide(t, f)
+
+			if response.Code != http.StatusOK {
+				t.Fatalf("the decision: status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			answer := decodeBody[struct {
+				Tokens *model.WriteTokens `json:"tokens"`
+			}](t, response)
+			after := ""
+			for _, block := range listedBlocks(t, f.handler, f.artifactID) {
+				if block.ID == f.spanned {
+					after = block.Token
+				}
+			}
+			want := model.BlockTokenChange{ID: f.spanned, Before: f.token, After: after}
+			if answer.Tokens == nil || !slices.Contains(answer.Tokens.Blocks, want) ||
+				answer.Tokens.Document.Before == "" || answer.Tokens.Document.Before == answer.Tokens.Document.After {
+				t.Fatalf("the answer's tokens = %#v, want the paragraph's tokens before and after, %#v, and the document's", answer.Tokens, want)
+			}
+		})
+	}
+}
+
 // The reject routes that take no precondition are unchanged: a body carrying one to POST
 // /api/v1/comments/{id}/reject or to PUT /api/v2/comments/{id}/state {state: rejected} is decoded
 // without it, as every member those routes do not declare is, so a reject held to a token the
@@ -211,10 +265,18 @@ func TestTheRejectRoutesWithoutAPreconditionIgnoreOneSent(t *testing.T) {
 	}
 }
 
-// joinSuggestion is an insert suggestion whose two marked runs sit in two document-level
-// paragraphs, the shape of a suggestion that split a block: its anchor names no block, and its
-// reject joins the two paragraphs again. spanned is those two paragraphs, each at the token it
-// carried once the suggestion was made.
+// joinedRuns is a spec whose insert suggestion's two runs, "QQ" and "ZZ", meet across the end of
+// one paragraph and the start of the next: one span of the mark, across both paragraphs.
+const joinedRuns = "Intro paragraph.\n\nHelloQQ\n\nZZ world."
+
+// splitRuns is a spec whose insert suggestion's two runs sit in two paragraphs with unmarked text
+// after the first: two spans of the mark, one in each paragraph.
+const splitRuns = "Intro paragraph.\n\nHelloQQ more\n\nZZ world."
+
+// joinSuggestion is an insert suggestion whose two marked runs, "QQ" and "ZZ", sit in two
+// document-level paragraphs of spec, the shape of a suggestion that split a block: its reject
+// takes both runs out. spanned is those two paragraphs, each at the token it carried once the
+// suggestion was made.
 type joinSuggestion struct {
 	documentService *docs.Service
 	handler         http.Handler
@@ -224,11 +286,10 @@ type joinSuggestion struct {
 	spanned         []model.EditBlockPrecondition
 }
 
-func newJoinSuggestion(t *testing.T) joinSuggestion {
+func newJoinSuggestion(t *testing.T, spec string) joinSuggestion {
 	t.Helper()
 	documentService, handler, database := browserDocumentService(t)
-	issue := createInteractionIssue(t, handler, "TEST", "A reject that joins blocks",
-		"Intro paragraph.\n\nHelloQQ\n\nZZ world.")
+	issue := createInteractionIssue(t, handler, "TEST", "A reject across blocks", spec)
 	for _, run := range []string{"QQ", "ZZ"} {
 		writeBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
 			Kind:  docs.MarkSuggestion,
@@ -241,8 +302,8 @@ func newJoinSuggestion(t *testing.T) joinSuggestion {
 		"anchor":     map[string]any{"artifact": "spec", "mark_id": "m-join"},
 		"suggestion": map[string]string{"replace_with": "QQ ZZ"},
 	}, "alice")
-	if comment.Anchor == nil || comment.Anchor.BlockID != nil {
-		t.Fatalf("the suggestion's anchor = %#v, want it naming no block: its runs sit in two paragraphs", comment.Anchor)
+	if comment.Anchor == nil {
+		t.Fatalf("the suggestion's anchor = %#v, want it tied to its mark", comment.Anchor)
 	}
 	var paragraphs []model.EditBlockPrecondition
 	for _, block := range listedBlocks(t, handler, issue.PrimaryArtifactID) {
@@ -286,7 +347,10 @@ func (f joinSuggestion) refusedAndUnwritten(t *testing.T, want string, before in
 // way, fails at its 409 expectation.
 func TestAHeldRejectThatJoinsBlocksIsHeldToEveryBlockItSpans(t *testing.T) {
 	t.Parallel()
-	f := newJoinSuggestion(t)
+	f := newJoinSuggestion(t, joinedRuns)
+	if f.comment.Anchor.BlockID != nil {
+		t.Fatalf("the suggestion's anchor names block %q, want none: its runs sit in two paragraphs", *f.comment.Anchor.BlockID)
+	}
 	if response := editDocument(t, f.handler, f.artifactID, map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "world", "with": "earth"}},
 	}); response.Code != http.StatusOK {
@@ -315,7 +379,7 @@ func TestAHeldRejectThatJoinsBlocksIsHeldToEveryBlockItSpans(t *testing.T) {
 // joins the paragraphs, and the row fails at its 400 expectation, the reject answering 200.
 func TestAHeldRejectWhoseGuardLeavesOutABlockItSpansIsRefused(t *testing.T) {
 	t.Parallel()
-	f := newJoinSuggestion(t)
+	f := newJoinSuggestion(t, joinedRuns)
 	before := latestVersion(t, f.database, f.artifactID).Number
 
 	response := rejectHeld(t, f.handler, f.comment.ID, heldBody(model.EditPrecondition{Blocks: f.spanned[:1]}))
@@ -324,6 +388,25 @@ func TestAHeldRejectWhoseGuardLeavesOutABlockItSpansIsRefused(t *testing.T) {
 		t.Fatalf("the held reject naming one of the two paragraphs it spans: status=%d body=%s, want 400 INVALID_PRECONDITION naming %s", response.Code, response.Body.String(), f.spanned[1].ID)
 	}
 	f.refusedAndUnwritten(t, "Intro paragraph.\n\nHelloQQ\n\nZZ world.\n", before)
+}
+
+// An insert whose runs are split by unmarked text into two paragraphs is two spans of one mark,
+// and its reject takes out both. A guard naming only the paragraph of the first span is refused
+// 400 INVALID_PRECONDITION, naming the paragraph of the second, and writes nothing.
+//
+// Control: requireRejectCoverage judging the first span only (`spans[:1]`) takes the guard as
+// covering the reject, which then takes both runs out, and the row fails at its 400 expectation.
+func TestAHeldRejectIsHeldToEverySpanOfItsSuggestion(t *testing.T) {
+	t.Parallel()
+	f := newJoinSuggestion(t, splitRuns)
+	before := latestVersion(t, f.database, f.artifactID).Number
+
+	response := rejectHeld(t, f.handler, f.comment.ID, heldBody(model.EditPrecondition{Blocks: f.spanned[:1]}))
+
+	if code, text := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_PRECONDITION" || !strings.Contains(text, f.spanned[1].ID) {
+		t.Fatalf("the held reject naming the paragraph of its first span alone: status=%d body=%s, want 400 INVALID_PRECONDITION naming %s", response.Code, response.Body.String(), f.spanned[1].ID)
+	}
+	f.refusedAndUnwritten(t, splitRuns+"\n", before)
 }
 
 // A held reject with a missing or malformed precondition is refused 400 INVALID_PRECONDITION

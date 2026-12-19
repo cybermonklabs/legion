@@ -1,11 +1,12 @@
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
 import { isMentionWords } from "@legion/contracts/dispatch-mentions";
-import { type MutationKey, useQueryClient } from "@tanstack/react-query";
+import { type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
+import { liveTextQueryOptions } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -798,6 +799,14 @@ export function CommentTurn({
   const anchorArtifact =
     item.root.anchor === null ? undefined : issueArtifacts.get(item.root.anchor.artifact_id);
   const artifactSlug = anchorArtifact?.slug;
+  // A pending suggestion tied to text is rejected held to the document as this card read it when
+  // it drew the suggestion (`heldPrecondition`), never as a press would read it: so the read is
+  // made here, as the card draws it, in the list and in the phone thread alike.
+  const heldDocument =
+    item.root.anchor !== null && item.root.suggestion?.accepted === null
+      ? item.root.anchor.artifact_id
+      : undefined;
+  useQuery({ ...liveTextQueryOptions(heldDocument ?? ""), enabled: heldDocument !== undefined });
   const currentExpanded = forceExpanded || expanded;
   const toggleThread = () => {
     // A thread whose own reply is out stays open, from Send's own task on, until the send's

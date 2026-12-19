@@ -9,9 +9,11 @@ const recordMarkTypes = ["proofComment", "proofSuggestion", "dispatchAsk"] as co
 type SelectionBarKind = "comment" | "suggest" | "ask";
 
 /** Where each record mark the editor measured stands: its first text's position and offset, and
- *  the ids of the top-level blocks its text stands in, in document order, where each of them
- *  carries one. A mark across a top-level block with no id names no blocks (`blocks` undefined),
- *  since a list of them would leave that block out. */
+ *  the ids of the top-level blocks from the first that holds its text to the last, in document
+ *  order - the blocks Dispatch requires a reject of a suggestion to be held to, an empty
+ *  paragraph between two runs of it among them, since the browser's mark runs across it. Where a
+ *  block in that range carries no id, the mark names none (`blocks` undefined), since a list of
+ *  them would leave that block out. */
 export function markPlacements(
   doc: ProseMirrorNode,
   offsets: ReadonlyMap<string, number>
@@ -19,7 +21,7 @@ export function markPlacements(
   const placements = new Map<string, MarkPlacement>();
   // A mark is placed only where an offset was measured for it, so none measured places none.
   if (offsets.size === 0) return placements;
-  const spans = new Map<string, string[] | null>();
+  const extents = new Map<string, { first: number; last: number }>();
   doc.descendants((node, pos) => {
     if (!node.isText) {
       return true;
@@ -35,21 +37,23 @@ export function markPlacements(
       const top = offsets.get(id);
       if (top === undefined) continue;
       if (!placements.has(id)) placements.set(id, { pos, top });
-      const block = doc.resolve(pos).node(1).attrs.blockId;
-      const named = spans.has(id) ? spans.get(id) : [];
-      if (named === null || named === undefined) continue;
-      if (typeof block !== "string") {
-        spans.set(id, null);
-      } else {
-        if (!named.includes(block)) named.push(block);
-        spans.set(id, named);
-      }
+      const index = doc.resolve(pos).index(0);
+      const extent = extents.get(id);
+      extents.set(id, { first: extent?.first ?? index, last: index });
     }
     return true;
   });
-  for (const [id, named] of spans) {
+  for (const [id, { first, last }] of extents) {
     const placed = placements.get(id);
-    if (placed !== undefined && named !== null) placements.set(id, { ...placed, blocks: named });
+    const named: string[] = [];
+    for (let index = first; index <= last; index += 1) {
+      const block = doc.child(index).attrs.blockId;
+      if (typeof block !== "string") break;
+      named.push(block);
+    }
+    if (placed !== undefined && named.length === last - first + 1) {
+      placements.set(id, { ...placed, blocks: named });
+    }
   }
   return placements;
 }

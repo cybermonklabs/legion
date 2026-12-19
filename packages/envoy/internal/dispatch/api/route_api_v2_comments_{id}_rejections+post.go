@@ -20,13 +20,16 @@ var _ = declareRow(func(s *server) routeRow {
 			"PUT /api/v2/comments/{id}/state {state: rejected}: it records its writer, a session naming itself in " +
 			"actor where its credential proves none; a comment with no suggestion is 400 INVALID_SUGGESTION, a " +
 			"decided suggestion 409 ALREADY_ACTIONED, and an anchor the document no longer holds is recorded " +
-			"orphaned and 409 ANCHOR_ORPHANED. Answers the comment; 409 ISSUE_CLOSED on a closed issue, 404 " +
+			"orphaned and 409 ANCHOR_ORPHANED. Answers the comment, with tokens: the document's token on the tree " +
+			"the reject was judged on and on the tree it left ({document: {before, after}}), and each top-level block " +
+			"whose token it changed ({blocks: [{id, before, after}]}), so a client holding a later write to tokens " +
+			"it read before this one swaps each before for its after. 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"COMMENT_NOT_FOUND.",
 		Handler:  s.postCommentRejectionV2,
 		Resource: "rejections", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: commentRejectionInput{}},
 		Shape: routeShape{
-			Status: http.StatusOK, Response: shapedComment{},
+			Status: http.StatusOK, Response: heldRejection{},
 			// A precondition the live document no longer meets (docs.ErrPreconditionFailed), and
 			// kept text the reject wrote again that a concurrent change removed first
 			// (docs.ErrEditLost).

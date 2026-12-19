@@ -359,13 +359,13 @@ export function ConversationTab({
     },
   });
   /** A press of `kind` on comment `id`, by a card of the list or of the phone thread. A reject
-   *  carries its suggestion's anchor, which the queue holds it to (`heldPrecondition`). */
+   *  names its suggestion's anchor, which the queue holds it to (`heldPrecondition`). */
   const pressCommentAction = (id: string, kind: CommentAction) =>
-    commentActions.mutateItem({
-      anchor: kind === "reject" ? commentRows.find((row) => row.id === id)?.anchor : undefined,
-      id,
-      kind,
-    });
+    commentActions.mutateItem(
+      kind === "reject"
+        ? { anchor: commentRows.find((row) => row.id === id)?.anchor ?? null, id, kind }
+        : { id, kind }
+    );
   const [ownSendCount, setOwnSendCount] = useState(0);
   // The docked composer's reply. A message's Reply answers here at every width, and so does a
   // comment's above the phone layout - the same shared composer and send name

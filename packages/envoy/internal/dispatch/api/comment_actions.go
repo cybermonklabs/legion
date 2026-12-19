@@ -643,6 +643,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		return
 	}
 	projectionKind := ""
+	// What an accept's or a held reject's write did to the document's tokens, which its response
+	// carries (acceptedComment, heldRejection).
+	var tokens *model.WriteTokens
 	eventType := "comment.resolved"
 	resolvedBy, err := encodeJSON(actor)
 	if err != nil {
@@ -722,10 +725,14 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		}
 		if comment.Anchor != nil {
 			var markErr error
+			var written model.WriteTokens
 			if action == "accept" {
-				markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
+				written, markErr = s.deps.Docs.AcceptSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, comment.Suggestion.ReplaceWith, actor)
 			} else {
-				markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, precondition)
+				written, markErr = s.deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor, precondition)
+			}
+			if markErr == nil && written.Document.After != "" {
+				tokens = &written
 			}
 			if markErr != nil {
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
@@ -898,12 +905,16 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		// change after this write's version was rendered and before it reached the room, which is
 		// past undoing (LEGION-269). The accept stands and says so.
 		lost, known := ledger.LostOps(comment.Anchor.ArtifactID)
-		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r))}
+		accepted := acceptedComment{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), Tokens: tokens}
 		if known {
 			gone := len(lost) > 0
 			accepted.Lost = &gone
 		}
 		WriteJSON(w, http.StatusOK, accepted)
+		return
+	}
+	if precondition != nil {
+		WriteJSON(w, http.StatusOK, heldRejection{shapedComment: newShapedComment(comment, wantsDisplayTrees(r)), Tokens: tokens})
 		return
 	}
 	WriteJSON(w, http.StatusOK, newShapedComment(comment, wantsDisplayTrees(r)))
@@ -923,10 +934,23 @@ func (s *server) settleVersionInRequest(documentCtx context.Context, artifactID 
 // acceptedComment is the accept route's response: the comment, plus whether the live document
 // already lacks the text the accept wrote. It is null when the check reached no verdict - the
 // publish failed and the room is reloading, or the room holds a tree too deep to read - which is
-// not the same statement as false, exactly as an edit's lost_ops distinguishes them.
+// not the same statement as false, exactly as an edit's lost_ops distinguishes them. Tokens is
+// what the accept did to the document's tokens (heldRejection says why a client reads it).
 type acceptedComment struct {
 	shapedComment
-	Lost *bool `json:"lost"`
+	Lost   *bool              `json:"lost"`
+	Tokens *model.WriteTokens `json:"tokens,omitempty"`
+}
+
+// heldRejection is the held reject's response (POST /api/v2/comments/{id}/rejections): the
+// comment, plus what the reject did to the document's tokens, the token on the tree it was judged
+// on and on the tree it left (model.WriteTokens). A client that queued another write held to
+// tokens it read before this one swaps each token equal to a `before` for its `after`, so its own
+// writes do not refuse each other, while a token another writer changed first still refuses it.
+// Absent where the reject wrote no document, or the tree it left could not be read back.
+type heldRejection struct {
+	shapedComment
+	Tokens *model.WriteTokens `json:"tokens,omitempty"`
 }
 
 // acceptedVersionName is the name an accept gives the document version it makes: the comment's

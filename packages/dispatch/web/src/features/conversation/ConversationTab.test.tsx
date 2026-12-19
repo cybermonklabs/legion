@@ -50,12 +50,7 @@ import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
 import type { WriteBounds } from "../../api/client";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import {
-  artifactBlocksQuery,
-  askThreadQuery,
-  liveTextQueryOptions,
-  userStateQuery,
-} from "../../api/queries";
+import { askThreadQuery, liveTextQueryOptions, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Actor,
@@ -1564,34 +1559,25 @@ function suggestionIn(id: string, blockId: string | null): Comment {
   });
 }
 
-/** A query client holding the spec's reads as the document's view keeps them: its block `b-1` at
- *  `sha256:b-1`, and the whole spec at `sha256:spec`. */
+/** A query client holding the spec's text read as the Conversation's card made it when it drew a
+ *  suggestion of the spec: the whole spec at `sha256:spec`. It holds no blocks read, which the
+ *  Conversation never makes: it draws no editor. */
 function readSpecClient(): QueryClient {
   const queryClient = newQueryClient();
-  queryClient.setQueryData(artifactBlocksQuery("spec-1").queryKey, [
-    {
-      from: 0,
-      id: "b-1",
-      references: { asks: 0, comments: 1 },
-      to: 30,
-      token: "sha256:b-1",
-      type: "paragraph",
-    },
-  ]);
   queryClient.setQueryData(liveTextQueryOptions("spec-1").queryKey, {
     token: "sha256:spec",
   } as never);
   return queryClient;
 }
 
-// The Conversation's Reject of a suggestion in one block is held to that block, at the token the
-// document's blocks read gives it, and goes to the held reject's route. Control: the list's
-// `commentAction` handed on without the anchor (`(id, kind) => commentActions.mutateItem({ id,
-// kind })` in `latestActions`) sends it unheld to `rejectComment`, and the row fails at its wait
-// for `rejectCommentHeld`'s call.
-test("a suggestion's Reject in the Conversation is held to the token of the block it stands in", async () => {
+// A paragraph split before the suggestion: its anchor still names `b-1`, the block it stood in
+// when the comment was made, which no longer holds it. The Conversation draws no editor, so its
+// Reject is held to the whole document at the token the card read when it drew the suggestion,
+// never to the anchor's block, and it lands. Control: heldPrecondition falling back to
+// `[anchor.block_id]` holds it to `b-1`, and the row fails at its toHaveBeenCalledWith.
+test("a suggestion's Reject in the Conversation after a split before it is held to the document as the card read it", async () => {
   const user = userEvent.setup();
-  const suggested = suggestionIn("suggested", "b-1");
+  const suggested = suggestionIn("split", "b-1");
   const stub = stubLists({ comments: [suggested] });
   const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockResolvedValue({
     ...suggested,
@@ -1602,11 +1588,12 @@ test("a suggestion's Reject in the Conversation is held to the token of the bloc
     await user.click(await screen.findByRole("button", { name: "Reject suggestion" }));
     await waitFor(() =>
       expect(rejectCommentHeld).toHaveBeenCalledWith(
-        "suggested",
-        { blocks: [{ id: "b-1", token: "sha256:b-1" }] },
+        "split",
+        { document: "sha256:spec" },
         keyedAttempt
       )
     );
+    expect(screen.queryByText(/Could not save this action/)).toBeNull();
   } finally {
     view.unmount();
     rejectCommentHeld.mockRestore();
@@ -1614,11 +1601,40 @@ test("a suggestion's Reject in the Conversation is held to the token of the bloc
   }
 });
 
+// Another person changed the spec after the card drew the suggestion. The press sends the token
+// the card read then, never a fresh read, which would take in that change and undo it unseen:
+// Dispatch refuses it 409, and the card shows why with no Retry. Control: the press fetching a
+// fresh text read sends `sha256:changed`, and the row fails at its precondition expectation.
+test("a suggestion's Reject in the Conversation after another person's change is held to the card's read and refused", async () => {
+  const user = userEvent.setup();
+  const refusal = "document edit precondition failed: document changed";
+  const suggested = suggestionIn("changed", "b-1");
+  const stub = stubLists({ comments: [suggested] });
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
+    token: "sha256:changed",
+  } as never);
+  const rejectCommentHeld = spyOn(api, "rejectCommentHeld").mockRejectedValue(
+    new ApiError(409, { code: "PRECONDITION_FAILED", error: refusal })
+  );
+  const view = render(tab({ "CORE-1": issueState() }, true, readSpecClient()));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Reject suggestion" }));
+    await waitFor(() => expect(rejectCommentHeld).toHaveBeenCalledTimes(1));
+    expect(rejectCommentHeld.mock.calls[0]?.[1]).toEqual({ document: "sha256:spec" });
+    await screen.findByText(refusal);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    view.unmount();
+    rejectCommentHeld.mockRestore();
+    getArtifactText.mockRestore();
+    stub.restore();
+  }
+});
+
 // On a phone the thread's own Reject of a suggestion whose text runs across blocks, which no
-// editor here names, is held to the whole document's token from its text read. Control: the
-// phone thread's `onAction` handed on as `(id, kind) => commentActions.mutateItem({ id, kind })`
-// sends it unheld to `rejectComment`, and the row fails at its wait for `rejectCommentHeld`'s
-// call.
+// editor here names, is held to the whole document's token from the card's text read. Control:
+// the phone thread's `onAction` naming no anchor (`anchor: null`) sends it unheld to
+// `rejectComment`, and the row fails at its wait for `rejectCommentHeld`'s call.
 test("on a phone, the thread's Reject of a suggestion across blocks is held to the document's token", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(PHONE_WIDTH);

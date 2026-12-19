@@ -28,10 +28,10 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import {
-  artifactBlocksQuery,
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
+  liveTextQueryOptions,
   userStateQuery,
 } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -175,6 +175,9 @@ function readsHeld(): QueryClient {
   client.setQueryData(["whoami"], { login: "alice" });
   // Details' Steps draws the issue's step records held here before its own read answers.
   client.setQueryData(issueStepsQuery(KEY).queryKey, { issue: KEY, tasks: [] });
+  // The text read the facts make as they draw a pending suggestion tied to the spec
+  // (`HELD_ANCHOR`), which a Reject of it is held to.
+  client.setQueryData(liveTextQueryOptions("spec-1").queryKey, { token: "sha256:spec-1" } as never);
   return client;
 }
 
@@ -1562,12 +1565,13 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
   }
 });
 
-// The facts' Reject of a suggestion tied to text in one block is held to that block, at the token
-// the document's blocks read gives it, and goes to the held reject's route: the facts draw no
-// editor, so the anchor's own block is the one named. Control: FocusedNodeFacts' Reject handed on
-// without its anchor (`actions.mutateItem({ id: item.id, kind: "reject" })`) sends it unheld to
-// `rejectComment`, and the row fails at its wait for `rejectCommentHeld`'s call.
-test("a comment's facts reject its suggestion held to the token of the block it stands in", async () => {
+// The facts' Reject of a suggestion tied to text is held to the whole document at the token the
+// facts read when they drew the suggestion (`readsHeld` holds that read), and goes to the held
+// reject's route: the facts draw no editor, so they name no block, the anchor's own least of all,
+// which a split can leave naming a block the suggestion no longer stands in. Control:
+// FocusedNodeFacts' Reject naming no anchor (`anchor: null`) sends it unheld to `rejectComment`,
+// and the row fails at its wait for `rejectCommentHeld`'s call.
+test("a comment's facts reject its suggestion held to the document as the facts read it", async () => {
   const suggested = bobsComment("comment-9", {
     anchor: HELD_ANCHOR,
     suggestion: { accepted: null, replace_with: "the drafts store" },
@@ -1582,16 +1586,6 @@ test("a comment's facts reject its suggestion held to the token of the block it 
   const client = readsHeld();
   client.setQueryData(["comments", KEY], [suggested]);
   client.setQueryData(["user-state"], readTo(0));
-  client.setQueryData(artifactBlocksQuery(HELD_ANCHOR.artifact_id).queryKey, [
-    {
-      from: 0,
-      id: "b-1",
-      references: { asks: 0, comments: 1 },
-      to: 30,
-      token: "sha256:b-1",
-      type: "paragraph",
-    },
-  ]);
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -1610,7 +1604,7 @@ test("a comment's facts reject its suggestion held to the token of the block it 
     await waitFor(() =>
       expect(rejectCommentHeld).toHaveBeenCalledWith(
         "comment-9",
-        { blocks: [{ id: "b-1", token: "sha256:b-1" }] },
+        { document: "sha256:spec-1" },
         keyedAttempt
       )
     );
