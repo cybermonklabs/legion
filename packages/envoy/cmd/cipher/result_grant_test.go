@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -358,14 +359,15 @@ func TestResultGrantMasksThePlaceholderInAGitHubJob(t *testing.T) {
 // workflow commands of its own into the job's log. A placeholder that is not the result grant's
 // prefix and exactly placeholder.Length characters of placeholder.Alphabet, as the broker mints
 // one, is refused in a GitHub job and outside one: result-grant exits 1 with nothing on stdout -
-// no mask, and no environment printed by a command it ran - and its one line quotes no run of 6
-// characters of the placeholder past the form's prefix, which is the whole placeholder where it
-// does not open with that prefix. The prefix itself is left out of that rule: it is public, and
-// opens as the command's own name does. TestResultGrantMasksThePlaceholderInAGitHubJob is the
-// control: resultPlaceholder is of the form, and runs.
+// no mask, and no environment printed by a command it ran - and stderr is exactly the one fixed
+// refusal line, which names the form by its public prefix and placeholder.Length, so a refusal
+// that quotes any part of the answered placeholder, of any length, fails.
+// TestResultGrantMasksThePlaceholderInAGitHubJob is the control: resultPlaceholder is of the
+// form, and runs.
 func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	t.Parallel()
-	prefix := placeholder.MintedPrefix(oauthwire.AirlockResultsWord)
+	refusal := fmt.Sprintf("agent-secrets result-grant: the broker answered a placeholder that is not of the form it mints a result grant's in (%s and %d letters and digits); nothing was run\n",
+		placeholder.MintedPrefix(oauthwire.AirlockResultsWord), placeholder.Length)
 	for _, c := range []struct{ name, held string }{
 		{"a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
 		{"a character outside the alphabet", resultPlaceholder[:len(resultPlaceholder)-1] + "%"},
@@ -373,21 +375,14 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 		{"one character too many", resultPlaceholder + "c"},
 		{"another prefix, then a line break and a workflow command", "PLANTEDvalueQqRrSsTtUuVvWwXxYyZz0123\n::warning::planted"},
 	} {
-		own := strings.TrimPrefix(c.held, prefix)
 		for _, job := range [][]string{{"GITHUB_ACTIONS=true"}, nil} {
 			broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
 			stdout, stderr, exit := runResultGrant(t, broker, job...)
 			if exit != 1 || stdout != "" {
 				t.Errorf("%s, with %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, job, exit, stdout, stderr)
 			}
-			if strings.Count(stderr, "\n") != 1 || !strings.HasSuffix(stderr, "; nothing was run\n") {
-				t.Errorf("%s, with %q: result-grant's stderr = %q; want one line that says nothing was run", c.name, job, stderr)
-			}
-			for i := 0; i+6 <= len(own); i++ {
-				if strings.Contains(stderr, own[i:i+6]) {
-					t.Errorf("%s, with %q: result-grant's stderr %q quotes %q of the placeholder %q", c.name, job, stderr, own[i:i+6], c.held)
-					break
-				}
+			if stderr != refusal {
+				t.Errorf("%s, with %q: result-grant's stderr = %q; want exactly %q, which quotes no part of the placeholder", c.name, job, stderr, refusal)
 			}
 		}
 	}
