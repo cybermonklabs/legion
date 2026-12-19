@@ -17,7 +17,7 @@ import (
 // launchStarted records a process that Runtime.Spawn/Resume actually started. It runs inside the
 // machine's decision, before the locator write and before registration or ready can be handled.
 // The fact inserts the immutable launch row and splits any changed-profile step run together.
-// A failed fact stops the workflow, as a failed terminal fact does; boot replays recorded launches.
+// A failed fact stops the workflow (w.failed); boot replays recorded launches.
 func (w *workflowRuntime) launchStarted(c supervise.Claim) bool {
 	if c.Role == claim.RoleController || c.Issue == "" {
 		return false

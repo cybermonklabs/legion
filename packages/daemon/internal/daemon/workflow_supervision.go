@@ -2,11 +2,13 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -118,8 +120,7 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 // one advisory lock) for as long as the facts queued ahead of it take, and is applied once the
 // serializer is free. That lock is a queue behind every fact, and intake gives a message at least
 // ten minutes for the same wait (intake.HandlerLimitFor), so a wait of tens of seconds is load and
-// not a fault; and an error here ends the workflow (w.failed) and with it the daemon, so a bound
-// would turn a slow queue into a restart. The wait still ends
+// not a fault, and a bound would turn a slow queue into a fact left unapplied. The wait still ends
 // when the real work ahead of it ends. By default the pool's connections carry the idle bound
 // (internal/store's idleBound, 30 s), so a holder of the serializer that sits in its transaction
 // with no statement running loses its connection, and the lock with it. A DSN can override or
@@ -131,9 +132,9 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 // A bounded attempt retried until it lands, as runBooted applies the boot's fact, was the other
 // way, and a safe one: the fact's event id (terminalEventID) makes a retry whose first attempt
 // committed a duplicate that applies nothing (ApplyFact's MarkProcessed). It was not taken for two
-// reasons. Only a timeout could be retried, since every other error ends the workflow and must
-// go on doing so, so the retry would have to sort what pgx returns into a deadline's errors and
-// the rest; with no deadline, every error this call returns is a real failure. And an attempt
+// reasons. Only a timeout could be retried, so the retry would have to sort what pgx returns into
+// a deadline's errors and the rest; with no deadline, every error this call returns is a real
+// failure. And an attempt
 // that gives up leaves the lock's queue, so its retry waits behind every fact that came in the
 // meantime, and a queue that stays longer than one attempt would never let the fact through.
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
@@ -142,11 +143,46 @@ func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState
 	// context carries no deadline and no cancellation, for the reasons above.
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	if err := w.applyTerminal(ctx, c, state); err != nil {
-		w.log.Error("apply supervision terminal fact", "claim", c.Token, "state", state, "error", err)
-		select {
-		case w.failed <- err:
-		default:
-		}
+		w.terminalUnapplied(ctx, c, state, err)
+	}
+}
+
+// terminalUnappliedLine is the line at ERROR of a claim's ready or failure the daemon could not
+// apply (terminalUnapplied).
+const terminalUnappliedLine = "legion daemon left a claim's terminal fact unapplied; the next boot applies it again"
+
+// terminalFactFailedAlert is the kind of the alert terminalUnapplied raises (alertline.Alert.Kind).
+const terminalFactFailedAlert = "terminal-fact-failed"
+
+// terminalUnapplied is what the daemon does with a claim's ready or failure (state) whose apply
+// failed with cause, live (terminal) or at the boot's replay (replayTerminal): it goes on without
+// it. One stored fact that fails to apply must not stop a project's daemon at every start, as the
+// ready of INFRA-8856's planner stopped INFRA's on 2026-12-19. The fact's transaction rolled back,
+// so it holds no processed_events row, and the next boot's replay applies it again. The daemon logs
+// it at ERROR (terminalUnappliedLine) with the claim, its launch and the error each time, and raises
+// one alert of it for each boot (alertedTerminal) to the deployment's alert route
+// (alertline.Route): a fact that fails is a defect of the daemon, which the people who run it file,
+// and no work of the controller's. An alert the route cannot deliver is logged at ERROR too.
+func (w *workflowRuntime) terminalUnapplied(ctx context.Context, c supervise.Claim, state supervise.ClaimState, cause error) {
+	id := terminalEventID(c, state)
+	w.log.Error(terminalUnappliedLine, "claim", c.Token, "issue", c.Issue, "role", c.Role, "launch", c.Generation, "state", state,
+		"event", id, "error", cause)
+	if _, raised := w.alertedTerminal.LoadOrStore(id, struct{}{}); raised {
+		return
+	}
+	issue := c.Issue
+	if issue == "" {
+		issue = w.dispatchProject
+	}
+	at := time.Now().UTC()
+	alert := alertline.Alert{Project: w.dispatchProject, Kind: terminalFactFailedAlert, Issue: issue, Role: string(c.Role),
+		Key: id + "/" + at.Format(time.RFC3339Nano),
+		Text: fmt.Sprintf("The daemon could not apply the %s of claim %s at launch %d: %v. It goes on without it: the fact stays "+
+			"unapplied, and the next boot applies it again. A fact that fails at each boot is a defect of the daemon: file it with "+
+			"this text and the daemon's log around the line %q.", state, c.Token, c.Generation, cause, terminalUnappliedLine)}
+	if err := w.alerts.Deliver(ctx, alert); err != nil && !errors.Is(err, alertline.ErrNoTopic) {
+		w.log.Error("legion daemon could not raise the alert of a claim's terminal fact it left unapplied", "claim", c.Token,
+			"event", id, "error", err)
 	}
 }
 

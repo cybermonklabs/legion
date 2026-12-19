@@ -408,10 +408,14 @@ type workflowRuntime struct {
 	// goroutine of its own (reviewRefused).
 	readMemoMu     sync.Mutex
 	refusedReviews map[int64]bool
-	// failed carries the first supervision terminal fact that could not be applied. serve stops
-	// the daemon with it: the claim's terminal state is durable, so the next boot's replay applies
-	// the fact the failed callback lost.
+	// failed carries the first launch fact that could not be applied (launchStarted). serve stops
+	// the daemon with it: the launch is durable, so the next boot's replay applies the fact the
+	// failed callback lost. A claim's ready or failure that cannot be applied stops nothing
+	// (terminalUnapplied).
 	failed chan error
+	// alertedTerminal is the event id (terminalEventID) of each claim's ready or failure this boot
+	// raised an alert of (terminalUnapplied), so a fact raises one alert for each boot.
+	alertedTerminal sync.Map
 	// readied is the architects claimReady recorded whose waiting notices releaseReadied has not
 	// released yet.
 	readied *wakeSet[claim.Token]

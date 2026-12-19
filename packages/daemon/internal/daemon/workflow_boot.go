@@ -93,6 +93,11 @@ func (w *workflowRuntime) stampRecordedBoot() {
 // (below), and the daemon's stop ends the replay. supervision.start runs it before any hello is
 // admitted.
 //
+// A fact that fails to apply for any other cause does not end the boot: the daemon goes on without
+// it (terminalUnapplied), which logs it at ERROR, raises one alert of it for the boot and leaves it
+// unapplied for the next boot, and the replay goes on to the facts after it. One stored fact that
+// fails at every apply stopped INFRA's daemon at every start on 2026-12-19 (INFRA-8856's planner).
+//
 // Each budget counts from the moment its transaction holds a connection of the pool, and the wait
 // for that connection has replayAcquire of its own (pg.BoundAfterAcquire). A budget counted
 // before that wait would also bound the pool queue: live failures of restored claims apply beside
@@ -128,7 +133,10 @@ func (w *workflowRuntime) replayTerminal(ctx context.Context, claims []supervise
 		err := w.applyTerminal(fact, c, c.State)
 		cancel()
 		if err != nil {
-			return err
+			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			w.terminalUnapplied(ctx, c, c.State, err)
 		}
 	}
 	return nil

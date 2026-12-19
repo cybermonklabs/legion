@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  One claim's ready or failure that fails to apply no longer stops the daemon. Before, the boot's
+  replay of the facts no daemon applied exited on the first one that failed, so one bad stored
+  fact stopped the project at every start, as it stopped INFRA's daemon on 2026-12-19. The live
+  apply of such a fact also stopped the daemon. Now the daemon goes on without the fact. The fact
+  stays unapplied, and the next boot applies it again. The daemon logs each failure at ERROR with
+  the claim, its launch and the error, and raises one `terminal-fact-failed` alert of the fact for
+  each boot. A Postgres that does not answer still ends the boot, as before.
+time: 2026-12-19T16:49:26Z
+custom:
+    Issue: boot-replay-keeps-booting
