@@ -63,7 +63,7 @@ var _ = declareRoute(routeDecl{
 		maxNewArtifactKeyBytes, artifactUploadLimitsDescription,
 	),
 	Recovery: func(s *server) recoveryRoute {
-		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadArtifact, s.replayUpload(replayBodyV1), nil)
+		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadArtifact, s.replayUpload(s.replayedUploadV1), nil)
 	},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/artifacts"),
 	WriteClass: scopeProject,

@@ -28,7 +28,7 @@ var _ = declareRoute(routeDecl{
 		"If the configured bucket rejects the file, Dispatch gives 502 FILE_STORE_UNAVAILABLE and writes no " +
 		"version.",
 	Recovery: func(s *server) recoveryRoute {
-		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadProjectArtifact, s.replayUpload(replayBodyV1), nil)
+		return bindRecoveryRoute(recoveryHandle[uploadRecovery]{server: s, repeat: replayKeptAnswer}, s.uploadProjectArtifact, s.replayUpload(s.replayedUploadV1), nil)
 	},
 	Successor:  successorIs(http.MethodPost, "/projects/{key}/artifacts"),
 	WriteClass: scopeProject,
