@@ -96,7 +96,8 @@
           "Key": "event:38",
           "Person": "alice",
           "Kind": "comment",
-          "DecodeError": ""
+          "DecodeError": "",
+          "PersonTyped": true
         }
       ]
     }
