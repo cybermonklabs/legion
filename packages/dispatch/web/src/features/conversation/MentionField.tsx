@@ -63,10 +63,15 @@ const ON_PAGE = {
  *  line, as the prototype's `#ctext` does. */
 const LOOK_LINE_MAX = 150;
 
-/** Fits a box drawn in a host's look, returning its natural minimum height. Once it is back at
- *  that minimum, text that still fits needs no height write or second layout. A taller box must
- *  be reset before reading `scrollHeight`, since that reading is never less than its own height. */
-function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
+/** Fits a box to what it holds, up to `maximumHeight`, returning its natural minimum height. Once
+ *  it is back at that minimum, text that still fits needs no height write or second layout. A
+ *  taller box must be reset before reading `scrollHeight`, since that reading is never less than
+ *  its own height. */
+function fitToText(
+  node: HTMLTextAreaElement,
+  minimumHeight = 0,
+  maximumHeight = LOOK_LINE_MAX
+): number {
   if (
     minimumHeight > 0 &&
     Number.parseFloat(node.style.height) <= minimumHeight &&
@@ -76,7 +81,7 @@ function fitLookLine(node: HTMLTextAreaElement, minimumHeight = 0): number {
   }
   node.style.height = "auto";
   const minimum = node.clientHeight;
-  node.style.height = `${Math.min(LOOK_LINE_MAX, node.scrollHeight)}px`;
+  node.style.height = `${Math.min(maximumHeight, node.scrollHeight)}px`;
   return minimum;
 }
 
@@ -279,6 +284,8 @@ export function MentionField({
   // The inline fit already reads its height on input. Give that fit to the list below it so a
   // wrap re-places the active row, while typing at the same height does no placement work.
   const [inlineHeight, setInlineHeight] = useState(0);
+  /** The inline box's natural minimum height, from its last fit (`fitToText`). */
+  const inlineMinimum = useRef(0);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
    *  replaces, which a host following block spans maps them through (`followEdit`). */
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
@@ -439,19 +446,19 @@ export function MentionField({
     const widths = new ResizeObserver(() => {
       if (node.clientWidth === width) return;
       width = node.clientWidth;
-      lookLineMinimum.current = fitLookLine(node);
+      lookLineMinimum.current = fitToText(node);
     });
     widths.observe(node);
     return () => widths.disconnect();
   }, [look]);
 
   // A box in a host's look grows with what is typed and shrinks on deletion or a send, including
-  // the host's own writes. A width or look change discards the previous minimum above.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the body is the trigger; the box is read as it stands
+  // the host's own writes. A width or look change discards the previous minimum above. The body
+  // is the trigger; the box is read as it stands.
   useLayoutEffect(() => {
     const node = element.current;
     if (look === undefined || node === null) return;
-    lookLineMinimum.current = fitLookLine(node, lookLineMinimum.current);
+    lookLineMinimum.current = fitToText(node, lookLineMinimum.current);
   }, [body, look]);
 
   return (
@@ -485,11 +492,14 @@ export function MentionField({
           onInput={
             inline && look === undefined
               ? (event: SyntheticEvent<HTMLTextAreaElement>) => {
+                  // An inline box grows with its text without a cap.
                   const node = event.currentTarget;
-                  node.style.height = "auto";
-                  const height = node.scrollHeight;
-                  node.style.height = `${height}px`;
-                  setInlineHeight(height);
+                  inlineMinimum.current = fitToText(
+                    node,
+                    inlineMinimum.current,
+                    Number.POSITIVE_INFINITY
+                  );
+                  setInlineHeight(Number.parseFloat(node.style.height));
                 }
               : undefined
           }

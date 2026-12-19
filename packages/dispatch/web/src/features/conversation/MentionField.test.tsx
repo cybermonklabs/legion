@@ -447,6 +447,50 @@ test("a same-height paste that adds or removes a party link re-places the active
   }
 });
 
+// An inline box is fitted on each input. A fit that resets the box to `auto` before it reads
+// `scrollHeight` lays the page out twice for the keystroke, once at that read and once after the
+// box's height is put back, so a box back at its one line's height that the text still fits is
+// read where it stands and written nothing. It still grows when the text wraps and shrinks when the
+// text is taken back.
+test("an inline field that still fits its one line is not reset while typing, and still grows and shrinks", async () => {
+  const user = userEvent.setup();
+  const host = renderField(dispatchWritingBox("margin-thread-reply", "comment"), true);
+  try {
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    // A browser's geometry: 26px lines of 30 characters, and `scrollHeight` floored by the box's
+    // own height. Each read records the height it saw.
+    const readAtHeights: string[] = [];
+    Object.defineProperties(field, {
+      clientHeight: {
+        configurable: true,
+        get: () => Math.max(26, Number.parseFloat(field.style.height) || 0),
+      },
+      scrollHeight: {
+        configurable: true,
+        get: () => {
+          readAtHeights.push(field.style.height);
+          return Math.max(26 * Math.max(1, Math.ceil(field.value.length / 30)), field.clientHeight);
+        },
+      },
+    });
+    await user.click(field);
+    await user.keyboard("a");
+    expect(field.style.height).toBe("26px");
+    readAtHeights.length = 0;
+    await user.keyboard("bcd");
+    expect(field.style.height).toBe("26px");
+    expect(readAtHeights).toEqual(["26px", "26px", "26px"]);
+
+    await user.keyboard("x".repeat(30));
+    expect(field.style.height).toBe("52px");
+    await user.keyboard("{Backspace}".repeat(30));
+    expect(field.value).toBe("abcd");
+    expect(field.style.height).toBe("26px");
+  } finally {
+    host.restore();
+  }
+});
+
 /** A look line's geometry: 26px lines, one character per 10px, and `scrollHeight` floored by the
  *  current box height, as in a browser. Each scroll-height read records the height it saw, so a
  *  row can distinguish a fit at the held height from one after a destructive reset to `auto`. */
