@@ -22,4 +22,8 @@ The other `storetest` helpers that read a lock wait name their backends too:
 
 - `storetest.HoldsTransactionID` reports whether one backend holds a transaction id.
 
+- `storetest.NewRunningCall` names the backends of one call that runs on a connection the product picks.
+  The test marks the context it hands the call with the recorder's `Within`, and runs the call on a pool the recorder traces (`storetest.TracedStore`).
+  `storetest.WaitForRunningQueuedBehind` then waits for a backend running a statement under that context to queue behind the test's lock.
+
 - `internal/dispatch/store` cannot import `storetest`, so its tests use `singleConnection`, `awaitBlockedBy` and `runnerBackend` (`lock_waits_test.go`): one backend's pid, a wait for that backend to wait on a holder, and the migration runner's backend.

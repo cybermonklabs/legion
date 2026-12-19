@@ -43,9 +43,13 @@ func TestASettlementsCommitDoesNotWaitOnAWorkerWaitingOnItsLock(t *testing.T) {
 			return
 		}
 		held = true
-		// A browser's edit: the worker's append of it waits on the lock this settlement holds.
+		// A browser's edit: the worker's append of it waits on the lock this settlement holds, on
+		// a connection of the room-appends pool, which nothing but a room's batch of browser
+		// updates uses (roomLockWaitedOn).
 		editAsPeer(t, service, room, replaceRun("before", "before, edited"))
-		testwait.Eventually(t, "the worker's append to wait on the document's lock", func() bool { return waitingAdvisoryLocks(t, service.store) > 0 })
+		testwait.Eventually(t, "the worker's append to wait on the document's lock", func() bool {
+			return roomLockWaitedOn(t, service.store, room, service.store.Pool.RoomAppends)
+		})
 		fillPersistBuffer(live)
 	}
 	settleWithin(t, service, room, func() {
@@ -127,7 +131,9 @@ func TestABrowsersEditWaitsWhileTheRoomsUpdatesQueuePastItsBuffer(t *testing.T) 
 	live := service.srv.GetDoc(room)
 	unlock := holdDocumentLock(t, service.store, room)
 	editAsBrowser(t, service, room, browser, "before, edited\n")
-	testwait.Eventually(t, "the worker's append to wait on the document's lock", func() bool { return waitingAdvisoryLocks(t, service.store) > 0 })
+	testwait.Eventually(t, "the worker's append to wait on the document's lock", func() bool {
+		return roomLockWaitedOn(t, service.store, room, service.store.Pool.RoomAppends)
+	})
 	queued := make(chan struct{})
 	go func() {
 		defer close(queued)
