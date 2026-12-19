@@ -277,7 +277,14 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 			listed = make(map[int64]repositoryName, len(installations))
 			known = make(map[int64]readingHeld, len(installations))
 		}
-		reading := line
+		held := r.installations[installation.ID]
+		reading := r.readInstallation(ctx, installation.ID, &held)
+		if ctx.Err() != nil {
+			return nil
+		}
+		held.owner, held.permissions = installation.AccountLogin, installation.Granted
+		reading.Program, reading.Process, reading.Installations = line.Program, line.Process, line.Installations
+		reading.AppID, reading.AppSlug = line.AppID, line.AppSlug
 		reading.Owner = installation.AccountLogin
 		reading.InstallationID = strconv.FormatInt(installation.ID, 10)
 		reading.Permissions = installation.Granted
@@ -286,28 +293,6 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 		}
 		if installation.AppSlug != "" {
 			reading.AppSlug = installation.AppSlug
-		}
-		var err error
-		reading.Core, reading.GraphQL, err = r.read(ctx, installation.ID)
-		if ctx.Err() != nil {
-			return nil
-		}
-		if !reading.Core.Reset.IsZero() || !reading.GraphQL.Reset.IsZero() {
-			reading.CoreWindows, reading.GraphQLWindows, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.RateSnapshot(installation.ID)
-		}
-		at := r.clock.Now()
-		held := r.installations[installation.ID]
-		held.resets.core.Read(reading.CoreWindows, reading.Core.Reset, at)
-		held.resets.graphql.Read(reading.GraphQLWindows, reading.GraphQL.Reset, at)
-		held.owner, held.permissions = installation.AccountLogin, installation.Granted
-		reading.BeforeReset = held.resets.inLastMinute(at)
-		if err == nil && (!at.Before(reading.Core.Reset) || !at.Before(reading.GraphQL.Reset)) {
-			err = errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
-		}
-		if err != nil {
-			reading.Error = err.Error()
-		} else {
-			reading.Core.Own, reading.GraphQL.Own = githubrate.OwnOf(reading.CoreWindows), githubrate.OwnOf(reading.GraphQLWindows)
 		}
 		// Read after the installation's own mint, which is a call under the App's JWT.
 		reading.AppJWT = r.client.AppJWTCalls()
@@ -423,6 +408,37 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 	}
 	r.appID = cmp.Or(r.appID, strconv.FormatInt(id, 10))
 	r.appSlug = cmp.Or(r.appSlug, slug)
+}
+
+// readInstallation reads installation's two counters (read), then each live window of each
+// counter, with this process's own calls in it, and the GraphQL points those calls measured and
+// bounded, read last and at once (githubapp.Client.RateSnapshot), so the reading's own calls are
+// among them, as the daemon's reading does. The line names those windows (core_windows,
+// graphql_windows), and its own counts (core_own, graphql_own) are their sum, taken from the same
+// snapshot. It answers the counters, the windows and the points, or the failure alone, and
+// before_reset either way. held's resets take the windows and the reading's own answers
+// (githubrate.Resets.Read), a failed reading's that read a counter before it failed among them. A
+// counter whose reset passed before the snapshot is a failure: the counter GitHub answered is the
+// old hour's and the own counts the new one's.
+func (r *rateReading) readInstallation(ctx context.Context, installation int64, held *readingHeld) githubrate.Reading {
+	core, graphql, err := r.read(ctx, installation)
+	var reading githubrate.Reading
+	if !core.Reset.IsZero() || !graphql.Reset.IsZero() {
+		reading.CoreWindows, reading.GraphQLWindows, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.RateSnapshot(installation)
+	}
+	at := r.clock.Now()
+	held.resets.core.Read(reading.CoreWindows, core.Reset, at)
+	held.resets.graphql.Read(reading.GraphQLWindows, graphql.Reset, at)
+	reading.BeforeReset = held.resets.inLastMinute(at)
+	if err == nil && (!at.Before(core.Reset) || !at.Before(graphql.Reset)) {
+		err = errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
+	}
+	if err != nil {
+		return githubrate.Reading{Error: err.Error(), BeforeReset: reading.BeforeReset}
+	}
+	core.Own, graphql.Own = githubrate.OwnOf(reading.CoreWindows), githubrate.OwnOf(reading.GraphQLWindows)
+	reading.Core, reading.GraphQL = core, graphql
+	return reading
 }
 
 // read reads installation's two counters with a token of its own, REST core as core reads it and
