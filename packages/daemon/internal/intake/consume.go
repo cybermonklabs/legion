@@ -1866,7 +1866,7 @@ func readHeadCommits(ctx context.Context, spec ConsumerSpec, pool store.TxPool, 
 
 // ResolveAuthorCanWrite fills review's AuthorCanWrite from permission, the daemon's reader of the
 // author's repository permission, for a webhook's review (resolveReviewPermission) and the daemon's
-// own read of a pull request's reviews alike, so the workflow's DecidesRound judges both on the same
+// own read of a pull request's reviews alike, so the workflow core's reviewOn judges both on the same
 // answer. Only a review that decides (Decides) and names its author is looked up: a comment decides
 // nothing whoever writes it, so it costs no GitHub call. No reader (a test, or a daemon without one)
 // leaves AuthorCanWrite false. A failed read is returned with the review unchanged.

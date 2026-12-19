@@ -38,7 +38,7 @@ const (
 //
 // It is the one record of whose a review-App review is: the workflow reads such a review as the
 // reviewer's own only where a row names it under the reviewer's claim, at the head and entry the
-// row holds (workflow's byReviewer, refusesRound, reviewedCommitStays), and an architect reads the
+// row holds (the workflow core's reviewOn and decideEach), and an architect reads the
 // issue's rows to know whose an approval of a side pull request is (api's SubmittedReviewView).
 type SubmittedReview struct {
 	Request     string

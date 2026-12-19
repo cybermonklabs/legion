@@ -33,6 +33,9 @@ type CoreEvents interface {
 	// S3) under key to issue: review is the review as the engine decoded it, deciding nothing of it
 	// (LEGION's Q5). The core alone judges who decides, of which run, and what.
 	Review(ctx context.Context, tx pgx.Tx, issue, key, task string, pr record.PullRequest, review coreworkflow.Review) error
+	// StuckReason is the core's reason the review round of task of issue stands stuck, as the
+	// record holds it now, "" for none (workflow.StuckReason). It applies no event.
+	StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error)
 	// Settle has the core settle what the fact left of issue's own objects (SettleFact): its
 	// attestations, its own runs that are over, its own retro held for its children, its own carried
 	// join waits, and the agents the fact freed.

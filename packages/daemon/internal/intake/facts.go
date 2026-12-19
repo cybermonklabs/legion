@@ -1468,14 +1468,10 @@ type PullRequestReview struct {
 	// applied, since the workflow decides inside a transaction and performs no I/O). It is never
 	// looked up, and stays false, for a review that does not decide (Decides), one with no author,
 	// one on a pull request the daemon does not record, and one the review App submitted, which
-	// decides only by the daemon's record of its submission (workflow's DecidesRound). It is also
+	// decides only by the daemon's record of its submission (the workflow core's reviewOn). It is also
 	// false for an author GitHub does not give write access.
 	AuthorCanWrite bool
-	// BodyTruncated is whether Envoy's normalizer capped the review's body before the daemon saw
-	// it (`body_truncated: "true"`); the workflow names it in the line it logs for a review it
-	// sets aside.
-	BodyTruncated bool
-	Body          string
+	Body           string
 	// Submitted is the daemon's record of the review where the daemon itself submitted it as the
 	// review App for a role (api's review submission route), with GitHub's review id and
 	// submission time, and nil on every other fact: the review's webhook carries none, and the

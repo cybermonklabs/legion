@@ -424,8 +424,11 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	// The workflow core alone settles the review round on GitHub's read (INFRA-3570 S3): it ends a
 	// deferred technical read where GitHub would merge from the head, or confirms the conflict with
 	// the head's checks concluded (R27, "A report at a conflicting head"), then settles the round.
-	// Its cause is the core's own word for a merge-state read (Step.lean CauseMergeState).
-	return intake.Result{}, e.roundChanged(ctx, tx, s, "merge_state", *pr, causeMergeState)
+	// Its cause is the core's own word for a merge-state read (Step.lean CauseMergeState). The event
+	// is keyed by the read itself, its answer at its own time (readAt), so two reads of one head that
+	// answer differently are two events, and only a redelivery of the same read applies once.
+	kind := fmt.Sprintf("merge_state:%s/%s/%s", fact.MergeState, fact.Mergeable, fact.HeadChecks)
+	return intake.Result{}, e.raisePullRequest(ctx, tx, s, kind, *pr, false, headMove{}, causeMergeState, readAt)
 }
 
 // settledChecks is what the CI settlement standing for the pull request's head says: the head it
@@ -928,100 +931,6 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 // reviewer's entry (earlierRound), which takes a review submitted within answerSkew of it.
 const answerSkew = 10 * time.Second
 
-// byReviewer says whether review is the reviewer's own, not merely a review the review App
-// submitted: the controller holds the review App's token too, so every review-App role's review
-// arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's review from
-// any other is the daemon's record of submitting it (intake.PullRequestReview.Submitted,
-// record.SubmittedReview), which names the claim it was submitted for: it is the reviewer's where
-// that claim is reviewer, the claim the daemon starts the reviewer under on the pull request's task
-// (reviewersClaim), in the reviewer's first round as in every later one. It is the one predicate of
-// the reviewer's own review: it says who decides a round (DecidesRound), whose review is the
-// reviewer's answer (reviewersAnswer), and whose review moves the commit the reviewer read
-// (record.PhaseRow.ReviewedHead). A review-App review with no record is nobody's: the daemon wrote
-// no record of it, and nothing it carries says whose it is.
-func (e *Engine) byReviewer(review intake.PullRequestReview, reviewer claim.Token) bool {
-	return e.byReviewApp(review.Author) && reviewer != "" && submission(review).Claim == reviewer
-}
-
-// DecidesRound says whether review may decide a review round: it is the reviewer's own (byReviewer,
-// with reviewer the claim reviewersClaim reads), or its author has write access or higher to the
-// repository, which intake read from GitHub before the fact reached this transaction
-// (intake.ResolveAuthorCanWrite). On a public repository any account can review a pull request,
-// so anyone else's review decides nothing. GitHub's 404, or a 403 that is not its rate limit,
-// reads as no write access; any other failed read is retried before the review reaches here. A
-// review-App review that is not the reviewer's own decides nothing either, in the reviewer's first
-// round as in every later one: it is set aside, not counted as a writer's - the daemon never asks
-// GitHub about the review App's own login (daemon's reviewerCanWrite) - or dropped as a
-// stranger's. It is the half of the whole judgement (RefusesRound) that answers for who wrote a
-// review, and a refusal it leaves stands at every head (RefusedAtEveryHead): an account's standing
-// and the claim a review was submitted for are not things the record's next head changes.
-func (e *Engine) DecidesRound(review intake.PullRequestReview, reviewer claim.Token) bool {
-	return e.byReviewer(review, reviewer) || review.AuthorCanWrite
-}
-
-// RoundRefusal is RefusesRound's answer: why a review must not decide a review round, and how long
-// that refusal stands, which says whether the reviewer's row keeps it for the stuck notice
-// (review).
-type RoundRefusal struct {
-	// Reason is the whole of why the review must not decide the round, "" when nothing refuses it.
-	Reason string
-	// Lasts is how long the refusal stands, read only where Reason is not "".
-	Lasts RefusalLasts
-}
-
-// RefusalLasts is how long a refusal of a review stands (RoundRefusal.Lasts), one of its two
-// values. The zero value is neither of them, so a refusal whose writer names no Lasts stands at no
-// head and the reviewer's row keeps nothing of it (review).
-type RefusalLasts int
-
-const (
-	// RefusedAtThisHead is a refusal at the head the record holds now and no further: the
-	// reviewer's own review submitted at a head the pull request has left. It is the one refusal
-	// the reviewer's row keeps for the stuck notice (review), as a decision the round could still
-	// have had.
-	RefusedAtThisHead RefusalLasts = iota + 1
-	// RefusedAtEveryHead is a refusal that stands whatever the record comes to hold: who wrote the
-	// review (DecidesRound). It is no decision the round lost, so the reviewer's row keeps nothing
-	// of it.
-	RefusedAtEveryHead
-)
-
-// RefusesRound is the whole of why review, one that decides (intake.PullRequestReview.Decides),
-// must not decide pr's round, a RoundRefusal with no reason when nothing refuses it: who wrote it
-// (DecidesRound, with reviewer the claim reviewersClaim reads), then the head it read
-// (refusesRound).
-func (e *Engine) RefusesRound(review intake.PullRequestReview, pr record.PullRequest, reviewer claim.Token) RoundRefusal {
-	if !e.DecidesRound(review, reviewer) {
-		switch {
-		case !e.byReviewApp(review.Author):
-			return RoundRefusal{Reason: "its author is neither the review App nor an account with write access to the repository", Lasts: RefusedAtEveryHead}
-		case review.Submitted == nil:
-			return RoundRefusal{Reason: "the review App submitted it and the daemon has no record of submitting it, so it is nobody's", Lasts: RefusedAtEveryHead}
-		}
-		return RoundRefusal{Reason: fmt.Sprintf("the daemon submitted it for the claim %s, not the reviewer's", review.Submitted.Claim), Lasts: RefusedAtEveryHead}
-	}
-	return e.refusesRound(review, pr)
-}
-
-// refusesRound is the second half of that judgement (RefusesRound): why a review that decides
-// (intake.PullRequestReview.Decides) and that DecidesRound counts must still not decide pr's
-// round, a RoundRefusal with no reason when nothing refuses it. The reviewer's own review decides
-// only when the head the daemon posted it at (record.SubmittedReview.Head) is pr's current head,
-// compared exactly, so its refusal stands at the head the record holds now and no further: the
-// daemon posted it at the head its record held, and a push that landed before the review was
-// judged leaves it a review of code the pull request has left. Every other review - a person's,
-// delivered by its webhook - decides on the commit_id the event carried, save that its approval
-// ends the round only once the reviewer has completed it (reviewRound).
-func (e *Engine) refusesRound(review intake.PullRequestReview, pr record.PullRequest) RoundRefusal {
-	if !e.byReviewApp(review.Author) {
-		return RoundRefusal{}
-	}
-	if head := submission(review).Head; head != pr.HeadSHA {
-		return RoundRefusal{Reason: fmt.Sprintf("it was submitted at %s, not the head %s", head, pr.HeadSHA), Lasts: RefusedAtThisHead}
-	}
-	return RoundRefusal{}
-}
-
 // review hands the workflow core a submitted review of a pull request, decoded and decided nothing
 // of (LEGION's Q5; INFRA-3570 S3): the core alone judges who decides, of which run, and what, takes
 // back a dismissed decision, writes each decision and the reviewed commit, and settles the round
@@ -1062,12 +971,14 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 }
 
 // reviewEventKey is the key of the workflow core's event of review fact on pr, which the runner
-// applies once (INFRA-3570 S3): GitHub's review id, the state and the submission time. A review
-// with no id (an older listener's, or a fixture's) also names a digest of its author, head and
-// body, so two different reviews at one state are two events while a redelivery of the same one
-// is the one event again.
+// applies once (INFRA-3570 S3): GitHub's review id, the state, the submission time, and the head
+// the record holds for pr as the review applies, so the daemon's read of the reviews after the
+// record reached the head a review names applies it again on that head, while a redelivery at
+// the same head is the one event again. A review with no id (an older listener's, or a fixture's)
+// also names a digest of its author, head and body, so two different reviews at one state are two
+// events.
 func reviewEventKey(pr *record.PullRequest, fact intake.PullRequestReview, state string) string {
-	key := fmt.Sprintf("pull_request:review:%s#%d:%d:%s:%s", pr.Repo, pr.Number, fact.ID, state, fact.SubmittedAt.UTC().Format(time.RFC3339Nano))
+	key := fmt.Sprintf("pull_request:review:%s#%d:%d:%s:%s:%s", pr.Repo, pr.Number, fact.ID, state, fact.SubmittedAt.UTC().Format(time.RFC3339Nano), pr.HeadSHA)
 	if fact.ID == 0 {
 		sum := sha256.Sum256([]byte(fact.Author + "\x00" + fact.CommitID + "\x00" + fact.HeadSHA + "\x00" + fact.Body))
 		key += ":" + hex.EncodeToString(sum[:8])
@@ -1079,7 +990,7 @@ func reviewEventKey(pr *record.PullRequest, fact intake.PullRequestReview, state
 // head an approval of it is weighed at when the round ends (classify.ApprovalStands). The two
 // sources differ because only one of them is the review's own. A review the review App submitted
 // was posted by the daemon at the head the daemon's record holds (record.SubmittedReview.Head),
-// which is why it decides the round at all (refusesRound); GitHub's commit_id for that same review
+// which is why it decides the round at all (the workflow core's reviewOn); GitHub's commit_id for that same review
 // is the pull request's head as GitHub holds it, and GitHub moves it onto each later head
 // (dispatch://INFRA-1557). Recorded from commit_id, an approval of the head it was posted at would
 // stand for the head after it the moment that head arrived, approving code the reviewer never
@@ -1168,7 +1079,7 @@ type stuckCause int
 
 const (
 	// stuckUndecided: no review decided it. A COMMENT decides nothing, and neither does a review in
-	// any state but approved or changes_requested, nor one DecidesRound does not count.
+	// any state but approved or changes_requested, nor one the workflow core's reviewOn does not count.
 	stuckUndecided stuckCause = iota + 1
 	// stuckApprovedOtherCode: its approval is of a head whose code the current head may not carry.
 	stuckApprovedOtherCode

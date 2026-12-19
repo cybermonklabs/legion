@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -544,7 +545,11 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 
 // notice queues n to the architect that owns the issue (the outbox's notice routing reads that
 // architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
-// the phase n names, else those of the place it is of, and its summary, verdict and topic.
+// the phase n names, else those of the place it is of, and its summary, verdict and topic. The
+// phase-finished notice of a move that put the task at the owner's acceptance hands the architect
+// its acceptance, so it names each open pull request of the issue's set, as the engine's move into
+// accepting did (Flow.AcceptancePart). The place the move put the task at is the one Save left to a
+// carrier (movedInto), which no carrier has written yet, else the one Save wrote (line.at).
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
 	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
 	if err != nil {
@@ -558,7 +563,37 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	if told.Phase == "" && n.Place >= 1 && n.Place <= int64(len(on.line.phases)) {
 		told.Phase = on.line.phases[n.Place-1]
 	}
+	if n.Kind == workflow.NoticePhaseFinished {
+		at := on.line.at(on.issue)
+		if into, ok := movedInto(ctx, n.Task); ok {
+			at = into
+		}
+		if at >= 1 && at <= int64(len(on.line.phases)) && on.line.phases[at-1] == phase.Accepting {
+			pulls, err := c.acceptancePart(ctx, tx, on)
+			if err != nil {
+				return err
+			}
+			if told.Reason != "" && pulls != "" {
+				told.Reason = strings.TrimSuffix(told.Reason, ".") + "."
+			}
+			told.Reason = strings.TrimSpace(told.Reason + pulls)
+		}
+	}
 	return c.flow.Enqueue(ctx, tx, subject, told)
+}
+
+// acceptancePart is the engine's `Pull request:` line of the acceptance on's task now stands at,
+// with the task's own pull request as the loader reads it (pullRequestRow).
+func (c Core) acceptancePart(ctx context.Context, tx pgx.Tx, on owed) (string, error) {
+	stored, err := c.store.Plan(ctx, tx, on.issue.Key, on.issue.Generation)
+	if err != nil {
+		return "", err
+	}
+	own, err := c.pullRequestRow(ctx, tx, on.issue.Key, stored, on.line.task.Task)
+	if err != nil {
+		return "", err
+	}
+	return c.flow.AcceptancePart(ctx, tx, on.issue, own)
 }
 
 // lateReview sends l's worker the report of the review whose request for changes returned its
@@ -745,6 +780,20 @@ func deferredMove(ctx context.Context, task string) bool {
 	}
 	_, ok = q.moves[task]
 	return ok
+}
+
+// movedInto is the core's place Save left the move of task into, to a carrier this apply (deferMove);
+// false where it left no move of task, a release being none.
+func movedInto(ctx context.Context, task string) (int64, bool) {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return 0, false
+	}
+	move, ok := q.moves[task]
+	if !ok || move.release {
+		return 0, false
+	}
+	return move.at, true
 }
 
 // queueReady keeps Save's move of task of subject past its last step, a step of role, for the

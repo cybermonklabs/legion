@@ -499,6 +499,7 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 	// INFRA-3570 S3), and may move the task; where it did, the retry ends at the phase the task
 	// stands in now, and at a join it goes on where the task still stands at the join, starting the
 	// steps that have not reported.
+	stuck := ""
 	if s.reviewOpen() && pr != nil {
 		if err := e.roundChanged(ctx, tx, s, "retry", *pr, byRetry); err != nil {
 			return "", err
@@ -508,6 +509,16 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 		}
 		if s.at() != from || !s.walk.joins() && !s.reviewOpen() {
 			return e.phaseNow(ctx, tx, issue)
+		}
+		// A round the core left stuck is stuck the way the owner was told at the completion: the
+		// retry tells the owner nothing more, and tells the restarted reviewer why (the core's
+		// reason, StuckReason), so it submits the decision rather than reviewing afresh.
+		why, err := e.coreEvents.StuckReason(ctx, tx, issue.Key, s.taskID.String())
+		if err != nil {
+			return "", err
+		}
+		if why != "" {
+			stuck = ": " + why
 		}
 	}
 	// Retry each unreported step, or only the joined role the operator names.
@@ -521,6 +532,9 @@ func (e *Engine) retryPhaseAs(ctx context.Context, tx pgx.Tx, s TaskScope, role 
 			continue
 		}
 		why := reason
+		if stepRole == claim.RoleReviewer {
+			why += stuck
+		}
 		if err := e.restart(ctx, tx, step, stepRole, readPull(pr), func(at Standing) string {
 			return task(step.issue, at, record.PhaseRow{}, why)
 		}, freshSession); err != nil {

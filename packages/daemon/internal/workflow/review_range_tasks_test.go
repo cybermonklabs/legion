@@ -202,8 +202,10 @@ func (r *rangeRig) reviewStarts(what, task string, place int, reviewed string, n
 // it since INFRA-3570 S3 (decideEach, which Save persists): the round's decision, at the head the
 // daemon recorded with it (reviewHead), and, since the review App's review is of the entry that
 // stands (its submission names the run's entry), that head as the commit the review read and the
-// reviewing claim's read of it, alone. The review's handler then moves the task on its decision,
-// which the next startsAt of the test makes.
+// reviewing claim's read of it, alone. The reviewing claim is the one the entry's run names, each
+// task's reviewer its own: the core keys a review's read by the review's claim, which must be the
+// reviewer's of the task (approval.go's reviewerClaim). The review's handler then moves the task on
+// its decision, which the next startsAt of the test makes.
 func (r *rangeRig) decides(task, state, head string) {
 	r.t.Helper()
 	s := r.scope(task)
@@ -212,8 +214,9 @@ func (r *rangeRig) decides(task, state, head string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
+	reviewing := run.Claim
 	review := intake.PullRequestReview{State: state, Author: testReviewApp,
-		Body: "The review of " + task + ".", Submitted: submittedAt(reviewClaim, head, run.Entry.Entry)}
+		Body: "The review of " + task + ".", Submitted: submittedAt(reviewing, head, run.Entry.Entry)}
 	run, _, err = r.records.Store.EndRun(r.t.Context(), r.records.tx, run.Ref, head)
 	if err != nil {
 		r.t.Fatal(err)
@@ -237,7 +240,7 @@ func (r *rangeRig) decides(task, state, head string) {
 	if reviewer.Reviews == nil {
 		reviewer.Reviews = map[claim.Token]record.ReviewRead{}
 	}
-	reviewer.Reviews[reviewClaim] = record.ReviewRead{Head: reviewer.Decision.Head, Entry: run.Entry.Entry}
+	reviewer.Reviews[reviewing] = record.ReviewRead{Head: reviewer.Decision.Head, Entry: run.Entry.Entry}
 	if err := r.records.PutPhase(context.Background(), nil, reviewer); err != nil {
 		r.t.Fatal(err)
 	}

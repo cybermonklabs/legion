@@ -1525,7 +1525,6 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 	headSHA, _ := rawString(raw, "head_sha")
 	author, _ := rawString(raw, "author")
 	body, _ := rawString(raw, "body")
-	bodyTruncated, _ := rawString(raw, "body_truncated")
 	// The listener carries GitHub's review id as a decimal string; one that predates it carries
 	// none, and the review is then ordered by when it is processed.
 	var id int64
@@ -1545,7 +1544,7 @@ func decodeReview(repository ghrepo.Repository, links *linkIndex, raw map[string
 		unread = append(unread, fmt.Sprintf("submitted_at %s is not an RFC 3339 time", raw["submitted_at"]))
 	}
 	return PullRequestReview{Repo: linkName(links, repository, number), Number: number, ID: id, SubmittedAt: submittedAt, State: strings.ToLower(state),
-		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body, BodyTruncated: bodyTruncated == "true"}, unread, nil
+		CommitID: commitID, HeadSHA: headSHA, Author: author, Body: body}, unread, nil
 }
 
 // decodePush decodes a push to a branch: to an issue's branch, or a task's (claim.BranchIssue), or

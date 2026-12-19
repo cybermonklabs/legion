@@ -416,7 +416,6 @@ go_test(
         "ready_reviewer_round_by_task_test.go",
         "ready_worker_task_test.go",
         "recorded_fact_priority_test.go",
-        "refusal_lasts_test.go",
         "relaunch_owed_test.go",
         "relaunch_sentence_test.go",
         "release_plan_test.go",

@@ -78,7 +78,7 @@ func reviewerRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, r
 // reviewAppRequestsChanges is the review App's request for changes at head, the half that ends a
 // review round the reviewer has completed, on the reviewer's row as it stands. Its body carries the
 // Legion footer naming the head it read, which is what lets a review-App review decide a round at
-// all (refusesRound).
+// all (the workflow core's reviewOn).
 func reviewAppRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")

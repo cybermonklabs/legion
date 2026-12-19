@@ -12,7 +12,7 @@ import (
 // and whether a person wrote it.
 //
 // Person is whether the review came from an account with write access to the repository rather
-// than from the reviewer's own session of the review App (workflow's DecidesRound), which are the
+// than from the reviewer's own session of the review App (the workflow core's reviewOn), which are the
 // only two kinds of review that decide a round. A person's approval ends the round only once the
 // reviewer has completed it (workflow's reviewRound), since an agent can submit an approval on a
 // person's account and nothing in the review says so. A decision an older daemon wrote holds no
@@ -36,9 +36,9 @@ import (
 // sticks on is told in its turn. Empty until a notice goes out.
 //
 // Refused is the daemon's explanation when a decision row holds no decision:
-// why the daemon set aside a review that would otherwise have decided the round (workflow's
-// refusesRound), which is what the stuck notice of a round nothing decided names
-// (workflow's undecidedReason). It is written only on a row that holds no deciding decision -
+// why the daemon set aside a review that would otherwise have decided the round (the workflow
+// core's reviewOn), which is what the stuck notice of a round nothing decided names (the core's
+// undecidedWords). It is written only on a row that holds no deciding decision -
 // State empty - so a refusal that follows an approval cannot erase it, and the clear every entry
 // into a phase makes of the role's row (workflow's clearHandoff) takes it with the decision, so
 // no round inherits the refusal of the round before it. The decision column is jsonb, so a row

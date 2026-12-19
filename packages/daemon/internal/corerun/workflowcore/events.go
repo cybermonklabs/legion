@@ -91,6 +91,29 @@ func (e Events) Review(ctx context.Context, tx pgx.Tx, issue, key, task string, 
 	return nil
 }
 
+// StuckReason is the workflow core's reason the review round of task of issue stands stuck, on the
+// state the record holds now at the engine's clock (workflow.StuckReason), "" for none: the state as a
+// pull-request event of task loads it, the task's own pull request and its links among it
+// (subjectOf). It applies no event and writes nothing.
+func (e Events) StuckReason(ctx context.Context, tx pgx.Tx, issue, task string) (string, error) {
+	s, err := e.core.Load(ctx, tx, issue, workflow.Event{}, corerun.Kept[workflow.Effect]{})
+	if err != nil {
+		return "", err
+	}
+	stood, err := e.core.issue(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	stored, err := e.core.store.Plan(ctx, tx, issue, stood.Generation)
+	if err != nil {
+		return "", err
+	}
+	if err := e.core.subjectOf(ctx, tx, stood, stored, task, &s); err != nil {
+		return "", err
+	}
+	return workflow.StuckReason(s, task, TimeOf(e.core.flow.Now())), nil
+}
+
 // Settle has the core settle what a fact of the engine left of issue's own objects, in the fact's
 // transaction: the core's settle (workflow.NewSettle: the attestation settle,
 // the end of the issue's own runs that are over, the release of its own retro held for its

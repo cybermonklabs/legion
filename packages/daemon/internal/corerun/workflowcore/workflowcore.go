@@ -96,6 +96,10 @@ type Engine interface {
 	ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]record.OpenChild, error)
 	// AttestationReport is the report of an attesting step's completion, as the engine tells it.
 	AttestationReport(issue record.Issue, row record.PhaseRow) string
+	// AcceptancePart is the `Pull request:` line of the phase-finished notice that hands the
+	// architect its acceptance of issue, own being the task's own pull request (nil for none), as
+	// the engine names it (dispatch://INFRA-5910 decision 21); "" where it names none.
+	AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (string, error)
 	// WorkingCopyArg is the working copy a task names for a pull request on branch.
 	WorkingCopyArg(issue record.Issue, branch string) string
 	// RepositoryRenames is the deployment's repository equivalence, under which the loader spells the

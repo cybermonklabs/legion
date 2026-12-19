@@ -208,6 +208,23 @@ func reviewRound(s State, t Task, row Row, at core.Time) round {
 	return r
 }
 
+// StuckReason is why the review round of task stands stuck in s at time at, the reason its
+// review-stuck notice told the owner (the round's reason, reviewRound), and "" where the task has no
+// round that stands stuck. It decides nothing: the engine's retry of a stuck round (S6's
+// RetryOrEscalate, no event of the core) tells the restarted reviewer why, so it submits the
+// decision rather than reviewing afresh, as the deleted engine's retry did.
+func StuckReason(s State, task string, at core.Time) string {
+	ti, ok := taskIndex(s.Tasks, task)
+	if !ok {
+		return ""
+	}
+	t := s.Tasks[ti]
+	if r := reviewRound(s, t, rowAt(s.Rows, t.ID, t.At, Reviewer), at); r.outcome == roundStuck {
+		return r.reason
+	}
+	return ""
+}
+
 // mergesInRound says whether pr merges in the review round of its task, the engine's rule
 // (workflow's mergesInRound, LEGION 2026-12-17 23:05Z): a linked draft does not, so it neither
 // blocks nor decides the round; the task's own pull request does, draft or not.

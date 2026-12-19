@@ -565,11 +565,11 @@ const forwardSHA = "f0d0000000000000000000000000000000000aa1"
 const otherHeadSHA = "a99e0000000000000000000000000000000000ab"
 
 // owedReviewApp is the review App's login in newOwedHarness, so a review the reviewer submits
-// through it from its own session is the reviewer's own (workflow's byReviewer).
+// through it from its own session is the reviewer's own (the workflow core's reviewOn).
 const owedReviewApp = "legion-review[bot]"
 
 // newOwedHarness is newEntryHarness's workflow with the review App named, as a deployment names
-// it, so the reviewer's own review decides its round (workflow's DecidesRound).
+// it, so the reviewer's own review decides its round (the workflow core's reviewOn).
 func newOwedHarness(t *testing.T) (*harness, *workflow.Engine) {
 	t.Helper()
 	h, engine, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
