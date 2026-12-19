@@ -13,6 +13,7 @@ import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
 import { createIssue, createProject } from "./api";
+import { chromiumLaunch } from "./chromium-network";
 import { connectedDot, documentEditor } from "./editor";
 import { harnessPorts, stackValue, withoutHarnessPort } from "./harness-ports";
 import { oidcSignIn } from "./harness-signin";
@@ -231,9 +232,15 @@ const servedTest = test.extend<Record<never, never>, { rig: ServedAddressesRig }
     },
     { scope: "worker", timeout: 600_000 },
   ],
+  // A worker's own launch options replace its project's, so they keep the project's library through
+  // `chromiumLaunch` (e2e/chromium-network.ts).
   launchOptions: [
     async ({ rig }, use) => {
-      await use({ args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`] });
+      await use(
+        chromiumLaunch({
+          args: [`--host-resolver-rules=MAP *.example.test 127.0.0.1:${rig.proxyPort}`],
+        })
+      );
     },
     { scope: "worker" },
   ],

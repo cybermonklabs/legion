@@ -2,9 +2,9 @@
 # packages/envoy/scripts/dev-postgres.sh
 #
 # The local dev Postgres, `dispatch-pg` on 127.0.0.1:55432: created from the pinned image when
-# absent, started when stopped, and reused where it preloads both pg_stat_statements and
-# pg_textsearch and runs with pg_textsearch.compress_segments off. Prints the DATABASE_URL it
-# serves.
+# absent, started when stopped, and reused where it has a 1 GiB /dev/shm, preloads both
+# pg_stat_statements and pg_textsearch and runs with pg_textsearch.compress_segments off. Prints
+# the DATABASE_URL it serves.
 #
 # The pinned image is pgvector on PostgreSQL 18 with pg_textsearch 1.5.1 preloaded
 # (.github/ci-images.yaml's pgvector-textsearch row). Dispatch's migrations create `vector` from
@@ -14,9 +14,10 @@
 # postgres:16, then from pgvector on PostgreSQL 16) is refused, naming both images and the commands
 # that dump every database in it, check the dump finished, and restore them into a new container
 # on the pinned image, which works from any image or major and needs no volume. A `dispatch-pg` on
-# the pinned image whose server does not preload both extensions, or runs with pg_textsearch's
-# segment compression on, is refused with the same commands. A stopped container created without
-# the compression-off argument is refused before it starts; a running one is checked live.
+# the pinned image with a /dev/shm under 1 GiB, which docker sets only when it creates a container,
+# or whose server does not preload both extensions, or runs with pg_textsearch's segment
+# compression on, is refused with the same commands. A stopped container created without the
+# compression-off argument is refused before it starts; a running one is checked live.
 # This script never stops, renames, removes or recreates a stale container: it can hold other
 # work's databases, and moving it is its owner's call.
 set -euo pipefail
@@ -27,8 +28,9 @@ set -euo pipefail
 container="dispatch-pg"
 image="ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6"
 # Two CPUs and 2 GiB, as every container on a shared devbox carries limits; a dev database's
-# working set fits, and its data stays on the volume, outside that memory.
-run_flags=(-d --name "$container" --cpus 2 --memory 2g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
+# working set fits, and its data stays on the volume, outside that memory. A 1 GiB /dev/shm, as
+# CI's Postgres services have (docs/testing/containers-a-test-starts.md says why).
+run_flags=(-d --name "$container" --cpus 2 --memory 2g --shm-size 1g -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1:55432:5432)
 # The priorities read's bound test reads statement times from pg_stat_statements
 # (prioritiesReadQueryIDs in api/priority_read_harness_test.go). Setting shared_preload_libraries
 # replaces the image's list, so name pg_textsearch too. Refuse reuse if either library is missing.
@@ -71,8 +73,11 @@ fi
 container_image_id="$(docker container inspect -f '{{.Image}}' "$container")"
 pinned_image_id="$(docker image inspect -f '{{.Id}}' "$image" 2>/dev/null || true)"
 running="$(docker container inspect -f '{{.State.Running}}' "$container")"
+shm_size="$(docker container inspect -f '{{.HostConfig.ShmSize}}' "$container")"
 wait_ready=(docker exec "$container" pg_isready -h 127.0.0.1 -U postgres)
-if [ "$container_image_id" = "$pinned_image_id" ] && [ "$running" != "true" ] &&
+if [ "$container_image_id" = "$pinned_image_id" ] && [ "$shm_size" -lt 1073741824 ]; then
+  reason="$container runs the pinned $image, but its /dev/shm is $shm_size bytes, not 1 GiB. Docker sets /dev/shm only when it creates a container, so $container must be created again."
+elif [ "$container_image_id" = "$pinned_image_id" ] && [ "$running" != "true" ] &&
    ! pg_container_compression_off "$container"; then
   reason="$container was created without pg_textsearch.compress_segments=off, so starting it would enable compression. The server takes the setting from the arguments passed at container creation, so $container must be created again."
 elif [ "$container_image_id" = "$pinned_image_id" ]; then

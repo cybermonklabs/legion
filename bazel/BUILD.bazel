@@ -16,18 +16,34 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+exports_files(
+    ["gazelle-diff.sh"],
+    visibility = ["//:__pkg__"],
+)
+
+# The rc files the root .bazelrc imports, one a concern, read by the selector's test of how a change
+# to one of them widens a pull request's selection.
+filegroup(
+    name = "rc",
+    srcs = glob(["rc/*.bazelrc"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
 # targets hold: each shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
 # Lake library, a Bun file with no test case, a shell harness a step runs by its path), the tests the
-# steps of a job that runs no unit hold (testdata/coverage-list-native), and --compare over lists and
-# checkouts the harness writes.
+# steps of a job that runs no unit hold (testdata/coverage-list-native), --compare over lists and
+# checkouts the harness writes, and the configuration reader over rc files alone
+# (coverage-list-rc.sh, which the harness sources).
 harness_test(
     name = "coverage_list_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 74.3 s
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
+        "coverage-list-rc.sh",
         "//.github/scripts:leg_selection.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",
@@ -43,6 +59,7 @@ harness_test(
 # each wrapper held as what it runs.
 harness_test(
     name = "coverage_list_bep_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "coverage-list-bep.test.sh",
     data = [
         "bazel_patterns.py",
@@ -59,9 +76,11 @@ harness_test(
 # architecture, each filled over its own class population.
 harness_test(
     name = "cache_fill_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
+        "//.github/scripts:ci-targets/targets.py",
         "//.github/scripts:test-lib.sh",
     ],
 )
@@ -83,6 +102,7 @@ harness_test(
 # holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 57.6 s
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
@@ -92,11 +112,13 @@ harness_test(
 )
 
 # Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
-# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, a path held
-# as no file refused, a commit a shallow clone lacks fetched from its origin with nothing of the
-# clone's written, and a commit no one holds refused.
+# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, each file
+# below a directory's path, a path held as no file or no directory refused, a commit a shallow
+# clone lacks fetched from its origin with nothing of the clone's written, and a commit no one
+# holds refused.
 harness_test(
     name = "change_base_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     src = "change-base.test.sh",
     data = [
         "change-base.sh",

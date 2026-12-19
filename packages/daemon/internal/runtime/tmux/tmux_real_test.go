@@ -51,23 +51,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var (
-	standinOnce   sync.Once
+	standinOnce sync.Once
+	// standinDir is the directory a go test run builds the stand-ins into, which TestMain removes;
+	// a Bazel run names its built binaries and makes none.
 	standinDir    string
 	standinLegion string
 	standinOMP    string
 	standinErr    error
-)
-
-// The variables a Bazel run names its stand-in runfiles in (BUILD.bazel's go_test env).
-const (
-	standinLegionRunfile = "LEGION_TEST_STANDIN_LEGION"
-	standinOMPRunfile    = "LEGION_TEST_STANDIN_OMP"
 )
 
 func TestMain(m *testing.M) { os.Exit(runRemovingTheStandins(m)) }
@@ -104,26 +100,23 @@ func requireTmux(t *testing.T) string {
 // `omp`), once per run. The `legion` links leakguardtest.NoCurl as its guards' curl
 // (leakguardtest.NoCurlLinked): a pane's `legion gh` here runs a stand-in gh, and a guard whose
 // bound stopped that gh's REST read would otherwise read through the system's /usr/bin/curl, with
-// a token of the rig's bundle. Under Bazel (TEST_SRCDIR) both are the target's runfiles, which
-// BUILD.bazel builds with the same link (cmd/legion's legion_test_nocurl, omp_standin) and names
-// in standinLegionRunfile and standinOMPRunfile; a Bazel run missing one fails, rather than build
-// undeclared source. A go test run builds both with the host go in the checkout.
+// a token of the rig's bundle. Under Bazel both are the binaries the target names
+// (testbin.Built: LEGION_TEST_BUILD_LEGION, linked with that curl by its x_defs, which the binary's
+// bytes must hold, and LEGION_TEST_BUILD_OMP_STANDIN); under go test this binary builds them in the
+// checkout.
 func standins(t *testing.T) (legion, omp string) {
 	t.Helper()
 	standinOnce.Do(func() {
-		if root := os.Getenv("TEST_SRCDIR"); root != "" {
-			if standinLegion, standinErr = bazelStandin(root, standinLegionRunfile); standinErr != nil {
-				return
-			}
-			standinOMP, standinErr = bazelStandin(root, standinOMPRunfile)
+		if standinLegion, standinOMP, standinErr = builtStandins(); standinErr != nil || standinLegion != "" {
 			return
 		}
 		if standinDir, standinErr = os.MkdirTemp("", "lgt-bin"); standinErr != nil {
 			return
 		}
-		for name, source := range map[string]string{"legion": "github.com/sjawhar/legion/daemon/cmd/legion", "omp": "testdata/omp-standin.go"} {
-			args := []string{"build", "-o", filepath.Join(standinDir, name)}
-			if name == "legion" {
+		standinLegion, standinOMP = filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
+		for output, source := range map[string]string{standinLegion: "github.com/sjawhar/legion/daemon/cmd/legion", standinOMP: "testdata/omp-standin.go"} {
+			args := []string{"build", "-o", output}
+			if output == standinLegion {
 				args = append(args, "-ldflags", leakguardtest.NoCurlLinked)
 			}
 			build := exec.Command("go", append(args, source)...)
@@ -135,7 +128,6 @@ func standins(t *testing.T) (legion, omp string) {
 				return
 			}
 		}
-		standinLegion, standinOMP = filepath.Join(standinDir, "legion"), filepath.Join(standinDir, "omp")
 	})
 	if standinErr != nil {
 		t.Fatal(standinErr)
@@ -143,17 +135,33 @@ func standins(t *testing.T) (legion, omp string) {
 	return standinLegion, standinOMP
 }
 
-// bazelStandin is the executable runfile under root that the variable names (testbuild.Runfile).
-func bazelStandin(root, variable string) (string, error) {
-	relative := os.Getenv(variable)
-	if relative == "" {
-		return "", fmt.Errorf("this Bazel run (TEST_SRCDIR %s) names no stand-in in %s: BUILD.bazel's go_test env declares it as a runfile", root, variable)
-	}
-	binary, err := testbuild.Runfile(root, relative)
+// builtStandins is the `legion` and the stand-in OMP Bazel built for this test, or two empty paths
+// where its target names neither (go test). A target that names one names both, and its `legion`
+// links leakguardtest.NoCurl: a binary whose bytes do not hold that path was linked with another
+// curl, or none, and is refused.
+func builtStandins() (legion, omp string, err error) {
+	legion, builtLegion, err := testbin.Built("LEGION_TEST_BUILD_LEGION")
 	if err != nil {
-		return "", fmt.Errorf("the stand-in runfile %s names: %w", variable, err)
+		return "", "", err
 	}
-	return binary, nil
+	omp, builtOMP, err := testbin.Built("LEGION_TEST_BUILD_OMP_STANDIN")
+	if err != nil {
+		return "", "", err
+	}
+	if builtLegion != builtOMP {
+		return "", "", errors.New("the target names one of LEGION_TEST_BUILD_LEGION and LEGION_TEST_BUILD_OMP_STANDIN: name both, or neither")
+	}
+	if !builtLegion {
+		return "", "", nil
+	}
+	bytes, err := os.ReadFile(legion)
+	if err != nil {
+		return "", "", err
+	}
+	if !strings.Contains(string(bytes), leakguardtest.NoCurl) {
+		return "", "", fmt.Errorf("the legion LEGION_TEST_BUILD_LEGION names (%s) does not hold %s, the curl leakguardtest.NoCurlLinked links: link it with x_defs main.leakguardCurl = that path", legion, leakguardtest.NoCurl)
+	}
+	return legion, omp, nil
 }
 
 func randomHex(t *testing.T, n int) string {
@@ -410,6 +418,15 @@ type stubConn struct {
 	// holdShutdowns makes Shutdown count its frame and never write it, so the pane's agent has no
 	// end of its own coming and only the release's grace can end it.
 	holdShutdowns atomic.Bool
+	// adoption is what AdoptWorkingCopy answers (answerAdoption); with none set, the stub adopts
+	// no working copy and refuses.
+	adoption atomic.Pointer[stubAdoption]
+}
+
+// stubAdoption is the shim's answer to an adoption: its account of it beside the error.
+type stubAdoption struct {
+	adoption runtime.Adoption
+	err      error
 }
 
 func (c *stubConn) read(reader *shimwire.Reader) {
@@ -495,8 +512,17 @@ func (c *stubConn) Shutdown(context.Context) error {
 
 func (c *stubConn) Sequence() uint64 { return c.seq }
 
-func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string, time.Duration) error {
-	return errors.New("the stream stub does not adopt working copies")
+func (c *stubConn) AdoptWorkingCopy(context.Context, runtime.GitIdentity, string, time.Duration) (runtime.Adoption, error) {
+	if answer := c.adoption.Load(); answer != nil {
+		return answer.adoption, answer.err
+	}
+	return runtime.Adoption{}, errors.New("the stream stub does not adopt working copies")
+}
+
+// answerAdoption makes every later AdoptWorkingCopy answer adoption beside err, as the shim
+// answers the commits a stale working copy's update left its edits in, on a refusal too.
+func (c *stubConn) answerAdoption(adoption runtime.Adoption, err error) {
+	c.adoption.Store(&stubAdoption{adoption: adoption, err: err})
 }
 
 func (c *stubConn) StartAtBranch(context.Context, runtime.StartAt, time.Duration) (runtime.StartedAt, error) {
@@ -1665,13 +1691,17 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 	})
 	// The server is forked here rather than by a launch, under an environment of its own: an
 	// earlier daemon's, which held a stale value, a name this one does not carry, a
-	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER.
+	// credential-shaped one its allow-list let through, and nothing of ERRANDS_LEDGER. Its
+	// session's command is argv words, which tmux runs with no shell between: that environment
+	// names no SHELL, and tmux would take the passwd shell of the test's uid instead, which can be
+	// nobody's /usr/sbin/nologin, under which the session's one pane, and so the server, ends at
+	// once.
 	forked := []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()
-	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep 300")
+	fork := exec.Command("tmux", "-f", "/dev/null", "-L", session, "new-session", "-d", "-s", session, "sleep", "300")
 	fork.Env = forked
 	if out, err := fork.CombinedOutput(); err != nil {
 		t.Fatalf("fork a server under an older environment: %v: %s", err, out)
@@ -1960,6 +1990,43 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 	}
 	if panes := r.mustTmux("list-panes", "-a", "-F", "#{pane_id}"); !strings.Contains(panes, bystander[1]) {
 		t.Errorf("the bystander's pane %s was killed:\n%s", bystander[1], panes)
+	}
+}
+
+// An adoption answers the shim's account of it unchanged beside the error: the commits in which
+// the update of a stale working copy left the role's edits, which the claim records and the role's
+// next task names, whether the shim then adopted the working copy or refused it.
+func TestRealTmuxAdoptionPassesTheShimsEditsCommitsThrough(t *testing.T) {
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-12", "LEGION-12", claim.RoleImplementer))
+	if err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	conn := r.stream.await(t, loc.Claim)
+	edits := []string{"c45ff7e33d4899a2b99db849241fe128115021b0", "5b1d0c3e8a7f9d2b4c6e0a1f3d5b7c9e2a4f6d8b"}
+	id := runtime.GitIdentity{Name: "legion-implement[bot]", Email: "1+legion-implement[bot]@users.noreply.github.com"}
+	for _, tc := range []struct {
+		name string
+		// refusal is the shim's `ok: false` answer, as the stream wraps it; nil is an adoption.
+		refusal error
+	}{
+		{name: "the shim adopts the working copy"},
+		{name: "the shim refuses the adoption", refusal: fmt.Errorf("worker-stream: %s refused adopt-working-copy: jj metaedit: the git lock .git/index.lock was last written 31m ago: %w", loc.Claim, runtime.ErrAdoptRefused)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn.answerAdoption(runtime.Adoption{EditsCommits: edits}, tc.refusal)
+			adoption, err := r.rt.AdoptWorkingCopy(ctx, loc, id, "")
+			if tc.refusal == nil && err != nil {
+				t.Fatal(err)
+			}
+			if tc.refusal != nil && !errors.Is(err, runtime.ErrAdoptRefused) {
+				t.Fatalf("AdoptWorkingCopy = %v, want the shim's refusal (runtime.ErrAdoptRefused)", err)
+			}
+			if !slices.Equal(adoption.EditsCommits, edits) {
+				t.Fatalf("AdoptWorkingCopy answered the commits %q, want the shim's %q", adoption.EditsCommits, edits)
+			}
+		})
 	}
 }
 

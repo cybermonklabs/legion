@@ -125,8 +125,9 @@ func TestMain(m *testing.M) {
 // runtime reads GORACE once, when the process starts, so the process that sets it keeps its own
 // options; TestMain sets it before any test starts a child, and every child inherits it with the
 // rest of the environment, as do the children it starts. A child started with an environment of
-// its own (`sudo … /usr/bin/env -i`) is handed it by name. options keeps every byte it holds, a
-// quoted value's spaces among them; options that already ends so is returned as it is.
+// its own (`unshare … /usr/bin/env -i`, pidNamespace's) is handed it by name. options keeps every
+// byte it holds, a quoted value's spaces among them; options that already ends so is returned as
+// it is.
 func childRaceOptions(options string) string {
 	const noSleep = "atexit_sleep_ms=0"
 	if fields := strings.Fields(options); len(fields) > 0 && fields[len(fields)-1] == noSleep {
