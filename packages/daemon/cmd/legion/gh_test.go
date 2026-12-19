@@ -65,6 +65,107 @@ func savedGhHelpOf(t *testing.T, version string) func([]string) (string, error) 
 // (ghroutetest.SavedHelp), for a test that reads a call as runGh does (ghroute.TargetOf).
 var savedGhHelp = ghroutetest.SavedHelp(ghHelpDir)
 
+// ghDefaultAliases are the aliases gh defines on a fresh configuration, by their saved page's
+// name: `gh co` is `gh pr checkout` (regenerate-gh-help.sh's header). A subcommand's own aliases
+// are listed under ALIASES on its page of the walk.
+var ghDefaultAliases = map[string]string{"co.txt": "pr_checkout.txt"}
+
+// savedHelpPagesDifferFromWalk names each page of helpDir (one command path's help, its words
+// joined by "_") that differs from the same command's help in the walk of the release helpDir's
+// VERSION names, or that the walk holds no help of. An alias's page is its command's: the walk
+// saves commands, and gh answers an alias with its command's help.
+func savedHelpPagesDifferFromWalk(t *testing.T, helpDir, walksDir string) []string {
+	t.Helper()
+	version, err := os.ReadFile(filepath.Join(helpDir, "VERSION"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := strings.Fields(string(version))
+	if len(fields) < 3 || fields[0] != "gh" || fields[1] != "version" {
+		t.Fatalf("%s/VERSION is %q, not gh's `gh version <release> (<date>)`", helpDir, version)
+	}
+	walk := filepath.Join(walksDir, fields[2])
+	walkVersion, err := os.ReadFile(filepath.Join(walk, "VERSION"))
+	if err != nil {
+		t.Fatalf("no saved walk of gh %s, whose pages %s holds: %v", fields[2], helpDir, err)
+	}
+	if !bytes.Equal(walkVersion, version) {
+		t.Fatalf("the walk %s is of %q, not %q", walk, walkVersion, version)
+	}
+	walkPages, err := filepath.Glob(filepath.Join(walk, "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasOf := maps.Clone(ghDefaultAliases)
+	for _, walkPage := range walkPages {
+		text, err := os.ReadFile(walkPage)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, after, found := strings.Cut(string(text), "\nALIASES\n")
+		if !found {
+			continue
+		}
+		for _, line := range strings.Split(after, "\n") {
+			alias, isAlias := strings.CutPrefix(line, "  gh ")
+			if !isAlias {
+				break
+			}
+			aliasOf[strings.Join(strings.Fields(alias), "_")+".txt"] = filepath.Base(walkPage)
+		}
+	}
+	pages, err := filepath.Glob(filepath.Join(helpDir, "*.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var differ []string
+	for _, page := range pages {
+		name := filepath.Base(page)
+		walkName := name
+		if _, err := os.Stat(filepath.Join(walk, name)); errors.Is(err, os.ErrNotExist) && aliasOf[name] != "" {
+			walkName = aliasOf[name]
+		}
+		saved, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		walked, err := os.ReadFile(filepath.Join(walk, walkName))
+		if err != nil || !bytes.Equal(saved, walked) {
+			differ = append(differ, name)
+		}
+	}
+	return differ
+}
+
+// The pages `legion gh` reads are the pinned gh's help, saved twice: as those pages and in that
+// release's whole walk, which the release-aware tests read. They must stay one help.
+func TestEachSavedGhHelpPageIsItsCommandsHelpInThatReleasesWalk(t *testing.T) {
+	if differ := savedHelpPagesDifferFromWalk(t, ghHelpDir, ghHelpWalkDir); len(differ) > 0 {
+		t.Fatalf("pages of %s that differ from the walk of their release: %v", ghHelpDir, differ)
+	}
+
+	planted := t.TempDir()
+	pages, err := filepath.Glob(filepath.Join(ghHelpDir, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, page := range pages {
+		text, err := os.ReadFile(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(page) == "pr_view.txt" {
+			text = append(text, "planted line\n"...)
+		}
+		if err := os.WriteFile(filepath.Join(planted, filepath.Base(page)), text, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if differ := savedHelpPagesDifferFromWalk(t, planted, ghHelpWalkDir); !slices.Equal(differ, []string{"pr_view.txt"}) {
+		t.Fatalf("with a line planted in pr_view.txt, the pages that differ are %v, not [pr_view.txt]", differ)
+	}
+}
+
 // noGitRepository is the git remotes of a working directory that is no git repository: none, as
 // legionGh's working directory has (ghroutetest.NoGitRepository).
 var noGitRepository = ghroutetest.NoGitRepository[ghroute.Remote]
