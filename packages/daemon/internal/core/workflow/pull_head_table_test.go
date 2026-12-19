@@ -96,10 +96,9 @@ func TestPullHeadTable(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		start State
-		index int
 		check func(t *testing.T, s State, effects []Effect)
 	}{
-		{name: "pullMoved_moves", start: pullHeadMoved(), index: 0, check: func(t *testing.T, s State, _ []Effect) {
+		{name: "pullMoved_moves", start: pullHeadMoved(), check: func(t *testing.T, s State, _ []Effect) {
 			if a := s.Tasks[0]; a.State != TaskRunning || a.Wait != "" || a.At != 1 || a.Pass != 1 {
 				t.Errorf("the settle left a %s, wait %q, at %d, pass %d; want running, waiting for nothing, at 1, pass 1",
 					a.State, a.Wait, a.At, a.Pass)
@@ -108,7 +107,7 @@ func TestPullHeadTable(t *testing.T) {
 				t.Errorf("the settle owes no implementer's start of a at 1: %+v", s.Owed)
 			}
 		}},
-		{name: "approvalBehind_moves", start: pullHeadBehind(), index: 1, check: func(t *testing.T, s State, _ []Effect) {
+		{name: "approvalBehind_moves", start: pullHeadBehind(), check: func(t *testing.T, s State, _ []Effect) {
 			if m := s.Tasks[1]; m.State != TaskRunning || m.Wait != "" || m.At != 1 {
 				t.Errorf("the settle left m %s, wait %q, at %d; want running, waiting for nothing, at 1", m.State, m.Wait, m.At)
 			}
@@ -116,7 +115,7 @@ func TestPullHeadTable(t *testing.T) {
 				t.Errorf("the settle owes no reviewer's start of m at 1: %+v", s.Owed)
 			}
 		}},
-		{name: "gate_moved_rejoins", start: pullHeadGate("h2", true), index: 1,
+		{name: "gate_moved_rejoins", start: pullHeadGate("h2", true),
 			check: func(t *testing.T, s State, effects []Effect) {
 				if m := s.Tasks[1]; m.State != TaskRunning || m.Wait != WaitJoin || m.At != 1 {
 					t.Errorf("the settle left m %s, wait %q, at %d; want running, waiting for its join, at 1", m.State, m.Wait,
@@ -127,7 +126,7 @@ func TestPullHeadTable(t *testing.T) {
 				}
 			}},
 		// The control: the same trace before the push, its pull request and approval at h1: m moves on to its merge.
-		{name: "gate_atHead_moves", start: pullHeadGate("h1", false), index: 1,
+		{name: "gate_atHead_moves", start: pullHeadGate("h1", false),
 			check: func(t *testing.T, s State, _ []Effect) {
 				if m := s.Tasks[1]; m.At != 2 || m.Wait == WaitAttestation {
 					t.Errorf("the settle left m at %d, wait %q; want it at its merge, place 2", m.At, m.Wait)
@@ -162,17 +161,31 @@ func TestPullHeadTable(t *testing.T) {
 		}},
 		{name: "approvalReported_moves", start: pullHeadHeld(true, "h1", "h1"), check: func(t *testing.T, s State, _ []Effect) {
 			z := s.Tasks[0]
-			t.Logf("the settle left z %s, wait %q, at %d", z.State, z.Wait, z.At)
 			if z.At != 3 || z.Wait == WaitAttestation {
 				t.Errorf("the settle left z %s, wait %q, at %d; want it at its merge", z.State, z.Wait, z.At)
 			}
 		}},
 		{name: "approvalHeld_decidesReport", start: pullHeadHeld(true, "", "h1"), check: func(t *testing.T, s State, _ []Effect) {
-			s.Runs = putRun(s.Runs, Run{Task: "z", Place: 2, Role: Reviewer, Claim: "r", Entry: 2, MovedBack: true, Given: true})
-			report := Report{Key: "z-review-2", Claim: "r", Role: Reviewer, Task: "z", Generation: 3, Serving: 3, Entry: 2,
+			z := s.Tasks[0]
+			if z.State != TaskRunning || z.At != 2 || z.Wait != "" {
+				t.Fatalf("the settle left z %s, wait %q, at %d; want review re-entered at 2 without a wait", z.State, z.Wait, z.At)
+			}
+			if !pullHeadOwes(s, "z", 2, Reviewer) {
+				t.Fatalf("the settle owes no reviewer's start of z at 2: %+v", s.Owed)
+			}
+			row, ok := rowOf(s.Rows, "z", 2, Reviewer)
+			want := ReviewDecision{State: DecisionApproved, Head: "h1", Person: true}
+			if !ok || row.Completed != 0 || !reflect.DeepEqual(row.Decision, want) {
+				t.Fatalf("the settle left z's review row found %t, completed %d, decision %+v; want completion cleared and %+v", ok, row.Completed, row.Decision, want)
+			}
+			run, ok := entryRun(s.Runs, "z", 2, Reviewer)
+			if !ok || !run.Given || run.Entry <= 1 {
+				t.Fatalf("the settle left z's reviewer run found %t: %+v; want a given new entry", ok, run)
+			}
+			report := Report{Key: "z-review-2", Claim: run.Claim, Role: Reviewer, Task: "z", Generation: 3, Serving: 3, Entry: run.Entry,
 				Commit: "h1", Summary: "review", Body: `{"review":2}`, Record: "z-review-2", Version: 2, Session: "s-rev"}
 			out, effects := Step(s, NewReport(400, report))
-			z := out.Tasks[0]
+			z = out.Tasks[0]
 			if z.At <= 2 {
 				t.Errorf("the report left z %s, wait %q, at %d, effects %+v; want it past its review", z.State, z.Wait, z.At, effects)
 			}

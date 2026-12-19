@@ -47,21 +47,21 @@ func settle(s State, at core.Time) (State, []Effect) {
 // is no merge of its work), t passed, or merges and waits for attestation at the merge's gate, which
 // has not merged it, and t is in one of the pass's cases: its own head's read stands and lacks an
 // input (readLacksInput); or it implements and cannot be read, no run of it at its place standing in
-// the current generation (unreadable).
+// the current generation (unreadable); or it implements and its pull request moved after its pass.
 func returnsLacking(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		(readLacksInput(s, t) || implements(t) && unreadable(s, t))
+		(readLacksInput(s, t) || implements(t) && unreadable(s, t) || implements(t) && pullMovedAfterPass(t))
 }
 
 // rejoinsUnread says whether the settle's last pass rejoins task t of s (rejoinAttester: a new join,
 // its own step runs again): the plan attests, the tree does not linger, t's work is not on main (it
 // stands as on main and holds no task), t passed, or merges and waits for attestation at the merge's
-// gate, implements nothing, and cannot be read (unreadable).
+// gate, implements nothing, and either cannot be read (unreadable) or its pull moved after its pass.
 func rejoinsUnread(s State, t Task) bool {
 	return s.Attests && !s.Lingers && !onMain(t) &&
 		(t.State == TaskPassed || t.State == TaskRunning && t.Wait == WaitAttestation && Merges(t)) &&
-		!implements(t) && unreadable(s, t)
+		!implements(t) && (unreadable(s, t) || pullMovedAfterPass(t))
 }
 
 // lackingWhy is what the return of t of s carries to its implementer, as the task u the stepping holds
