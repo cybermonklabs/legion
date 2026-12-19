@@ -214,7 +214,7 @@ func (s *server) readReferences(
 	// with no Kinds would read every kind.
 	readEdges := len(query.Kinds) > 0 || len(unknownKinds) == 0
 	if readEdges && query.Since != nil {
-		safe, err := s.sinceHorizon(r.Context())
+		safe, err := s.sinceHorizon(r.Context(), referencesSinceWait)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
@@ -859,13 +859,14 @@ func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapM
 // nothing else observes (no event stream has started the relay, no Delivery page the hub) the
 // first read after boot or a Reset would answer H = 0, and each later read stop at the previous
 // read's observation, however old. Await takes longer than an observation or two only while an
-// event write of this database holds the horizon back; past referencesSinceWait, with the request
-// still live, the read takes the horizon as an observation started after that finds it
-// (Horizon.Safe), and a mention above it waits for a later read. A
-// request that ends first answers Await's error.
-func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
-	wait, cancel := s.clock().WithTimeout(ctx, referencesSinceWait)
-	safe, err := s.horizon().Await(wait)
+// event write of this database holds the horizon back; past wait, with the request still live, the
+// read takes the horizon as an observation started after that finds it (Horizon.Safe), and a
+// mention above it waits for a later read. A request that ends first answers Await's error. The
+// since reads wait referencesSinceWait; a changed_after read of the issue list waits
+// changedAfterSinceWait.
+func (s *server) sinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	bound, cancel := s.clock().WithTimeout(ctx, wait)
+	safe, err := s.horizon().Await(bound)
 	cancel()
 	if err == nil || ctx.Err() != nil {
 		return safe, err

@@ -9,6 +9,9 @@ body: |-
   `project=` names is left out, and one that names only such projects answers no item, complete at
   the horizon) and answering `changed_through`, the next cursor, and `changed_complete`, with
   `total` null; it takes no `sort` but the default, and answers `400 INVALID_QUERY` to any other.
+  A `changed_after=` read waits at most 200 ms for the event writes open at its start to commit,
+  then answers through the commit-safe horizon proven so far, so a write that commits after that
+  comes on the next read from `changed_through`.
   `ancestor=` and `key=` take every `sort`. Each item carries `last_event_id`, the id of the
   issue's newest event, from the new table `issue_last_event`, one row for each issue with an
   event, and not from a column of
