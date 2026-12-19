@@ -843,16 +843,20 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
 		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.pageQuery,
 	}
-	// An unpinned route_status page in the one board order is cut in SQL against the roster read
-	// before its statements, so it reads that order's index to its limit (routeStatusRoster); where
-	// the roster cannot judge, it reads and judges every candidate as a page in another order does.
-	if order.rank() && !filters.Pinned && routeStatus != "" {
+	// An unpinned route_status page is cut in SQL against the roster read before its statements
+	// (routeStatusRoster): in the one board order it reads that order's index to its limit, and in
+	// the status order its one read of keys and routes answers only the issues the roster keeps.
+	// Where the roster cannot judge, it reads and judges every candidate (answerPlainRouteStatusListV2).
+	if !filters.Pinned && routeStatus != "" {
 		roster, argument, ok := s.routeStatusRoster(w, r, routeStatus)
 		if !ok {
 			return
 		}
 		if roster != nil {
-			read.texts.routed, read.listed, read.roster, read.routeStatus = true, roster, argument, ""
+			read.texts.routed, read.listed, read.roster = true, roster, argument
+			if order.rank() {
+				read.routeStatus = ""
+			}
 		}
 	}
 	s.answerPlainIssueListV2(w, r, read)

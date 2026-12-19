@@ -575,6 +575,69 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	}
 }
 
+// A route_status page in the status order, either way, on both routes, read as person-0 on
+// Production's corpus with the listener stand-in's roster, for a state it lists issues in and for
+// one it does not: it reads the keys and the routes of its candidates in one statement (a _routes
+// text), and that statement answers only the issues the roster keeps in that state, as many as the
+// page's total, so the read sorts and sends no open issue the roster drops.
+//
+// At the base, that statement answers every open issue the other filters keep, routed or not, and
+// the server judges their routes in Go: it answers about a hundred times the page's total.
+func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
+	if err != nil {
+		t.Fatalf("seed Production: %v", err)
+	}
+	roster := &fakeRoster{}
+	roster.set(v2PageLiveSession, v2PageLiveRole)
+	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)
+	vacuumV2PageCorpus(t, database)
+	names := v2TextNames()
+	for _, path := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.LargestProject + "/issues"} {
+		for _, sort := range []string{"status", "-status"} {
+			for _, status := range []string{model.RouteLive, model.RouteNoHolder, model.RouteHolderUnresponsive} {
+				target := fmt.Sprintf("%s?route_status=%s&sort=%s&limit=%d", path, status, sort, v2PageLimit)
+				response, report := rig.measureRequest(t, newDispatchRequest(t, http.MethodGet, target, nil, issuelistseed.Login(0)))
+				page := decodeV2IssueListPage(t, response)
+				if page.Total == nil {
+					t.Fatalf("%s answered no total", target)
+				}
+				var routes []speedStatement
+				var sent []string
+				for _, statement := range report.Statements {
+					name := cmp.Or(names[statement.sql], "a text the /api/v2 builder does not write")
+					sent = append(sent, name)
+					if strings.HasSuffix(name, "_routes") || strings.HasSuffix(name, "_routes_status_desc") {
+						routes = append(routes, statement)
+					}
+				}
+				if len(routes) != 1 {
+					t.Errorf("%s sent %v, want one read of its candidates' keys and routes (a _routes text)", target, sent)
+					continue
+				}
+				rows, err := database.Pool.Query(ctx, routes[0].sql, routes[0].arguments...)
+				if err != nil {
+					t.Fatalf("%s: run its routes read again: %v", target, err)
+				}
+				answered := 0
+				for rows.Next() {
+					answered++
+				}
+				if err := rows.Err(); err != nil {
+					t.Fatalf("%s: read its routes read's rows: %v", target, err)
+				}
+				if answered != *page.Total {
+					t.Errorf("%s: its routes read answers %d issues, want the %d of its total, the issues the roster keeps in that state",
+						target, answered, *page.Total)
+				}
+			}
+		}
+	}
+}
+
 // Each plain form of the /api/v2 list, on both routes, on the AccessTree and the Production
 // corpora, read as each of person-0, person-1 and person-2 (the pinned form as person-0, whose pins
 // the corpora hold) through every page of its answer at limit 250: each page's total is the count
