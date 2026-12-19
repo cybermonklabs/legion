@@ -1200,6 +1200,8 @@ const UNSTORED_WATCH_MS = 2_000;
 
 /** Requires that `page` got no frame carrying any of `range` while `UNSTORED_WATCH_MS` passed. */
 async function receivesNothingOf(page: OnePage, range: ClientClockRange, what: string) {
+  // No frame carrying the held edit may reach the page: a relay goes out within milliseconds of
+  // the apply where nothing holds it, so two seconds would show one.
   await page.page.waitForTimeout(UNSTORED_WATCH_MS);
   expect(
     page.transport.serverFrames().filter((frame) => carriesClocks(frame, range)).length,
