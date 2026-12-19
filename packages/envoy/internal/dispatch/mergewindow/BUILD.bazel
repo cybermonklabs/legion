@@ -110,6 +110,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/deliveryrank",
+        "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/mergebot",
