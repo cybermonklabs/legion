@@ -507,6 +507,7 @@ MODULES = {
         "Cores.Workflow.Faults.AwaitDropsOwed",
         "Cores.Workflow.Faults.AwaitLosesSince",
         "Cores.Workflow.Faults.ClarifySilent",
+        "Cores.Workflow.Faults.ClearedEntryMoves",
         "Cores.Workflow.Faults.CloseEarly",
         "Cores.Workflow.Faults.Compare",
         "Cores.Workflow.Faults.DeliveredDiscards",
@@ -670,6 +671,7 @@ MODULES = {
         "Cores.Workflow.UnmergedHeads",
         "Cores.Workflow.UnreadRules",
         "Cores.Workflow.Witnesses.ApprovalBool",
+        "Cores.Workflow.Witnesses.ClearedEntryReview",
         "Cores.Workflow.Witnesses.DoneInputs",
         "Cores.Workflow.Witnesses.DoneUnattested",
         "Cores.Workflow.Witnesses.DraftLinked",
@@ -836,6 +838,9 @@ MODULES = {
     "Cores.Workflow.Faults.ClarifySilent": [
         "Cores.Workflow.ClarifyFailure",
         "Cores.Workflow.MergedRejectionRules",
+    ],
+    "Cores.Workflow.Faults.ClearedEntryMoves": [
+        "Cores.Workflow.Witnesses.ClearedEntryReview",
     ],
     "Cores.Workflow.Faults.CloseEarly": [
         "Cores.Workflow.C5",
@@ -1513,6 +1518,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.ApprovalBool": [
         "Cores.Workflow.Witnesses.Round",
     ],
+    "Cores.Workflow.Witnesses.ClearedEntryReview": [
+        "Cores.Workflow.Witnesses.Round",
+    ],
     "Cores.Workflow.Witnesses.ConflictRead": [
         "Cores.Workflow.RoundObligation",
     ],
@@ -1717,6 +1725,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.ApprovalBool",
             "Cores.Workflow.Faults.AttestWaitKeepsOwed",
             "Cores.Workflow.Faults.ClarifySilent",
+            "Cores.Workflow.Faults.ClearedEntryMoves",
             "Cores.Workflow.Faults.ConflictArmStale",
             "Cores.Workflow.Faults.DoneEarly",
             "Cores.Workflow.Faults.DoneOnStalePass",
@@ -1775,6 +1784,7 @@ ENTRIES = {
             "Cores.Workflow.StartRunOnce",
             "Cores.Workflow.StepKeepsMerge",
             "Cores.Workflow.Witnesses.ApprovalBool",
+            "Cores.Workflow.Witnesses.ClearedEntryReview",
             "Cores.Workflow.Witnesses.ConflictRead",
             "Cores.Workflow.Witnesses.DoneUnattested",
             "Cores.Workflow.Witnesses.HeldReview",

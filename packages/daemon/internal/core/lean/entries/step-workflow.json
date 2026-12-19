@@ -125,7 +125,9 @@
       "Cores.Workflow.Witnesses.HeldReview",
       "Cores.Workflow.Faults.HeldReviewDropped",
       "Cores.Workflow.ClarifyFailure",
-      "Cores.Workflow.Faults.ClarifySilent"
+      "Cores.Workflow.Faults.ClarifySilent",
+      "Cores.Workflow.Witnesses.ClearedEntryReview",
+      "Cores.Workflow.Faults.ClearedEntryMoves"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8393,6 +8395,41 @@
       "name": "Workflow.Faults.HeldReviewDropped.control",
       "module": "Cores.Workflow.Faults.HeldReviewDropped",
       "test": "TestLean_Faults_HeldReviewDropped_control"
+    },
+    {
+      "name": "Workflow.Witnesses.ClearedEntryReview.cleared_review_moves_nothing",
+      "module": "Cores.Workflow.Witnesses.ClearedEntryReview",
+      "test": "TestLean_Witnesses_ClearedEntryReview_cleared_review_moves_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.ClearedEntryReview.given_review_moves_commit",
+      "module": "Cores.Workflow.Witnesses.ClearedEntryReview",
+      "test": "TestLean_Witnesses_ClearedEntryReview_given_review_moves_commit"
+    },
+    {
+      "name": "Workflow.Witnesses.ClearedEntryReview.promoted_review_moves_commit",
+      "module": "Cores.Workflow.Witnesses.ClearedEntryReview",
+      "test": "TestLean_Witnesses_ClearedEntryReview_promoted_review_moves_commit"
+    },
+    {
+      "name": "Workflow.Witnesses.ClearedEntryReview.promoted_old_review_moves_nothing",
+      "module": "Cores.Workflow.Witnesses.ClearedEntryReview",
+      "test": "TestLean_Witnesses_ClearedEntryReview_promoted_old_review_moves_nothing"
+    },
+    {
+      "name": "Workflow.Witnesses.ClearedEntryReview.review_moves_only_given",
+      "module": "Cores.Workflow.Witnesses.ClearedEntryReview",
+      "test": "TestLean_Witnesses_ClearedEntryReview_review_moves_only_given"
+    },
+    {
+      "name": "Workflow.Faults.ClearedEntryMoves.fires",
+      "module": "Cores.Workflow.Faults.ClearedEntryMoves",
+      "test": "TestLean_Faults_ClearedEntryMoves_fires"
+    },
+    {
+      "name": "Workflow.Faults.ClearedEntryMoves.control",
+      "module": "Cores.Workflow.Faults.ClearedEntryMoves",
+      "test": "TestLean_Faults_ClearedEntryMoves_control"
     }
   ],
   "faults": [
@@ -10866,6 +10903,16 @@
       "test": "TestLean_Faults_HeldReviewDropped_refutes",
       "valid": "Workflow.Witnesses.HeldReview.held_review_settles",
       "valid_test": "TestLean_Witnesses_HeldReview_held_review_settles"
+    },
+    {
+      "id": "cleared-entry-moves",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ClearedEntryMoves",
+      "refutes": "Workflow.Witnesses.ClearedEntryReview.ReviewMovesOnlyGiven",
+      "witness": "Workflow.Faults.ClearedEntryMoves.refutes",
+      "test": "TestLean_Faults_ClearedEntryMoves_refutes",
+      "valid": "Workflow.Witnesses.ClearedEntryReview.review_moves_only_given",
+      "valid_test": "TestLean_Witnesses_ClearedEntryReview_review_moves_only_given"
     }
   ]
 }

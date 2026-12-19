@@ -929,8 +929,9 @@ def startApproval (st : Stepping) (d : ReviewDecision) (rv : Review) : Stepping 
 
 /-- The decision `d` of a review of `pr` is written on each pull request of the round it decides (INFRA-3570 spec
 v109, R27, "A review round"; the engine's `decideEach`): on `pr` itself, and on each other pull request of the round at
-the head it was given at. The task's own is the review step's row's, where Legion's own review of the entry that stands
-also moves the commit the step read (R11; R27, "The commit that a review read"). Told marks stay with the run. -/
+the head it was given at. The task's own is the review step's row's, where Legion's own review of the entry that stands,
+its task given, also moves the commit the step read (R11; R27, "The commit that a review read"). Told marks stay with
+the run. -/
 def decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (own : Bool) (li : Nat) (linked : Bool)
     (entry : Run) : Stepping := Id.run do
   let mut st := st
@@ -940,7 +941,14 @@ def decideEach (st : Stepping) (t : Task) (rv : Review) (d : ReviewDecision) (ow
     let row := rowAt st.s.rows t.id place Reviewer
     let mut row := { row with decision := { d with toldHead := row.decision.toldHead, toldState := row.decision.toldState,
                                                    told := row.decision.told, stuck := row.decision.stuck } }
-    if own && rv.byApp && rv.entry != 0 && rv.entry == entry.entry then
+    -- Only the entry that stands with its task given moves the commit (`Run.given`, the loader's
+    -- `Given: run.Entry.Task != ""`, `corerun/workflowcore/load.go:666` on `origin/infra-3570/s3-review-round` at
+    -- 8ebab77c; `reviewHistory` reads `given` for the same purpose). The store's generation clear empties the entry's
+    -- task and keeps its number until the promotion raises the next entry (`record/store_generation.go:385-388` at
+    -- 3e5132c7), so a review from before a re-admission that names the cleared entry is of another run and moves
+    -- nothing (R27: "A review of another run moves nothing"; the deleted engine's `reviewedCommitStays`, which keeps
+    -- the commit where the run holds no entry's task, `workflow/review.go:1262-1265` at 3e5132c7).
+    if own && rv.byApp && rv.entry != 0 && rv.entry == entry.entry && entry.given then
       row := { row with reviewedHead := rv.head,
                         reviews := put row.reviews { claim := rv.claim, head := rv.head, entry := rv.entry }
                           fun x y => compare x.claim y.claim }
