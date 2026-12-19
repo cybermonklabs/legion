@@ -1,0 +1,223 @@
+package telemetry_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+// githubRateCase is the one-record case of R37's github_rate messages.
+var githubRateCase = filepath.Join("testdata", "one-record", "github-rate")
+
+// A github_rate message published again past the CI stream's duplicate window (2 minutes,
+// topology.CIEventsStream) is stored by the stream twice and is one row of events.github_rate,
+// keyed by its message id. The message is the github-rate case's first, sent as the lane's publish
+// sends it, with its message id as Nats-Msg-Id; the publish past the window is built anew, with a
+// new event_id, so the two copies differ in every byte but their id and payload. Controls: a
+// publish of the same id at once is a duplicate the stream drops, so the third publish is stored
+// only because it is past the window; and with the table's merges stopped, it holds a row of each
+// copy, so a key that kept copies apart would read two rows where FINAL reads one.
+func TestAGithubRateMessagePublishedPastTheDuplicateWindowIsOneRow(t *testing.T) {
+	store := migratedStore(t)
+	loaded, err := telemetrytest.LoadCase(githubRateCase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := store.Client(telemetrytest.Admin)
+	if err := admin.Exec(t.Context(), "SYSTEM STOP MERGES events.github_rate"); err != nil {
+		t.Fatal(err)
+	}
+	build := func() (subject string, data []byte, id string) {
+		t.Helper()
+		messages, err := loaded.Publishes[0].Messages()
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("the case's first publish makes %d messages, %v; want one", len(messages), err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(messages[0].Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		return messages[0].Subject, messages[0].Data, item.SourceEventID
+	}
+	info, err := store.JS.StreamInfo(testnatsstream.CIStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	window := info.Config.Duplicates
+	subject, first, id := build()
+	sent := time.Now()
+	for i, want := range []bool{false, true} {
+		ack, err := store.JS.Publish(subject, first, nats.MsgId(id))
+		if err != nil {
+			t.Fatalf("publish %d of %s: %v", i+1, id, err)
+		}
+		if ack.Duplicate != want {
+			t.Fatalf("publish %d of %s at once answered duplicate %t, want %t: the stream's %s window does not hold the id", i+1, id, ack.Duplicate, want, window)
+		}
+	}
+	t.Logf("%s: published, and again at once, which the stream's %s duplicate window dropped", id, window)
+	time.Sleep(time.Until(sent.Add(window + 5*time.Second)))
+	againSubject, again, againID := build()
+	if againSubject != subject || againID != id || string(again) == string(first) {
+		t.Fatalf("the message built again is on %s under %s, the same bytes %t; want the same subject and id, and a new envelope", againSubject, againID, string(again) == string(first))
+	}
+	ack, err := store.JS.Publish(subject, again, nats.MsgId(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack.Duplicate {
+		t.Fatalf("a publish of %s %s after the first answered duplicate, want it stored past the stream's %s window", id, time.Since(sent).Round(time.Second), window)
+	}
+	t.Logf("%s: published again %s after the first, past the window, and stored", id, time.Since(sent).Round(time.Second))
+	store.Settle(t)
+	stream, err := store.JS.StreamInfo(testnatsstream.CIStream, &nats.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored := stream.State.Subjects[subject]; stored != 2 {
+		t.Errorf("the stream holds %d messages on %s, want the 2 publishes past each other's window", stored, subject)
+	}
+	quoted := "'" + id + "'"
+	if copies := count(t, store, "SELECT count() FROM events.bus WHERE subject = '"+subject+"' AND JSONExtractString(body, 'source_event_id') = "+quoted); copies != 2 {
+		t.Errorf("events.bus holds %d copies of %s, want 2", copies, id)
+	}
+	if rows := count(t, store, "SELECT count() FROM events.github_rate FINAL WHERE message_id = "+quoted); rows != 1 {
+		t.Errorf("events.github_rate holds %d rows FINAL of %s, want 1", rows, id)
+	}
+	if rows := count(t, store, "SELECT count() FROM events.github_rate WHERE message_id = "+quoted); rows != 2 {
+		t.Errorf("control: events.github_rate holds %d rows of %s with merges stopped, want one for each of the 2 copies, so FINAL's one row is the key's doing", rows, id)
+	}
+	if err := admin.Exec(t.Context(), "SYSTEM START MERGES events.github_rate"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// githubRateTimeRule is the view's rule for a time field: RFC 3339 in UTC with Z, 0 to 9 fraction
+// digits, as events.github_rate_mv's query holds it.
+const githubRateTimeRule = `'^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z$'`
+
+// Each field out of the contract of INFRA-3663's intake plan v15 (section W1-I) makes its row
+// malformed and is counted in events.github_rate_malformed, which legion_reader reads: a time that
+// is not RFC 3339 in UTC with Z and 0 to 9 fraction digits (ten digits, the offset +00:00 or
+// another, a unix time as a string or as a number, a space for the T, an empty string, a month
+// that does not exist) holds null and names its field; so do previous_read_at set on seq 1 or null
+// on a later seq, leaving absent, a window's reset and a hold's until out of the form, a status
+// class GitHub's answers do not name, and a source that is not the program. A time in the form
+// reads to the nanosecond and names nothing. Each message is the case's first under a seq of its
+// own, built by the github-rate route and inserted as the reader inserts.
+// Control: the view with its time rule read best effort, as a table that took two encodings would
+// read it, stores the unix-seconds string as a time and names nothing, so the check can fail.
+func TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed(t *testing.T) {
+	store := migratedStore(t)
+	loaded, err := telemetrytest.LoadCase(githubRateCase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inForm = "2026-12-18 10:00:30.000000000"
+	set := func(key string, value any) func(map[string]any) {
+		return func(payload map[string]any) { payload[key] = value }
+	}
+	variants := []struct {
+		seq            uint64
+		change         func(payload map[string]any)
+		source         string
+		readAt, wanted string
+	}{
+		{1, set("previous_read_at", "2026-12-18T10:00:00Z"), "", inForm, "['previous_read_at']"},
+		{11, set("read_at", "2026-12-18T10:00:30Z"), "", inForm, "[]"},
+		{12, set("read_at", "2026-12-18T10:00:30.123456789Z"), "", "2026-12-18 10:00:30.123456789", "[]"},
+		{13, set("read_at", "2026-12-18T10:00:30.1234567891Z"), "", `\N`, "['read_at']"},
+		{14, set("read_at", "1797588030"), "", `\N`, "['read_at']"},
+		{15, set("read_at", 1797588030), "", `\N`, "['read_at']"},
+		{16, set("read_at", "2026-12-18T10:00:30+00:00"), "", `\N`, "['read_at']"},
+		{17, set("read_at", "2026-12-18T11:00:30+01:00"), "", `\N`, "['read_at']"},
+		{18, set("read_at", "2026-12-18 10:00:30"), "", `\N`, "['read_at']"},
+		{19, set("read_at", ""), "", `\N`, "['read_at']"},
+		{20, set("read_at", "2026-13-18T10:00:30Z"), "", `\N`, "['read_at']"},
+		{21, set("previous_read_at", nil), "", inForm, "['previous_read_at']"},
+		{22, func(payload map[string]any) { delete(payload, "leaving") }, "", inForm, "['leaving']"},
+		{23, set("windows", []any{map[string]any{"resource": "core", "limit": 15000, "remaining": 14990, "used": 10, "reset": "1797590516"}}), "", inForm, "['windows.reset']"},
+		{24, set("holds_set", []any{map[string]any{"hold_id": "installation:171974194@0", "scope_kind": "installation", "scope_id": "171974194",
+			"stops": "all", "stops_name": "", "started_at": "2026-12-18T10:00:12Z", "cause": "primary_limit", "detail": ""}}), "", inForm, "['holds_set.until']"},
+		{25, set("callers", []any{map[string]any{"caller": "api", "calls": []any{map[string]any{"resource": "core", "status_class": "200", "count": 1}}}}), "", inForm, "['callers.calls.status_class']"},
+		{26, func(map[string]any) {}, "broker", inForm, "['source']"},
+	}
+	insert := "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"
+	var want strings.Builder
+	malformed := map[string]int{}
+	for _, variant := range variants {
+		var payload map[string]any
+		if err := json.Unmarshal(loaded.Publishes[0].Payload, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["seq"] = variant.seq
+		if variant.seq != 1 {
+			payload["previous_read_at"] = "2026-12-18T10:00:00Z"
+		}
+		variant.change(payload)
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		messages, err := (telemetrytest.Publish{Route: "github-rate", Payload: data, Source: variant.source}).Messages()
+		if err != nil {
+			t.Fatal(err)
+		}
+		row, err := json.Marshal(map[string]string{"stream": testnatsstream.CIStream, "subject": messages[0].Subject, "body": string(messages[0].Data)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert += string(row) + "\n"
+		fmt.Fprintf(&want, "%d\t%s\t%s\n", variant.seq, variant.readAt, variant.wanted)
+		if field := strings.Trim(variant.wanted, "[]'"); field != "" {
+			malformed[field]++
+		}
+	}
+	if err := store.Client(telemetrytest.Connect).Exec(t.Context(), insert); err != nil {
+		t.Fatalf("insert the messages as the reader: %v", err)
+	}
+	const rows = "SELECT seq, read_at, malformed FROM events.github_rate FINAL ORDER BY seq"
+	if got := store.Query(t, telemetrytest.DispatchReader, rows); got != strings.TrimSuffix(want.String(), "\n") {
+		t.Errorf("events.github_rate holds (seq, read_at, malformed):\n%s\nwant:\n%s", got, want.String())
+	}
+	var counted strings.Builder
+	for _, field := range []string{"callers.calls.status_class", "holds_set.until", "leaving", "previous_read_at", "read_at", "source", "windows.reset"} {
+		fmt.Fprintf(&counted, "%s\t%d\n", field, malformed[field])
+	}
+	if got := store.Query(t, telemetrytest.Reader, "SELECT field, sum(messages) FROM events.github_rate_malformed GROUP BY field ORDER BY field"); got != strings.TrimSuffix(counted.String(), "\n") {
+		t.Errorf("legion_reader reads in events.github_rate_malformed (field, messages):\n%s\nwant:\n%s", got, counted.String())
+	}
+
+	admin := store.Client(telemetrytest.Admin)
+	query := store.Query(t, telemetrytest.Admin, "SELECT as_select FROM system.tables WHERE database = 'events' AND name = 'github_rate_mv'")
+	query = strings.NewReplacer(`\n`, "\n", `\'`, "'", `\\`, `\`).Replace(query)
+	if n := strings.Count(query, githubRateTimeRule); n != 1 {
+		t.Fatalf("control: the view's query holds the time rule %d times, want once:\n%s", n, query)
+	}
+	for _, statement := range []string{
+		"DROP VIEW events.github_rate_mv SYNC",
+		"CREATE MATERIALIZED VIEW events.github_rate_mv TO events.github_rate DEFINER = CURRENT_USER SQL SECURITY DEFINER AS " + strings.Replace(query, githubRateTimeRule, "'.*'", 1),
+		"TRUNCATE TABLE events.github_rate SYNC",
+	} {
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("control: %s: %v", statement, err)
+		}
+	}
+	if err := store.Client(telemetrytest.Connect).Exec(t.Context(), insert); err != nil {
+		t.Fatalf("control: insert the messages as the reader: %v", err)
+	}
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT read_at, malformed FROM events.github_rate FINAL WHERE seq = 14"); got != inForm+"\t[]" {
+		t.Errorf("control: the view read best effort stores the unix-seconds string as %q, want the time %s with nothing malformed, so the check could fail", got, inForm)
+	} else {
+		t.Logf("control: the view read best effort stores the unix-seconds string as the time %s and names nothing malformed", inForm)
+	}
+}

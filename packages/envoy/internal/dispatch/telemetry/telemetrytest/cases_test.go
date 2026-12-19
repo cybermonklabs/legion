@@ -90,3 +90,73 @@ func TestAWorkflowJobPublishIsTheEnvelopeTheCILaneStores(t *testing.T) {
 		})
 	}
 }
+
+// A github-rate publish is the message INFRA-3663's intake plan (section W1-I) defines: on the
+// subject I1 gives each scope, the account made one subject token; source the payload's program;
+// source_event_id and dedupe_key the id I3 builds, with process_started_at in unix nanoseconds;
+// and the payload compact. Each build mints a new event_id, which names no copy: the id stays.
+// Where the publish gives a subject, an id or a source, the message takes it instead.
+func TestAGithubRatePublishIsTheMessageTheIntakePlanDefines(t *testing.T) {
+	t.Parallel()
+	payload := func(scopeKind, scopeID string) json.RawMessage {
+		return json.RawMessage(`{"scope_kind": "` + scopeKind + `", "scope_id": "` + scopeID + `", "app_id": 5341305, "installation_id": 171974194,
+			"account": "acme.widgets", "deployment": "dispatch", "project": "", "program": "dispatch", "process": "dispatch-6b9f7c-x2k4p:1",
+			"process_started_at": "2026-12-18T09:58:00.123456789Z", "seq": 7, "read_at": "2026-12-18T10:06:30Z",
+			"previous_read_at": "2026-12-18T10:05:30Z", "leaving": false, "windows": [], "callers": [], "holds_set": []}`)
+	}
+	const started = "1797587880123456789"
+	for _, row := range []struct {
+		name                         string
+		publish                      Publish
+		subject, id, source, summary string
+	}{
+		{"installation", Publish{Route: "github-rate", Payload: payload("installation", "171974194")},
+			"notifications.ci.acme_widgets._.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p:1." + started + ".installation.171974194.7", "dispatch", "github_rate dispatch installation 171974194 seq 7"},
+		{"app", Publish{Route: "github-rate", Payload: payload("app", "5341305")},
+			"notifications.ci._app.5341305.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p:1." + started + ".app.5341305.7", "dispatch", "github_rate dispatch app 5341305 seq 7"},
+		{"none", Publish{Route: "github-rate", Payload: payload("none", "dispatch")},
+			"notifications.ci._none.dispatch.github_rate", "github-rate.dispatch.dispatch.dispatch-6b9f7c-x2k4p:1." + started + ".none.dispatch.7", "dispatch", "github_rate dispatch none dispatch seq 7"},
+		{"given", Publish{Route: "github-rate", Payload: payload("none", "dispatch"), Subject: "notifications.ci._none.other.github_rate", ID: "github-rate.given", Source: "broker"},
+			"notifications.ci._none.other.github_rate", "github-rate.given", "broker", "github_rate dispatch none dispatch seq 7"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			first, err := row.publish.Messages()
+			if err != nil {
+				t.Fatal(err)
+			}
+			again, err := row.publish.Messages()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(first) != 1 || len(again) != 1 {
+				t.Fatalf("Messages() = %d and %d messages, want one each", len(first), len(again))
+			}
+			var got, second contracts.Envelope
+			if err := json.Unmarshal(first[0].Data, &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(again[0].Data, &second); err != nil {
+				t.Fatal(err)
+			}
+			if first[0].Subject != row.subject || got.Topic != row.subject {
+				t.Errorf("subject %q, topic %q; want %q", first[0].Subject, got.Topic, row.subject)
+			}
+			if got.SourceEventID != row.id || got.DedupeKey != row.id || got.Source != row.source || got.PayloadSummary != row.summary {
+				t.Errorf("source_event_id %q, dedupe_key %q, source %q, summary %q; want the id %q, the id, %q and %q", got.SourceEventID, got.DedupeKey, got.Source, got.PayloadSummary, row.id, row.source, row.summary)
+			}
+			if want, _ := compact(row.publish.Payload); got.Payload != want {
+				t.Errorf("payload %s, want the case's payload compact %s", got.Payload, want)
+			}
+			if got.EventID == "" || got.EventID == second.EventID || second.SourceEventID != got.SourceEventID {
+				t.Errorf("two builds carry event_id %q and %q and ids %q and %q; want a new event_id each and one id", got.EventID, second.EventID, got.SourceEventID, second.SourceEventID)
+			}
+		})
+	}
+	if _, err := (Publish{Route: "github-rate", Payload: json.RawMessage(`{"scope_kind": "installation", "account": "a", "program": "dispatch", "process_started_at": "1797587880"}`)}).Messages(); err == nil {
+		t.Error("a publish whose process_started_at is no RFC 3339 time and that gives no id built a message, want an error asking for its id")
+	}
+	if _, err := (Publish{Route: "github-rate", Payload: payload("user", "1")}).Messages(); err == nil {
+		t.Error("a publish of scope_kind user built a message, want an error: I1 gives that scope no subject")
+	}
+}

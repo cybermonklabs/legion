@@ -29,7 +29,8 @@ import (
 // Publish is one recorded owner event, as a case file holds it: the route its producer publishes
 // it through and what that route takes.
 type Publish struct {
-	// Route is dispatch-outbox, listener-publish, github-webhook, github-workflow-job or stored.
+	// Route is dispatch-outbox, listener-publish, github-webhook, github-workflow-job, github-rate
+	// or stored.
 	Route string `json:"route"`
 
 	// dispatch-outbox: Event is the row of Dispatch's event log (model.Event's JSON) and Slug the
@@ -62,8 +63,15 @@ type Publish struct {
 	BodyBytes int    `json:"body_bytes"`
 	Marker    string `json:"marker"`
 
-	// stored: the subject and, in Body, the bytes as the stream stores them.
+	// stored: the subject and, in Body, the bytes as the stream stores them. github-rate: where
+	// set, the subject the message goes on in place of the one I1 of INFRA-3663's intake plan
+	// gives its scope.
 	Subject string `json:"subject"`
+
+	// github-rate: Payload is the message's payload, I3 of INFRA-3663's intake plan (section
+	// W1-I), and ID, where set, the message id in place of the one I3 builds from the payload.
+	// Source, where set, is the envelope's source in place of the payload's program.
+	ID string `json:"id"`
 
 	// Path is the case file the publish was read from (LoadCase).
 	Path string `json:"-"`
@@ -81,6 +89,8 @@ type Publish struct {
 //     contracts.GithubWorkflowJobEnvelope over GitHub's body as sent (WorkflowJobBody), or, with
 //     Marker, contracts.GithubCIMarkerEnvelope naming that body's size and the reason, as the
 //     webhook route stores a delivery past the hub's max payload;
+//   - github-rate: a program's GitHub API use message of one scope, as INFRA-3663's intake plan
+//     (section W1-I) defines it and the CI lane's publish carries it (GithubRateMessage);
 //   - stored: the body on the subject, as is.
 func (p Publish) Messages() ([]Message, error) {
 	switch p.Route {
@@ -154,6 +164,12 @@ func (p Publish) Messages() ([]Message, error) {
 			return nil, err
 		}
 		return []Message{{Subject: item.Topic, Data: data}}, nil
+	case "github-rate":
+		message, err := p.GithubRateMessage()
+		if err != nil {
+			return nil, err
+		}
+		return []Message{message}, nil
 	case "stored":
 		if p.Subject == "" || len(p.Body) == 0 {
 			return nil, errors.New("stored: a subject and a body are required")
@@ -164,7 +180,7 @@ func (p Publish) Messages() ([]Message, error) {
 		}
 		return []Message{{Subject: p.Subject, Data: []byte(body)}}, nil
 	}
-	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook, github-workflow-job or stored", p.Route)
+	return nil, fmt.Errorf("no route %q: want dispatch-outbox, listener-publish, github-webhook, github-workflow-job, github-rate or stored", p.Route)
 }
 
 // WorkflowJobBody is a github-workflow-job publish's body as GitHub sends it: Body compact, and,
@@ -323,6 +339,7 @@ var TypedTables = map[string]TypedTable{
 	"ci_jobs":              {Owner: "repository, run_id, run_attempt, job_id", Lane: "notifications.ci.>"},
 	"ci_runs":              {Owner: "repository, run_id, run_attempt", Lane: "notifications.ci.>"},
 	"ci_markers":           {Owner: "repository, delivery_id", Lane: "notifications.ci.>"},
+	"github_rate":          {Owner: "message_id", Lane: "notifications.ci.>"},
 	"envoy_delivery_ends":  {Owner: "session_id, stream_id, stream_seq", Lane: "notifications.envoy.refused_message_end.>"},
 }
 
