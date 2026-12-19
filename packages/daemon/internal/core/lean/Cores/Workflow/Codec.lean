@@ -521,7 +521,7 @@ instance : Wire Report where
   put x rest := Wire.put x.key <| Wire.put x.claim <| Wire.put x.role <| Wire.put x.task <|
     Wire.put x.generation <| Wire.put x.serving <| Wire.put x.claimHolds <| Wire.put x.entry <|
     Wire.put x.commit <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.returnTo <|
-    Wire.put x.failedTasks <| Wire.put x.body <| Wire.put x.write <| Wire.put x.record <|
+    Wire.put x.failedTasks <| Wire.put x.body <| Wire.put x.record <|
     Wire.put x.version <| Wire.put x.session <| Wire.put x.gitHubUnread <| Wire.put x.rating <|
     Wire.put x.reason <| Wire.put x.mustRate <| Wire.put x.ownClaim <| Wire.put x.read rest
   get bs := do
@@ -539,7 +539,6 @@ instance : Wire Report where
     let (returnTo, bs) ← Wire.get (α := Int64) bs
     let (failedTasks, bs) ← Wire.get (α := List String) bs
     let (body, bs) ← Wire.get (α := String) bs
-    let (write, bs) ← Wire.get (α := Write) bs
     let (record, bs) ← Wire.get (α := String) bs
     let (version, bs) ← Wire.get (α := Int64) bs
     let (session, bs) ← Wire.get (α := String) bs
@@ -550,7 +549,7 @@ instance : Wire Report where
     let (ownClaim, bs) ← Wire.get (α := Bool) bs
     let (read, bs) ← Wire.get (α := AttestationRead) bs
     pure (⟨key, claim, role, task, generation, serving, claimHolds, entry, commit, verdict, summary,
-      returnTo, failedTasks, body, write, record, version, session, gitHubUnread, rating, reason,
+      returnTo, failedTasks, body, record, version, session, gitHubUnread, rating, reason,
       mustRate, ownClaim, read⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
@@ -1007,10 +1006,10 @@ instance : Mark Report where
     Mark.mark (p + 4) x.task, Mark.mark (p + 5) x.generation, Mark.mark (p + 6) x.serving,
     Mark.mark (p + 7) x.claimHolds, Mark.mark (p + 8) x.entry, Mark.mark (p + 9) x.commit,
     Mark.mark (p + 10) x.verdict, Mark.mark (p + 11) x.summary, Mark.mark (p + 12) x.returnTo,
-    Mark.mark (p + 13) x.failedTasks, Mark.mark (p + 14) x.body, Mark.mark (p + 15) x.write,
-    Mark.mark (p + 16) x.record, Mark.mark (p + 17) x.version, Mark.mark (p + 18) x.session,
-    Mark.mark (p + 19) x.gitHubUnread, Mark.mark (p + 20) x.rating, Mark.mark (p + 21) x.reason,
-    Mark.mark (p + 22) x.mustRate, Mark.mark (p + 23) x.ownClaim, Mark.mark (p + 24) x.read⟩
+    Mark.mark (p + 13) x.failedTasks, Mark.mark (p + 14) x.body,
+    Mark.mark (p + 15) x.record, Mark.mark (p + 16) x.version, Mark.mark (p + 17) x.session,
+    Mark.mark (p + 18) x.gitHubUnread, Mark.mark (p + 19) x.rating, Mark.mark (p + 20) x.reason,
+    Mark.mark (p + 21) x.mustRate, Mark.mark (p + 22) x.ownClaim, Mark.mark (p + 23) x.read⟩
 
 instance : Mark WorkPoint where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩

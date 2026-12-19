@@ -22,7 +22,7 @@ func TestAPassAtANewHeadDropsTheOnMainFact(t *testing.T) {
 		want bool
 	}{{"a2", false}, {"a1", true}} {
 		pass := Report{Key: "a-pass-" + c.head, Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3,
-			Entry: 2, Commit: c.head, Summary: "fixed", Body: `{"head":"` + c.head + `"}`, Write: WriteWritten,
+			Entry: 2, Commit: c.head, Summary: "fixed", Body: `{"head":"` + c.head + `"}`,
 			Record: "rec-a", Version: 1, Session: "s-impl"}
 		got, _ := Step(back, NewReport(400, pass))
 		a := taskIn(t, got, "a")

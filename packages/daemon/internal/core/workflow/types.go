@@ -349,15 +349,6 @@ type WorkPoint struct {
 	Episode int64
 }
 
-// Write is the outcome of the completion route's write of a report's handoff record, made before
-// the fact.
-type Write string
-
-const (
-	WriteNone    Write = ""
-	WriteWritten Write = "written"
-)
-
 type Report struct {
 	Key          string
 	Claim        string
@@ -373,7 +364,6 @@ type Report struct {
 	ReturnTo     int64
 	FailedTasks  []string
 	Body         string
-	Write        Write
 	Record       string
 	Version      int64
 	Session      string

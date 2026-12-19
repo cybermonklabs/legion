@@ -69,7 +69,7 @@ func wfReport(role string, verdict, body string) workflow.Report {
 	r := workflow.Report{Key: role + "-" + verdict, Claim: wfClaim(role), Role: role, Task: "a", Generation: 3,
 		Serving: 3, Entry: 1, Commit: "h2", Verdict: verdict, Body: body}
 	if body != "" {
-		r.Write, r.Record, r.Version, r.Session = workflow.WriteWritten, "rec-"+r.Key, 1, "s-"+role
+		r.Record, r.Version, r.Session = "rec-"+r.Key, 1, "s-"+role
 	}
 	return r
 }

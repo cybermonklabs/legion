@@ -155,7 +155,7 @@ func TestAPullRequestEventAtTheHeldCommitMovesTheImplementationOn(t *testing.T) 
 	r.seedPullRequest(record.PullRequest{State: record.PullRequestOpen, HeadSHA: "h-old"})
 	implementer := runOf(t, r.load(workflow.Event{}), string(claim.RoleImplementer))
 	report := workflow.Report{Key: "handoff:LEGION-208:7:7:7:implementer:implementing:default:0:1:c2:", Claim: implementer.Claim, Role: "implementer",
-		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Write: workflow.WriteWritten, Record: "rec-implement",
+		Task: "default", Generation: 7, Serving: 7, Entry: 1, Commit: "c2", Body: `{"head":"c2"}`, Record: "rec-implement",
 		Version: 1, Session: "ses-implementer", GitHubUnread: true}
 	held := r.apply(report.Key, workflow.NewReport(0, report))
 	heldEffects := workflowEffects(held.Effects)

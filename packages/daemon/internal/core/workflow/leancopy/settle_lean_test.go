@@ -86,7 +86,8 @@ func TestLean_owed_start_not_checked_again(t *testing.T) {
 var startAgentExclusive = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentExclusive",
 	"Workflow.handoff_decides_one_live_start", "Workflow.handoff_keeps_one_live_start", "Workflow.oneLiveStart_of",
 	"Workflow.SnapshotFault.snapshot_with_y_holds", "Workflow.SnapshotFault.snapshot_with_y_by_theorem",
-	"Workflow.SnapshotFault.snapshot_without_y_breaks")
+	"Workflow.SnapshotFault.snapshot_without_y_breaks", "Workflow.MergerHandOff.two_starts_owed",
+	"Workflow.MergerHandOff.two_starts_by_theorem", "Workflow.MergerHandOff.owed_beside_live_start")
 
 func TestLean_handoff_decides_one_live_start(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.handoff_decides_one_live_start")
@@ -103,6 +104,15 @@ func TestLean_SnapshotFault_snapshot_with_y_by_theorem(t *testing.T) {
 }
 func TestLean_SnapshotFault_snapshot_without_y_breaks(t *testing.T) {
 	startAgentExclusive.Check(t, "Workflow.SnapshotFault.snapshot_without_y_breaks")
+}
+func TestLean_MergerHandOff_two_starts_owed(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.MergerHandOff.two_starts_owed")
+}
+func TestLean_MergerHandOff_two_starts_by_theorem(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.MergerHandOff.two_starts_by_theorem")
+}
+func TestLean_MergerHandOff_owed_beside_live_start(t *testing.T) {
+	startAgentExclusive.Check(t, "Workflow.MergerHandOff.owed_beside_live_start")
 }
 
 var startAgentStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentStep",
@@ -852,4 +862,46 @@ func TestLean_Faults_LateReportTaken_controls(t *testing.T) {
 }
 func TestLean_Faults_LateReportTaken_refutes(t *testing.T) {
 	saLateReportTaken.Check(t, "Workflow.Faults.LateReportTaken.refutes")
+}
+
+var heldRelease = leanlink.NewTheorems("../../lean", "Cores.Workflow.HeldRelease",
+	"Workflow.HeldRelease.agent_available_none_ready", "Workflow.HeldRelease.close_releases_held",
+	"Workflow.HeldRelease.close_starts_earliest", "Workflow.HeldRelease.fixed_starts_a",
+	"Workflow.HeldRelease.fixed_releases")
+
+func TestLean_HeldRelease_agent_available_none_ready(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.agent_available_none_ready")
+}
+func TestLean_HeldRelease_close_releases_held(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_releases_held")
+}
+func TestLean_HeldRelease_close_starts_earliest(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.close_starts_earliest")
+}
+func TestLean_HeldRelease_fixed_starts_a(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_starts_a")
+}
+func TestLean_HeldRelease_fixed_releases(t *testing.T) {
+	heldRelease.Check(t, "Workflow.HeldRelease.fixed_releases")
+}
+
+var heldReleaseEarly = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HeldReleaseEarly",
+	"Workflow.Faults.HeldReleaseEarly.fires", "Workflow.Faults.HeldReleaseEarly.fixed",
+	"Workflow.Faults.HeldReleaseEarly.refutes", "Workflow.Faults.HeldReleaseEarly.control_point",
+	"Workflow.Faults.HeldReleaseEarly.control_join")
+
+func TestLean_Faults_HeldReleaseEarly_fires(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fires")
+}
+func TestLean_Faults_HeldReleaseEarly_fixed(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.fixed")
+}
+func TestLean_Faults_HeldReleaseEarly_refutes(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.refutes")
+}
+func TestLean_Faults_HeldReleaseEarly_control_point(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_point")
+}
+func TestLean_Faults_HeldReleaseEarly_control_join(t *testing.T) {
+	heldReleaseEarly.Check(t, "Workflow.Faults.HeldReleaseEarly.control_join")
 }

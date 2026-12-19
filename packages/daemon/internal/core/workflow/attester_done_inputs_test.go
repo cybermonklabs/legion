@@ -25,7 +25,7 @@ func doneInput(id, claim, head string) Task {
 // inputs it failed, its read holding inputs at their heads.
 func attesterFail(task, claim string, place int64, head string, inputs []Input, failed []string) Report {
 	return Report{Key: task + "-fail", Claim: claim, Role: Tester, Task: task, Generation: 3, Serving: 3, Entry: 1,
-		Commit: head, Verdict: VerdictFail, Summary: "tests fail", Body: failBody, Write: WriteWritten,
+		Commit: head, Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
 		Record: "rec-" + task, Version: 1, Session: "s-tester", FailedTasks: failed,
 		Read: AttestationRead{Task: task, Position: place, Entry: 1, Attempt: 1, Head: head, Inputs: inputs}}
 }
@@ -128,7 +128,7 @@ func TestAFailureRevokesADoneInputNotOnMain(t *testing.T) {
 	got.PullRequest = PullRequest{State: PullRequestOpen, Head: "a2", Number: 11, Task: "a"}
 	changeTask(t, &got, "a", func(a *Task) { a.PullHead = "a2" })
 	repair := Report{Key: "a-impl", Claim: cImplA, Role: Implementer, Task: "a", Generation: 3, Serving: 3, Entry: owe.Entry,
-		Commit: "a2", Summary: "implemented", Body: implBody, Write: WriteWritten, Record: "rec-a", Version: 2, Session: "s-impl-a"}
+		Commit: "a2", Summary: "implemented", Body: implBody, Record: "rec-a", Version: 2, Session: "s-impl-a"}
 	got, effects = Step(got, NewReport(300, repair))
 	if a = taskIn(t, got, "a"); a.State != TaskPassed || a.PassedHead != "a2" {
 		t.Fatalf("after its repair input a is %s at passed head %s, want passed at a2", a.State, a.PassedHead)

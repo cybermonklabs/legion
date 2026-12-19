@@ -56,7 +56,7 @@ def mergedIntoBase : State :=
 def plannerReport : Event := NewReport 200
   { (default : Report) with
     key := "planner-1", claim := "p", role := Planner, task := "a", generation := 3, serving := 3, entry := 1
-    commit := "h2", body := "{}", write := WriteWritten, record := "rec", version := 1, session := "s" }
+    commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
 
 theorem merged_into_issue_base_enters_merge :
     mergedIntoBase.pullRequest.state = PullRequestMerged ∧ mergedIntoBase.pullRequest.mergedIntoIssueBase = true ∧

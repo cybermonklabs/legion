@@ -37,7 +37,7 @@ func TestReturningToBusyAgentOpensBoundedStartObligation(t *testing.T) {
 		},
 	}
 	report := workflow.Report{Key: "tester-fail-to", Claim: "LEG-7/tester", Role: workflow.Tester, Task: "a", Generation: 3, Serving: 3, Entry: 1,
-		Commit: "h2", Verdict: workflow.VerdictFail, Summary: "tests fail", Body: `{"head":"h2","verdict":"fail"}`, Write: workflow.WriteWritten,
+		Commit: "h2", Verdict: workflow.VerdictFail, Summary: "tests fail", Body: `{"head":"h2","verdict":"fail"}`,
 		Record: "rec-test", Version: 1, Session: "s-tester", ReturnTo: 2}
 	next, effects := workflow.Step(state, workflow.NewReport(200, report))
 	if next.Tasks[0].At != 2 || next.Tasks[0].Wait != workflow.WaitAgent {

@@ -57,7 +57,7 @@ def attesterFail (task : String) (place : Int64) (head : String) (inputs : List 
     Report :=
   { (default : Report) with
     key := task ++ "-fail", claim := cTester, role := Tester, task, generation := 3, serving := 3, entry := 1,
-    commit := head, verdict := VerdictFail, summary := "tests fail", body := failBody, write := WriteWritten,
+    commit := head, verdict := VerdictFail, summary := "tests fail", body := failBody,
     record := "rec-" ++ task, version := 1, session := "s-tester", failedTasks := failed,
     read := { task := task, position := place, entry := 1, attempt := 1, head := head, inputs := inputs } }
 

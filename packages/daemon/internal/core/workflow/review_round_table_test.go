@@ -162,7 +162,7 @@ func TestRoundHeadGap(t *testing.T) {
 			Rows: []Row{{Task: "d", Place: 1, Role: Reviewer, Decision: d}}}
 	}
 	report := Report{Key: "reviewer-1", Claim: "v", Role: Reviewer, Task: "d", Generation: 3, Serving: 3, Entry: 1, Commit: "h1",
-		Body: "{}", Write: WriteWritten, Record: "rec", Version: 1, Session: "s"}
+		Body: "{}", Record: "rec", Version: 1, Session: "s"}
 	for _, c := range []struct {
 		name string
 		d    ReviewDecision

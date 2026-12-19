@@ -151,13 +151,18 @@ func DispatchParentChangedInFact(ctx context.Context) bool {
 // (retroReported), the starts the fact made of the issue's steps go to the core, which decides each
 // (CoreEvents.Start, giveStarts), and the core settles the issue (CoreEvents.Settle): its
 // attestations, its own runs that are over, of every generation and the boot's uncounted ones among
-// them, its own retro held for its children, its own join waits a re-admission carried, and the
-// agents the fact freed. Where that settle ended a run of the issue, in any phase, the start of its
-// next change is judged again then (changeAfterRunEnds), since a next change waits for no run of its
-// issue to be open (startChangeIfDue). What the engine settles of the issues around them, before the
-// core settles them, is the tree's part, which no core decides yet (settleBeside). An issue a settle
-// writes is settled in turn, and so is each issue a handed start of a later turn is of. A second
-// settle of one fact settles nothing.
+// them, its own retro held for its children, and its own join waits a re-admission carried. Where
+// that settle ended a run of the issue, in any phase, the start of its next change is judged again
+// then (changeAfterRunEnds), since a next change waits for no run of its issue to be open
+// (startChangeIfDue). Once each start the turn handed is given (giveStarts), the starts the settles
+// made among them, the core hands on the agents the fact freed of each issue the turn settled
+// (CoreEvents.AgentAvailable), as the engine's own settle handed them on after its starts
+// (handOnAgents): a start the settle made waits behind each start held for its agent already, and
+// stops holding that agent as it does, so the hand-on then starts the earliest held start whose
+// agent is free (the held release, Cores/Workflow/HeldRelease.lean). What the engine settles of the
+// issues around them, before the core settles them, is the tree's part, which no core decides yet
+// (settleBeside). An issue a settle writes is settled in turn, and so is each issue a handed start
+// of a later turn is of. A second settle of one fact settles nothing.
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	runs, ok := ctx.Value(factRunsKey{}).(*factRuns)
 	if !ok || runs.settled {
@@ -193,6 +198,11 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 		}
 		if err := e.giveStarts(ctx, tx, runs, ""); err != nil {
 			return err
+		}
+		for _, key := range own {
+			if err := e.coreEvents.AgentAvailable(ctx, tx, key, "settle:"+key); err != nil {
+				return err
+			}
 		}
 	}
 }
