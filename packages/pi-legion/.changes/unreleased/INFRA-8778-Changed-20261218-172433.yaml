@@ -1,10 +1,9 @@
 kind: Changed
 body: |-
-  The `legion-pr-state` skill's check-results reference no longer has a role copy each head's
-  `Pull request line` into the pull request body. Each body holds one `Checks:` line that names
-  `dispatch results --issue <issue>` and the pull request's full head commit, which the role that
-  owns the body writes at its handoff. The skill scenarios seed that one line, and tester-proof
-  fails a run that edits the pull request body after its `dispatch result`.
+  The skill scenarios seed one `Checks:` line in the pull request body, which names
+  `dispatch results --issue <issue>` and the pull request's full head commit, in place of a line
+  per result. tester-proof fails a run that records no `dispatch result`, and one that edits the
+  pull request body after its first recorded `dispatch result`.
 time: 2026-12-18T17:24:33Z
 custom:
   Issue: INFRA-8778
