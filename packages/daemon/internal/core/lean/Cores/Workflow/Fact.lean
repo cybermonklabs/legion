@@ -10,19 +10,25 @@ INFRA-6532. A **fact** is what the engine applies to one issue in one transactio
 is, in order:
 
 1. its **acts**: the engine's writes (`EngineWrite`) and the core's events, as the fact's handlers make them;
-2. its **close** (`corerun/workflowcore/events.go:68-87`, `Events.Settle`, from `workflow/run_end.go:121-165`):
-   - the core's `Settle`, applied as its own runner apply;
-   - that apply's end (`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:155-164`): the starts its effects queued
-     (`runStarts`: `record.StartRun`, the run ends its `end_step`s name) and the engine's start of each task the
-     `Settle` made ready (`runReady`, `carry.go:708-724`, through `Engine.StartReady` and `startReady`,
-     `workflow/tasks.go:96`: the task moves to its first step and its role starts, its start handed to the core where
-     its agent is busy): the acts `CloseAct` names;
-   - then `AgentAvailable` at the issue's generation, as its own runner apply.
+2. its **close**, as #10082's engine runs it at its head 0d2156a2 (`Engine.SettleFact`, `workflow/run_end.go:161-197`,
+   which calls `Events.Settle`, `corerun/workflowcore/events.go:65-81`, then gives the fact's hand-offs, `giveStarts`,
+   `run_end.go:184, 194, 331-366`):
+   - the core's `Settle`, applied as its own runner apply (`events.go:74`);
+   - the engine's acts at that apply's end (`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:159-168`): the run
+     ends and starts its effects queued (`runStarts`, `carry.go:844-870`: each owed start a nested `SettleStart` apply,
+     then `record.StartRun`, `workflow/steps.go:342-369`), and the start of each task the `Settle` made ready
+     (`runReady`, `carry.go:767-783`; `startReady`, `workflow/tasks.go:96-222`), whose hand-off to the core it only
+     queues (`handOff`, `workflow/effects_tasks.go:83-93`): the acts `mid`, each a `CloseAct`;
+   - `AgentAvailable` at the issue's generation, as its own runner apply (`events.go:77`);
+   - the engine's acts after it: that apply's own end (its `runStarts` and `runReady`), then each queued hand-off, a
+     `SettleStart` and an `AwaitAgent` (`giveStarts`, `run_end.go:346-352`), a free agent's start then a `SettleStart`
+     and its run's start (`carry.go:303-304`, `Engine.StartHandedStep`): the acts `post`, each a `CloseAct`.
 
-Citations are at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`). Main decided this shape on 2026-12-18 (option
-(a): a guarantee over a fact the runner does not apply proves nothing about the runner); LEGION agreed the guarantee's
-fact on 2026-12-17 22:45Z as the event, then `Settle`, then `AgentAvailable`, which this shape refines with the writes
-the runner makes between them.
+Citations of the close are at #10082's head 0d2156a2, the rest at daemon-cutover 8ddf85a2 (`packages/daemon/internal/`)
+where they do not say. Main decided this shape on 2026-12-18 (option (a): a guarantee over a fact the runner does not
+apply proves nothing about the runner) and its order on 2026-12-19 (the guarantee is stated at a fact's close over Go's
+acts); LEGION agreed the guarantee's fact on 2026-12-17 22:45Z as the event, then `Settle`, then `AgentAvailable`, which
+this shape refines with the writes the runner makes between and after them.
 
 The names are in namespace `Workflow.Progress`.
 -/
@@ -227,6 +233,49 @@ def handedOff (s s' : State) : List (String × Int64) := (idleSteps s').filter f
 /-- Every effect a step mints has an id above 0: the store's `check (id > 0)` on the effects the runner keeps. -/
 def IdsPositive (effects : List Effect) : Prop := ∀ f ∈ effects, 0 < f.id
 
+/-- The task a ready task's start leaves waiting for the join of its needs: at its first step (place 1), running, its
+step waiting for its join at its next attempt, whose `task_branch` row the start queued (`EngineWrite.readyJoin`). -/
+def joinWaiting (t : Task) : Task :=
+  { t with «at» := 1, wait := WaitJoin, joinAttempt := t.joinAttempt + 1, joinUnqueued := false }
+
+/-- A row with its handoff cleared (`phaseHandoff{}.onto`, `workflow/effects_handoffs.go:87-123` at #10082's head
+0d2156a2): no commit, record, version, report, session, verdict, summary, decision or completion; its claim, rounds,
+rating, reason, failed tasks, reviewed head and reviews kept. -/
+def clearedRow (r : Row) : Row :=
+  { r with commit := "", record := "", version := 0, report := "", session := "", verdict := "", summary := "",
+           decision := default, completed := 0 }
+
+/-- The rows and linked pull requests `clearHandoff` leaves (`workflow/effects_handoffs.go:14-85` at #10082's head
+0d2156a2): each row as it was, or a row of the task `id` with its handoff cleared (`clearedRow`), its review history
+kept or read again (`:43-49`); each linked pull request as it was but its review decision, kept or emptied
+(`clearLinkedDecisions`, `:56-85`, at a reviewer's start). -/
+def HandoffCleared (s : State) (id : String) (rows : List Row) (linked : List PullRequest) : Prop :=
+  rows.length = s.rows.length ∧
+    (∀ k, k < rows.length → rows.getD k default = s.rows.getD k default ∨
+      ((s.rows.getD k default).task = id ∧
+        rows.getD k default = { clearedRow (s.rows.getD k default) with reviews := (rows.getD k default).reviews })) ∧
+    linked.length = s.linked.length ∧
+    ∀ k, k < linked.length →
+      linked.getD k default = { s.linked.getD k default with decision := (linked.getD k default).decision } ∧
+        ((linked.getD k default).decision = (s.linked.getD k default).decision ∨
+          (linked.getD k default).decision = default)
+
+instance (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
+    Decidable (HandoffCleared s id rows linked) := by
+  unfold HandoffCleared; infer_instance
+
+/-- `s` with the merge forward of the pull request of its task at `i` written as `tm`, and of the issue's own as `pm`
+(`CloseAct.mergeForward`). -/
+def mergeForwarded (s : State) (i : Nat) (pm tm : MergeForward) : State :=
+  { s with pullRequest := { s.pullRequest with mergeForward := pm },
+           tasks := s.tasks.set i { (s.tasks.getD i default) with pullMergeForward := tm } }
+
+/-- `s` with its task at `i` moved to its first step, its start held by the issue's wait on its children `cw`, begun at
+`since`, and the merge forward of its pull request written as `mf` (`EngineWrite.childrenHold`). -/
+def childrenHeld (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) : State :=
+  { (withTask s i { (s.tasks.getD i default) with «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf })
+    with childrenWait := cw, childrenWaitedAt := since }
+
 /-- A task state the loader gives outside a hold: running, passed, verifying or done. The loader maps each record
 state of a task to one of the core's states (`corerun/workflowcore/line.go:191-224`: waiting and running to running,
 passed, verifying, done and left to done, and the holds), and `NoHolds` excludes the holds; no record state loads as
@@ -247,11 +296,13 @@ gives.
 
 **Known incomplete.** The audit of every engine write at daemon-cutover 1f57adef (INFRA-6532,
 `local-notes/engine-writes-1f57.md` in the coordinator's session folder, 2026-12-18) found writes no constructor here
-models (its rows G1-G31: the move time, the close hold, the engine's attestations, told marks, the waits it sets, join
-attempts, a ready task's start waiting for its join, sign-off rows, re-plans, new runs, tree clears, ...) and
-constructors to widen (W1-W5); and #10082's engine review handler is modelled only by its after-cutover pull request.
-Those writes are the constructors `unlisted` and `reviewWrite`, which admit any state: the guarantee covers them, and
-each step of its proof that reads one is a `sorry` naming the gap (`ProgressWrites.lean`). -/
+models (its rows G1-G31: the close hold, the engine's attestations, told marks, the waits it sets, sign-off rows,
+re-plans, new runs, tree clears, ...) and constructors to widen (W1-W5); and #10082's engine review handler is modelled
+only by its after-cutover pull request. The writes the close makes are modelled (the move time, a ready task's start
+waiting for its join and its join attempt, the clear of a role's handoff, the stop of a lost role, the hold of a start on
+the issue's children: `moved`, `readyJoin`, `clearHandoff`, `stopTask`, `childrenHold`; G1On10082's close trace,
+2026-12-19). The other writes are the constructors `unlisted` and `reviewWrite`, which admit any state: the guarantee
+covers them, and each step of its proof that reads one is a `sorry` naming the gap (`ProgressWrites.lean`). -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
   /-- The answer of a read the core asked (`read_attestations`), as the engine's guard takes it (`ReadAnswerOK`,
   `workflow/attestation.go:634-690` `attestationJoined` at 0d2156a2): the outbox reads GitHub
@@ -326,6 +377,45 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The issue leaves the workflow, or comes back to it (R36, `corerun/workflowcore/load.go:84` `record.InWorkflow`):
   coming back leaves the fact to give the core each running task's start. -/
   | wanted (s : State) (out : Bool) : EngineWrite s { s with outOfWorkflow := out } (handOffs s) []
+  /-- The start of a task its needs made ready that waits for the join of its needs (`startReady`,
+  `workflow/tasks.go:96-222` at #10082's head 0d2156a2): `arrive` (`:185`, `workflow/engine_transition.go:381-510`)
+  moves the task to its first step, running (`moveTask`, `workflow/line.go:532-537`), and, since its branch is not the
+  issue's own or it needs other tasks (`joinsNeeds`, `line.go:616-619`), writes its step's wait for its join and its next
+  join attempt (`record.WaitForJoin`, `line.go:539-546`, `record/plan_tasks.go:245-248`); the start then queues that
+  attempt's `task_branch` row (`waitForJoin`, `workflow/effects_starts.go:137-138, 208-215`), so the loader reads the join
+  queued (`JoinUnqueued` false, `corerun/workflowcore/load.go:245-251`), and keeps the start for after the join
+  (`KeepWaitedStart`, `:213`, which the loader does not read). No start is handed off: the join's answer gives it
+  (`joinAnswer`). The task waited at place 0 for nothing (`record.TaskWaiting`), every need done (`needsDone`,
+  `workflow/tasks.go:16-24`), and its line has a first step (`tasks.go:157-160` refuses a line with none). -/
+  | readyJoin (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      (∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      (stepAt (s.tasks.getD i default) 1).2 = true →
+      EngineWrite s (withTask s i (joinWaiting (s.tasks.getD i default))) [] []
+  /-- The move time a move writes, which only moves forward (`record.MarkIssueMoved`,
+  `record/store_issue_writes.go:184-185` at #10082's head 0d2156a2) and which the loader reads (`MovedAt`,
+  `corerun/workflowcore/load.go:85`): `arrive`'s (`workflow/engine_transition.go:459`) and the children wait's
+  (`workflow/awaiting_children.go:247`). -/
+  | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → EngineWrite s { s with movedAt := m } [] []
+  /-- The clear of the handoff the role of the task `id` reported for the step its start begins again (`clearHandoff`,
+  `workflow/effects_handoffs.go:14-85` at #10082's head 0d2156a2; `HandoffCleared`), whose rows and linked pull requests
+  the loader reads (`corerun/workflowcore/load.go:110, 331-337`). -/
+  | clearHandoff (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
+      HandoffCleared s id rows linked → EngineWrite s { s with rows, linked } [] []
+  /-- The stop of a ready task whose first step's role the deployment no longer defines (`stopLostRole`,
+  `workflow/engine_phase_start.go:454`, from `startReady`, `workflow/tasks.go:145-153`, at #10082's head 0d2156a2):
+  `record.StopTask` writes the task stopped at its place, its step waiting for nothing (`record/plan.go:1715-1734`),
+  which the loader reads as held (`corerun/workflowcore/line.go:209-210`). A hold: no state it leaves meets `NoHolds`. -/
+  | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }) [] []
+  /-- The hold of a ready task's first start on the issue's open Dispatch children (`holdFirstStep`,
+  `workflow/tasks.go:170-183, 224-255` at #10082's head 0d2156a2): the task moves to its first step, running (`moveTask`,
+  `:237`), the issue's wait on its children holds that start (`awaitChildren`, `workflow/awaiting_children.go:182-249`:
+  the wait and the moment it began, which the loader reads, `corerun/workflowcore/load.go:86-89`), so the loader reads
+  the task as awaiting its children (`line.go:221-222`), and the merge forward of its pull request is dropped
+  (`awaiting_children.go:255-263`). A hold: no state it leaves meets `NoHolds`. -/
+  | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
+      i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      EngineWrite s (childrenHeld s i cw since mf) [] []
   /-- A write of #10082's engine review handler (`Engine.review`, `workflow/review.go`, and its round settles): its
   model is the after-cutover pull request's (SHARED, the classification's row "Review handler: HANDOFF_HEAD_REQUIRED,
   the unstood rejoin, completion time max(t, 1)"; p-after-cutover's "the review handler as an engine write"), so this
@@ -359,26 +449,77 @@ def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) 
   else if e.kind = EventSettleStart then P ++ [(e.starting.task, e.starting.place)]
   else P
 
-/-- An act the engine makes between the close's `Settle` and its `AgentAvailable`: the end of the `Settle`'s apply
-(`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:155-164`), which runs the starts the `Settle`'s effects queued
-(`runStarts`: a run's start, `record.StartRun`; a run's end its `end_step` names) and then starts each task the
-`Settle` made ready (`runReady`, `carry.go:708-724`; `startReady`, `workflow/tasks.go:96`), and the record's running
-steps the `AgentAvailable`'s load reads. -/
+/-- An act the engine makes inside the close of a fact (`closeFact`), at #10082's head 0d2156a2: at the end of the
+`Settle`'s apply and of the `AgentAvailable`'s (`Core.SettleFact`, `corerun/workflowcore/workflowcore.go:159-168`:
+`runStarts`, `carry.go:844-870`, then `runReady`, `carry.go:767-783`), and in the hand-off of each start the fact queued
+(`giveStarts`, `workflow/run_end.go:331-366`). Each act that writes a task, a run or other state the core loads is a
+case. The writes of the move a core event's `Save` left to them (`writeMove`'s `record.MoveTask` and
+`PutTaskStanding`, `carry.go:793-813`; `EnterStep`'s move, `core_doors.go:220`; `ReleaseHeldStep`,
+`retro_hold.go:256`; a merge's take, `carry.go:339-349`) write the move the core's state already holds (`save.go:206,
+215`), so no case writes them; their other writes are cases (`settleStart`, `startRun`, `moved`, `clearHandoff`,
+`mergeForward`, `handOff`). The frame (writes of nothing the core's `State` holds): the task's branch
+(`record.AssignTaskBranch`, `workflow/task_copy.go:35-52`; `Task` holds no branch), a status (`status`,
+`workflow/effects_notices.go:27-38`, an outbox row the next fact's Dispatch write lands), the issue's phase and its
+standing (`putScopeAt`, `workflow/scope.go:1083`: the phase of a started task is no done phase, so `outOfWorkflow`,
+`load.go:86` with `pods/pods.go:781-783`, keeps), the moment a hold began (`holdBegan`, `workflow/hold_began.go:25`), the
+run's start (`markRunStarted`, `workflow/engine_phase_start.go:228-256`: the generation's first start wrote its row, and
+a later write keeps its line and its rules, `record/run_retro.go:131-153`), the start kept for after a wait
+(`record.KeepWaitedStart`, `record/plan_tasks.go:298-301`), the waits a carrier writes of the core's own wait
+(`SetStepWait`, `carry.go:356-367`), each queued notice, message, news and step record (`queueMovedNews`,
+`reviveArchitect`, `tellOwnersAcceptance`, `enqueue`), and the next change's judgement (`changeAfterRunEnds`,
+`run_end.go:616`, a write of another issue). -/
 inductive CloseAct : State → Act → Prop
-  /-- A run's end (`record.EndRun`). -/
+  /-- A run's end (`Engine.EndRun`, `workflow/run_end.go:580-596`, from `endOverRun`, `carry.go:505-529`), the run the
+  core's `end_step` names. -/
   | runEnd (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns.erase r })
-  /-- A run's start (`record.StartRun`): an owed task's start the `Settle` queued, or the first step of a task it made
-  ready. -/
+  /-- A run's start (`record.StartRun`, `workflow/steps.go:369`), after its `SettleStart`: an owed start the core
+  queued (`carry.go:287-315`), a released held start's, a free agent's (`StartHandedStep`, `carry.go:303-304`), or the
+  architect's standing step (`workflow/effects_starts.go:143-144`). -/
   | startRun (s : State) (r : OpenRun) : CloseAct s (.write { s with openRuns := s.openRuns ++ [r] })
-  /-- The record's running steps the next load reads. -/
+  /-- The nested `SettleStart` apply before each start (`workflow/steps.go:344` → `run_end.go:485-488` →
+  `corerun/workflowcore/events.go:91-112`), and before each hand-off (`giveStarts`, `run_end.go:348`). -/
+  | settleStart (s : State) («at» : Core.Time) (p : StartPlace) :
+      CloseAct s (.event (NewSettleStartAgain «at» p.task p.place p.entry p.role))
+  /-- The record's running steps, which each load reads again (`corerun/workflowcore/load.go:101-109`,
+  `pods/pods.go:389-391`): a task running at a step whose step waits for nothing. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
-  /-- The move of a task that has not started, whose every need is done, to its first step (place 1), running and
-  waiting for nothing (`startReady`). -/
+  /-- The start of a task its needs made ready, which needs no task and holds the issue's own branch, so waits for no
+  join (`joinsNeeds`, `workflow/line.go:616-619`): `arrive` (`workflow/tasks.go:185`,
+  `workflow/engine_transition.go:398`) moves it to its first step (place 1), running, waiting for nothing
+  (`moveTask`, `line.go:532-537`); its start is handed off (`tasks.go:205` → `effects_starts.go:153`,
+  `handOff`). -/
   | readyMove (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      (∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      (s.tasks.getD i default).needs = [] →
       CloseAct s (.write (withTask s i { (s.tasks.getD i default) with «at» := 1 }))
-  /-- The hand-off of a ready task's start to the core where its agent is busy (`Events.AwaitAgent`,
-  `corerun/workflowcore/events.go:180-203`). -/
+  /-- The start of a task its needs made ready that waits for the join of its needs (`EngineWrite.readyJoin`). -/
+  | readyJoin (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      (∀ n ∈ (s.tasks.getD i default).needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+      (stepAt (s.tasks.getD i default) 1).2 = true →
+      CloseAct s (.write (withTask s i (joinWaiting (s.tasks.getD i default))))
+  /-- A move's move time (`EngineWrite.moved`). -/
+  | moved (s : State) (m : Core.Time) : CloseAct s (.write { s with movedAt := m })
+  /-- The clear of the handoff of a running task's step its start begins (`EngineWrite.clearHandoff`; `startReady`,
+  `workflow/tasks.go:194`; `EnterStep`'s start, `workflow/core_doors.go:220`). -/
+  | clearHandoff (s : State) (i : Nat) (rows : List Row) (linked : List PullRequest) : i < s.tasks.length →
+      (s.tasks.getD i default).state = TaskRunning → (s.tasks.getD i default).wait ≠ WaitAttestation →
+      HandoffCleared s (s.tasks.getD i default).id rows linked → CloseAct s (.write { s with rows, linked })
+  /-- The merge forward of a running task's pull request on its entry into its step (`mergeForwardOnEntry`,
+  `workflow/merge_forward.go:149-212`, held until the fact gives the issue's hand-offs, `run_end.go:334-344`): the ask,
+  its drop or its withdrawal on that pull request (`putPullRequest`), which the loader reads of the task and, where it is
+  the issue's own, of the issue (`corerun/workflowcore/load.go:257, 663-665`). -/
+  | mergeForward (s : State) (i : Nat) (pm tm : MergeForward) : i < s.tasks.length →
+      (s.tasks.getD i default).state = TaskRunning → (s.tasks.getD i default).wait ≠ WaitAttestation →
+      CloseAct s (.write (mergeForwarded s i pm tm))
+  /-- The stop of a ready task whose first step's role is lost (`EngineWrite.stopTask`): a hold. -/
+  | stop (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }))
+  /-- The hold of a ready task's first start on the issue's open children (`EngineWrite.childrenHold`): a hold. -/
+  | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
+      i < s.tasks.length → Unstarted (s.tasks.getD i default) →
+      CloseAct s (.write (childrenHeld s i cw since mf))
+  /-- The hand-off of a start the fact queued (`Events.Start`, `corerun/workflowcore/events.go:156-192`, from
+  `giveStarts`, `workflow/run_end.go:352`): the core's `AwaitAgent`, which holds the start where its agent is busy and
+  owes it where it is free. -/
   | handOff (s : State) («at» : Core.Time) (start : Owe) : CloseAct s (.event (NewAwaitAgent «at» start))
 
 /-- Each act of a list is a `CloseAct` of the state it is applied to. -/
@@ -386,23 +527,27 @@ def CloseActs (stepFn : State → Event → State × List Effect) : State → Li
   | _, [] => True
   | s, a :: acts => CloseAct s a ∧ CloseActs stepFn (applyAct stepFn s a) acts
 
-/-- The close of a fact (`Events.Settle`, `corerun/workflowcore/events.go:68-87`): the core's `Settle`, the engine's
-acts `mid` at the end of its apply (`CloseAct`), then the hand-on of each agent the fact freed, `AgentAvailable` at the
-issue's generation. -/
-def closeFact (stepFn : State → Event → State × List Effect) (s : State) («at» : Core.Time) (mid : List Act) : State :=
+/-- The close of a fact, in the order #10082's engine runs it (`Engine.SettleFact`, `workflow/run_end.go:161-197`;
+`Events.Settle`, `corerun/workflowcore/events.go:65-81`): the core's `Settle`, the engine's acts `mid` at the end of its
+apply, `AgentAvailable` at the issue's generation, then the engine's acts `post`: that apply's end and the hand-off of
+each start the fact queued. The starts the fact owes the core run through the whole close: a ready task's start that
+`mid` hands off is given in `post` (`Progress.CloseOK`). -/
+def closeFact (stepFn : State → Event → State × List Effect) (s : State) («at» : Core.Time) (mid post : List Act) :
+    State :=
   let s1 := (stepFn s (NewSettle «at»)).1
-  (stepFn (runActs stepFn s1 mid) (NewAgentAvailable «at» s1.generation)).1
+  runActs stepFn (stepFn (runActs stepFn s1 mid) (NewAgentAvailable «at» s1.generation)).1 post
 
-/-- One fact: its acts, then its close with the engine's acts `mid` inside it. -/
+/-- One fact: its acts, then its close with the engine's acts `mid` and `post` inside it. -/
 def factOf (stepFn : State → Event → State × List Effect) (s : State) (acts : List Act) («at» : Core.Time)
-    (mid : List Act) : State :=
-  closeFact stepFn (runActs stepFn s acts) «at» mid
+    (mid post : List Act) : State :=
+  closeFact stepFn (runActs stepFn s acts) «at» mid post
 
-/-- A run of facts, each its acts, the time of its close and the engine's acts inside its close. -/
+/-- A run of facts, each its acts, the time of its close and the engine's acts inside its close, before and after its
+`AgentAvailable`. -/
 def runFacts (stepFn : State → Event → State × List Effect) (s : State) :
-    List (List Act × Core.Time × List Act) → State
+    List (List Act × Core.Time × List Act × List Act) → State
   | [] => s
-  | (acts, «at», mid) :: facts => runFacts stepFn (factOf stepFn s acts «at» mid) facts
+  | (acts, «at», mid, post) :: facts => runFacts stepFn (factOf stepFn s acts «at» mid post) facts
 
 end Progress
 end Workflow

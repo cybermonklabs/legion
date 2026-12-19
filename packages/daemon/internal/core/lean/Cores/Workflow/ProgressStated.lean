@@ -66,28 +66,43 @@ def ActsL (stepFn : State → Event → State × List Effect) (guard : State →
     (∃ Q R, EngineWrite s s' Q R ∧ ContractL s' ∧ (NoHolds s' → Occupants s') ∧
       ActsL stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
-/-- The contract on the close of a fact as the statement reads it: `CloseOK` over `ActsL`. -/
-def CloseOKL (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) (s : State) : Prop :=
+/-- `ActsThen` (`Progress.lean`) as the statement reads it: its write clause asks `ContractL`, and the running steps where
+no hold stands, as `ActsL`'s does. -/
+def ActsThenL (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop)
+    (final : State → List (String × Int64) → Prop) : State → List (String × Int64) → List Act → Prop
+  | s, P, [] => final s P
+  | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
+      ActsThenL stepFn guard final (stepFn s e).1 (pendAfter P e) acts
+  | s, P, .write s' :: acts => guard s (.write s') ∧
+    (∃ Q R, EngineWrite s s' Q R ∧ ContractL s' ∧ (NoHolds s' → Occupants s') ∧
+      ActsThenL stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
+
+/-- The contract on the close of a fact as the statement reads it: `CloseOK` over `ActsThenL` and `ActsL`. -/
+def CloseOKL (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) (s : State) :
+    Prop :=
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
-    ActsL stepFn CloseAct
-      (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2)
+    ActsThenL stepFn CloseAct
+      (fun x P => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
+        ActsL stepFn CloseAct (fun _ => True)
+          (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 P post)
       (stepFn s (NewSettle «at»)).1 [] mid
 
 /-- The contract on a fact as the statement reads it: `FactActs` over `ActsL` and `CloseOKL`. -/
-def FactActsL (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) :
+def FactActsL (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) :
     State → List (String × Int64) → List Act → Prop :=
-  ActsL stepFn (fun _ _ => True) (CloseOKL stepFn «at» mid)
+  ActsL stepFn (fun _ _ => True) (CloseOKL stepFn «at» mid post)
 
 /-- Every fact of a run meets `FactActsL`, from the state the facts before it left. -/
-def FactsOKL (stepFn : State → Event → State × List Effect) : State → List (List Act × Core.Time × List Act) → Prop
+def FactsOKL (stepFn : State → Event → State × List Effect) :
+    State → List (List Act × Core.Time × List Act × List Act) → Prop
   | _, [] => True
-  | s, (acts, «at», mid) :: facts =>
-    FactActsL stepFn «at» mid s [] acts ∧ FactsOKL stepFn (factOf stepFn s acts «at» mid) facts
+  | s, (acts, «at», mid, post) :: facts =>
+    FactActsL stepFn «at» mid post s [] acts ∧ FactsOKL stepFn (factOf stepFn s acts «at» mid post) facts
 
 /-- `p` holds of the fact's first state and of the state each write of the engine leaves, among its acts and its
-close's: the states the fact reads before its core events move them. -/
-def AtWrites (p : State → Prop) (s : State) (acts mid : List Act) : Prop :=
-  p s ∧ ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid → p s'
+close's, before its `AgentAvailable` and after it: the states the fact reads before its core events move them. -/
+def AtWrites (p : State → Prop) (s : State) (acts mid post : List Act) : Prop :=
+  p s ∧ ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → p s'
 
 theorem contract_of_L {s : State} (h : ContractL s) (ha : OwesApart s) : Contract s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩ := h
@@ -152,62 +167,113 @@ theorem actsL_of_actsOK {stepFn : State → Event → State × List Effect} {gua
       obtain ⟨hg, Q, R, hE, hC, -, hO, h3⟩ := h
       exact ⟨hg, Q, R, hE, contractL_of hC, fun _ => hO, ih _ _ h3⟩
 
-theorem closeOK_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid : List Act} {s : State}
-    (h : CloseOKL stepFn tm mid s) (hw : ∀ s', Act.write s' ∈ mid → NoHolds s' ∧ OwesApart s') :
-    CloseOK stepFn tm mid s :=
-  ⟨h.1, actsOK_of_actsL (fun _ hx => hx) mid _ [] h.2 hw⟩
+/-- `ActsThenL`, where every write leaves no hold and no owe beside a run of another place or generation, is
+`ActsThen`. -/
+theorem actsThen_of_actsThenL {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
+    {final final' : State → List (String × Int64) → Prop} (hf : ∀ x P, final' x P → final x P) (acts : List Act) :
+    ∀ (s : State) (P : List (String × Int64)), ActsThenL stepFn guard final' s P acts →
+      (∀ s', Act.write s' ∈ acts → NoHolds s' ∧ OwesApart s') → ActsThen stepFn guard final s P acts := by
+  induction acts with
+  | nil =>
+    intro s P h _
+    exact hf _ _ h
+  | cons a acts ih =>
+    intro s P h hw
+    cases a with
+    | event e =>
+      simp only [ActsThenL] at h
+      simp only [ActsThen]
+      exact ⟨h.1, h.2.1, h.2.2.1, ih _ _ h.2.2.2 fun s' hs => hw s' (by simp [hs])⟩
+    | write s' =>
+      simp only [ActsThenL] at h
+      simp only [ActsThen]
+      obtain ⟨hg, Q, R, hE, hC, hO, h3⟩ := h
+      obtain ⟨hn, ha⟩ := hw s' (by simp)
+      exact ⟨hg, Q, R, hE, contract_of_L hC ha, hn, hO hn, ih _ _ h3 fun s'' hs => hw s'' (by simp [hs])⟩
 
-theorem closeOKL_of {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid : List Act} {s : State}
-    (h : CloseOK stepFn tm mid s) : CloseOKL stepFn tm mid s :=
-  ⟨h.1, actsL_of_actsOK (fun _ hx => hx) mid _ [] h.2⟩
+/-- `ActsThen` is `ActsThenL`. -/
+theorem actsThenL_of_actsThen {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
+    {final final' : State → List (String × Int64) → Prop} (hf : ∀ x P, final x P → final' x P) (acts : List Act) :
+    ∀ (s : State) (P : List (String × Int64)), ActsThen stepFn guard final s P acts →
+      ActsThenL stepFn guard final' s P acts := by
+  induction acts with
+  | nil =>
+    intro s P h
+    exact hf _ _ h
+  | cons a acts ih =>
+    intro s P h
+    cases a with
+    | event e =>
+      simp only [ActsThen] at h
+      simp only [ActsThenL]
+      exact ⟨h.1, h.2.1, h.2.2.1, ih _ _ h.2.2.2⟩
+    | write s' =>
+      simp only [ActsThen] at h
+      simp only [ActsThenL]
+      obtain ⟨hg, Q, R, hE, hC, -, hO, h3⟩ := h
+      exact ⟨hg, Q, R, hE, contractL_of hC, fun _ => hO, ih _ _ h3⟩
+
+theorem closeOK_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act} {s : State}
+    (h : CloseOKL stepFn tm mid post s)
+    (hw : ∀ s', Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s' ∧ OwesApart s') :
+    CloseOK stepFn tm mid post s :=
+  ⟨h.1, actsThen_of_actsThenL
+    (fun _ P hx => ⟨hx.1, actsOK_of_actsL (fun _ hy => hy) post _ P hx.2 fun s' hs => hw s' (Or.inr hs)⟩)
+    mid _ [] h.2 fun s' hs => hw s' (Or.inl hs)⟩
+
+theorem closeOKL_of {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act} {s : State}
+    (h : CloseOK stepFn tm mid post s) : CloseOKL stepFn tm mid post s :=
+  ⟨h.1, actsThenL_of_actsThen (fun _ P hx => ⟨hx.1, actsL_of_actsOK (fun _ hy => hy) post _ P hx.2⟩) mid _ [] h.2⟩
 
 /-- A fact that meets `FactActsL`, whose writes, its acts' and its close's, leave no hold and no owe beside a run of
 another place or generation, meets `FactActs`. -/
-theorem factActs_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid : List Act} {s : State}
-    {acts : List Act} (h : FactActsL stepFn tm mid s [] acts)
-    (hw : ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid → NoHolds s' ∧ OwesApart s') :
-    FactActs stepFn tm mid s [] acts :=
+theorem factActs_of_L {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act}
+    {s : State} {acts : List Act} (h : FactActsL stepFn tm mid post s [] acts)
+    (hw : ∀ s', Act.write s' ∈ acts ∨ Act.write s' ∈ mid ∨ Act.write s' ∈ post → NoHolds s' ∧ OwesApart s') :
+    FactActs stepFn tm mid post s [] acts :=
   actsOK_of_actsL (fun x hx => closeOK_of_L hx fun s' hs => hw s' (Or.inr hs)) acts s [] h
     fun s' hs => hw s' (Or.inl hs)
 
 /-- A fact that meets `FactActs` meets `FactActsL`. -/
-theorem factActsL_of {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid : List Act} {s : State}
-    {acts : List Act} (h : FactActs stepFn tm mid s [] acts) : FactActsL stepFn tm mid s [] acts :=
+theorem factActsL_of {stepFn : State → Event → State × List Effect} {tm : Core.Time} {mid post : List Act} {s : State}
+    {acts : List Act} (h : FactActs stepFn tm mid post s [] acts) : FactActsL stepFn tm mid post s [] acts :=
   actsL_of_actsOK (fun _ hx => closeOKL_of hx) acts s [] h
 
 /-- A run whose facts meet `FactsOK` meets `FactsOKL`. -/
 theorem factsOKL_of {stepFn : State → Event → State × List Effect} :
-    ∀ (facts : List (List Act × Core.Time × List Act)) (s : State), FactsOK stepFn s facts → FactsOKL stepFn s facts
+    ∀ (facts : List (List Act × Core.Time × List Act × List Act)) (s : State), FactsOK stepFn s facts →
+      FactsOKL stepFn s facts
   | [], _, _ => trivial
-  | (_, _, _) :: facts, _, ⟨h1, h2⟩ => ⟨factActsL_of h1, factsOKL_of facts _ h2⟩
+  | (_, _, _, _) :: facts, _, ⟨h1, h2⟩ => ⟨factActsL_of h1, factsOKL_of facts _ h2⟩
 
 /-! ## The statement -/
 
 /-- Guarantee 1 over a fact under the proof's invariant (`Inv`, `FactActs`): the form `ProgressFact.lean` proves from
 its parts. -/
 def FactKeepsInv (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
-    Inv s → Kept s → FactActs stepFn «at» mid s [] acts →
-    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
-    Inv (factOf stepFn s acts «at» mid) ∧ Kept (factOf stepFn s acts «at» mid) ∧
-      Progressing reaches (factOf stepFn s acts «at» mid)
+  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act),
+    Inv s → Kept s → FactActs stepFn «at» mid post s [] acts →
+    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
+    Inv (factOf stepFn s acts «at» mid post) ∧ Kept (factOf stepFn s acts «at» mid post) ∧
+      Progressing reaches (factOf stepFn s acts «at» mid post)
 
 /-- **Guarantee 1 over a fact**: every fact whose acts meet the contract, from a state that meets the loader's contract
 and the evidence's invariants (`Kept`), keeps both; and where each notice its result owes reaches its recipient, every
-open task of an issue that wants agents has a next move. -/
+open task of an issue that wants agents has a next move. The fact's close is Go's (`closeFact`): the engine's acts
+`mid` before its `AgentAvailable` and `post` after it. -/
 def FactKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid : List Act),
-    InvL s → Kept s → FactActsL stepFn «at» mid s [] acts →
-    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid) t n → reaches n) →
-    InvL (factOf stepFn s acts «at» mid) ∧ Kept (factOf stepFn s acts «at» mid) ∧
-      Progressing reaches (factOf stepFn s acts «at» mid)
+  ∀ (reaches : Notice → Prop) (s : State) (acts : List Act) («at» : Core.Time) (mid post : List Act),
+    InvL s → Kept s → FactActsL stepFn «at» mid post s [] acts →
+    (∀ t n, NoticeOwed (factOf stepFn s acts «at» mid post) t n → reaches n) →
+    InvL (factOf stepFn s acts «at» mid post) ∧ Kept (factOf stepFn s acts «at» mid post) ∧
+      Progressing reaches (factOf stepFn s acts «at» mid post)
 
 /-- **Guarantee 1 over a run**: at every state a run of facts reaches from one that meets the loader's contract and
 `Kept`, where each notice owed there reaches its recipient, every open task of an issue that wants agents has a next
 move. -/
 def RunKeepsProgress (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act)), InvL s → Kept s →
-    FactsOKL stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
+  ∀ (reaches : Notice → Prop) (s : State) (facts : List (List Act × Core.Time × List Act × List Act)), InvL s →
+    Kept s → FactsOKL stepFn s facts → ∀ k, 0 < k → k ≤ facts.length →
       (∀ t n, NoticeOwed (runFacts stepFn s (facts.take k)) t n → reaches n) →
       Progressing reaches (runFacts stepFn s (facts.take k))
 
@@ -237,6 +303,10 @@ end Workflow
 #guard_msgs in #print axioms Workflow.Progress.actsOK_of_actsL
 /-- info: 'Workflow.Progress.actsL_of_actsOK' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.actsL_of_actsOK
+/-- info: 'Workflow.Progress.actsThen_of_actsThenL' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.actsThen_of_actsThenL
+/-- info: 'Workflow.Progress.actsThenL_of_actsThen' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.actsThenL_of_actsThen
 /-- info: 'Workflow.Progress.factActs_of_L' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.factActs_of_L
 /-- info: 'Workflow.Progress.factActsL_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/

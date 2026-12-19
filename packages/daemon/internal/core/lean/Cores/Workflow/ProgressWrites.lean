@@ -767,6 +767,52 @@ theorem ledger_readmitFresh {P : List (String × Int64)} {s s' : State} (h : Rea
     (fun u hu _ => carried_unstarted (hU u hu))
   rw [(hU u hu).1]; decide
 
+/-! ## The writes of a ready task's start (the close's `startReady`) -/
+
+/-- A ready task's start that waits for its join leaves the task carrying what it must in any state: it runs at its
+first step waiting for its join, so it is no idle task, holds no held start and neither passed nor attests (M5 reads
+it). -/
+theorem carried_joinWaiting {s : State} {t : Task} (hu : Unstarted t) (hs : (stepAt t 1).2 = true) :
+    Carried s (joinWaiting t) := by
+  have hw : (joinWaiting t).wait = WaitJoin := rfl
+  have hr : (joinWaiting t).state = TaskRunning := hu.1
+  have hni : ¬ Idle (joinWaiting t) := fun h => absurd (h.2.symm.trans hw) (by decide)
+  refine (carried_iff s _).2 ⟨?_, fun h => absurd h hni, fun h => absurd h hni,
+    fun _ h => absurd (h.symm.trans hw) (by decide)⟩
+  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs, fun h => ?_, fun h => ?_, fun h => ?_⟩
+  · rcases h with h | h
+    · exact absurd (hr.symm.trans h) (by decide)
+    · exact absurd (hw.symm.trans h) (by decide)
+  · exact absurd (hr.symm.trans h) (by decide)
+  · exact absurd (hw.symm.trans h) (by decide)
+
+/-- The start of a ready task that waits for its join keeps every task's history: the task carries its wait for the
+join (`carried_joinWaiting`), and every other task stands as it stood. -/
+theorem ledger_readyJoin {P : List (String × Int64)} {s : State} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup)
+    (hi : i < s.tasks.length) (hu : Unstarted (s.tasks.getD i default))
+    (hs : (stepAt (s.tasks.getD i default) 1).2 = true) (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64)))
+      (withTask s i (joinWaiting (s.tasks.getD i default))) :=
+  ledger_withTask hN rfl hi (fun _ hy _ => (not_mem_append_filter hy).1)
+    (passedEnd_of_ne fun hp => absurd (hu.1.symm.trans hp) (by decide))
+    (heldOwn_of_ne fun h => (show WaitJoin ≠ WaitAgent by decide) h)
+    (fun _ => carried_joinWaiting hu hs) hL
+
+/-- The task a write puts at index `i` stands in the state it leaves. -/
+theorem mem_withTask {s : State} {i : Nat} {t : Task} (hi : i < s.tasks.length) : t ∈ (withTask s i t).tasks := by
+  unfold withTask
+  exact List.mem_iff_getElem.2 ⟨i, by simpa using hi, by simp⟩
+
+/-- A state with a held task, or one held for its children or awaiting them, does not meet `NoHolds`. -/
+theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks)
+    (h : t.state = TaskHeld ∨ t.state = TaskHeldForChildren ∨ t.state = TaskAwaitingChildren) : ¬ NoHolds s := by
+  intro hn
+  obtain ⟨h1, h2, h3, -⟩ := hn.2.2.2.2.1 t ht
+  rcases h with h | h | h
+  · exact h1 h
+  · exact h2 h
+  · exact h3 h
+
 end Writes
 
 /-! ## Every write -/
@@ -801,6 +847,14 @@ theorem writeKeeps : WriteKeeps := by
   | readmitFresh s' hre => exact Writes.ledger_readmitFresh hre
   | ancestry tasks hanc => exact Writes.ledger_keeps (Writes.keeps_ancestry hanc) hnil hL
   | engineMove i t hi hid _ hcase => exact Writes.ledger_engineMove hN hi hid hcase hL
+  | readyJoin i hi hu _ hst => exact Writes.ledger_readyJoin hN hi hu hst hL
+  | moved m _ => exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
+  | clearHandoff id rows linked _ =>
+    exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
+  | stopTask i hi _ => exact absurd hN' (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) (Or.inl rfl))
+  | childrenHold i cw since mf hi _ =>
+    exact absurd hN' (Writes.not_noHolds_of_mem (s := childrenHeld s i cw since mf) (Writes.mem_withTask hi)
+      (Or.inr (Or.inr rfl)))
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)

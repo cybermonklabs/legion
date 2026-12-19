@@ -9,10 +9,12 @@ the operator's frame of 22:17Z: "the model makes guarantees about the correctnes
 happens to match the code"), with M8 as LEGION decided it at 23:07Z.
 
 A **fact** is what the engine applies to one issue in one transaction (`Fact.lean`, shared with the no-obsolete-hold
-invariant): its acts (the engine's writes, `EngineWrite`, and the core's events), then its close: the core's `Settle`,
-the engine's acts at the end of that apply (`CloseAct`: the starts and run ends the `Settle` queued and the start of
-each task it made ready), then `AgentAvailable` at the issue's generation (`closeFact`: `workflow/run_end.go:121-165`
-calls `corerun/workflowcore/events.go:68-87` at daemon-cutover 8ddf85a2; Main's decision of 2026-12-18).
+invariant): its acts (the engine's writes, `EngineWrite`, and the core's events), then its close, in the order #10082's
+engine runs it (`closeFact`: `workflow/run_end.go:161-197` and `corerun/workflowcore/events.go:65-81` at its head
+0d2156a2; Main's decisions of 2026-12-18 and 2026-12-19): the core's `Settle`, the engine's acts at the end of that apply
+(`CloseAct`: the run ends and starts the `Settle` queued and the start of each task it made ready, whose hand-off it
+queues), `AgentAvailable` at the issue's generation, then the engine's acts after it (that apply's end and the hand-off
+of each start the fact queued).
 
 A task is **open** when the core has not finished it: it is not verifying or done, and its own pull request did not
 merge to main after its steps passed (`Finished`, which is the copy's `inputDone`: R7, R12, R24).
@@ -438,26 +440,64 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
     (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
+/-- `ActsOK` whose end reads the starts the acts still owe (`final s P`) in place of asking that none is: the contract on
+the acts of the close before its `AgentAvailable`, whose hand-offs the engine gives after it (`CloseOK`). -/
+def ActsThen (stepFn : State → Event → State × List Effect) (guard : State → Act → Prop)
+    (final : State → List (String × Int64) → Prop) : State → List (String × Int64) → List Act → Prop
+  | s, P, [] => final s P
+  | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
+      ActsThen stepFn guard final (stepFn s e).1 (pendAfter P e) acts
+  | s, P, .write s' :: acts => guard s (.write s') ∧
+    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
+      ActsThen stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
+
+/-- `ActsOK` is `ActsThen` whose end asks that no start is owed. -/
+theorem actsOK_iff_actsThen {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}
+    {final : State → Prop} : ∀ (acts : List Act) (s : State) (P : List (String × Int64)),
+      ActsOK stepFn guard final s P acts ↔ ActsThen stepFn guard (fun x P => P = [] ∧ final x) s P acts
+  | [], _, _ => Iff.rfl
+  | .event e :: acts, s, P => by
+    simp only [ActsOK, ActsThen]
+    rw [actsOK_iff_actsThen acts]
+  | .write s' :: acts, s, P => by
+    simp only [ActsOK, ActsThen]
+    simp only [actsOK_iff_actsThen acts]
+
 /-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`): the `Settle` mints
-ids above 0; the engine's acts inside the close are `CloseAct`s meeting the contract on acts, and give every start they
-leave owed; the `AgentAvailable` mints ids above 0. -/
-def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) (s : State) : Prop :=
+ids above 0; the engine's acts `mid` at the end of its apply are `CloseAct`s meeting the contract on acts, which may leave
+starts owed (`ActsThen`): the hand-offs the engine queues there; the `AgentAvailable` mints ids above 0; and the engine's
+acts `post` after it are `CloseAct`s meeting the contract on acts from the starts `mid` left owed, and give each of them.
+
+Between two acts of the close a part of `Inv` may be false, and `InvAt P` (`Ledger P`) holds in its place: a task whose
+start the fact owes (`P`) carries nothing yet. These states are the close's own, as Go's: after `mid` moves a ready
+task to its first step (`CloseAct.readyMove`) it stands idle at its step with no run and nothing owed until its hand-off
+in `post` (a `SettleStart`, then `AwaitAgent`), and after a snapshot that lists it, it holds its agent through the
+`AgentAvailable`, so a held start waiting for that agent stays held (M2 reads the ready task as the occupant); after a
+`SettleStart`, the start it precedes is owed to the fact until its run's start (`CloseAct.startRun`); and after the
+stop of a lost role or the hold of a start on the issue's children (`CloseAct.stop`, `CloseAct.childrenHold`) a hold
+stands (no `NoHolds`), which the contract on acts refuses and the statement splits on (`ProgressFinal.lean`). At the
+close's end no start is owed, and `Inv` holds (`ProgressWhole.close_inv`). -/
+def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) (s : State) :
+    Prop :=
   IdsPositive (stepFn s (NewSettle «at»)).2 ∧
-    ActsOK stepFn CloseAct
-      (fun x => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2)
+    ActsThen stepFn CloseAct
+      (fun x P => IdsPositive (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).2 ∧
+        ActsOK stepFn CloseAct (fun _ => True)
+          (stepFn x (NewAgentAvailable «at» (stepFn s (NewSettle «at»)).1.generation)).1 P post)
       (stepFn s (NewSettle «at»)).1 [] mid
 
 /-- The contract on a fact: its acts meet the contract on acts, with no start owed at its close, and its close meets
 `CloseOK`. -/
-def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid : List Act) :
+def FactActs (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) :
     State → List (String × Int64) → List Act → Prop :=
-  ActsOK stepFn (fun _ _ => True) (CloseOK stepFn «at» mid)
+  ActsOK stepFn (fun _ _ => True) (CloseOK stepFn «at» mid post)
 
 /-- Every fact of a run meets the contract on its acts, from the state the facts before it left. -/
-def FactsOK (stepFn : State → Event → State × List Effect) : State → List (List Act × Core.Time × List Act) → Prop
+def FactsOK (stepFn : State → Event → State × List Effect) :
+    State → List (List Act × Core.Time × List Act × List Act) → Prop
   | _, [] => True
-  | s, (acts, «at», mid) :: facts =>
-    FactActs stepFn «at» mid s [] acts ∧ FactsOK stepFn (factOf stepFn s acts «at» mid) facts
+  | s, (acts, «at», mid, post) :: facts =>
+    FactActs stepFn «at» mid post s [] acts ∧ FactsOK stepFn (factOf stepFn s acts «at» mid post) facts
 
 /-! ## The parts of the proof
 
