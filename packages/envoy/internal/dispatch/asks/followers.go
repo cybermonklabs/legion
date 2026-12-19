@@ -60,10 +60,17 @@ type Followed struct {
 // transaction that queues its writes plans the follow in its read phase instead
 // (PlanFollowAuthor, or PlanFollowNewAsk for an ask it creates), whose plan decides the same
 // from the row it reads, or for a new ask from what its caller knows.
+//
+// In a graph transaction (store.EnableGraphTransaction, as PUT
+// /api/v1/asks/{id}/followers/{session_id} enables its own) Follow's batch is the first that
+// registers a node, so it sends the open, and it registers the ask's node beside the session's:
+// the followed_by the follow states goes out of the ask's node, and a caller whose event comes
+// later appends it in a later batch, which may lock no node of no document.
 func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.Actor, at time.Time, event int64) (Followed, error) {
 	var followed Followed
 	var result followResult
 	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.RegisterGraphNode(graphstore.KindAsk, askID)
 		var err error
 		followed.Uncaused, err = queueFollow(b, askID, sessionID, who, at, nil, event, func(got followResult) error {
 			result = got

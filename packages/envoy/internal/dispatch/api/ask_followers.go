@@ -196,6 +196,12 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
+	// A follow writes the session's node and states the ask's followed_by, and an unfollow
+	// retracts it, so the transaction is a graph transaction of the actor.
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(actor)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return false
+	}
 	own, scope, err := s.loadAskOwnerAndScope(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
