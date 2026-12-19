@@ -166,15 +166,20 @@ func TestTheDeployLockIsLabelledAndItsLongestWaitIsTheLongestRunOfOneWaiter(t *t
 		}
 		return 0, false
 	}
+	// The deploy write is the only backend of the test's database that can wait on a lock, so its
+	// first wait there is on the deploy lock: a wait under another label fails at once rather than
+	// at the wait's bound.
 	probe := &lockSampler{}
-	testwait.Until(t, "the deploy write to wait on the deploy lock (the waits of the test's database)", func() (int, bool) {
+	firstWait := testwait.Until(t, "the deploy write to wait on a lock (the waits of the test's database)", func() (ungrantedSample, bool) {
 		if err := probe.sample(ctx, conn); err != nil {
 			t.Fatal(err)
 		}
 		last := ours(probe.samples[len(probe.samples)-1])
-		_, waiting := deployWaiter(last)
-		return len(last.waits), waiting
+		return last, len(last.waits) > 0
 	})
+	if _, waiting := deployWaiter(firstWait); !waiting {
+		t.Fatalf("the deploy write waits on %+v, none of it labelled %s", firstWait.waits, deployLockTarget)
+	}
 
 	url := database.Pool.Config().ConnString()
 	var logged logtest.Buffer

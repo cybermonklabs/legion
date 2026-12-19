@@ -1,22 +1,52 @@
 package githubfake_test
 
 import (
+	"os"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/loadtest/githubfake"
 )
 
+// captureScript is the script that captures the sample, and publicRepository the one repository
+// it times, which is public; ownerAndName is the shape of a repository's name.
+const (
+	captureScript    = "testdata/capture-github-latency.sh"
+	publicRepository = "cybermonklabs/legion"
+)
+
+var ownerAndName = regexp.MustCompile(`[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+`)
+
 // The fixture the fake replays is the capture the spec names: 200 timed check-run reads, each
 // with the count of check runs its head has, and 50 timed reads of each other sampled endpoint,
-// with the date, the class of machine and the command that captured them.
+// with the date, the class of machine and the command that captured them. The command is the
+// capture script beside the file, and the file names no repository but the public one it timed.
 func TestTheLatencySampleHoldsTwoHundredCheckRunReadsAndTwoHundredOthers(t *testing.T) {
 	t.Parallel()
 	sample, err := githubfake.DefaultSample()
 	if err != nil {
 		t.Fatalf("DefaultSample: %v", err)
 	}
-	if sample.CapturedAt.IsZero() || sample.Source == "" || sample.Command == "" {
-		t.Errorf("the sample names captured_at %v, source %q and command %q; want each recorded", sample.CapturedAt, sample.Source, sample.Command)
+	if sample.CapturedAt.IsZero() || sample.Source == "" {
+		t.Errorf("the sample names captured_at %v and source %q; want each recorded", sample.CapturedAt, sample.Source)
+	}
+	if program, _, _ := strings.Cut(sample.Command, " "); program != captureScript {
+		t.Errorf("the sample names the command %q; want %s and its arguments", sample.Command, captureScript)
+	} else if _, err := os.Stat(program); err != nil {
+		t.Errorf("the sample's command names %s, which is not beside it: %v", program, err)
+	}
+	if sample.Repository != publicRepository {
+		t.Errorf("the sample timed the repository %q; want the public %s", sample.Repository, publicRepository)
+	}
+	raw, err := os.ReadFile("testdata/github-latency.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range ownerAndName.FindAllString(string(raw), -1) {
+		if name != publicRepository && name != captureScript {
+			t.Errorf("the sample names %q; want no repository but %s", name, publicRepository)
+		}
 	}
 	reads := map[string]int{}
 	for i, read := range sample.Reads {
