@@ -72,7 +72,6 @@ var readFields = map[string][]string{
 var Unmodelled = map[string]map[string]string{
 	"routeDecl": {
 		"Caller":              "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
-		"Sight":               "what a caller that does not see a row the route reads reaches, which the sight gate (holdToSight) holds",
 		"Description":         "the route's prose",
 		"VariesOnAsks":        "that its answer depends on the Dispatch-Asks header",
 		"Successor":           "the /api/v2 route its Link header names",
@@ -84,10 +83,10 @@ var Unmodelled = map[string]map[string]string{
 		"ApproveOnly":         "that an approve-only token may call it",
 		"ApproveState":        "the state an approve-only token may send its successor",
 		"ApproveApprovalAsks": "that an approve-only token may answer an approval request",
+		"Sight":               "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 	},
 	"routeRow": {
 		"Caller":                  "who may call the route and the scopes its caller kind needs, which the router's caller gate holds before the handler runs",
-		"Sight":                   "what a caller that does not see a row the route reads reaches, which the sight gate (holdToSight) holds",
 		"Description":             "the route's prose",
 		"VariesOnAsks":            "that its answer depends on the Dispatch-Asks header",
 		"Resource":                "the noun its path names",
@@ -119,6 +118,7 @@ var Unmodelled = map[string]map[string]string{
 		"KeyedFor":                "the recovery a body variant of its keyed write selects",
 		"AnswerHoldsSecret":       "that its answer carries a credential, which no key keeps",
 		"DocumentOwner":           "whose documents its path looks a slug up among",
+		"Sight":                   "what a caller that does not see a row the route names reaches, which the sight gate holds and register checks (sightClassRefusals)",
 	},
 }
 
