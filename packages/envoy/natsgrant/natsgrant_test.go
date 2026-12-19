@@ -960,7 +960,10 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)
 			own := []string{"notifications.agent.>"}
 			for _, project := range projects {
-				own = append(own, "notifications.role."+project+".>", "notifications.legion."+project+".reports")
+				own = append(own, "notifications.role."+project+".>")
+			}
+			for _, project := range projects {
+				own = append(own, "notifications.legion."+project+".reports")
 			}
 			own = append(own, "notifications.envoy.deliver.*", "notifications.envoy.relayreply.>", "notifications.envoy.resume.>", "notifications.envoy.exceptions.notifications.agent.>")
 			for _, project := range projects {

@@ -433,7 +433,13 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, LastSeen()...)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
-		publish = append(publish, contracts.RoleTopicPrefix+project+".>", bus.LegionReportSubject(project))
+		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
+	}
+	// Each entry is written for each project in turn, as a hub renders the golden's one project's
+	// entries (edge.golden.json), so a multi-project grant lists every role subject, then every
+	// report subject.
+	for _, project := range projects {
+		publish = append(publish, bus.LegionReportSubject(project))
 	}
 	publish = append(publish,
 		bus.DeliverSubjectPrefix+"*",
