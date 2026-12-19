@@ -919,7 +919,7 @@ var backlinkReadersSQL = sync.OnceValue(func() string {
 			select '` + backlinkAuthorPart + `' || a.author::text, pg_catalog.jsonb_build_object('author', a.author)
 			from (select ` + author + `) a (author) where a.author is not null and not (` + comparesCredential + `)
 			union all
-			select '` + backlinkCredentialPart + `' || c.credential::text, c.credential
+			select '` + backlinkCredentialPart + `' || (` + author + `)::text, c.credential
 			from (select ` + credential + `) c (credential) where c.credential is not null and (` + comparesCredential + `)
 		) r (part, credential)
 		where n.visibility = '` + graphstore.VisibilityAuthor + `'
