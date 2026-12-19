@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 # Version 6.8 alone cannot identify the corrected recorder.
 # source.json's patches hold only the upstream C fix, so the parser sees no unrelated output changes.
+#
+#   install.sh <dest-dir>                    download source.json's archive and build into dest-dir
+#   install.sh --archive <file> <dest-dir>   build from file, held to source.json's size and SHA-256,
+#                                            with no download (//bazel/tools:prepush_strace's action)
+#   install.sh --check <dest-dir>            verify an existing build without building
 set -euo pipefail
 
 mode=install
-if [[ ${1:-} == --identity && $# == 1 ]]; then
-  mode=identity
-  shift
-elif [[ ${1:-} == --check ]]; then
+given_archive=
+if [[ ${1:-} == --check ]]; then
   mode=check
   shift
+elif [[ ${1:-} == --archive && $# == 3 && -n $2 ]]; then
+  given_archive=$2
+  shift 2
 fi
-if [[ $mode != identity && ( $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ) ]]; then
-  printf 'Usage: %s <dest-dir> | --check <dest-dir> | --identity\n' "$0" >&2
+if [[ $# != 1 || -z ${1:-} || $1 == --* || $1 == *$'\n'* || $1 == *$'\r'* ]]; then
+  printf 'Usage: %s <dest-dir> | --archive <file> <dest-dir> | --check <dest-dir>\n' "$0" >&2
   exit 2
 fi
 
@@ -59,16 +65,10 @@ recipe_hash=$(sha256 "$script_dir/install.sh")
 gcc_version=$(gcc --version)
 libc_version=$(ldd --version)
 platform_fields=("os=$os" "arch=$(uname -m)" "gcc=${gcc_version%%$'\n'*}" "libc=${libc_version%%$'\n'*}")
-if [[ -v ImageOS ]]; then platform_fields+=("ImageOS=$ImageOS"); fi
-if [[ -v ImageVersion ]]; then platform_fields+=("ImageVersion=$ImageVersion"); fi
 platform=$(python3 -B -c 'import json, sys; print(json.dumps(dict(f.split("=", 1) for f in sys.argv[1:]), sort_keys=True))' "${platform_fields[@]}")
-platform_hash=$(printf '%s\n' "$platform" | sha256sum)
-# 32 hex digits, not 64: .github/scripts/cache-superseded.sh's hash mode reads every 64-hex part of
-# a key as the inputs hash, and this part must keep another runner image's entry apart.
-platform_hash=${platform_hash:0:32}
-if [[ $mode == identity ]]; then
-  printf 'platform=%s\ninputs=%s\n' "$platform_hash" "$inputs_hash"
-  exit 0
+if [[ -n $given_archive ]]; then
+  [[ -f $given_archive ]] || fail "--archive names no file: $given_archive"
+  given_archive=$(cd -- "$(dirname -- "$given_archive")" && pwd -P)/$(basename -- "$given_archive")
 fi
 
 name=$(basename -- "$1")
@@ -111,24 +111,34 @@ if [[ $reused == false ]]; then
     [[ -d $dest && -z $(find "$dest" -mindepth 1 -maxdepth 1 -print -quit) ]] ||
       fail "$dest holds files and no install-identity.json"
   fi
-  for tool in curl tar xz patch make install; do
+  tools=(tar xz patch make install)
+  if [[ -z $given_archive ]]; then tools+=(curl); fi
+  for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null 2>&1 || fail "missing prerequisite: $tool"
   done
-  # shellcheck source=.github/scripts/ci-tools.sh
-  source "$script_dir/../../scripts/ci-tools.sh"
   work=$(mktemp -d "$parent/.$name.XXXXXX")
   trap 'rm -rf -- "$work"' EXIT
   stage="$work/install"
   mkdir -- "$work/source"
-  archive="$work/source.tar.xz"
   archive_url=$(field archive_url)
   archive_size=$(field archive_size)
   archive_sha256=$(field archive_sha256)
   source_dir="$work/source/strace-$(field version)"
-  printf 'install-strace: building %s\n' "$archive_url" >&2
-  ci_tools_curl "$archive" 60 "$archive_url" --proto '=https' --proto-redir '=https' --max-filesize "$archive_size" ||
-    fail "could not download $archive_url (curl exit $?)"
-  [[ $(stat -c %s -- "$archive") == "$archive_size" ]] || fail "$archive_url is not $archive_size bytes"
+  if [[ -n $given_archive ]]; then
+    # The archive a caller fetched itself (Bazel's repository @prepush_strace_source, which holds it
+    # to the same SHA-256): held to source.json all the same, and nothing is downloaded.
+    archive=$given_archive
+    printf 'install-strace: building %s, %s\n' "$archive" "$archive_url" >&2
+  else
+    # shellcheck source=.github/scripts/ci-tools.sh
+    source "$script_dir/../../scripts/ci-tools.sh"
+    archive="$work/source.tar.xz"
+    printf 'install-strace: building %s\n' "$archive_url" >&2
+    ci_tools_curl "$archive" 60 "$archive_url" --proto '=https' --proto-redir '=https' --max-filesize "$archive_size" ||
+      fail "could not download $archive_url (curl exit $?)"
+  fi
+  # -L: under Bazel the archive is a link to the repository's file, and its size is the file's.
+  [[ $(stat -L -c %s -- "$archive") == "$archive_size" ]] || fail "$archive is not $archive_size bytes, the size of $archive_url"
   verify_sha256 "$archive" "$archive_sha256"
   tar -xJf "$archive" -C "$work/source" >&2
   for patch in ${patches[@]+"${patches[@]}"}; do
@@ -137,9 +147,9 @@ if [[ $reused == false ]]; then
   (
     cd -- "$source_dir"
     # The compiler whose version the identity records. No -g: debug info would hold this run's
-    # random build directory, and the build-id hashes it, so two builds of one recipe would differ
-    # and change the key of every test of ci.yaml's test-x86_64 legs (LEGION_RUNNER_TOOLS hashes
-    # this binary).
+    # random build directory, and the build-id hashes it, so two builds of one recipe would differ,
+    # and with them the key of every test that runs the recorder (the prepush_strace tool of
+    # bazel/tools/defs.bzl) wherever two runners build it.
     CC=gcc CFLAGS=-O2 ./configure --prefix="$stage" --enable-mpers=no --enable-stacktrace=no --with-libselinux=no
     make -j2 SUBDIRS="bundled src"
     install -D -m 0755 src/strace "$stage/bin/strace"
